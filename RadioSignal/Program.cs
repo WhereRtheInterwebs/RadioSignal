@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using nethackrf;
+﻿using nethackrf;
 
 namespace RadioSignal
 {
@@ -15,9 +10,20 @@ namespace RadioSignal
 
             var devices = NetHackrf.HackrfDeviceList();
 
-            var timings = GenerateCameTimings(0xbb8).ToArray();
-
+            //var timings = GenerateCameTimings(0xbb8).ToArray();
+            var timings = GeneratePrincetonTimings(0xCC24C1).ToArray();
             await TransmitCode(devices[0], timings, centerFrequencyMHz);
+
+            timings = GenerateCameTimings(0xabc).ToArray();
+            await TransmitCode(devices[0], timings, centerFrequencyMHz);
+        }
+
+        private static string GetBinaryStringFrom(int data, int bitLength)
+        {
+            string binaryString = Convert.ToString(data, 2).PadLeft(bitLength, '0');
+            binaryString = binaryString.Substring(binaryString.Length - bitLength, bitLength);
+
+            return binaryString;
         }
 
         /// <summary>
@@ -28,8 +34,7 @@ namespace RadioSignal
         private static IEnumerable<int> GenerateCameTimings(int data)
         {
             const int bitLength = 12;
-            string binaryString = Convert.ToString(data, 2).PadLeft(bitLength, '0');
-            binaryString = binaryString.Substring(binaryString.Length - bitLength, bitLength);
+            string binaryString = GetBinaryStringFrom(data, bitLength);
             Console.WriteLine($"Transmitting integer {data} as CAME binary: {binaryString}");
 
             //Init
@@ -47,6 +52,31 @@ namespace RadioSignal
                     yield return 334;
                     yield return 667;
                 }
+        }
+
+        private static IEnumerable<int> GeneratePrincetonTimings(int data)
+        {
+            const int bitLength = 24;
+            string binaryString = GetBinaryStringFrom(data, bitLength);
+            Console.WriteLine($"Transmitting integer {data} as PRINCETON binary: {binaryString}");
+
+            //Init
+            yield return 0;
+            yield return 400;
+            yield return 12400;
+
+            //for (int i = 1; i <= 2; i++)
+                foreach (char bit in binaryString)
+                    if (bit == '1')
+                    {
+                        yield return 1170;
+                        yield return 390;
+                    }
+                    else
+                    {
+                        yield return 390;
+                        yield return 1170;
+                    }
         }
 
         private static async Task TransmitCode(NetHackrf.hackrf_device_info deviceInfo, int[] timings, double centerFrequencyMHz)
