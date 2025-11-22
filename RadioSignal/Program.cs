@@ -1,4 +1,5 @@
 ﻿using nethackrf;
+using static RadioSignal.Timings;
 
 namespace RadioSignal
 {
@@ -6,160 +7,152 @@ namespace RadioSignal
     {
         public static async Task Main(string[] args)
         {
-            const ulong centerFrequencyMHz = 315;
+            using var pipeline = new SignalPipeline(315);
+            await pipeline.TransmitCode(GenerateCameTimings(0xbb8));
+            await pipeline.TransmitCode(GeneratePrincetonTimings(0xCC24C1));
 
-            var devices = NetHackrf.HackrfDeviceList();
-
-            //var timings = GenerateCameTimings(0xbb8).ToArray();
-            var timings = GeneratePrincetonTimings(0xCC24C1).ToArray();
-            await TransmitCode(devices[0], timings, centerFrequencyMHz);
-
-            timings = GenerateCameTimings(0xabc).ToArray();
-            await TransmitCode(devices[0], timings, centerFrequencyMHz);
-        }
-
-        private static string GetBinaryStringFrom(int data, int bitLength)
-        {
-            string binaryString = Convert.ToString(data, 2).PadLeft(bitLength, '0');
-            binaryString = binaryString.Substring(binaryString.Length - bitLength, bitLength);
-
-            return binaryString;
+            //await ReceiveCode(devices[0], centerFrequencyMHz);
         }
 
         /// <summary>
-        /// Converts an integer into a CAME 12-bit compliant pulse sequence.
+        /// Receives and decodes a CAME 12-bit signal.
         /// </summary>
-        /// <param name="data">The integer to transmit.</param>
-        /// <returns>An array of pulse durations in microseconds.</returns>
-        private static IEnumerable<int> GenerateCameTimings(int data)
-        {
-            const int bitLength = 12;
-            string binaryString = GetBinaryStringFrom(data, bitLength);
-            Console.WriteLine($"Transmitting integer {data} as CAME binary: {binaryString}");
-
-            //Init
-            yield return 15000;
-            yield return 321;
-
-            foreach (char bit in binaryString)
-                if (bit == '1')
-                {
-                    yield return 664;
-                    yield return 343;
-                }
-                else
-                {
-                    yield return 334;
-                    yield return 667;
-                }
-        }
-
-        private static IEnumerable<int> GeneratePrincetonTimings(int data)
-        {
-            const int bitLength = 24;
-            string binaryString = GetBinaryStringFrom(data, bitLength);
-            Console.WriteLine($"Transmitting integer {data} as PRINCETON binary: {binaryString}");
-
-            //Init
-            yield return 0;
-            yield return 400;
-            yield return 12400;
-
-            //for (int i = 1; i <= 2; i++)
-                foreach (char bit in binaryString)
-                    if (bit == '1')
-                    {
-                        yield return 1170;
-                        yield return 390;
-                    }
-                    else
-                    {
-                        yield return 390;
-                        yield return 1170;
-                    }
-        }
-
-        private static async Task TransmitCode(NetHackrf.hackrf_device_info deviceInfo, int[] timings, double centerFrequencyMHz)
+        private static async Task ReceiveCode(NetHackrf.hackrf_device_info deviceInfo, double centerFrequencyMHz)
         {
             const double sampleRateMHz = 8;
             const double filterBandwidthMHz = 1.75;
 
+            using var device = deviceInfo.OpenDevice();
+            device.SampleFrequencyMHz = sampleRateMHz;
+            device.CarrierFrequencyMHz = centerFrequencyMHz; 
+            device.FilterBandwidthMHz = filterBandwidthMHz;
+            device.LNAGainDb = 40;
+            device.VGAGainDb = 40;
+            device.AMPEnable = false;
+
             double sampleRate = sampleRateMHz * 1_000_000;
+            // The number of samples that correspond to our pulse timings
+            int shortPulseSamples = (int)(334 / 1_000_000.0 * sampleRate);
+            int longPulseSamples = (int)(667 / 1_000_000.0 * sampleRate);
+            // A tolerance for matching pulses, e.g., 50% of the short pulse duration
+            int toleranceSamples = (int)(shortPulseSamples * 0.5);
 
-            // Calculate total duration of the pattern to generate the buffer
-            long totalDurationUs = 0;
-            foreach (var p in timings) totalDurationUs += p;
+            // A threshold to decide if a signal is ON or OFF. This will need tuning.
+            const int powerThreshold = 1500;
 
-            // Calculate buffer size. Each sample is 2 bytes (I and Q).
-            int bufferSize = (int)(totalDurationUs / 1_000_000.0 * sampleRate) * 2;
-            // Ensure buffer size is a multiple of 2
-            if (bufferSize % 2 != 0) bufferSize++;
+            Console.WriteLine("Listening for CAME signals... Press Enter to stop.");
+            Console.WriteLine($"Using Power Threshold: {powerThreshold}. Adjust if needed.");
 
-            byte[] txBuffer = new byte[bufferSize];
-            Console.WriteLine($"Generating {totalDurationUs / 1000.0:F2} ms signal buffer ({txBuffer.Length} bytes)...");
+            using var rxStream = device.StartRX();
+            byte[] buffer = new byte[1024 * 16];
+            bool currentlyHigh = false;
+            long pulseStartSample = 0;
+            long totalSamplesRead = 0;
+            List<Tuple<bool, long>> pulses = new List<Tuple<bool, long>>();
 
-            long currentSampleIndex = 0;
-            bool isTransmitting = false;
-
-            for (int i = 0; i < timings.Length; i++)
+            while (!Console.KeyAvailable)
             {
-                int pulseDurationUs = timings[i];
-                long numSamplesForPulse = (long)(pulseDurationUs / 1_000_000.0 * sampleRate);
+                int bytesRead = rxStream.Read(buffer, 0, buffer.Length);
+                if (bytesRead == 0) { Thread.Sleep(100); continue; }
 
-                for (int j = 0; j < numSamplesForPulse; j++)
+                for (int i = 0; i < bytesRead; i += 2)
                 {
-                    // Ensure we don't write past the buffer
-                    if ((currentSampleIndex * 2) >= bufferSize - 1) break;
+                    // Calculate the power of the current IQ sample (I^2 + Q^2)
+                    sbyte iVal = (sbyte)buffer[i];
+                    sbyte qVal = (sbyte)buffer[i + 1];
+                    int power = iVal * iVal + qVal * qVal;
 
-                    if (isTransmitting)
+                    Console.WriteLine(power);
+
+                    bool isHigh = power > powerThreshold;
+
+                    if (isHigh)
+                        Console.WriteLine("POWER!");
+
+                    if (isHigh != currentlyHigh)
                     {
-                        // Generate carrier signal (ON) - Simplest ASK method
-                        sbyte iValue = 127;
-                        sbyte qValue = 0;
-                        txBuffer[currentSampleIndex * 2] = (byte)iValue;
-                        txBuffer[currentSampleIndex * 2 + 1] = (byte)qValue;
+                        // State has changed (e.g., from OFF to ON)
+                        long pulseEndSample = totalSamplesRead + (i / 2);
+                        long pulseDurationSamples = pulseEndSample - pulseStartSample;
+
+                        // Add the completed pulse (the one that just ended) to our list
+                        if (pulseDurationSamples > 0)
+                            pulses.Add(new Tuple<bool, long>(currentlyHigh, pulseDurationSamples));
+
+                        // Try to decode the sequence of pulses we've collected
+                        DecodePulseStream(pulses, shortPulseSamples, longPulseSamples, toleranceSamples);
+
+                        // Reset for the new pulse
+                        pulseStartSample = pulseEndSample;
+                        currentlyHigh = isHigh;
                     }
-                    else
-                    {
-                        // Generate silence (OFF)
-                        txBuffer[currentSampleIndex * 2] = 0;
-                        txBuffer[currentSampleIndex * 2 + 1] = 0;
-                    }
-                    currentSampleIndex++;
                 }
-                // Alternate between transmitting and not transmitting
-                isTransmitting = !isTransmitting;
+                totalSamplesRead += bytesRead / 2;
+            }
+        }
+
+        /// <summary>
+        /// Attempts to decode a list of captured pulses into a CAME 12-bit code.
+        /// </summary>
+        private static void DecodePulseStream(List<Tuple<bool, long>> pulses, int shortPulse, int longPulse, int tolerance)
+        {
+            // We need at least 24 pulses (12 ON, 12 OFF) to form a 12-bit code
+            if (pulses.Count < 24) return;
+
+            int decodedData = 0;
+            int bitCount = 0;
+
+            // Iterate through the pulses in pairs (ON, OFF)
+            for (int i = 0; i < pulses.Count - 1; i += 2)
+            {
+                bool onState = pulses[i].Item1;
+                long onDuration = pulses[i].Item2;
+                long offDuration = pulses[i + 1].Item2;
+
+                // We only care about ON pulses followed by OFF pulses
+                if (!onState) continue;
+
+                // Check for a '0' bit (short ON, long OFF)
+                if (Math.Abs(onDuration - shortPulse) < tolerance && Math.Abs(offDuration - longPulse) < tolerance)
+                {
+                    decodedData <<= 1; // Shift left and add 0
+                    bitCount++;
+                }
+                // Check for a '1' bit (long ON, short OFF)
+                else if (Math.Abs(onDuration - longPulse) < tolerance && Math.Abs(offDuration - shortPulse) < tolerance)
+                {
+                    decodedData = (decodedData << 1) | 1; // Shift left and add 1
+                    bitCount++;
+                }
+                else
+                {
+                    // Mismatched pulse, reset decoding
+                    bitCount = 0;
+                    decodedData = 0;
+                }
+
+                // If we have successfully decoded 12 bits, we have a valid code
+                if (bitCount == 12)
+                {
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.WriteLine($"\n--- CAME Code Received! ---");
+                    Console.WriteLine($"  Decimal: {decodedData}");
+                    Console.WriteLine($"  Binary:  {Convert.ToString(decodedData, 2).PadLeft(12, '0')}");
+                    Console.ResetColor();
+
+                    // Clear the pulse buffer and reset to avoid re-decoding the same signal
+                    pulses.Clear();
+                    bitCount = 0;
+                    decodedData = 0;
+                    return; // Exit after finding a code
+                }
             }
 
-            Console.WriteLine("Signal buffer generated. Starting transmission...");
-
-            using var device = deviceInfo.OpenDevice();
-            // --- 2. Configure Device Parameters ---
-            Console.WriteLine("\nConfiguring device...");
-            device.SampleFrequencyMHz = sampleRateMHz;
-            device.CarrierFrequencyMHz = centerFrequencyMHz;
-            device.FilterBandwidthMHz = filterBandwidthMHz;
-            device.TXVGAGainDb = 10;
-            device.AMPEnable = true;
-            using var txStream = device.StartTX();
-            
-            Console.WriteLine("Transmitting... Press Enter to stop.");
-
-            var cts = new CancellationTokenSource();
-            var task = Task.Run(() =>
+            // If we have a lot of pulses but no match, clear the buffer to start fresh
+            if (pulses.Count > 50)
             {
-                while (!cts.IsCancellationRequested)
-                {
-                    // Continuously write the same buffer to repeat the code
-                    txStream.Write(txBuffer, 0, txBuffer.Length);
-                }
-            }, cts.Token);
-
-            Console.ReadLine(); // Wait for user to press Enter
-            cts.Cancel();
-            await task;
-            
-            Console.WriteLine("Transmission stopped.");
+                pulses.Clear();
+            }
         }
     }
 }
