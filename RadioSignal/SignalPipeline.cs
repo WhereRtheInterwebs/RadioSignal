@@ -67,6 +67,7 @@ namespace RadioSignal
         #endregion
 
         SemaphoreSlim transmitLock = new SemaphoreSlim(1);
+        SemaphoreSlim frequencyLock = new SemaphoreSlim(1);
 
         NetHackrf.hackrf_device_info[] devices;
 
@@ -81,11 +82,18 @@ namespace RadioSignal
             centerFrequencyMHz = StartingFreqMHz;
         }
 
+        public SignalPipeline SetFrequency(double frequencyMHz)
+        {
+            centerFrequencyMHz = frequencyMHz;
+            return this;
+        }
+
         public Task<SignalPipeline> TransmitCode(IEnumerable<int> timings) => TransmitCode(timings.ToArray());
         public async Task<SignalPipeline> TransmitCode(int[] timings)
         {
             try
             {
+                await frequencyLock.WaitAsync();
                 await transmitLock.WaitAsync();
 
                 sampleRateMHz      = 8;
@@ -164,6 +172,7 @@ namespace RadioSignal
             }
             finally
             {
+                frequencyLock.Release();
                 transmitLock.Release();
             }
             return this;

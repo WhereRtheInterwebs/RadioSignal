@@ -44,6 +44,11 @@ namespace RadioSignal
                 }
         }
 
+        /// <summary>
+        /// Converts an integer into a PRINCETON 24-bit compliant pulse sequence.
+        /// </summary>
+        /// <param name="data">The integer to transmit.</param>
+        /// <returns>An array of pulse durations in microseconds.</returns>
         public static IEnumerable<int> GeneratePrincetonTimings(int data)
         {
             const int bitLength = 24;
