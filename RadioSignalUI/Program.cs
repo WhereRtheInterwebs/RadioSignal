@@ -1,3 +1,4 @@
+using RadioSignal;
 using RadioSignalUI.Components;
 using Radzen;
 
@@ -7,6 +8,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddRadzenComponents();
+builder.Services.AddSingleton(x => new SignalPipeline(315));
 
 var app = builder.Build();
 

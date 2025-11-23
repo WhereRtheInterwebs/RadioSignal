@@ -1,9 +1,14 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
 using nethackrf;
+using RadioSignal.Models;
+using MathNet.Numerics.IntegralTransforms;
+using System.Numerics;
+using MathNet.Numerics;
 
 namespace RadioSignal
 {
@@ -102,18 +107,12 @@ namespace RadioSignal
             TXVGAGainDb        = 10;
             LNAGainDb          = 40;
             VGAGainDb          = 40;
+            SampleRateMHz      = 20;
         }
 
         public async Task<SignalPipeline> SetFrequencyAsync(double frequencyMHz)
         {
-            try { 
-                await TxRxLock.WaitAsync();
-                CenterFrequencyMHz = frequencyMHz;
-            }
-            finally
-            {
-                TxRxLock.Release();
-            }
+            CenterFrequencyMHz = frequencyMHz;
             return this;
         }
         public SignalPipeline SetTXVGAGainDb(double gainDb)
@@ -194,7 +193,7 @@ namespace RadioSignal
                 }
 
                 Console.WriteLine("Signal buffer generated. Starting transmission...");
-
+                await WaitFinishStreaming();
                 using var txStream = device.StartTX();
 
                 //Console.WriteLine("Transmitting... Press Enter to stop.");
@@ -304,6 +303,71 @@ namespace RadioSignal
             }
             return this;
         }
+
+        public async IAsyncEnumerable<Complex[]> GetRawIqStreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            try
+            {
+                await TxRxLock.WaitAsync(cancellationToken);
+
+                int bufferSize = 512 * 2;
+                var buffer = new byte[bufferSize];
+                await WaitFinishStreaming();
+                using var rxStream = device.StartRX();
+
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    await rxStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken);
+
+                    yield return ConvertToIQ(buffer);
+                }
+            }
+            finally
+            {
+                TxRxLock.Release();
+            }
+        }
+
+        public FftDataPoint[] ComputeFft(Complex[] iqSamples)
+        {
+            int n = iqSamples.Length;
+
+            // Perform the FFT in place
+            Fourier.Forward(iqSamples, FourierOptions.Matlab);
+            // Convert to magnitude and frequency bins
+            FftDataPoint[] fftDataPoints = new FftDataPoint[n];
+            for (int i = 0; i < iqSamples.Length; i++)
+            {
+                double frequency = i * n;
+                double magnitude = iqSamples[i].Magnitude;
+                double powerDb = 10 * Math.Log10(magnitude * magnitude + 1e-12); // Avoid log(0)
+                fftDataPoints[i] = new FftDataPoint
+                {
+                    Frequency = frequency,
+                    Magnitude = magnitude
+                };
+            }
+
+            //return fftDataPoints;
+            return FftShift(fftDataPoints, n);
+        }
+
+        public FftDataPoint[] FftShift(FftDataPoint[] fftData, int n)
+        {
+            var shiftedData = new FftDataPoint[n];
+            int h = n / 2;
+
+            Array.Copy(fftData, h, shiftedData, 0, n - h);
+            Array.Copy(fftData, 0, shiftedData, n - h, h);
+
+            double freqResolution = SampleRateMHz * 1_000_000 / n;
+            for (int i = 0; i < n; i++)
+            {
+                shiftedData[i].Frequency = (i - h) * freqResolution;
+            }
+
+            return shiftedData;
+        }
         #endregion
 
         /// <summary>
@@ -367,6 +431,24 @@ namespace RadioSignal
             if (pulses.Count > 50)
             {
                 pulses.Clear();
+            }
+        }
+
+        static Complex[] ConvertToIQ(byte[] buffer)
+        {
+            Complex[] ret = new Complex[buffer.Length / 2];
+            for (int i = 0; i < ret.Length; i++)
+            {
+                ret[i] = new Complex((sbyte)(buffer[2 * i]), (sbyte)(buffer[2 * i + 1]));
+            }
+            return ret;
+        }
+
+        async Task WaitFinishStreaming()
+        {
+            while (device.IsStreaming)
+            {
+                await Task.Delay(100);
             }
         }
 

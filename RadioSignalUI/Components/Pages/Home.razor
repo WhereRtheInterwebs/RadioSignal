@@ -1,33 +1,102 @@
 ﻿@page "/"
 @using RadioSignal
 @using static RadioSignal.Timings
+@using RadioSignal.Models
+@using System.Numerics
+@inject SignalPipeline pipeline
+@implements IDisposable
 
 <PageTitle>Home</PageTitle>
 
-Freq: <input type="number" @bind-value="Freq" /><br />
+Freq:
+<input type="number" @bind-value="Freq" />
+<button class="btn btn-primary" @onclick="SetFreq">Set</button>
+<br />
 Tx Power: <input type="number" @bind-value="TxPower"/>
 <br />
 <input type="number" @bind-value="CAME" />
-<button class="btn btn-info" @onclick="SendCAME">Send CAME</button>
+<button class="btn btn-primary" @onclick="SendCAME">Send CAME</button>
 <br />
 <input type="number" @bind-value="Princeton" />
-<button class="btn btn-info" @onclick="SendPrinceton">Send Princeton</button>
+<button class="btn btn-primary" @onclick="SendPrinceton">Send Princeton</button>
+<br />
+<button class="btn btn-primary" @onclick="StartStreaming" disabled="@_isStreaming">Start Stream</button>
+<button class="btn btn-danger" @onclick="StopStreaming" disabled="@(!_isStreaming)">Stop Stream</button>
+
+<RadzenChart>
+    <RadzenAreaSeries Smooth="true" Data="_spectrumData" ValueProperty="Magnitude" CategoryProperty="Frequency" Title="Power Spectrum"></RadzenAreaSeries>
+    <RadzenValueAxis Min="0" Max="100000"></RadzenValueAxis>
+    <RadzenCategoryAxis></RadzenCategoryAxis>
+</RadzenChart>
+
+@* @foreach(var point in _spectrumData)
+{
+    <div>@point.Frequency : @point.Magnitude</div>
+} *@
 
 @code{
     double Freq      = 315,
            TxPower   = 10;
-    int    CAME      = 1, 
-           Princeton = 1;
+    int    CAME      = 1,
+           Princeton = 1; 
+    private List<FftDataPoint> _spectrumData = new List<FftDataPoint>();
+    private CancellationTokenSource _cts;
+    private bool _isStreaming = false;
+
+    async Task SetFreq()
+    {
+        await pipeline.SetFrequencyAsync(Freq);
+    }
 
     async Task SendCAME()
     {
-        using var pipeline = new SignalPipeline(Freq);
+        //using var pipeline = new SignalPipeline(Freq);
         await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GenerateCameTimings(CAME));
     }
 
     async Task SendPrinceton()
     {
-        using var pipeline = new SignalPipeline(Freq);
+        //using var pipeline = new SignalPipeline(Freq);
         await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GeneratePrincetonTimings(Princeton));
+    }
+
+    private async Task StartStreaming()
+    {
+        if (_isStreaming) return;
+        _isStreaming = true;
+        _cts = new CancellationTokenSource();
+
+        try
+        {
+            //using var pipeline = new SignalPipeline(Freq);
+
+            await foreach (Complex[]? iqSamples in pipeline.GetRawIqStreamAsync(_cts.Token))
+            {
+                _spectrumData = pipeline.ComputeFft(iqSamples).ToList();
+
+                await InvokeAsync(StateHasChanged);
+                //break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stream stopped by the user or system
+            Console.WriteLine("Streaming stopped.");
+        }
+        finally
+        {
+            _isStreaming = false;
+        }
+    }
+
+    private void StopStreaming()
+    {
+        _cts?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
     }
 }
