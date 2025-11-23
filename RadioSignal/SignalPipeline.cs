@@ -99,9 +99,12 @@ namespace RadioSignal
             device = devices[0].OpenDevice();
 
             CenterFrequencyMHz = StartingFreqMHz;
+            TXVGAGainDb        = 10;
+            LNAGainDb          = 40;
+            VGAGainDb          = 40;
         }
 
-        public async Task<SignalPipeline> SetFrequency(double frequencyMHz)
+        public async Task<SignalPipeline> SetFrequencyAsync(double frequencyMHz)
         {
             try { 
                 await TxRxLock.WaitAsync();
@@ -111,6 +114,21 @@ namespace RadioSignal
             {
                 TxRxLock.Release();
             }
+            return this;
+        }
+        public SignalPipeline SetTXVGAGainDb(double gainDb)
+        {
+            TXVGAGainDb = gainDb;
+            return this;
+        }
+        public SignalPipeline SetLNAGainDb(double gainDb)
+        {
+            LNAGainDb = gainDb;
+            return this;
+        }
+        public SignalPipeline SetVGAGainDb(double gainDb)
+        {
+            VGAGainDb = gainDb;
             return this;
         }
 
@@ -126,7 +144,6 @@ namespace RadioSignal
                     CenterFrequencyMHz = FrequencyMHz.Value;
                 SampleRateMHz          = 8;
                 FilterBandwidthMHz     = 1.75;
-                TXVGAGainDb            = 10;
                 AMPEnable              = true;
 
                 var sampleRate = SampleRateMHz * 1_000_000;
@@ -180,21 +197,22 @@ namespace RadioSignal
 
                 using var txStream = device.StartTX();
 
-                Console.WriteLine("Transmitting... Press Enter to stop.");
+                //Console.WriteLine("Transmitting... Press Enter to stop.");
 
                 var cts = new CancellationTokenSource();
-                var task = Task.Run(() =>
-                {
-                    while (!cts.IsCancellationRequested)
+                //var task = Task.Run(() =>
+                //{
+                    //while (!cts.IsCancellationRequested)
+                    for (var i = 0; i < 50; i++)
                     {
                         // Continuously write the same buffer to repeat the code
                         txStream.Write(txBuffer, 0, txBuffer.Length);
                     }
-                }, cts.Token);
+                //}, cts.Token);
 
-                Console.ReadLine(); // Wait for user to press Enter
+                //Console.ReadLine(); // Wait for user to press Enter
                 cts.Cancel();
-                await task;
+                //await task;
 
                 Console.WriteLine("Transmission stopped.");
             }
@@ -218,8 +236,6 @@ namespace RadioSignal
 
                 SampleRateMHz      = 8;
                 FilterBandwidthMHz = 1.75;
-                LNAGainDb          = 40;
-                VGAGainDb          = 40;
                 AMPEnable          = false;
 
                 double sampleRate = SampleRateMHz * 1_000_000;

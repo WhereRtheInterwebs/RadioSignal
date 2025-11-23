@@ -1,0 +1,33 @@
+﻿@page "/"
+@using RadioSignal
+@using static RadioSignal.Timings
+
+<PageTitle>Home</PageTitle>
+
+Freq: <input type="number" @bind-value="Freq" /><br />
+Tx Power: <input type="number" @bind-value="TxPower"/>
+<br />
+<input type="number" @bind-value="CAME" />
+<button class="btn btn-info" @onclick="SendCAME">Send CAME</button>
+<br />
+<input type="number" @bind-value="Princeton" />
+<button class="btn btn-info" @onclick="SendPrinceton">Send Princeton</button>
+
+@code{
+    double Freq      = 315,
+           TxPower   = 10;
+    int    CAME      = 1, 
+           Princeton = 1;
+
+    async Task SendCAME()
+    {
+        using var pipeline = new SignalPipeline(Freq);
+        await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GenerateCameTimings(CAME));
+    }
+
+    async Task SendPrinceton()
+    {
+        using var pipeline = new SignalPipeline(Freq);
+        await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GeneratePrincetonTimings(Princeton));
+    }
+}
