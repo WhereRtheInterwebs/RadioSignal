@@ -8,7 +8,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddRadzenComponents();
-builder.Services.AddSingleton(x => new SignalPipeline(315));
+builder.Services.AddSingleton(x => new RadioPipeline(315));
 
 var app = builder.Build();
 

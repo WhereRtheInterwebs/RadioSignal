@@ -12,7 +12,7 @@ using MathNet.Numerics;
 
 namespace RadioSignal
 {
-    public class SignalPipeline : IDisposable
+    public class RadioPipeline : IDisposable
     {
         #region Properties
         double _centerFrequencyMHz;
@@ -97,7 +97,7 @@ namespace RadioSignal
 
         NetHackrf device;
 
-        public SignalPipeline(double StartingFreqMHz)
+        public RadioPipeline(double StartingFreqMHz)
         {
             var devices = NetHackrf.HackrfDeviceList();
 
@@ -110,35 +110,35 @@ namespace RadioSignal
             SampleRateMHz      = 20;
         }
 
-        public async Task<SignalPipeline> SetFrequencyAsync(double frequencyMHz)
+        public async Task<RadioPipeline> SetFrequencyAsync(double frequencyMHz)
         {
             CenterFrequencyMHz = frequencyMHz;
             return this;
         }
-        public async Task<SignalPipeline> SetSampleRateAsync(double sampleRateMHz)
+        public async Task<RadioPipeline> SetSampleRateAsync(double sampleRateMHz)
         {
             SampleRateMHz = sampleRateMHz;
             return this;
         }
-        public SignalPipeline SetTXVGAGainDb(double gainDb)
+        public RadioPipeline SetTXVGAGainDb(double gainDb)
         {
             TXVGAGainDb = gainDb;
             return this;
         }
-        public SignalPipeline SetLNAGainDb(double gainDb)
+        public RadioPipeline SetLNAGainDb(double gainDb)
         {
             LNAGainDb = gainDb;
             return this;
         }
-        public SignalPipeline SetVGAGainDb(double gainDb)
+        public RadioPipeline SetVGAGainDb(double gainDb)
         {
             VGAGainDb = gainDb;
             return this;
         }
 
         #region Transmit
-        public Task<SignalPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null) => TransmitCode(timings.ToArray(), FrequencyMHz);
-        public async Task<SignalPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null)
+        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null) => TransmitCode(timings.ToArray(), FrequencyMHz);
+        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null)
         {
             try
             {
@@ -232,7 +232,7 @@ namespace RadioSignal
         /// <summary>
         /// Receives and decodes a CAME 12-bit signal.
         /// </summary>
-        public async Task<SignalPipeline> ReceiveCode()
+        public async Task<RadioPipeline> ReceiveCode()
         {
             try
             {

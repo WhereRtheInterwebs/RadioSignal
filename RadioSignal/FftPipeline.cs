@@ -11,10 +11,10 @@ namespace RadioSignal
 {
     public class FftPipeline
     {
-        public readonly SignalPipeline ParentPipeline;
+        public readonly RadioPipeline ParentPipeline;
         public FftDataPoint[] FftDataPoints { get; private set; } = Array.Empty<FftDataPoint>();
 
-        public FftPipeline(SignalPipeline parentPipeline)
+        public FftPipeline(RadioPipeline parentPipeline)
         {
             ParentPipeline = parentPipeline;
         }

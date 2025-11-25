@@ -7,7 +7,7 @@ namespace RadioSignal
     {
         public static async Task Main(string[] args)
         {
-            using var pipeline = new SignalPipeline(315);
+            using var pipeline = new RadioPipeline(315);
 
             await pipeline.TransmitCode(GenerateCameTimings(0xbb8));
             await pipeline.TransmitCode(GeneratePrincetonTimings(0xCC24C1));
