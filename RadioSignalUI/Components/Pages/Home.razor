@@ -32,6 +32,11 @@ Samle Rate:
     <RadzenValueAxis Min="20" Max="60" ></RadzenValueAxis>
     <RadzenCategoryAxis></RadzenCategoryAxis>
 </RadzenChart>
+<RadzenChart>
+    <RadzenAreaSeries Smooth="true" Data="_spectrumData2" ValueProperty="Magnitude" CategoryProperty="Frequency" Title="Power Spectrum"></RadzenAreaSeries>
+    <RadzenValueAxis Min="20" Max="60"></RadzenValueAxis>
+    <RadzenCategoryAxis></RadzenCategoryAxis>
+</RadzenChart><br />
 
 @* @foreach(var point in _spectrumData)
 {
@@ -45,6 +50,7 @@ Samle Rate:
     int    CAME      = 1,
            Princeton = 1; 
     private FftDataPoint[] _spectrumData = Array.Empty<FftDataPoint>();
+    private FftDataPoint[] _spectrumData2 = Array.Empty<FftDataPoint>();
     private CancellationTokenSource _cts;
     private bool _isStreaming = false;
 
@@ -76,9 +82,10 @@ Samle Rate:
 
         try
         {
-            await foreach (Complex[]? iqSamples in pipeline.GetRawIqStreamAsync(_cts.Token))
+            await foreach (byte[]? iqSamples in pipeline.GetRawIqStreamAsync(_cts.Token))
             {
-                _spectrumData  = pipeline.UseFft(1).ComputeFft(iqSamples).SetFftPersistentReferenceLevel(60).FftDataPoints;
+                _spectrumData = pipeline.UseSignal(1).UseFft(1).SetFftPersistentReferenceLevel(60).FftDataPoints;
+                _spectrumData2 = pipeline.UseSignal(2).ApplyFIRBandpass(5).UseFft(1).SetFftPersistentReferenceLevel(60).FftDataPoints;
 
                 await InvokeAsync(StateHasChanged);
 

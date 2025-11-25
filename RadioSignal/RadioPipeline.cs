@@ -97,6 +97,9 @@ namespace RadioSignal
 
         NetHackrf device;
 
+        public byte[] RawBuffer { get; private set; } = Array.Empty<byte>();
+        private Complex[] iqSamples = Array.Empty<Complex>();
+
         public RadioPipeline(double StartingFreqMHz)
         {
             var devices = NetHackrf.HackrfDeviceList();
@@ -109,7 +112,7 @@ namespace RadioSignal
             VGAGainDb          = 40;
             SampleRateMHz      = 20;
         }
-
+        #region Set Functions
         public async Task<RadioPipeline> SetFrequencyAsync(double frequencyMHz)
         {
             CenterFrequencyMHz = frequencyMHz;
@@ -135,6 +138,7 @@ namespace RadioSignal
             VGAGainDb = gainDb;
             return this;
         }
+        #endregion
 
         #region Transmit
         public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null) => TransmitCode(timings.ToArray(), FrequencyMHz);
@@ -309,22 +313,24 @@ namespace RadioSignal
             return this;
         }
 
-        public async IAsyncEnumerable<Complex[]> GetRawIqStreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<byte[]> GetRawIqStreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
             try
             {
                 await TxRxLock.WaitAsync(cancellationToken);
 
                 int bufferSize = 512 * 2;
-                var buffer = new byte[bufferSize];
+                RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
                 using var rxStream = device.StartRX();
 
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    await rxStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken);
+                    await rxStream.ReadAsync(RawBuffer, 0, RawBuffer.Length, cancellationToken);
 
-                    yield return ConvertToIQ(buffer);
+                    ConvertToIQ();
+
+                    yield return RawBuffer;
                 }
             }
             finally
@@ -333,14 +339,28 @@ namespace RadioSignal
             }
         }
 
-        private Dictionary<int, FftPipeline> fftPipelines = new Dictionary<int, FftPipeline>();
-        public FftPipeline UseFft(int Fft)
+        private Complex[] ConvertToIQ()
         {
-            if (!fftPipelines.ContainsKey(Fft))
-                fftPipelines.Add(Fft, new FftPipeline(this));
-            return fftPipelines[Fft];
+            iqSamples = new Complex[RawBuffer.Length / 2];
+            for (int i = 0; i < iqSamples.Length; i++)
+                iqSamples[i] = new Complex((sbyte)RawBuffer[2 * i], (sbyte)RawBuffer[2 * i + 1]);
+            foreach (var pipeline in signalPipelines.Values)
+                pipeline.NeedsUpdate = true;
+            return iqSamples;
         }
 
+        private Dictionary<int, SignalPipeline> signalPipelines = new Dictionary<int, SignalPipeline>();
+        public SignalPipeline UseSignal(int Signal)
+        {
+            if (!signalPipelines.ContainsKey(Signal))
+                signalPipelines.Add(Signal, new SignalPipeline(this));
+            if (signalPipelines[Signal].NeedsUpdate)
+            {
+                signalPipelines[Signal].IqSamples = (Complex[])iqSamples.Clone();
+                signalPipelines[Signal].NeedsUpdate = false;
+            }
+            return signalPipelines[Signal];
+        }
         #endregion
 
         /// <summary>
@@ -405,16 +425,6 @@ namespace RadioSignal
             {
                 pulses.Clear();
             }
-        }
-
-        static Complex[] ConvertToIQ(byte[] buffer)
-        {
-            Complex[] ret = new Complex[buffer.Length / 2];
-            for (int i = 0; i < ret.Length; i++)
-            {
-                ret[i] = new Complex((sbyte)(buffer[2 * i]), (sbyte)(buffer[2 * i + 1]));
-            }
-            return ret;
         }
 
         async Task WaitFinishStreaming()

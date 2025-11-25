@@ -11,54 +11,14 @@ namespace RadioSignal
 {
     public class FftPipeline
     {
-        public readonly RadioPipeline ParentPipeline;
-        public FftDataPoint[] FftDataPoints { get; private set; } = Array.Empty<FftDataPoint>();
+        public bool NeedsUpdate = true;
 
-        public FftPipeline(RadioPipeline parentPipeline)
+        public readonly SignalPipeline ParentSignalPipeline;
+        public FftDataPoint[] FftDataPoints { get; set; } = Array.Empty<FftDataPoint>();
+
+        public FftPipeline(SignalPipeline parentPipeline)
         {
-            ParentPipeline = parentPipeline;
-        }
-
-        public FftPipeline ComputeFft(Complex[] iqSamples)
-        {
-            int n = iqSamples.Length;
-
-            // Perform the FFT in place
-            Fourier.Forward(iqSamples, FourierOptions.Matlab);
-            // Convert to magnitude and frequency bins
-            FftDataPoint[] fftDataPoints = new FftDataPoint[n];
-            for (int i = 0; i < iqSamples.Length; i++)
-            {
-                double frequency = i * n;
-                double magnitude = iqSamples[i].Magnitude;
-                double powerDb = 10 * Math.Log10(magnitude * magnitude + 1e-12); // Avoid log(0)
-                fftDataPoints[i] = new FftDataPoint
-                {
-                    Frequency = frequency,
-                    Magnitude = powerDb
-                };
-            }
-
-            FftDataPoints = FftShift(fftDataPoints, n);
-
-            return this;
-        }
-
-        private FftDataPoint[] FftShift(FftDataPoint[] fftData, int n)
-        {
-            var shiftedData = new FftDataPoint[n];
-            int h = n / 2;
-
-            Array.Copy(fftData, h, shiftedData, 0, n - h);
-            Array.Copy(fftData, 0, shiftedData, n - h, h);
-
-            double freqResolution = ParentPipeline.SampleRateMHz * 1_000_000 / n;
-            for (int i = 0; i < n; i++)
-            {
-                shiftedData[i].Frequency = (i - h) * freqResolution / 1e6 + ParentPipeline.CenterFrequencyMHz;
-            }
-
-            return shiftedData;
+            ParentSignalPipeline = parentPipeline;
         }
 
         /// <summary>
@@ -118,9 +78,7 @@ namespace RadioSignal
             // 4. Apply the PERSISTENT offset to every data point's magnitude.
             // This ensures the noise floor and all other signals move relative to the absolute strongest peak recorded.
             foreach (var dataPoint in FftDataPoints)
-            {
                 dataPoint.Magnitude += _chartReferenceOffsetDb;
-            }
 
             return this;
         }
