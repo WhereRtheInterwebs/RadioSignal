@@ -81,6 +81,9 @@ Samle Rate:
                 _spectrumData  = pipeline.UseFft(1).ComputeFft(iqSamples).SetFftPersistentReferenceLevel(60).FftDataPoints;
 
                 await InvokeAsync(StateHasChanged);
+
+                // if (pipeline.UseFft(1).FftDataPoints.Max(x => x.Magnitude) > 100)
+                //     break;
             }
         }
         catch (OperationCanceledException)
