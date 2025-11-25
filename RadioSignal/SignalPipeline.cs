@@ -16,7 +16,7 @@ namespace RadioSignal
     {
         #region Properties
         double _centerFrequencyMHz;
-        double CenterFrequencyMHz
+        public double CenterFrequencyMHz
         {
             get => _centerFrequencyMHz;
             set
@@ -27,7 +27,7 @@ namespace RadioSignal
         }
 
         double _sampleRateMHz;
-        double SampleRateMHz
+        public double SampleRateMHz
         {
             get => _sampleRateMHz;
             set
@@ -38,7 +38,7 @@ namespace RadioSignal
         }
 
         double _filterBandwidthMHz;
-        double FilterBandwidthMHz
+        public double FilterBandwidthMHz
         {
             get => _filterBandwidthMHz;
             set
@@ -49,7 +49,7 @@ namespace RadioSignal
         }
 
         double _TXVGAGainDb;
-        double TXVGAGainDb
+        public double TXVGAGainDb
         {
             get => _TXVGAGainDb;
             set
@@ -60,7 +60,7 @@ namespace RadioSignal
         }
 
         double _LNAGainDb;
-        double LNAGainDb
+        public double LNAGainDb
         {
             get => _LNAGainDb;
             set
@@ -71,7 +71,7 @@ namespace RadioSignal
         }
 
         double _VGAGainDb;
-        double VGAGainDb
+        public double VGAGainDb
         {
             get => _VGAGainDb;
             set
@@ -82,7 +82,7 @@ namespace RadioSignal
         }
 
         bool _AMPEnable;
-        bool AMPEnable
+        public bool AMPEnable
         {
             get => _AMPEnable;
             set
@@ -113,6 +113,11 @@ namespace RadioSignal
         public async Task<SignalPipeline> SetFrequencyAsync(double frequencyMHz)
         {
             CenterFrequencyMHz = frequencyMHz;
+            return this;
+        }
+        public async Task<SignalPipeline> SetSampleRateAsync(double sampleRateMHz)
+        {
+            SampleRateMHz = sampleRateMHz;
             return this;
         }
         public SignalPipeline SetTXVGAGainDb(double gainDb)
@@ -328,46 +333,14 @@ namespace RadioSignal
             }
         }
 
-        public FftDataPoint[] ComputeFft(Complex[] iqSamples)
+        private Dictionary<int, FftPipeline> fftPipelines = new Dictionary<int, FftPipeline>();
+        public FftPipeline UseFft(int Fft)
         {
-            int n = iqSamples.Length;
-
-            // Perform the FFT in place
-            Fourier.Forward(iqSamples, FourierOptions.Matlab);
-            // Convert to magnitude and frequency bins
-            FftDataPoint[] fftDataPoints = new FftDataPoint[n];
-            for (int i = 0; i < iqSamples.Length; i++)
-            {
-                double frequency = i * n;
-                double magnitude = iqSamples[i].Magnitude;
-                double powerDb = 10 * Math.Log10(magnitude * magnitude + 1e-12); // Avoid log(0)
-                fftDataPoints[i] = new FftDataPoint
-                {
-                    Frequency = frequency,
-                    Magnitude = magnitude
-                };
-            }
-
-            //return fftDataPoints;
-            return FftShift(fftDataPoints, n);
+            if (!fftPipelines.ContainsKey(Fft))
+                fftPipelines.Add(Fft, new FftPipeline(this));
+            return fftPipelines[Fft];
         }
 
-        public FftDataPoint[] FftShift(FftDataPoint[] fftData, int n)
-        {
-            var shiftedData = new FftDataPoint[n];
-            int h = n / 2;
-
-            Array.Copy(fftData, h, shiftedData, 0, n - h);
-            Array.Copy(fftData, 0, shiftedData, n - h, h);
-
-            double freqResolution = SampleRateMHz * 1_000_000 / n;
-            for (int i = 0; i < n; i++)
-            {
-                shiftedData[i].Frequency = (i - h) * freqResolution;
-            }
-
-            return shiftedData;
-        }
         #endregion
 
         /// <summary>

@@ -14,6 +14,10 @@ Freq:
 <br />
 Tx Power: <input type="number" @bind-value="TxPower"/>
 <br />
+Samle Rate:
+<input type="number" @bind-value="SampRate" />
+<button class="btn btn-primary" @onclick="SetSampRate">Set</button>
+<br />
 <input type="number" @bind-value="CAME" />
 <button class="btn btn-primary" @onclick="SendCAME">Send CAME</button>
 <br />
@@ -25,7 +29,7 @@ Tx Power: <input type="number" @bind-value="TxPower"/>
 
 <RadzenChart>
     <RadzenAreaSeries Smooth="true" Data="_spectrumData" ValueProperty="Magnitude" CategoryProperty="Frequency" Title="Power Spectrum"></RadzenAreaSeries>
-    <RadzenValueAxis Min="0" Max="100000"></RadzenValueAxis>
+    <RadzenValueAxis Min="20" Max="60" ></RadzenValueAxis>
     <RadzenCategoryAxis></RadzenCategoryAxis>
 </RadzenChart>
 
@@ -36,10 +40,11 @@ Tx Power: <input type="number" @bind-value="TxPower"/>
 
 @code{
     double Freq      = 315,
-           TxPower   = 10;
+           TxPower   = 10,
+           SampRate  = 20;
     int    CAME      = 1,
            Princeton = 1; 
-    private List<FftDataPoint> _spectrumData = new List<FftDataPoint>();
+    private FftDataPoint[] _spectrumData = Array.Empty<FftDataPoint>();
     private CancellationTokenSource _cts;
     private bool _isStreaming = false;
 
@@ -48,15 +53,18 @@ Tx Power: <input type="number" @bind-value="TxPower"/>
         await pipeline.SetFrequencyAsync(Freq);
     }
 
+    async Task SetSampRate()
+    {
+        await pipeline.SetSampleRateAsync(SampRate);
+    }
+
     async Task SendCAME()
     {
-        //using var pipeline = new SignalPipeline(Freq);
         await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GenerateCameTimings(CAME));
     }
 
     async Task SendPrinceton()
     {
-        //using var pipeline = new SignalPipeline(Freq);
         await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GeneratePrincetonTimings(Princeton));
     }
 
@@ -68,14 +76,11 @@ Tx Power: <input type="number" @bind-value="TxPower"/>
 
         try
         {
-            //using var pipeline = new SignalPipeline(Freq);
-
             await foreach (Complex[]? iqSamples in pipeline.GetRawIqStreamAsync(_cts.Token))
             {
-                _spectrumData = pipeline.ComputeFft(iqSamples).ToList();
+                _spectrumData  = pipeline.UseFft(1).ComputeFft(iqSamples).SetFftPersistentReferenceLevel(60).FftDataPoints;
 
                 await InvokeAsync(StateHasChanged);
-                //break;
             }
         }
         catch (OperationCanceledException)
