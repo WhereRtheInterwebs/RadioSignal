@@ -14,6 +14,7 @@ namespace RadioSignal
 {
     public class RadioPipeline : IDisposable
     {
+        public const int NumSamples = 512;
         #region Properties
         double _centerFrequencyMHz;
         public double CenterFrequencyMHz
@@ -102,16 +103,24 @@ namespace RadioSignal
 
         public RadioPipeline(double StartingFreqMHz)
         {
+            Init();
+            CenterFrequencyMHz = StartingFreqMHz;
+        }
+
+        private void Init()
+        {
             var devices = NetHackrf.HackrfDeviceList();
 
             device = devices[0].OpenDevice();
 
-            CenterFrequencyMHz = StartingFreqMHz;
-            TXVGAGainDb        = 10;
-            LNAGainDb          = 40;
-            VGAGainDb          = 40;
-            SampleRateMHz      = 20;
+            if (_centerFrequencyMHz > 0)
+                CenterFrequencyMHz = _centerFrequencyMHz;
+            TXVGAGainDb = 10;
+            LNAGainDb = 40;
+            VGAGainDb = 40;
+            SampleRateMHz = 20;
         }
+
         #region Set Functions
         public async Task<RadioPipeline> SetFrequencyAsync(double frequencyMHz)
         {
@@ -319,7 +328,7 @@ namespace RadioSignal
             {
                 await TxRxLock.WaitAsync(cancellationToken);
 
-                int bufferSize = 512 * 2;
+                int bufferSize = NumSamples * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
                 using var rxStream = device.StartRX();
@@ -361,6 +370,66 @@ namespace RadioSignal
             }
             return signalPipelines[Signal];
         }
+
+        public SignalPipeline GenerateBasebandTone(double amplitude)
+        {
+            var signalPipeline = new SignalPipeline(this);
+
+            for (int n = 0; n < NumSamples; n++)
+                signalPipeline.IqSamples[n] = new Complex(amplitude, 0);
+
+            return signalPipeline;
+        }
+
+        /// <summary>
+        /// Generates a single-sided complex tone at a specific RF frequency, 
+        /// given the SDR's center frequency and sampling rate.
+        /// </summary>
+        public SignalPipeline GenerateRfTone(
+            double targetRfFrequencyMHz,
+            double amplitude)
+        {
+            var signalPipeline = new SignalPipeline(this);
+
+            // 1. Calculate the required Baseband Frequency Offset
+            // Baseband Frequency = Target RF - Center RF
+            double basebandFrequencyHz = targetRfFrequencyMHz * 1e6 - CenterFrequencyMHz * 1e6;
+
+            // 2. Check for Aliasing (Optional but recommended sanity check)
+            double nyquistLimit = SampleRateMHz * 1e6 / 2.0;
+            if (Math.Abs(basebandFrequencyHz) > nyquistLimit)
+            {
+                Console.WriteLine($"Warning: Baseband frequency {basebandFrequencyHz / 1e6} MHz exceeds the Nyquist limit (+/- {nyquistLimit / 1e6} MHz). Tone will be aliased.");
+            }
+
+            // 3. Generate the Complex Baseband Tone
+
+            // The angular frequency (omega) in radians per sample
+            // This is the variable used to step through the rotation of the complex vector.
+            double angularFrequencyPerSample = 2.0 * Math.PI * basebandFrequencyHz / (SampleRateMHz * 1e6);
+
+            for (int n = 0; n < NumSamples; n++)
+            {
+                double phase = angularFrequencyPerSample * n;
+
+                // I/Q components using Euler's Formula for a positive frequency rotation:
+                // I (Real) = A * cos(phase)
+                double realPart = amplitude * Math.Cos(phase);
+
+                // Q (Imaginary) = A * sin(phase)
+                double imaginaryPart = amplitude * Math.Sin(phase);
+
+                signalPipeline.IqSamples[n] = new Complex(realPart, imaginaryPart);
+            }
+
+            return signalPipeline;
+        }
+
+        //public SignalPipeline Attach(int Signal, SignalPipeline pipeline)
+        //{
+        //    signalPipelines.Add(pipeline.GetHashCode(), pipeline);
+        //    return pipeline;
+        //}
         #endregion
 
         /// <summary>

@@ -1,0 +1,22 @@
+﻿@using RadioSignal.Models
+<RadzenChart>
+    <RadzenAreaSeries Smooth="true" Data="SignalData" ValueProperty="Magnitude" CategoryProperty="Frequency" Title="@Title"></RadzenAreaSeries>
+    <RadzenValueAxis Min="UserMin ?? Min" Max="UserMax ?? Max"></RadzenValueAxis>
+    <RadzenCategoryAxis></RadzenCategoryAxis>
+</RadzenChart>
+Min: <InputNumber @bind-Value="UserMin" style="width: 50px;"></InputNumber>
+Max: <InputNumber @bind-value="UserMax" style="width: 50px;"></InputNumber>
+
+@code {
+    [Parameter, EditorRequired]
+    public FftDataPoint[] SignalData { get; set; }
+    [Parameter]
+    public string Title { get; set; } = "";
+    [Parameter]
+    public int Min { get; set; } = 0;
+    [Parameter]
+    public int Max { get; set; } = 100;
+
+    public int? UserMin { get; set; }
+    public int? UserMax { get; set; }
+}

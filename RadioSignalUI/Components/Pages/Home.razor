@@ -3,7 +3,7 @@
 @using static RadioSignal.Timings
 @using RadioSignal.Models
 @using System.Numerics
-@inject RadioPipeline pipeline
+@inject RadioPipeline radio
 @implements IDisposable
 
 <PageTitle>Home</PageTitle>
@@ -11,6 +11,10 @@
 Freq:
 <input type="number" @bind-value="Freq" />
 <button class="btn btn-primary" @onclick="SetFreq">Set</button>
+<br />
+MHz Bandpass Filter: 
+<InputNumber @bind-Value="Filter" />
+<button class="btn btn-primary" @onclick="ApplyFilter">Set</button>
 <br />
 Tx Power: <input type="number" @bind-value="TxPower"/>
 <br />
@@ -26,52 +30,56 @@ Samle Rate:
 <br />
 <button class="btn btn-primary" @onclick="StartStreaming" disabled="@_isStreaming">Start Stream</button>
 <button class="btn btn-danger" @onclick="StopStreaming" disabled="@(!_isStreaming)">Stop Stream</button>
+<input type="number" @bind-value="Trigger" />
+<InputCheckbox @bind-Value="TriggerEnable"/> Auto Stop on Peak
 
-<RadzenChart>
-    <RadzenAreaSeries Smooth="true" Data="_spectrumData" ValueProperty="Magnitude" CategoryProperty="Frequency" Title="Power Spectrum"></RadzenAreaSeries>
-    <RadzenValueAxis Min="20" Max="60" ></RadzenValueAxis>
-    <RadzenCategoryAxis></RadzenCategoryAxis>
-</RadzenChart>
-<RadzenChart>
-    <RadzenAreaSeries Smooth="true" Data="_spectrumData2" ValueProperty="Magnitude" CategoryProperty="Frequency" Title="Power Spectrum"></RadzenAreaSeries>
-    <RadzenValueAxis Min="20" Max="60"></RadzenValueAxis>
-    <RadzenCategoryAxis></RadzenCategoryAxis>
-</RadzenChart><br />
-
-@* @foreach(var point in _spectrumData)
-{
-    <div>@point.Frequency : @point.Magnitude</div>
-} *@
+<SignalChart SignalData="_spectrumData" Title="Full Spectrum" Min="20" Max="60"></SignalChart>
+<SignalChart SignalData="_spectrumData2" Title="Filtered Spectrum" Min="20" Max="60"></SignalChart>
+<br />
 
 @code{
     double Freq      = 315,
            TxPower   = 10,
-           SampRate  = 20;
+           SampRate  = 20,
+           Trigger   = 55,
+           Filter    = 20;
     int    CAME      = 1,
            Princeton = 1; 
-    private FftDataPoint[] _spectrumData = Array.Empty<FftDataPoint>();
-    private FftDataPoint[] _spectrumData2 = Array.Empty<FftDataPoint>();
-    private CancellationTokenSource _cts;
-    private bool _isStreaming = false;
+    FftDataPoint[] _spectrumData = Array.Empty<FftDataPoint>();
+    FftDataPoint[] _spectrumData2 = Array.Empty<FftDataPoint>();
+    CancellationTokenSource _cts;
+    bool _isStreaming = false,
+         TriggerEnable = false;
+
+    // async protected override Task OnAfterRenderAsync(bool firstRender)
+    // {
+    //     _spectrumData2 = radio.GenerateComplexBasebandTone(315, 1).UseFft(1);
+    //     await InvokeAsync(StateHasChanged);
+    // }
 
     async Task SetFreq()
     {
-        await pipeline.SetFrequencyAsync(Freq);
+        await radio.SetFrequencyAsync(Freq);
+    }
+
+    void ApplyFilter()
+    {
+        radio.FilterBandwidthMHz = Filter;
     }
 
     async Task SetSampRate()
     {
-        await pipeline.SetSampleRateAsync(SampRate);
+        await radio.SetSampleRateAsync(SampRate);
     }
 
     async Task SendCAME()
     {
-        await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GenerateCameTimings(CAME));
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(GenerateCameTimings(CAME));
     }
 
     async Task SendPrinceton()
     {
-        await pipeline.SetTXVGAGainDb(TxPower).TransmitCode(GeneratePrincetonTimings(Princeton));
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(GeneratePrincetonTimings(Princeton));
     }
 
     private async Task StartStreaming()
@@ -82,15 +90,22 @@ Samle Rate:
 
         try
         {
-            await foreach (byte[]? iqSamples in pipeline.GetRawIqStreamAsync(_cts.Token))
+            await foreach (byte[]? iqSamples in radio.GetRawIqStreamAsync(_cts.Token))
             {
-                _spectrumData = pipeline.UseSignal(1).UseFft(1).SetFftPersistentReferenceLevel(60).FftDataPoints;
-                _spectrumData2 = pipeline.UseSignal(2).ApplyFIRBandpass(5).UseFft(1).SetFftPersistentReferenceLevel(60).FftDataPoints;
+                _spectrumData = radio.UseSignal(1).UseFft(1).SetFftPersistentReferenceLevel(60);
+                _spectrumData2 = radio
+                    .UseSignal(2)
+                    .ApplyFIRBandpass(1, 315)
+                    .ApplyTimeDomainFIRBandpass(2)
+                    .UseFft(1)
+                    .SetFftPersistentReferenceLevel(60);
+
+                //Time domain graph
 
                 await InvokeAsync(StateHasChanged);
 
-                // if (pipeline.UseFft(1).FftDataPoints.Max(x => x.Magnitude) > 100)
-                //     break;
+                if (TriggerEnable && radio.UseSignal(2).UseFft(1).FftDataPoints.Max(x => x.Magnitude) > Trigger)
+                    break;
             }
         }
         catch (OperationCanceledException)

@@ -105,5 +105,19 @@ namespace RadioSignal
 
             return this;
         }
+
+        //public FftPipeline Clone()
+        //{
+        //    var clone = new FftPipeline(ParentSignalPipeline)
+        //    {
+        //        NeedsUpdate             = NeedsUpdate,
+        //        FftDataPoints           = FftDataPoints.Select(x => new FftDataPoint { Frequency = x.Frequency, Magnitude = x.Magnitude }).ToArray(),
+        //        PeakToNoiseThresholdDb  = PeakToNoiseThresholdDb,
+        //        _chartReferenceOffsetDb = _chartReferenceOffsetDb
+        //    };
+        //    return clone;
+        //}
+
+        public static implicit operator FftDataPoint[](FftPipeline pipeline) => pipeline.FftDataPoints;
     }
 }
