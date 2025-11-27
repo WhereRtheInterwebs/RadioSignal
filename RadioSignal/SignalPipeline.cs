@@ -1,4 +1,5 @@
 ﻿using MathNet.Numerics.IntegralTransforms;
+using MathNet.Filtering.Windowing;
 using MathNet.Filtering.FIR;
 using RadioSignal.Models;
 using System;
@@ -34,6 +35,10 @@ namespace RadioSignal
         public readonly RadioPipeline ParentRadioPipeline;
         public Complex[] IqSamples { get; set; } = new Complex[RadioPipeline.NumSamples];
         private FftDataPoint[] fftDataPoints = Array.Empty<FftDataPoint>();
+        /// <summary>
+        /// Decimation will change sample rate of this signal
+        /// </summary>
+        double? signalSampleRateMHz = null;
 
         public SignalPipeline(RadioPipeline parentPipeline)
         {
@@ -61,9 +66,11 @@ namespace RadioSignal
             if (PipelinesConnected == false)
                 return Array.Empty<FftDataPoint>();
 
-            var copy = IqSamples.Clone() as Complex[];
+            var copy = IqSamples.Take(512).ToArray();
 
             int n = copy.Length;
+
+            ApplyHammingWindow(copy, n);
 
             // Perform the FFT in place
             Fourier.Forward(copy, FourierOptions.Matlab);
@@ -71,7 +78,7 @@ namespace RadioSignal
             fftDataPoints = new FftDataPoint[n];
             for (int i = 0; i < copy.Length; i++)
             {
-                double frequency = i * n;
+                double frequency = i * ((signalSampleRateMHz ?? ParentRadioPipeline.SampleRateMHz) * 1e6 / n);
                 double magnitude = copy[i].Magnitude;
                 double powerDb = 10 * Math.Log10(magnitude * magnitude + 1e-12); // Avoid log(0)
                 fftDataPoints[i] = new FftDataPoint
@@ -87,6 +94,27 @@ namespace RadioSignal
             return fftDataPoints;
         }
 
+        /// <summary>
+        /// Applies the Hamming window function to the complex IQ sample array.
+        /// </summary>
+        private static void ApplyHammingWindow(Complex[] samples, int n)
+        {
+            var window = new HammingWindow()
+            {
+                Width = n
+            };
+
+            // Generate the Hamming window coefficients for length 'n'
+            double[] windowCoefficients = window.CopyToArray();
+
+            // Multiply each complex sample by the corresponding real-valued window coefficient
+            for (int i = 0; i < n; i++)
+            {
+                // Multiply: Complex * Real = Complex
+                samples[i] *= windowCoefficients[i];
+            }
+        }
+
         private FftDataPoint[] FftShift(FftDataPoint[] fftData, int n)
         {
             var shiftedData = new FftDataPoint[n];
@@ -95,7 +123,7 @@ namespace RadioSignal
             Array.Copy(fftData, h, shiftedData, 0, n - h);
             Array.Copy(fftData, 0, shiftedData, n - h, h);
 
-            double freqResolution = ParentRadioPipeline.SampleRateMHz * 1_000_000 / n;
+            double freqResolution = (signalSampleRateMHz ?? ParentRadioPipeline.SampleRateMHz) * 1_000_000 / n;
             for (int i = 0; i < n; i++)
             {
                 shiftedData[i].Frequency = (i - h) * freqResolution / 1e6 + ParentRadioPipeline.CenterFrequencyMHz;
@@ -112,7 +140,7 @@ namespace RadioSignal
         /// (centered at ParentRadioPipeline.CenterFrequencyMHz) and returns the filtered samples.
         /// The pipeline's IqSamples are replaced with the filtered result.
         /// </summary>
-        public SignalPipeline ApplyFIRBandpass(double? bandwidthMHz = null, double? centerMHz = null, int taps = 101)
+        public SignalPipeline ApplyFFTBandpass(double? bandwidthMHz = null, double? centerMHz = null)
         {
             if (IqSamples == null || IqSamples.Length == 0)
                 return this;
@@ -178,17 +206,125 @@ namespace RadioSignal
             return this;
         }
 
+        public SignalPipeline ApplyFFTBandpass2(double? bandwidthMHz = null, double? centerMHz = null)
+        {
+            if (IqSamples == null || IqSamples.Length == 0)
+                return this;
+
+            double sampleRateHz = ParentRadioPipeline.SampleRateMHz * 1_000_000.0;
+
+            // 1. Determine Frequencies
+            double requestedCenterHz = (centerMHz ?? ParentRadioPipeline.CenterFrequencyMHz) * 1_000_000.0;
+            double parentCenterHz = ParentRadioPipeline.CenterFrequencyMHz * 1_000_000.0;
+            double bandwidthHz = (bandwidthMHz ?? ParentRadioPipeline.FilterBandwidthMHz) * 1_000_000.0;
+
+            // Calculate the necessary shift (relative to the capture center)
+            double frequencyShiftHz = requestedCenterHz - parentCenterHz;
+
+            // 2. FFT Setup
+            int n = IqSamples.Length;
+            int N = 1;
+            while (N < n) N <<= 1;
+
+            var buffer = new Complex[N];
+            Array.Copy(IqSamples, buffer, n);
+            for (int i = n; i < N; i++) buffer[i] = Complex.Zero;
+
+            Fourier.Forward(buffer, FourierOptions.Matlab);
+
+            double binHz = sampleRateHz / (double)N;
+
+            // 3. Calculate Shift Amount in Bins
+            int bin_shift = (int)Math.Round(frequencyShiftHz / binHz);
+
+            // Apply circular shift to move the target signal to the DC bin (index 0)
+            // The Shift method assumes a standard FFT output (DC at index 0)
+            CircularShift(buffer, -bin_shift); // Assuming this is available, if not, you need to implement a manual circular shift
+
+            // 4. Define Filter Edges (Symmetric around the new DC/0 Hz)
+            double fl_baseband = -bandwidthHz / 2.0;
+            double fh_baseband = bandwidthHz / 2.0;
+
+            // Smooth transition width (absolute Hz).
+            double transitionHz = Math.Max(1.0, bandwidthHz * 0.02);
+
+            // 5. Apply the Baseband Mask (Filter)
+            for (int i = 0; i < N; i++)
+            {
+                // Get the BASEBAND frequency for the current (now shifted) FFT bin
+                int idx = (i < N / 2) ? i : i - N;
+                double basebandFreq = idx * binHz;
+
+                double mask = 0.0;
+                if (basebandFreq >= fl_baseband && basebandFreq <= fh_baseband)
+                {
+                    mask = 1.0; // inside passband
+                }
+                else
+                {
+                    // distance from nearest passband edge
+                    double dist = basebandFreq < fl_baseband ? fl_baseband - basebandFreq : basebandFreq - fh_baseband;
+                    if (dist < transitionHz)
+                    {
+                        mask = 0.5 * (1.0 + Math.Cos(Math.PI * (dist / transitionHz)));
+                    }
+                    // else mask = 0.0 (already initialized)
+                }
+
+                buffer[i] *= mask;
+            }
+
+            // 6. Inverse Shift and Inverse FFT
+            CircularShift(buffer, bin_shift); // Shift the spectrum back before Inverse FFT
+
+            Fourier.Inverse(buffer, FourierOptions.Matlab);
+
+            // 7. Store Result
+            var filtered = new Complex[n];
+            Array.Copy(buffer, filtered, n);
+            IqSamples = filtered;
+
+            fftNeedsUpdate = true;
+            return this;
+        }
+
         /// <summary>
-        /// Apply a time-domain FIR bandpass filter using the DesignBandpassFIR helper.
-        /// - bandwidthMHz defaults to ParentRadioPipeline.FilterBandwidthMHz when null
-        /// - centerMHz defaults to ParentRadioPipeline.CenterFrequencyMHz when null
-        /// This method designs a real, symmetric FIR on the absolute frequency axis and
-        /// convolves it with the complex baseband samples (applied to I and Q separately).
-        /// The result replaces IqSamples. The function compensates for the integer group delay
-        /// by left-shifting the filtered output by delay samples (zero-filling the tail).
-        /// This is generally less ringing than a hard FFT mask and preserves the input length.
+        /// Performs a circular shift (rotation) on a Complex array.
         /// </summary>
-        public SignalPipeline ApplyTimeDomainFIRBandpass(double? bandwidthMHz = null, double? centerMHz = null, int taps = 101)
+        /// <param name="array">The array to shift (modified in place).</param>
+        /// <param name="shift">The number of positions to shift. Positive shifts right/down in index (towards positive frequencies in un-shifted FFTs). Negative shifts left/up.</param>
+        private static void CircularShift(Complex[] array, int shift)
+        {
+            int N = array.Length;
+            if (N == 0) return;
+
+            // Use the modulus operator to ensure the shift is within the array bounds
+            // The '+ N) % N' handles negative shifts correctly in C#'s modulus definition.
+            int k = shift % N;
+            if (k < 0) k += N; // k is now the effective *positive* shift amount (0 to N-1)
+
+            if (k == 0) return;
+
+            // 1. Create a temporary array to hold the shifted result
+            var temp = new Complex[N];
+
+            // 2. Copy the last N - k elements from the start to the new array starting at index k
+            // These are the elements that wrap around to the end.
+            // E.g., for shift k=2: copy array[0..N-3] to temp[2..N-1]
+            System.Array.Copy(array, 0, temp, k, N - k);
+
+            // 3. Copy the first k elements to the new array starting at index 0
+            // These are the elements that wrap around from the end to the start.
+            // E.g., for shift k=2: copy array[N-2..N-1] to temp[0..1]
+            System.Array.Copy(array, N - k, temp, 0, k);
+
+            // 4. Copy the result back into the original array
+            System.Array.Copy(temp, array, N);
+        }
+
+        private long _samplesProcessedTotal = 0;
+        private double[]? lowpassCoeffs;
+        public SignalPipeline ApplyTimeDomainFIRBandpass(double? bandwidthMHz = null, double? centerMHz = null, int taps = 101, int fftChunkSize = 4096)
         {
             if (IqSamples == null || IqSamples.Length == 0)
                 return this;
@@ -198,74 +334,96 @@ namespace RadioSignal
             double designCenterHz = (centerMHz ?? ParentRadioPipeline.CenterFrequencyMHz) * 1_000_000.0;
             double bandwidthHz = (bandwidthMHz ?? ParentRadioPipeline.FilterBandwidthMHz) * 1_000_000.0;
 
-            // For complex baseband the desired behaviour is usually a baseband lowpass
-            // (center at 0). If the requested center equals the capture center we design
-            // a lowpass with cutoff = BW/2. Otherwise we shift to baseband first.
-            var lowpassCoeffs = DesignLowpassFIR(sampleRateHz, bandwidthHz / 2.0, taps);
-            if (lowpassCoeffs == null || lowpassCoeffs.Length == 0)
-                return this;
+            // --- 1. Filter Design (Only run once) ---
+            if (lowpassCoeffs == null)
+                lowpassCoeffs = DesignLowpassFIR(sampleRateHz, bandwidthHz / 2.0, taps);
 
-            int N = IqSamples.Length;
-            int M = lowpassCoeffs.Length;
-            int convLen = N + M - 1;
-            int P = 1;
-            while (P < convLen) P <<= 1;
-
-            // Work buffer for convolution (will hold FFT of input * FFT of coeffs)
-            var a = new Complex[P];
-            var b = new Complex[P];
-
-            // If center differs from capture center, shift signal to baseband first
-            bool needShift = Math.Abs(designCenterHz - parentCenterHz) > 1e-6;
-            double freqOffset = designCenterHz - parentCenterHz;
-            if (needShift)
-            {
-                for (int n = 0; n < N; n++)
-                {
-                    double phase = -2.0 * Math.PI * freqOffset * (double)n / sampleRateHz;
-                    a[n] = IqSamples[n] * Complex.Exp(new Complex(0, phase));
-                }
-            }
-            else
-            {
-                for (int n = 0; n < N; n++)
-                    a[n] = IqSamples[n];
-            }
-            for (int n = N; n < P; n++) a[n] = Complex.Zero;
-
-            // copy real coeffs into b
-            for (int k = 0; k < M; k++)
-                b[k] = new Complex(lowpassCoeffs[k], 0.0);
-            for (int k = M; k < P; k++)
-                b[k] = Complex.Zero;
-
-            // FFT conv via MathNet
-            Fourier.Forward(a, FourierOptions.Matlab);
-            Fourier.Forward(b, FourierOptions.Matlab);
-            for (int i = 0; i < P; i++)
-                a[i] *= b[i];
-            Fourier.Inverse(a, FourierOptions.Matlab);
-
-            double scale = 1.0 / (double)P; // compensate MathNet scaling
-
-            // Compensate integer group delay for symmetric FIR
+            int N = IqSamples.Length; // 65536
+            int M = lowpassCoeffs.Length; // 101
             int delay = (M - 1) / 2;
-            var output = new Complex[N];
-            for (int n = 0; n < N; n++)
-            {
-                int src = n + delay;
-                var val = (src < convLen) ? a[src] * scale : Complex.Zero;
+            var output = new Complex[N]; // Final output buffer
 
-                // If we shifted to baseband before filtering, shift back now
-                if (needShift)
+            // --- 2. Determine Optimal FFT Size (P) for Chunking ---
+            // P must be the next power of 2 >= (L + M - 1), where L is the chunk length.
+            // L (fftChunkSize) should be large (e.g., 4096 or 8192) for speed.
+            int L = fftChunkSize;
+            int convLen = L + M - 1;
+            int P = 1;
+            while (P < convLen) P <<= 1; // P will be 8192 if L=4096, M=101
+
+            // Work buffers are now sized for the chunk (P)
+            var a = new Complex[P]; // Input chunk + zero padding
+            var b = new Complex[P]; // Filter coeffs + zero padding
+
+            // Copy and FFT filter coefficients (can be done once outside the loop if needed)
+            for (int k = 0; k < M; k++) b[k] = new Complex(lowpassCoeffs[k], 0.0);
+            for (int k = M; k < P; k++) b[k] = Complex.Zero;
+            Fourier.Forward(b, FourierOptions.Matlab);
+
+            // --- 3. Chunking Loop (Processes the 65k block in smaller FFTs) ---
+            int numChunks = (N + L - 1) / L; // Ceiling division
+            double freqOffset = designCenterHz - parentCenterHz;
+            bool needShift = Math.Abs(freqOffset) > 1e-6;
+
+            for (int chunk = 0; chunk < numChunks; chunk++)
+            {
+                int startN = chunk * L;
+                int endN = Math.Min(startN + L, N); // Chunk length (L) or remainder
+                int currentL = endN - startN; // Actual length of this chunk
+
+                // Reset and copy input chunk
+                Array.Clear(a, 0, P);
+
+                // --- Inner Loop: Shift and Copy (Fix for discontinuous phase!) ---
+                for (int n_local = 0; n_local < currentL; n_local++)
                 {
-                    double phaseBack = 2.0 * Math.PI * freqOffset * (double)n / sampleRateHz;
-                    val *= Complex.Exp(new Complex(0, phaseBack));
+                    int n_global = startN + n_local; // Index in the large 65k buffer
+
+                    // ⭐️ FIX: Use the Total Stream Index for Continuous Phase ⭐️
+                    long streamIndex = _samplesProcessedTotal + n_global;
+
+                    Complex shiftedSample = IqSamples[n_global];
+
+                    if (needShift)
+                    {
+                        // Forward Shift (Mix to Baseband)
+                        double phase = -2.0 * Math.PI * freqOffset * (double)streamIndex / sampleRateHz;
+                        shiftedSample *= Complex.Exp(new Complex(0, phase));
+                    }
+                    a[n_local] = shiftedSample;
                 }
 
-                output[n] = val;
+                // --- 4. FFT Convolution (Fast Filtering) ---
+                Fourier.Forward(a, FourierOptions.Matlab);
+                for (int i = 0; i < P; i++)
+                    a[i] *= b[i]; // Multiply in frequency domain
+                Fourier.Inverse(a, FourierOptions.Matlab);
+
+                double scale = 1.0 / (double)P; // MathNet scaling compensation
+
+                // --- 5. Copy Output (Delay Compensation & Shift Back) ---
+                for (int n_local = 0; n_local < currentL; n_local++)
+                {
+                    int n_global = startN + n_local;
+                    long streamIndex = _samplesProcessedTotal + n_global; // Total stream index
+
+                    // Get filtered value, compensating for convolution length (convLen) and delay
+                    int src = n_local + delay;
+                    var val = (src < convLen) ? a[src] * scale : Complex.Zero;
+
+                    // Shift back from Baseband
+                    if (needShift)
+                    {
+                        double phaseBack = 2.0 * Math.PI * freqOffset * (double)streamIndex / sampleRateHz;
+                        val *= Complex.Exp(new Complex(0, phaseBack));
+                    }
+
+                    output[n_global] = val;
+                }
             }
 
+            // --- 6. Update State and Output ---
+            _samplesProcessedTotal += N; // ⭐️ Crucial: Update the total processed count ⭐️
             IqSamples = output;
             fftNeedsUpdate = true;
             return this;
@@ -402,6 +560,30 @@ namespace RadioSignal
             return this;
         }
 
+        public SignalPipeline DecimateNoFilter(int factor, int startOffset = 0)
+        {
+            if (factor <= 1) return this;
+            if (IqSamples == null || IqSamples.Length == 0) return this;
+
+            // Normalize offset into [0, factor-1]
+            if (startOffset < 0) startOffset = 0;
+            startOffset %= factor;
+
+            int N = IqSamples.Length;
+            int outLen = Math.Max(0, (N - startOffset + factor - 1) / factor);
+            var decimated = new Complex[outLen];
+
+            int outIdx = 0;
+            for (int i = startOffset; i < N; i += factor)
+                decimated[outIdx++] = IqSamples[i];
+
+            IqSamples = decimated;
+            if (signalSampleRateMHz == null)
+                signalSampleRateMHz = ParentRadioPipeline.SampleRateMHz / factor;
+
+            fftNeedsUpdate = true;
+            return this;
+        }
 
         //public SignalPipeline Clone(int Signal)
         //{

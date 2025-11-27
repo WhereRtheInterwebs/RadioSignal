@@ -37,6 +37,12 @@ Samle Rate:
 <SignalChart SignalData="_spectrumData2" Title="Filtered Spectrum" Min="20" Max="60"></SignalChart>
 <br />
 
+@foreach(var point in _spectrumData2)
+{
+    <div>Freq: @point.Frequency MHz, Mag: @point.Magnitude dB</div>
+}
+
+
 @code{
     double Freq      = 315,
            TxPower   = 10,
@@ -95,8 +101,9 @@ Samle Rate:
                 _spectrumData = radio.UseSignal(1).UseFft(1).SetFftPersistentReferenceLevel(60);
                 _spectrumData2 = radio
                     .UseSignal(2)
-                    .ApplyFIRBandpass(1, 315)
-                    .ApplyTimeDomainFIRBandpass(2)
+                    .ApplyFFTBandpass2(1, 315)
+                    .DecimateNoFilter(20)
+                    //.ApplyTimeDomainFIRBandpass(4, 315)
                     .UseFft(1)
                     .SetFftPersistentReferenceLevel(60);
 
@@ -104,7 +111,7 @@ Samle Rate:
 
                 await InvokeAsync(StateHasChanged);
 
-                if (TriggerEnable && radio.UseSignal(2).UseFft(1).FftDataPoints.Max(x => x.Magnitude) > Trigger)
+                if (TriggerEnable && radio.UseSignal(1).UseFft(1).FftDataPoints.Max(x => x.Magnitude) > Trigger)
                     break;
             }
         }

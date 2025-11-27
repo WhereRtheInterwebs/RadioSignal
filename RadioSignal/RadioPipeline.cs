@@ -14,7 +14,7 @@ namespace RadioSignal
 {
     public class RadioPipeline : IDisposable
     {
-        public const int NumSamples = 512;
+        public const int NumSamples = 65536;
         #region Properties
         double _centerFrequencyMHz;
         public double CenterFrequencyMHz
