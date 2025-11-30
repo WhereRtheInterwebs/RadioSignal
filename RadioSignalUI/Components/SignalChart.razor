@@ -1,22 +1,35 @@
 ﻿@using RadioSignal.Models
 <RadzenChart>
-    <RadzenAreaSeries Smooth="true" Data="SignalData" ValueProperty="Magnitude" CategoryProperty="Frequency" Title="@Title"></RadzenAreaSeries>
-    <RadzenValueAxis Min="UserMin ?? Min" Max="UserMax ?? Max"></RadzenValueAxis>
-    <RadzenCategoryAxis></RadzenCategoryAxis>
+    <RadzenAreaSeries Smooth="true" Data="SignalData" ValueProperty="y" CategoryProperty="x" Title="@Title">
+        <RadzenSeriesValueLine Value="Trigger" Stroke="red" StrokeWidth="1" LineType="LineType.Solid"></RadzenSeriesValueLine>
+    </RadzenAreaSeries>
+    <RadzenValueAxis Min="UserMinY ?? MinY" Max="UserMaxY ?? MaxY"></RadzenValueAxis>
+    <RadzenCategoryAxis Min="UserMinX ?? MinX" Max="UserMaxX ?? MaxX"></RadzenCategoryAxis>
 </RadzenChart>
-Min: <InputNumber @bind-Value="UserMin" style="width: 50px;"></InputNumber>
-Max: <InputNumber @bind-value="UserMax" style="width: 50px;"></InputNumber>
+MinY: <InputNumber @bind-Value="UserMinY" style="width: 50px;"></InputNumber>
+MaxY: <InputNumber @bind-value="UserMaxY" style="width: 50px;"></InputNumber>
+MinX: <InputNumber @bind-Value="UserMinX" style="width: 100px;"></InputNumber>
+MaxX: <InputNumber @bind-value="UserMaxX" style="width: 100px;"></InputNumber>
 
 @code {
     [Parameter, EditorRequired]
-    public FftDataPoint[] SignalData { get; set; }
+    public ChartData[] SignalData { get; set; }
     [Parameter]
     public string Title { get; set; } = "";
     [Parameter]
-    public int Min { get; set; } = 0;
+    public int MinY { get; set; } = 0;
     [Parameter]
-    public int Max { get; set; } = 100;
+    public int MaxY { get; set; } = 100;
+    [Parameter]
+    public double? MinX { get; set; }
+    [Parameter]
+    public double? MaxX { get; set; }
+    [Parameter]
+    public double Trigger { get; set; } = 0;
 
-    public int? UserMin { get; set; }
-    public int? UserMax { get; set; }
+    public int? UserMinY { get; set; }
+    public int? UserMaxY { get; set; }
+
+    public double? UserMinX { get; set; }
+    public double? UserMaxX { get; set; }
 }

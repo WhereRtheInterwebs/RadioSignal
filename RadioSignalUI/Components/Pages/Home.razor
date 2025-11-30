@@ -29,30 +29,32 @@ Samle Rate:
 <button class="btn btn-primary" @onclick="SendPrinceton">Send Princeton</button>
 <br />
 <button class="btn btn-primary" @onclick="StartStreaming" disabled="@_isStreaming">Start Stream</button>
-<button class="btn btn-danger" @onclick="StopStreaming" disabled="@(!_isStreaming)">Stop Stream</button>
-<input type="number" @bind-value="Trigger" />
+<button class="btn btn-danger" @onclick="StopStreaming" disabled="@(!_isStreaming)">Stop Stream</button><br />
+Trigger: <input type="number" @bind-value="Trigger" /><br />
+Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
 <InputCheckbox @bind-Value="TriggerEnable"/> Auto Stop on Peak
 
-<SignalChart SignalData="_spectrumData" Title="Full Spectrum" Min="20" Max="60"></SignalChart>
-<SignalChart SignalData="_spectrumData2" Title="Filtered Spectrum" Min="20" Max="60"></SignalChart>
+<SignalChart SignalData="_spectrumData" Title="Full Spectrum" MinY="20" MaxY="60"></SignalChart>
+<SignalChart SignalData="_spectrumData2" Title="Filtered Spectrum" MinY="20" MaxY="50" Trigger="Trigger"></SignalChart>
 <br />
 
-@foreach(var point in _spectrumData2)
+@* @foreach(var point in _spectrumData2)
 {
     <div>Freq: @point.Frequency MHz, Mag: @point.Magnitude dB</div>
-}
+} *@
 
 
 @code{
-    double Freq      = 315,
-           TxPower   = 10,
-           SampRate  = 20,
-           Trigger   = 55,
-           Filter    = 20;
-    int    CAME      = 1,
-           Princeton = 1; 
-    FftDataPoint[] _spectrumData = Array.Empty<FftDataPoint>();
-    FftDataPoint[] _spectrumData2 = Array.Empty<FftDataPoint>();
+    double Freq            = 315,
+           TxPower         = 10,
+           SampRate        = 20,
+           Trigger         = 40,
+           VerticalTrigger = 0.005,
+           Filter          = 20;
+    int    CAME            = 1,
+           Princeton       = 1; 
+    ChartData[] _spectrumData = Array.Empty<ChartData>();
+    ChartData[] _spectrumData2 = Array.Empty<ChartData>();
     CancellationTokenSource _cts;
     bool _isStreaming = false,
          TriggerEnable = false;
@@ -98,20 +100,32 @@ Samle Rate:
         {
             await foreach (byte[]? iqSamples in radio.GetRawIqStreamAsync(_cts.Token))
             {
-                _spectrumData = radio.UseSignal(1).UseFft(1).SetFftPersistentReferenceLevel(60);
-                _spectrumData2 = radio
-                    .UseSignal(2)
-                    .ApplyFFTBandpass2(1, 315)
-                    .DecimateNoFilter(20)
-                    //.ApplyTimeDomainFIRBandpass(4, 315)
+                _spectrumData = radio
+                    .UseSignal(1)
+                    .ApplyFFTBandpass2(0.1, 315)
+                    .DecimateNoFilter(200)
                     .UseFft(1)
                     .SetFftPersistentReferenceLevel(60);
+                // _spectrumData2 = radio
+                //     .UseSignal(2)
+                //     .ApplyFFTBandpass2(0.5, 315)
+                //     .DecimateNoFilter(40)
+                //     //.ApplyTimeDomainFIRBandpass(4, 315)
+                //     .UseFft(1)
+                //     .SetFftPersistentReferenceLevel(60);
 
-                //Time domain graph
+                // Time domain graph
+                _spectrumData2 = radio
+                    .UseSignal(1)
+                    // .ApplyFFTBandpass2(0.01, 315)
+                    // .DecimateNoFilter(2000)
+                    .GenerateTimeSeriesAutoDecimate()
+                    .ookDataPoints
+                    .ToArray();
 
                 await InvokeAsync(StateHasChanged);
 
-                if (TriggerEnable && radio.UseSignal(1).UseFft(1).FftDataPoints.Max(x => x.Magnitude) > Trigger)
+                if (TriggerEnable && radio.UseSignal(1).ookDataPoints.Where(x => x.x < VerticalTrigger).Max(x => x.y) > Trigger)
                     break;
             }
         }

@@ -14,7 +14,7 @@ namespace RadioSignal
         public bool NeedsUpdate = true;
 
         public readonly SignalPipeline ParentSignalPipeline;
-        public FftDataPoint[] FftDataPoints { get; set; } = Array.Empty<FftDataPoint>();
+        public ChartData[] FftDataPoints { get; set; } = Array.Empty<ChartData>();
 
         public FftPipeline(SignalPipeline parentPipeline)
         {
@@ -32,7 +32,7 @@ namespace RadioSignal
             }
 
             // 1. Extract all magnitudes and sort them
-            var magnitudes = FftDataPoints.Select(p => p.Magnitude).ToList();
+            var magnitudes = FftDataPoints.Select(p => p.y).ToList();
             magnitudes.Sort();
 
             // 2. Find the 5th percentile index
@@ -58,7 +58,7 @@ namespace RadioSignal
                 return this;
 
             // 1. Find the current maximum magnitude (the signal peak)
-            double currentPeakMagnitude = FftDataPoints.Max(p => p.Magnitude);
+            double currentPeakMagnitude = FftDataPoints.Max(p => p.y);
 
             // 2. Estimate the noise floor magnitude (using P5)
             double noiseFloorMagnitude = EstimateNoiseFloorMagnitude();
@@ -78,7 +78,7 @@ namespace RadioSignal
             // 4. Apply the PERSISTENT offset to every data point's magnitude.
             // This ensures the noise floor and all other signals move relative to the absolute strongest peak recorded.
             foreach (var dataPoint in FftDataPoints)
-                dataPoint.Magnitude += _chartReferenceOffsetDb;
+                dataPoint.y += _chartReferenceOffsetDb;
 
             return this;
         }
@@ -88,7 +88,7 @@ namespace RadioSignal
             if (FftDataPoints == null || FftDataPoints.Length == 0)
                 return this;
 
-            double currentPeakMagnitude = FftDataPoints.Max(p => p.Magnitude);
+            double currentPeakMagnitude = FftDataPoints.Max(p => p.y);
             double noiseFloorMagnitude = EstimateNoiseFloorMagnitude();
             double requiredOffset = 0.0; // Default: no shift
 
@@ -101,7 +101,7 @@ namespace RadioSignal
 
             // Apply the calculated offset to the current frame. This offset is NOT stored.
             foreach (var dataPoint in FftDataPoints)
-                dataPoint.Magnitude += requiredOffset;
+                dataPoint.y += requiredOffset;
 
             return this;
         }
@@ -118,6 +118,6 @@ namespace RadioSignal
         //    return clone;
         //}
 
-        public static implicit operator FftDataPoint[](FftPipeline pipeline) => pipeline.FftDataPoints;
+        public static implicit operator ChartData[](FftPipeline pipeline) => pipeline.FftDataPoints;
     }
 }

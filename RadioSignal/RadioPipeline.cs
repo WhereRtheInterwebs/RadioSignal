@@ -328,7 +328,7 @@ namespace RadioSignal
             {
                 await TxRxLock.WaitAsync(cancellationToken);
 
-                int bufferSize = NumSamples * 2;
+                long bufferSize = 1_000_000 * 2;//(long)(SampleRateMHz * 1e6 * 2); //NumSamples * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
                 using var rxStream = device.StartRX();

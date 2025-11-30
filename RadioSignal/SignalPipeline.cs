@@ -34,7 +34,8 @@ namespace RadioSignal
 
         public readonly RadioPipeline ParentRadioPipeline;
         public Complex[] IqSamples { get; set; } = new Complex[RadioPipeline.NumSamples];
-        private FftDataPoint[] fftDataPoints = Array.Empty<FftDataPoint>();
+        private ChartData[] fftDataPoints = Array.Empty<ChartData>();
+        public List<ChartData> ookDataPoints = new List<ChartData>();
         /// <summary>
         /// Decimation will change sample rate of this signal
         /// </summary>
@@ -55,16 +56,16 @@ namespace RadioSignal
                 fftDataPoints = ComputeFft();
             if (fftPipelines[Fft].NeedsUpdate)
             {
-                fftPipelines[Fft].FftDataPoints = fftDataPoints.Select(x => new FftDataPoint { Frequency = x.Frequency, Magnitude = x.Magnitude}).ToArray();
+                fftPipelines[Fft].FftDataPoints = fftDataPoints.Select(x => new ChartData { x = x.x, y = x.y}).ToArray();
                 fftPipelines[Fft].NeedsUpdate = false;
             }
             return fftPipelines[Fft];
         }
 
-        public FftDataPoint[] ComputeFft()
+        public ChartData[] ComputeFft()
         {
             if (PipelinesConnected == false)
-                return Array.Empty<FftDataPoint>();
+                return Array.Empty<ChartData>();
 
             var copy = IqSamples.Take(512).ToArray();
 
@@ -75,16 +76,16 @@ namespace RadioSignal
             // Perform the FFT in place
             Fourier.Forward(copy, FourierOptions.Matlab);
             // Convert to magnitude and frequency bins
-            fftDataPoints = new FftDataPoint[n];
+            fftDataPoints = new ChartData[n];
             for (int i = 0; i < copy.Length; i++)
             {
                 double frequency = i * ((signalSampleRateMHz ?? ParentRadioPipeline.SampleRateMHz) * 1e6 / n);
                 double magnitude = copy[i].Magnitude;
                 double powerDb = 10 * Math.Log10(magnitude * magnitude + 1e-12); // Avoid log(0)
-                fftDataPoints[i] = new FftDataPoint
+                fftDataPoints[i] = new ChartData
                 {
-                    Frequency = frequency,
-                    Magnitude = powerDb
+                    x = frequency,
+                    y = powerDb
                 };
             }
 
@@ -115,9 +116,9 @@ namespace RadioSignal
             }
         }
 
-        private FftDataPoint[] FftShift(FftDataPoint[] fftData, int n)
+        private ChartData[] FftShift(ChartData[] fftData, int n)
         {
-            var shiftedData = new FftDataPoint[n];
+            var shiftedData = new ChartData[n];
             int h = n / 2;
 
             Array.Copy(fftData, h, shiftedData, 0, n - h);
@@ -126,7 +127,7 @@ namespace RadioSignal
             double freqResolution = (signalSampleRateMHz ?? ParentRadioPipeline.SampleRateMHz) * 1_000_000 / n;
             for (int i = 0; i < n; i++)
             {
-                shiftedData[i].Frequency = (i - h) * freqResolution / 1e6 + ParentRadioPipeline.CenterFrequencyMHz;
+                shiftedData[i].x = (i - h) * freqResolution / 1e6 + ParentRadioPipeline.CenterFrequencyMHz;
             }
 
             return shiftedData;
@@ -582,6 +583,62 @@ namespace RadioSignal
                 signalSampleRateMHz = ParentRadioPipeline.SampleRateMHz / factor;
 
             fftNeedsUpdate = true;
+            return this;
+        }
+
+        public SignalPipeline GenerateTimeSeriesAutoDecimate(int maxChartPoints = 512)
+        {
+            if (IqSamples == null || IqSamples.Length == 0)
+                return this;
+
+            int inputLength = IqSamples.Length;
+
+            // 1. Calculate the required Decimation Factor (K)
+            // We want the output length (inputLength / K) to be close to maxChartPoints.
+            // If inputLength is less than maxChartPoints, K will be 1 (no decimation).
+            int graphDecimationFactor = (int)Math.Max(1, Math.Ceiling((double)inputLength / maxChartPoints));
+
+            // Calculate the actual output length after decimation
+            int outputLength = inputLength / graphDecimationFactor;
+
+            ookDataPoints = new List<ChartData>(outputLength);
+
+            // Ensure SampleRateMHz is not null and convert to Hz
+            double effectiveSampleRateHz = (signalSampleRateMHz ?? ParentRadioPipeline.SampleRateMHz) * 1e6;
+
+            for (int i = 0; i < outputLength; i++)
+            {
+                double magnitudeSum = 0;
+                int startIndex = i * graphDecimationFactor;
+
+                // 2. Block Averaging Loop
+                // Sum the magnitudes of all samples in the block
+                for (int j = 0; j < graphDecimationFactor; j++)
+                {
+                    magnitudeSum += IqSamples[startIndex + j].Magnitude;
+                }
+
+                // Calculate the average magnitude for the block
+                double averageMagnitude = magnitudeSum / graphDecimationFactor;
+
+                // Handle log(0)
+                if (averageMagnitude < 1e-12)
+                    averageMagnitude = 1e-12;
+
+                // 3. Calculate Time Index (using the start of the block)
+                // Time = SampleIndex / SampleRate
+                double timeInSeconds = (double)startIndex / effectiveSampleRateHz;
+
+                // 4. Calculate Signal Power (using base-10 log for dB)
+                double signalPower_dB = 20 * Math.Log10(averageMagnitude);
+
+                ookDataPoints.Add(new ChartData
+                {
+                    x = timeInSeconds,
+                    y = signalPower_dB
+                });
+            }
+
             return this;
         }
 
