@@ -37,6 +37,9 @@ Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
 <SignalChart SignalData="_spectrumData" Title="Full Spectrum" MinY="20" MaxY="60"></SignalChart>
 <SignalChart SignalData="_spectrumData2" Title="Filtered Spectrum" MinY="20" MaxY="50" Trigger="Trigger"></SignalChart>
 <br />
+@foreach(var x in decoded){
+    @x<text> - </text>@(long.Parse(x, System.Globalization.NumberStyles.BinaryNumber).ToString("X"))<br />
+}
 
 @* @foreach(var point in _spectrumData2)
 {
@@ -58,6 +61,8 @@ Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
     CancellationTokenSource _cts;
     bool _isStreaming = false,
          TriggerEnable = false;
+    List<string> decoded = new();
+    double adaptiveThreashold = 0;
 
     // async protected override Task OnAfterRenderAsync(bool firstRender)
     // {
@@ -104,6 +109,7 @@ Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
                     .UseSignal(1)
                     .ApplyFFTBandpass2(0.1, 315)
                     .DecimateNoFilter(200)
+                    .ApplyComplexNoiseGate(30)
                     .UseFft(1)
                     .SetFftPersistentReferenceLevel(60);
                 // _spectrumData2 = radio
@@ -122,6 +128,12 @@ Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
                     .GenerateTimeSeriesAutoDecimate()
                     .ookDataPoints
                     .ToArray();
+
+                // durations = SignalPipeline.FilterPulseDurations(SignalPipeline.DetectPulseDurations(_spectrumData2));
+                // // decoded = SignalPipeline.DecodePulsesToBinary(durations, adaptiveThreashold);
+                // decoded = SignalPipeline.SplitAndDecodePackets(durations);
+
+                decoded = SignalPipeline.SplitAndDecodePackets(SignalPipeline.DetectPulseDurations2(_spectrumData2));
 
                 await InvokeAsync(StateHasChanged);
 

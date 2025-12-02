@@ -1,6 +1,7 @@
-﻿using MathNet.Numerics.IntegralTransforms;
+﻿using MathNet.Filtering.FIR;
 using MathNet.Filtering.Windowing;
-using MathNet.Filtering.FIR;
+using MathNet.Numerics;
+using MathNet.Numerics.IntegralTransforms;
 using RadioSignal.Models;
 using System;
 using System.Collections.Generic;
@@ -640,6 +641,338 @@ namespace RadioSignal
             }
 
             return this;
+        }
+
+        /// <summary>
+        /// Applies a digital noise gate (squelch) directly to the complex I/Q samples.
+        /// Samples with power below the threshold are set to zero.
+        /// </summary>
+        /// <param name="iqData">The complex array of I/Q samples.</param>
+        /// <param name="thresholdDb">The power threshold (in dB) above which signals are kept.</param>
+        /// <returns>A new complex array with noise samples zeroed out.</returns>
+        public SignalPipeline ApplyComplexNoiseGate(double thresholdDb)
+        {
+            if (IqSamples == null || IqSamples.Length == 0)
+                return this;
+
+            // Convert the dB threshold back to a linear magnitude squared (Power) threshold.
+            // Formula: Linear Power = 10^(dB/10)
+            double linearPowerThreshold = Math.Pow(10, thresholdDb / 10.0);
+
+            for (int i = 0; i < IqSamples.Length; i++)
+            {
+                // Calculate the linear power (Magnitude Squared: I^2 + Q^2)
+                // This is slightly faster than calculating Magnitude and then squaring it.
+                double linearPower = IqSamples[i].MagnitudeSquared();
+
+                // Note: System.Numerics.Complex does not have MagnitudeSquared, 
+                // so you might need an extension method or use: 
+                // double linearPower = (sample.Real * sample.Real) + (sample.Imaginary * sample.Imaginary);
+
+                if (linearPower >= linearPowerThreshold)
+                {
+                    // Gate OPEN: Keep the original sample
+                }
+                else
+                {
+                    // Gate CLOSED: Set the sample to zero (or a pre-calculated noise floor if needed)
+                    IqSamples[i] = Complex.Zero;
+                }
+            }
+
+            return this;
+        }
+
+        /// <summary>
+        /// Analyzes an array of ChartData to detect continuous pulses above a threshold 
+        /// relative to the maximum signal level.
+        /// </summary>
+        /// <param name="data">The time series data (x=seconds, y=dB).</param>
+        /// <param name="dBOffset">The level below the peak (max dB) to set the detection threshold (e.g., 5.0).</param>
+        /// <returns>A double array containing the duration (in seconds) of each detected pulse.</returns>
+        public static double[] DetectPulseDurations(ChartData[] data, double dBOffset = 5.0)
+        {
+            // 1. Basic validation and sorting (Ensure data is sorted by time)
+            if (data == null || data.Length == 0)
+            {
+                return Array.Empty<double>();
+            }
+
+            // Ensure the data is sorted by time (x) for accurate pulse detection.
+            // Although the input might be sorted, we enforce it to be safe.
+            Array.Sort(data);
+
+            // 2. Find the Maximum dB Level
+            // Use a small constant as a safe minimum if the array is large but values are small/negative.
+            double maxY = data.Max(cd => cd.y);
+
+            // 3. Calculate the Detection Threshold
+            double threshold = maxY - dBOffset;
+
+            // List to store the calculated duration of each pulse
+            List<double> pulseDurations = new List<double>();
+
+            // Variables to track pulse state
+            bool inPulse = false;
+            double pulseStartTime = 0.0;
+
+            // 4. Iterate through data to detect pulses
+            for (int i = 0; i < data.Length; i++)
+            {
+                double currentTime = data[i].x;
+                double currentLevel = data[i].y;
+
+                if (currentLevel >= threshold)
+                {
+                    // ---- RISING EDGE: Entering a pulse ----
+                    if (!inPulse)
+                    {
+                        inPulse = true;
+                        // Record the start time of the pulse
+                        pulseStartTime = currentTime;
+                    }
+
+                    // If we are in a pulse, we just continue (waiting for the end)
+                }
+                else // currentLevel < threshold
+                {
+                    // ---- FALLING EDGE: Exiting a pulse ----
+                    if (inPulse)
+                    {
+                        // The pulse ended at the time of the previous sample (data[i-1]) or immediately before this sample.
+                        // We use the current sample's time to mark the end, as it's the first one below the threshold.
+
+                        double pulseEndTime = currentTime;
+                        double duration = pulseEndTime - pulseStartTime;
+                        pulseDurations.Add(duration);
+
+                        inPulse = false;
+                    }
+                    // If not inPulse, we continue scanning
+                }
+            }
+
+            // 5. Handle the case where the signal ends while still above the threshold
+            if (inPulse)
+            {
+                // The pulse lasts until the very last data point's time
+                double lastTime = data[data.Length - 1].x;
+                double duration = lastTime - pulseStartTime;
+                pulseDurations.Add(duration);
+            }
+
+            return pulseDurations.ToArray();
+        }
+
+        /// <summary>
+        /// Analyzes an array of ChartData to detect the duration of ALL signal segments, 
+        /// including both high pulses and low gaps, relative to a max dB threshold.
+        /// The resulting array contains alternating gap (Low) and pulse (High) durations.
+        /// </summary>
+        /// <param name="data">The time series data (x=seconds, y=dB).</param>
+        /// <param name="dBOffset">The level below the peak (max dB) to set the detection threshold (e.g., 5.0).</param>
+        /// <returns>A double array containing the duration of each segment (pulse or gap).</returns>
+        public static double[] DetectPulseDurations2(ChartData[] data, double dBOffset = 5.0)
+        {
+            if (data == null || data.Length == 0)
+            {
+                return Array.Empty<double>();
+            }
+
+            // 1. Preparation
+            Array.Sort(data); // Ensures data is sorted by time (x)
+            double maxY = data.Max(cd => cd.y);
+            double threshold = maxY - dBOffset;
+            List<double> segmentDurations = new List<double>();
+
+            // 2. Find the Starting Index (The first Falling Edge)
+            int startIndex = 0;
+
+            //If starting high, find first low
+            if (data[0].y >= threshold)
+            {
+                // The loop checks from the second point onwards (i=1) to find a transition
+                for (int i = 1; i < data.Length; i++)
+                {
+                    bool nowHigh = data[i].y >= threshold;
+                    bool wasHigh = data[i - 1].y >= threshold;
+
+                    // Check for a Falling Edge: transition from High (wasHigh=true) to Low (nowHigh=false)
+                    if (!nowHigh && wasHigh)
+                    {
+                        startIndex = i;
+                        break; // Found the start of the first LOW segment
+                    }
+                }
+            }
+
+            // 3. Initialize Measurement from the Falling Edge
+            // The signal state is now guaranteed to be LOW
+            bool isHigh = false; // Start state is LOW
+            double lastEdgeTime = data[startIndex].x;
+
+            // 4. Iterate through data to detect edges and measure segments
+            // Start the loop from the point *after* the falling edge was detected
+            for (int i = startIndex + 1; i < data.Length; i++)
+            {
+                double currentTime = data[i].x;
+                double currentLevel = data[i].y;
+                double prevLevel = data[i - 1].y;
+
+                bool nowHigh = currentLevel >= threshold;
+                bool wasHigh = prevLevel >= threshold;
+
+                // Check for a state transition (edge)
+                if (nowHigh != wasHigh)
+                {
+                    // Edge detected (either Rising or Falling)
+                    double duration = currentTime - lastEdgeTime;
+
+                    // Add the duration of the finished segment (whether Low or High)
+                    segmentDurations.Add(duration);
+
+                    // Update state for the new segment
+                    isHigh = nowHigh;
+                    lastEdgeTime = currentTime;
+                }
+            }
+
+            // 5. Handle the final pending segment
+            if (data.Length > 0 && data[data.Length - 1].x > lastEdgeTime)
+            {
+                // Add the duration of the final segment up to the end of the data
+                double duration = data[data.Length - 1].x - lastEdgeTime;
+                if (duration > 0)
+                {
+                    segmentDurations.Add(duration);
+                }
+            }
+
+            return segmentDurations.ToArray();
+        }
+
+        /// <summary>
+        /// Implements adaptive timing by calculating the midpoint between the shortest and longest 
+        /// measured pulses. This acts as a robust clock recovery mechanism in software.
+        /// </summary>
+        /// <param name="pulseDurations">An array of double representing pulse lengths in seconds.</param>
+        /// <returns>The adaptive time threshold in seconds, or 0.0 if no pulses are found.</returns>
+        public static double DetermineAdaptiveThreshold(double[] pulseDurations)
+        {
+            if (pulseDurations == null || pulseDurations.Length < 2)
+            {
+                // Cannot reliably determine a threshold without at least two pulse types (short and long).
+                return 0.0;
+            }
+
+            // Find the absolute minimum and maximum pulse durations measured
+            double minDuration = pulseDurations.Min();
+            double maxDuration = pulseDurations.Max();
+
+            // The optimal threshold is exactly halfway between the shortest pulse ('0') and the longest pulse ('1').
+            return (minDuration + maxDuration) / 2.0;
+        }
+
+        /// <summary>
+        /// Splits a continuous stream of alternating pulse and gap durations into individual packets, 
+        /// decodes the pulse data within each packet, and returns an array of unique decoded binary strings.
+        /// It uses an excessively long LOW pulse (gap) as the packet delimiter.
+        /// </summary>
+        /// <param name="allDurations">The alternating pulse/gap durations detected by DetectPulseDurations.</param>
+        /// <param name="pulseSplitMultiplier">The factor relative to the shortest pulse used to determine the split threshold (e.g., 5.0).</param>
+        /// <returns>A list of unique decoded binary packets.</returns>
+        public static List<string> SplitAndDecodePackets(double[] allDurations, double pulseSplitMultiplier = 5.0)
+        {
+            if (allDurations == null || allDurations.Length == 0)
+                return new List<string>();
+
+            // 1. Find the shortest HIGH pulse duration to determine the splitting baseline (T0)
+            // Since the array alternates [Gap, Pulse, Gap, Pulse...], we look at elements starting from index 1 (the first pulse).
+            double minPulseDuration = allDurations.Where((d, index) => index % 2 != 0 && d > 0).DefaultIfEmpty(0).Min();
+
+            if (minPulseDuration <= 0)
+                return new List<string>();
+
+            // Any gap duration greater than this is considered a packet separator
+            double splitThreshold = minPulseDuration * pulseSplitMultiplier;
+
+            List<string> decodedPackets = new List<string>();
+            List<double> currentPacketPulses = new List<double>(); // Only stores the HIGH pulse durations
+
+            // The durations array alternates: [Low_Gap_0, High_Pulse_1, Low_Gap_2, High_Pulse_3, ...]
+            for (int i = 0; i < allDurations.Length; i++)
+            {
+                double duration = allDurations[i];
+
+                if (i % 2 == 0) // This is a LOW GAP duration
+                {
+                    if (duration >= splitThreshold)
+                    {
+                        // Found a separator pulse (long gap). Finalize the previous packet.
+                        if (currentPacketPulses.Count > 1) // Need at least two pulses to calculate adaptive threshold
+                        {
+                            double adaptiveThreshold = DetermineAdaptiveThreshold(currentPacketPulses.ToArray());
+                            string decoded = DecodePulsesToBinary(currentPacketPulses.ToArray(), adaptiveThreshold);
+
+                            if (!string.IsNullOrEmpty(decoded))
+                            {
+                                decodedPackets.Add(decoded);
+                            }
+                        }
+
+                        // Start a new packet group
+                        currentPacketPulses.Clear();
+                    }
+                    // If the gap is short, it's an intra-packet gap and is ignored (not used for decoding, only for splitting).
+                }
+                else // This is a HIGH PULSE duration
+                {
+                    // This is the data we want to decode.
+                    currentPacketPulses.Add(duration);
+                }
+            }
+
+            // 4. Return only the unique packets (filtering out button-held repetitions)
+            return decodedPackets.Distinct().ToList();
+        }
+
+        /// <summary>
+        /// Converts an array of pulse durations into a binary string (0s and 1s)
+        /// based on a predetermined time threshold.
+        /// </summary>
+        /// <param name="pulseDurations">An array of double representing pulse lengths in seconds.</param>
+        /// <param name="timeThreshold">The midpoint time in seconds used to distinguish between a '0' and a '1' pulse.</param>
+        /// <returns>A string containing the decoded binary signal.</returns>
+        public static string DecodePulsesToBinary(double[] pulseDurations, double timeThreshold)
+        {
+            if (pulseDurations == null || pulseDurations.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            if (timeThreshold <= 0)
+            {
+                // Safety check for case where adaptive thresholding failed
+                return "Error: Invalid time threshold.";
+            }
+
+            StringBuilder decodedSignal = new StringBuilder();
+
+            foreach (double duration in pulseDurations)
+            {
+                // If the duration is shorter than the threshold, it's a '0'.
+                if (duration < timeThreshold)
+                {
+                    decodedSignal.Append('1');
+                }
+                // If the duration is equal to or longer than the threshold, it's a '1'.
+                else
+                {
+                    decodedSignal.Append('0');
+                }
+            }
+
+            return decodedSignal.ToString();
         }
 
         //public SignalPipeline Clone(int Signal)
