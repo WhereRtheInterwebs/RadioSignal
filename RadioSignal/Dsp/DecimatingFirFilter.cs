@@ -150,6 +150,14 @@ namespace RadioSignal.Dsp
             if (inputLen <= 0) return 0;
             if (decimationFactor < 1) decimationFactor = 1;
 
+            bool hasFreqShift = Math.Abs(frequencyOffsetHz) > 1.0;
+            if (decimationFactor == 1 && !hasFreqShift && channelBandwidthHz >= inputSampleRateHz * 0.45)
+            {
+                int copyCount = Math.Min(inputLen, outputArray.Length);
+                Array.Copy(inputArray, 0, outputArray, 0, copyCount);
+                return copyCount;
+            }
+
             double postDecimationNyquistHz = (inputSampleRateHz / decimationFactor) * 0.45;
             double cutoffHz = Math.Min(channelBandwidthHz * 0.5, postDecimationNyquistHz);
 
@@ -167,7 +175,6 @@ namespace RadioSignal.Dsp
             float[] taps = _taps;
             int tapLen = taps.Length;
             int halfTaps = tapLen / 2;
-            bool hasFreqShift = Math.Abs(frequencyOffsetHz) > 1.0;
             double omegaPerSample = -2.0 * Math.PI * frequencyOffsetHz / inputSampleRateHz;
 
             Parallel.For(0, outCount, outIdx =>

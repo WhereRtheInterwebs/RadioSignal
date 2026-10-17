@@ -33,6 +33,16 @@ namespace RadioSignal.Capture
         public int[] AlternatingTimingsUs { get; set; } = Array.Empty<int>();
     }
 
+    public sealed class SavedCaptureInfo
+    {
+        public string FilePath { get; set; } = string.Empty;
+        public string FileName { get; set; } = string.Empty;
+        public long FileSizeBytes { get; set; }
+        public string DisplaySize { get; set; } = string.Empty;
+        public string DisplayText { get; set; } = string.Empty;
+        public CaptureMetadata? Metadata { get; set; }
+    }
+
     /// <summary>
     /// Handles saving/loading raw HackRF I/Q captures (.cs8), importing/exporting Flipper Zero (.sub) files,
     /// and synthesizing realistic RF I/Q bursts (with AWGN noise and carrier frequency offset) for testing and replay.
@@ -47,6 +57,56 @@ namespace RadioSignal.Capture
                 Directory.CreateDirectory(dir);
                 return dir;
             }
+        }
+
+        public static string GenerateCaptureFilePath(
+            double centerFrequencyMHz,
+            double sampleRateMHz,
+            string? customName = null,
+            string extension = ".cs8",
+            string? directory = null)
+        {
+            string targetDir = directory ?? DefaultCaptureDirectory;
+            Directory.CreateDirectory(targetDir);
+
+            string safeName = string.IsNullOrWhiteSpace(customName)
+                ? $"capture_{centerFrequencyMHz:F2}MHz_{sampleRateMHz:F1}MSPS_{DateTime.Now:yyyyMMdd_HHmmss}"
+                : Path.GetFileNameWithoutExtension(customName) + $"_{DateTime.Now:yyyyMMdd_HHmmss}";
+
+            foreach (char c in Path.GetInvalidFileNameChars())
+                safeName = safeName.Replace(c, '_');
+
+            if (!extension.StartsWith('.')) extension = "." + extension;
+            return Path.Combine(targetDir, safeName + extension);
+        }
+
+        public static bool DeleteCapture(string filePath)
+        {
+            bool deleted = false;
+            if (File.Exists(filePath))
+            {
+                try { File.Delete(filePath); deleted = true; } catch { }
+            }
+            string metaPath = filePath + ".json";
+            if (File.Exists(metaPath))
+            {
+                try { File.Delete(metaPath); } catch { }
+            }
+            return deleted;
+        }
+
+        public static CaptureMetadata? TryLoadMetadata(string filePath)
+        {
+            string metaPath = filePath + ".json";
+            if (File.Exists(metaPath))
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<CaptureMetadata>(File.ReadAllText(metaPath));
+                }
+                catch { }
+            }
+            return null;
         }
 
         /// <summary>
@@ -93,23 +153,32 @@ namespace RadioSignal.Capture
 
         /// <summary>
         /// Loads a raw HackRF I/Q (.cs8 / .iq) capture file and its metadata sidecar if available.
+        /// By default loads the entire capture buffer so all bursts across the file are processed and decoded.
         /// </summary>
-        public static (byte[] RawIqBytes, CaptureMetadata Metadata) LoadRawIqCapture(string filePath)
+        public static (byte[] RawIqBytes, CaptureMetadata Metadata) LoadRawIqCapture(string filePath, int? maxSamples = null)
         {
-            byte[] rawBytes = File.ReadAllBytes(filePath);
-            string metaPath = filePath + ".json";
+            var meta = TryLoadMetadata(filePath);
+            byte[] rawBytes;
 
-            CaptureMetadata? meta = null;
-            if (File.Exists(metaPath))
+            var fi = new FileInfo(filePath);
+            long fileLength = fi.Exists ? fi.Length : 0;
+
+            if (maxSamples.HasValue && maxSamples.Value > 0 && fileLength > (maxSamples.Value * 2L))
             {
-                try
+                int bytesToRead = maxSamples.Value * 2;
+                rawBytes = new byte[bytesToRead];
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                int totalRead = 0;
+                while (totalRead < bytesToRead)
                 {
-                    meta = JsonSerializer.Deserialize<CaptureMetadata>(File.ReadAllText(metaPath));
+                    int read = fs.Read(rawBytes, totalRead, bytesToRead - totalRead);
+                    if (read <= 0) break;
+                    totalRead += read;
                 }
-                catch
-                {
-                    // Fallback to defaults if metadata is malformed
-                }
+            }
+            else
+            {
+                rawBytes = File.ReadAllBytes(filePath);
             }
 
             meta ??= new CaptureMetadata
@@ -117,29 +186,72 @@ namespace RadioSignal.Capture
                 FileName = Path.GetFileName(filePath),
                 CenterFrequencyMHz = 315.0,
                 SampleRateMHz = 8.0,
-                SampleCount = rawBytes.Length / 2
+                SampleCount = (int)(fileLength / 2)
             };
 
-            meta.SampleCount = rawBytes.Length / 2;
             return (rawBytes, meta);
         }
 
+        public static string FormatFileSize(long bytes)
+        {
+            if (bytes < 1024)
+                return $"{bytes} B";
+            if (bytes < 1024 * 1024)
+                return $"{(bytes / 1024.0):F1} KB";
+            if (bytes < 1024L * 1024 * 1024)
+                return $"{(bytes / (1024.0 * 1024.0)):F1} MB";
+            return $"{(bytes / (1024.0 * 1024.0 * 1024.0)):F2} GB";
+        }
+
         /// <summary>
-        /// Lists all saved .cs8/.iq and .sub files in the Captures directory.
+        /// Lists all saved .cs8/.iq and .sub files in the Captures directory with file sizes and display info.
         /// </summary>
-        public static List<string> ListSavedCaptures(string? directory = null)
+        public static List<SavedCaptureInfo> ListSavedCapturesDetailed(string? directory = null)
         {
             string targetDir = directory ?? DefaultCaptureDirectory;
             if (!Directory.Exists(targetDir))
-                return new List<string>();
+                return new List<SavedCaptureInfo>();
 
-            return Directory.EnumerateFiles(targetDir)
+            var list = new List<SavedCaptureInfo>();
+            var files = Directory.EnumerateFiles(targetDir)
                 .Where(f => f.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||
                             f.EndsWith(".iq", StringComparison.OrdinalIgnoreCase) ||
                             f.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(File.GetLastWriteTimeUtc)
-                .ToList();
+                .OrderByDescending(File.GetLastWriteTimeUtc);
+
+            foreach (var file in files)
+            {
+                var fi = new FileInfo(file);
+                long bytes = fi.Exists ? fi.Length : 0;
+                string displaySize = FormatFileSize(bytes);
+                string fileName = Path.GetFileName(file);
+                var meta = TryLoadMetadata(file);
+
+                string extra = "";
+                if (meta != null && meta.DurationMs > 0)
+                {
+                    extra = $" ~{meta.DurationMs:F0}ms";
+                }
+
+                list.Add(new SavedCaptureInfo
+                {
+                    FilePath = file,
+                    FileName = fileName,
+                    FileSizeBytes = bytes,
+                    DisplaySize = displaySize,
+                    DisplayText = $"{fileName} ({displaySize}{extra})",
+                    Metadata = meta
+                });
+            }
+
+            return list;
         }
+
+        /// <summary>
+        /// Lists all saved .cs8/.iq and .sub file paths in the Captures directory.
+        /// </summary>
+        public static List<string> ListSavedCaptures(string? directory = null) =>
+            ListSavedCapturesDetailed(directory).Select(c => c.FilePath).ToList();
 
         /// <summary>
         /// Exports pulse timings or a decoded packet to a Flipper Zero .sub file.

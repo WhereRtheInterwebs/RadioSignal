@@ -12,9 +12,28 @@ namespace RadioSignal
         {
             using var pipeline = new RadioPipeline(315);
 
+            if (args.Contains("--benchmark"))
+            {
+                var pkt = CaptureManager.SynthesizeRawIqBurst(GenerateCameTimings(0xBB8).ToArray(), sampleRateMHz: 8.0, carrierOffsetKHz: 25.0, repeats: 3);
+                Console.WriteLine($"Benchmark raw buffer: {pkt.Length / 2:N0} samples");
+
+                pipeline.DsoSettings.DecimationFactor = 16;
+                var sw16 = System.Diagnostics.Stopwatch.StartNew();
+                var f16 = pipeline.FrameProcessor.ProcessFrame(pkt, pipeline.DsoSettings, "M=16");
+                sw16.Stop();
+                Console.WriteLine($"Decimation=16: {sw16.ElapsedMilliseconds} ms (ProcessFrame measured: {f16.ProcessingTimeMs} ms)");
+
+                pipeline.DsoSettings.DecimationFactor = 1;
+                var sw1 = System.Diagnostics.Stopwatch.StartNew();
+                var f1 = pipeline.FrameProcessor.ProcessFrame(pkt, pipeline.DsoSettings, "M=1");
+                sw1.Stop();
+                Console.WriteLine($"Decimation=1: {sw1.ElapsedMilliseconds} ms (ProcessFrame measured: {f1.ProcessingTimeMs} ms)");
+                return;
+            }
+
             if (args.Contains("--self-test"))
             {
-                RunSelfTest(pipeline);
+                await RunSelfTestAsync(pipeline);
                 return;
             }
 
@@ -24,7 +43,7 @@ namespace RadioSignal
             //await pipeline.ReceiveCode();
         }
 
-        private static void RunSelfTest(RadioPipeline pipeline)
+        private static async Task RunSelfTestAsync(RadioPipeline pipeline)
         {
             Console.WriteLine("=== RadioSignal DSO & Protocol Decoder Self-Test ===");
 
@@ -151,6 +170,69 @@ namespace RadioSignal
             Console.WriteLine($"\n[Test 6c: Edge-Sliced Flipper Princeton TE=350us (12b + 24b + 10b)] DecodedCount={slicedFrame.Analysis.DecodedPackets.Count}");
             foreach (var p in slicedFrame.Analysis.DecodedPackets)
                 Console.WriteLine($"  -> Decoded: {p.ProtocolName} | Hex: {p.Hex} | Binary: {p.Binary}");
+
+            // 7. Test Asynchronous Direct-to-Disk Full Raw I/Q Recording & Streaming Replay
+            Console.WriteLine("\n[Test 7: Direct-to-Disk Full Raw I/Q Recording & Replay Engine]");
+            string rawFile = await pipeline.StartRecordingAsync(CaptureRecordingMode.FullRaw, "selftest_full_raw");
+            Console.WriteLine($"  Started raw recording to: {rawFile}");
+
+            var rawPkt1 = CaptureManager.SynthesizeRawIqBurst(GenerateCameTimings(0xBB8).ToArray(), sampleRateMHz: 8.0, carrierOffsetKHz: 25.0, repeats: 2);
+            var rawPkt2 = CaptureManager.SynthesizeRawIqBurst(GeneratePrincetonTimings(0xCC24C1).ToArray(), sampleRateMHz: 8.0, carrierOffsetKHz: -20.0, repeats: 2);
+
+            pipeline.Recorder.WriteChunk(rawPkt1);
+            pipeline.Recorder.WriteChunk(rawPkt2);
+
+            var rawMeta = await pipeline.StopRecordingAsync();
+            Console.WriteLine($"  Stopped recording. Recorded {rawMeta.SampleCount:N0} samples ({rawMeta.DurationMs} ms) at {rawMeta.SampleRateMHz} MSPS. File exists: {File.Exists(rawFile)}");
+
+            // Verify static Load Inspect on raw file decodes correctly
+            var (loadedBytes, loadedMeta) = CaptureManager.LoadRawIqCapture(rawFile);
+            var staticFrame = pipeline.LoadAndProcessRawBuffer(loadedBytes, "Static Load Inspect Test");
+            Console.WriteLine($"  Static Load Inspect: Processed {loadedBytes.Length / 2:N0} samples, Triggered={staticFrame.Slicer.Triggered}, DecodedPackets={staticFrame.Analysis.DecodedPackets.Count}");
+            foreach (var pkt in staticFrame.Analysis.DecodedPackets)
+            {
+                Console.WriteLine($"    -> Static Decoded: [{pkt.ProtocolName}] Hex: {pkt.Hex}");
+            }
+
+            int replayDecoded = 0;
+            using var rawCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await foreach (var replayFrame in pipeline.StreamFileReplayAsync(rawFile, rawCts.Token, playbackSpeed: 5.0, samplesPerFrame: 500_000))
+            {
+                foreach (var pkt in replayFrame.Analysis.DecodedPackets)
+                {
+                    replayDecoded++;
+                    Console.WriteLine($"  -> Replay Decoded [{pkt.ProtocolName}] Hex: {pkt.Hex} | Conf: {pkt.Confidence * 100:F0}%");
+                }
+            }
+            Console.WriteLine($"  Replay Completed! Total decoded packets during replay: {replayDecoded}");
+
+            // 8. Test Filtered & Decimated Channel Recording (16x size reduction)
+            Console.WriteLine("\n[Test 8: Filtered Channel Decimated I/Q Recording (16x reduction)]");
+            string decFile = await pipeline.StartRecordingAsync(CaptureRecordingMode.FilteredChannel, "selftest_dec_channel");
+            Console.WriteLine($"  Started decimated recording to: {decFile}");
+
+            var frame1 = pipeline.FrameProcessor.ProcessFrame(rawPkt1, pipeline.DsoSettings, "Test Dec 1", captureDecimatedIq: true);
+            var frame2 = pipeline.FrameProcessor.ProcessFrame(rawPkt2, pipeline.DsoSettings, "Test Dec 2", captureDecimatedIq: true);
+
+            pipeline.Recorder.WriteChunk(frame1.DecimatedIqBytes);
+            pipeline.Recorder.WriteChunk(frame2.DecimatedIqBytes);
+
+            var decMeta = await pipeline.StopRecordingAsync();
+            long rawSize = new FileInfo(rawFile).Length;
+            long decSize = new FileInfo(decFile).Length;
+            Console.WriteLine($"  Stopped decimated recording. Raw bytes: {rawSize:N0} vs Decimated bytes: {decSize:N0} (Ratio: {(double)rawSize / decSize:F1}x smaller!)");
+
+            // 9. Test Discard & File Cleanup
+            Console.WriteLine("\n[Test 9: Discard & File Cleanup]");
+            string discardFile = await pipeline.StartRecordingAsync(CaptureRecordingMode.FullRaw, "selftest_discard");
+            pipeline.Recorder.WriteChunk(rawPkt1);
+            await pipeline.CancelAndDiscardRecordingAsync();
+            bool fileDeleted = !File.Exists(discardFile) && !File.Exists(discardFile + ".json");
+            Console.WriteLine($"  Discarded in-progress recording. Files cleaned up cleanly: {fileDeleted}");
+
+            // Clean up test files
+            CaptureManager.DeleteCapture(rawFile);
+            CaptureManager.DeleteCapture(decFile);
         }
     }
 }

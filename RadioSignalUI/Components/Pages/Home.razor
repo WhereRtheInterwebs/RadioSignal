@@ -27,6 +27,18 @@
                 <span class="dso-badge dso-badge-sim" title="@radio.HardwareStatusMessage">● Sim / Replay Mode</span>
                 <button class="btn btn-sm btn-outline-info py-0" @onclick="ReconnectHardware">Connect HackRF</button>
             }
+            @if (radio.Recorder.IsRecording)
+            {
+                <span class="dso-badge dso-badge-rec">
+                    <span class="dso-rec-dot me-1"></span> REC @(radio.Recorder.Mode == CaptureRecordingMode.FullRaw ? "RAW" : "DEC") (@radio.Recorder.Elapsed.ToString(@"mm\:ss"))
+                </span>
+            }
+            @if (_isReplaying)
+            {
+                <span class="dso-badge dso-badge-replay">
+                    ▶ REPLAYING
+                </span>
+            }
             @if (_currentFrame != null)
             {
                 <span class="dso-badge dso-badge-trig">@_currentFrame.SourceLabel (#@_frameCounter)</span>
@@ -182,43 +194,114 @@
         <!-- Panel 3: Capture Recording & Flipper Zero (.sub / .cs8) Replay -->
         <div class="dso-panel">
             <div class="dso-panel-title">
-                <span>3. Capture &amp; File Replay (.cs8 / .sub)</span>
+                <span>3. Raw Stream Capture &amp; File Replay (.cs8 / .sub)</span>
                 <span class="dso-mono" style="font-size: 0.72rem; color: #94a3b8;">@(_savedCaptures.Count) saved</span>
             </div>
 
             <div class="dso-form-row">
-                <label>Capture Name:</label>
-                <input type="text" @bind="_captureFileName" class="dso-input-wide" placeholder="e.g. flipper_came_test" />
+                <label>Rec Mode:</label>
+                <select class="dso-input" style="flex: 1;" @bind="_recordingMode" disabled="@radio.Recorder.IsRecording">
+                    <option value="@CaptureRecordingMode.FullRaw">Full Raw (8 MSPS / 16 MB/s)</option>
+                    <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~1 MB/s)</option>
+                </select>
             </div>
 
             <div class="dso-form-row">
-                <button class="btn btn-sm btn-outline-success" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0)">
-                    Save Raw I/Q (.cs8)
-                </button>
-                <button class="btn btn-sm btn-outline-info" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)">
-                    Export Flipper (.sub)
-                </button>
+                <label>Capture Name:</label>
+                <input type="text" @bind="_captureFileName" class="dso-input-wide" placeholder="e.g. garage_remote_315" disabled="@radio.Recorder.IsRecording" />
             </div>
+
+            @if (radio.Recorder.IsRecording)
+            {
+                <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <span class="d-flex align-items-center gap-2" style="font-size: 0.82rem; font-weight: 600; color: #f87171;">
+                            <span class="dso-rec-dot"></span> RECORDING (@radio.Recorder.Mode)
+                        </span>
+                        <span class="dso-mono" style="font-size: 0.85rem; font-weight: 700; color: #fca5a5;">
+                            @radio.Recorder.Elapsed.ToString(@"mm\:ss")
+                        </span>
+                    </div>
+                    <div class="d-flex justify-content-between text-secondary mb-2" style="font-size: 0.74rem;">
+                        <span>Size: <strong class="text-light">@((radio.Recorder.BytesRecorded / (1024.0 * 1024.0)).ToString("F1")) MB</strong></span>
+                        <span>Samples: <strong class="text-light">@(radio.Recorder.SamplesRecorded.ToString("N0"))</strong></span>
+                        <span>Rate: <strong class="text-light">@radio.Recorder.DataRateMBps MB/s</strong></span>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-sm btn-danger flex-fill py-1" @onclick="StopRecording">
+                            &#9632; Stop &amp; Save
+                        </button>
+                        <button class="btn btn-sm btn-outline-secondary py-1" @onclick="DiscardRecording">
+                            &#x2715; Discard
+                        </button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div class="dso-form-row">
+                    <button class="btn btn-sm btn-danger px-3" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
+                        &#9679; Record to Disk
+                    </button>
+                    <button class="btn btn-sm btn-outline-success" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
+                        Save Window (.cs8)
+                    </button>
+                    <button class="btn btn-sm btn-outline-info" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)">
+                        Export .sub
+                    </button>
+                </div>
+            }
 
             <hr style="border-color: #293548; margin: 0.5rem 0;" />
 
             <div class="dso-form-row">
                 <label>Saved Files:</label>
-                <select class="dso-input-wide" @bind="_selectedCapturePath">
+                <select class="dso-input-wide" @bind="_selectedCapturePath" disabled="@(_isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
                     <option value="">-- Select saved .cs8 or .sub --</option>
-                    @foreach (var path in _savedCaptures)
+                    @foreach (var item in _savedCaptures)
                     {
-                        <option value="@path">@Path.GetFileName(path)</option>
+                        <option value="@item.FilePath">@item.DisplayText</option>
                     }
                 </select>
-                <button class="btn btn-sm btn-primary" @onclick="LoadSelectedCapture" disabled="@string.IsNullOrEmpty(_selectedCapturePath)" title="Load capture into oscilloscope view without transmitting">
-                    Load &amp; View
+            </div>
+
+            <div class="dso-form-row mb-2 justify-content-between">
+                <div class="d-flex gap-1 align-items-center">
+                    <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center" @onclick="LoadSelectedCaptureAsync" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
+                        @if (_isLoadingCapture)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true" style="width: 0.72rem; height: 0.72rem;"></span>
+                            <span>Loading...</span>
+                        }
+                        else
+                        {
+                            <span>Load Inspect</span>
+                        }
+                    </button>
+                    @if (!string.IsNullOrEmpty(_selectedCapturePath) && _selectedCapturePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase))
+                    {
+                        @if (!_isReplaying)
+                        {
+                            <button class="btn btn-sm btn-success py-0" @onclick="StartReplay" disabled="@(radio.Recorder.IsRecording || _isLoadingCapture)">
+                                &#9654; Play Replay
+                            </button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-sm btn-warning py-0" @onclick="StopReplay">
+                                &#9632; Stop Replay
+                            </button>
+                        }
+                    }
+                </div>
+                <button class="btn btn-sm btn-outline-danger py-0" @onclick="DeleteSelectedCapture" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
+                    Delete
                 </button>
             </div>
 
             <div class="dso-form-row mb-0">
                 <label>Upload .sub/.cs8:</label>
-                <InputFile OnChange="OnFileUploaded" accept=".sub,.cs8,.iq" class="form-control form-control-sm bg-dark text-light border-secondary" style="flex: 1;" />
+                <InputFile OnChange="OnFileUploaded" accept=".sub,.cs8,.iq" class="form-control form-control-sm bg-dark text-light border-secondary" style="flex: 1;" disabled="@(_isReplaying || radio.Recorder.IsRecording)" />
             </div>
         </div>
     </div>
@@ -448,7 +531,7 @@
 
     private string _captureFileName = "";
     private string _selectedCapturePath = "";
-    private List<string> _savedCaptures = new();
+    private List<SavedCaptureInfo> _savedCaptures = new();
     private string _statusBanner = "";
 
     private DsoFrameResult? _currentFrame;
@@ -562,6 +645,13 @@
     private bool _autoFreezeOnDecode = true;
     private bool _showDigitalOverlay = true;
     private bool _showFullCaptureOverview = false;
+
+    private CaptureRecordingMode _recordingMode = CaptureRecordingMode.FullRaw;
+    private bool _isReplaying = false;
+    private bool _isLoadingCapture = false;
+    private CancellationTokenSource? _replayCts;
+    private System.Threading.Timer? _recordingTimer;
+    private bool _isRendering = false;
 
     protected override void OnInitialized()
     {
@@ -750,14 +840,32 @@
         _isStreaming = true;
         _cts = new CancellationTokenSource();
 
+        // Ensure live RF parameters and DSO decimation are restored
+        await radio.SetFrequencyAsync(Freq);
+        await radio.SetSampleRateAsync(SampRate >= 2.0 ? SampRate : 8.0);
+        if (radio.DsoSettings.DecimationFactor <= 1 && radio.SampleRateMHz >= 4.0)
+        {
+            radio.DsoSettings.DecimationFactor = 16;
+        }
+
         try
         {
-            await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 1_000_000))
+            await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 500_000))
             {
-                UpdateFrame(frame);
-                await InvokeAsync(StateHasChanged);
+                if (_isRendering) continue;
+                _isRendering = true;
+                try
+                {
+                    UpdateFrame(frame);
+                    await InvokeAsync(StateHasChanged);
+                }
+                finally
+                {
+                    _isRendering = false;
+                }
 
-                if (_autoFreezeOnDecode && frame.Analysis.DecodedPackets.Count > 0)
+                // When actively recording, don't abort streaming on decode — record the entire session!
+                if (!radio.Recorder.IsRecording && _autoFreezeOnDecode && frame.Analysis.DecodedPackets.Count > 0)
                 {
                     _statusBanner = $"Auto-froze on decoded packet: {frame.Analysis.DecodedPackets[0].ProtocolName} ({frame.Analysis.DecodedPackets[0].Hex})";
                     break;
@@ -774,16 +882,140 @@
         }
     }
 
-    private void StopStreaming()
+    private async Task StopStreaming()
     {
+        if (radio.Recorder.IsRecording)
+        {
+            await StopRecording();
+        }
         _cts?.Cancel();
+    }
+
+    private async Task StartRecording()
+    {
+        if (radio.Recorder.IsRecording) return;
+        try
+        {
+            string path = await radio.StartRecordingAsync(_recordingMode, _captureFileName);
+            _statusBanner = $"Recording ({_recordingMode}) started: {Path.GetFileName(path)}";
+            _recordingTimer?.Dispose();
+            _recordingTimer = new System.Threading.Timer(_ => InvokeAsync(StateHasChanged), null, 500, 500);
+
+            if (!_isStreaming)
+            {
+                _ = StartStreaming();
+            }
+        }
+        catch (Exception ex)
+        {
+            _statusBanner = $"Failed to start recording: {ex.Message}";
+        }
+    }
+
+    private async Task StopRecording()
+    {
+        if (!radio.Recorder.IsRecording) return;
+        try
+        {
+            _recordingTimer?.Dispose();
+            _recordingTimer = null;
+
+            string filePath = radio.Recorder.CurrentFilePath ?? string.Empty;
+            var meta = await radio.StopRecordingAsync();
+            RefreshSavedCapturesList();
+            if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+            {
+                _selectedCapturePath = filePath;
+            }
+            _statusBanner = $"Recorded {meta.FileName} ({meta.SampleCount:N0} samples, {meta.DurationMs:F0} ms, {meta.SampleRateMHz} MSPS).";
+        }
+        catch (Exception ex)
+        {
+            _statusBanner = $"Error stopping recording: {ex.Message}";
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task DiscardRecording()
+    {
+        if (!radio.Recorder.IsRecording) return;
+        _recordingTimer?.Dispose();
+        _recordingTimer = null;
+        await radio.CancelAndDiscardRecordingAsync();
+        _statusBanner = "Recording discarded and file deleted.";
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task StartReplay()
+    {
+        if (string.IsNullOrEmpty(_selectedCapturePath) || !File.Exists(_selectedCapturePath))
+            return;
+
+        if (_isStreaming)
+        {
+            _cts?.Cancel();
+            await Task.Delay(50);
+        }
+
+        _isReplaying = true;
+        _replayCts = new CancellationTokenSource();
+        string filename = Path.GetFileName(_selectedCapturePath);
+        _statusBanner = $"Replaying {filename}...";
+
+        try
+        {
+            await foreach (var frame in radio.StreamFileReplayAsync(_selectedCapturePath, _replayCts.Token))
+            {
+                if (_isRendering) continue;
+                _isRendering = true;
+                try
+                {
+                    UpdateFrame(frame);
+                    await InvokeAsync(StateHasChanged);
+                }
+                finally
+                {
+                    _isRendering = false;
+                }
+            }
+            _statusBanner = $"Finished replaying {filename}.";
+        }
+        catch (OperationCanceledException)
+        {
+            _statusBanner = $"Replay of {filename} stopped.";
+        }
+        catch (Exception ex)
+        {
+            _statusBanner = $"Error during replay: {ex.Message}";
+        }
+        finally
+        {
+            _isReplaying = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void StopReplay()
+    {
+        _replayCts?.Cancel();
+    }
+
+    private void DeleteSelectedCapture()
+    {
+        if (string.IsNullOrEmpty(_selectedCapturePath)) return;
+        string filename = Path.GetFileName(_selectedCapturePath);
+        CaptureManager.DeleteCapture(_selectedCapturePath);
+        RefreshSavedCapturesList();
+        _statusBanner = $"Deleted capture {filename}.";
     }
 
     private void RefreshSavedCapturesList()
     {
-        _savedCaptures = CaptureManager.ListSavedCaptures();
-        if (string.IsNullOrEmpty(_selectedCapturePath) && _savedCaptures.Count > 0)
-            _selectedCapturePath = _savedCaptures[0];
+        _savedCaptures = CaptureManager.ListSavedCapturesDetailed();
+        if ((string.IsNullOrEmpty(_selectedCapturePath) || !_savedCaptures.Any(c => c.FilePath == _selectedCapturePath)) && _savedCaptures.Count > 0)
+        {
+            _selectedCapturePath = _savedCaptures[0].FilePath;
+        }
     }
 
     private void SaveRawCs8Capture()
@@ -852,39 +1084,76 @@
         _statusBanner = $"Replayed {pkt.ProtocolName} ({pkt.Hex}).";
     }
 
-    private void LoadSelectedCapture()
+    private async Task LoadSelectedCaptureAsync()
     {
-        if (string.IsNullOrEmpty(_selectedCapturePath) || !File.Exists(_selectedCapturePath))
+        if (string.IsNullOrEmpty(_selectedCapturePath) || !File.Exists(_selectedCapturePath) || _isLoadingCapture)
             return;
 
-        LoadFileFromDisk(_selectedCapturePath);
+        _isLoadingCapture = true;
+        string fileName = Path.GetFileName(_selectedCapturePath);
+        _statusBanner = $"Loading and analyzing {fileName}...";
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            await Task.Yield();
+            await LoadFileFromDiskAsync(_selectedCapturePath);
+        }
+        catch (Exception ex)
+        {
+            _statusBanner = $"Error loading {fileName}: {ex.Message}";
+        }
+        finally
+        {
+            _isLoadingCapture = false;
+            await InvokeAsync(StateHasChanged);
+        }
     }
 
-    private void LoadFileFromDisk(string path)
+    private async Task LoadFileFromDiskAsync(string path)
     {
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".sub")
         {
-            var sub = CaptureManager.ImportFlipperSubFile(path);
+            var sub = await Task.Run(() => CaptureManager.ImportFlipperSubFile(path));
             Freq = sub.FrequencyMHz;
             radio.CenterFrequencyMHz = sub.FrequencyMHz;
-            UpdateFrame(radio.InjectSyntheticBurst(
+            var frame = await Task.Run(() => radio.InjectSyntheticBurst(
                 sub.AlternatingTimingsUs,
                 label: $"Flipper .sub ({Path.GetFileName(path)})",
                 carrierOffsetKHz: _simOffsetKHz,
                 noiseStdDev: _simNoiseStd,
                 repeats: 2));
+            UpdateFrame(frame);
             _statusBanner = $"Imported Flipper Zero file {Path.GetFileName(path)} ({sub.FrequencyMHz:F2} MHz, {sub.AlternatingTimingsUs.Length} pulses).";
         }
         else
         {
-            var (rawBytes, meta) = CaptureManager.LoadRawIqCapture(path);
+            var (rawBytes, meta) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path));
             Freq = meta.CenterFrequencyMHz;
-            SampRate = meta.SampleRateMHz;
-            radio.CenterFrequencyMHz = meta.CenterFrequencyMHz;
-            radio.SampleRateMHz = meta.SampleRateMHz;
-            UpdateFrame(radio.LoadAndProcessRawBuffer(rawBytes, $"File: {meta.FileName}"));
-            _statusBanner = $"Loaded raw I/Q capture {meta.FileName} ({meta.SampleCount:N0} samples @ {meta.SampleRateMHz} MSPS).";
+
+            var fileSettings = new DsoSettings
+            {
+                CenterFrequencyMHz = meta.CenterFrequencyMHz,
+                SampleRateMHz = meta.SampleRateMHz,
+                DecimationFactor = meta.SampleRateMHz <= 1.0 ? 1 : 16,
+                EnableNarrowbandFirFilter = radio.DsoSettings.EnableNarrowbandFirFilter,
+                ChannelBandwidthKHz = radio.DsoSettings.ChannelBandwidthKHz,
+                FrequencyOffsetKHz = radio.DsoSettings.FrequencyOffsetKHz,
+                TriggerMode = radio.DsoSettings.TriggerMode,
+                UseManualTrigger = radio.DsoSettings.UseManualTrigger,
+                ManualTriggerDb = radio.DsoSettings.ManualTriggerDb,
+                HysteresisDb = radio.DsoSettings.HysteresisDb,
+                MinPulseWidthUs = radio.DsoSettings.MinPulseWidthUs,
+                ZoomWindowMs = radio.DsoSettings.ZoomWindowMs,
+                FftPeakHold = radio.DsoSettings.FftPeakHold,
+                ChartPointCount = radio.DsoSettings.ChartPointCount
+            };
+
+            var frame = await Task.Run(() => radio.LoadAndProcessRawBuffer(rawBytes, $"File: {meta.FileName}", fileSettings));
+            UpdateFrame(frame);
+
+            _statusBanner = $"Loaded raw I/Q capture {meta.FileName} ({rawBytes.Length / 2:N0} samples @ {meta.SampleRateMHz} MSPS).";
         }
     }
 
@@ -901,11 +1170,14 @@
 
         RefreshSavedCapturesList();
         _selectedCapturePath = targetPath;
-        LoadFileFromDisk(targetPath);
+        await LoadFileFromDiskAsync(targetPath);
     }
 
     public void Dispose()
     {
+        _recordingTimer?.Dispose();
+        _replayCts?.Cancel();
+        _replayCts?.Dispose();
         _cts?.Cancel();
         _cts?.Dispose();
     }
