@@ -22,7 +22,7 @@ namespace RadioSignal.Dsp
         public double MinPulseWidthUs { get; set; } = 80.0;
         public double ZoomWindowMs { get; set; } = 30.0;
         public bool FftPeakHold { get; set; } = true;
-        public int ChartPointCount { get; set; } = 1200;
+        public int ChartPointCount { get; set; } = 600;
 
         public double EffectiveDecimatedSampleRateKHz =>
             Math.Round((SampleRateMHz * 1000.0) / Math.Max(1, DecimationFactor), 2);
@@ -41,6 +41,7 @@ namespace RadioSignal.Dsp
         public double ProcessingTimeMs { get; init; }
         public ChartData[] WidebandSpectrum { get; init; } = Array.Empty<ChartData>();
         public ChartData[] FilteredSpectrum { get; init; } = Array.Empty<ChartData>();
+        public byte[] DecimatedIqBytes { get; init; } = Array.Empty<byte>();
         public SlicerResult Slicer { get; init; } = new();
         public BurstAnalysisSummary Analysis { get; init; } = new();
     }
@@ -65,7 +66,8 @@ namespace RadioSignal.Dsp
         public DsoFrameResult ProcessFrame(
             ReadOnlySpan<byte> rawIqBytes,
             DsoSettings settings,
-            string sourceLabel = "Live HackRF")
+            string sourceLabel = "Live HackRF",
+            bool captureDecimatedIq = false)
         {
             var sw = Stopwatch.StartNew();
             int sampleCount = rawIqBytes.Length / 2;
@@ -167,6 +169,22 @@ namespace RadioSignal.Dsp
                     ? _decoder.Analyze(slicerResult.Pulses)
                     : new BurstAnalysisSummary { TotalPulses = slicerResult.Pulses.Length, EncodingGuess = "Waiting for signal..." };
 
+                // 8. Convert Decimated Complex Channel to interleaved signed 8-bit I/Q bytes (only when requested for recording)
+                byte[] decimatedIqBytes = Array.Empty<byte>();
+                if (captureDecimatedIq && decimatedCount > 0)
+                {
+                    decimatedIqBytes = new byte[decimatedCount * 2];
+                    for (int i = 0; i < decimatedCount; i++)
+                    {
+                        float r = decimatedComplex[i].Real;
+                        float im = decimatedComplex[i].Imag;
+                        int ir = (int)(r >= 0 ? r + 0.5f : r - 0.5f);
+                        int ii = (int)(im >= 0 ? im + 0.5f : im - 0.5f);
+                        decimatedIqBytes[2 * i] = unchecked((byte)(sbyte)Math.Clamp(ir, -127, 127));
+                        decimatedIqBytes[2 * i + 1] = unchecked((byte)(sbyte)Math.Clamp(ii, -127, 127));
+                    }
+                }
+
                 sw.Stop();
                 return new DsoFrameResult
                 {
@@ -178,6 +196,7 @@ namespace RadioSignal.Dsp
                     ProcessingTimeMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2),
                     WidebandSpectrum = widebandSpectrum,
                     FilteredSpectrum = filteredSpectrum,
+                    DecimatedIqBytes = decimatedIqBytes,
                     Slicer = slicerResult,
                     Analysis = analysis
                 };

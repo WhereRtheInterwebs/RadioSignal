@@ -335,25 +335,37 @@ namespace RadioSignal.Dsp
                 }
             }
 
-            int numBlocks = Math.Clamp(len / 128, 16, 128);
+            int numBlocks = Math.Clamp(len / 128, 16, 64);
             int blockLen = len / numBlocks;
+            int sortLen = Math.Min(blockLen, 256);
 
             var blockLow = ArrayPool<float>.Shared.Rent(numBlocks);
             var blockMedians = ArrayPool<float>.Shared.Rent(numBlocks);
             var blockP92 = ArrayPool<float>.Shared.Rent(numBlocks);
-            var scratch = ArrayPool<float>.Shared.Rent(blockLen);
+            var scratch = ArrayPool<float>.Shared.Rent(sortLen);
 
             try
             {
                 for (int b = 0; b < numBlocks; b++)
                 {
                     int start = b * blockLen;
-                    dbValues.Slice(start, blockLen).CopyTo(scratch.AsSpan(0, blockLen));
-                    Array.Sort(scratch, 0, blockLen);
+                    if (sortLen == blockLen)
+                    {
+                        dbValues.Slice(start, blockLen).CopyTo(scratch.AsSpan(0, blockLen));
+                    }
+                    else
+                    {
+                        double step = (double)blockLen / sortLen;
+                        for (int k = 0; k < sortLen; k++)
+                        {
+                            scratch[k] = dbValues[start + (int)(k * step)];
+                        }
+                    }
+                    Array.Sort(scratch, 0, sortLen);
 
-                    blockLow[b] = scratch[(int)(blockLen * 0.15)];
-                    blockMedians[b] = scratch[blockLen / 2];
-                    blockP92[b] = scratch[(int)(blockLen * 0.92)];
+                    blockLow[b] = scratch[(int)(sortLen * 0.15)];
+                    blockMedians[b] = scratch[sortLen / 2];
+                    blockP92[b] = scratch[(int)(sortLen * 0.92)];
                 }
 
                 Array.Sort(blockLow, 0, numBlocks);

@@ -120,6 +120,7 @@ namespace RadioSignal
 
         public byte[] RawBuffer { get; private set; } = Array.Empty<byte>();
         private Complex[] iqSamples = Array.Empty<Complex>();
+        public RawCaptureRecorder Recorder { get; } = new();
 
         public RadioPipeline(double StartingFreqMHz)
         {
@@ -199,11 +200,12 @@ namespace RadioSignal
         /// <summary>
         /// Loads any raw I/Q buffer into the oscilloscope memory and runs it through the full DSP + Decoder pipeline.
         /// </summary>
-        public DsoFrameResult LoadAndProcessRawBuffer(byte[] rawIqBytes, string sourceLabel)
+        public DsoFrameResult LoadAndProcessRawBuffer(byte[] rawIqBytes, string sourceLabel, DsoSettings? settingsOverride = null)
         {
             RawBuffer = rawIqBytes;
             LastCaptureSourceLabel = sourceLabel;
-            LatestFrame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, sourceLabel);
+            var settings = settingsOverride ?? DsoSettings;
+            LatestFrame = FrameProcessor.ProcessFrame(RawBuffer, settings, sourceLabel);
             if (LatestFrame.Slicer.Triggered || LatestFrame.Analysis.DecodedPackets.Count > 0)
             {
                 LastTriggeredFrame = LatestFrame;
@@ -283,16 +285,25 @@ namespace RadioSignal
                         // IMPORTANT: NetHackrf's HackRFStream.Read(byte[], int, int) blocks until all `count` bytes
                         // are copied into RawBuffer, and then hardcoded-returns 0!
                         // Run on background thread so Blazor UI & SignalR render loop are never blocked.
+                        bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
                         var frame = await Task.Run(() =>
                         {
                             rxStream.Read(RawBuffer, 0, RawBuffer.Length);
-                            return FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF");
+                            return FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF", captureDecimatedIq: recordDecimated);
                         }, cancellationToken);
 
                         if (cancellationToken.IsCancellationRequested)
                             break;
 
                         LastCaptureSourceLabel = "Live HackRF";
+
+                        if (Recorder.IsRecording)
+                        {
+                            if (Recorder.Mode == CaptureRecordingMode.FullRaw)
+                                Recorder.WriteChunk(RawBuffer);
+                            else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
+                                Recorder.WriteChunk(frame.DecimatedIqBytes);
+                        }
 
                         if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
                         {
@@ -325,7 +336,7 @@ namespace RadioSignal
                     int frameCounter = 0;
                     while (!cancellationToken.IsCancellationRequested)
                     {
-                        await Task.Delay(250, cancellationToken);
+                        await Task.Delay(75, cancellationToken);
                         frameCounter++;
 
                         int[] timings = (frameCounter % 2 == 0)
@@ -342,7 +353,17 @@ namespace RadioSignal
                             repeats: 3);
 
                         LastCaptureSourceLabel = $"Simulated ({proto})";
-                        var frame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, LastCaptureSourceLabel);
+                        bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
+                        var frame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, LastCaptureSourceLabel, captureDecimatedIq: recordDecimated);
+
+                        if (Recorder.IsRecording)
+                        {
+                            if (Recorder.Mode == CaptureRecordingMode.FullRaw)
+                                Recorder.WriteChunk(RawBuffer);
+                            else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
+                                Recorder.WriteChunk(frame.DecimatedIqBytes);
+                        }
+
                         LatestFrame = frame;
                         LastTriggeredFrame = frame;
                         LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
@@ -356,6 +377,125 @@ namespace RadioSignal
             finally
             {
                 TxRxLock.Release();
+            }
+        }
+
+        public async Task<string> StartRecordingAsync(CaptureRecordingMode mode, string? customName = null)
+        {
+            double targetRate = mode == CaptureRecordingMode.FullRaw
+                ? SampleRateMHz
+                : DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0;
+
+            string filePath = CaptureManager.GenerateCaptureFilePath(
+                CenterFrequencyMHz,
+                targetRate,
+                customName,
+                extension: ".cs8");
+
+            await Recorder.StartRecordingAsync(filePath, mode, CenterFrequencyMHz, targetRate);
+            return filePath;
+        }
+
+        public Task<CaptureMetadata> StopRecordingAsync()
+        {
+            return Recorder.StopRecordingAsync();
+        }
+
+        public Task CancelAndDiscardRecordingAsync()
+        {
+            return Recorder.CancelAndDiscardAsync();
+        }
+
+        /// <summary>
+        /// Reads a saved .cs8 raw I/Q file sequentially in frames and streams them through the DSO FrameProcessor,
+        /// pacing playback in simulated real-time (or accelerated) for offline oscilloscope inspection and protocol decoding.
+        /// </summary>
+        public async IAsyncEnumerable<DsoFrameResult> StreamFileReplayAsync(
+            string filePath,
+            [EnumeratorCancellation] CancellationToken cancellationToken,
+            double playbackSpeed = 1.0,
+            int samplesPerFrame = 1_000_000)
+        {
+            if (!File.Exists(filePath))
+                yield break;
+
+            var meta = CaptureManager.TryLoadMetadata(filePath);
+            double fileSampleRateMHz = meta?.SampleRateMHz ?? SampleRateMHz;
+            double fileCenterFreqMHz = meta?.CenterFrequencyMHz ?? CenterFrequencyMHz;
+
+            // Target ~70 ms of RF data per frame for smooth 14-16 FPS paced playback unless custom frame size requested
+            int effectiveSamples = (samplesPerFrame <= 0 || samplesPerFrame == 1_000_000)
+                ? Math.Clamp((int)Math.Round(fileSampleRateMHz * 1_000_000 * 0.07), 16384, 500_000)
+                : samplesPerFrame;
+
+            int byteLen = effectiveSamples * 2;
+            byte[] frameBuffer = new byte[byteLen];
+
+            // Replay-specific DSP settings so singleton settings and live RF parameters are NEVER corrupted
+            var replaySettings = new DsoSettings
+            {
+                CenterFrequencyMHz = fileCenterFreqMHz,
+                SampleRateMHz = fileSampleRateMHz,
+                DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : Math.Clamp(DsoSettings.DecimationFactor, 1, 32),
+                EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
+                ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
+                FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
+                TriggerMode = DsoSettings.TriggerMode,
+                UseManualTrigger = DsoSettings.UseManualTrigger,
+                ManualTriggerDb = DsoSettings.ManualTriggerDb,
+                HysteresisDb = DsoSettings.HysteresisDb,
+                MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
+                ZoomWindowMs = DsoSettings.ZoomWindowMs,
+                FftPeakHold = DsoSettings.FftPeakHold,
+                ChartPointCount = DsoSettings.ChartPointCount
+            };
+
+            await using var fs = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 128 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+            double frameDurationMs = (effectiveSamples / (fileSampleRateMHz * 1_000_000.0)) * 1000.0;
+            int delayMs = Math.Max(5, (int)(frameDurationMs / Math.Max(0.1, playbackSpeed)));
+
+            int frameNumber = 0;
+            string baseName = Path.GetFileName(filePath);
+
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                int totalRead = 0;
+                while (totalRead < byteLen)
+                {
+                    int bytesRead = await fs.ReadAsync(frameBuffer.AsMemory(totalRead, byteLen - totalRead), cancellationToken);
+                    if (bytesRead <= 0) break;
+                    totalRead += bytesRead;
+                }
+
+                if (totalRead == 0) break; // End of file reached
+
+                frameNumber++;
+                byte[] chunk = totalRead == byteLen ? frameBuffer : frameBuffer[..totalRead];
+                RawBuffer = chunk;
+                LastCaptureSourceLabel = $"Replay: {baseName} (#{frameNumber})";
+
+                var frame = FrameProcessor.ProcessFrame(chunk, replaySettings, LastCaptureSourceLabel);
+                LatestFrame = frame;
+
+                if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
+                {
+                    LastTriggeredFrame = frame;
+                    LastTriggeredRawBuffer = (byte[])chunk.Clone();
+                }
+
+                yield return frame;
+
+                if (delayMs > 0)
+                {
+                    await Task.Delay(delayMs, cancellationToken);
+                }
             }
         }
         #endregion
@@ -570,6 +710,13 @@ namespace RadioSignal
             }
         }
 
-        public void Dispose() => device?.Dispose();
+        public void Dispose()
+        {
+            if (Recorder.IsRecording)
+            {
+                try { Recorder.CancelAndDiscardAsync().GetAwaiter().GetResult(); } catch { }
+            }
+            device?.Dispose();
+        }
     }
 }
