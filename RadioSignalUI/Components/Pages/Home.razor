@@ -103,11 +103,11 @@ Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
 
         try
         {
-            await foreach (byte[]? iqSamples in radio.GetRawIqStreamAsync(_cts.Token))
+            await foreach (byte[]? iqSamples in radio.GetRawIqStreamAsync(_cts.Token, 3_000_000))
             {
                 _spectrumData = radio
                     .UseSignal(1)
-                    .ApplyFFTBandpass2(0.1, 315)
+                    //.ApplyFFTBandpass2(0.1, 433.92)
                     .DecimateNoFilter(200)
                     .ApplyComplexNoiseGate(30)
                     .UseFft(1)

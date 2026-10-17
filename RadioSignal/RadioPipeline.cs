@@ -322,13 +322,13 @@ namespace RadioSignal
             return this;
         }
 
-        public async IAsyncEnumerable<byte[]> GetRawIqStreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<byte[]> GetRawIqStreamAsync([EnumeratorCancellation] CancellationToken cancellationToken, long buffer_size = 1_000_000)
         {
             try
             {
                 await TxRxLock.WaitAsync(cancellationToken);
 
-                long bufferSize = 1_000_000 * 2;//(long)(SampleRateMHz * 1e6 * 2); //NumSamples * 2;
+                long bufferSize = buffer_size * 2;//(long)(SampleRateMHz * 1e6 * 2); //NumSamples * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
                 using var rxStream = device.StartRX();
