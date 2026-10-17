@@ -1,0 +1,549 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using RadioSignal.Models;
+
+namespace RadioSignal.Dsp
+{
+    public enum TriggerMode
+    {
+        Auto,
+        Normal,
+        Single
+    }
+
+    /// <summary>
+    /// Represents a single high or low pulse interval extracted by the hysteresis slicer at full decimated sample resolution.
+    /// </summary>
+    public readonly record struct PulseSymbol(
+        bool IsHigh,
+        double DurationUs,
+        double StartTimeMs,
+        double EndTimeMs,
+        int SampleCount);
+
+    /// <summary>
+    /// Complete result of slicing &amp; oscilloscope triggering on a capture buffer.
+    /// </summary>
+    public sealed class SlicerResult
+    {
+        public bool Triggered { get; init; }
+        public double NoiseFloorDb { get; init; }
+        public double PeakPowerDb { get; init; }
+        public double SnrDb => Math.Max(0, Math.Round(PeakPowerDb - NoiseFloorDb, 1));
+        public double HighThresholdDb { get; init; }
+        public double LowThresholdDb { get; init; }
+        public double BurstStartMs { get; init; }
+        public double BurstEndMs { get; init; }
+        public double EffectiveSampleRateHz { get; init; }
+
+        /// <summary>
+        /// Peak-preserving decimated envelope of the entire capture buffer (for overview chart).
+        /// </summary>
+        public ChartData[] FullCaptureEnvelope { get; init; } = Array.Empty<ChartData>();
+
+        /// <summary>
+        /// High-resolution envelope of the isolated/triggered burst window (locked onto the code).
+        /// </summary>
+        public ChartData[] BurstWindowEnvelope { get; init; } = Array.Empty<ChartData>();
+
+        /// <summary>
+        /// Clean digital logic trace (High/Low levels mapped onto dB axis) synchronized with BurstWindowEnvelope.
+        /// </summary>
+        public ChartData[] DigitalSlicerTrace { get; init; } = Array.Empty<ChartData>();
+
+        /// <summary>
+        /// Full-resolution pulse and gap durations extracted from the decimated envelope.
+        /// </summary>
+        public PulseSymbol[] Pulses { get; init; } = Array.Empty<PulseSymbol>();
+    }
+
+    /// <summary>
+    /// High-resolution Envelope Detector, Oscilloscope Trigger, Burst Isolator, and Schmitt-Trigger Hysteresis Slicer.
+    /// </summary>
+    public sealed class EnvelopeSlicer
+    {
+        /// <summary>
+        /// Processes pre-computed decimated envelope power (dB) or complex samples into isolated bursts,
+        /// Schmitt-trigger sliced digital pulses, and high-resolution oscilloscope chart traces.
+        /// </summary>
+        public SlicerResult ProcessEnvelopeDb(
+            ReadOnlySpan<float> rawPowerDb,
+            double effectiveSampleRateHz,
+            double? manualTriggerDb = null,
+            double hysteresisDb = 2.5,
+            double minPulseUs = 80.0,
+            double preTriggerMs = 1.5,
+            double zoomWindowMs = 30.0,
+            int chartPoints = 1200)
+        {
+            int n = rawPowerDb.Length;
+            if (n == 0 || effectiveSampleRateHz <= 0)
+            {
+                return new SlicerResult { EffectiveSampleRateHz = effectiveSampleRateHz };
+            }
+
+            var smoothedDb = ArrayPool<float>.Shared.Rent(n);
+            try
+            {
+                // 1. Apply a short matched moving-average filter (~24 µs) to smooth carrier/noise ripple while keeping 300µs pulse edges sharp
+                int smoothWindow = Math.Clamp((int)Math.Round(effectiveSampleRateHz * 24e-6), 1, 20);
+                if (smoothWindow <= 1)
+                {
+                    rawPowerDb.CopyTo(smoothedDb);
+                }
+                else
+                {
+                    double runningSum = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        runningSum += rawPowerDb[i];
+                        if (i >= smoothWindow)
+                            runningSum -= rawPowerDb[i - smoothWindow];
+                        int count = Math.Min(i + 1, smoothWindow);
+                        smoothedDb[i] = (float)(runningSum / count);
+                    }
+                }
+
+                // 2. Measure Noise Floor, Noise Ripple (Spread), and Sustained Signal Peak
+                var (noiseFloorDb, noiseCeilingDb, peakPowerDb, maxSampleIdx) = AnalyzeEnvelopeStatistics(smoothedDb.AsSpan(0, n));
+                double snrDb = Math.Max(0.0, peakPowerDb - noiseFloorDb);
+                double noiseRippleDb = Math.Max(0.8, noiseCeilingDb - noiseFloorDb);
+
+                // 3. Determine whether a real signal burst is present above the noise ceiling
+                bool signalPresent = manualTriggerDb.HasValue
+                    ? peakPowerDb >= manualTriggerDb.Value
+                    : (snrDb >= Math.Max(4.5, noiseRippleDb * 2.2) && (peakPowerDb - noiseCeilingDb) >= 2.2);
+
+                double highThresholdDb;
+                double lowThresholdDb;
+
+                if (manualTriggerDb.HasValue)
+                {
+                    highThresholdDb = manualTriggerDb.Value;
+                    lowThresholdDb = highThresholdDb - Math.Clamp(hysteresisDb, 0.5, 12.0);
+                }
+                else if (signalPresent)
+                {
+                    // Place Schmitt trigger symmetrically around 48% of SNR between noiseFloorDb and sustained pulsePeakDb.
+                    // This gives equal ~12-15 dB headroom against both pulse amplitude droop AND noise floor bounce,
+                    // while keeping rising and falling edge timing symmetric (zero duty-cycle stretch).
+                    double centerDb = noiseFloorDb + snrDb * 0.48;
+                    double halfHyst = Math.Clamp(snrDb * 0.08, 1.2, 2.5);
+                    highThresholdDb = centerDb + halfHyst;
+                    lowThresholdDb = centerDb - halfHyst;
+
+                    // Ensure HighThreshold is always safely above the noise grass ceiling
+                    if (highThresholdDb < noiseCeilingDb + 1.5)
+                        highThresholdDb = noiseCeilingDb + 1.5;
+                    if (lowThresholdDb < noiseFloorDb + 1.0)
+                        lowThresholdDb = noiseFloorDb + 1.0;
+                }
+                else
+                {
+                    // Pure noise: park threshold safely above the noise ceiling so noise never false-triggers
+                    highThresholdDb = Math.Max(noiseFloorDb + 6.0, noiseCeilingDb + 3.0);
+                    lowThresholdDb = highThresholdDb - 2.0;
+                }
+
+                // 4. Run Schmitt-Trigger Slicer with glitch rejection at full decimated sample resolution
+                int minGlitchSamples = Math.Max(1, (int)Math.Round((minPulseUs * 1e-6) * effectiveSampleRateHz));
+                var digitalState = ArrayPool<bool>.Shared.Rent(n);
+                try
+                {
+                    bool state = false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float val = smoothedDb[i];
+                        if (!state && val >= highThresholdDb)
+                            state = true;
+                        else if (state && val <= lowThresholdDb)
+                            state = false;
+
+                        digitalState[i] = state;
+                    }
+
+                    // Glitch suppression pass: remove any state blips shorter than minGlitchSamples
+                    SuppressGlitches(digitalState.AsSpan(0, n), minGlitchSamples);
+
+                    // 5. Find the first and last sliced HIGH pulse in the capture
+                    int firstHighIdx = -1;
+                    int lastHighIdx = -1;
+                    int highPulseCount = 0;
+                    bool prevHigh = false;
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        bool isH = digitalState[i];
+                        if (isH)
+                        {
+                            if (firstHighIdx < 0)
+                                firstHighIdx = i;
+                            lastHighIdx = i;
+                            if (!prevHigh)
+                                highPulseCount++;
+                        }
+                        prevHigh = isH;
+                    }
+
+                    bool triggered = signalPresent &&
+                                     firstHighIdx >= 0 &&
+                                     highPulseCount >= 4 &&
+                                     (lastHighIdx - firstHighIdx) >= minGlitchSamples * 3;
+
+                    int preTriggerSamples = (int)Math.Round((preTriggerMs * 1e-3) * effectiveSampleRateHz);
+                    int zoomSamples = Math.Max(256, (int)Math.Round((zoomWindowMs * 1e-3) * effectiveSampleRateHz));
+
+                    int burstStartIdx;
+                    int burstEndIdx;
+
+                    if (firstHighIdx >= 0)
+                    {
+                        // Lock zoom window onto the first rising edge!
+                        burstStartIdx = Math.Max(0, firstHighIdx - preTriggerSamples);
+                        burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
+                    }
+                    else
+                    {
+                        // Even when not triggered, zoom into a 30ms window around the highest peak so the chart is ALWAYS high-resolution!
+                        burstStartIdx = Math.Clamp(maxSampleIdx - preTriggerSamples, 0, Math.Max(0, n - zoomSamples));
+                        burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
+                    }
+
+                    // 6. Extract High-Resolution PulseSymbols across the full buffer (0..n-1) so leading/trailing silence is preserved
+                    // and the decoder can distinguish true packet boundaries from buffer-edge truncations.
+                    var pulses = (firstHighIdx >= 0 && highPulseCount >= 4)
+                        ? ExtractPulses(
+                            digitalState.AsSpan(0, n),
+                            0,
+                            n - 1,
+                            effectiveSampleRateHz)
+                        : Array.Empty<PulseSymbol>();
+
+                    // 7. Build High-Resolution ChartData for Full Capture and Zoomed Burst Window
+                    var fullChart = BuildPeakPreservingChart(
+                        smoothedDb.AsSpan(0, n),
+                        0,
+                        n - 1,
+                        effectiveSampleRateHz,
+                        Math.Min(chartPoints, 800));
+
+                    var burstChart = BuildPeakPreservingChart(
+                        smoothedDb.AsSpan(0, n),
+                        burstStartIdx,
+                        burstEndIdx,
+                        effectiveSampleRateHz,
+                        chartPoints);
+
+                    // Map Digital Slicer Trace from NoiseFloorDb (LOW = 0) to PeakPowerDb (HIGH = 1)
+                    // so it aligns visually from the bottom to the top of the analog pulses!
+                    var digitalTrace = BuildDigitalTraceChart(
+                        digitalState.AsSpan(0, n),
+                        burstStartIdx,
+                        burstEndIdx,
+                        effectiveSampleRateHz,
+                        lowLevelDb: noiseFloorDb,
+                        highLevelDb: Math.Max(highThresholdDb + 2.0, peakPowerDb),
+                        maxPoints: chartPoints);
+
+                    return new SlicerResult
+                    {
+                        Triggered = triggered,
+                        NoiseFloorDb = Math.Round(noiseFloorDb, 1),
+                        PeakPowerDb = Math.Round(peakPowerDb, 1),
+                        HighThresholdDb = Math.Round(highThresholdDb, 1),
+                        LowThresholdDb = Math.Round(lowThresholdDb, 1),
+                        BurstStartMs = Math.Round(burstStartIdx * 1000.0 / effectiveSampleRateHz, 2),
+                        BurstEndMs = Math.Round(burstEndIdx * 1000.0 / effectiveSampleRateHz, 2),
+                        EffectiveSampleRateHz = effectiveSampleRateHz,
+                        FullCaptureEnvelope = fullChart,
+                        BurstWindowEnvelope = burstChart,
+                        DigitalSlicerTrace = digitalTrace,
+                        Pulses = pulses
+                    };
+                }
+                finally
+                {
+                    ArrayPool<bool>.Shared.Return(digitalState);
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(smoothedDb);
+            }
+        }
+
+        public SlicerResult Process(
+            ReadOnlySpan<ComplexF> decimatedSamples,
+            double effectiveSampleRateHz,
+            double? manualTriggerDb = null,
+            double hysteresisDb = 2.5,
+            double minPulseUs = 80.0,
+            double preTriggerMs = 1.5,
+            double maxBurstGapMs = 25.0,
+            int chartPoints = 1200)
+        {
+            int n = decimatedSamples.Length;
+            if (n == 0) return new SlicerResult { EffectiveSampleRateHz = effectiveSampleRateHz };
+
+            var powerDb = ArrayPool<float>.Shared.Rent(n);
+            try
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float magSq = decimatedSamples[i].MagnitudeSquared;
+                    powerDb[i] = 10f * MathF.Log10(magSq + 1e-6f) + 20f;
+                }
+
+                return ProcessEnvelopeDb(
+                    powerDb.AsSpan(0, n),
+                    effectiveSampleRateHz,
+                    manualTriggerDb,
+                    hysteresisDb,
+                    minPulseUs,
+                    preTriggerMs,
+                    zoomWindowMs: 30.0,
+                    chartPoints: chartPoints);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(powerDb);
+            }
+        }
+
+        /// <summary>
+        /// Analyzes the envelope distribution using CFAR (Constant False Alarm Rate) lower-tail statistics:
+        /// - NoiseFloorDb: Quiet background baseline (immune to bursts filling 95%+ of the capture buffer)
+        /// - NoiseCeilingDb: Top of background noise grass
+        /// - PeakPowerDb: Sustained flat-top height of the loudest pulses
+        /// </summary>
+        private static (double NoiseFloorDb, double NoiseCeilingDb, double PeakDb, int MaxSampleIdx) AnalyzeEnvelopeStatistics(
+            ReadOnlySpan<float> dbValues)
+        {
+            int len = dbValues.Length;
+            if (len < 32)
+                return (15.0, 17.0, 15.0, 0);
+
+            int maxIdx = 0;
+            float absMax = float.MinValue;
+            for (int i = 0; i < len; i++)
+            {
+                if (dbValues[i] > absMax)
+                {
+                    absMax = dbValues[i];
+                    maxIdx = i;
+                }
+            }
+
+            int numBlocks = Math.Clamp(len / 128, 16, 128);
+            int blockLen = len / numBlocks;
+
+            var blockLow = ArrayPool<float>.Shared.Rent(numBlocks);
+            var blockMedians = ArrayPool<float>.Shared.Rent(numBlocks);
+            var blockP92 = ArrayPool<float>.Shared.Rent(numBlocks);
+            var scratch = ArrayPool<float>.Shared.Rent(blockLen);
+
+            try
+            {
+                for (int b = 0; b < numBlocks; b++)
+                {
+                    int start = b * blockLen;
+                    dbValues.Slice(start, blockLen).CopyTo(scratch.AsSpan(0, blockLen));
+                    Array.Sort(scratch, 0, blockLen);
+
+                    blockLow[b] = scratch[(int)(blockLen * 0.15)];
+                    blockMedians[b] = scratch[blockLen / 2];
+                    blockP92[b] = scratch[(int)(blockLen * 0.92)];
+                }
+
+                Array.Sort(blockLow, 0, numBlocks);
+                Array.Sort(blockMedians, 0, numBlocks);
+                Array.Sort(blockP92, 0, numBlocks);
+
+                // Even when a continuous pulse train fills 95% of the buffer, every OOK block is OFF for >=25% of each bit,
+                // so the 25th percentile of block 15th-percentiles (or 15th percentile of block medians) is always true background noise.
+                double p05NoiseDb = blockLow[(int)(numBlocks * 0.05)];
+                double noiseFloorDb = Math.Min(
+                    blockMedians[(int)(numBlocks * 0.15)],
+                    blockLow[(int)(numBlocks * 0.35)]);
+
+                // Estimate noise grass ceiling from the uncontaminated lower noise tail plus quietest blocks
+                double lowerTailSpread = Math.Max(0.4, noiseFloorDb - p05NoiseDb);
+                double quietBlockP92 = blockP92[(int)(numBlocks * 0.08)];
+                double noiseCeilingDb = Math.Min(
+                    noiseFloorDb + Math.Clamp(lowerTailSpread * 2.8, 1.2, 3.8),
+                    Math.Max(noiseFloorDb + 1.2, quietBlockP92));
+
+                // Sustained pulse top is the highest block's 92nd percentile (or near absMax if short burst)
+                double pulsePeakDb = Math.Max(blockP92[numBlocks - 1], absMax - 0.8);
+
+                return (noiseFloorDb, Math.Max(noiseFloorDb + 0.8, noiseCeilingDb), Math.Max(noiseFloorDb, pulsePeakDb), maxIdx);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(blockLow);
+                ArrayPool<float>.Shared.Return(blockMedians);
+                ArrayPool<float>.Shared.Return(blockP92);
+                ArrayPool<float>.Shared.Return(scratch);
+            }
+        }
+
+        private static void SuppressGlitches(Span<bool> states, int minRunSamples)
+        {
+            if (minRunSamples <= 1 || states.Length == 0) return;
+
+            int runStart = 0;
+            bool current = states[0];
+
+            for (int i = 1; i < states.Length; i++)
+            {
+                if (states[i] != current)
+                {
+                    int runLen = i - runStart;
+                    if (runLen < minRunSamples && runStart > 0)
+                    {
+                        bool replacement = states[runStart - 1];
+                        for (int j = runStart; j < i; j++)
+                            states[j] = replacement;
+                        current = replacement;
+                    }
+                    else
+                    {
+                        runStart = i;
+                        current = states[i];
+                    }
+                }
+            }
+        }
+
+        private static PulseSymbol[] ExtractPulses(
+            ReadOnlySpan<bool> states,
+            int startIdx,
+            int endIdx,
+            double sampleRateHz)
+        {
+            if (startIdx >= endIdx || states.IsEmpty)
+                return Array.Empty<PulseSymbol>();
+
+            var list = new List<PulseSymbol>(128);
+            bool current = states[startIdx];
+            int runStart = startIdx;
+            double usPerSample = 1_000_000.0 / sampleRateHz;
+            double msPerSample = 1_000.0 / sampleRateHz;
+
+            for (int i = startIdx + 1; i <= endIdx; i++)
+            {
+                if (states[i] != current)
+                {
+                    int count = i - runStart;
+                    list.Add(new PulseSymbol(
+                        IsHigh: current,
+                        DurationUs: count * usPerSample,
+                        StartTimeMs: runStart * msPerSample,
+                        EndTimeMs: i * msPerSample,
+                        SampleCount: count));
+
+                    current = states[i];
+                    runStart = i;
+                }
+            }
+
+            int finalCount = (endIdx + 1) - runStart;
+            if (finalCount > 0)
+            {
+                list.Add(new PulseSymbol(
+                    IsHigh: current,
+                    DurationUs: finalCount * usPerSample,
+                    StartTimeMs: runStart * msPerSample,
+                    EndTimeMs: (endIdx + 1) * msPerSample,
+                    SampleCount: finalCount));
+            }
+
+            return list.ToArray();
+        }
+
+        private static ChartData[] BuildPeakPreservingChart(
+            ReadOnlySpan<float> dbValues,
+            int startIdx,
+            int endIdx,
+            double sampleRateHz,
+            int maxPoints)
+        {
+            int spanLen = endIdx - startIdx + 1;
+            if (spanLen <= 0) return Array.Empty<ChartData>();
+
+            int bucketSize = Math.Max(1, spanLen / maxPoints);
+            int outCount = spanLen / bucketSize;
+            if (outCount == 0) outCount = 1;
+
+            var chart = new ChartData[outCount];
+            double msPerSample = 1000.0 / sampleRateHz;
+
+            for (int i = 0; i < outCount; i++)
+            {
+                int bStart = startIdx + i * bucketSize;
+                int bEnd = Math.Min(endIdx, bStart + bucketSize - 1);
+
+                float maxVal = float.MinValue;
+                for (int j = bStart; j <= bEnd; j++)
+                {
+                    if (dbValues[j] > maxVal)
+                        maxVal = dbValues[j];
+                }
+
+                chart[i] = new ChartData
+                {
+                    x = Math.Round(bStart * msPerSample, 3),
+                    y = Math.Round(maxVal, 2)
+                };
+            }
+
+            return chart;
+        }
+
+        private static ChartData[] BuildDigitalTraceChart(
+            ReadOnlySpan<bool> states,
+            int startIdx,
+            int endIdx,
+            double sampleRateHz,
+            double lowLevelDb,
+            double highLevelDb,
+            int maxPoints)
+        {
+            int spanLen = endIdx - startIdx + 1;
+            if (spanLen <= 0) return Array.Empty<ChartData>();
+
+            int bucketSize = Math.Max(1, spanLen / maxPoints);
+            int outCount = spanLen / bucketSize;
+            if (outCount == 0) outCount = 1;
+
+            var chart = new ChartData[outCount];
+            double msPerSample = 1000.0 / sampleRateHz;
+
+            for (int i = 0; i < outCount; i++)
+            {
+                int bStart = startIdx + i * bucketSize;
+                int bEnd = Math.Min(endIdx, bStart + bucketSize - 1);
+
+                // Use peak-preserving OR logic for small buckets so narrow sliced pulses are never hidden by bucket averaging
+                bool isHigh = false;
+                for (int j = bStart; j <= bEnd; j++)
+                {
+                    if (states[j])
+                    {
+                        isHigh = true;
+                        break;
+                    }
+                }
+
+                chart[i] = new ChartData
+                {
+                    x = Math.Round(bStart * msPerSample, 3),
+                    y = Math.Round(isHigh ? highLevelDb : lowLevelDb, 2)
+                };
+            }
+
+            return chart;
+        }
+    }
+}

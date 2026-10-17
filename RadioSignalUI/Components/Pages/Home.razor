@@ -1,98 +1,573 @@
-﻿@page "/"
+@page "/"
+@using System.IO
+@using System.Globalization
+@using Microsoft.AspNetCore.Components.Forms
 @using RadioSignal
-@using static RadioSignal.Timings
+@using RadioSignal.Capture
+@using RadioSignal.Dsp
 @using RadioSignal.Models
-@using System.Numerics
+@using RadioSignal.Protocols
+@using static RadioSignal.Timings
 @inject RadioPipeline radio
 @implements IDisposable
 
-<PageTitle>Home</PageTitle>
+<PageTitle>RF Digital Storage Oscilloscope & Protocol Analyzer</PageTitle>
 
-Freq:
-<input type="number" @bind-value="Freq" />
-<button class="btn btn-primary" @onclick="SetFreq">Set</button>
-<br />
-MHz Bandpass Filter: 
-<InputNumber @bind-Value="Filter" />
-<button class="btn btn-primary" @onclick="ApplyFilter">Set</button>
-<br />
-Tx Power: <input type="number" @bind-value="TxPower"/>
-<br />
-Samle Rate:
-<input type="number" @bind-value="SampRate" />
-<button class="btn btn-primary" @onclick="SetSampRate">Set</button>
-<br />
-<input type="number" @bind-value="CAME" />
-<button class="btn btn-primary" @onclick="SendCAME">Send CAME</button>
-<br />
-<input type="number" @bind-value="Princeton" />
-<button class="btn btn-primary" @onclick="SendPrinceton">Send Princeton</button>
-<br />
-<button class="btn btn-primary" @onclick="StartStreaming" disabled="@_isStreaming">Start Stream</button>
-<button class="btn btn-danger" @onclick="StopStreaming" disabled="@(!_isStreaming)">Stop Stream</button><br />
-Trigger: <input type="number" @bind-value="Trigger" /><br />
-Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
-<InputCheckbox @bind-Value="TriggerEnable"/> Auto Stop on Peak
+<div class="dso-workbench">
+    <!-- Top Status & Live Telemetry Bar -->
+    <div class="dso-topbar">
+        <div class="dso-brand">
+            <h4>RF Oscilloscope &amp; Decoder</h4>
+            @if (radio.IsHardwareConnected)
+            {
+                <span class="dso-badge dso-badge-ok">● HackRF Connected</span>
+            }
+            else
+            {
+                <span class="dso-badge dso-badge-sim" title="@radio.HardwareStatusMessage">● Sim / Replay Mode</span>
+                <button class="btn btn-sm btn-outline-info py-0" @onclick="ReconnectHardware">Connect HackRF</button>
+            }
+            @if (_currentFrame != null)
+            {
+                <span class="dso-badge dso-badge-trig">@_currentFrame.SourceLabel (#@_frameCounter)</span>
+            }
+        </div>
 
-<SignalChart SignalData="_spectrumData" Title="Full Spectrum" MinY="20" MaxY="60"></SignalChart>
-<SignalChart SignalData="_spectrumData2" Title="Filtered Spectrum" MinY="20" MaxY="50" Trigger="Trigger"></SignalChart>
-<br />
-@foreach(var x in decoded){
-    @x<text> - </text>@(long.Parse(x, System.Globalization.NumberStyles.BinaryNumber).ToString("X"))<br />
-}
+        <div class="dso-telemetry-strip">
+            @if (_currentFrame != null)
+            {
+                <span>DSP Time: <strong>@_currentFrame.ProcessingTimeMs ms</strong></span>
+                <span>Samples: <strong>@(_currentFrame.RawSampleCount.ToString("N0")) &rarr; @(_currentFrame.DecimatedSampleCount.ToString("N0"))</strong></span>
+                <span>Decimated Rate: <strong>@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs)</strong></span>
+                <span>Noise / Peak: <strong>@_currentFrame.Slicer.NoiseFloorDb dB / @_currentFrame.Slicer.PeakPowerDb dB (SNR: @_currentFrame.Slicer.SnrDb.ToString("F1") dB)</strong></span>
+                <span>Trigger: <strong style="color: @(_currentFrame.Slicer.Triggered ? "#34d399" : "#fbbf24")">@(_currentFrame.Slicer.Triggered ? "LOCKED" : "WAITING (NOISE)")</strong></span>
+            }
+            else
+            {
+                <span>Ready — Click <strong>Inject Test Burst</strong>, <strong>Start Stream</strong>, or <strong>Load Capture</strong> to begin.</span>
+            }
+        </div>
+    </div>
 
-@* @foreach(var point in _spectrumData2)
-{
-    <div>Freq: @point.Frequency MHz, Mag: @point.Magnitude dB</div>
-} *@
+    @if (!string.IsNullOrEmpty(_statusBanner))
+    {
+        <div class="alert alert-info py-1 px-3 mb-0 d-flex justify-content-between align-items-center" style="font-size: 0.83rem; background: #1e293b; border-color: #38bdf8; color: #e2e8f0;">
+            <span>@_statusBanner</span>
+            <button type="button" class="btn-close btn-close-white" style="font-size: 0.65rem;" @onclick="() => _statusBanner = string.Empty"></button>
+        </div>
+    }
 
+    <!-- 3-Column Control Deck -->
+    <div class="dso-grid-3">
+        <!-- Panel 1: RF Frontend & Signal Generator / Transmitter -->
+        <div class="dso-panel">
+            <div class="dso-panel-title">
+                <span>1. RF Frontend &amp; Signal Generator</span>
+                <span class="dso-mono" style="font-size: 0.75rem; color: #94a3b8;">@Freq.ToString("F2") MHz</span>
+            </div>
 
-@code{
-    double Freq            = 315,
-           TxPower         = 10,
-           SampRate        = 20,
-           Trigger         = 40,
-           VerticalTrigger = 0.005,
-           Filter          = 20;
-    int    CAME            = 1,
-           Princeton       = 1; 
-    ChartData[] _spectrumData = Array.Empty<ChartData>();
-    ChartData[] _spectrumData2 = Array.Empty<ChartData>();
-    CancellationTokenSource _cts;
-    bool _isStreaming = false,
-         TriggerEnable = false;
-    List<string> decoded = new();
-    double adaptiveThreashold = 0;
+            <div class="dso-form-row">
+                <label>Center (MHz):</label>
+                <InputNumber @bind-Value="Freq" class="dso-input" />
+                <label style="min-width: 85px;">Rate (MSPS):</label>
+                <InputNumber @bind-Value="SampRate" class="dso-input" />
+                <button class="btn btn-sm btn-primary" @onclick="ApplyRfSettings">Apply</button>
+            </div>
 
-    // async protected override Task OnAfterRenderAsync(bool firstRender)
-    // {
-    //     _spectrumData2 = radio.GenerateComplexBasebandTone(315, 1).UseFft(1);
-    //     await InvokeAsync(StateHasChanged);
-    // }
+            <div class="dso-form-row">
+                <label>LNA / VGA (dB):</label>
+                <InputNumber @bind-Value="LnaGain" class="dso-input" />
+                <InputNumber @bind-Value="VgaGain" class="dso-input" />
+                <label style="min-width: 55px;">TX dB:</label>
+                <InputNumber @bind-Value="TxPower" class="dso-input" style="width: 65px;" />
+            </div>
 
-    async Task SetFreq()
+            <hr style="border-color: #293548; margin: 0.5rem 0;" />
+
+            <div class="dso-form-row">
+                <label>CAME (12-bit):</label>
+                <input type="text" @bind="_cameHexInput" class="dso-input" placeholder="0xBB8" />
+                <button class="btn btn-sm btn-success" @onclick="SendOrInjectCame" title="Transmits if HackRF connected, and injects into DSO">TX / Inject</button>
+            </div>
+
+            <div class="dso-form-row">
+                <label>Princeton (24b):</label>
+                <input type="text" @bind="_princetonHexInput" class="dso-input" placeholder="0xCC24C1" />
+                <button class="btn btn-sm btn-success" @onclick="SendOrInjectPrinceton" title="Transmits if HackRF connected, and injects into DSO">TX / Inject</button>
+            </div>
+
+            <div class="dso-form-row">
+                <label>Other Test Burst:</label>
+                <button class="btn btn-sm btn-outline-info" @onclick="InjectNiceFlo">Nice FLO (0xABC)</button>
+                <button class="btn btn-sm btn-outline-info" @onclick="InjectEv1527">EV1527 (0xA5F01D)</button>
+            </div>
+
+            <div class="dso-form-row mb-0">
+                <label>Sim Offset (kHz):</label>
+                <InputNumber @bind-Value="_simOffsetKHz" class="dso-input" />
+                <label style="min-width: 75px;">Sim Noise:</label>
+                <InputNumber @bind-Value="_simNoiseStd" class="dso-input" style="width: 70px;" />
+            </div>
+        </div>
+
+        <!-- Panel 2: Anti-Aliased FIR Decimator & Oscilloscope Trigger -->
+        <div class="dso-panel">
+            <div class="dso-panel-title">
+                <span>2. Channel Filter, Decimator &amp; Trigger</span>
+                <div class="d-flex gap-1">
+                    @if (radio.LastTriggeredRawBuffer.Length > 0)
+                    {
+                        <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.72rem;" @onclick="RestoreLastTriggered" title="Load the last triggered burst back onto the oscilloscope">
+                            Last Burst
+                        </button>
+                    }
+                    <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.72rem;" @onclick="ReprocessFrozen" disabled="@(radio.RawBuffer.Length == 0)">
+                        &#x21bb; Re-Run Frozen
+                    </button>
+                </div>
+            </div>
+
+            <div class="dso-form-row">
+                <label>
+                    <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="OnDspParameterChanged" /> Narrow FIR (kHz):
+                </label>
+                <InputNumber @bind-Value="radio.DsoSettings.ChannelBandwidthKHz" @bind-Value:after="OnDspParameterChanged" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                <label style="min-width: 75px;">Offset (kHz):</label>
+                <InputNumber @bind-Value="radio.DsoSettings.FrequencyOffsetKHz" @bind-Value:after="OnDspParameterChanged" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+            </div>
+
+            <div class="dso-form-row">
+                <label>Decimate (M):</label>
+                <InputNumber @bind-Value="radio.DsoSettings.DecimationFactor" @bind-Value:after="OnDspParameterChanged" class="dso-input" />
+                <span class="text-secondary" style="font-size: 0.78rem;">
+                    &rarr; @radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs/sample)
+                </span>
+            </div>
+
+            <div class="dso-form-row">
+                <label>Trigger Mode:</label>
+                <select class="dso-input" style="width: 110px;" @bind="radio.DsoSettings.TriggerMode">
+                    <option value="@TriggerMode.Auto">Auto (Live)</option>
+                    <option value="@TriggerMode.Normal">Normal (Hold)</option>
+                    <option value="@TriggerMode.Single">Single Shot</option>
+                </select>
+                <label style="min-width: 80px;">
+                    <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="OnDspParameterChanged" /> Manual dB:
+                </label>
+                <InputNumber @bind-Value="radio.DsoSettings.ManualTriggerDb" @bind-Value:after="OnDspParameterChanged" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
+            </div>
+
+            <div class="dso-form-row">
+                <label>Hysteresis (dB):</label>
+                <InputNumber @bind-Value="radio.DsoSettings.HysteresisDb" @bind-Value:after="OnDspParameterChanged" class="dso-input" />
+                <label style="min-width: 85px;">Glitch (µs):</label>
+                <InputNumber @bind-Value="radio.DsoSettings.MinPulseWidthUs" @bind-Value:after="OnDspParameterChanged" class="dso-input" />
+            </div>
+
+            <div class="dso-form-row mt-2 mb-0 justify-content-between">
+                <div class="d-flex gap-2">
+                    <button class="btn btn-sm btn-primary px-3" @onclick="StartStreaming" disabled="@_isStreaming">
+                        &#9654; Start Stream
+                    </button>
+                    <button class="btn btn-sm btn-danger px-3" @onclick="StopStreaming" disabled="@(!_isStreaming)">
+                        &#9632; Stop / Freeze
+                    </button>
+                </div>
+                <label style="font-size: 0.78rem; color: #38bdf8; cursor: pointer; min-width: auto;">
+                    <InputCheckbox @bind-Value="_autoFreezeOnDecode" /> Freeze on Decode
+                </label>
+            </div>
+        </div>
+
+        <!-- Panel 3: Capture Recording & Flipper Zero (.sub / .cs8) Replay -->
+        <div class="dso-panel">
+            <div class="dso-panel-title">
+                <span>3. Capture &amp; File Replay (.cs8 / .sub)</span>
+                <span class="dso-mono" style="font-size: 0.72rem; color: #94a3b8;">@(_savedCaptures.Count) saved</span>
+            </div>
+
+            <div class="dso-form-row">
+                <label>Capture Name:</label>
+                <input type="text" @bind="_captureFileName" class="dso-input-wide" placeholder="e.g. flipper_came_test" />
+            </div>
+
+            <div class="dso-form-row">
+                <button class="btn btn-sm btn-outline-success" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0)">
+                    Save Raw I/Q (.cs8)
+                </button>
+                <button class="btn btn-sm btn-outline-info" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)">
+                    Export Flipper (.sub)
+                </button>
+            </div>
+
+            <hr style="border-color: #293548; margin: 0.5rem 0;" />
+
+            <div class="dso-form-row">
+                <label>Saved Files:</label>
+                <select class="dso-input-wide" @bind="_selectedCapturePath">
+                    <option value="">-- Select saved .cs8 or .sub --</option>
+                    @foreach (var path in _savedCaptures)
+                    {
+                        <option value="@path">@Path.GetFileName(path)</option>
+                    }
+                </select>
+                <button class="btn btn-sm btn-primary" @onclick="LoadSelectedCapture" disabled="@string.IsNullOrEmpty(_selectedCapturePath)">
+                    Load &amp; Replay
+                </button>
+            </div>
+
+            <div class="dso-form-row mb-0">
+                <label>Upload .sub/.cs8:</label>
+                <InputFile OnChange="OnFileUploaded" accept=".sub,.cs8,.iq" class="form-control form-control-sm bg-dark text-light border-secondary" style="flex: 1;" />
+            </div>
+        </div>
+    </div>
+
+    <!-- Row 1: Wideband FFT Spectrum & Filtered Channel FFT Spectrum -->
+    <div class="dso-grid-2">
+        <SignalChart SignalData="@(_currentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
+                     Title="Wideband RF Spectrum (FFT)"
+                     Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
+                     HeightPx="220"
+                     MinY="0"
+                     MaxY="105"
+                     PrimaryColor="#38bdf8"
+                     PrimaryFill="rgba(56, 189, 248, 0.16)" />
+
+        <SignalChart SignalData="@(_currentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
+                     Title="Channel Spectrum (FFT)"
+                     Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
+                     HeightPx="220"
+                     MinY="0"
+                     MaxY="105"
+                     PrimaryColor="#a855f7"
+                     PrimaryFill="rgba(168, 85, 247, 0.16)" />
+    </div>
+
+    <!-- Row 2: Synchronized Oscilloscope Burst Window + Digital Slicer Overlay -->
+    <div class="dso-panel">
+        <div class="dso-panel-title">
+            <div>
+                <span>3. Triggered RF Envelope Oscilloscope &amp; Schmitt-Trigger Logic Slicer</span>
+                @if (_currentFrame != null)
+                {
+                    <span class="ms-3 dso-mono" style="font-size: 0.78rem; color: #94a3b8; text-transform: none;">
+                        Window: @_currentFrame.Slicer.BurstStartMs ms &ndash; @_currentFrame.Slicer.BurstEndMs ms |
+                        High Thresh: <strong style="color: #ff4d4f;">@_currentFrame.Slicer.HighThresholdDb dB</strong> |
+                        Low Thresh: <strong style="color: #faad14;">@_currentFrame.Slicer.LowThresholdDb dB</strong>
+                    </span>
+                }
+            </div>
+            <div class="d-flex gap-1 align-items-center" style="text-transform: none;">
+                <label class="me-2" style="font-size: 0.78rem; color: #cbd5e1; cursor: pointer;">
+                    <InputCheckbox @bind-Value="_showDigitalOverlay" /> Overlay Digital Slicer
+                </label>
+                <button class="btn btn-sm @(!_showFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 15 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(15)">15 ms</button>
+                <button class="btn btn-sm @(!_showFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 30 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
+                <button class="btn btn-sm @(!_showFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 60 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(60)">60 ms</button>
+                <button class="btn btn-sm @(_showFullCaptureOverview ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => _showFullCaptureOverview = true">
+                    Full (@(_currentFrame?.CaptureDurationMs ?? 0) ms)
+                </button>
+            </div>
+        </div>
+
+        <SignalChart SignalData="@GetActiveTimeDomainEnvelope()"
+                     SecondaryData="@(_showDigitalOverlay && !_showFullCaptureOverview ? _currentFrame?.Slicer.DigitalSlicerTrace : null)"
+                     SecondaryTitle="Sliced Digital Logic"
+                     Title="@(_showFullCaptureOverview ? "Full Capture Envelope (dB vs ms)" : "Locked Burst Envelope (dB vs ms)")"
+                     Subtitle="Peak-preserving decimation ensures narrow pulses are never averaged away"
+                     HeightPx="270"
+                     MinY="0"
+                     MaxY="70"
+                     ShowTriggerLines="true"
+                     Trigger="@(_currentFrame?.Slicer.HighThresholdDb ?? 35)"
+                     LowTrigger="@(_currentFrame?.Slicer.LowThresholdDb)"
+                     PrimaryColor="#0ea5e9"
+                     PrimaryFill="rgba(14, 165, 233, 0.15)" />
+    </div>
+
+    <!-- Row 3: Protocol Decoder & Blind Histogram Pulse Analyzer -->
+    <div class="dso-panel">
+        <div class="dso-panel-title">
+            <div>
+                <span>4. Protocol Decoder &amp; Captured Packet History (@_packetHistory.Count)</span>
+                @if (_currentFrame != null)
+                {
+                    <span class="ms-3 dso-mono" style="font-size: 0.78rem; color: #34d399; text-transform: none;">
+                        @_currentFrame.Analysis.EncodingGuess |
+                        Short (T0): @(_currentFrame.Analysis.ShortPulseMeanUs) µs (@_currentFrame.Analysis.ShortPulseCount) |
+                        Long (T1): @(_currentFrame.Analysis.LongPulseMeanUs) µs (@_currentFrame.Analysis.LongPulseCount) |
+                        Ratio: @(_currentFrame.Analysis.RatioLongToShort):1 |
+                        Sync: @(_currentFrame.Analysis.SyncGapMeanUs) µs
+                    </span>
+                }
+            </div>
+            @if (_packetHistory.Count > 0)
+            {
+                <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="() => _packetHistory.Clear()">
+                    Clear History
+                </button>
+            }
+        </div>
+
+        @if (_packetHistory.Count == 0)
+        {
+            <div class="text-secondary py-2" style="font-size: 0.85rem;">
+                No decoded packets yet. Click <strong>TX / Inject</strong> on CAME / Princeton / Nice FLO / EV1527 above, or transmit from your Flipper Zero while streaming.
+            </div>
+        }
+        else
+        {
+            <table class="dso-table">
+                <thead>
+                    <tr>
+                        <th>Protocol</th>
+                        <th>Hex Payload</th>
+                        <th>Binary String</th>
+                        <th>Bits</th>
+                        <th>Hits</th>
+                        <th>Measured T0 / T1 / Sync</th>
+                        <th>Est. Baud</th>
+                        <th>Confidence</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var pkt in _packetHistory)
+                    {
+                        <tr>
+                            <td>
+                                <span class="dso-badge @(pkt.IsKnownSignature ? "dso-badge-ok" : "dso-badge-sim")">
+                                    @pkt.ProtocolName
+                                </span>
+                            </td>
+                            <td><span class="dso-hex-pill">@pkt.Hex</span></td>
+                            <td class="dso-mono" style="color: #cbd5e1; word-break: break-all;">@pkt.Binary</td>
+                            <td class="dso-mono">@pkt.BitCount</td>
+                            <td class="dso-mono">@pkt.RepeatCount&times;</td>
+                            <td class="dso-mono">@pkt.MeasuredTeShortUs µs / @pkt.MeasuredTeLongUs µs / @pkt.MeasuredSyncUs µs</td>
+                            <td class="dso-mono">@pkt.EstimatedBaudRate bps</td>
+                            <td class="dso-mono">@((pkt.Confidence * 100).ToString("F0"))%</td>
+                            <td>
+                                <div class="d-flex gap-1">
+                                    @if (pkt.ReplayTimingsUs.Length > 0)
+                                    {
+                                        <button class="btn btn-sm btn-outline-success py-0" style="font-size: 0.75rem;" @onclick="() => ReplayDecodedPacket(pkt)">
+                                            Replay TX
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.75rem;" @onclick="() => ExportDecodedPacketSub(pkt)">
+                                            Save .sub
+                                        </button>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+</div>
+
+@code {
+    private double Freq = 315.0;
+    private double SampRate = 8.0;
+    private double LnaGain = 40.0;
+    private double VgaGain = 40.0;
+    private double TxPower = 15.0;
+
+    private string _cameHexInput = "0xBB8";
+    private string _princetonHexInput = "0xCC24C1";
+    private double _simOffsetKHz = 20.0;
+    private double _simNoiseStd = 2.5;
+
+    private string _captureFileName = "";
+    private string _selectedCapturePath = "";
+    private List<string> _savedCaptures = new();
+    private string _statusBanner = "";
+
+    private DsoFrameResult? _currentFrame;
+    private List<DecodedPacket> _packetHistory = new();
+    private int _frameCounter = 0;
+    private CancellationTokenSource? _cts;
+    private bool _isStreaming = false;
+    private bool _autoFreezeOnDecode = true;
+    private bool _showDigitalOverlay = true;
+    private bool _showFullCaptureOverview = false;
+
+    protected override void OnInitialized()
+    {
+        Freq = radio.CenterFrequencyMHz;
+        SampRate = radio.SampleRateMHz;
+        LnaGain = radio.LNAGainDb;
+        VgaGain = radio.VGAGainDb;
+        TxPower = radio.TXVGAGainDb;
+        RefreshSavedCapturesList();
+
+        if (radio.LatestFrame == null)
+        {
+            UpdateFrame(radio.InjectSyntheticBurst(
+                GenerateCameTimings(0xBB8),
+                label: "CAME 0xBB8 (Initial Demo)",
+                carrierOffsetKHz: _simOffsetKHz,
+                noiseStdDev: _simNoiseStd,
+                repeats: 3));
+        }
+        else
+        {
+            UpdateFrame(radio.LatestFrame);
+        }
+    }
+
+    private void UpdateFrame(DsoFrameResult? frame)
+    {
+        if (frame == null) return;
+        _currentFrame = frame;
+        _frameCounter++;
+
+        foreach (var pkt in frame.Analysis.DecodedPackets)
+        {
+            var existing = _packetHistory.FirstOrDefault(p =>
+                p.ProtocolName == pkt.ProtocolName &&
+                p.Binary == pkt.Binary);
+
+            if (existing != null)
+            {
+                existing.RepeatCount += pkt.RepeatCount;
+            }
+            else
+            {
+                _packetHistory.Insert(0, new DecodedPacket
+                {
+                    ProtocolName = pkt.ProtocolName,
+                    IsKnownSignature = pkt.IsKnownSignature,
+                    Binary = pkt.Binary,
+                    Hex = pkt.Hex,
+                    RawValue = pkt.RawValue,
+                    BitCount = pkt.BitCount,
+                    MeasuredTeShortUs = pkt.MeasuredTeShortUs,
+                    MeasuredTeLongUs = pkt.MeasuredTeLongUs,
+                    MeasuredSyncUs = pkt.MeasuredSyncUs,
+                    RepeatCount = pkt.RepeatCount,
+                    Confidence = pkt.Confidence,
+                    ModulationSummary = pkt.ModulationSummary,
+                    ReplayTimingsUs = pkt.ReplayTimingsUs
+                });
+            }
+        }
+    }
+
+    private ChartData[] GetActiveTimeDomainEnvelope()
+    {
+        if (_currentFrame == null)
+            return Array.Empty<ChartData>();
+
+        return _showFullCaptureOverview
+            ? _currentFrame.Slicer.FullCaptureEnvelope
+            : _currentFrame.Slicer.BurstWindowEnvelope;
+    }
+
+    private void SetZoomWindow(double ms)
+    {
+        _showFullCaptureOverview = false;
+        radio.DsoSettings.ZoomWindowMs = ms;
+        OnDspParameterChanged();
+    }
+
+    private void ReconnectHardware()
+    {
+        radio.TryConnectHardware();
+        _statusBanner = radio.HardwareStatusMessage;
+    }
+
+    private async Task ApplyRfSettings()
     {
         await radio.SetFrequencyAsync(Freq);
-    }
-
-    void ApplyFilter()
-    {
-        radio.FilterBandwidthMHz = Filter;
-    }
-
-    async Task SetSampRate()
-    {
         await radio.SetSampleRateAsync(SampRate);
+        radio.SetLNAGainDb(LnaGain).SetVGAGainDb(VgaGain).SetTXVGAGainDb(TxPower);
+        _statusBanner = $"Applied RF settings: {Freq:F3} MHz @ {SampRate:F2} MSPS (LNA={LnaGain}dB, VGA={VgaGain}dB)";
     }
 
-    async Task SendCAME()
+    private void OnDspParameterChanged()
     {
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(GenerateCameTimings(CAME));
+        if (!_isStreaming && radio.RawBuffer.Length > 0)
+        {
+            UpdateFrame(radio.ReprocessFrozenBuffer());
+        }
     }
 
-    async Task SendPrinceton()
+    private void ReprocessFrozen()
     {
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(GeneratePrincetonTimings(Princeton));
+        if (radio.RawBuffer.Length > 0)
+        {
+            UpdateFrame(radio.ReprocessFrozenBuffer());
+            _statusBanner = $"Re-processed frozen capture ({_currentFrame?.RawSampleCount:N0} samples) in {_currentFrame?.ProcessingTimeMs} ms.";
+        }
+    }
+
+    private void RestoreLastTriggered()
+    {
+        var restored = radio.RestoreLastTriggeredBurst();
+        if (restored != null)
+        {
+            UpdateFrame(restored);
+            _statusBanner = "Restored last triggered RF burst snapshot onto the oscilloscope.";
+        }
+    }
+
+    private static int ParseHexOrInt(string input, int fallback)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return fallback;
+        string s = input.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            if (int.TryParse(s[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int hexVal))
+                return hexVal;
+        }
+        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int decVal))
+            return decVal;
+        if (int.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int rawHex))
+            return rawHex;
+        return fallback;
+    }
+
+    private async Task SendOrInjectCame()
+    {
+        int code = ParseHexOrInt(_cameHexInput, 0xBB8);
+        var timings = GenerateCameTimings(code).ToArray();
+        if (radio.IsHardwareConnected)
+        {
+            await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings);
+        }
+        UpdateFrame(radio.InjectSyntheticBurst(timings, $"CAME 0x{code:X3}", _simOffsetKHz, _simNoiseStd, repeats: 3));
+        _statusBanner = $"Generated & analyzed CAME code 0x{code:X3} ({code}).";
+    }
+
+    private async Task SendOrInjectPrinceton()
+    {
+        int code = ParseHexOrInt(_princetonHexInput, 0xCC24C1);
+        var timings = GeneratePrincetonTimings(code).ToArray();
+        if (radio.IsHardwareConnected)
+        {
+            await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings);
+        }
+        UpdateFrame(radio.InjectSyntheticBurst(timings, $"Princeton 0x{code:X6}", _simOffsetKHz, _simNoiseStd, repeats: 3));
+        _statusBanner = $"Generated & analyzed Princeton code 0x{code:X6} ({code}).";
+    }
+
+    private void InjectNiceFlo()
+    {
+        var timings = GenerateNiceFloTimings(0xABC, 12).ToArray();
+        UpdateFrame(radio.InjectSyntheticBurst(timings, "Nice FLO 0xABC", _simOffsetKHz, _simNoiseStd, repeats: 3));
+        _statusBanner = "Injected synthetic Nice FLO 12-bit burst (0xABC).";
+    }
+
+    private void InjectEv1527()
+    {
+        var timings = GenerateEv1527Timings(0xA5F01D).ToArray();
+        UpdateFrame(radio.InjectSyntheticBurst(timings, "EV1527 0xA5F01D", _simOffsetKHz, _simNoiseStd, repeats: 3));
+        _statusBanner = "Injected synthetic EV1527 24-bit burst (0xA5F01D).";
     }
 
     private async Task StartStreaming()
@@ -103,58 +578,143 @@ Vertical Trigger:<InputNumber @bind-Value="VerticalTrigger" /><br />
 
         try
         {
-            await foreach (byte[]? iqSamples in radio.GetRawIqStreamAsync(_cts.Token, 3_000_000))
+            await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 1_000_000))
             {
-                _spectrumData = radio
-                    .UseSignal(1)
-                    //.ApplyFFTBandpass2(0.1, 433.92)
-                    .DecimateNoFilter(200)
-                    .ApplyComplexNoiseGate(30)
-                    .UseFft(1)
-                    .SetFftPersistentReferenceLevel(60);
-                // _spectrumData2 = radio
-                //     .UseSignal(2)
-                //     .ApplyFFTBandpass2(0.5, 315)
-                //     .DecimateNoFilter(40)
-                //     //.ApplyTimeDomainFIRBandpass(4, 315)
-                //     .UseFft(1)
-                //     .SetFftPersistentReferenceLevel(60);
-
-                // Time domain graph
-                _spectrumData2 = radio
-                    .UseSignal(1)
-                    // .ApplyFFTBandpass2(0.01, 315)
-                    // .DecimateNoFilter(2000)
-                    .GenerateTimeSeriesAutoDecimate()
-                    .ookDataPoints
-                    .ToArray();
-
-                // durations = SignalPipeline.FilterPulseDurations(SignalPipeline.DetectPulseDurations(_spectrumData2));
-                // // decoded = SignalPipeline.DecodePulsesToBinary(durations, adaptiveThreashold);
-                // decoded = SignalPipeline.SplitAndDecodePackets(durations);
-
-                decoded = SignalPipeline.SplitAndDecodePackets(SignalPipeline.DetectPulseDurations2(_spectrumData2));
-
+                UpdateFrame(frame);
                 await InvokeAsync(StateHasChanged);
 
-                if (TriggerEnable && radio.UseSignal(1).ookDataPoints.Where(x => x.x < VerticalTrigger).Max(x => x.y) > Trigger)
+                if (_autoFreezeOnDecode && frame.Analysis.DecodedPackets.Count > 0)
+                {
+                    _statusBanner = $"Auto-froze on decoded packet: {frame.Analysis.DecodedPackets[0].ProtocolName} ({frame.Analysis.DecodedPackets[0].Hex})";
                     break;
+                }
             }
         }
         catch (OperationCanceledException)
         {
-            // Stream stopped by the user or system
-            Console.WriteLine("Streaming stopped.");
         }
         finally
         {
             _isStreaming = false;
+            await InvokeAsync(StateHasChanged);
         }
     }
 
     private void StopStreaming()
     {
         _cts?.Cancel();
+    }
+
+    private void RefreshSavedCapturesList()
+    {
+        _savedCaptures = CaptureManager.ListSavedCaptures();
+        if (string.IsNullOrEmpty(_selectedCapturePath) && _savedCaptures.Count > 0)
+            _selectedCapturePath = _savedCaptures[0];
+    }
+
+    private void SaveRawCs8Capture()
+    {
+        if (radio.RawBuffer.Length == 0) return;
+        string savedPath = CaptureManager.SaveRawIqCapture(
+            radio.RawBuffer,
+            radio.CenterFrequencyMHz,
+            radio.SampleRateMHz,
+            _captureFileName);
+
+        RefreshSavedCapturesList();
+        _selectedCapturePath = savedPath;
+        _statusBanner = $"Saved raw I/Q capture to {Path.GetFileName(savedPath)} ({radio.RawBuffer.Length / 2:N0} samples).";
+    }
+
+    private void ExportCurrentFlipperSub()
+    {
+        if (_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0) return;
+        string subPath = CaptureManager.ExportFlipperSubFile(
+            _currentFrame.Slicer.Pulses,
+            radio.CenterFrequencyMHz,
+            _captureFileName);
+
+        RefreshSavedCapturesList();
+        _selectedCapturePath = subPath;
+        _statusBanner = $"Exported Flipper Zero RAW file: {Path.GetFileName(subPath)}";
+    }
+
+    private void ExportDecodedPacketSub(DecodedPacket pkt)
+    {
+        if (pkt.ReplayTimingsUs.Length == 0) return;
+        string name = string.IsNullOrWhiteSpace(_captureFileName)
+            ? $"{pkt.ProtocolName.Replace(' ', '_')}_{pkt.Hex}"
+            : _captureFileName;
+
+        string subPath = CaptureManager.ExportFlipperSubFileFromAlternating(
+            pkt.ReplayTimingsUs,
+            radio.CenterFrequencyMHz,
+            repeats: 5,
+            customName: name);
+
+        RefreshSavedCapturesList();
+        _selectedCapturePath = subPath;
+        _statusBanner = $"Exported clean {pkt.ProtocolName} ({pkt.Hex}) to Flipper file: {Path.GetFileName(subPath)}";
+    }
+
+    private async Task ReplayDecodedPacket(DecodedPacket pkt)
+    {
+        if (pkt.ReplayTimingsUs.Length == 0) return;
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs);
+        UpdateFrame(radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3));
+        _statusBanner = $"Replayed {pkt.ProtocolName} ({pkt.Hex}).";
+    }
+
+    private void LoadSelectedCapture()
+    {
+        if (string.IsNullOrEmpty(_selectedCapturePath) || !File.Exists(_selectedCapturePath))
+            return;
+
+        LoadFileFromDisk(_selectedCapturePath);
+    }
+
+    private void LoadFileFromDisk(string path)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".sub")
+        {
+            var sub = CaptureManager.ImportFlipperSubFile(path);
+            Freq = sub.FrequencyMHz;
+            radio.CenterFrequencyMHz = sub.FrequencyMHz;
+            UpdateFrame(radio.InjectSyntheticBurst(
+                sub.AlternatingTimingsUs,
+                label: $"Flipper .sub ({Path.GetFileName(path)})",
+                carrierOffsetKHz: _simOffsetKHz,
+                noiseStdDev: _simNoiseStd,
+                repeats: 2));
+            _statusBanner = $"Imported Flipper Zero file {Path.GetFileName(path)} ({sub.FrequencyMHz:F2} MHz, {sub.AlternatingTimingsUs.Length} pulses).";
+        }
+        else
+        {
+            var (rawBytes, meta) = CaptureManager.LoadRawIqCapture(path);
+            Freq = meta.CenterFrequencyMHz;
+            SampRate = meta.SampleRateMHz;
+            radio.CenterFrequencyMHz = meta.CenterFrequencyMHz;
+            radio.SampleRateMHz = meta.SampleRateMHz;
+            UpdateFrame(radio.LoadAndProcessRawBuffer(rawBytes, $"File: {meta.FileName}"));
+            _statusBanner = $"Loaded raw I/Q capture {meta.FileName} ({meta.SampleCount:N0} samples @ {meta.SampleRateMHz} MSPS).";
+        }
+    }
+
+    private async Task OnFileUploaded(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file == null) return;
+
+        string targetPath = Path.Combine(CaptureManager.DefaultCaptureDirectory, file.Name);
+        await using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write))
+        {
+            await file.OpenReadStream(maxAllowedSize: 64 * 1024 * 1024).CopyToAsync(fs);
+        }
+
+        RefreshSavedCapturesList();
+        _selectedCapturePath = targetPath;
+        LoadFileFromDisk(targetPath);
     }
 
     public void Dispose()

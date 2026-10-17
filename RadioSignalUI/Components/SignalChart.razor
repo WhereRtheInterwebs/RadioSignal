@@ -1,35 +1,98 @@
-﻿@using RadioSignal.Models
-<RadzenChart>
-    <RadzenAreaSeries Smooth="true" Data="SignalData" ValueProperty="y" CategoryProperty="x" Title="@Title">
-        <RadzenSeriesValueLine Value="Trigger" Stroke="red" StrokeWidth="1" LineType="LineType.Solid"></RadzenSeriesValueLine>
-    </RadzenAreaSeries>
-    <RadzenValueAxis Min="UserMinY ?? MinY" Max="UserMaxY ?? MaxY"></RadzenValueAxis>
-    <RadzenCategoryAxis Min="UserMinX ?? MinX" Max="UserMaxX ?? MaxX"></RadzenCategoryAxis>
-</RadzenChart>
-MinY: <InputNumber @bind-Value="UserMinY" style="width: 50px;"></InputNumber>
-MaxY: <InputNumber @bind-value="UserMaxY" style="width: 50px;"></InputNumber>
-MinX: <InputNumber @bind-Value="UserMinX" style="width: 100px;"></InputNumber>
-MaxX: <InputNumber @bind-value="UserMaxX" style="width: 100px;"></InputNumber>
+@using RadioSignal.Models
+
+<div class="dso-chart-card">
+    <div class="dso-chart-header">
+        <span class="dso-chart-title">@Title</span>
+        @if (!string.IsNullOrEmpty(Subtitle))
+        {
+            <span class="dso-chart-subtitle">@Subtitle</span>
+        }
+        <div class="dso-axis-controls">
+            <label>Y Min <InputNumber @bind-Value="UserMinY" class="dso-mini-input" placeholder="@MinY.ToString()" /></label>
+            <label>Y Max <InputNumber @bind-Value="UserMaxY" class="dso-mini-input" placeholder="@MaxY.ToString()" /></label>
+            <label>X Min <InputNumber @bind-Value="UserMinX" class="dso-mini-input" placeholder="Auto" /></label>
+            <label>X Max <InputNumber @bind-Value="UserMaxX" class="dso-mini-input" placeholder="Auto" /></label>
+        </div>
+    </div>
+
+    <RadzenChart Style="@($"height: {HeightPx}px;")">
+        <RadzenAreaSeries Smooth="@Smooth" Data="SignalData" ValueProperty="y" CategoryProperty="x" Title="@Title" Stroke="@PrimaryColor" Fill="@PrimaryFill" StrokeWidth="2">
+            @if (ShowTriggerLines)
+            {
+                <RadzenSeriesValueLine Value="Trigger" Stroke="#ff4d4f" StrokeWidth="2" LineType="LineType.Dashed" />
+                @if (LowTrigger.HasValue)
+                {
+                    <RadzenSeriesValueLine Value="LowTrigger.Value" Stroke="#faad14" StrokeWidth="1" LineType="LineType.Dotted" />
+                }
+            }
+        </RadzenAreaSeries>
+
+        @if (SecondaryData != null && SecondaryData.Length > 0)
+        {
+            <RadzenLineSeries Smooth="false" Data="SecondaryData" ValueProperty="y" CategoryProperty="x" Title="@SecondaryTitle" Stroke="#52c41a" StrokeWidth="2" LineType="LineType.Solid" />
+        }
+
+        <RadzenValueAxis Min="UserMinY ?? MinY" Max="UserMaxY ?? MaxY">
+            <RadzenGridLines Visible="true" />
+        </RadzenValueAxis>
+        <RadzenCategoryAxis Min="UserMinX ?? MinX" Max="UserMaxX ?? MaxX">
+            <RadzenGridLines Visible="true" />
+        </RadzenCategoryAxis>
+        <RadzenLegend Visible="@(SecondaryData != null && SecondaryData.Length > 0)" Position="LegendPosition.Top" />
+    </RadzenChart>
+</div>
 
 @code {
     [Parameter, EditorRequired]
-    public ChartData[] SignalData { get; set; }
+    public ChartData[] SignalData { get; set; } = Array.Empty<ChartData>();
+
+    [Parameter]
+    public ChartData[]? SecondaryData { get; set; }
+
+    [Parameter]
+    public string SecondaryTitle { get; set; } = "Digital Slicer";
+
     [Parameter]
     public string Title { get; set; } = "";
+
     [Parameter]
-    public int MinY { get; set; } = 0;
+    public string Subtitle { get; set; } = "";
+
     [Parameter]
-    public int MaxY { get; set; } = 100;
+    public int HeightPx { get; set; } = 250;
+
+    [Parameter]
+    public bool Smooth { get; set; } = false;
+
+    [Parameter]
+    public string PrimaryColor { get; set; } = "#1890ff";
+
+    [Parameter]
+    public string PrimaryFill { get; set; } = "rgba(24, 144, 255, 0.18)";
+
+    [Parameter]
+    public int MinY { get; set; } = -10;
+
+    [Parameter]
+    public int MaxY { get; set; } = 60;
+
     [Parameter]
     public double? MinX { get; set; }
+
     [Parameter]
     public double? MaxX { get; set; }
+
+    [Parameter]
+    public bool ShowTriggerLines { get; set; } = false;
+
     [Parameter]
     public double Trigger { get; set; } = 0;
 
+    [Parameter]
+    public double? LowTrigger { get; set; }
+
     public int? UserMinY { get; set; }
     public int? UserMaxY { get; set; }
-
     public double? UserMinX { get; set; }
     public double? UserMaxX { get; set; }
 }

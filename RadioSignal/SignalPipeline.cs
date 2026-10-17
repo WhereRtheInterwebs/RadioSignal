@@ -1,4 +1,4 @@
-﻿using MathNet.Filtering.FIR;
+using MathNet.Filtering.FIR;
 using MathNet.Filtering.Windowing;
 using MathNet.Numerics;
 using MathNet.Numerics.IntegralTransforms;
@@ -41,6 +41,8 @@ namespace RadioSignal
         /// Decimation will change sample rate of this signal
         /// </summary>
         double? signalSampleRateMHz = null;
+
+        public void ResetSampleRate() => signalSampleRateMHz = null;
 
         public SignalPipeline(RadioPipeline parentPipeline)
         {
@@ -580,8 +582,7 @@ namespace RadioSignal
                 decimated[outIdx++] = IqSamples[i];
 
             IqSamples = decimated;
-            if (signalSampleRateMHz == null)
-                signalSampleRateMHz = ParentRadioPipeline.SampleRateMHz / factor;
+            signalSampleRateMHz = (signalSampleRateMHz ?? ParentRadioPipeline.SampleRateMHz) / factor;
 
             fftNeedsUpdate = true;
             return this;

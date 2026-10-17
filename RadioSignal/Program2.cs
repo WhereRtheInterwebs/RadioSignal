@@ -1,4 +1,4 @@
-﻿using nethackrf;
+using nethackrf;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -10,7 +10,7 @@ namespace RadioSignal
 {
     class Program2
     {
-        static void Main(string[] args)
+        public static void RunFmDemodDemo(string[] args)
         {
 
             var devices = NetHackrf.HackrfDeviceList(); // get list of all connected hackrf transceivers

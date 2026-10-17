@@ -1,0 +1,731 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using RadioSignal.Dsp;
+
+namespace RadioSignal.Protocols
+{
+    /// <summary>
+    /// Represents a decoded RF packet with full protocol metadata, timing measurements, and replay timings.
+    /// </summary>
+    public sealed class DecodedPacket
+    {
+        public string ProtocolName { get; init; } = "Unknown";
+        public bool IsKnownSignature { get; init; }
+        public string Binary { get; init; } = string.Empty;
+        public string Hex { get; init; } = string.Empty;
+        public ulong RawValue { get; init; }
+        public int BitCount { get; init; }
+        public double MeasuredTeShortUs { get; init; }
+        public double MeasuredTeLongUs { get; init; }
+        public double MeasuredSyncUs { get; init; }
+        public double DutyRatio => MeasuredTeShortUs > 0 ? Math.Round(MeasuredTeLongUs / MeasuredTeShortUs, 2) : 0;
+        public int EstimatedBaudRate => MeasuredTeShortUs > 0 && MeasuredTeLongUs > 0
+            ? (int)Math.Round(1_000_000.0 / (MeasuredTeShortUs + MeasuredTeLongUs))
+            : 0;
+        public int RepeatCount { get; set; } = 1;
+        public double Confidence { get; init; } = 1.0;
+        public string ModulationSummary { get; init; } = string.Empty;
+
+        /// <summary>
+        /// Alternating [OFF_us, ON_us, OFF_us, ON_us...] or Flipper-compatible signed timings (+ON, -OFF) for direct replay/export.
+        /// </summary>
+        public int[] ReplayTimingsUs { get; init; } = Array.Empty<int>();
+    }
+
+    /// <summary>
+    /// Summary of the blind pulse-width histogram / clustering analysis on a captured burst.
+    /// </summary>
+    public sealed class BurstAnalysisSummary
+    {
+        public int TotalPulses { get; init; }
+        public double ShortPulseMeanUs { get; init; }
+        public int ShortPulseCount { get; init; }
+        public double LongPulseMeanUs { get; init; }
+        public int LongPulseCount { get; init; }
+        public double SyncGapMeanUs { get; init; }
+        public int SyncGapCount { get; init; }
+        public double RatioLongToShort => ShortPulseMeanUs > 0 ? Math.Round(LongPulseMeanUs / ShortPulseMeanUs, 2) : 0;
+        public string EncodingGuess { get; init; } = "None";
+        public List<DecodedPacket> DecodedPackets { get; init; } = new();
+    }
+
+    /// <summary>
+    /// Signature definition for known Sub-GHz OOK/PWM protocols (Flipper Zero / rtl_433 style).
+    /// </summary>
+    public sealed record ProtocolSignature(
+        string Name,
+        double TeShortUs,
+        double TeLongUs,
+        double SyncMinUs,
+        double SyncMaxUs,
+        int[] ValidBitLengths,
+        bool HasPilotPulseAfterSync,
+        bool LongHighIsOne,
+        double ToleranceRatio = 0.35);
+
+    /// <summary>
+    /// Multi-stage Protocol Decoder Engine:
+    /// 1. Matches pulse streams against known Sub-GHz protocol signatures (CAME, Princeton/PT2262, Nice FLO, EV1527, Chamberlain/Linear).
+    /// 2. Runs a 1D K-Means / Histogram clustering analyzer to automatically identify unknown signals and decode their packets.
+    /// </summary>
+    public sealed class ProtocolDecoderEngine
+    {
+        public static readonly IReadOnlyList<ProtocolSignature> KnownSignatures = new List<ProtocolSignature>
+        {
+            // CAME 12/24-bit: Sync (~11-18ms LOW) + Pilot (1x Te HIGH ~320us), then (LOW, HIGH) pairs where Bit 0 = (1T Low, 2T High), Bit 1 = (2T Low, 1T High)
+            new(
+                Name: "CAME",
+                TeShortUs: 325,
+                TeLongUs: 650,
+                SyncMinUs: 8_000,
+                SyncMaxUs: 24_000,
+                ValidBitLengths: new[] { 12, 24 },
+                HasPilotPulseAfterSync: true,
+                LongHighIsOne: false,
+                ToleranceRatio: 0.40),
+
+            // Princeton / PT2262 24-bit: (HIGH, LOW) pairs where Bit 0 = (1T High, 3T Low), Bit 1 = (3T High, 1T Low), Sync = (1T High, 31-36T Low)
+            // Covers Flipper Zero Princeton TE=350us..400us+ (nominal 375us / 1125us)
+            new(
+                Name: "Princeton (PT2262)",
+                TeShortUs: 375,
+                TeLongUs: 1125,
+                SyncMinUs: 8_000,
+                SyncMaxUs: 20_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.42),
+
+            // Nice FLO 12/24-bit: Same structure as CAME but with TeShort = 700us, TeLong = 1400us
+            new(
+                Name: "Nice FLO",
+                TeShortUs: 700,
+                TeLongUs: 1400,
+                SyncMinUs: 16_000,
+                SyncMaxUs: 36_000,
+                ValidBitLengths: new[] { 12, 24 },
+                HasPilotPulseAfterSync: true,
+                LongHighIsOne: false,
+                ToleranceRatio: 0.38),
+
+            // EV1527 24-bit (fast ~280-325us Te 1:3 PWM learning code remotes)
+            new(
+                Name: "EV1527",
+                TeShortUs: 300,
+                TeLongUs: 900,
+                SyncMinUs: 7_500,
+                SyncMaxUs: 14_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.25),
+
+            // Linear / MegaCode / 10-bit & 12-bit dip-switch remotes (1:2 duty cycle: TeShort = 500us, TeLong = 1000us)
+            new(
+                Name: "Linear",
+                TeShortUs: 500,
+                TeLongUs: 1000,
+                SyncMinUs: 10_000,
+                SyncMaxUs: 25_000,
+                ValidBitLengths: new[] { 10, 12 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.32)
+        };
+
+        /// <summary>
+        /// Analyzes a sliced pulse stream using both Known Signature Matching and Universal Histogram Clustering.
+        /// </summary>
+        public BurstAnalysisSummary Analyze(ReadOnlySpan<PulseSymbol> pulses)
+        {
+            if (pulses.Length < 8)
+            {
+                return new BurstAnalysisSummary { TotalPulses = pulses.Length };
+            }
+
+            // 1. Run 1D K-Means / Histogram clustering on pulse durations to discover T0, T1, Sync, and cluster tightness
+            var (tShort, nShort, tLong, nLong, tSync, nSync, clusterCv) = ClusterPulseDurations(pulses);
+
+            var discoveredPackets = new List<DecodedPacket>();
+
+            // 2. Try matching against all Known Signatures first (validates bit period, duty ratio, and sync boundaries!)
+            var signatureCandidates = new List<DecodedPacket>();
+            foreach (var sig in KnownSignatures)
+            {
+                var matches = TryDecodeWithSignature(pulses, sig);
+                foreach (var m in matches)
+                {
+                    AddOrIncrementPacket(signatureCandidates, m);
+                }
+            }
+
+            // Deduplicate overlapping protocol signatures that decoded the exact same bit string by picking the closest timing match
+            foreach (var group in signatureCandidates.GroupBy(p => p.Binary))
+            {
+                var best = group
+                    .OrderByDescending(p => p.RepeatCount)
+                    .ThenByDescending(p => p.Confidence)
+                    .First();
+                discoveredPackets.Add(best);
+            }
+
+            // If a full 24-bit protocol matched in this burst, discard any spurious shorter (10/12-bit) matches from the same burst
+            if (discoveredPackets.Any(p => p.BitCount >= 24))
+            {
+                discoveredPackets.RemoveAll(p => p.BitCount < 24);
+            }
+
+            // 3. Only run Universal Blind Decoder if no known signature matched AND pulses form tight, low-variance clusters (not noise!)
+            if (discoveredPackets.Count == 0 &&
+                tShort >= 120 &&
+                tLong >= tShort * 1.6 &&
+                tLong <= tShort * 4.5 &&
+                clusterCv <= 0.24)
+            {
+                var blindPackets = TryBlindPwmDecode(pulses, tShort, tLong, tSync, clusterCv);
+                foreach (var bp in blindPackets)
+                {
+                    AddOrIncrementPacket(discoveredPackets, bp);
+                }
+            }
+
+            string encodingGuess = "Noise / No Valid Frame";
+            if (discoveredPackets.Count > 0)
+            {
+                encodingGuess = discoveredPackets[0].ModulationSummary;
+            }
+            else if (tShort > 100 && tLong > tShort * 1.5 && clusterCv <= 0.25)
+            {
+                double ratio = tLong / tShort;
+                encodingGuess = ratio >= 2.5
+                    ? $"Unmatched PWM ~1:3 (T0={tShort:F0}µs, T1={tLong:F0}µs)"
+                    : $"Unmatched PWM ~1:2 (T0={tShort:F0}µs, T1={tLong:F0}µs)";
+            }
+
+            return new BurstAnalysisSummary
+            {
+                TotalPulses = pulses.Length,
+                ShortPulseMeanUs = Math.Round(tShort, 1),
+                ShortPulseCount = nShort,
+                LongPulseMeanUs = Math.Round(tLong, 1),
+                LongPulseCount = nLong,
+                SyncGapMeanUs = Math.Round(tSync, 0),
+                SyncGapCount = nSync,
+                EncodingGuess = encodingGuess,
+                DecodedPackets = discoveredPackets
+            };
+        }
+
+        private static void AddOrIncrementPacket(List<DecodedPacket> list, DecodedPacket candidate)
+        {
+            var existing = list.FirstOrDefault(p =>
+                p.ProtocolName == candidate.ProtocolName &&
+                p.Binary == candidate.Binary);
+
+            if (existing != null)
+            {
+                existing.RepeatCount++;
+            }
+            else
+            {
+                list.Add(candidate);
+            }
+        }
+
+        /// <summary>
+        /// Matches pulse frames against a specific protocol signature.
+        /// Uses self-clocking bit period tracking, duty-ratio verification (1:2 vs 1:3), and sync-gap boundary validation
+        /// so truncated edge fragments never misidentify as shorter protocols.
+        /// </summary>
+        private static List<DecodedPacket> TryDecodeWithSignature(ReadOnlySpan<PulseSymbol> pulses, ProtocolSignature sig)
+        {
+            var results = new List<DecodedPacket>();
+            double expectedBitPeriodUs = sig.TeShortUs + sig.TeLongUs;
+            double periodTolUs = expectedBitPeriodUs * sig.ToleranceRatio;
+            double expectedRatio = sig.TeLongUs / Math.Max(1.0, sig.TeShortUs);
+            int maxValidBits = sig.ValidBitLengths.Max();
+
+            bool IsValidInitialPeriod(double lowUs, double highUs) =>
+                Math.Abs((lowUs + highUs) - expectedBitPeriodUs) <= periodTolUs;
+
+            int n = pulses.Length;
+
+            if (sig.HasPilotPulseAfterSync)
+            {
+                // Framing style: [Sync/Quiet LOW] -> [Pilot Short HIGH] -> N pairs of (LOW, HIGH)
+                for (int i = 0; i < n; i++)
+                {
+                    // Pilot pulse is a short HIGH pulse (allow 0.35x to 1.95x TeShort)
+                    if (!pulses[i].IsHigh || pulses[i].DurationUs < sig.TeShortUs * 0.35 || pulses[i].DurationUs > sig.TeShortUs * 1.95)
+                        continue;
+
+                    bool precededBySync = (i > 0 && !pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= sig.TeLongUs * 2.0);
+                    if (!precededBySync && i > 0)
+                        continue;
+
+                    double syncUs = (i > 0 && !pulses[i - 1].IsHigh) ? pulses[i - 1].DurationUs : sig.SyncMinUs;
+
+                    var bitPairs = new List<(double LowUs, double HighUs)>(maxValidBits);
+                    int p = i + 1;
+                    double sumBitPeriod = 0;
+
+                    while (p + 1 < n && !pulses[p].IsHigh && pulses[p + 1].IsHigh && bitPairs.Count < maxValidBits)
+                    {
+                        double lowUs = pulses[p].DurationUs;
+                        double highUs = pulses[p + 1].DurationUs;
+
+                        double refPeriod = bitPairs.Count > 0 ? (sumBitPeriod / bitPairs.Count) : expectedBitPeriodUs;
+                        double refTol = bitPairs.Count > 0 ? refPeriod * 0.38 : periodTolUs;
+
+                        if (Math.Abs((lowUs + highUs) - refPeriod) <= refTol &&
+                            lowUs >= sig.TeShortUs * 0.30 &&
+                            highUs >= sig.TeShortUs * 0.30)
+                        {
+                            bitPairs.Add((lowUs, highUs));
+                            sumBitPeriod += lowUs + highUs;
+                            p += 2;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+
+                    bool followedBySync = (p < n && !pulses[p].IsHigh && pulses[p].DurationUs >= sig.TeLongUs * 1.6);
+                    bool cleanFrameEnd = followedBySync || (p >= n - 1 && precededBySync);
+                    int bits = bitPairs.Count;
+
+                    if (cleanFrameEnd && sig.ValidBitLengths.Contains(bits))
+                    {
+                        double minDiff = bitPairs.Min(bp => bp.HighUs - bp.LowUs);
+                        double maxDiff = bitPairs.Max(bp => bp.HighUs - bp.LowUs);
+                        double midDiff = (maxDiff - minDiff) >= sig.TeShortUs * 0.7
+                            ? (minDiff + maxDiff) * 0.5
+                            : 0.0;
+
+                        var sb = new StringBuilder(bits);
+                        double sumShort = 0; int countShort = 0;
+                        double sumLong = 0; int countLong = 0;
+
+                        foreach (var (lowUs, highUs) in bitPairs)
+                        {
+                            bool isLongHigh = (highUs - lowUs) >= midDiff;
+                            if (isLongHigh)
+                            {
+                                sb.Append(sig.LongHighIsOne ? '1' : '0');
+                                sumShort += lowUs; countShort++;
+                                sumLong += highUs; countLong++;
+                            }
+                            else
+                            {
+                                sb.Append(sig.LongHighIsOne ? '0' : '1');
+                                sumLong += lowUs; countLong++;
+                                sumShort += highUs; countShort++;
+                            }
+                        }
+
+                        double avgShort = countShort > 0 ? sumShort / countShort : sig.TeShortUs;
+                        double avgLong = countLong > 0 ? sumLong / countLong : sig.TeLongUs;
+                        double measuredRatio = avgLong / Math.Max(1.0, avgShort);
+
+                        if (expectedRatio <= 2.2 && (measuredRatio < 1.30 || measuredRatio > 2.65))
+                            continue;
+
+                        string bin = sb.ToString();
+                        ulong val = Convert.ToUInt64(bin, 2);
+                        int hexDigits = (bits + 3) / 4;
+
+                        double avgBitPeriod = sumBitPeriod / bits;
+                        double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
+                        double confidence = Math.Clamp(1.0 - periodErr, 0.55, 0.99);
+
+                        results.Add(new DecodedPacket
+                        {
+                            ProtocolName = $"{sig.Name} {bits}bit",
+                            IsKnownSignature = true,
+                            Binary = bin,
+                            Hex = $"0x{val.ToString($"X{hexDigits}")}",
+                            RawValue = val,
+                            BitCount = bits,
+                            MeasuredTeShortUs = Math.Round(avgShort, 1),
+                            MeasuredTeLongUs = Math.Round(avgLong, 1),
+                            MeasuredSyncUs = Math.Round(syncUs, 0),
+                            Confidence = Math.Round(confidence, 3),
+                            ModulationSummary = $"PWM ({sig.Name}, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
+                            ReplayTimingsUs = BuildReplayTimings(pulses, Math.Max(0, i - 1), p - 1)
+                        });
+
+                        i = p - 1;
+                    }
+                }
+            }
+            else
+            {
+                // Standard Framing style (Princeton / PT2262 / EV1527 / Linear):
+                // N pairs of (HIGH, LOW), optionally followed by a 1*TE HIGH Stop bit + long Sync LOW gap.
+                for (int i = 0; i < n - 1; i++)
+                {
+                    if (!pulses[i].IsHigh)
+                        continue;
+
+                    // Skip standalone preamble/stop HIGH pulse immediately followed by a long Sync LOW gap
+                    if (!pulses[i + 1].IsHigh && pulses[i + 1].DurationUs >= sig.TeLongUs * 1.8)
+                        continue;
+
+                    if (!IsValidInitialPeriod(pulses[i].DurationUs, pulses[i + 1].DurationUs))
+                        continue;
+
+                    bool precededBySync = (i > 0 && !pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= sig.TeShortUs * 7.5);
+                    double syncUs = precededBySync ? pulses[i - 1].DurationUs : 0;
+
+                    var bitPairs = new List<(double HighUs, double LowUs)>(maxValidBits);
+                    int p = i;
+                    double sumBitPeriod = 0;
+                    bool followedBySync = false;
+
+                    while (p < n && pulses[p].IsHigh && bitPairs.Count < maxValidBits)
+                    {
+                        double highUs = pulses[p].DurationUs;
+                        double lowUs = (p + 1 < n && !pulses[p + 1].IsHigh) ? pulses[p + 1].DurationUs : -1;
+
+                        double refPeriod = bitPairs.Count > 0 ? (sumBitPeriod / bitPairs.Count) : expectedBitPeriodUs;
+                        double refTol = bitPairs.Count > 0 ? refPeriod * 0.36 : periodTolUs;
+                        double estTe = refPeriod / (1.0 + expectedRatio);
+
+                        // Check if this is the final bit of a valid bit-length frame and its LOW phase is the Sync/Quiet gap
+                        bool isFinalBitCount = sig.ValidBitLengths.Contains(bitPairs.Count + 1);
+                        if (isFinalBitCount &&
+                            (lowUs >= estTe * 6.5 || (lowUs < 0 && precededBySync)) &&
+                            highUs >= estTe * 0.40 && highUs <= estTe * (expectedRatio + 1.25))
+                        {
+                            double inferredLow = (highUs < estTe * 1.95) ? estTe * expectedRatio : estTe;
+                            if (lowUs >= estTe * 6.5)
+                            {
+                                followedBySync = true;
+                                syncUs = lowUs;
+                            }
+                            bitPairs.Add((highUs, inferredLow));
+                            sumBitPeriod += highUs + inferredLow;
+                            p += (lowUs >= 0) ? 2 : 1;
+                            break;
+                        }
+
+                        if (lowUs > 0 &&
+                            Math.Abs((highUs + lowUs) - refPeriod) <= refTol &&
+                            highUs >= estTe * 0.35 &&
+                            lowUs >= estTe * 0.35 &&
+                            (Math.Max(highUs, lowUs) / Math.Min(highUs, lowUs)) >= 1.25)
+                        {
+                            bitPairs.Add((highUs, lowUs));
+                            sumBitPeriod += highUs + lowUs;
+                            p += 2;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+
+                    // Check what immediately follows the collected bit pairs (e.g. Princeton / PT2262 1*TE Stop Pulse + Sync Gap)
+                    if (!followedBySync && bitPairs.Count > 0)
+                    {
+                        double estTe = (sumBitPeriod / bitPairs.Count) / (1.0 + expectedRatio);
+                        if (p < n && !pulses[p].IsHigh && pulses[p].DurationUs >= estTe * 6.5)
+                        {
+                            followedBySync = true;
+                            syncUs = pulses[p].DurationUs;
+                            p += 1;
+                        }
+                        else if (p < n && pulses[p].IsHigh && pulses[p].DurationUs <= estTe * 2.6)
+                        {
+                            if (p + 1 < n && !pulses[p + 1].IsHigh && pulses[p + 1].DurationUs >= estTe * 6.5)
+                            {
+                                followedBySync = true;
+                                syncUs = pulses[p + 1].DurationUs;
+                                p += 2;
+                            }
+                            else if (p + 1 >= n && precededBySync)
+                            {
+                                p += 1;
+                            }
+                        }
+                    }
+
+                    int bits = bitPairs.Count;
+                    if (!sig.ValidBitLengths.Contains(bits))
+                        continue;
+
+                    // Short non-pilot protocols (<= 12 bits, e.g. Linear) MUST be bounded by sync gaps on BOTH sides
+                    // so a 24-bit Princeton frame cut off by the start/end of the capture buffer is never mistaken for Linear 10/12bit!
+                    bool validSyncBoundaries = bits <= 12
+                        ? (precededBySync && followedBySync)
+                        : (precededBySync || followedBySync);
+
+                    if (!validSyncBoundaries)
+                        continue;
+
+                    double minDiff = bitPairs.Min(bp => bp.HighUs - bp.LowUs);
+                    double maxDiff = bitPairs.Max(bp => bp.HighUs - bp.LowUs);
+                    double midDiff = (maxDiff - minDiff) >= sig.TeShortUs * 0.7
+                        ? (minDiff + maxDiff) * 0.5
+                        : 0.0;
+
+                    var sb = new StringBuilder(bits);
+                    double sumShort = 0; int countShort = 0;
+                    double sumLong = 0; int countLong = 0;
+
+                    foreach (var (highUs, lowUs) in bitPairs)
+                    {
+                        bool isLongHigh = (highUs - lowUs) >= midDiff;
+                        if (isLongHigh)
+                        {
+                            sb.Append(sig.LongHighIsOne ? '1' : '0');
+                            sumLong += highUs; countLong++;
+                            sumShort += lowUs; countShort++;
+                        }
+                        else
+                        {
+                            sb.Append(sig.LongHighIsOne ? '0' : '1');
+                            sumShort += highUs; countShort++;
+                            sumLong += lowUs; countLong++;
+                        }
+                    }
+
+                    double avgShort = countShort > 0 ? sumShort / countShort : sig.TeShortUs;
+                    double avgLong = countLong > 0 ? sumLong / countLong : sig.TeLongUs;
+                    double measuredRatio = avgLong / Math.Max(1.0, avgShort);
+
+                    // Enforce duty-ratio separation: 1:2 protocols (Linear) vs 1:3 protocols (Princeton / PT2262)
+                    if (expectedRatio <= 2.2 && (measuredRatio < 1.35 || measuredRatio > 2.45))
+                        continue;
+                    if (expectedRatio >= 2.8 && (measuredRatio < 2.15 || measuredRatio > 4.80))
+                        continue;
+
+                    string bin = sb.ToString();
+                    ulong val = Convert.ToUInt64(bin, 2);
+                    int hexDigits = (bits + 3) / 4;
+
+                    double avgBitPeriod = sumBitPeriod / bits;
+                    double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
+                    double confidence = Math.Clamp(1.0 - periodErr, 0.55, 0.99);
+
+                    results.Add(new DecodedPacket
+                    {
+                        ProtocolName = $"{sig.Name} {bits}bit",
+                        IsKnownSignature = true,
+                        Binary = bin,
+                        Hex = $"0x{val.ToString($"X{hexDigits}")}",
+                        RawValue = val,
+                        BitCount = bits,
+                        MeasuredTeShortUs = Math.Round(avgShort, 1),
+                        MeasuredTeLongUs = Math.Round(avgLong, 1),
+                        MeasuredSyncUs = Math.Round(syncUs, 0),
+                        Confidence = Math.Round(confidence, 3),
+                        ModulationSummary = $"PWM ({sig.Name}, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
+                        ReplayTimingsUs = BuildReplayTimings(pulses, i, Math.Min(n - 1, p - 1))
+                    });
+
+                    i = Math.Max(i, p - 1);
+                }
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// 1D K-Means / Histogram Clustering to automatically find T0 (short pulse), T1 (long pulse), Sync gap,
+        /// and cluster tightness (Coefficient of Variation = stdDev / mean) to distinguish real clocks from random noise.
+        /// </summary>
+        private static (double TShort, int NShort, double TLong, int NLong, double TSync, int NSync, double ClusterCv) ClusterPulseDurations(
+            ReadOnlySpan<PulseSymbol> pulses)
+        {
+            var dataDurations = new List<double>(pulses.Length);
+            var syncDurations = new List<double>(16);
+
+            for (int i = 0; i < pulses.Length; i++)
+            {
+                double d = pulses[i].DurationUs;
+                if (d < 60) continue;
+                if (!pulses[i].IsHigh && d >= 3500)
+                {
+                    syncDurations.Add(d);
+                }
+                else if (d < 3500)
+                {
+                    dataDurations.Add(d);
+                }
+            }
+
+            if (dataDurations.Count < 12)
+                return (0, 0, 0, 0, 0, 0, 1.0);
+
+            dataDurations.Sort();
+
+            double c1 = dataDurations[(int)(dataDurations.Count * 0.20)];
+            double c2 = dataDurations[(int)(dataDurations.Count * 0.80)];
+
+            int count1 = 0, count2 = 0;
+
+            for (int iter = 0; iter < 8; iter++)
+            {
+                double sum1 = 0, sum2 = 0;
+                count1 = 0; count2 = 0;
+                double mid = (c1 + c2) * 0.5;
+
+                for (int i = 0; i < dataDurations.Count; i++)
+                {
+                    double v = dataDurations[i];
+                    if (v <= mid)
+                    {
+                        sum1 += v;
+                        count1++;
+                    }
+                    else
+                    {
+                        sum2 += v;
+                        count2++;
+                    }
+                }
+
+                if (count1 > 0) c1 = sum1 / count1;
+                if (count2 > 0) c2 = sum2 / count2;
+            }
+
+            // Compute relative dispersion (Coefficient of Variation) around cluster centers c1 and c2
+            double midFinal = (c1 + c2) * 0.5;
+            double varSum1 = 0, varSum2 = 0;
+            for (int i = 0; i < dataDurations.Count; i++)
+            {
+                double v = dataDurations[i];
+                if (v <= midFinal)
+                    varSum1 += (v - c1) * (v - c1);
+                else
+                    varSum2 += (v - c2) * (v - c2);
+            }
+
+            double cv1 = (count1 > 1 && c1 > 0) ? Math.Sqrt(varSum1 / count1) / c1 : 1.0;
+            double cv2 = (count2 > 1 && c2 > 0) ? Math.Sqrt(varSum2 / count2) / c2 : 1.0;
+            double avgCv = (cv1 + cv2) * 0.5;
+
+            double syncMean = syncDurations.Count > 0 ? syncDurations.Average() : 0;
+            return (c1, count1, c2, count2, syncMean, syncDurations.Count, avgCv);
+        }
+
+        /// <summary>
+        /// Universal blind PWM packet decoder using K-Means discovered cluster centers (TShort, TLong).
+        /// Requires frames to be bounded on BOTH sides by a sync/quiet gap (>= 3,500 us) so packets sliced in half
+        /// by the start or end of a capture buffer never emit false Generic PWM bit counts!
+        /// </summary>
+        private static List<DecodedPacket> TryBlindPwmDecode(
+            ReadOnlySpan<PulseSymbol> pulses,
+            double tShort,
+            double tLong,
+            double tSync,
+            double clusterCv)
+        {
+            var results = new List<DecodedPacket>();
+            double expectedPeriod = tShort + tLong;
+            double periodTol = expectedPeriod * 0.34;
+            double midDiff = 0.0;
+
+            int n = pulses.Length;
+            for (int i = 0; i < n - 1; i++)
+            {
+                if (!pulses[i].IsHigh)
+                    continue;
+
+                // Must be preceded by a real sync/quiet gap (>= 3,500 us LOW) so left-edge cut packets are ignored
+                bool precededBySync = (i > 0 && !pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= 3500);
+                if (!precededBySync)
+                    continue;
+
+                var sb = new StringBuilder(32);
+                int p = i;
+
+                while (p + 1 < n && pulses[p].IsHigh && !pulses[p + 1].IsHigh)
+                {
+                    double highUs = pulses[p].DurationUs;
+                    double lowUs = pulses[p + 1].DurationUs;
+
+                    if (Math.Abs((highUs + lowUs) - expectedPeriod) <= periodTol &&
+                        highUs >= tShort * 0.40 &&
+                        lowUs >= tShort * 0.40)
+                    {
+                        sb.Append((highUs - lowUs) >= midDiff ? '1' : '0');
+                        p += 2;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                // Check if followed by a real sync/quiet gap (either directly or after a 1*TShort stop pulse)
+                bool followedBySync = false;
+                if (p < n && !pulses[p].IsHigh && pulses[p].DurationUs >= 3500)
+                {
+                    followedBySync = true;
+                }
+                else if (p + 1 < n && pulses[p].IsHigh && pulses[p].DurationUs <= tShort * 2.2 &&
+                         !pulses[p + 1].IsHigh && pulses[p + 1].DurationUs >= 3500)
+                {
+                    followedBySync = true;
+                    p += 2;
+                }
+
+                int bits = sb.Length;
+                if (followedBySync && bits >= 12 && bits <= 64)
+                {
+                    string bin = sb.ToString();
+                    ulong val = Convert.ToUInt64(bin, 2);
+                    int hexDigits = (bits + 3) / 4;
+
+                    results.Add(new DecodedPacket
+                    {
+                        ProtocolName = $"Generic PWM ({bits}bit)",
+                        IsKnownSignature = false,
+                        Binary = bin,
+                        Hex = $"0x{val.ToString($"X{hexDigits}")}",
+                        RawValue = val,
+                        BitCount = bits,
+                        MeasuredTeShortUs = Math.Round(tShort, 1),
+                        MeasuredTeLongUs = Math.Round(tLong, 1),
+                        MeasuredSyncUs = Math.Round(tSync, 0),
+                        Confidence = Math.Round(Math.Clamp(1.0 - clusterCv, 0.65, 0.90), 2),
+                        ModulationSummary = $"Blind PWM (T0={tShort:F0}µs, T1={tLong:F0}µs)",
+                        ReplayTimingsUs = BuildReplayTimings(pulses, i, Math.Min(n - 1, p - 1))
+                    });
+
+                    i = Math.Max(i, p - 1);
+                }
+            }
+
+            return results;
+        }
+
+        private static int[] BuildReplayTimings(ReadOnlySpan<PulseSymbol> pulses, int startIdx, int endIdx)
+        {
+            if (startIdx < 0 || endIdx < startIdx || startIdx >= pulses.Length)
+                return Array.Empty<int>();
+
+            endIdx = Math.Min(endIdx, pulses.Length - 1);
+            var timings = new List<int>(endIdx - startIdx + 2);
+
+            // RadioPipeline.TransmitCode expects alternating [OFF_us, ON_us, OFF_us, ON_us...]
+            if (pulses[startIdx].IsHigh)
+            {
+                timings.Add(12000); // Leading 12ms silence before first HIGH pulse
+            }
+
+            for (int i = startIdx; i <= endIdx; i++)
+            {
+                timings.Add((int)Math.Round(pulses[i].DurationUs));
+            }
+
+            return timings.ToArray();
+        }
+    }
+}

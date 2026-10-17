@@ -1,0 +1,193 @@
+using System;
+using System.Buffers;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using RadioSignal.Models;
+using RadioSignal.Protocols;
+
+namespace RadioSignal.Dsp
+{
+    public sealed class DsoSettings
+    {
+        public double CenterFrequencyMHz { get; set; } = 315.0;
+        public double SampleRateMHz { get; set; } = 8.0;
+        public bool EnableNarrowbandFirFilter { get; set; } = false;
+        public double ChannelBandwidthKHz { get; set; } = 500.0;
+        public double FrequencyOffsetKHz { get; set; } = 0.0;
+        public int DecimationFactor { get; set; } = 16; // e.g., 8 MSPS / 16 = 500 kSPS (2.0 µs resolution!)
+        public TriggerMode TriggerMode { get; set; } = TriggerMode.Auto;
+        public bool UseManualTrigger { get; set; } = false;
+        public double ManualTriggerDb { get; set; } = 35.0;
+        public double HysteresisDb { get; set; } = 3.0;
+        public double MinPulseWidthUs { get; set; } = 80.0;
+        public double ZoomWindowMs { get; set; } = 30.0;
+        public bool FftPeakHold { get; set; } = true;
+        public int ChartPointCount { get; set; } = 1200;
+
+        public double EffectiveDecimatedSampleRateKHz =>
+            Math.Round((SampleRateMHz * 1000.0) / Math.Max(1, DecimationFactor), 2);
+
+        public double SampleResolutionUs =>
+            Math.Round(1000.0 / Math.Max(0.001, EffectiveDecimatedSampleRateKHz), 2);
+    }
+
+    public sealed class DsoFrameResult
+    {
+        public DateTime Timestamp { get; init; } = DateTime.Now;
+        public string SourceLabel { get; init; } = "Live HackRF";
+        public int RawSampleCount { get; init; }
+        public int DecimatedSampleCount { get; init; }
+        public double CaptureDurationMs { get; init; }
+        public double ProcessingTimeMs { get; init; }
+        public ChartData[] WidebandSpectrum { get; init; } = Array.Empty<ChartData>();
+        public ChartData[] FilteredSpectrum { get; init; } = Array.Empty<ChartData>();
+        public SlicerResult Slicer { get; init; } = new();
+        public BurstAnalysisSummary Analysis { get; init; } = new();
+    }
+
+    /// <summary>
+    /// High-speed, zero-LOH-allocation Digital Storage Oscilloscope (DSO) frame pipeline.
+    /// </summary>
+    public sealed class DsoFrameProcessor
+    {
+        private readonly DecimatingFirFilter _firDecimator = new();
+        private readonly FftProcessor _widebandFft = new(512);
+        private readonly FftProcessor _channelFft = new(512);
+        private readonly EnvelopeSlicer _slicer = new();
+        private readonly ProtocolDecoderEngine _decoder = new();
+
+        public void ResetPeakHold()
+        {
+            _widebandFft.ResetPeakHold();
+            _channelFft.ResetPeakHold();
+        }
+
+        public DsoFrameResult ProcessFrame(
+            ReadOnlySpan<byte> rawIqBytes,
+            DsoSettings settings,
+            string sourceLabel = "Live HackRF")
+        {
+            var sw = Stopwatch.StartNew();
+            int sampleCount = rawIqBytes.Length / 2;
+            if (sampleCount == 0)
+            {
+                return new DsoFrameResult { SourceLabel = sourceLabel };
+            }
+
+            int decimation = Math.Clamp(settings.DecimationFactor, 1, 500);
+            int maxDecimatedCount = Math.Max(1, sampleCount / decimation);
+
+            var rawComplex = ArrayPool<ComplexF>.Shared.Rent(sampleCount);
+            var decimatedComplex = ArrayPool<ComplexF>.Shared.Rent(maxDecimatedCount);
+            var envelopeDb = ArrayPool<float>.Shared.Rent(maxDecimatedCount);
+
+            try
+            {
+                // 1. Convert raw HackRF sbyte I/Q to ComplexF and remove quiescent ADC DC offset (median)
+                int actualSamples = ComplexF.ConvertFromHackRfBytes(rawIqBytes, rawComplex.AsSpan(0, sampleCount), removeDc: true);
+                var rawSpan = rawComplex.AsSpan(0, actualSamples);
+
+                // 2. Compute Wideband FFT Spectrum across the capture buffer
+                var widebandSpectrum = _widebandFft.ComputeSpectrum(
+                    rawSpan,
+                    settings.CenterFrequencyMHz,
+                    settings.SampleRateMHz,
+                    fftSize: 512,
+                    maxSegments: 16,
+                    usePeakHold: settings.FftPeakHold);
+
+                double inputRateHz = settings.SampleRateMHz * 1_000_000.0;
+                double bwHz = settings.ChannelBandwidthKHz * 1_000.0;
+                double offsetHz = settings.FrequencyOffsetKHz * 1_000.0;
+
+                // 3. Run Polyphase Frequency-Translating FIR Filter for Channel Spectrum (and envelope if Narrowband Filter enabled)
+                int decimatedCount = _firDecimator.Process(
+                    rawComplex,
+                    actualSamples,
+                    decimatedComplex,
+                    inputRateHz,
+                    bwHz,
+                    decimation,
+                    offsetHz);
+
+                var decimatedSpan = decimatedComplex.AsSpan(0, decimatedCount);
+                double effectiveRateHz = inputRateHz / decimation;
+                double effectiveRateMHz = effectiveRateHz / 1_000_000.0;
+                double tunedFreqMHz = settings.CenterFrequencyMHz + (settings.FrequencyOffsetKHz / 1000.0);
+
+                // 4. Compute Filtered Channel FFT Spectrum
+                var filteredSpectrum = _channelFft.ComputeSpectrum(
+                    decimatedSpan,
+                    tunedFreqMHz,
+                    effectiveRateMHz,
+                    fftSize: 512,
+                    maxSegments: 16,
+                    usePeakHold: false);
+
+                // 5. Compute High-Resolution Decimated Envelope Power (dB)
+                if (settings.EnableNarrowbandFirFilter)
+                {
+                    // Use narrowband FIR-filtered complex samples
+                    for (int i = 0; i < decimatedCount; i++)
+                    {
+                        float magSq = decimatedComplex[i].MagnitudeSquared;
+                        envelopeDb[i] = 10f * MathF.Log10(magSq + 1e-6f) + 20f;
+                    }
+                }
+                else
+                {
+                    // Wideband Incoherent Power Boxcar Decimation:
+                    // Averages (I^2 + Q^2) over each M-sample block so carrier frequency offsets never cause phase cancellation!
+                    Parallel.For(0, decimatedCount, outIdx =>
+                    {
+                        int baseIdx = outIdx * decimation;
+                        float sumPower = 0f;
+                        for (int j = 0; j < decimation; j++)
+                        {
+                            sumPower += rawComplex[baseIdx + j].MagnitudeSquared;
+                        }
+                        float meanPower = sumPower / decimation;
+                        envelopeDb[outIdx] = 10f * MathF.Log10(meanPower + 1e-6f) + 20f;
+                    });
+                }
+
+                // 6. Run High-Resolution Envelope Slicer (Schmitt trigger + Burst Window Isolation)
+                var slicerResult = _slicer.ProcessEnvelopeDb(
+                    envelopeDb.AsSpan(0, decimatedCount),
+                    effectiveRateHz,
+                    manualTriggerDb: settings.UseManualTrigger ? settings.ManualTriggerDb : null,
+                    hysteresisDb: settings.HysteresisDb,
+                    minPulseUs: settings.MinPulseWidthUs,
+                    preTriggerMs: 1.5,
+                    zoomWindowMs: settings.ZoomWindowMs,
+                    chartPoints: settings.ChartPointCount);
+
+                // 7. Run Known Signature + Universal Histogram Protocol Decoder on the full-resolution PulseSymbols
+                var analysis = slicerResult.Pulses.Length >= 8
+                    ? _decoder.Analyze(slicerResult.Pulses)
+                    : new BurstAnalysisSummary { TotalPulses = slicerResult.Pulses.Length, EncodingGuess = "Waiting for signal..." };
+
+                sw.Stop();
+                return new DsoFrameResult
+                {
+                    Timestamp = DateTime.Now,
+                    SourceLabel = sourceLabel,
+                    RawSampleCount = actualSamples,
+                    DecimatedSampleCount = decimatedCount,
+                    CaptureDurationMs = Math.Round(actualSamples * 1000.0 / inputRateHz, 2),
+                    ProcessingTimeMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2),
+                    WidebandSpectrum = widebandSpectrum,
+                    FilteredSpectrum = filteredSpectrum,
+                    Slicer = slicerResult,
+                    Analysis = analysis
+                };
+            }
+            finally
+            {
+                ArrayPool<ComplexF>.Shared.Return(rawComplex);
+                ArrayPool<ComplexF>.Shared.Return(decimatedComplex);
+                ArrayPool<float>.Shared.Return(envelopeDb);
+            }
+        }
+    }
+}

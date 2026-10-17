@@ -1,84 +1,94 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using nethackrf;
+using RadioSignal.Capture;
+using RadioSignal.Dsp;
 using RadioSignal.Models;
-using MathNet.Numerics.IntegralTransforms;
-using System.Numerics;
-using MathNet.Numerics;
 
 namespace RadioSignal
 {
     public class RadioPipeline : IDisposable
     {
         public const int NumSamples = 65536;
+
         #region Properties
-        double _centerFrequencyMHz;
+        double _centerFrequencyMHz = 315.0;
         public double CenterFrequencyMHz
         {
             get => _centerFrequencyMHz;
             set
             {
                 _centerFrequencyMHz = value;
-                device.CarrierFrequencyMHz = _centerFrequencyMHz;
+                DsoSettings.CenterFrequencyMHz = value;
+                if (device != null)
+                    device.CarrierFrequencyMHz = _centerFrequencyMHz;
             }
         }
 
-        double _sampleRateMHz;
+        double _sampleRateMHz = 8.0;
         public double SampleRateMHz
         {
             get => _sampleRateMHz;
             set
             {
                 _sampleRateMHz = value;
-                device.SampleFrequencyMHz = _sampleRateMHz;
+                DsoSettings.SampleRateMHz = value;
+                if (device != null)
+                    device.SampleFrequencyMHz = _sampleRateMHz;
             }
         }
 
-        double _filterBandwidthMHz;
+        double _filterBandwidthMHz = 1.75;
         public double FilterBandwidthMHz
         {
             get => _filterBandwidthMHz;
             set
             {
                 _filterBandwidthMHz = value;
-                device.FilterBandwidthMHz = _filterBandwidthMHz;
+                if (device != null)
+                    device.FilterBandwidthMHz = _filterBandwidthMHz;
             }
         }
 
-        double _TXVGAGainDb;
+        double _TXVGAGainDb = 10;
         public double TXVGAGainDb
         {
             get => _TXVGAGainDb;
             set
             {
                 _TXVGAGainDb = value;
-                device.TXVGAGainDb = _TXVGAGainDb;
+                if (device != null)
+                    device.TXVGAGainDb = _TXVGAGainDb;
             }
         }
 
-        double _LNAGainDb;
+        double _LNAGainDb = 40;
         public double LNAGainDb
         {
             get => _LNAGainDb;
             set
             {
                 _LNAGainDb = value;
-                device.LNAGainDb = _LNAGainDb;
+                if (device != null)
+                    device.LNAGainDb = _LNAGainDb;
             }
         }
 
-        double _VGAGainDb;
+        double _VGAGainDb = 40;
         public double VGAGainDb
         {
             get => _VGAGainDb;
             set
             {
                 _VGAGainDb = value;
-                device.VGAGainDb = _VGAGainDb;
+                if (device != null)
+                    device.VGAGainDb = _VGAGainDb;
             }
         }
 
@@ -89,59 +99,95 @@ namespace RadioSignal
             set
             {
                 _AMPEnable = value;
-                device.AMPEnable = _AMPEnable;
+                if (device != null)
+                    device.AMPEnable = _AMPEnable;
             }
         }
         #endregion
 
-        SemaphoreSlim TxRxLock = new SemaphoreSlim(1);
+        private readonly SemaphoreSlim TxRxLock = new(1);
+        private NetHackrf? device;
 
-        NetHackrf device;
+        public bool IsHardwareConnected => device != null;
+        public string HardwareStatusMessage { get; private set; } = "Not initialized";
+
+        public DsoSettings DsoSettings { get; } = new();
+        public DsoFrameProcessor FrameProcessor { get; } = new();
+        public DsoFrameResult? LatestFrame { get; private set; }
+        public DsoFrameResult? LastTriggeredFrame { get; private set; }
+        public byte[] LastTriggeredRawBuffer { get; private set; } = Array.Empty<byte>();
+        public string LastCaptureSourceLabel { get; private set; } = "None";
 
         public byte[] RawBuffer { get; private set; } = Array.Empty<byte>();
         private Complex[] iqSamples = Array.Empty<Complex>();
 
         public RadioPipeline(double StartingFreqMHz)
         {
-            Init();
-            CenterFrequencyMHz = StartingFreqMHz;
+            _centerFrequencyMHz = StartingFreqMHz;
+            DsoSettings.CenterFrequencyMHz = StartingFreqMHz;
+            TryConnectHardware();
         }
 
-        private void Init()
+        /// <summary>
+        /// Safely attempts to connect or reconnect to a HackRF One transceiver.
+        /// Does not throw if no HackRF is plugged in, enabling offline replay and synthetic testing.
+        /// </summary>
+        public bool TryConnectHardware()
         {
-            var devices = NetHackrf.HackrfDeviceList();
+            try
+            {
+                if (device != null)
+                    return true;
 
-            device = devices[0].OpenDevice();
+                var devices = NetHackrf.HackrfDeviceList();
+                if (devices == null || devices.Length == 0)
+                {
+                    HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
+                    return false;
+                }
 
-            if (_centerFrequencyMHz > 0)
+                device = devices[0].OpenDevice();
                 CenterFrequencyMHz = _centerFrequencyMHz;
-            TXVGAGainDb = 10;
-            LNAGainDb = 40;
-            VGAGainDb = 40;
-            SampleRateMHz = 20;
+                TXVGAGainDb = _TXVGAGainDb;
+                LNAGainDb = _LNAGainDb;
+                VGAGainDb = _VGAGainDb;
+                SampleRateMHz = _sampleRateMHz;
+                HardwareStatusMessage = "HackRF One Connected";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                device = null;
+                HardwareStatusMessage = $"HackRF unavailable ({ex.Message}) — Simulation / Replay Mode active";
+                return false;
+            }
         }
 
         #region Set Functions
-        public async Task<RadioPipeline> SetFrequencyAsync(double frequencyMHz)
+        public Task<RadioPipeline> SetFrequencyAsync(double frequencyMHz)
         {
             CenterFrequencyMHz = frequencyMHz;
-            return this;
+            return Task.FromResult(this);
         }
-        public async Task<RadioPipeline> SetSampleRateAsync(double sampleRateMHz)
+
+        public Task<RadioPipeline> SetSampleRateAsync(double sampleRateMHz)
         {
             SampleRateMHz = sampleRateMHz;
-            return this;
+            return Task.FromResult(this);
         }
+
         public RadioPipeline SetTXVGAGainDb(double gainDb)
         {
             TXVGAGainDb = gainDb;
             return this;
         }
+
         public RadioPipeline SetLNAGainDb(double gainDb)
         {
             LNAGainDb = gainDb;
             return this;
         }
+
         public RadioPipeline SetVGAGainDb(double gainDb)
         {
             VGAGainDb = gainDb;
@@ -149,29 +195,205 @@ namespace RadioSignal
         }
         #endregion
 
+        #region DSO Capture, Freeze & Replay Engine
+        /// <summary>
+        /// Loads any raw I/Q buffer into the oscilloscope memory and runs it through the full DSP + Decoder pipeline.
+        /// </summary>
+        public DsoFrameResult LoadAndProcessRawBuffer(byte[] rawIqBytes, string sourceLabel)
+        {
+            RawBuffer = rawIqBytes;
+            LastCaptureSourceLabel = sourceLabel;
+            LatestFrame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, sourceLabel);
+            if (LatestFrame.Slicer.Triggered || LatestFrame.Analysis.DecodedPackets.Count > 0)
+            {
+                LastTriggeredFrame = LatestFrame;
+                LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
+            }
+            return LatestFrame;
+        }
+
+        /// <summary>
+        /// Restores the last triggered burst into RawBuffer and re-processes it.
+        /// </summary>
+        public DsoFrameResult? RestoreLastTriggeredBurst()
+        {
+            if (LastTriggeredRawBuffer.Length == 0)
+                return null;
+            return LoadAndProcessRawBuffer((byte[])LastTriggeredRawBuffer.Clone(), "Triggered Burst Snapshot");
+        }
+
+        /// <summary>
+        /// Re-runs the currently frozen/captured RawBuffer through the DSP + Slicer + Decoder pipeline
+        /// using the latest filter, decimation, and trigger settings (without needing a new RF transmission!).
+        /// </summary>
+        public DsoFrameResult? ReprocessFrozenBuffer()
+        {
+            if (RawBuffer == null || RawBuffer.Length == 0)
+                return null;
+
+            LatestFrame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, $"{LastCaptureSourceLabel} (Replayed)");
+            return LatestFrame;
+        }
+
+        /// <summary>
+        /// Injects a synthetic RF burst (e.g. CAME, Princeton, Nice FLO, EV1527) with realistic carrier offset and AWGN noise,
+        /// running it directly through the full oscilloscope DSP and decoder pipeline.
+        /// </summary>
+        public DsoFrameResult InjectSyntheticBurst(
+            IEnumerable<int> alternatingTimingsUs,
+            string label,
+            double carrierOffsetKHz = 20.0,
+            double noiseStdDev = 2.5,
+            int repeats = 3)
+        {
+            var rawBytes = CaptureManager.SynthesizeRawIqBurst(
+                alternatingTimingsUs.ToArray(),
+                sampleRateMHz: DsoSettings.SampleRateMHz,
+                carrierOffsetKHz: carrierOffsetKHz,
+                signalAmplitude: 95.0,
+                noiseStdDev: noiseStdDev,
+                repeats: repeats);
+
+            return LoadAndProcessRawBuffer(rawBytes, $"Synthetic: {label}");
+        }
+
+        /// <summary>
+        /// Streams frames from HackRF hardware (or falls back to synthetic frames if in Simulation mode)
+        /// and yields fully processed DsoFrameResults with Auto / Normal / Single trigger support.
+        /// </summary>
+        public async IAsyncEnumerable<DsoFrameResult> StreamDsoFramesAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken,
+            int samplesPerFrame = 1_000_000)
+        {
+            try
+            {
+                await TxRxLock.WaitAsync(cancellationToken);
+
+                int byteLen = samplesPerFrame * 2;
+                if (RawBuffer.Length != byteLen)
+                    RawBuffer = new byte[byteLen];
+
+                if (device != null)
+                {
+                    await WaitFinishStreaming();
+                    using var rxStream = device.StartRX();
+
+                    while (!cancellationToken.IsCancellationRequested)
+                    {
+                        // IMPORTANT: NetHackrf's HackRFStream.Read(byte[], int, int) blocks until all `count` bytes
+                        // are copied into RawBuffer, and then hardcoded-returns 0!
+                        // Run on background thread so Blazor UI & SignalR render loop are never blocked.
+                        var frame = await Task.Run(() =>
+                        {
+                            rxStream.Read(RawBuffer, 0, RawBuffer.Length);
+                            return FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF");
+                        }, cancellationToken);
+
+                        if (cancellationToken.IsCancellationRequested)
+                            break;
+
+                        LastCaptureSourceLabel = "Live HackRF";
+
+                        if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
+                        {
+                            LastTriggeredFrame = frame;
+                            LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
+                        }
+
+                        // In Normal or Single trigger mode, only update display when a valid burst triggers
+                        if (DsoSettings.TriggerMode == TriggerMode.Normal && !frame.Slicer.Triggered)
+                            continue;
+
+                        if (DsoSettings.TriggerMode == TriggerMode.Single && !frame.Slicer.Triggered)
+                            continue;
+
+                        LatestFrame = frame;
+                        yield return frame;
+
+                        // Give Blazor Server circuit time to push chart updates
+                        await Task.Delay(15, cancellationToken);
+
+                        // Single trigger automatically stops and freezes after locking onto a burst!
+                        if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
+                            break;
+                    }
+                }
+                else
+                {
+                    // Hardware not connected: simulate periodic RF bursts so live streaming can still be tested
+                    var rng = new Random();
+                    int frameCounter = 0;
+                    while (!cancellationToken.IsCancellationRequested)
+                    {
+                        await Task.Delay(250, cancellationToken);
+                        frameCounter++;
+
+                        int[] timings = (frameCounter % 2 == 0)
+                            ? Timings.GenerateCameTimings(0xBB8).ToArray()
+                            : Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
+
+                        string proto = (frameCounter % 2 == 0) ? "CAME 0xBB8" : "Princeton 0xCC24C1";
+                        RawBuffer = CaptureManager.SynthesizeRawIqBurst(
+                            timings,
+                            sampleRateMHz: DsoSettings.SampleRateMHz,
+                            carrierOffsetKHz: 15.0,
+                            signalAmplitude: 92.0,
+                            noiseStdDev: 2.5 + rng.NextDouble(),
+                            repeats: 3);
+
+                        LastCaptureSourceLabel = $"Simulated ({proto})";
+                        var frame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, LastCaptureSourceLabel);
+                        LatestFrame = frame;
+                        LastTriggeredFrame = frame;
+                        LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
+                        yield return frame;
+
+                        if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
+                            break;
+                    }
+                }
+            }
+            finally
+            {
+                TxRxLock.Release();
+            }
+        }
+        #endregion
+
         #region Transmit
-        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null) => TransmitCode(timings.ToArray(), FrequencyMHz);
+        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null) =>
+            TransmitCode(timings.ToArray(), FrequencyMHz);
+
         public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null)
         {
+            if (timings == null || timings.Length == 0)
+                return this;
+
             try
             {
                 await TxRxLock.WaitAsync();
 
                 if (FrequencyMHz.HasValue)
                     CenterFrequencyMHz = FrequencyMHz.Value;
-                SampleRateMHz          = 8;
-                FilterBandwidthMHz     = 1.75;
-                AMPEnable              = true;
+
+                if (device == null && !TryConnectHardware())
+                {
+                    // When no HackRF is attached, synthesize the transmitted code directly into the oscilloscope buffer so user can inspect it!
+                    Console.WriteLine("HackRF not connected — routing transmitted signal into DSO capture buffer for inspection.");
+                    InjectSyntheticBurst(timings, "Loopback TX");
+                    return this;
+                }
+
+                SampleRateMHz = 8;
+                FilterBandwidthMHz = 1.75;
+                AMPEnable = true;
 
                 var sampleRate = SampleRateMHz * 1_000_000;
 
-                // Calculate total duration of the pattern to generate the buffer
                 long totalDurationUs = 0;
                 foreach (var p in timings) totalDurationUs += p;
 
-                // Calculate buffer size. Each sample is 2 bytes (I and Q).
                 int bufferSize = (int)(totalDurationUs / 1_000_000.0 * sampleRate) * 2;
-                // Ensure buffer size is a multiple of 2
                 if (bufferSize % 2 != 0) bufferSize++;
 
                 byte[] txBuffer = new byte[bufferSize];
@@ -187,12 +409,10 @@ namespace RadioSignal
 
                     for (int j = 0; j < numSamplesForPulse; j++)
                     {
-                        // Ensure we don't write past the buffer
                         if ((currentSampleIndex * 2) >= bufferSize - 1) break;
 
                         if (isTransmitting)
                         {
-                            // Generate carrier signal (ON) - Simplest ASK method
                             sbyte iValue = 127;
                             sbyte qValue = 0;
                             txBuffer[currentSampleIndex * 2] = (byte)iValue;
@@ -200,36 +420,22 @@ namespace RadioSignal
                         }
                         else
                         {
-                            // Generate silence (OFF)
                             txBuffer[currentSampleIndex * 2] = 0;
                             txBuffer[currentSampleIndex * 2 + 1] = 0;
                         }
                         currentSampleIndex++;
                     }
-                    // Alternate between transmitting and not transmitting
                     isTransmitting = !isTransmitting;
                 }
 
                 Console.WriteLine("Signal buffer generated. Starting transmission...");
                 await WaitFinishStreaming();
-                using var txStream = device.StartTX();
+                using var txStream = device!.StartTX();
 
-                //Console.WriteLine("Transmitting... Press Enter to stop.");
-
-                var cts = new CancellationTokenSource();
-                //var task = Task.Run(() =>
-                //{
-                    //while (!cts.IsCancellationRequested)
-                    for (var i = 0; i < 50; i++)
-                    {
-                        // Continuously write the same buffer to repeat the code
-                        txStream.Write(txBuffer, 0, txBuffer.Length);
-                    }
-                //}, cts.Token);
-
-                //Console.ReadLine(); // Wait for user to press Enter
-                cts.Cancel();
-                //await task;
+                for (var i = 0; i < 50; i++)
+                {
+                    txStream.Write(txBuffer, 0, txBuffer.Length);
+                }
 
                 Console.WriteLine("Transmission stopped.");
             }
@@ -241,78 +447,38 @@ namespace RadioSignal
         }
         #endregion
 
-        #region Receive
-        /// <summary>
-        /// Receives and decodes a CAME 12-bit signal.
-        /// </summary>
+        #region Legacy Pipeline Compatibility
         public async Task<RadioPipeline> ReceiveCode()
         {
+            if (device == null && !TryConnectHardware())
+            {
+                Console.WriteLine("No HackRF connected.");
+                return this;
+            }
+
             try
             {
                 await TxRxLock.WaitAsync();
 
-                SampleRateMHz      = 8;
+                SampleRateMHz = 8;
                 FilterBandwidthMHz = 1.75;
-                AMPEnable          = false;
+                AMPEnable = false;
 
-                double sampleRate = SampleRateMHz * 1_000_000;
-                // The number of samples that correspond to our pulse timings
-                int shortPulseSamples = (int)(334 / 1_000_000.0 * sampleRate);
-                int longPulseSamples = (int)(667 / 1_000_000.0 * sampleRate);
-                // A tolerance for matching pulses, e.g., 50% of the short pulse duration
-                int toleranceSamples = (int)(shortPulseSamples * 0.5);
-
-                // A threshold to decide if a signal is ON or OFF. This will need tuning.
-                const int powerThreshold = 1500;
-
-                Console.WriteLine("Listening for CAME signals... Press Enter to stop.");
-                Console.WriteLine($"Using Power Threshold: {powerThreshold}. Adjust if needed.");
-
-                using var rxStream = device.StartRX();
-                byte[] buffer = new byte[1024 * 16];
-                bool currentlyHigh = false;
-                long pulseStartSample = 0;
-                long totalSamplesRead = 0;
-                List<Tuple<bool, long>> pulses = new List<Tuple<bool, long>>();
+                using var rxStream = device!.StartRX();
+                byte[] buffer = new byte[500_000 * 2];
 
                 while (!Console.KeyAvailable)
                 {
                     int bytesRead = rxStream.Read(buffer, 0, buffer.Length);
-                    if (bytesRead == 0) { Thread.Sleep(100); continue; }
+                    if (bytesRead <= 0) { Thread.Sleep(50); continue; }
 
-                    for (int i = 0; i < bytesRead; i += 2)
+                    var frame = FrameProcessor.ProcessFrame(buffer.AsSpan(0, bytesRead), DsoSettings, "Console RX");
+                    foreach (var pkt in frame.Analysis.DecodedPackets)
                     {
-                        // Calculate the power of the current IQ sample (I^2 + Q^2)
-                        sbyte iVal = (sbyte)buffer[i];
-                        sbyte qVal = (sbyte)buffer[i + 1];
-                        int power = iVal * iVal + qVal * qVal;
-
-                        Console.WriteLine(power);
-
-                        bool isHigh = power > powerThreshold;
-
-                        if (isHigh)
-                            Console.WriteLine("POWER!");
-
-                        if (isHigh != currentlyHigh)
-                        {
-                            // State has changed (e.g., from OFF to ON)
-                            long pulseEndSample = totalSamplesRead + (i / 2);
-                            long pulseDurationSamples = pulseEndSample - pulseStartSample;
-
-                            // Add the completed pulse (the one that just ended) to our list
-                            if (pulseDurationSamples > 0)
-                                pulses.Add(new Tuple<bool, long>(currentlyHigh, pulseDurationSamples));
-
-                            // Try to decode the sequence of pulses we've collected
-                            DecodePulseStream(pulses, shortPulseSamples, longPulseSamples, toleranceSamples);
-
-                            // Reset for the new pulse
-                            pulseStartSample = pulseEndSample;
-                            currentlyHigh = isHigh;
-                        }
+                        Console.ForegroundColor = ConsoleColor.Green;
+                        Console.WriteLine($"[{pkt.ProtocolName}] Hex: {pkt.Hex} | Bin: {pkt.Binary} | T0={pkt.MeasuredTeShortUs}us T1={pkt.MeasuredTeLongUs}us");
+                        Console.ResetColor();
                     }
-                    totalSamplesRead += bytesRead / 2;
                 }
             }
             finally
@@ -324,21 +490,22 @@ namespace RadioSignal
 
         public async IAsyncEnumerable<byte[]> GetRawIqStreamAsync([EnumeratorCancellation] CancellationToken cancellationToken, long buffer_size = 1_000_000)
         {
+            if (device == null && !TryConnectHardware())
+                yield break;
+
             try
             {
                 await TxRxLock.WaitAsync(cancellationToken);
 
-                long bufferSize = buffer_size * 2;//(long)(SampleRateMHz * 1e6 * 2); //NumSamples * 2;
+                long bufferSize = buffer_size * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
-                using var rxStream = device.StartRX();
+                using var rxStream = device!.StartRX();
 
                 while (!cancellationToken.IsCancellationRequested)
                 {
                     await rxStream.ReadAsync(RawBuffer, 0, RawBuffer.Length, cancellationToken);
-
                     ConvertToIQ();
-
                     yield return RawBuffer;
                 }
             }
@@ -358,7 +525,7 @@ namespace RadioSignal
             return iqSamples;
         }
 
-        private Dictionary<int, SignalPipeline> signalPipelines = new Dictionary<int, SignalPipeline>();
+        private readonly Dictionary<int, SignalPipeline> signalPipelines = new();
         public SignalPipeline UseSignal(int Signal)
         {
             if (!signalPipelines.ContainsKey(Signal))
@@ -366,6 +533,7 @@ namespace RadioSignal
             if (signalPipelines[Signal].NeedsUpdate)
             {
                 signalPipelines[Signal].IqSamples = (Complex[])iqSamples.Clone();
+                signalPipelines[Signal].ResetSampleRate();
                 signalPipelines[Signal].NeedsUpdate = false;
             }
             return signalPipelines[Signal];
@@ -374,136 +542,34 @@ namespace RadioSignal
         public SignalPipeline GenerateBasebandTone(double amplitude)
         {
             var signalPipeline = new SignalPipeline(this);
-
             for (int n = 0; n < NumSamples; n++)
                 signalPipeline.IqSamples[n] = new Complex(amplitude, 0);
-
             return signalPipeline;
         }
 
-        /// <summary>
-        /// Generates a single-sided complex tone at a specific RF frequency, 
-        /// given the SDR's center frequency and sampling rate.
-        /// </summary>
-        public SignalPipeline GenerateRfTone(
-            double targetRfFrequencyMHz,
-            double amplitude)
+        public SignalPipeline GenerateRfTone(double targetRfFrequencyMHz, double amplitude)
         {
             var signalPipeline = new SignalPipeline(this);
-
-            // 1. Calculate the required Baseband Frequency Offset
-            // Baseband Frequency = Target RF - Center RF
             double basebandFrequencyHz = targetRfFrequencyMHz * 1e6 - CenterFrequencyMHz * 1e6;
-
-            // 2. Check for Aliasing (Optional but recommended sanity check)
-            double nyquistLimit = SampleRateMHz * 1e6 / 2.0;
-            if (Math.Abs(basebandFrequencyHz) > nyquistLimit)
-            {
-                Console.WriteLine($"Warning: Baseband frequency {basebandFrequencyHz / 1e6} MHz exceeds the Nyquist limit (+/- {nyquistLimit / 1e6} MHz). Tone will be aliased.");
-            }
-
-            // 3. Generate the Complex Baseband Tone
-
-            // The angular frequency (omega) in radians per sample
-            // This is the variable used to step through the rotation of the complex vector.
             double angularFrequencyPerSample = 2.0 * Math.PI * basebandFrequencyHz / (SampleRateMHz * 1e6);
 
             for (int n = 0; n < NumSamples; n++)
             {
                 double phase = angularFrequencyPerSample * n;
-
-                // I/Q components using Euler's Formula for a positive frequency rotation:
-                // I (Real) = A * cos(phase)
-                double realPart = amplitude * Math.Cos(phase);
-
-                // Q (Imaginary) = A * sin(phase)
-                double imaginaryPart = amplitude * Math.Sin(phase);
-
-                signalPipeline.IqSamples[n] = new Complex(realPart, imaginaryPart);
+                signalPipeline.IqSamples[n] = new Complex(amplitude * Math.Cos(phase), amplitude * Math.Sin(phase));
             }
-
             return signalPipeline;
         }
-
-        //public SignalPipeline Attach(int Signal, SignalPipeline pipeline)
-        //{
-        //    signalPipelines.Add(pipeline.GetHashCode(), pipeline);
-        //    return pipeline;
-        //}
         #endregion
-
-        /// <summary>
-        /// Attempts to decode a list of captured pulses into a CAME 12-bit code.
-        /// </summary>
-        private static void DecodePulseStream(List<Tuple<bool, long>> pulses, int shortPulse, int longPulse, int tolerance)
-        {
-            // We need at least 24 pulses (12 ON, 12 OFF) to form a 12-bit code
-            if (pulses.Count < 24) return;
-
-            int decodedData = 0;
-            int bitCount = 0;
-
-            // Iterate through the pulses in pairs (ON, OFF)
-            for (int i = 0; i < pulses.Count - 1; i += 2)
-            {
-                bool onState = pulses[i].Item1;
-                long onDuration = pulses[i].Item2;
-                long offDuration = pulses[i + 1].Item2;
-
-                // We only care about ON pulses followed by OFF pulses
-                if (!onState) continue;
-
-                // Check for a '0' bit (short ON, long OFF)
-                if (Math.Abs(onDuration - shortPulse) < tolerance && Math.Abs(offDuration - longPulse) < tolerance)
-                {
-                    decodedData <<= 1; // Shift left and add 0
-                    bitCount++;
-                }
-                // Check for a '1' bit (long ON, short OFF)
-                else if (Math.Abs(onDuration - longPulse) < tolerance && Math.Abs(offDuration - shortPulse) < tolerance)
-                {
-                    decodedData = (decodedData << 1) | 1; // Shift left and add 1
-                    bitCount++;
-                }
-                else
-                {
-                    // Mismatched pulse, reset decoding
-                    bitCount = 0;
-                    decodedData = 0;
-                }
-
-                // If we have successfully decoded 12 bits, we have a valid code
-                if (bitCount == 12)
-                {
-                    Console.ForegroundColor = ConsoleColor.Green;
-                    Console.WriteLine($"\n--- CAME Code Received! ---");
-                    Console.WriteLine($"  Decimal: {decodedData}");
-                    Console.WriteLine($"  Binary:  {Convert.ToString(decodedData, 2).PadLeft(12, '0')}");
-                    Console.ResetColor();
-
-                    // Clear the pulse buffer and reset to avoid re-decoding the same signal
-                    pulses.Clear();
-                    bitCount = 0;
-                    decodedData = 0;
-                    return; // Exit after finding a code
-                }
-            }
-
-            // If we have a lot of pulses but no match, clear the buffer to start fresh
-            if (pulses.Count > 50)
-            {
-                pulses.Clear();
-            }
-        }
 
         async Task WaitFinishStreaming()
         {
-            while (device.IsStreaming)
+            while (device != null && device.IsStreaming)
             {
-                await Task.Delay(100);
+                await Task.Delay(50);
             }
         }
 
-        public void Dispose() => device.Dispose();
+        public void Dispose() => device?.Dispose();
     }
 }

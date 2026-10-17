@@ -1,0 +1,180 @@
+using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace RadioSignal.Dsp
+{
+    /// <summary>
+    /// High-performance 32-bit single-precision complex number (8 bytes vs 16 bytes for System.Numerics.Complex).
+    /// Halves memory bandwidth and prevents Large Object Heap (LOH) thrashing at high SDR sample rates.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public readonly struct ComplexF : IEquatable<ComplexF>
+    {
+        public readonly float Real;
+        public readonly float Imag;
+
+        public static readonly ComplexF Zero = new(0f, 0f);
+        public static readonly ComplexF One = new(1f, 0f);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ComplexF(float real, float imag)
+        {
+            Real = real;
+            Imag = imag;
+        }
+
+        public float MagnitudeSquared
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Real * Real + Imag * Imag;
+        }
+
+        public float Magnitude
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => MathF.Sqrt(Real * Real + Imag * Imag);
+        }
+
+        public float Phase
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => MathF.Atan2(Imag, Real);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ComplexF FromPolar(float magnitude, float phaseRadians)
+        {
+            var (sin, cos) = MathF.SinCos(phaseRadians);
+            return new ComplexF(magnitude * cos, magnitude * sin);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ComplexF Exp(float phaseRadians)
+        {
+            var (sin, cos) = MathF.SinCos(phaseRadians);
+            return new ComplexF(cos, sin);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ComplexF Conjugate() => new(Real, -Imag);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Complex ToDoubleComplex() => new(Real, Imag);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ComplexF operator +(ComplexF a, ComplexF b) =>
+            new(a.Real + b.Real, a.Imag + b.Imag);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ComplexF operator -(ComplexF a, ComplexF b) =>
+            new(a.Real - b.Real, a.Imag - b.Imag);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ComplexF operator *(ComplexF a, ComplexF b) =>
+            new(a.Real * b.Real - a.Imag * b.Imag, a.Real * b.Imag + a.Imag * b.Real);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ComplexF operator *(ComplexF a, float scalar) =>
+            new(a.Real * scalar, a.Imag * scalar);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ComplexF operator *(float scalar, ComplexF a) =>
+            new(a.Real * scalar, a.Imag * scalar);
+
+        /// <summary>
+        /// Converts raw HackRF signed 8-bit interleaved I/Q bytes into a ComplexF span with DC offset removal.
+        /// Pre-computes a 256-entry lookup table for fast byte-to-float conversion.
+        /// </summary>
+        private static readonly float[] SByteToFloatLut = CreateLut();
+
+        private static float[] CreateLut()
+        {
+            var lut = new float[256];
+            for (int i = 0; i < 256; i++)
+            {
+                sbyte sb = unchecked((sbyte)i);
+                lut[i] = sb; // Keep scale in [-128, 127] for consistent dB reference
+            }
+            return lut;
+        }
+
+        /// <summary>
+        /// Converts interleaved signed 8-bit I/Q bytes into ComplexF samples and removes hardware ADC DC offset
+        /// using the median (quiescent baseline) rather than the mean so on-frequency OOK bursts are never inverted into the OFF gaps!
+        /// </summary>
+        public static int ConvertFromHackRfBytes(ReadOnlySpan<byte> rawIqBytes, Span<ComplexF> destination, bool removeDc = true)
+        {
+            int sampleCount = Math.Min(rawIqBytes.Length / 2, destination.Length);
+            if (sampleCount == 0) return 0;
+
+            var lut = SByteToFloatLut;
+
+            float dcI = 0f;
+            float dcQ = 0f;
+
+            if (removeDc && sampleCount >= 64)
+            {
+                // Estimate quiescent ADC DC offset using a fast 256-bin histogram median over 1024 subsampled points.
+                // Because OOK bursts are OFF >60% of the time, the median measures the true OFF-state hardware zero level!
+                Span<int> histI = stackalloc int[256];
+                Span<int> histQ = stackalloc int[256];
+                int step = Math.Max(1, sampleCount / 1024);
+                int count = 0;
+
+                for (int i = 0; i < sampleCount; i += step)
+                {
+                    histI[rawIqBytes[2 * i]]++;
+                    histQ[rawIqBytes[2 * i + 1]]++;
+                    count++;
+                }
+
+                int half = count / 2;
+                int accI = 0, accQ = 0;
+                for (int b = 0; b < 256; b++)
+                {
+                    // Map unsigned byte index in order of signed sbyte [-128..127]: indices 128..255 then 0..127
+                    int idx = (b + 128) & 0xFF;
+                    accI += histI[idx];
+                    if (accI >= half) { dcI = lut[idx]; break; }
+                }
+                for (int b = 0; b < 256; b++)
+                {
+                    int idx = (b + 128) & 0xFF;
+                    accQ += histQ[idx];
+                    if (accQ >= half) { dcQ = lut[idx]; break; }
+                }
+            }
+
+            for (int i = 0; i < sampleCount; i++)
+            {
+                float r = lut[rawIqBytes[2 * i]] - dcI;
+                float q = lut[rawIqBytes[2 * i + 1]] - dcQ;
+                destination[i] = new ComplexF(r, q);
+            }
+
+            return sampleCount;
+        }
+
+        /// <summary>
+        /// Converts ComplexF samples back into HackRF interleaved signed 8-bit I/Q bytes.
+        /// </summary>
+        public static void ConvertToHackRfBytes(ReadOnlySpan<ComplexF> samples, Span<byte> destination)
+        {
+            int count = Math.Min(samples.Length, destination.Length / 2);
+            for (int i = 0; i < count; i++)
+            {
+                int r = (int)MathF.Round(Math.Clamp(samples[i].Real, -127f, 127f));
+                int q = (int)MathF.Round(Math.Clamp(samples[i].Imag, -127f, 127f));
+                destination[2 * i] = unchecked((byte)(sbyte)r);
+                destination[2 * i + 1] = unchecked((byte)(sbyte)q);
+            }
+        }
+
+        public bool Equals(ComplexF other) => Real.Equals(other.Real) && Imag.Equals(other.Imag);
+        public override bool Equals(object? obj) => obj is ComplexF other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(Real, Imag);
+        public override string ToString() => $"({Real:F2}, {Imag:F2}i)";
+    }
+}
