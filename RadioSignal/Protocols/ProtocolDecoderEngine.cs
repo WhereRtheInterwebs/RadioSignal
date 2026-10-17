@@ -11,6 +11,7 @@ namespace RadioSignal.Protocols
     /// </summary>
     public sealed class DecodedPacket
     {
+        public DateTime Timestamp { get; set; } = DateTime.Now;
         public string ProtocolName { get; init; } = "Unknown";
         public bool IsKnownSignature { get; init; }
         public string Binary { get; init; } = string.Empty;

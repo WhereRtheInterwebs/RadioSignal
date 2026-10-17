@@ -200,6 +200,85 @@ a, .btn-link {
     font-size: 0.75rem;
 }
 
+.dso-dropdown-backdrop {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 40;
+    background: transparent;
+}
+
+.dso-filter-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    min-width: 210px;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.5rem;
+    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.6), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
+    z-index: 50;
+}
+
+.dso-filter-item {
+    display: flex;
+    align-items: center;
+    padding: 0.25rem 0.4rem;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    color: #e2e8f0;
+    user-select: none;
+    transition: background 0.12s ease;
+}
+
+.dso-filter-item:hover {
+    background: #27354a;
+}
+
+.dso-filter-item input[type="checkbox"] {
+    accent-color: #38bdf8;
+    cursor: pointer;
+    width: 14px;
+    height: 14px;
+}
+
+.dso-history-table-container {
+    max-height: 360px;
+    overflow-y: auto;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f141c;
+}
+
+.dso-history-table-container::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+.dso-history-table-container::-webkit-scrollbar-track {
+    background: #0f141c;
+}
+
+.dso-history-table-container::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 3px;
+}
+
+.dso-history-table-container::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}
+
+.dso-history-table-container thead th {
+    position: sticky;
+    top: 0;
+    background: #161f2c;
+    z-index: 2;
+    box-shadow: 0 1px 0 #334155;
+}
+
 .dso-table {
     width: 100%;
     border-collapse: collapse;
