@@ -33,6 +33,17 @@ namespace RadioSignal.Protocols
         /// Alternating [OFF_us, ON_us, OFF_us, ON_us...] or Flipper-compatible signed timings (+ON, -OFF) for direct replay/export.
         /// </summary>
         public int[] ReplayTimingsUs { get; init; } = Array.Empty<int>();
+
+        /// <summary>
+        /// Optional in-memory raw signed 8-bit I/Q capture window (.cs8 format) from which this packet was decoded.
+        /// </summary>
+        public byte[] RawIqWindowBytes { get; set; } = Array.Empty<byte>();
+        public double CaptureCenterFrequencyMHz { get; set; } = 315.0;
+        public double CaptureSampleRateMHz { get; set; } = 8.0;
+        public double CaptureSnrDb { get; set; }
+        public double BurstStartTimeMs { get; init; }
+        public double BurstEndTimeMs { get; init; }
+        public bool HasRawCapture => RawIqWindowBytes is { Length: > 0 };
     }
 
     /// <summary>
@@ -343,6 +354,9 @@ namespace RadioSignal.Protocols
                         double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
                         double confidence = Math.Clamp(1.0 - periodErr, 0.55, 0.99);
 
+                        int endPulseIdx = Math.Min(n - 1, p - 1);
+                        int lastHighIdx = FindLastHighPulseIndex(pulses, i, endPulseIdx);
+
                         results.Add(new DecodedPacket
                         {
                             ProtocolName = $"{sig.Name} {bits}bit",
@@ -356,7 +370,9 @@ namespace RadioSignal.Protocols
                             MeasuredSyncUs = Math.Round(syncUs, 0),
                             Confidence = Math.Round(confidence, 3),
                             ModulationSummary = $"PWM ({sig.Name}, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
-                            ReplayTimingsUs = BuildReplayTimings(pulses, Math.Max(0, i - 1), p - 1)
+                            ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                            BurstStartTimeMs = pulses[i].StartTimeMs,
+                            BurstEndTimeMs = pulses[lastHighIdx].EndTimeMs
                         });
 
                         i = p - 1;
@@ -513,6 +529,9 @@ namespace RadioSignal.Protocols
                     double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
                     double confidence = Math.Clamp(1.0 - periodErr, 0.55, 0.99);
 
+                    int endPulseIdx = Math.Min(n - 1, p - 1);
+                    int lastHighIdx = FindLastHighPulseIndex(pulses, i, endPulseIdx);
+
                     results.Add(new DecodedPacket
                     {
                         ProtocolName = $"{sig.Name} {bits}bit",
@@ -526,7 +545,9 @@ namespace RadioSignal.Protocols
                         MeasuredSyncUs = Math.Round(syncUs, 0),
                         Confidence = Math.Round(confidence, 3),
                         ModulationSummary = $"PWM ({sig.Name}, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
-                        ReplayTimingsUs = BuildReplayTimings(pulses, i, Math.Min(n - 1, p - 1))
+                        ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                        BurstStartTimeMs = pulses[i].StartTimeMs,
+                        BurstEndTimeMs = pulses[lastHighIdx].EndTimeMs
                     });
 
                     i = Math.Max(i, p - 1);
@@ -683,6 +704,8 @@ namespace RadioSignal.Protocols
                     string bin = sb.ToString();
                     ulong val = Convert.ToUInt64(bin, 2);
                     int hexDigits = (bits + 3) / 4;
+                    int endPulseIdx = Math.Min(n - 1, p - 1);
+                    int lastHighIdx = FindLastHighPulseIndex(pulses, i, endPulseIdx);
 
                     results.Add(new DecodedPacket
                     {
@@ -697,7 +720,9 @@ namespace RadioSignal.Protocols
                         MeasuredSyncUs = Math.Round(tSync, 0),
                         Confidence = Math.Round(Math.Clamp(1.0 - clusterCv, 0.65, 0.90), 2),
                         ModulationSummary = $"Blind PWM (T0={tShort:F0}µs, T1={tLong:F0}µs)",
-                        ReplayTimingsUs = BuildReplayTimings(pulses, i, Math.Min(n - 1, p - 1))
+                        ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                        BurstStartTimeMs = pulses[i].StartTimeMs,
+                        BurstEndTimeMs = pulses[lastHighIdx].EndTimeMs
                     });
 
                     i = Math.Max(i, p - 1);
@@ -705,6 +730,16 @@ namespace RadioSignal.Protocols
             }
 
             return results;
+        }
+
+        private static int FindLastHighPulseIndex(ReadOnlySpan<PulseSymbol> pulses, int startIdx, int endIdx)
+        {
+            for (int k = Math.Min(endIdx, pulses.Length - 1); k >= startIdx; k--)
+            {
+                if (pulses[k].IsHigh)
+                    return k;
+            }
+            return startIdx;
         }
 
         private static int[] BuildReplayTimings(ReadOnlySpan<PulseSymbol> pulses, int startIdx, int endIdx)
@@ -723,7 +758,12 @@ namespace RadioSignal.Protocols
 
             for (int i = startIdx; i <= endIdx; i++)
             {
-                timings.Add((int)Math.Round(pulses[i].DurationUs));
+                int durUs = (int)Math.Round(pulses[i].DurationUs);
+                if (!pulses[i].IsHigh && durUs > 25000)
+                {
+                    durUs = 12000;
+                }
+                timings.Add(durUs);
             }
 
             return timings.ToArray();

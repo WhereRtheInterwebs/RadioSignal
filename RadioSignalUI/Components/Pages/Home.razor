@@ -393,6 +393,10 @@
                 }
             </div>
             <div class="d-flex align-items-center gap-2" style="text-transform: none;">
+                <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.76rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
+                    <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
+                    <span>Capture Raw Window</span>
+                </label>
                 @if (AvailableProtocols.Any())
                 {
                     <div class="position-relative">
@@ -498,15 +502,18 @@
                                 <td class="dso-mono">@((pkt.Confidence * 100).ToString("F0"))%</td>
                                 <td>
                                     <div class="d-flex gap-1">
-                                        @if (pkt.ReplayTimingsUs.Length > 0)
+                                        @if (pkt.ReplayTimingsUs.Length > 0 || pkt.HasRawCapture)
                                         {
-                                            <button class="btn btn-sm btn-outline-primary py-0" style="font-size: 0.75rem;" @onclick="() => ViewDecodedPacket(pkt)" title="Load into oscilloscope view without transmitting">
+                                            <button class="btn btn-sm btn-outline-primary py-0" style="font-size: 0.75rem;" @onclick="() => ViewDecodedPacket(pkt)" title="@(pkt.HasRawCapture ? $"View raw RF capture window (SNR {pkt.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")">
                                                 View
                                             </button>
-                                            <button class="btn btn-sm btn-outline-success py-0" style="font-size: 0.75rem;" @onclick="() => ReplayDecodedPacket(pkt)" title="Transmit via radio and view in oscilloscope">
+                                            <button class="btn btn-sm btn-outline-success py-0" style="font-size: 0.75rem;" @onclick="() => ReplayDecodedPacket(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Transmit via radio and view reproduced signal in oscilloscope">
                                                 Replay TX
                                             </button>
-                                            <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.75rem;" @onclick="() => ExportDecodedPacketSub(pkt)" title="Export to Flipper Zero .sub file">
+                                            <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.75rem;" @onclick="() => SaveDecodedPacketCs8(pkt)" disabled="@(!pkt.HasRawCapture)" title="@(pkt.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet")">
+                                                Save Window (.cs8)
+                                            </button>
+                                            <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.75rem;" @onclick="() => ExportDecodedPacketSub(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Export to Flipper Zero .sub file">
                                                 Save .sub
                                             </button>
                                         }
@@ -752,7 +759,9 @@
         }
     }
 
-    private void UpdateFrame(DsoFrameResult? frame, bool addToHistory = true)
+    private const long MaxRawCaptureHistoryBytes = 100L * 1024 * 1024;
+
+    private void UpdateFrame(DsoFrameResult? frame, bool addToHistory = true, bool forceUpdateRawCapture = false)
     {
         if (frame == null) return;
         _currentFrame = frame;
@@ -770,6 +779,22 @@
             {
                 existing.RepeatCount += pkt.RepeatCount;
                 existing.Timestamp = DateTime.Now;
+
+                if (pkt.HasRawCapture)
+                {
+                    bool isBetterSignal = forceUpdateRawCapture ||
+                                          !existing.HasRawCapture ||
+                                          pkt.CaptureSnrDb > existing.CaptureSnrDb ||
+                                          (Math.Abs(pkt.CaptureSnrDb - existing.CaptureSnrDb) < 0.01 && pkt.Confidence >= existing.Confidence);
+                    if (isBetterSignal)
+                    {
+                        existing.RawIqWindowBytes = pkt.RawIqWindowBytes;
+                        existing.CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz;
+                        existing.CaptureSampleRateMHz = pkt.CaptureSampleRateMHz;
+                        existing.CaptureSnrDb = pkt.CaptureSnrDb;
+                    }
+                }
+
                 _packetHistory.Remove(existing);
                 _packetHistory.Insert(0, existing);
             }
@@ -790,8 +815,35 @@
                     RepeatCount = pkt.RepeatCount,
                     Confidence = pkt.Confidence,
                     ModulationSummary = pkt.ModulationSummary,
-                    ReplayTimingsUs = pkt.ReplayTimingsUs
+                    ReplayTimingsUs = pkt.ReplayTimingsUs,
+                    RawIqWindowBytes = pkt.RawIqWindowBytes,
+                    CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
+                    CaptureSampleRateMHz = pkt.CaptureSampleRateMHz,
+                    CaptureSnrDb = pkt.CaptureSnrDb,
+                    BurstStartTimeMs = pkt.BurstStartTimeMs,
+                    BurstEndTimeMs = pkt.BurstEndTimeMs
                 });
+            }
+        }
+
+        EnforceRawCaptureMemoryBudget();
+    }
+
+    private void EnforceRawCaptureMemoryBudget()
+    {
+        long accumulatedBytes = 0;
+        for (int i = 0; i < _packetHistory.Count; i++)
+        {
+            var item = _packetHistory[i];
+            if (!item.HasRawCapture) continue;
+
+            if (accumulatedBytes + item.RawIqWindowBytes.Length <= MaxRawCaptureHistoryBytes)
+            {
+                accumulatedBytes += item.RawIqWindowBytes.Length;
+            }
+            else
+            {
+                item.RawIqWindowBytes = Array.Empty<byte>();
             }
         }
     }
@@ -1138,24 +1190,81 @@
         _statusBanner = $"Exported clean {pkt.ProtocolName} ({pkt.Hex}) to Flipper file: {Path.GetFileName(subPath)}";
     }
 
+    private void SaveDecodedPacketCs8(DecodedPacket pkt)
+    {
+        if (!pkt.HasRawCapture) return;
+
+        string name = string.IsNullOrWhiteSpace(_captureFileName)
+            ? $"{pkt.ProtocolName.Replace(' ', '_')}_{pkt.Hex}_{pkt.Timestamp:HHmmss}"
+            : _captureFileName;
+
+        string savedPath = CaptureManager.SaveRawIqCapture(
+            pkt.RawIqWindowBytes,
+            pkt.CaptureCenterFrequencyMHz,
+            pkt.CaptureSampleRateMHz,
+            name);
+
+        RefreshSavedCapturesList();
+        _selectedCapturePath = savedPath;
+        _statusBanner = $"Saved raw RF window for {pkt.ProtocolName} ({pkt.Hex}) to {Path.GetFileName(savedPath)} ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS).";
+    }
+
     private void ViewDecodedPacket(DecodedPacket pkt)
     {
+        if (pkt.HasRawCapture)
+        {
+            Freq = pkt.CaptureCenterFrequencyMHz;
+            SampRate = pkt.CaptureSampleRateMHz;
+            radio.DsoSettings.CenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz;
+            radio.DsoSettings.SampleRateMHz = pkt.CaptureSampleRateMHz;
+
+            var viewSettings = new DsoSettings
+            {
+                CenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
+                SampleRateMHz = pkt.CaptureSampleRateMHz,
+                DecimationFactor = pkt.CaptureSampleRateMHz <= 1.0 ? 1 : Math.Clamp(radio.DsoSettings.DecimationFactor, 1, 32),
+                EnableNarrowbandFirFilter = radio.DsoSettings.EnableNarrowbandFirFilter,
+                ChannelBandwidthKHz = radio.DsoSettings.ChannelBandwidthKHz,
+                FrequencyOffsetKHz = radio.DsoSettings.FrequencyOffsetKHz,
+                TriggerMode = radio.DsoSettings.TriggerMode,
+                UseManualTrigger = radio.DsoSettings.UseManualTrigger,
+                ManualTriggerDb = radio.DsoSettings.ManualTriggerDb,
+                HysteresisDb = radio.DsoSettings.HysteresisDb,
+                MinPulseWidthUs = radio.DsoSettings.MinPulseWidthUs,
+                ZoomWindowMs = radio.DsoSettings.ZoomWindowMs,
+                FftPeakHold = radio.DsoSettings.FftPeakHold,
+                ChartPointCount = radio.DsoSettings.ChartPointCount,
+                CaptureDecodedPacketRawWindow = false
+            };
+
+            var frame = radio.LoadAndProcessRawBuffer(
+                pkt.RawIqWindowBytes,
+                $"Raw Capture: {pkt.ProtocolName} {pkt.Hex}",
+                viewSettings);
+
+            UpdateFrame(frame, addToHistory: false);
+            _statusBanner = $"Viewing raw RF capture for {pkt.ProtocolName} ({pkt.Hex}) ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS, SNR {pkt.CaptureSnrDb:F1} dB).";
+            return;
+        }
+
         if (pkt.ReplayTimingsUs.Length == 0) return;
-        var frame = radio.InjectSyntheticBurst(
+        var simFrame = radio.InjectSyntheticBurst(
             pkt.ReplayTimingsUs,
-            $"View {pkt.ProtocolName} {pkt.Hex}",
+            $"Simulated {pkt.ProtocolName} {pkt.Hex}",
             _simOffsetKHz,
             _simNoiseStd,
             repeats: 3);
-        UpdateFrame(frame, addToHistory: false);
-        _statusBanner = $"Loaded {pkt.ProtocolName} ({pkt.Hex}) into oscilloscope view without transmitting.";
+        UpdateFrame(simFrame, addToHistory: false);
+        _statusBanner = $"Loaded simulated reproduction of {pkt.ProtocolName} ({pkt.Hex}) into oscilloscope view (no raw capture stored).";
     }
 
     private async Task ReplayDecodedPacket(DecodedPacket pkt)
     {
         if (pkt.ReplayTimingsUs.Length == 0) return;
         await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs);
-        UpdateFrame(radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3));
+        UpdateFrame(
+            radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3),
+            addToHistory: false);
         _statusBanner = $"Replayed {pkt.ProtocolName} ({pkt.Hex}).";
     }
 
@@ -1206,6 +1315,9 @@
         {
             var (rawBytes, meta) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path));
             Freq = meta.CenterFrequencyMHz;
+            SampRate = meta.SampleRateMHz;
+            radio.DsoSettings.CenterFrequencyMHz = meta.CenterFrequencyMHz;
+            radio.DsoSettings.SampleRateMHz = meta.SampleRateMHz;
 
             var fileSettings = new DsoSettings
             {
@@ -1222,11 +1334,12 @@
                 MinPulseWidthUs = radio.DsoSettings.MinPulseWidthUs,
                 ZoomWindowMs = radio.DsoSettings.ZoomWindowMs,
                 FftPeakHold = radio.DsoSettings.FftPeakHold,
-                ChartPointCount = radio.DsoSettings.ChartPointCount
+                ChartPointCount = radio.DsoSettings.ChartPointCount,
+                CaptureDecodedPacketRawWindow = radio.DsoSettings.CaptureDecodedPacketRawWindow
             };
 
             var frame = await Task.Run(() => radio.LoadAndProcessRawBuffer(rawBytes, $"File: {meta.FileName}", fileSettings));
-            UpdateFrame(frame);
+            UpdateFrame(frame, addToHistory: true, forceUpdateRawCapture: true);
 
             _statusBanner = $"Loaded raw I/Q capture {meta.FileName} ({rawBytes.Length / 2:N0} samples @ {meta.SampleRateMHz} MSPS).";
         }

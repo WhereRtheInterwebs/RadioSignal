@@ -194,22 +194,6 @@ namespace RadioSignal.Dsp
                     int preTriggerSamples = (int)Math.Round((preTriggerMs * 1e-3) * effectiveSampleRateHz);
                     int zoomSamples = Math.Max(256, (int)Math.Round((zoomWindowMs * 1e-3) * effectiveSampleRateHz));
 
-                    int burstStartIdx;
-                    int burstEndIdx;
-
-                    if (firstHighIdx >= 0)
-                    {
-                        // Lock zoom window onto the first rising edge!
-                        burstStartIdx = Math.Max(0, firstHighIdx - preTriggerSamples);
-                        burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
-                    }
-                    else
-                    {
-                        // Even when not triggered, zoom into a 30ms window around the highest peak so the chart is ALWAYS high-resolution!
-                        burstStartIdx = Math.Clamp(maxSampleIdx - preTriggerSamples, 0, Math.Max(0, n - zoomSamples));
-                        burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
-                    }
-
                     // 6. Extract High-Resolution PulseSymbols across the full buffer (0..n-1) so leading/trailing silence is preserved
                     // and the decoder can distinguish true packet boundaries from buffer-edge truncations.
                     var pulses = (firstHighIdx >= 0 && highPulseCount >= 4)
@@ -219,6 +203,43 @@ namespace RadioSignal.Dsp
                             n - 1,
                             effectiveSampleRateHz)
                         : Array.Empty<PulseSymbol>();
+
+                    int triggerHighIdx = firstHighIdx;
+                    if (pulses.Length >= 7)
+                    {
+                        for (int pIdx = 0; pIdx < pulses.Length; pIdx++)
+                        {
+                            if (!pulses[pIdx].IsHigh) continue;
+                            double windowLimitMs = pulses[pIdx].StartTimeMs + 50.0;
+                            int nearbyHighCount = 1;
+                            for (int k = pIdx + 1; k < pulses.Length && pulses[k].StartTimeMs <= windowLimitMs; k++)
+                            {
+                                if (pulses[k].IsHigh)
+                                    nearbyHighCount++;
+                            }
+                            if (nearbyHighCount >= 4)
+                            {
+                                triggerHighIdx = Math.Clamp((int)Math.Round((pulses[pIdx].StartTimeMs * 1e-3) * effectiveSampleRateHz), 0, n - 1);
+                                break;
+                            }
+                        }
+                    }
+
+                    int burstStartIdx;
+                    int burstEndIdx;
+
+                    if (triggerHighIdx >= 0)
+                    {
+                        // Lock zoom window onto the first burst rising edge!
+                        burstStartIdx = Math.Max(0, triggerHighIdx - preTriggerSamples);
+                        burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
+                    }
+                    else
+                    {
+                        // Even when not triggered, zoom into a 30ms window around the highest peak so the chart is ALWAYS high-resolution!
+                        burstStartIdx = Math.Clamp(maxSampleIdx - preTriggerSamples, 0, Math.Max(0, n - zoomSamples));
+                        burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
+                    }
 
                     // 7. Build High-Resolution ChartData for Full Capture and Zoomed Burst Window
                     var fullChart = BuildPeakPreservingChart(

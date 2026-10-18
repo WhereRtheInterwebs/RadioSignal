@@ -23,6 +23,7 @@ namespace RadioSignal.Dsp
         public double ZoomWindowMs { get; set; } = 30.0;
         public bool FftPeakHold { get; set; } = true;
         public int ChartPointCount { get; set; } = 600;
+        public bool CaptureDecodedPacketRawWindow { get; set; } = true;
 
         public double EffectiveDecimatedSampleRateKHz =>
             Math.Round((SampleRateMHz * 1000.0) / Math.Max(1, DecimationFactor), 2);
@@ -169,6 +170,34 @@ namespace RadioSignal.Dsp
                     ? _decoder.Analyze(slicerResult.Pulses)
                     : new BurstAnalysisSummary { TotalPulses = slicerResult.Pulses.Length, EncodingGuess = "Waiting for signal..." };
 
+                if (analysis.DecodedPackets.Count > 0)
+                {
+                    byte[]? sharedWindow = null;
+                    int validByteLen = actualSamples * 2;
+                    var validRawBytes = rawIqBytes.Slice(0, validByteLen);
+                    int targetFrameSamples = Math.Clamp((int)Math.Round(inputRateHz * 0.0625), 65_536, 1_200_000);
+
+                    foreach (var pkt in analysis.DecodedPackets)
+                    {
+                        pkt.CaptureCenterFrequencyMHz = settings.CenterFrequencyMHz;
+                        pkt.CaptureSampleRateMHz = settings.SampleRateMHz;
+                        pkt.CaptureSnrDb = slicerResult.SnrDb;
+
+                        if (settings.CaptureDecodedPacketRawWindow)
+                        {
+                            if (actualSamples <= targetFrameSamples && analysis.DecodedPackets.Count == 1)
+                            {
+                                sharedWindow ??= validRawBytes.ToArray();
+                                pkt.RawIqWindowBytes = sharedWindow;
+                            }
+                            else
+                            {
+                                pkt.RawIqWindowBytes = ExtractPacketRawWindow(validRawBytes, pkt, inputRateHz, targetFrameSamples);
+                            }
+                        }
+                    }
+                }
+
                 // 8. Convert Decimated Complex Channel to interleaved signed 8-bit I/Q bytes (only when requested for recording)
                 byte[] decimatedIqBytes = Array.Empty<byte>();
                 if (captureDecimatedIq && decimatedCount > 0)
@@ -207,6 +236,42 @@ namespace RadioSignal.Dsp
                 ArrayPool<ComplexF>.Shared.Return(decimatedComplex);
                 ArrayPool<float>.Shared.Return(envelopeDb);
             }
+        }
+
+        private static byte[] ExtractPacketRawWindow(
+            ReadOnlySpan<byte> rawIqBytes,
+            DecodedPacket pkt,
+            double inputRateHz,
+            int targetFrameSamples)
+        {
+            int totalSamples = rawIqBytes.Length / 2;
+            if (totalSamples == 0)
+                return Array.Empty<byte>();
+
+            if (totalSamples <= targetFrameSamples)
+                return rawIqBytes.ToArray();
+
+            double samplesPerMs = inputRateHz / 1000.0;
+            int minWindowSamples = Math.Min(totalSamples, targetFrameSamples);
+            int maxWindowSamples = Math.Min(totalSamples, 1_200_000);
+
+            int startSample = Math.Max(0, (int)Math.Floor((pkt.BurstStartTimeMs - 2.5) * samplesPerMs));
+            int endSample = Math.Min(totalSamples, (int)Math.Ceiling((pkt.BurstEndTimeMs + 10.0) * samplesPerMs));
+
+            int windowSamples = endSample - startSample;
+            if (windowSamples < minWindowSamples)
+            {
+                endSample = Math.Min(totalSamples, startSample + minWindowSamples);
+                startSample = Math.Max(0, endSample - minWindowSamples);
+            }
+            else if (windowSamples > maxWindowSamples)
+            {
+                endSample = Math.Min(totalSamples, startSample + maxWindowSamples);
+            }
+
+            int byteOffset = startSample * 2;
+            int byteCount = Math.Max(0, (endSample - startSample) * 2);
+            return rawIqBytes.Slice(byteOffset, byteCount).ToArray();
         }
     }
 }
