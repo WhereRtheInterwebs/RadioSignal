@@ -87,18 +87,18 @@
 
             <div class="dso-form-row">
                 <label>Center (MHz):</label>
-                <InputNumber @bind-Value="Freq" class="dso-input" />
+                <InputNumber @bind-Value="FreqInput" min="@MinCenterFreqMHz" max="@MaxCenterFreqMHz" step="0.1" class="dso-input" />
                 <label style="min-width: 85px;">Rate (MSPS):</label>
-                <InputNumber @bind-Value="SampRate" class="dso-input" />
+                <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnSampRateChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-input" />
                 <button class="btn btn-sm btn-primary" @onclick="ApplyRfSettings">Apply</button>
             </div>
 
             <div class="dso-form-row">
                 <label>LNA / VGA (dB):</label>
-                <InputNumber @bind-Value="LnaGain" class="dso-input" />
-                <InputNumber @bind-Value="VgaGain" class="dso-input" />
+                <InputNumber @bind-Value="LnaGainInput" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="8" class="dso-input" />
+                <InputNumber @bind-Value="VgaGainInput" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="2" class="dso-input" />
                 <label style="min-width: 55px;">TX dB:</label>
-                <InputNumber @bind-Value="TxPower" class="dso-input" style="width: 65px;" />
+                <InputNumber @bind-Value="TxPowerInput" min="@MinTxPowerDb" max="@MaxTxPowerDb" step="1" class="dso-input" style="width: 65px;" />
             </div>
 
             <hr style="border-color: #293548; margin: 0.5rem 0;" />
@@ -123,9 +123,9 @@
 
             <div class="dso-form-row mb-0">
                 <label>Sim Offset (kHz):</label>
-                <InputNumber @bind-Value="_simOffsetKHz" class="dso-input" />
+                <InputNumber @bind-Value="SimOffsetInput" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" />
                 <label style="min-width: 75px;">Sim Noise:</label>
-                <InputNumber @bind-Value="_simNoiseStd" class="dso-input" style="width: 70px;" />
+                <InputNumber @bind-Value="SimNoiseInput" min="@MinSimNoise" max="@MaxSimNoise" step="0.5" class="dso-input" style="width: 70px;" />
             </div>
         </div>
 
@@ -150,14 +150,14 @@
                 <label>
                     <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="OnDspParameterChanged" /> Narrow FIR (kHz):
                 </label>
-                <InputNumber @bind-Value="radio.DsoSettings.ChannelBandwidthKHz" @bind-Value:after="OnDspParameterChanged" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="OnDspParameterChanged" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
                 <label style="min-width: 75px;">Offset (kHz):</label>
-                <InputNumber @bind-Value="radio.DsoSettings.FrequencyOffsetKHz" @bind-Value:after="OnDspParameterChanged" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="OnDspParameterChanged" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
             </div>
 
             <div class="dso-form-row">
                 <label>Decimate (M):</label>
-                <InputNumber @bind-Value="radio.DsoSettings.DecimationFactor" @bind-Value:after="OnDspParameterChanged" class="dso-input" />
+                <InputNumber @bind-Value="DecimationInput" @bind-Value:after="OnDspParameterChanged" min="@MinDecimation" max="@MaxDecimation" step="1" class="dso-input" />
                 <span class="text-secondary" style="font-size: 0.78rem;">
                     &rarr; @radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs/sample)
                 </span>
@@ -173,14 +173,14 @@
                 <label style="min-width: 80px;">
                     <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="OnDspParameterChanged" /> Manual dB:
                 </label>
-                <InputNumber @bind-Value="radio.DsoSettings.ManualTriggerDb" @bind-Value:after="OnDspParameterChanged" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
+                <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="OnDspParameterChanged" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
             </div>
 
             <div class="dso-form-row">
                 <label>Hysteresis (dB):</label>
-                <InputNumber @bind-Value="radio.DsoSettings.HysteresisDb" @bind-Value:after="OnDspParameterChanged" class="dso-input" />
+                <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="OnDspParameterChanged" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-input" />
                 <label style="min-width: 85px;">Glitch (µs):</label>
-                <InputNumber @bind-Value="radio.DsoSettings.MinPulseWidthUs" @bind-Value:after="OnDspParameterChanged" class="dso-input" />
+                <InputNumber @bind-Value="GlitchInput" @bind-Value:after="OnDspParameterChanged" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-input" />
             </div>
 
             <div class="dso-form-row mt-2 mb-0 justify-content-between">
@@ -338,7 +338,7 @@
     <div class="dso-panel">
         <div class="dso-panel-title">
             <div>
-                <span>3. Triggered RF Envelope Oscilloscope &amp; Schmitt-Trigger Logic Slicer</span>
+                <span>Triggered RF Envelope Oscilloscope &amp; Schmitt-Trigger Logic Slicer</span>
                 @if (_currentFrame != null)
                 {
                     <span class="ms-3 dso-mono" style="font-size: 0.78rem; color: #94a3b8; text-transform: none;">
@@ -380,7 +380,7 @@
     <div class="dso-panel">
         <div class="dso-panel-title">
             <div class="d-flex align-items-center flex-wrap gap-2">
-                <span>4. Protocol Decoder &amp; Captured Packet History (@_packetHistory.Count)</span>
+                <span>Protocol Decoder &amp; Captured Packet History (@_packetHistory.Count)</span>
                 @if (_currentFrame != null)
                 {
                     <span class="dso-mono" style="font-size: 0.78rem; color: #34d399; text-transform: none;">
@@ -543,6 +543,176 @@
     private int _toastId = 0;
     private CancellationTokenSource? _toastCts;
     private readonly object _toastLock = new();
+
+    // Dynamic boundary constraints & validation limits
+    private double ActiveSampleRate => Math.Clamp(SampRate, MinSampleRateMSPS, MaxSampleRateMSPS);
+    private double MaxNyquistKHz => (ActiveSampleRate * 1000.0) / 2.0;
+    private double MinNyquistKHz => -MaxNyquistKHz;
+
+    private double MinCenterFreqMHz => 1.0;
+    private double MaxCenterFreqMHz => 6000.0;
+    private double MinSampleRateMSPS => 2.0;
+    private double MaxSampleRateMSPS => 20.0;
+
+    private double MinLnaGainDb => 0.0;
+    private double MaxLnaGainDb => 40.0;
+    private double MinVgaGainDb => 0.0;
+    private double MaxVgaGainDb => 62.0;
+    private double MinTxPowerDb => 0.0;
+    private double MaxTxPowerDb => 47.0;
+
+    private double MinSimNoise => 0.0;
+    private double MaxSimNoise => 50.0;
+
+    private double MinChannelBwKHz => 10.0;
+    private double MaxChannelBwKHz => ActiveSampleRate * 1000.0;
+
+    private int MinDecimation => 1;
+    private int MaxDecimation => Math.Min(500, Math.Max(1, (int)(ActiveSampleRate * 1000.0 / 10.0)));
+
+    private double MinManualTriggerDb => 0.0;
+    private double MaxManualTriggerDb => 100.0;
+    private double MinHysteresisDb => 0.5;
+    private double MaxHysteresisDb => 20.0;
+    private double MinGlitchUs => 1.0;
+    private double MaxGlitchUs => 5000.0;
+
+    private void ClampParameters()
+    {
+        Freq = Math.Clamp(Freq, MinCenterFreqMHz, MaxCenterFreqMHz);
+        SampRate = Math.Clamp(SampRate, MinSampleRateMSPS, MaxSampleRateMSPS);
+        LnaGain = Math.Clamp(LnaGain, MinLnaGainDb, MaxLnaGainDb);
+        VgaGain = Math.Clamp(VgaGain, MinVgaGainDb, MaxVgaGainDb);
+        TxPower = Math.Clamp(TxPower, MinTxPowerDb, MaxTxPowerDb);
+
+        _simOffsetKHz = Math.Clamp(_simOffsetKHz, MinNyquistKHz, MaxNyquistKHz);
+        _simNoiseStd = Math.Clamp(_simNoiseStd, MinSimNoise, MaxSimNoise);
+
+        radio.DsoSettings.ChannelBandwidthKHz = Math.Clamp(
+            radio.DsoSettings.ChannelBandwidthKHz,
+            MinChannelBwKHz,
+            MaxChannelBwKHz);
+
+        radio.DsoSettings.FrequencyOffsetKHz = Math.Clamp(
+            radio.DsoSettings.FrequencyOffsetKHz,
+            MinNyquistKHz,
+            MaxNyquistKHz);
+
+        radio.DsoSettings.DecimationFactor = Math.Clamp(
+            radio.DsoSettings.DecimationFactor,
+            MinDecimation,
+            MaxDecimation);
+
+        radio.DsoSettings.ManualTriggerDb = Math.Clamp(
+            radio.DsoSettings.ManualTriggerDb,
+            MinManualTriggerDb,
+            MaxManualTriggerDb);
+
+        radio.DsoSettings.HysteresisDb = Math.Clamp(
+            radio.DsoSettings.HysteresisDb,
+            MinHysteresisDb,
+            MaxHysteresisDb);
+
+        radio.DsoSettings.MinPulseWidthUs = Math.Clamp(
+            radio.DsoSettings.MinPulseWidthUs,
+            MinGlitchUs,
+            MaxGlitchUs);
+    }
+
+    private void OnSampRateChanged()
+    {
+        ClampParameters();
+        radio.DsoSettings.SampleRateMHz = SampRate;
+        OnDspParameterChanged();
+    }
+
+    // Prefiltered UI properties - immediately forces any entered value to [min, max] before any math runs
+    private double FreqInput
+    {
+        get => Freq;
+        set
+        {
+            Freq = Math.Clamp(value, MinCenterFreqMHz, MaxCenterFreqMHz);
+            radio.CenterFrequencyMHz = Freq;
+        }
+    }
+
+    private double SampRateInput
+    {
+        get => SampRate;
+        set
+        {
+            SampRate = Math.Clamp(value, MinSampleRateMSPS, MaxSampleRateMSPS);
+            radio.DsoSettings.SampleRateMHz = SampRate;
+            ClampParameters();
+        }
+    }
+
+    private double LnaGainInput
+    {
+        get => LnaGain;
+        set => LnaGain = Math.Clamp(value, MinLnaGainDb, MaxLnaGainDb);
+    }
+
+    private double VgaGainInput
+    {
+        get => VgaGain;
+        set => VgaGain = Math.Clamp(value, MinVgaGainDb, MaxVgaGainDb);
+    }
+
+    private double TxPowerInput
+    {
+        get => TxPower;
+        set => TxPower = Math.Clamp(value, MinTxPowerDb, MaxTxPowerDb);
+    }
+
+    private double SimOffsetInput
+    {
+        get => _simOffsetKHz;
+        set => _simOffsetKHz = Math.Clamp(value, MinNyquistKHz, MaxNyquistKHz);
+    }
+
+    private double SimNoiseInput
+    {
+        get => _simNoiseStd;
+        set => _simNoiseStd = Math.Clamp(value, MinSimNoise, MaxSimNoise);
+    }
+
+    private double ChannelBandwidthInput
+    {
+        get => radio.DsoSettings.ChannelBandwidthKHz;
+        set => radio.DsoSettings.ChannelBandwidthKHz = Math.Clamp(value, MinChannelBwKHz, MaxChannelBwKHz);
+    }
+
+    private double FrequencyOffsetInput
+    {
+        get => radio.DsoSettings.FrequencyOffsetKHz;
+        set => radio.DsoSettings.FrequencyOffsetKHz = Math.Clamp(value, MinNyquistKHz, MaxNyquistKHz);
+    }
+
+    private int DecimationInput
+    {
+        get => radio.DsoSettings.DecimationFactor;
+        set => radio.DsoSettings.DecimationFactor = Math.Clamp(value, MinDecimation, MaxDecimation);
+    }
+
+    private double ManualTriggerInput
+    {
+        get => radio.DsoSettings.ManualTriggerDb;
+        set => radio.DsoSettings.ManualTriggerDb = Math.Clamp(value, MinManualTriggerDb, MaxManualTriggerDb);
+    }
+
+    private double HysteresisInput
+    {
+        get => radio.DsoSettings.HysteresisDb;
+        set => radio.DsoSettings.HysteresisDb = Math.Clamp(value, MinHysteresisDb, MaxHysteresisDb);
+    }
+
+    private double GlitchInput
+    {
+        get => radio.DsoSettings.MinPulseWidthUs;
+        set => radio.DsoSettings.MinPulseWidthUs = Math.Clamp(value, MinGlitchUs, MaxGlitchUs);
+    }
 
     private string _statusBanner
     {
@@ -736,6 +906,7 @@
         VgaGain = radio.VGAGainDb;
         TxPower = radio.TXVGAGainDb;
         RefreshSavedCapturesList();
+        ClampParameters();
 
         if (radio.LatestFrame == null)
         {
@@ -821,26 +992,51 @@
 
     private async Task ApplyRfSettings()
     {
-        await radio.SetFrequencyAsync(Freq);
-        await radio.SetSampleRateAsync(SampRate);
-        radio.SetLNAGainDb(LnaGain).SetVGAGainDb(VgaGain).SetTXVGAGainDb(TxPower);
-        _statusBanner = $"Applied RF settings: {Freq:F3} MHz @ {SampRate:F2} MSPS (LNA={LnaGain}dB, VGA={VgaGain}dB)";
+        ClampParameters();
+        try
+        {
+            await radio.SetFrequencyAsync(Freq);
+            await radio.SetSampleRateAsync(SampRate);
+            radio.SetLNAGainDb(LnaGain).SetVGAGainDb(VgaGain).SetTXVGAGainDb(TxPower);
+            _statusBanner = $"Applied RF settings: {Freq:F3} MHz @ {SampRate:F2} MSPS (LNA={LnaGain}dB, VGA={VgaGain}dB)";
+            OnDspParameterChanged();
+        }
+        catch (Exception ex)
+        {
+            _statusBanner = $"Error applying RF settings: {ex.Message}";
+        }
     }
 
     private void OnDspParameterChanged()
     {
+        ClampParameters();
         if (!_isStreaming && radio.RawBuffer.Length > 0)
         {
-            UpdateFrame(radio.ReprocessFrozenBuffer());
+            try
+            {
+                UpdateFrame(radio.ReprocessFrozenBuffer());
+            }
+            catch (Exception ex)
+            {
+                _statusBanner = $"DSP processing error: {ex.Message}";
+            }
         }
     }
 
     private void ReprocessFrozen()
     {
+        ClampParameters();
         if (radio.RawBuffer.Length > 0)
         {
-            UpdateFrame(radio.ReprocessFrozenBuffer());
-            _statusBanner = $"Re-processed frozen capture ({_currentFrame?.RawSampleCount:N0} samples) in {_currentFrame?.ProcessingTimeMs} ms.";
+            try
+            {
+                UpdateFrame(radio.ReprocessFrozenBuffer());
+                _statusBanner = $"Re-processed frozen capture ({_currentFrame?.RawSampleCount:N0} samples) in {_currentFrame?.ProcessingTimeMs} ms.";
+            }
+            catch (Exception ex)
+            {
+                _statusBanner = $"Error re-processing frozen capture: {ex.Message}";
+            }
         }
     }
 
@@ -873,7 +1069,9 @@
 
     private async Task SendOrInjectCame()
     {
+        ClampParameters();
         int code = ParseHexOrInt(_cameHexInput, 0xBB8);
+        code = Math.Clamp(code, 0, 0xFFF);
         var timings = GenerateCameTimings(code).ToArray();
         if (radio.IsHardwareConnected)
         {
@@ -885,7 +1083,9 @@
 
     private async Task SendOrInjectPrinceton()
     {
+        ClampParameters();
         int code = ParseHexOrInt(_princetonHexInput, 0xCC24C1);
+        code = Math.Clamp(code, 0, 0xFFFFFF);
         var timings = GeneratePrincetonTimings(code).ToArray();
         if (radio.IsHardwareConnected)
         {
@@ -897,6 +1097,7 @@
 
     private void InjectNiceFlo()
     {
+        ClampParameters();
         var timings = GenerateNiceFloTimings(0xABC, 12).ToArray();
         UpdateFrame(radio.InjectSyntheticBurst(timings, "Nice FLO 0xABC", _simOffsetKHz, _simNoiseStd, repeats: 3));
         _statusBanner = "Injected synthetic Nice FLO 12-bit burst (0xABC).";
@@ -904,6 +1105,7 @@
 
     private void InjectEv1527()
     {
+        ClampParameters();
         var timings = GenerateEv1527Timings(0xA5F01D).ToArray();
         UpdateFrame(radio.InjectSyntheticBurst(timings, "EV1527 0xA5F01D", _simOffsetKHz, _simNoiseStd, repeats: 3));
         _statusBanner = "Injected synthetic EV1527 24-bit burst (0xA5F01D).";
@@ -916,8 +1118,9 @@
         _cts = new CancellationTokenSource();
 
         // Ensure live RF parameters and DSO decimation are restored
+        ClampParameters();
         await radio.SetFrequencyAsync(Freq);
-        await radio.SetSampleRateAsync(SampRate >= 2.0 ? SampRate : 8.0);
+        await radio.SetSampleRateAsync(SampRate);
         if (radio.DsoSettings.DecimationFactor <= 1 && radio.SampleRateMHz >= 4.0)
         {
             radio.DsoSettings.DecimationFactor = 16;
@@ -1206,6 +1409,8 @@
         {
             var (rawBytes, meta) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path));
             Freq = meta.CenterFrequencyMHz;
+            SampRate = meta.SampleRateMHz;
+            ClampParameters();
 
             var fileSettings = new DsoSettings
             {

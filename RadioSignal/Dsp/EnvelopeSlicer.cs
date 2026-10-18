@@ -78,9 +78,9 @@ namespace RadioSignal.Dsp
             int chartPoints = 1200)
         {
             int n = rawPowerDb.Length;
-            if (n == 0 || effectiveSampleRateHz <= 0)
+            if (n == 0 || effectiveSampleRateHz <= 0 || double.IsNaN(effectiveSampleRateHz) || double.IsInfinity(effectiveSampleRateHz))
             {
-                return new SlicerResult { EffectiveSampleRateHz = effectiveSampleRateHz };
+                return new SlicerResult { EffectiveSampleRateHz = Math.Max(1.0, effectiveSampleRateHz) };
             }
 
             var smoothedDb = ArrayPool<float>.Shared.Rent(n);

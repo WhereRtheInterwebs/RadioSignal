@@ -29,8 +29,9 @@ namespace RadioSignal.Dsp
             if (numTaps < 5) numTaps = 5;
             if (numTaps % 2 == 0) numTaps++; // Odd length for symmetric Type-I FIR
 
+            if (sampleRateHz < 500.0) sampleRateHz = 500.0;
             // Clamp cutoff safely below Nyquist
-            double maxCutoff = sampleRateHz * 0.48;
+            double maxCutoff = Math.Max(100.0, sampleRateHz * 0.48);
             cutoffHz = Math.Clamp(cutoffHz, 100.0, maxCutoff);
 
             double fc = cutoffHz / sampleRateHz; // Normalized cutoff in [0, 0.5]

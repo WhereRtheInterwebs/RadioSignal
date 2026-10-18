@@ -8,10 +8,10 @@
             <span class="dso-chart-subtitle">@Subtitle</span>
         }
         <div class="dso-axis-controls">
-            <label>Y Min <InputNumber @bind-Value="UserMinY" class="dso-mini-input" placeholder="@MinY.ToString()" /></label>
-            <label>Y Max <InputNumber @bind-Value="UserMaxY" class="dso-mini-input" placeholder="@MaxY.ToString()" /></label>
-            <label>X Min <InputNumber @bind-Value="UserMinX" class="dso-mini-input" placeholder="Auto" /></label>
-            <label>X Max <InputNumber @bind-Value="UserMaxX" class="dso-mini-input" placeholder="Auto" /></label>
+            <label>Y Min <InputNumber @bind-Value="UserMinY" min="@AbsoluteMinY" max="@((UserMaxY ?? MaxY) - 1)" class="dso-mini-input" placeholder="@MinY.ToString()" /></label>
+            <label>Y Max <InputNumber @bind-Value="UserMaxY" min="@((UserMinY ?? MinY) + 1)" max="@AbsoluteMaxY" class="dso-mini-input" placeholder="@MaxY.ToString()" /></label>
+            <label>X Min <InputNumber @bind-Value="UserMinX" min="@DynamicMinXBound" max="@DynamicMaxXForMinInput" step="@DynamicXStep" class="dso-mini-input" placeholder="Auto" /></label>
+            <label>X Max <InputNumber @bind-Value="UserMaxX" min="@DynamicMinXForMaxInput" max="@DynamicMaxXBound" step="@DynamicXStep" class="dso-mini-input" placeholder="Auto" /></label>
         </div>
     </div>
 
@@ -32,12 +32,27 @@
             <RadzenLineSeries Smooth="false" Data="SecondaryData" ValueProperty="y" CategoryProperty="x" Title="@SecondaryTitle" Stroke="#52c41a" StrokeWidth="2" LineType="LineType.Solid" />
         }
 
-        <RadzenValueAxis Min="UserMinY ?? MinY" Max="UserMaxY ?? MaxY">
+        <RadzenValueAxis Min="EffectiveMinY" Max="EffectiveMaxY">
             <RadzenGridLines Visible="true" />
         </RadzenValueAxis>
-        <RadzenCategoryAxis Min="UserMinX ?? MinX" Max="UserMaxX ?? MaxX">
-            <RadzenGridLines Visible="true" />
-        </RadzenCategoryAxis>
+        @if (HasValidCustomXRange)
+        {
+            <RadzenCategoryAxis Min="EffectiveMinX" Max="EffectiveMaxX">
+                <RadzenGridLines Visible="true" />
+            </RadzenCategoryAxis>
+        }
+        else if (MinX.HasValue && MaxX.HasValue && MinX.Value < MaxX.Value)
+        {
+            <RadzenCategoryAxis Min="MinX.Value" Max="MaxX.Value">
+                <RadzenGridLines Visible="true" />
+            </RadzenCategoryAxis>
+        }
+        else
+        {
+            <RadzenCategoryAxis>
+                <RadzenGridLines Visible="true" />
+            </RadzenCategoryAxis>
+        }
         <RadzenLegend Visible="@(SecondaryData != null && SecondaryData.Length > 0)" Position="LegendPosition.Top" />
     </RadzenChart>
 </div>
@@ -91,8 +106,112 @@
     [Parameter]
     public double? LowTrigger { get; set; }
 
-    public int? UserMinY { get; set; }
-    public int? UserMaxY { get; set; }
-    public double? UserMinX { get; set; }
-    public double? UserMaxX { get; set; }
+    private const int AbsoluteMinY = -200;
+    private const int AbsoluteMaxY = 250;
+
+    private double DataMinX => (SignalData != null && SignalData.Length > 0)
+        ? SignalData[0].x
+        : (MinX ?? 0.0);
+
+    private double DataMaxX => (SignalData != null && SignalData.Length > 0)
+        ? SignalData[^1].x
+        : (MaxX ?? 100.0);
+
+    private double MinXSpan => Math.Max(0.001, Math.Abs(DataMaxX - DataMinX) * 0.01);
+    private double DynamicMinXBound => Math.Round(DataMinX - Math.Max(1.0, Math.Abs(DataMaxX - DataMinX) * 2.0), 3);
+    private double DynamicMaxXBound => Math.Round(DataMaxX + Math.Max(1.0, Math.Abs(DataMaxX - DataMinX) * 2.0), 3);
+    private double DynamicMaxXForMinInput => Math.Round((_userMaxX ?? DataMaxX) - MinXSpan, 3);
+    private double DynamicMinXForMaxInput => Math.Round((_userMinX ?? DataMinX) + MinXSpan, 3);
+    private double DynamicXStep => Math.Round(Math.Max(0.001, MinXSpan), 3);
+
+    private int? _userMinY;
+    public int? UserMinY
+    {
+        get => _userMinY;
+        set
+        {
+            if (value == null)
+            {
+                _userMinY = null;
+                return;
+            }
+            int upperLimit = (_userMaxY ?? MaxY) - 1;
+            _userMinY = Math.Clamp(value.Value, AbsoluteMinY, upperLimit);
+        }
+    }
+
+    private int? _userMaxY;
+    public int? UserMaxY
+    {
+        get => _userMaxY;
+        set
+        {
+            if (value == null)
+            {
+                _userMaxY = null;
+                return;
+            }
+            int lowerLimit = (_userMinY ?? MinY) + 1;
+            _userMaxY = Math.Clamp(value.Value, lowerLimit, AbsoluteMaxY);
+        }
+    }
+
+    private double? _userMinX;
+    public double? UserMinX
+    {
+        get => _userMinX;
+        set
+        {
+            if (value == null)
+            {
+                _userMinX = null;
+                return;
+            }
+            double val = value.Value;
+            if (double.IsNaN(val) || double.IsInfinity(val))
+            {
+                _userMinX = null;
+                return;
+            }
+            double effectiveMax = _userMaxX ?? DataMaxX;
+            double upperLimit = effectiveMax - MinXSpan;
+            double lowerLimit = DynamicMinXBound;
+            _userMinX = Math.Round(Math.Clamp(val, lowerLimit, upperLimit), 4);
+        }
+    }
+
+    private double? _userMaxX;
+    public double? UserMaxX
+    {
+        get => _userMaxX;
+        set
+        {
+            if (value == null)
+            {
+                _userMaxX = null;
+                return;
+            }
+            double val = value.Value;
+            if (double.IsNaN(val) || double.IsInfinity(val))
+            {
+                _userMaxX = null;
+                return;
+            }
+            double effectiveMin = _userMinX ?? DataMinX;
+            double lowerLimit = effectiveMin + MinXSpan;
+            double upperLimit = DynamicMaxXBound;
+            _userMaxX = Math.Round(Math.Clamp(val, lowerLimit, upperLimit), 4);
+        }
+    }
+
+    private int EffectiveMinY => Math.Min(_userMinY ?? MinY, (_userMaxY ?? MaxY) - 1);
+    private int EffectiveMaxY => Math.Max(_userMaxY ?? MaxY, (_userMinY ?? MinY) + 1);
+
+    private double EffectiveMinX => _userMinX ?? DataMinX;
+    private double EffectiveMaxX => _userMaxX ?? DataMaxX;
+
+    private bool HasValidCustomXRange =>
+        (_userMinX.HasValue || _userMaxX.HasValue) &&
+        EffectiveMinX < EffectiveMaxX &&
+        (SignalData == null || SignalData.Length == 0 || SignalData.Any(d => d.x >= EffectiveMinX && d.x <= EffectiveMaxX));
 }

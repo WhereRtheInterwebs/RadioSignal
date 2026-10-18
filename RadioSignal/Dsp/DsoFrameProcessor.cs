@@ -9,18 +9,69 @@ namespace RadioSignal.Dsp
 {
     public sealed class DsoSettings
     {
-        public double CenterFrequencyMHz { get; set; } = 315.0;
-        public double SampleRateMHz { get; set; } = 8.0;
+        private double _centerFrequencyMHz = 315.0;
+        public double CenterFrequencyMHz
+        {
+            get => _centerFrequencyMHz;
+            set => _centerFrequencyMHz = Math.Clamp(value, 1.0, 6000.0);
+        }
+
+        private double _sampleRateMHz = 8.0;
+        public double SampleRateMHz
+        {
+            get => _sampleRateMHz;
+            set => _sampleRateMHz = Math.Clamp(value, 1.0, 20.0);
+        }
+
         public bool EnableNarrowbandFirFilter { get; set; } = false;
-        public double ChannelBandwidthKHz { get; set; } = 500.0;
+
+        private double _channelBandwidthKHz = 500.0;
+        public double ChannelBandwidthKHz
+        {
+            get => _channelBandwidthKHz;
+            set => _channelBandwidthKHz = Math.Clamp(value, 1.0, 20000.0);
+        }
+
         public double FrequencyOffsetKHz { get; set; } = 0.0;
-        public int DecimationFactor { get; set; } = 16; // e.g., 8 MSPS / 16 = 500 kSPS (2.0 µs resolution!)
+
+        private int _decimationFactor = 16;
+        public int DecimationFactor
+        {
+            get => _decimationFactor;
+            set => _decimationFactor = Math.Clamp(value, 1, 500);
+        }
+
         public TriggerMode TriggerMode { get; set; } = TriggerMode.Auto;
         public bool UseManualTrigger { get; set; } = false;
-        public double ManualTriggerDb { get; set; } = 35.0;
-        public double HysteresisDb { get; set; } = 3.0;
-        public double MinPulseWidthUs { get; set; } = 80.0;
-        public double ZoomWindowMs { get; set; } = 30.0;
+
+        private double _manualTriggerDb = 35.0;
+        public double ManualTriggerDb
+        {
+            get => _manualTriggerDb;
+            set => _manualTriggerDb = Math.Clamp(value, 0.0, 100.0);
+        }
+
+        private double _hysteresisDb = 3.0;
+        public double HysteresisDb
+        {
+            get => _hysteresisDb;
+            set => _hysteresisDb = Math.Clamp(value, 0.5, 20.0);
+        }
+
+        private double _minPulseWidthUs = 80.0;
+        public double MinPulseWidthUs
+        {
+            get => _minPulseWidthUs;
+            set => _minPulseWidthUs = Math.Clamp(value, 1.0, 5000.0);
+        }
+
+        private double _zoomWindowMs = 30.0;
+        public double ZoomWindowMs
+        {
+            get => _zoomWindowMs;
+            set => _zoomWindowMs = Math.Clamp(value, 1.0, 500.0);
+        }
+
         public bool FftPeakHold { get; set; } = true;
         public int ChartPointCount { get; set; } = 600;
 
