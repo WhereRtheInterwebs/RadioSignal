@@ -256,7 +256,26 @@ namespace RadioSignal
                 noiseStdDev: noiseStdDev,
                 repeats: repeats);
 
-            return LoadAndProcessRawBuffer(rawBytes, $"Synthetic: {label}");
+            var syntheticSettings = new DsoSettings
+            {
+                CenterFrequencyMHz = DsoSettings.CenterFrequencyMHz,
+                SampleRateMHz = DsoSettings.SampleRateMHz,
+                DecimationFactor = DsoSettings.DecimationFactor,
+                EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
+                ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
+                FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
+                TriggerMode = DsoSettings.TriggerMode,
+                UseManualTrigger = DsoSettings.UseManualTrigger,
+                ManualTriggerDb = DsoSettings.ManualTriggerDb,
+                HysteresisDb = DsoSettings.HysteresisDb,
+                MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
+                ZoomWindowMs = DsoSettings.ZoomWindowMs,
+                FftPeakHold = DsoSettings.FftPeakHold,
+                ChartPointCount = DsoSettings.ChartPointCount,
+                CaptureDecodedPacketRawWindow = false
+            };
+
+            return LoadAndProcessRawBuffer(rawBytes, $"Synthetic: {label}", syntheticSettings);
         }
 
         /// <summary>
@@ -447,7 +466,8 @@ namespace RadioSignal
                 MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
                 ZoomWindowMs = DsoSettings.ZoomWindowMs,
                 FftPeakHold = DsoSettings.FftPeakHold,
-                ChartPointCount = DsoSettings.ChartPointCount
+                ChartPointCount = DsoSettings.ChartPointCount,
+                CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow
             };
 
             await using var fs = new FileStream(
