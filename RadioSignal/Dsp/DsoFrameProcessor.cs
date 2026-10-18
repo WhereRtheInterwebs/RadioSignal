@@ -20,7 +20,7 @@ namespace RadioSignal.Dsp
         public double SampleRateMHz
         {
             get => _sampleRateMHz;
-            set => _sampleRateMHz = Math.Clamp(value, 1.0, 20.0);
+            set => _sampleRateMHz = Math.Clamp(value, 0.01, 20.0);
         }
 
         public bool EnableNarrowbandFirFilter { get; set; } = false;

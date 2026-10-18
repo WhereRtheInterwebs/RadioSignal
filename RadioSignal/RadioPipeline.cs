@@ -479,7 +479,7 @@ namespace RadioSignal
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
 
             double frameDurationMs = (effectiveSamples / (fileSampleRateMHz * 1_000_000.0)) * 1000.0;
-            int delayMs = Math.Max(5, (int)(frameDurationMs / Math.Max(0.1, playbackSpeed)));
+            int delayMs = playbackSpeed <= 0 ? 0 : Math.Max(5, (int)(frameDurationMs / playbackSpeed));
 
             int frameNumber = 0;
             string baseName = Path.GetFileName(filePath);

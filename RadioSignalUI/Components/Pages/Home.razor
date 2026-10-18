@@ -377,158 +377,12 @@
     </div>
 
     <!-- Row 3: Protocol Decoder & Blind Histogram Pulse Analyzer -->
-    <div class="dso-panel">
-        <div class="dso-panel-title">
-            <div class="d-flex align-items-center flex-wrap gap-2">
-                <span>Protocol Decoder &amp; Captured Packet History (@_packetHistory.Count)</span>
-                @if (_currentFrame != null)
-                {
-                    <span class="dso-mono" style="font-size: 0.78rem; color: #34d399; text-transform: none;">
-                        @_currentFrame.Analysis.EncodingGuess |
-                        Short (T0): @(_currentFrame.Analysis.ShortPulseMeanUs) µs (@_currentFrame.Analysis.ShortPulseCount) |
-                        Long (T1): @(_currentFrame.Analysis.LongPulseMeanUs) µs (@_currentFrame.Analysis.LongPulseCount) |
-                        Ratio: @(_currentFrame.Analysis.RatioLongToShort):1 |
-                        Sync: @(_currentFrame.Analysis.SyncGapMeanUs) µs
-                    </span>
-                }
-            </div>
-            <div class="d-flex align-items-center gap-2" style="text-transform: none;">
-                <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.76rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
-                    <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
-                    <span>Capture Raw Window</span>
-                </label>
-                @if (AvailableProtocols.Any())
-                {
-                    <div class="position-relative">
-                        <button type="button" 
-                                class="btn btn-sm @(_filterApplied ? "btn-info" : "btn-outline-secondary") py-0 d-flex align-items-center gap-1" 
-                                style="font-size: 0.74rem; font-family: inherit;"
-                                @onclick="ToggleFilterDropdown">
-                            <span>@FilterButtonText</span>
-                            <span style="font-size: 0.65rem;">&#x25BC;</span>
-                        </button>
-
-                        @if (_showFilterDropdown)
-                        {
-                            <div class="dso-dropdown-backdrop" @onclick="CloseFilterDropdown"></div>
-                            <div class="dso-filter-menu" @onclick:stopPropagation="true">
-                                <div class="d-flex justify-content-between align-items-center mb-2 pb-1 border-bottom border-secondary">
-                                    <span style="font-size: 0.75rem; font-weight: 700; color: #38bdf8;">Filter Protocols</span>
-                                    <div class="d-flex gap-1 align-items-center">
-                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #38bdf8;" @onclick="SelectAllProtocols">All</button>
-                                        <span class="text-secondary" style="font-size: 0.7rem;">|</span>
-                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #94a3b8;" @onclick="ClearAllProtocols">None</button>
-                                        <span class="text-secondary" style="font-size: 0.7rem;">|</span>
-                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none text-danger" style="font-size: 0.75rem;" @onclick="CloseFilterDropdown" title="Close">&#10005;</button>
-                                    </div>
-                                </div>
-                                <div class="d-flex flex-column gap-1" style="max-height: 220px; overflow-y: auto;">
-                                    @foreach (var proto in AvailableProtocols)
-                                    {
-                                        var isChecked = IsProtocolSelected(proto);
-                                        var count = _packetHistory.Count(p => string.Equals(p.ProtocolName, proto, StringComparison.OrdinalIgnoreCase));
-                                        <div class="dso-filter-item">
-                                            <label class="d-flex align-items-center gap-2 m-0 flex-grow-1" style="cursor: pointer;">
-                                                <input type="checkbox" checked="@isChecked" @onchange="() => ToggleProtocol(proto)" />
-                                                <span>@proto</span>
-                                                <span class="badge bg-secondary ms-auto" style="font-size: 0.68rem;">@count</span>
-                                            </label>
-                                            <button type="button" class="btn btn-link p-0 text-info ms-2 text-decoration-none" style="font-size: 0.68rem;" @onclick="() => SelectOnlyProtocol(proto)" title="Show only @proto">only</button>
-                                        </div>
-                                    }
-                                </div>
-                            </div>
-                        }
-                    </div>
-                }
-                @if (_packetHistory.Count > 0)
-                {
-                    <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="ClearHistory">
-                        Clear History
-                    </button>
-                }
-            </div>
-        </div>
-
-        @if (_packetHistory.Count == 0)
-        {
-            <div class="text-secondary py-2" style="font-size: 0.85rem;">
-                No decoded packets yet. Click <strong>TX / Inject</strong> on CAME / Princeton / Nice FLO / EV1527 above, or transmit from your Flipper Zero while streaming.
-            </div>
-        }
-        else if (!DisplayedPackets.Any())
-        {
-            <div class="text-secondary py-2" style="font-size: 0.85rem;">
-                No packets matching the selected protocol filter (@FilterButtonText).
-                <button class="btn btn-sm btn-link p-0 text-info ms-2" @onclick="SelectAllProtocols">Show all protocols</button>
-            </div>
-        }
-        else
-        {
-            <div class="dso-history-table-container">
-                <table class="dso-table">
-                    <thead>
-                        <tr>
-                            <th>Time</th>
-                            <th>Protocol</th>
-                            <th>Hex Payload</th>
-                            <th>Binary String</th>
-                            <th>Bits</th>
-                            <th>Hits</th>
-                            <th>Measured T0 / T1 / Sync</th>
-                            <th>Est. Baud</th>
-                            <th>Confidence</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var pkt in DisplayedPackets)
-                        {
-                            <tr>
-                                <td class="dso-mono" style="color: #94a3b8; font-size: 0.78rem; white-space: nowrap;">
-                                    @pkt.Timestamp.ToString("HH:mm:ss")
-                                </td>
-                                <td>
-                                    <span class="dso-badge @(pkt.IsKnownSignature ? "dso-badge-ok" : "dso-badge-sim")">
-                                        @pkt.ProtocolName
-                                    </span>
-                                </td>
-                                <td><span class="dso-hex-pill">@pkt.Hex</span></td>
-                                <td class="dso-mono" style="color: #cbd5e1; word-break: break-all;">@pkt.Binary</td>
-                                <td class="dso-mono">@pkt.BitCount</td>
-                                <td class="dso-mono">@pkt.RepeatCount&times;</td>
-                                <td class="dso-mono">@pkt.MeasuredTeShortUs µs / @pkt.MeasuredTeLongUs µs / @pkt.MeasuredSyncUs µs</td>
-                                <td class="dso-mono">@pkt.EstimatedBaudRate bps</td>
-                                <td class="dso-mono">@((pkt.Confidence * 100).ToString("F0"))%</td>
-                                <td>
-                                    <div class="d-flex gap-1">
-                                        @if (pkt.ReplayTimingsUs.Length > 0 || pkt.HasRawCapture)
-                                        {
-                                            <button class="btn btn-sm btn-outline-primary py-0" style="font-size: 0.75rem;" @onclick="() => ViewDecodedPacket(pkt)" title="@(pkt.HasRawCapture ? $"View raw RF capture window (SNR {pkt.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")">
-                                                View
-                                            </button>
-                                            <button class="btn btn-sm btn-outline-success py-0" style="font-size: 0.75rem;" @onclick="() => ReplayDecodedPacket(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Transmit via radio and view reproduced signal in oscilloscope">
-                                                Replay TX
-                                            </button>
-                                            <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.75rem;" @onclick="() => SaveDecodedPacketCs8(pkt)" disabled="@(!pkt.HasRawCapture)" title="@(pkt.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet")">
-                                                Save Window (.cs8)
-                                            </button>
-                                            <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.75rem;" @onclick="() => ExportDecodedPacketSub(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Export to Flipper Zero .sub file">
-                                                Save .sub
-                                            </button>
-                                        }
-                                        <button class="btn btn-sm btn-outline-danger py-0" style="font-size: 0.75rem;" @onclick="() => RemovePacket(pkt)" title="Remove this item from history">
-                                            Remove
-                                        </button>
-                                    </div>
-                                </td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
-        }
-    </div>
+    <ProtocolDecoder CurrentFrame="@_currentFrame"
+                     Packets="@_packetHistory"
+                     OnViewPacket="ViewDecodedPacket"
+                     OnReplayPacket="ReplayDecodedPacket"
+                     OnSavePacketCs8="SaveDecodedPacketCs8"
+                     OnExportPacketSub="ExportDecodedPacketSub" />
 </div>
 
 @code {
@@ -558,7 +412,7 @@
 
     private double MinCenterFreqMHz => 1.0;
     private double MaxCenterFreqMHz => 6000.0;
-    private double MinSampleRateMSPS => 2.0;
+    private double MinSampleRateMSPS => 0.01;
     private double MaxSampleRateMSPS => 20.0;
 
     private double MinLnaGainDb => 0.0;
@@ -788,108 +642,7 @@
 
     private DsoFrameResult? _currentFrame;
     private List<DecodedPacket> _packetHistory = new();
-    private HashSet<string> _selectedProtocols = new(StringComparer.OrdinalIgnoreCase);
-    private bool _filterApplied = false;
-    private bool _showFilterDropdown = false;
 
-    private IEnumerable<string> AvailableProtocols =>
-        _packetHistory
-            .Select(p => p.ProtocolName)
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(p => p)
-            .ToList();
-
-    private IEnumerable<DecodedPacket> DisplayedPackets =>
-        (!_filterApplied
-            ? _packetHistory
-            : _packetHistory.Where(p => _selectedProtocols.Contains(p.ProtocolName)))
-        .OrderByDescending(p => p.Timestamp);
-
-    private bool IsProtocolSelected(string proto)
-    {
-        if (!_filterApplied) return true;
-        return _selectedProtocols.Contains(proto);
-    }
-
-    private void ToggleProtocol(string proto)
-    {
-        if (!_filterApplied)
-        {
-            _filterApplied = true;
-            _selectedProtocols = new HashSet<string>(AvailableProtocols, StringComparer.OrdinalIgnoreCase);
-            _selectedProtocols.Remove(proto);
-        }
-        else
-        {
-            if (_selectedProtocols.Contains(proto))
-                _selectedProtocols.Remove(proto);
-            else
-                _selectedProtocols.Add(proto);
-        }
-
-        var available = AvailableProtocols.ToList();
-        if (available.Count > 0 && available.All(p => _selectedProtocols.Contains(p)))
-        {
-            _filterApplied = false;
-            _selectedProtocols.Clear();
-        }
-    }
-
-    private void SelectOnlyProtocol(string proto)
-    {
-        _filterApplied = true;
-        _selectedProtocols = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { proto };
-    }
-
-    private void SelectAllProtocols()
-    {
-        _filterApplied = false;
-        _selectedProtocols.Clear();
-    }
-
-    private void ClearAllProtocols()
-    {
-        _filterApplied = true;
-        _selectedProtocols.Clear();
-    }
-
-    private void ToggleFilterDropdown() => _showFilterDropdown = !_showFilterDropdown;
-    private void CloseFilterDropdown() => _showFilterDropdown = false;
-
-    private string FilterButtonText
-    {
-        get
-        {
-            if (!_filterApplied)
-                return $"Protocols: All ({_packetHistory.Count})";
-            if (_selectedProtocols.Count == 0)
-                return "Protocols: None (0)";
-            if (_selectedProtocols.Count == 1)
-                return $"Protocol: {_selectedProtocols.First()}";
-            if (_selectedProtocols.Count <= 2)
-                return $"Protocols: {string.Join(", ", _selectedProtocols)}";
-            return $"Protocols: {_selectedProtocols.Count} selected";
-        }
-    }
-
-    private void RemovePacket(DecodedPacket pkt)
-    {
-        _packetHistory.Remove(pkt);
-        _selectedProtocols.RemoveWhere(p => !_packetHistory.Any(h => string.Equals(h.ProtocolName, p, StringComparison.OrdinalIgnoreCase)));
-        if (_filterApplied && _selectedProtocols.Count == 0 && _packetHistory.Count > 0)
-        {
-            _filterApplied = false;
-        }
-    }
-
-    private void ClearHistory()
-    {
-        _packetHistory.Clear();
-        _filterApplied = false;
-        _selectedProtocols.Clear();
-        _showFilterDropdown = false;
-    }
 
     private int _frameCounter = 0;
     private CancellationTokenSource? _cts;
@@ -1170,6 +923,10 @@
         _cts = new CancellationTokenSource();
 
         // Ensure live RF parameters and DSO decimation are restored
+        if (SampRate < 2.0)
+        {
+            SampRate = 8.0;
+        }
         ClampParameters();
         await radio.SetFrequencyAsync(Freq);
         await radio.SetSampleRateAsync(SampRate);
@@ -1412,20 +1169,30 @@
         _statusBanner = $"Saved raw RF window for {pkt.ProtocolName} ({pkt.Hex}) to {Path.GetFileName(savedPath)} ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS).";
     }
 
-    private void ViewDecodedPacket(DecodedPacket pkt)
+    private async Task ViewDecodedPacket(DecodedPacket pkt)
     {
-        if (pkt.HasRawCapture)
+        _showFullCaptureOverview = false;
+
+        // Automatically configure zoom window to display the full decoded packet burst
+        double burstSpanMs = (pkt.BurstEndTimeMs > pkt.BurstStartTimeMs)
+            ? (pkt.BurstEndTimeMs - pkt.BurstStartTimeMs + 10.0)
+            : 45.0;
+        double targetZoomMs = Math.Clamp(Math.Round(burstSpanMs), 15.0, 150.0);
+        radio.DsoSettings.ZoomWindowMs = targetZoomMs;
+
+        if (pkt.HasRawCapture && pkt.RawIqWindowBytes.Length > 0)
         {
             Freq = pkt.CaptureCenterFrequencyMHz;
             SampRate = pkt.CaptureSampleRateMHz;
             radio.DsoSettings.CenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz;
             radio.DsoSettings.SampleRateMHz = pkt.CaptureSampleRateMHz;
+            radio.DsoSettings.DecimationFactor = pkt.CaptureSampleRateMHz <= 1.0 ? 1 : Math.Clamp(radio.DsoSettings.DecimationFactor, 1, 32);
 
             var viewSettings = new DsoSettings
             {
                 CenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
                 SampleRateMHz = pkt.CaptureSampleRateMHz,
-                DecimationFactor = pkt.CaptureSampleRateMHz <= 1.0 ? 1 : Math.Clamp(radio.DsoSettings.DecimationFactor, 1, 32),
+                DecimationFactor = radio.DsoSettings.DecimationFactor,
                 EnableNarrowbandFirFilter = radio.DsoSettings.EnableNarrowbandFirFilter,
                 ChannelBandwidthKHz = radio.DsoSettings.ChannelBandwidthKHz,
                 FrequencyOffsetKHz = radio.DsoSettings.FrequencyOffsetKHz,
@@ -1434,7 +1201,7 @@
                 ManualTriggerDb = radio.DsoSettings.ManualTriggerDb,
                 HysteresisDb = radio.DsoSettings.HysteresisDb,
                 MinPulseWidthUs = radio.DsoSettings.MinPulseWidthUs,
-                ZoomWindowMs = radio.DsoSettings.ZoomWindowMs,
+                ZoomWindowMs = targetZoomMs,
                 FftPeakHold = radio.DsoSettings.FftPeakHold,
                 ChartPointCount = radio.DsoSettings.ChartPointCount,
                 CaptureDecodedPacketRawWindow = false
@@ -1447,10 +1214,13 @@
 
             UpdateFrame(frame, addToHistory: false);
             _statusBanner = $"Viewing raw RF capture for {pkt.ProtocolName} ({pkt.Hex}) ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS, SNR {pkt.CaptureSnrDb:F1} dB).";
+            await InvokeAsync(StateHasChanged);
             return;
         }
 
         if (pkt.ReplayTimingsUs.Length == 0) return;
+        radio.DsoSettings.SampleRateMHz = 8.0;
+        radio.DsoSettings.DecimationFactor = 16;
         var simFrame = radio.InjectSyntheticBurst(
             pkt.ReplayTimingsUs,
             $"Simulated {pkt.ProtocolName} {pkt.Hex}",
@@ -1459,16 +1229,19 @@
             repeats: 3);
         UpdateFrame(simFrame, addToHistory: false);
         _statusBanner = $"Loaded simulated reproduction of {pkt.ProtocolName} ({pkt.Hex}) into oscilloscope view (no raw capture stored).";
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task ReplayDecodedPacket(DecodedPacket pkt)
     {
         if (pkt.ReplayTimingsUs.Length == 0) return;
+        _showFullCaptureOverview = false;
         await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs);
         UpdateFrame(
             radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3),
             addToHistory: false);
         _statusBanner = $"Replayed {pkt.ProtocolName} ({pkt.Hex}).";
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task LoadSelectedCaptureAsync()
@@ -1499,54 +1272,115 @@
 
     private async Task LoadFileFromDiskAsync(string path)
     {
+        _showFullCaptureOverview = false;
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".sub")
         {
             var sub = await Task.Run(() => CaptureManager.ImportFlipperSubFile(path));
             Freq = sub.FrequencyMHz;
             radio.CenterFrequencyMHz = sub.FrequencyMHz;
+            radio.DsoSettings.CenterFrequencyMHz = sub.FrequencyMHz;
+            radio.DsoSettings.SampleRateMHz = 8.0;
+            radio.DsoSettings.DecimationFactor = 16;
             var frame = await Task.Run(() => radio.InjectSyntheticBurst(
                 sub.AlternatingTimingsUs,
                 label: $"Flipper .sub ({Path.GetFileName(path)})",
                 carrierOffsetKHz: _simOffsetKHz,
                 noiseStdDev: _simNoiseStd,
                 repeats: 2));
-            UpdateFrame(frame);
-            _statusBanner = $"Imported Flipper Zero file {Path.GetFileName(path)} ({sub.FrequencyMHz:F2} MHz, {sub.AlternatingTimingsUs.Length} pulses).";
+            UpdateFrame(frame, addToHistory: true, forceUpdateRawCapture: true);
+            int decodedCount = frame.Analysis.DecodedPackets.Count;
+            _statusBanner = decodedCount > 0
+                ? $"Imported Flipper Zero file {Path.GetFileName(path)} ({sub.FrequencyMHz:F2} MHz) — decoded {decodedCount} packet(s)."
+                : $"Imported Flipper Zero file {Path.GetFileName(path)} ({sub.FrequencyMHz:F2} MHz, {sub.AlternatingTimingsUs.Length} pulses).";
         }
         else
         {
-            var (rawBytes, meta) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path));
-            Freq = meta.CenterFrequencyMHz;
-            SampRate = meta.SampleRateMHz;
-            radio.DsoSettings.CenterFrequencyMHz = meta.CenterFrequencyMHz;
-            radio.DsoSettings.SampleRateMHz = meta.SampleRateMHz;
+            var meta = CaptureManager.TryLoadMetadata(path);
+            double fileSampleRate = meta?.SampleRateMHz ?? radio.SampleRateMHz;
+            double fileCenterFreq = meta?.CenterFrequencyMHz ?? radio.CenterFrequencyMHz;
+            Freq = fileCenterFreq;
+            SampRate = fileSampleRate;
+            radio.DsoSettings.CenterFrequencyMHz = fileCenterFreq;
+            radio.DsoSettings.SampleRateMHz = fileSampleRate;
+            radio.DsoSettings.DecimationFactor = fileSampleRate <= 1.0 ? 1 : 16;
             ClampParameters();
 
-            var fileSettings = new DsoSettings
+            var fileInfo = new System.IO.FileInfo(path);
+            long totalSamples = fileInfo.Length / 2;
+            double durationMs = (totalSamples / (fileSampleRate * 1_000_000.0)) * 1000.0;
+
+            if (durationMs > 150.0)
             {
-                CenterFrequencyMHz = meta.CenterFrequencyMHz,
-                SampleRateMHz = meta.SampleRateMHz,
-                DecimationFactor = meta.SampleRateMHz <= 1.0 ? 1 : 16,
-                EnableNarrowbandFirFilter = radio.DsoSettings.EnableNarrowbandFirFilter,
-                ChannelBandwidthKHz = radio.DsoSettings.ChannelBandwidthKHz,
-                FrequencyOffsetKHz = radio.DsoSettings.FrequencyOffsetKHz,
-                TriggerMode = radio.DsoSettings.TriggerMode,
-                UseManualTrigger = radio.DsoSettings.UseManualTrigger,
-                ManualTriggerDb = radio.DsoSettings.ManualTriggerDb,
-                HysteresisDb = radio.DsoSettings.HysteresisDb,
-                MinPulseWidthUs = radio.DsoSettings.MinPulseWidthUs,
-                ZoomWindowMs = radio.DsoSettings.ZoomWindowMs,
-                FftPeakHold = radio.DsoSettings.FftPeakHold,
-                ChartPointCount = radio.DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = radio.DsoSettings.CaptureDecodedPacketRawWindow
-            };
+                // Multi-second capture file: fast-scan through the file frame by frame using StreamFileReplayAsync
+                DsoFrameResult? firstDecodedFrame = null;
+                DsoFrameResult? firstTriggeredFrame = null;
+                int totalDecoded = 0;
 
-            var frame = await Task.Run(() => radio.LoadAndProcessRawBuffer(rawBytes, $"File: {meta.FileName}", fileSettings));
-            UpdateFrame(frame, addToHistory: true, forceUpdateRawCapture: true);
+                await foreach (var frame in radio.StreamFileReplayAsync(path, CancellationToken.None, playbackSpeed: 0, samplesPerFrame: 0))
+                {
+                    if (frame.Analysis.DecodedPackets.Count > 0)
+                    {
+                        totalDecoded += frame.Analysis.DecodedPackets.Count;
+                        firstDecodedFrame ??= frame;
+                        UpdateFrame(frame, addToHistory: true, forceUpdateRawCapture: true);
+                    }
+                    else if (frame.Slicer.Triggered && firstTriggeredFrame == null)
+                    {
+                        firstTriggeredFrame = frame;
+                    }
+                }
 
-            _statusBanner = $"Loaded raw I/Q capture {meta.FileName} ({rawBytes.Length / 2:N0} samples @ {meta.SampleRateMHz} MSPS).";
+                var displayFrame = firstDecodedFrame ?? firstTriggeredFrame;
+                if (displayFrame != null)
+                {
+                    UpdateFrame(displayFrame, addToHistory: false);
+                }
+                else
+                {
+                    // Fallback to loading full buffer if no trigger or decode in segmented scan
+                    var (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path));
+                    var fallbackFrame = await Task.Run(() => radio.LoadAndProcessRawBuffer(rawBytes, $"File: {Path.GetFileName(path)}"));
+                    UpdateFrame(fallbackFrame, addToHistory: true, forceUpdateRawCapture: true);
+                }
+
+                _statusBanner = totalDecoded > 0
+                    ? $"Loaded {Path.GetFileName(path)} ({durationMs:F0} ms @ {fileSampleRate:F2} MSPS) — decoded {totalDecoded} packet(s)."
+                    : $"Loaded {Path.GetFileName(path)} ({durationMs:F0} ms @ {fileSampleRate:F2} MSPS).";
+            }
+            else
+            {
+                // Short burst capture (<= 150 ms): process in one shot
+                var (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path));
+                var fileSettings = new DsoSettings
+                {
+                    CenterFrequencyMHz = fileCenterFreq,
+                    SampleRateMHz = fileSampleRate,
+                    DecimationFactor = radio.DsoSettings.DecimationFactor,
+                    EnableNarrowbandFirFilter = radio.DsoSettings.EnableNarrowbandFirFilter,
+                    ChannelBandwidthKHz = radio.DsoSettings.ChannelBandwidthKHz,
+                    FrequencyOffsetKHz = radio.DsoSettings.FrequencyOffsetKHz,
+                    TriggerMode = radio.DsoSettings.TriggerMode,
+                    UseManualTrigger = radio.DsoSettings.UseManualTrigger,
+                    ManualTriggerDb = radio.DsoSettings.ManualTriggerDb,
+                    HysteresisDb = radio.DsoSettings.HysteresisDb,
+                    MinPulseWidthUs = radio.DsoSettings.MinPulseWidthUs,
+                    ZoomWindowMs = radio.DsoSettings.ZoomWindowMs,
+                    FftPeakHold = radio.DsoSettings.FftPeakHold,
+                    ChartPointCount = radio.DsoSettings.ChartPointCount,
+                    CaptureDecodedPacketRawWindow = radio.DsoSettings.CaptureDecodedPacketRawWindow
+                };
+
+                var frame = await Task.Run(() => radio.LoadAndProcessRawBuffer(rawBytes, $"File: {Path.GetFileName(path)}", fileSettings));
+                UpdateFrame(frame, addToHistory: true, forceUpdateRawCapture: true);
+
+                int decodedCount = frame.Analysis.DecodedPackets.Count;
+                _statusBanner = decodedCount > 0
+                    ? $"Loaded {Path.GetFileName(path)} ({rawBytes.Length / 2:N0} samples @ {fileSampleRate:F2} MSPS) — decoded {decodedCount} packet(s)."
+                    : $"Loaded raw I/Q capture {Path.GetFileName(path)} ({rawBytes.Length / 2:N0} samples @ {fileSampleRate:F2} MSPS).";
+            }
         }
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task OnFileUploaded(InputFileChangeEventArgs e)

@@ -184,10 +184,16 @@ namespace RadioSignal.Protocols
                 discoveredPackets.Add(best);
             }
 
-            // If a full 24-bit protocol matched in this burst, discard any spurious shorter (10/12-bit) matches from the same burst
-            if (discoveredPackets.Any(p => p.BitCount >= 24))
+            // If a shorter protocol candidate overlaps in time with a longer (e.g. 24-bit) matched packet,
+            // discard only the spurious shorter prefix/fragment from that same burst.
+            var longPackets = discoveredPackets.Where(p => p.BitCount >= 24).ToList();
+            if (longPackets.Count > 0)
             {
-                discoveredPackets.RemoveAll(p => p.BitCount < 24);
+                discoveredPackets.RemoveAll(shortPkt =>
+                    shortPkt.BitCount < 24 &&
+                    longPackets.Any(lp =>
+                        shortPkt.BurstStartTimeMs >= lp.BurstStartTimeMs - 2.0 &&
+                        shortPkt.BurstEndTimeMs <= lp.BurstEndTimeMs + 2.0));
             }
 
             // 3. Only run Universal Blind Decoder if no known signature matched AND pulses form tight, low-variance clusters (not noise!)
