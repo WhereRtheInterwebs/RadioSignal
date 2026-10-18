@@ -1173,11 +1173,31 @@
     {
         _showFullCaptureOverview = false;
 
-        // Automatically configure zoom window to display the full decoded packet burst
+        // Determine zoom window to comfortably display the decoded packet burst without clipping or arbitrary fractional ms
         double burstSpanMs = (pkt.BurstEndTimeMs > pkt.BurstStartTimeMs)
-            ? (pkt.BurstEndTimeMs - pkt.BurstStartTimeMs + 10.0)
-            : 45.0;
-        double targetZoomMs = Math.Clamp(Math.Round(burstSpanMs), 15.0, 150.0);
+            ? (pkt.BurstEndTimeMs - pkt.BurstStartTimeMs + 4.0)
+            : 20.0;
+
+        // If the current preset zoom already fits the entire burst, keep it;
+        // otherwise expand to the nearest standard preset (15, 30, or 60 ms).
+        double currentZoom = radio.DsoSettings.ZoomWindowMs;
+        double targetZoomMs;
+        if (currentZoom >= burstSpanMs && (currentZoom == 15 || currentZoom == 30 || currentZoom == 60))
+        {
+            targetZoomMs = currentZoom;
+        }
+        else if (burstSpanMs <= 15.0)
+        {
+            targetZoomMs = 15.0;
+        }
+        else if (burstSpanMs <= 30.0)
+        {
+            targetZoomMs = 30.0;
+        }
+        else
+        {
+            targetZoomMs = 60.0;
+        }
         radio.DsoSettings.ZoomWindowMs = targetZoomMs;
 
         if (pkt.HasRawCapture && pkt.RawIqWindowBytes.Length > 0)
