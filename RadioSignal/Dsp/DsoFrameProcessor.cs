@@ -20,7 +20,7 @@ namespace RadioSignal.Dsp
         public double SampleRateMHz
         {
             get => _sampleRateMHz;
-            set => _sampleRateMHz = Math.Clamp(value, 1.0, 20.0);
+            set => _sampleRateMHz = Math.Clamp(value, 0.01, 20.0);
         }
 
         public bool EnableNarrowbandFirFilter { get; set; } = false;
@@ -223,10 +223,8 @@ namespace RadioSignal.Dsp
 
                 if (analysis.DecodedPackets.Count > 0)
                 {
-                    byte[]? sharedWindow = null;
                     int validByteLen = actualSamples * 2;
                     var validRawBytes = rawIqBytes.Slice(0, validByteLen);
-                    int targetFrameSamples = Math.Clamp((int)Math.Round(inputRateHz * 0.0625), 65_536, 1_200_000);
 
                     foreach (var pkt in analysis.DecodedPackets)
                     {
@@ -236,15 +234,7 @@ namespace RadioSignal.Dsp
 
                         if (settings.CaptureDecodedPacketRawWindow)
                         {
-                            if (actualSamples <= targetFrameSamples && analysis.DecodedPackets.Count == 1)
-                            {
-                                sharedWindow ??= validRawBytes.ToArray();
-                                pkt.RawIqWindowBytes = sharedWindow;
-                            }
-                            else
-                            {
-                                pkt.RawIqWindowBytes = ExtractPacketRawWindow(validRawBytes, pkt, inputRateHz, targetFrameSamples);
-                            }
+                            pkt.RawIqWindowBytes = ExtractPacketRawWindow(validRawBytes, pkt, inputRateHz);
                         }
                     }
                 }
@@ -292,32 +282,28 @@ namespace RadioSignal.Dsp
         private static byte[] ExtractPacketRawWindow(
             ReadOnlySpan<byte> rawIqBytes,
             DecodedPacket pkt,
-            double inputRateHz,
-            int targetFrameSamples)
+            double inputRateHz)
         {
             int totalSamples = rawIqBytes.Length / 2;
             if (totalSamples == 0)
                 return Array.Empty<byte>();
 
-            if (totalSamples <= targetFrameSamples)
-                return rawIqBytes.ToArray();
-
             double samplesPerMs = inputRateHz / 1000.0;
-            int minWindowSamples = Math.Min(totalSamples, targetFrameSamples);
-            int maxWindowSamples = Math.Min(totalSamples, 1_200_000);
+            double burstDurationMs = Math.Max(5.0, pkt.BurstEndTimeMs - pkt.BurstStartTimeMs);
+            double windowDurationMs = burstDurationMs + 8.0; // 2.5 ms lead-in + 5.5 ms lead-out
 
             int startSample = Math.Max(0, (int)Math.Floor((pkt.BurstStartTimeMs - 2.5) * samplesPerMs));
-            int endSample = Math.Min(totalSamples, (int)Math.Ceiling((pkt.BurstEndTimeMs + 10.0) * samplesPerMs));
+            int endSample = Math.Min(totalSamples, (int)Math.Ceiling((pkt.BurstStartTimeMs - 2.5 + windowDurationMs) * samplesPerMs));
 
             int windowSamples = endSample - startSample;
+            int minWindowSamples = Math.Min(totalSamples, 2048);
             if (windowSamples < minWindowSamples)
             {
                 endSample = Math.Min(totalSamples, startSample + minWindowSamples);
-                startSample = Math.Max(0, endSample - minWindowSamples);
-            }
-            else if (windowSamples > maxWindowSamples)
-            {
-                endSample = Math.Min(totalSamples, startSample + maxWindowSamples);
+                if (endSample - startSample < minWindowSamples)
+                {
+                    startSample = Math.Max(0, endSample - minWindowSamples);
+                }
             }
 
             int byteOffset = startSample * 2;

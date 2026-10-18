@@ -410,6 +410,26 @@ namespace RadioSignal.Dsp
                 // Sustained pulse top is the highest block's 92nd percentile (or near absMax if short burst)
                 double pulsePeakDb = Math.Max(blockP92[numBlocks - 1], absMax - 0.8);
 
+                // Check local trough in the active window surrounding the burst peak (maxIdx)
+                // to prevent global silence (0 dB / -40 dB quiet periods) in long captures from dragging
+                // the Schmitt trigger threshold below the receiver's local thermal noise floor during the burst.
+                int peakWindowLen = Math.Min(len, Math.Max(sortLen, blockLen));
+                int peakStart = Math.Clamp(maxIdx - peakWindowLen / 2, 0, Math.Max(0, len - peakWindowLen));
+                int peakSortLen = Math.Min(peakWindowLen, sortLen);
+                double pStep = (double)peakWindowLen / peakSortLen;
+                for (int k = 0; k < peakSortLen; k++)
+                {
+                    scratch[k] = dbValues[peakStart + (int)(k * pStep)];
+                }
+                Array.Sort(scratch, 0, peakSortLen);
+                double localBurstTroughDb = scratch[(int)(peakSortLen * 0.15)];
+
+                if (localBurstTroughDb > noiseFloorDb + 2.5 && localBurstTroughDb < pulsePeakDb - 4.5)
+                {
+                    noiseFloorDb = localBurstTroughDb;
+                    noiseCeilingDb = Math.Max(noiseCeilingDb, noiseFloorDb + 1.2);
+                }
+
                 return (noiseFloorDb, Math.Max(noiseFloorDb + 0.8, noiseCeilingDb), Math.Max(noiseFloorDb, pulsePeakDb), maxIdx);
             }
             finally
