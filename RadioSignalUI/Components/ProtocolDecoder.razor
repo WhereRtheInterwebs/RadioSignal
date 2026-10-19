@@ -397,7 +397,7 @@ else
     private bool _filterApplied = false;
     private bool _showFilterDropdown = false;
 
-    private IEnumerable<string> AvailableProtocols =>
+    private IReadOnlyList<string> AvailableProtocols =>
         Packets
             .Select(p => p.ProtocolName)
             .Where(p => !string.IsNullOrWhiteSpace(p))
@@ -433,7 +433,7 @@ else
                 _selectedProtocols.Add(proto);
         }
 
-        var available = AvailableProtocols.ToList();
+        var available = AvailableProtocols;
         if (available.Count > 0 && available.All(p => _selectedProtocols.Contains(p)))
         {
             _filterApplied = false;
@@ -467,7 +467,7 @@ else
         get
         {
             if (!_filterApplied)
-                return $"Protocols: All ({Packets.Count})";
+                return $"Protocols: All ({AvailableProtocols.Count})";
             if (_selectedProtocols.Count == 0)
                 return "Protocols: None (0)";
             if (_selectedProtocols.Count == 1)
