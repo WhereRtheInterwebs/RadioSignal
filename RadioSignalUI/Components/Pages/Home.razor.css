@@ -199,6 +199,20 @@
 .dso-spectrum-section.dso-section-collapsed {
     padding-bottom: 0.65rem;
     margin-bottom: 0.5rem;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-spectrum-section.dso-section-collapsed:hover {
+    background: #1e293b;
+    border-color: #38bdf8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.15);
+}
+
+.dso-spectrum-section.dso-section-collapsed:hover .dso-pane-chevron-btn {
+    color: #38bdf8;
+    border-color: #38bdf8;
 }
 
 .dso-spectrum-header {

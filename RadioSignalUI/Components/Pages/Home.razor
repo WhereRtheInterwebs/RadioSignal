@@ -318,7 +318,9 @@
     </div>
 
     <!-- Row 1: Wideband FFT Spectrum & Filtered Channel FFT Spectrum -->
-    <div class="dso-spectrum-section @(_isSpectrumCollapsed ? "dso-section-collapsed" : "")">
+    <div class="dso-spectrum-section @(_isSpectrumCollapsed ? "dso-section-collapsed" : "")"
+         @onclick="OnSpectrumSectionClicked"
+         title="@(_isSpectrumCollapsed ? "Click to expand Spectrum Analysis" : null)">
         <div class="dso-panel-title dso-spectrum-header">
             <div class="d-flex align-items-center flex-wrap gap-2">
                 <span>RF Spectrum Analysis (FFT)</span>
@@ -328,9 +330,10 @@
             </div>
             <div class="dso-pane-header-actions">
                 <button type="button" 
-                        class="btn btn-sm btn-outline-secondary py-0 dso-pane-chevron-btn" 
+                        class="btn btn-sm @(_isSpectrumCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn" 
                         style="font-size: 0.74rem;" 
                         @onclick="ToggleSpectrumCollapse" 
+                        @onclick:stopPropagation="true"
                         title="@(_isSpectrumCollapsed ? "Expand Spectrum Analysis" : "Collapse Spectrum Analysis")">
                     <span>@(_isSpectrumCollapsed ? "▼" : "▲")</span>
                 </button>
@@ -525,6 +528,14 @@ else
         _isSpectrumCollapsed = !_isSpectrumCollapsed;
         DisposeSplitters();
         _ = RecheckSnapFitAsync();
+    }
+
+    private void OnSpectrumSectionClicked()
+    {
+        if (_isSpectrumCollapsed)
+        {
+            ToggleSpectrumCollapse();
+        }
     }
 
     private void DisposeSplitters()
