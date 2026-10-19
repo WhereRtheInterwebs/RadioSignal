@@ -58,6 +58,27 @@
             {
                 <span>Ready — Click <strong>Inject Test Burst</strong>, <strong>Start Stream</strong>, or <strong>Load Capture</strong> to begin.</span>
             }
+            <button type="button"
+                    class="btn btn-sm @(_dockDecoderRight ? "btn-info" : "btn-outline-secondary") py-0 dso-layout-toggle-btn"
+                    style="font-size: 0.74rem;"
+                    @onclick="ToggleDecoderPosition"
+                    title="@(_dockDecoderRight ? "Dock Protocol Decoder at bottom (wide view)" : "Dock Protocol Decoder on right side (narrow sidebar view)")">
+                @(_dockDecoderRight ? "⬓ Decoder: Bottom" : "◨ Decoder: Right")
+            </button>
+            <button type="button"
+                    class="btn btn-sm @(_isDecoderCollapsed ? "btn-outline-warning" : "btn-outline-secondary") py-0 dso-collapse-toggle-top-btn"
+                    style="font-size: 0.74rem;"
+                    @onclick="ToggleDecoderCollapse"
+                    title="@(_isDecoderCollapsed ? "Expand Protocol Decoder pane" : "Collapse Protocol Decoder pane")">
+                @if (_isDecoderCollapsed)
+                {
+                    <span>@(_dockDecoderRight ? "◀ Expand Decoder" : "▲ Expand Decoder")</span>
+                }
+                else
+                {
+                    <span>@(_dockDecoderRight ? "▶ Collapse Decoder" : "▼ Collapse Decoder")</span>
+                }
+            </button>
         </div>
     </div>
 
@@ -76,8 +97,10 @@
         }
     </div>
 
-    <!-- 3-Column Control Deck -->
-    <div class="dso-grid-3">
+    <div class="dso-workspace-body @(_dockDecoderRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "")">
+        <div class="dso-main-column">
+            <!-- 3-Column Control Deck -->
+            <div class="dso-grid-3">
         <!-- Panel 1: RF Frontend & Signal Generator / Transmitter -->
         <div class="dso-panel">
             <div class="dso-panel-title">
@@ -374,18 +397,39 @@
                      LowTrigger="@(_currentFrame?.Slicer.LowThresholdDb)"
                      PrimaryColor="#0ea5e9"
                      PrimaryFill="rgba(14, 165, 233, 0.15)" />
-    </div>
+            </div>
+        </div>
 
-    <!-- Row 3: Protocol Decoder & Blind Histogram Pulse Analyzer -->
-    <ProtocolDecoder CurrentFrame="@_currentFrame"
-                     Packets="@_packetHistory"
-                     OnViewPacket="ViewDecodedPacket"
-                     OnReplayPacket="ReplayDecodedPacket"
-                     OnSavePacketCs8="SaveDecodedPacketCs8"
-                     OnExportPacketSub="ExportDecodedPacketSub" />
+        <!-- Protocol Decoder & Blind Histogram Pulse Analyzer -->
+        <div class="dso-decoder-column @(_isDecoderCollapsed ? "dso-decoder-column-collapsed" : "")">
+            <ProtocolDecoder CurrentFrame="@_currentFrame"
+                             Packets="@_packetHistory"
+                             IsNarrowLayout="@_dockDecoderRight"
+                             IsCollapsed="@_isDecoderCollapsed"
+                             OnToggleCollapse="ToggleDecoderCollapse"
+                             OnToggleLayout="ToggleDecoderPosition"
+                             OnViewPacket="ViewDecodedPacket"
+                             OnReplayPacket="ReplayDecodedPacket"
+                             OnSavePacketCs8="SaveDecodedPacketCs8"
+                             OnExportPacketSub="ExportDecodedPacketSub" />
+        </div>
+    </div>
 </div>
 
 @code {
+    private bool _dockDecoderRight = false;
+    private bool _isDecoderCollapsed = false;
+
+    private void ToggleDecoderPosition()
+    {
+        _dockDecoderRight = !_dockDecoderRight;
+    }
+
+    private void ToggleDecoderCollapse()
+    {
+        _isDecoderCollapsed = !_isDecoderCollapsed;
+    }
+
     private double Freq = 315.0;
     private double SampRate = 8.0;
     private double LnaGain = 40.0;

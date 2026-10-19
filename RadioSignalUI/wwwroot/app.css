@@ -1,7 +1,14 @@
+:root {
+    --dso-topbar-height: 56px;
+}
+
 html, body {
     font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
     background-color: #0f141c;
     color: #e2e8f0;
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
 }
 
 a, .btn-link {
@@ -9,26 +16,31 @@ a, .btn-link {
 }
 
 .content {
-    padding-top: 0.75rem;
+    padding-top: 0.5rem;
+    padding-bottom: 0.25rem;
 }
 
 .dso-workbench {
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
-    padding-bottom: 2rem;
+    gap: 0.65rem;
+    padding-bottom: 0.5rem;
 }
 
 .dso-topbar {
+    position: sticky;
+    top: 0.5rem;
+    z-index: 30;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0.65rem;
     background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
     border: 1px solid #334155;
     border-radius: 8px;
-    padding: 0.65rem 1rem;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 
 .dso-brand {
@@ -75,6 +87,7 @@ a, .btn-link {
 .dso-telemetry-strip {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 1rem;
     font-size: 0.82rem;
     color: #94a3b8;
@@ -85,15 +98,96 @@ a, .btn-link {
     font-family: 'Cascadia Mono', 'Consolas', monospace;
 }
 
+.dso-workspace-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    min-width: 0;
+}
+
+.dso-main-column {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.dso-decoder-column {
+    min-width: 0;
+}
+
+@media (min-width: 992px) {
+    .dso-workspace-body.dso-dock-right {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 430px);
+        align-items: start;
+        gap: 0.65rem;
+        margin-bottom: 0;
+        transition: grid-template-columns 0.2s ease;
+    }
+
+    .dso-workspace-body.dso-dock-right.dso-decoder-collapsed {
+        grid-template-columns: minmax(0, 1fr) 42px;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-decoder-column {
+        position: sticky;
+        top: calc(0.5rem + var(--dso-topbar-height, 54px) + 0.65rem);
+        height: calc(100vh - var(--dso-topbar-height, 54px) - 2rem);
+        height: calc(100dvh - var(--dso-topbar-height, 54px) - 2rem);
+        min-height: 250px;
+        display: flex;
+        flex-direction: column;
+        transition: width 0.2s ease;
+    }
+
+    .dso-workspace-body.dso-dock-right.dso-decoder-collapsed .dso-decoder-column {
+        width: 42px;
+        min-width: 42px;
+    }
+
+    .dso-workspace-body.dso-dock-right.dso-decoder-collapsed .dso-decoder-collapsed-rail {
+        height: 100%;
+        min-height: 250px;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-decoder-panel {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        margin-bottom: 0;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-decoder-narrow .dso-history-cards-container {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+        overflow-y: auto;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-decoder-narrow .dso-decoder-empty-state {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        text-align: center;
+        padding: 1.5rem 1rem !important;
+    }
+}
+
 .dso-grid-3 {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
     gap: 0.85rem;
 }
 
 .dso-grid-2 {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(450px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
     gap: 0.85rem;
 }
 
@@ -831,11 +925,336 @@ a, .btn-link {
     }
 }
 
+/* Narrow / Sidebar & Mobile Protocol Decoder Layout */
+.dso-history-cards-container {
+    display: none;
+    flex-direction: column;
+    gap: 0.6rem;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f141c;
+}
+
+.dso-history-cards-container::-webkit-scrollbar {
+    width: 6px;
+}
+
+.dso-history-cards-container::-webkit-scrollbar-track {
+    background: #0f141c;
+}
+
+.dso-history-cards-container::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 3px;
+}
+
+.dso-history-cards-container::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}
+
+/* When in narrow (right sidebar) mode, switch from wide table to compact cards */
+.dso-decoder-narrow .dso-history-table-container {
+    display: none;
+}
+
+.dso-decoder-narrow .dso-history-cards-container {
+    display: flex;
+    max-height: calc(100vh - 180px);
+}
+
+.dso-decoder-narrow .dso-decoder-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+}
+
+.dso-decoder-narrow .dso-decoder-live-stats {
+    display: block;
+    width: 100%;
+    font-size: 0.72rem !important;
+    line-height: 1.35;
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 4px;
+    padding: 0.25rem 0.45rem;
+}
+
+.dso-packet-card {
+    background: #0f172a;
+    border: 1px solid #293548;
+    border-radius: 6px;
+    padding: 0.55rem 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    transition: border-color 0.15s ease;
+}
+
+.dso-packet-card:hover {
+    border-color: #38bdf8;
+}
+
+.dso-packet-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.dso-packet-meta-pill {
+    font-size: 0.72rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    color: #cbd5e1;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    padding: 0.1rem 0.4rem;
+    font-weight: 600;
+}
+
+.dso-packet-time {
+    font-size: 0.73rem;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.dso-packet-binary-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+    background: #090e17;
+    border: 1px solid #1e293b;
+    border-radius: 4px;
+    padding: 0.25rem 0.45rem;
+}
+
+.dso-packet-binary {
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    word-break: break-all;
+    line-height: 1.3;
+    flex: 1;
+}
+
+.dso-packet-bits {
+    font-size: 0.7rem;
+    color: #38bdf8;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.dso-packet-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem 0.65rem;
+    font-size: 0.72rem;
+    color: #94a3b8;
+}
+
+.dso-packet-metrics strong {
+    color: #e2e8f0;
+    font-weight: 600;
+}
+
+.dso-packet-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    padding-top: 0.2rem;
+    border-top: 1px solid #1e293b;
+}
+
+.dso-packet-actions .btn {
+    font-size: 0.72rem;
+    padding: 0.1rem 0.45rem;
+}
+
+/* Collapsed Protocol Decoder Styles (Both Orientations) */
+.dso-decoder-collapsed-rail {
+    width: 42px;
+    padding: 0.65rem 0.25rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
+    cursor: pointer;
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    box-sizing: border-box;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-decoder-collapsed-rail:hover {
+    background: #1e293b;
+    border-color: #38bdf8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
+}
+
+.dso-rail-expand-btn {
+    font-size: 0.75rem;
+    line-height: 1;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+
+.dso-rail-badge {
+    font-size: 0.7rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    padding: 0.15rem 0.35rem;
+    flex-shrink: 0;
+}
+
+.dso-rail-vertical-label {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #94a3b8;
+    text-transform: uppercase;
+    white-space: nowrap;
+    margin-top: 0.5rem;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    transition: color 0.15s ease;
+}
+
+.dso-decoder-collapsed-rail:hover .dso-rail-vertical-label {
+    color: #38bdf8;
+}
+
+/* Horizontal Collapsed Bar (Bottom View & Mobile Fallback) */
+.dso-decoder-collapsed-bar {
+    padding: 0.45rem 0.85rem;
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    margin-bottom: 0.5rem;
+}
+
+.dso-decoder-collapsed-bar:hover {
+    background: #1e293b;
+    border-color: #38bdf8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.15);
+}
+
+.dso-decoder-collapsed-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    font-size: 0.84rem;
+    color: #cbd5e1;
+}
+
+.dso-decoder-collapsed-header .fw-bold {
+    color: #f8fafc;
+}
+
+/* Header & Topbar Collapse Button Styling */
+.dso-collapse-pane-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.72rem;
+    padding: 0.15rem 0.45rem;
+    transition: all 0.15s ease;
+}
+
+.dso-collapse-pane-btn:hover {
+    color: #38bdf8;
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.1);
+}
+
+.dso-collapse-toggle-top-btn {
+    font-size: 0.74rem;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+
+/* Mobile & Tablet Responsive Overrides: automatically activate narrow card layout on mobile */
+@media (max-width: 991.98px) {
+    .dso-layout-toggle-btn {
+        display: none !important;
+    }
+
+    .dso-decoder-narrow .dso-history-cards-container {
+        max-height: 440px;
+    }
+}
+
+@media (max-width: 768px) {
+    .dso-history-table-container {
+        display: none;
+    }
+
+    .dso-history-cards-container {
+        display: flex;
+        max-height: 440px;
+    }
+
+    .dso-decoder-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.45rem;
+    }
+
+    .dso-decoder-live-stats {
+        display: block;
+        width: 100%;
+        font-size: 0.72rem !important;
+        line-height: 1.35;
+        background: #0f172a;
+        border: 1px solid #1e293b;
+        border-radius: 4px;
+        padding: 0.25rem 0.45rem;
+    }
+
+    .dso-panel-title {
+        flex-wrap: wrap;
+        gap: 0.4rem;
+    }
+}
+
 @media (max-width: 576px) {
     .dso-toast-container {
         top: 0.75rem;
         left: 0.75rem;
         right: 0.75rem;
         max-width: none;
+    }
+
+    .dso-topbar {
+        padding: 0.5rem 0.75rem;
+    }
+
+    .dso-brand {
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    .dso-form-row label {
+        min-width: 90px;
     }
 }
