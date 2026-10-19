@@ -9,11 +9,12 @@
 @using RadioSignal.Protocols
 @using static RadioSignal.Timings
 @inject RadioPipeline radio
+@inject IJSRuntime JS
 @implements IDisposable
 
 <PageTitle>RF Digital Storage Oscilloscope & Protocol Analyzer</PageTitle>
 
-<div class="dso-workbench">
+<div class="dso-workbench @(_canSnapToFit && !_dockDecoderRight ? "dso-snap-fit" : "")" @ref="_workbenchRef">
     <!-- Top Status & Live Telemetry Bar -->
     <div class="dso-topbar">
         <div class="dso-brand">
@@ -58,43 +59,7 @@
             {
                 <span>Ready — Click <strong>Inject Test Burst</strong>, <strong>Start Stream</strong>, or <strong>Load Capture</strong> to begin.</span>
             }
-            <button type="button"
-                    class="btn btn-sm @(_dockDecoderRight ? "btn-info" : "btn-outline-secondary") py-0 dso-layout-toggle-btn"
-                    style="font-size: 0.74rem;"
-                    @onclick="ToggleDecoderPosition"
-                    title="@(_dockDecoderRight ? "Dock Protocol Decoder at bottom (wide view)" : "Dock Protocol Decoder on right side (narrow sidebar view)")">
-                @(_dockDecoderRight ? "⬓ Decoder: Bottom" : "◨ Decoder: Right")
-            </button>
-            <button type="button"
-                    class="btn btn-sm @(_isDecoderCollapsed ? "btn-outline-warning" : "btn-outline-secondary") py-0 dso-collapse-toggle-top-btn"
-                    style="font-size: 0.74rem;"
-                    @onclick="ToggleDecoderCollapse"
-                    title="@(_isDecoderCollapsed ? "Expand Protocol Decoder pane" : "Collapse Protocol Decoder pane")">
-                @if (_isDecoderCollapsed)
-                {
-                    <span>@(_dockDecoderRight ? "◀ Expand Decoder" : "▲ Expand Decoder")</span>
-                }
-                else
-                {
-                    <span>@(_dockDecoderRight ? "▶ Collapse Decoder" : "▼ Collapse Decoder")</span>
-                }
-            </button>
         </div>
-    </div>
-
-    <!-- Floating Toast Popup (Auto-clearing, non-disruptive overlay) -->
-    <div class="dso-toast-container" aria-live="polite">
-        @if (!string.IsNullOrEmpty(_toastMessage))
-        {
-            <div @key="_toastId" class="dso-toast" role="alert">
-                <div class="dso-toast-content">
-                    <span class="dso-toast-icon">&#x2139;</span>
-                    <span class="dso-toast-message">@_toastMessage</span>
-                </div>
-                <button type="button" class="dso-toast-close" @onclick="DismissToast" aria-label="Close" title="Dismiss notification">&#10005;</button>
-                <div class="dso-toast-progress"></div>
-            </div>
-        }
     </div>
 
     <div class="dso-workspace-body @(_dockDecoderRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "")">
@@ -337,28 +302,68 @@
     </div>
 
     <!-- Row 1: Wideband FFT Spectrum & Filtered Channel FFT Spectrum -->
-    <div class="dso-grid-2">
-        <SignalChart SignalData="@(_currentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
-                     Title="Wideband RF Spectrum (FFT)"
-                     Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
-                     HeightPx="220"
-                     MinY="0"
-                     MaxY="105"
-                     PrimaryColor="#38bdf8"
-                     PrimaryFill="rgba(56, 189, 248, 0.16)" />
+    <div class="dso-spectrum-section @(_isSpectrumCollapsed ? "dso-section-collapsed" : "")">
+        <div class="dso-panel-title dso-spectrum-header">
+            <div class="d-flex align-items-center flex-wrap gap-2">
+                <span>RF Spectrum Analysis (FFT)</span>
+                <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
+                    @Freq.ToString("F2") MHz | BW: @(radio.DsoSettings.ChannelBandwidthKHz) kHz | Offset: @(radio.DsoSettings.FrequencyOffsetKHz) kHz | Rate: @(radio.DsoSettings.EffectiveDecimatedSampleRateKHz) kSPS
+                </span>
+            </div>
+            <div class="dso-pane-header-actions">
+                <button type="button" 
+                        class="btn btn-sm btn-outline-secondary py-0 dso-pane-chevron-btn" 
+                        style="font-size: 0.74rem;" 
+                        @onclick="ToggleSpectrumCollapse" 
+                        title="@(_isSpectrumCollapsed ? "Expand Spectrum Analysis" : "Collapse Spectrum Analysis")">
+                    <span>@(_isSpectrumCollapsed ? "▼" : "▲")</span>
+                </button>
+            </div>
+        </div>
 
-        <SignalChart SignalData="@(_currentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
-                     Title="Channel Spectrum (FFT)"
-                     Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
-                     HeightPx="220"
-                     MinY="0"
-                     MaxY="105"
-                     PrimaryColor="#a855f7"
-                     PrimaryFill="rgba(168, 85, 247, 0.16)" />
+        @if (!_isSpectrumCollapsed)
+        {
+            <div class="dso-spectrum-split" @ref="_spectrumContainerRef" style="height: var(--dso-spectrum-chart-height, 240px); min-height: 235px;">
+                <div class="dso-spectrum-left" @ref="_spectrumLeftRef" style="@($"flex: 0 0 calc({_spectrumSplitPercent.ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
+                    <SignalChart SignalData="@(_currentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
+                                 Title="Wideband RF Spectrum (FFT)"
+                                 Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
+                                 FillParent="true"
+                                 HeightPx="220"
+                                 MinY="0"
+                                 MaxY="105"
+                                 PrimaryColor="#38bdf8"
+                                 PrimaryFill="rgba(56, 189, 248, 0.16)" />
+                </div>
+
+                <div class="dso-splitter-v" @ref="_splitterRef" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize spectrum charts (Double-click for 50/50)">
+                    <div class="dso-splitter-handle"></div>
+                </div>
+
+                <div class="dso-spectrum-right" @ref="_spectrumRightRef" style="@($"flex: 1 1 calc({(100.0 - _spectrumSplitPercent).ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
+                    <SignalChart SignalData="@(_currentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
+                                 Title="Channel Spectrum (FFT)"
+                                 Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
+                                 FillParent="true"
+                                 HeightPx="220"
+                                 MinY="0"
+                                 MaxY="105"
+                                 PrimaryColor="#a855f7"
+                                 PrimaryFill="rgba(168, 85, 247, 0.16)" />
+                </div>
+            </div>
+        }
     </div>
 
+    @if (!_isSpectrumCollapsed)
+    {
+        <div class="dso-splitter-h" @ref="_splitterH1Ref" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize spectrum height (Double-click to reset)">
+            <div class="dso-splitter-handle"></div>
+        </div>
+    }
+
     <!-- Row 2: Synchronized Oscilloscope Burst Window + Digital Slicer Overlay -->
-    <div class="dso-panel">
+    <div class="dso-panel dso-envelope-panel">
         <div class="dso-panel-title">
             <div>
                 <span>Triggered RF Envelope Oscilloscope &amp; Schmitt-Trigger Logic Slicer</span>
@@ -371,7 +376,7 @@
                     </span>
                 }
             </div>
-            <div class="d-flex gap-1 align-items-center" style="text-transform: none;">
+            <div class="dso-pane-header-actions" style="text-transform: none;">
                 <label class="me-2" style="font-size: 0.78rem; color: #cbd5e1; cursor: pointer;">
                     <InputCheckbox @bind-Value="_showDigitalOverlay" /> Overlay Digital Slicer
                 </label>
@@ -389,6 +394,7 @@
                      SecondaryTitle="Sliced Digital Logic"
                      Title="@(_showFullCaptureOverview ? "Full Capture Envelope (dB vs ms)" : "Locked Burst Envelope (dB vs ms)")"
                      Subtitle="Peak-preserving decimation ensures narrow pulses are never averaged away"
+                     FillParent="@(_dockDecoderRight || _canSnapToFit)"
                      HeightPx="270"
                      MinY="0"
                      MaxY="70"
@@ -397,14 +403,34 @@
                      LowTrigger="@(_currentFrame?.Slicer.LowThresholdDb)"
                      PrimaryColor="#0ea5e9"
                      PrimaryFill="rgba(14, 165, 233, 0.15)" />
-            </div>
+    </div>
+</div>
+
+@if (_dockDecoderRight)
+{
+    @if (!_isDecoderCollapsed)
+    {
+        <div class="dso-splitter-v dso-splitter-v-sidebar" @ref="_splitterV2Ref" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize right sidebar (Double-click to reset)">
+            <div class="dso-splitter-handle"></div>
         </div>
+    }
+}
+else
+{
+    @if (!_isDecoderCollapsed)
+    {
+        <div class="dso-splitter-h" @ref="_splitterH2Ref" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize decoder history height (Double-click to reset)">
+            <div class="dso-splitter-handle"></div>
+        </div>
+    }
+}
 
         <!-- Protocol Decoder & Blind Histogram Pulse Analyzer -->
         <div class="dso-decoder-column @(_isDecoderCollapsed ? "dso-decoder-column-collapsed" : "")">
             <ProtocolDecoder CurrentFrame="@_currentFrame"
                              Packets="@_packetHistory"
                              IsNarrowLayout="@_dockDecoderRight"
+                             IsSnapFit="@_canSnapToFit"
                              IsCollapsed="@_isDecoderCollapsed"
                              OnToggleCollapse="ToggleDecoderCollapse"
                              OnToggleLayout="ToggleDecoderPosition"
@@ -416,18 +442,131 @@
     </div>
 </div>
 
+<!-- Floating Toast Popup (Auto-clearing, non-disruptive overlay) -->
+<div class="dso-toast-container" aria-live="polite">
+    @if (!string.IsNullOrEmpty(_toastMessage))
+    {
+        <div @key="_toastId" class="dso-toast" role="alert">
+            <div class="dso-toast-content">
+                <span class="dso-toast-icon">&#x2139;</span>
+                <span class="dso-toast-message">@_toastMessage</span>
+            </div>
+            <button type="button" class="dso-toast-close" @onclick="DismissToast" aria-label="Close" title="Dismiss notification">&#10005;</button>
+            <div class="dso-toast-progress"></div>
+        </div>
+    }
+</div>
+
 @code {
     private bool _dockDecoderRight = false;
     private bool _isDecoderCollapsed = false;
+    private bool _isSpectrumCollapsed = false;
+    private bool _canSnapToFit = false;
+    private double _spectrumSplitPercent = 50.0;
+    private ElementReference _workbenchRef;
+    private ElementReference _spectrumContainerRef;
+    private ElementReference _splitterRef;
+    private ElementReference _spectrumLeftRef;
+    private ElementReference _spectrumRightRef;
+    private ElementReference _splitterH1Ref;
+    private ElementReference _splitterH2Ref;
+    private ElementReference _splitterV2Ref;
+    private DotNetObjectReference<Home>? _dotNetRef;
+    private IJSObjectReference? _splitterJs;
+    private IJSObjectReference? _splitterH1Js;
+    private IJSObjectReference? _splitterH2Js;
+    private IJSObjectReference? _splitterV2Js;
+    private IJSObjectReference? _snapDetectorJs;
+    private bool _splitterInitialized = false;
+    private bool _snapDetectorInitialized = false;
+
+    [JSInvokable]
+    public void OnSnapFitChanged(bool canSnap)
+    {
+        if (_canSnapToFit != canSnap)
+        {
+            _canSnapToFit = canSnap;
+            StateHasChanged();
+        }
+    }
 
     private void ToggleDecoderPosition()
     {
         _dockDecoderRight = !_dockDecoderRight;
+        DisposeSplitters();
+        _ = RecheckSnapFitAsync();
     }
 
     private void ToggleDecoderCollapse()
     {
         _isDecoderCollapsed = !_isDecoderCollapsed;
+        DisposeSplitters();
+        _ = RecheckSnapFitAsync();
+    }
+
+    private void ToggleSpectrumCollapse()
+    {
+        _isSpectrumCollapsed = !_isSpectrumCollapsed;
+        DisposeSplitters();
+        _ = RecheckSnapFitAsync();
+    }
+
+    private void DisposeSplitters()
+    {
+        _splitterInitialized = false;
+        if (_splitterJs != null)
+        {
+            _ = _splitterJs.DisposeAsync();
+            _splitterJs = null;
+        }
+        if (_splitterH1Js != null)
+        {
+            _ = _splitterH1Js.DisposeAsync();
+            _splitterH1Js = null;
+        }
+        if (_splitterH2Js != null)
+        {
+            _ = _splitterH2Js.DisposeAsync();
+            _splitterH2Js = null;
+        }
+        if (_splitterV2Js != null)
+        {
+            _ = _splitterV2Js.DisposeAsync();
+            _splitterV2Js = null;
+        }
+    }
+
+    private async Task RecheckSnapFitAsync()
+    {
+        if (_snapDetectorJs != null)
+        {
+            try
+            {
+                await _snapDetectorJs.InvokeVoidAsync("recheck");
+            }
+            catch { }
+        }
+    }
+
+    private async Task ResetSpectrumSplit()
+    {
+        _spectrumSplitPercent = 50.0;
+        if (_splitterJs != null)
+        {
+            try
+            {
+                await _splitterJs.InvokeVoidAsync("setPercent", 50.0);
+            }
+            catch { }
+        }
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void OnSplitterChanged(double pct)
+    {
+        _spectrumSplitPercent = pct;
+        StateHasChanged();
     }
 
     private double Freq = 315.0;
@@ -1491,8 +1630,116 @@
         await LoadFileFromDiskAsync(targetPath);
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        _dotNetRef ??= DotNetObjectReference.Create(this);
+
+        if (!_snapDetectorInitialized || firstRender)
+        {
+            _snapDetectorInitialized = true;
+            try
+            {
+                _snapDetectorJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "signalChartZoom.initLayoutSnapDetector",
+                    _workbenchRef,
+                    _dotNetRef);
+            }
+            catch { }
+        }
+
+        if (!_isSpectrumCollapsed && (!_splitterInitialized || firstRender))
+        {
+            _splitterInitialized = true;
+            try
+            {
+                _splitterJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "signalChartZoom.initSplitter",
+                    _spectrumContainerRef,
+                    _splitterRef,
+                    _spectrumLeftRef,
+                    _spectrumRightRef,
+                    _spectrumSplitPercent,
+                    _dotNetRef);
+            }
+            catch
+            {
+                // Container may not be rendered if collapsed
+            }
+        }
+
+        // Initialize Splitter H1 (between Spectrum and Envelope)
+        if (!_isSpectrumCollapsed && _splitterH1Js == null)
+        {
+            try
+            {
+                _splitterH1Js = await JS.InvokeAsync<IJSObjectReference>(
+                    "signalChartZoom.initHorizontalSplitter",
+                    _splitterH1Ref,
+                    new
+                    {
+                        cssVarName = "--dso-spectrum-chart-height",
+                        defaultHeight = 240,
+                        minHeight = 235,
+                        maxHeight = 550,
+                        isBottomTarget = false
+                    },
+                    _dotNetRef);
+            }
+            catch { }
+        }
+
+        // Initialize Splitter H2 (between Envelope and Bottom Decoder)
+        if (!_dockDecoderRight && !_isDecoderCollapsed && _splitterH2Js == null)
+        {
+            try
+            {
+                _splitterH2Js = await JS.InvokeAsync<IJSObjectReference>(
+                    "signalChartZoom.initHorizontalSplitter",
+                    _splitterH2Ref,
+                    new
+                    {
+                        cssVarName = "--dso-decoder-bottom-height",
+                        defaultHeight = 260,
+                        minHeight = 200,
+                        maxHeight = 600,
+                        isBottomTarget = true
+                    },
+                    _dotNetRef);
+            }
+            catch { }
+        }
+
+        // Initialize Splitter V2 (between Main Workbench and Right Sidebar Decoder)
+        if (_dockDecoderRight && !_isDecoderCollapsed && _splitterV2Js == null)
+        {
+            try
+            {
+                _splitterV2Js = await JS.InvokeAsync<IJSObjectReference>(
+                    "signalChartZoom.initRightSidebarSplitter",
+                    _splitterV2Ref,
+                    new
+                    {
+                        cssVarName = "--dso-decoder-right-width",
+                        defaultWidth = 380,
+                        minWidth = 280,
+                        maxWidth = 650
+                    },
+                    _dotNetRef);
+            }
+            catch { }
+        }
+    }
+
     public void Dispose()
     {
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+        DisposeSplitters();
+        if (_snapDetectorJs != null)
+        {
+            _ = _snapDetectorJs.DisposeAsync();
+            _snapDetectorJs = null;
+        }
         _recordingTimer?.Dispose();
         _replayCts?.Cancel();
         _replayCts?.Dispose();

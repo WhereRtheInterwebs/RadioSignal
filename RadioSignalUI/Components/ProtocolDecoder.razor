@@ -15,7 +15,7 @@
              @onclick="HandleToggleCollapse"
              title="Click to expand Protocol Decoder sidebar">
             <button type="button" 
-                    class="btn btn-sm btn-outline-info py-1 px-1 dso-rail-expand-btn"
+                    class="btn btn-sm btn-outline-info py-1 px-1 dso-rail-expand-btn dso-pane-chevron-btn"
                     @onclick="HandleToggleCollapse" 
                     @onclick:stopPropagation="true"
                     title="Expand Protocol Decoder sidebar">
@@ -32,15 +32,8 @@
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar d-flex d-lg-none"
              @onclick="HandleToggleCollapse"
              title="Click to expand Protocol Decoder pane">
-            <div class="dso-decoder-collapsed-header w-100">
+            <div class="dso-decoder-collapsed-header w-100 d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                    <button type="button"
-                            class="btn btn-sm btn-outline-info py-0 px-2"
-                            @onclick="HandleToggleCollapse"
-                            @onclick:stopPropagation="true"
-                            title="Expand Protocol Decoder pane">
-                        ▲ Expand
-                    </button>
                     <span class="fw-bold">Protocol Decoder</span>
                     <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
                         @Packets.Count
@@ -52,6 +45,15 @@
                         </span>
                     }
                 </div>
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button"
+                            class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn"
+                            @onclick="HandleToggleCollapse"
+                            @onclick:stopPropagation="true"
+                            title="Expand Protocol Decoder pane">
+                        ▼
+                    </button>
+                </div>
             </div>
         </div>
     }
@@ -61,15 +63,8 @@
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar"
              @onclick="HandleToggleCollapse"
              title="Click to expand Protocol Decoder pane">
-            <div class="dso-decoder-collapsed-header">
+            <div class="dso-decoder-collapsed-header d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                    <button type="button"
-                            class="btn btn-sm btn-outline-info py-0 px-2"
-                            @onclick="HandleToggleCollapse"
-                            @onclick:stopPropagation="true"
-                            title="Expand Protocol Decoder pane">
-                        ▲ Expand
-                    </button>
                     <span class="fw-bold">Protocol Decoder</span>
                     <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
                         @Packets.Count
@@ -88,14 +83,21 @@
                     @if (OnToggleLayout.HasDelegate)
                     {
                         <button type="button"
-                                class="btn btn-sm btn-outline-secondary py-0 dso-layout-toggle-btn"
-                                style="font-size: 0.72rem; text-transform: none;"
+                                class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
+                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
                                 @onclick="() => OnToggleLayout.InvokeAsync()"
                                 @onclick:stopPropagation="true"
                                 title="Move Protocol Decoder to right sidebar">
-                            ◨ Right Sidebar
+                            <span>◨</span>
                         </button>
                     }
+                    <button type="button"
+                            class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn"
+                            @onclick="HandleToggleCollapse"
+                            @onclick:stopPropagation="true"
+                            title="@(IsSnapFit ? "Expand Protocol Decoder pane upward" : "Expand Protocol Decoder pane")">
+                        @(IsSnapFit ? "▲" : "▼")
+                    </button>
                 </div>
             </div>
         </div>
@@ -104,108 +106,201 @@
 else
 {
 <div class="dso-panel dso-decoder-panel @(IsNarrowLayout ? "dso-decoder-narrow" : "dso-decoder-wide")">
-    <div class="dso-panel-title dso-decoder-header">
-        <div class="d-flex align-items-center flex-wrap gap-2">
-            <span>@(IsNarrowLayout ? $"Protocol Decoder ({Packets.Count})" : $"Protocol Decoder & Captured Packet History ({Packets.Count})")</span>
+    @if (IsNarrowLayout)
+    {
+        <div class="dso-panel-title dso-decoder-header">
+            <!-- Row 1: Title & Top-Right Actions -->
+            <div class="d-flex align-items-center justify-content-between w-100 flex-nowrap gap-2">
+                <div class="d-flex align-items-center gap-2 min-w-0">
+                    <span class="fw-bold text-truncate">Protocol Decoder</span>
+                    <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
+                        @Packets.Count
+                    </span>
+                </div>
+                <div class="dso-pane-header-actions ms-auto flex-shrink-0 flex-nowrap">
+                    @if (OnToggleLayout.HasDelegate)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
+                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                                @onclick="() => OnToggleLayout.InvokeAsync()"
+                                title="Move Protocol Decoder to bottom wide view">
+                            <span>⬓</span>
+                        </button>
+                    }
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary py-0 px-2 dso-collapse-pane-btn dso-pane-chevron-btn"
+                            style="font-size: 0.74rem;"
+                            @onclick="HandleToggleCollapse"
+                            title="Collapse Protocol Decoder sidebar">
+                        <span>▶</span>
+                    </button>
+                </div>
+            </div>
+
             @if (CurrentFrame != null)
             {
-                <span class="dso-mono dso-decoder-live-stats" style="font-size: 0.78rem; color: #34d399; text-transform: none;">
-                    @CurrentFrame.Analysis.EncodingGuess |
-                    Short (T0): @(CurrentFrame.Analysis.ShortPulseMeanUs) µs (@CurrentFrame.Analysis.ShortPulseCount) |
-                    Long (T1): @(CurrentFrame.Analysis.LongPulseMeanUs) µs (@CurrentFrame.Analysis.LongPulseCount) |
-                    Ratio: @(CurrentFrame.Analysis.RatioLongToShort):1 |
-                    Sync: @(CurrentFrame.Analysis.SyncGapMeanUs) µs
-                </span>
-            }
-        </div>
-        <div class="d-flex align-items-center flex-wrap gap-2" style="text-transform: none;">
-            <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.76rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
-                <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
-                <span>@(IsNarrowLayout ? "Raw Win" : "Capture Raw Window")</span>
-            </label>
-            @if (AvailableProtocols.Any())
-            {
-                <div class="position-relative">
-                    <button type="button" 
-                            class="btn btn-sm @(_filterApplied ? "btn-info" : "btn-outline-secondary") py-0 d-flex align-items-center gap-1" 
-                            style="font-size: 0.74rem; font-family: inherit;"
-                            @onclick="ToggleFilterDropdown">
-                        <span>@FilterButtonText</span>
-                        <span style="font-size: 0.65rem;">&#x25BC;</span>
-                    </button>
-
-                    @if (_showFilterDropdown)
-                    {
-                        <div class="dso-dropdown-backdrop" @onclick="CloseFilterDropdown"></div>
-                        <div class="dso-filter-menu" @onclick:stopPropagation="true">
-                            <div class="d-flex justify-content-between align-items-center mb-2 pb-1 border-bottom border-secondary">
-                                <span style="font-size: 0.75rem; font-weight: 700; color: #38bdf8;">Filter Protocols</span>
-                                <div class="d-flex gap-1 align-items-center">
-                                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #38bdf8;" @onclick="SelectAllProtocols">All</button>
-                                    <span class="text-secondary" style="font-size: 0.7rem;">|</span>
-                                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #94a3b8;" @onclick="ClearAllProtocols">None</button>
-                                    <span class="text-secondary" style="font-size: 0.7rem;">|</span>
-                                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none text-danger" style="font-size: 0.75rem;" @onclick="CloseFilterDropdown" title="Close">&#10005;</button>
-                                </div>
-                            </div>
-                            <div class="d-flex flex-column gap-1" style="max-height: 220px; overflow-y: auto;">
-                                @foreach (var proto in AvailableProtocols)
-                                {
-                                    var isChecked = IsProtocolSelected(proto);
-                                    var count = Packets.Count(p => string.Equals(p.ProtocolName, proto, StringComparison.OrdinalIgnoreCase));
-                                    <div class="dso-filter-item">
-                                        <label class="d-flex align-items-center gap-2 m-0 flex-grow-1" style="cursor: pointer;">
-                                            <input type="checkbox" checked="@isChecked" @onchange="() => ToggleProtocol(proto)" />
-                                            <span>@proto</span>
-                                            <span class="badge bg-secondary ms-auto" style="font-size: 0.68rem;">@count</span>
-                                        </label>
-                                        <button type="button" class="btn btn-link p-0 text-info ms-2 text-decoration-none" style="font-size: 0.68rem;" @onclick="() => SelectOnlyProtocol(proto)" title="Show only @proto">only</button>
-                                    </div>
-                                }
-                            </div>
-                        </div>
-                    }
+                <div class="dso-mono dso-decoder-live-stats w-100" style="font-size: 0.73rem; color: #34d399; text-transform: none;">
+                    @CurrentFrame.Analysis.EncodingGuess | T0: @(CurrentFrame.Analysis.ShortPulseMeanUs)µs | T1: @(CurrentFrame.Analysis.LongPulseMeanUs)µs | Ratio: @(CurrentFrame.Analysis.RatioLongToShort):1
                 </div>
             }
-            @if (Packets.Count > 0)
-            {
-                <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="ClearHistory">
-                    @(IsNarrowLayout ? "Clear" : "Clear History")
-                </button>
-            }
-            @if (OnToggleLayout.HasDelegate)
-            {
-                <button type="button"
-                        class="btn btn-sm btn-outline-info py-0 dso-layout-toggle-btn"
-                        style="font-size: 0.72rem; text-transform: none;"
-                        @onclick="() => OnToggleLayout.InvokeAsync()"
-                        title="@(IsNarrowLayout ? "Move Protocol Decoder to bottom wide view" : "Move Protocol Decoder to right sidebar narrow view")">
-                    @if (IsNarrowLayout)
-                    {
-                        <span>&#x2B13; Bottom View</span>
-                    }
-                    else
-                    {
-                        <span>&#x25E8; Right Sidebar</span>
-                    }
-                </button>
-            }
-            <button type="button"
-                    class="btn btn-sm btn-outline-secondary py-0 dso-collapse-pane-btn"
-                    style="font-size: 0.72rem; text-transform: none;"
-                    @onclick="HandleToggleCollapse"
-                    title="@(IsNarrowLayout ? "Collapse Protocol Decoder sidebar" : "Collapse Protocol Decoder pane")">
-                @if (IsNarrowLayout)
+
+            <!-- Row 3: Compact toolbar controls -->
+            <div class="d-flex align-items-center flex-wrap gap-2 w-100 pt-1 border-top border-secondary border-opacity-25" style="text-transform: none;">
+                <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.74rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
+                    <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
+                    <span>Raw Win</span>
+                </label>
+                @if (AvailableProtocols.Any())
                 {
-                    <span>&#x25B6; Collapse</span>
+                    <div class="position-relative">
+                        <button type="button" 
+                                class="btn btn-sm @(_filterApplied ? "btn-info" : "btn-outline-secondary") py-0 d-flex align-items-center gap-1" 
+                                style="font-size: 0.74rem; font-family: inherit;"
+                                @onclick="ToggleFilterDropdown">
+                            <span>@FilterButtonText</span>
+                            <span style="font-size: 0.65rem;">&#x25BC;</span>
+                        </button>
+
+                        @if (_showFilterDropdown)
+                        {
+                            <div class="dso-dropdown-backdrop" @onclick="CloseFilterDropdown"></div>
+                            <div class="dso-filter-menu" @onclick:stopPropagation="true">
+                                <div class="d-flex justify-content-between align-items-center mb-2 pb-1 border-bottom border-secondary">
+                                    <span style="font-size: 0.75rem; font-weight: 700; color: #38bdf8;">Filter Protocols</span>
+                                    <div class="d-flex gap-1 align-items-center">
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #38bdf8;" @onclick="SelectAllProtocols">All</button>
+                                        <span class="text-secondary" style="font-size: 0.7rem;">|</span>
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #94a3b8;" @onclick="ClearAllProtocols">None</button>
+                                        <span class="text-secondary" style="font-size: 0.7rem;">|</span>
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none text-danger" style="font-size: 0.75rem;" @onclick="CloseFilterDropdown" title="Close">&#10005;</button>
+                                    </div>
+                                </div>
+                                <div class="d-flex flex-column gap-1" style="max-height: 220px; overflow-y: auto;">
+                                    @foreach (var proto in AvailableProtocols)
+                                    {
+                                        var isChecked = IsProtocolSelected(proto);
+                                        var count = Packets.Count(p => string.Equals(p.ProtocolName, proto, StringComparison.OrdinalIgnoreCase));
+                                        <div class="dso-filter-item">
+                                            <label class="d-flex align-items-center gap-2 m-0 flex-grow-1" style="cursor: pointer;">
+                                                <input type="checkbox" checked="@isChecked" @onchange="() => ToggleProtocol(proto)" />
+                                                <span>@proto</span>
+                                                <span class="badge bg-secondary ms-auto" style="font-size: 0.68rem;">@count</span>
+                                            </label>
+                                            <button type="button" class="btn btn-link p-0 text-info ms-2 text-decoration-none" style="font-size: 0.68rem;" @onclick="() => SelectOnlyProtocol(proto)" title="Show only @proto">only</button>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
                 }
-                else
+                @if (Packets.Count > 0)
                 {
-                    <span>&#x25BC; Collapse</span>
+                    <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="ClearHistory">
+                        Clear
+                    </button>
                 }
-            </button>
+            </div>
         </div>
-    </div>
+    }
+    else
+    {
+        <div class="dso-panel-title dso-decoder-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+            <div class="d-flex align-items-center flex-wrap gap-2 min-w-0">
+                <span class="fw-bold">Protocol Decoder &amp; Captured Packet History</span>
+                <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
+                    @Packets.Count
+                </span>
+                @if (CurrentFrame != null)
+                {
+                    <span class="dso-mono dso-decoder-live-stats" style="font-size: 0.78rem; color: #34d399; text-transform: none;">
+                        @CurrentFrame.Analysis.EncodingGuess |
+                        Short (T0): @(CurrentFrame.Analysis.ShortPulseMeanUs) µs (@CurrentFrame.Analysis.ShortPulseCount) |
+                        Long (T1): @(CurrentFrame.Analysis.LongPulseMeanUs) µs (@CurrentFrame.Analysis.LongPulseCount) |
+                        Ratio: @(CurrentFrame.Analysis.RatioLongToShort):1 |
+                        Sync: @(CurrentFrame.Analysis.SyncGapMeanUs) µs
+                    </span>
+                }
+            </div>
+
+            <div class="d-flex align-items-center flex-wrap gap-2 ms-auto" style="text-transform: none;">
+                <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.74rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
+                    <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
+                    <span>Capture Raw Window</span>
+                </label>
+                @if (AvailableProtocols.Any())
+                {
+                    <div class="position-relative">
+                        <button type="button" 
+                                class="btn btn-sm @(_filterApplied ? "btn-info" : "btn-outline-secondary") py-0 d-flex align-items-center gap-1" 
+                                style="font-size: 0.74rem; font-family: inherit;"
+                                @onclick="ToggleFilterDropdown">
+                            <span>@FilterButtonText</span>
+                            <span style="font-size: 0.65rem;">&#x25BC;</span>
+                        </button>
+
+                        @if (_showFilterDropdown)
+                        {
+                            <div class="dso-dropdown-backdrop" @onclick="CloseFilterDropdown"></div>
+                            <div class="dso-filter-menu" @onclick:stopPropagation="true">
+                                <div class="d-flex justify-content-between align-items-center mb-2 pb-1 border-bottom border-secondary">
+                                    <span style="font-size: 0.75rem; font-weight: 700; color: #38bdf8;">Filter Protocols</span>
+                                    <div class="d-flex gap-1 align-items-center">
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #38bdf8;" @onclick="SelectAllProtocols">All</button>
+                                        <span class="text-secondary" style="font-size: 0.7rem;">|</span>
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.72rem; color: #94a3b8;" @onclick="ClearAllProtocols">None</button>
+                                        <span class="text-secondary" style="font-size: 0.7rem;">|</span>
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none text-danger" style="font-size: 0.75rem;" @onclick="CloseFilterDropdown" title="Close">&#10005;</button>
+                                    </div>
+                                </div>
+                                <div class="d-flex flex-column gap-1" style="max-height: 220px; overflow-y: auto;">
+                                    @foreach (var proto in AvailableProtocols)
+                                    {
+                                        var isChecked = IsProtocolSelected(proto);
+                                        var count = Packets.Count(p => string.Equals(p.ProtocolName, proto, StringComparison.OrdinalIgnoreCase));
+                                        <div class="dso-filter-item">
+                                            <label class="d-flex align-items-center gap-2 m-0 flex-grow-1" style="cursor: pointer;">
+                                                <input type="checkbox" checked="@isChecked" @onchange="() => ToggleProtocol(proto)" />
+                                                <span>@proto</span>
+                                                <span class="badge bg-secondary ms-auto" style="font-size: 0.68rem;">@count</span>
+                                            </label>
+                                            <button type="button" class="btn btn-link p-0 text-info ms-2 text-decoration-none" style="font-size: 0.68rem;" @onclick="() => SelectOnlyProtocol(proto)" title="Show only @proto">only</button>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+                @if (Packets.Count > 0)
+                {
+                    <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="ClearHistory">
+                        Clear History
+                    </button>
+                }
+                <div class="dso-pane-header-actions flex-shrink-0 flex-nowrap ms-1">
+                    @if (OnToggleLayout.HasDelegate)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
+                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                                @onclick="() => OnToggleLayout.InvokeAsync()"
+                                title="Move Protocol Decoder to right sidebar">
+                            <span>◨</span>
+                        </button>
+                    }
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary py-0 px-2 dso-collapse-pane-btn dso-pane-chevron-btn"
+                            style="font-size: 0.74rem;"
+                            @onclick="HandleToggleCollapse"
+                            title="@(IsSnapFit ? "Collapse Protocol Decoder pane downward" : "Collapse Protocol Decoder pane")">
+                        <span>@(IsSnapFit ? "▼" : "▲")</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
 
     @if (Packets.Count == 0)
     {
@@ -349,6 +444,9 @@ else
 
     [Parameter]
     public bool IsNarrowLayout { get; set; } = false;
+
+    [Parameter]
+    public bool IsSnapFit { get; set; } = false;
 
     [Parameter]
     public bool IsCollapsed { get; set; } = false;

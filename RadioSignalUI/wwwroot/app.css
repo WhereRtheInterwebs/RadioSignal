@@ -1,5 +1,8 @@
 :root {
     --dso-topbar-height: 56px;
+    --dso-decoder-right-width: 380px;
+    --dso-decoder-bottom-height: 260px;
+    --dso-spectrum-chart-height: 220px;
 }
 
 html, body {
@@ -31,6 +34,7 @@ a, .btn-link {
     position: sticky;
     top: 0.5rem;
     z-index: 30;
+    flex: 0 0 auto;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -101,34 +105,68 @@ a, .btn-link {
 .dso-workspace-body {
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
+    gap: 0;
     min-width: 0;
 }
 
 .dso-main-column {
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
+    gap: 0;
     flex: 1;
     min-width: 0;
+}
+
+.dso-main-column > .dso-grid-3 {
+    margin-bottom: 0.5rem;
 }
 
 .dso-decoder-column {
     min-width: 0;
 }
 
+.dso-workspace-body.dso-dock-bottom .dso-decoder-column.dso-decoder-column-collapsed {
+    margin-top: 0.5rem;
+}
+
 @media (min-width: 992px) {
     .dso-workspace-body.dso-dock-right {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 430px);
-        align-items: start;
-        gap: 0.65rem;
+        grid-template-columns: minmax(0, 1fr) 12px var(--dso-decoder-right-width, 380px);
+        align-items: stretch;
+        gap: 0;
         margin-bottom: 0;
-        transition: grid-template-columns 0.2s ease;
+        transition: none;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-main-column {
+        min-height: calc(100vh - var(--dso-topbar-height, 54px) - 2rem);
+        min-height: calc(100dvh - var(--dso-topbar-height, 54px) - 2rem);
+        display: flex;
+        flex-direction: column;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-envelope-panel {
+        flex: 1 1 0%;
+        display: flex;
+        flex-direction: column;
+        min-height: 290px;
+        margin-bottom: 0;
     }
 
     .dso-workspace-body.dso-dock-right.dso-decoder-collapsed {
         grid-template-columns: minmax(0, 1fr) 42px;
+        column-gap: 0.65rem;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-splitter-v-sidebar {
+        position: sticky;
+        top: calc(0.5rem + var(--dso-topbar-height, 54px) + 0.65rem);
+        height: calc(100vh - var(--dso-topbar-height, 54px) - 2rem);
+        height: calc(100dvh - var(--dso-topbar-height, 54px) - 2rem);
+        min-height: 250px;
+        margin: 0;
+        width: 12px;
     }
 
     .dso-workspace-body.dso-dock-right .dso-decoder-column {
@@ -189,6 +227,285 @@ a, .btn-link {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
     gap: 0.85rem;
+}
+
+/* Spectrum Row Section, Splitter & Resizing */
+.dso-spectrum-section {
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    transition: all 0.2s ease;
+}
+
+.dso-spectrum-section:not(.dso-section-collapsed) {
+    min-height: 290px;
+}
+
+.dso-spectrum-section.dso-section-collapsed {
+    padding-bottom: 0.65rem;
+    margin-bottom: 0.5rem;
+}
+
+.dso-spectrum-header {
+    margin-bottom: 0;
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.dso-spectrum-section:not(.dso-section-collapsed) .dso-spectrum-header {
+    margin-bottom: 0.5rem;
+    border-bottom: 1px solid #293548;
+    padding-bottom: 0.35rem;
+}
+
+.dso-spectrum-split {
+    display: flex;
+    align-items: stretch;
+    width: 100%;
+    position: relative;
+    min-width: 0;
+    min-height: 235px;
+    gap: 0;
+}
+
+.dso-spectrum-left,
+.dso-spectrum-right {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.dso-splitter-v {
+    width: 12px;
+    cursor: col-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    user-select: none;
+    touch-action: none;
+    margin: 0 2px;
+    z-index: 10;
+    transition: background-color 0.15s ease;
+    border-radius: 4px;
+}
+
+.dso-splitter-v:hover,
+.dso-splitter-v:active {
+    background: rgba(56, 189, 248, 0.2);
+}
+
+.dso-splitter-handle {
+    width: 4px;
+    height: 36px;
+    border-radius: 2px;
+    background: #334155;
+    transition: background 0.15s ease, height 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-splitter-v:hover .dso-splitter-handle,
+.dso-splitter-v:active .dso-splitter-handle {
+    background: #38bdf8;
+    height: 48px;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+}
+
+/* Horizontal Splitters */
+.dso-splitter-h {
+    height: 10px;
+    cursor: row-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    user-select: none;
+    touch-action: none;
+    margin: 0;
+    z-index: 10;
+    transition: background-color 0.15s ease;
+    border-radius: 4px;
+}
+
+.dso-splitter-h:hover,
+.dso-splitter-h:active {
+    background: rgba(56, 189, 248, 0.2);
+}
+
+.dso-splitter-h .dso-splitter-handle {
+    height: 4px;
+    width: 36px;
+    border-radius: 2px;
+    background: #334155;
+    transition: background 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-splitter-h:hover .dso-splitter-handle,
+.dso-splitter-h:active .dso-splitter-handle {
+    background: #38bdf8;
+    width: 48px;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+}
+
+/* Snap to Fit (Viewport-anchored bottom mode) */
+html:has(.dso-snap-fit),
+body:has(.dso-snap-fit) {
+    overflow: hidden;
+}
+
+.dso-workbench.dso-snap-fit {
+    height: calc(100vh - 1rem);
+    height: calc(100dvh - 1rem);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.dso-workbench.dso-snap-fit .dso-topbar {
+    position: relative;
+    top: 0;
+    flex-shrink: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-main-column {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-grid-3 {
+    flex: 0 0 auto;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-spectrum-section {
+    flex: 0 0 auto;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-envelope-panel {
+    flex: 1 1 0%;
+    min-height: 200px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-decoder-column {
+    flex: 0 0 var(--dso-decoder-bottom-height, 260px);
+    min-height: 200px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-decoder-column.dso-decoder-column-collapsed {
+    flex: 0 0 auto;
+    min-height: auto;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-decoder-panel {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-decoder-wide .dso-history-table-container {
+    flex: 1 1 0%;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+}
+
+/* Envelope Oscilloscope & Dynamic Height Stretching */
+.dso-envelope-panel {
+    display: flex;
+    flex-direction: column;
+    transition: all 0.2s ease;
+    min-height: 290px;
+}
+
+.dso-chart-fill-parent {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-height: 235px;
+    height: 100%;
+}
+
+.dso-chart-fill-parent .dso-chart-main-row {
+    flex: 1 1 0%;
+    min-height: 150px;
+    position: relative;
+}
+
+.dso-chart-fill-parent .dso-chart-wrapper {
+    position: relative;
+    flex: 1 1 0%;
+    min-height: 150px;
+    height: 100%;
+    overflow: hidden;
+}
+
+.dso-chart-fill-parent .dso-canvas-chart {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0;
+    display: block;
+}
+
+/* Unified Pane Header Actions & Fixed Top-Right Chevron */
+.dso-pane-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    text-transform: none;
+}
+
+.dso-pane-chevron-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 0.35rem;
+    border-radius: 4px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #94a3b8;
+    cursor: pointer;
+    user-select: none;
+    line-height: 1;
+    transition: all 0.15s ease;
+}
+
+.dso-pane-chevron-btn:hover {
+    background: #27354a;
+    color: #38bdf8;
+    border-color: #38bdf8;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.25);
 }
 
 .dso-panel {
@@ -1205,6 +1522,21 @@ a, .btn-link {
 }
 
 @media (max-width: 768px) {
+    .dso-spectrum-split {
+        flex-direction: column;
+        gap: 0.85rem;
+    }
+
+    .dso-spectrum-left,
+    .dso-spectrum-right {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+    }
+
+    .dso-splitter-v {
+        display: none !important;
+    }
+
     .dso-history-table-container {
         display: none;
     }
