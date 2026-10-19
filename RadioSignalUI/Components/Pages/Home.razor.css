@@ -67,7 +67,8 @@
     min-width: 0;
 }
 
-.dso-main-column > .dso-grid-3 {
+.dso-main-column > .dso-grid-3,
+.dso-main-column > .dso-control-deck-section {
     margin-bottom: 0.5rem;
 }
 
@@ -178,6 +179,48 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
     gap: 0.85rem;
+}
+
+/* Control Deck Section (Collapsible 3-Column Top Row) */
+.dso-control-deck-section {
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    transition: all 0.2s ease;
+}
+
+.dso-control-deck-section.dso-deck-collapsed {
+    padding-bottom: 0.55rem;
+}
+
+.dso-control-deck-header {
+    margin-bottom: 0.35rem;
+    border-bottom: 1px solid #293548;
+    padding-bottom: 0.35rem;
+    user-select: none;
+}
+
+.dso-control-deck-section.dso-deck-collapsed .dso-control-deck-header {
+    margin-bottom: 0.4rem;
+}
+
+.dso-control-deck-section.dso-deck-collapsed .dso-panel {
+    padding: 0.5rem 0.65rem;
+    background: #101725;
+}
+
+.dso-control-deck-section.dso-deck-collapsed .dso-panel-title {
+    margin-bottom: 0.35rem;
+    padding-bottom: 0.2rem;
+    font-size: 0.78rem;
+}
+
+.dso-control-deck-section.dso-deck-collapsed .dso-grid-3 {
+    gap: 0.65rem;
 }
 
 /* Spectrum Row Section, Splitter & Resizing */
@@ -348,7 +391,8 @@
     overflow: hidden;
 }
 
-.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-grid-3 {
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-grid-3,
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-control-deck-section {
     flex: 0 0 auto;
 }
 
@@ -519,6 +563,15 @@
 
 /* Responsive Overrides */
 @media (max-width: 768px) {
+    .dso-control-deck-section .dso-grid-3 {
+        grid-template-columns: 1fr;
+        gap: 0.5rem;
+    }
+
+    .dso-control-deck-section.dso-deck-collapsed .dso-panel {
+        padding: 0.4rem 0.55rem;
+    }
+
     .dso-spectrum-split {
         flex-direction: column;
         gap: 0.85rem;

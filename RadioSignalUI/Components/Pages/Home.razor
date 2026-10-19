@@ -64,258 +64,297 @@
 
     <div class="dso-workspace-body @(_dockDecoderRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "")">
         <div class="dso-main-column">
-            <!-- 3-Column Control Deck -->
-            <div class="dso-grid-3">
-        <!-- Panel 1: RF Frontend & Signal Generator / Transmitter -->
-        <div class="dso-panel">
-            <div class="dso-panel-title">
-                <span>1. RF Frontend &amp; Signal Generator</span>
-                <span class="dso-mono" style="font-size: 0.75rem; color: #94a3b8;">@Freq.ToString("F2") MHz</span>
-            </div>
-
-            <div class="dso-form-row">
-                <label>Center (MHz):</label>
-                <InputNumber @bind-Value="FreqInput" min="@MinCenterFreqMHz" max="@MaxCenterFreqMHz" step="0.1" class="dso-input" />
-                <label style="min-width: 85px;">Rate (MSPS):</label>
-                <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnSampRateChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-input" />
-                <button class="btn btn-sm btn-primary" @onclick="ApplyRfSettings">Apply</button>
-            </div>
-
-            <div class="dso-form-row">
-                <label>LNA / VGA (dB):</label>
-                <InputNumber @bind-Value="LnaGainInput" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="8" class="dso-input" />
-                <InputNumber @bind-Value="VgaGainInput" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="2" class="dso-input" />
-                <label style="min-width: 55px;">TX dB:</label>
-                <InputNumber @bind-Value="TxPowerInput" min="@MinTxPowerDb" max="@MaxTxPowerDb" step="1" class="dso-input" style="width: 65px;" />
-            </div>
-
-            <hr style="border-color: #293548; margin: 0.5rem 0;" />
-
-            <div class="dso-form-row">
-                <label>CAME (12-bit):</label>
-                <input type="text" @bind="_cameHexInput" class="dso-input" placeholder="0xBB8" />
-                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectCame" title="Transmits if HackRF connected, and injects into DSO">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                    <span>TX / Inject</span>
-                </button>
-            </div>
-
-            <div class="dso-form-row">
-                <label>Princeton (24b):</label>
-                <input type="text" @bind="_princetonHexInput" class="dso-input" placeholder="0xCC24C1" />
-                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectPrinceton" title="Transmits if HackRF connected, and injects into DSO">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                    <span>TX / Inject</span>
-                </button>
-            </div>
-
-            <div class="dso-form-row">
-                <label>Other Test Burst:</label>
-                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectNiceFlo">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                    <span>Nice FLO (0xABC)</span>
-                </button>
-                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectEv1527">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                    <span>EV1527 (0xA5F01D)</span>
-                </button>
-            </div>
-
-            <div class="dso-form-row mb-0">
-                <label>Sim Offset (kHz):</label>
-                <InputNumber @bind-Value="SimOffsetInput" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" />
-                <label style="min-width: 75px;">Sim Noise:</label>
-                <InputNumber @bind-Value="SimNoiseInput" min="@MinSimNoise" max="@MaxSimNoise" step="0.5" class="dso-input" style="width: 70px;" />
-            </div>
-        </div>
-
-        <!-- Panel 2: Anti-Aliased FIR Decimator & Oscilloscope Trigger -->
-        <div class="dso-panel">
-            <div class="dso-panel-title">
-                <span>2. Channel Filter, Decimator &amp; Trigger</span>
-                <div class="d-flex gap-1">
-                    @if (radio.LastTriggeredRawBuffer.Length > 0)
-                    {
-                        <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.72rem;" @onclick="RestoreLastTriggered" title="Load the last triggered burst back onto the oscilloscope">
-                            Last Burst
-                        </button>
-                    }
-                    <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.72rem;" @onclick="ReprocessFrozen" disabled="@(radio.RawBuffer.Length == 0)">
-                        &#x21bb; Re-Run Frozen
-                    </button>
-                </div>
-            </div>
-
-            <div class="dso-form-row">
-                <label>
-                    <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="OnDspParameterChanged" /> Narrow FIR (kHz):
-                </label>
-                <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="OnDspParameterChanged" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
-                <label style="min-width: 75px;">Offset (kHz):</label>
-                <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="OnDspParameterChanged" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
-            </div>
-
-            <div class="dso-form-row">
-                <label>Decimate (M):</label>
-                <InputNumber @bind-Value="DecimationInput" @bind-Value:after="OnDspParameterChanged" min="@MinDecimation" max="@MaxDecimation" step="1" class="dso-input" />
-                <span class="text-secondary" style="font-size: 0.78rem;">
-                    &rarr; @radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs/sample)
-                </span>
-            </div>
-
-            <div class="dso-form-row">
-                <label>Trigger Mode:</label>
-                <select class="dso-input" style="width: 110px;" @bind="radio.DsoSettings.TriggerMode">
-                    <option value="@TriggerMode.Auto">Auto (Live)</option>
-                    <option value="@TriggerMode.Normal">Normal (Hold)</option>
-                    <option value="@TriggerMode.Single">Single Shot</option>
-                </select>
-                <label style="min-width: 80px;">
-                    <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="OnDspParameterChanged" /> Manual dB:
-                </label>
-                <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="OnDspParameterChanged" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
-            </div>
-
-            <div class="dso-form-row">
-                <label>Hysteresis (dB):</label>
-                <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="OnDspParameterChanged" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-input" />
-                <label style="min-width: 85px;">Glitch (µs):</label>
-                <InputNumber @bind-Value="GlitchInput" @bind-Value:after="OnDspParameterChanged" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-input" />
-            </div>
-
-            <div class="dso-form-row mt-2 mb-0 justify-content-between">
-                <div class="d-flex gap-2">
-                    <button class="btn btn-sm btn-primary px-3" @onclick="StartStreaming" disabled="@_isStreaming">
-                        &#9654; Start Stream
-                    </button>
-                    <button class="btn btn-sm btn-danger px-3" @onclick="StopStreaming" disabled="@(!_isStreaming)">
-                        &#9632; Stop / Freeze
-                    </button>
-                </div>
-                <label style="font-size: 0.78rem; color: #38bdf8; cursor: pointer; min-width: auto;">
-                    <InputCheckbox @bind-Value="_autoFreezeOnDecode" /> Freeze on Decode
-                </label>
-            </div>
-        </div>
-
-        <!-- Panel 3: Capture Recording & Flipper Zero (.sub / .cs8) Replay -->
-        <div class="dso-panel">
-            <div class="dso-panel-title">
-                <span>3. Raw Stream Capture &amp; File Replay (.cs8 / .sub)</span>
-                <span class="dso-mono" style="font-size: 0.72rem; color: #94a3b8;">@(_savedCaptures.Count) saved</span>
-            </div>
-
-            <div class="dso-form-row">
-                <label>Rec Mode:</label>
-                <select class="dso-input" style="flex: 1;" @bind="_recordingMode" disabled="@radio.Recorder.IsRecording">
-                    <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
-                    <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
-                </select>
-            </div>
-
-            <div class="dso-form-row">
-                <label>Capture Name:</label>
-                <input type="text" @bind="_captureFileName" class="dso-input-wide" placeholder="e.g. garage_remote_315" disabled="@radio.Recorder.IsRecording" />
-            </div>
-
-            @if (radio.Recorder.IsRecording)
-            {
-                <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
-                    <div class="d-flex justify-content-between align-items-center mb-1">
-                        <span class="d-flex align-items-center gap-2" style="font-size: 0.82rem; font-weight: 600; color: #f87171;">
-                            <span class="dso-rec-dot"></span> RECORDING (@radio.Recorder.Mode)
-                        </span>
-                        <span class="dso-mono" style="font-size: 0.85rem; font-weight: 700; color: #fca5a5;">
-                            @radio.Recorder.Elapsed.ToString(@"mm\:ss")
+            <!-- 3-Column Control Deck (Collapsible) -->
+            <div class="dso-control-deck-section @(_isControlDeckCollapsed ? "dso-deck-collapsed" : "")">
+                <div class="dso-panel-title dso-control-deck-header">
+                    <div class="d-flex align-items-center flex-wrap gap-2">
+                        <span>RF Control Deck &amp; Signal Configuration</span>
+                        <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
+                            @Freq.ToString("F2") MHz | @SampRate.ToString("0.#") MSPS | @(_isStreaming ? "Streaming" : "Idle") | @(_savedCaptures.Count) saved
                         </span>
                     </div>
-                    <div class="d-flex justify-content-between text-secondary mb-2" style="font-size: 0.74rem;">
-                        <span>Size: <strong class="text-light">@((radio.Recorder.BytesRecorded / (1024.0 * 1024.0)).ToString("F1")) MB</strong></span>
-                        <span>Samples: <strong class="text-light">@(radio.Recorder.SamplesRecorded.ToString("N0"))</strong></span>
-                        <span>Rate: <strong class="text-light">@radio.Recorder.DataRateMBps MB/s</strong></span>
-                    </div>
-                    <div class="d-flex gap-2">
-                        <button class="btn btn-sm btn-danger flex-fill py-1" @onclick="StopRecording">
-                            &#9632; Stop &amp; Save
-                        </button>
-                        <button class="btn btn-sm btn-outline-secondary py-1" @onclick="DiscardRecording">
-                            &#x2715; Discard
+                    <div class="dso-pane-header-actions">
+                        <button type="button" 
+                                class="btn btn-sm @(_isControlDeckCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn" 
+                                style="font-size: 0.74rem;" 
+                                @onclick="ToggleControlDeckCollapse" 
+                                @onclick:stopPropagation="true"
+                                title="@(_isControlDeckCollapsed ? "Expand Control Deck" : "Collapse Control Deck")">
+                            <span>@(_isControlDeckCollapsed ? "▼" : "▲")</span>
                         </button>
                     </div>
                 </div>
-            }
-            else
-            {
-                <div class="dso-form-row">
-                    <button class="btn btn-sm btn-danger px-3" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
-                        &#9679; Record to Disk
-                    </button>
-                    <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
-                        <span>Save Window (.cs8)</span>
-                    </button>
-                    <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
-                        <span>Save .sub</span>
-                    </button>
-                </div>
-            }
 
-            <hr style="border-color: #293548; margin: 0.5rem 0;" />
+                <div class="dso-grid-3">
+                    <!-- Panel 1: RF Frontend & Signal Generator / Transmitter -->
+                    <div class="dso-panel">
+                        <div class="dso-panel-title">
+                            <span>1. RF Frontend &amp; Signal Generator</span>
+                            <span class="dso-mono" style="font-size: 0.75rem; color: #94a3b8;">@Freq.ToString("F2") MHz</span>
+                        </div>
 
-            <div class="dso-form-row">
-                <label>Saved Files:</label>
-                <select class="dso-input-wide" @bind="_selectedCapturePath" disabled="@(_isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
-                    <option value="">-- Select saved .cs8 or .sub --</option>
-                    @foreach (var item in _savedCaptures)
-                    {
-                        <option value="@item.FilePath">@item.DisplayText</option>
-                    }
-                </select>
-            </div>
+                        <div class="dso-form-row @(_isControlDeckCollapsed ? "mb-0" : "")">
+                            <label>Center (MHz):</label>
+                            <InputNumber @bind-Value="FreqInput" min="@MinCenterFreqMHz" max="@MaxCenterFreqMHz" step="0.1" class="dso-input" />
+                            <label style="min-width: 85px;">Rate (MSPS):</label>
+                            <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnSampRateChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-input" />
+                            <button class="btn btn-sm btn-primary" @onclick="ApplyRfSettings">Apply</button>
+                        </div>
 
-            <div class="dso-form-row mb-2 justify-content-between">
-                <div class="d-flex gap-1 align-items-center">
-                    <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="LoadSelectedCaptureAsync" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Load selected capture file and inspect in oscilloscope">
-                        @if (_isLoadingCapture)
+                        @if (!_isControlDeckCollapsed)
                         {
-                            <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true" style="width: 0.72rem; height: 0.72rem;"></span>
-                            <span>Loading...</span>
+                            <div class="dso-form-row">
+                                <label>LNA / VGA (dB):</label>
+                                <InputNumber @bind-Value="LnaGainInput" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="8" class="dso-input" />
+                                <InputNumber @bind-Value="VgaGainInput" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="2" class="dso-input" />
+                                <label style="min-width: 55px;">TX dB:</label>
+                                <InputNumber @bind-Value="TxPowerInput" min="@MinTxPowerDb" max="@MaxTxPowerDb" step="1" class="dso-input" style="width: 65px;" />
+                            </div>
+
+                            <hr style="border-color: #293548; margin: 0.5rem 0;" />
+
+                            <div class="dso-form-row">
+                                <label>CAME (12-bit):</label>
+                                <input type="text" @bind="_cameHexInput" class="dso-input" placeholder="0xBB8" />
+                                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectCame" title="Transmits if HackRF connected, and injects into DSO">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                                    <span>TX / Inject</span>
+                                </button>
+                            </div>
+
+                            <div class="dso-form-row">
+                                <label>Princeton (24b):</label>
+                                <input type="text" @bind="_princetonHexInput" class="dso-input" placeholder="0xCC24C1" />
+                                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectPrinceton" title="Transmits if HackRF connected, and injects into DSO">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                                    <span>TX / Inject</span>
+                                </button>
+                            </div>
+
+                            <div class="dso-form-row">
+                                <label>Other Test Burst:</label>
+                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectNiceFlo">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                                    <span>Nice FLO (0xABC)</span>
+                                </button>
+                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectEv1527">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                                    <span>EV1527 (0xA5F01D)</span>
+                                </button>
+                            </div>
+
+                            <div class="dso-form-row mb-0">
+                                <label>Sim Offset (kHz):</label>
+                                <InputNumber @bind-Value="SimOffsetInput" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" />
+                                <label style="min-width: 75px;">Sim Noise:</label>
+                                <InputNumber @bind-Value="SimNoiseInput" min="@MinSimNoise" max="@MaxSimNoise" step="0.5" class="dso-input" style="width: 70px;" />
+                            </div>
+                        }
+                    </div>
+
+                    <!-- Panel 2: Anti-Aliased FIR Decimator & Oscilloscope Trigger -->
+                    <div class="dso-panel">
+                        <div class="dso-panel-title">
+                            <span>2. Channel Filter, Decimator &amp; Trigger</span>
+                            <div class="d-flex gap-1">
+                                @if (!_isControlDeckCollapsed)
+                                {
+                                    @if (radio.LastTriggeredRawBuffer.Length > 0)
+                                    {
+                                        <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.72rem;" @onclick="RestoreLastTriggered" title="Load the last triggered burst back onto the oscilloscope">
+                                            Last Burst
+                                        </button>
+                                    }
+                                    <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.72rem;" @onclick="ReprocessFrozen" disabled="@(radio.RawBuffer.Length == 0)">
+                                        &#x21bb; Re-Run Frozen
+                                    </button>
+                                }
+                            </div>
+                        </div>
+
+                        @if (!_isControlDeckCollapsed)
+                        {
+                            <div class="dso-form-row">
+                                <label>
+                                    <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="OnDspParameterChanged" /> Narrow FIR (kHz):
+                                </label>
+                                <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="OnDspParameterChanged" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                                <label style="min-width: 75px;">Offset (kHz):</label>
+                                <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="OnDspParameterChanged" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                            </div>
+
+                            <div class="dso-form-row">
+                                <label>Decimate (M):</label>
+                                <InputNumber @bind-Value="DecimationInput" @bind-Value:after="OnDspParameterChanged" min="@MinDecimation" max="@MaxDecimation" step="1" class="dso-input" />
+                                <span class="text-secondary" style="font-size: 0.78rem;">
+                                    &rarr; @radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs/sample)
+                                </span>
+                            </div>
+
+                            <div class="dso-form-row">
+                                <label>Trigger Mode:</label>
+                                <select class="dso-input" style="width: 110px;" @bind="radio.DsoSettings.TriggerMode">
+                                    <option value="@TriggerMode.Auto">Auto (Live)</option>
+                                    <option value="@TriggerMode.Normal">Normal (Hold)</option>
+                                    <option value="@TriggerMode.Single">Single Shot</option>
+                                </select>
+                                <label style="min-width: 80px;">
+                                    <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="OnDspParameterChanged" /> Manual dB:
+                                </label>
+                                <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="OnDspParameterChanged" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
+                            </div>
+
+                            <div class="dso-form-row">
+                                <label>Hysteresis (dB):</label>
+                                <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="OnDspParameterChanged" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-input" />
+                                <label style="min-width: 85px;">Glitch (µs):</label>
+                                <InputNumber @bind-Value="GlitchInput" @bind-Value:after="OnDspParameterChanged" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-input" />
+                            </div>
+                        }
+
+                        <div class="dso-form-row @(_isControlDeckCollapsed ? "mb-0" : "mt-2 mb-0") justify-content-between">
+                            <div class="d-flex gap-2">
+                                <button class="btn btn-sm btn-primary px-3" @onclick="StartStreaming" disabled="@_isStreaming">
+                                    &#9654; Start Stream
+                                </button>
+                                <button class="btn btn-sm btn-danger px-3" @onclick="StopStreaming" disabled="@(!_isStreaming)">
+                                    &#9632; Stop / Freeze
+                                </button>
+                            </div>
+                            <label style="font-size: 0.78rem; color: #38bdf8; cursor: pointer; min-width: auto;">
+                                <InputCheckbox @bind-Value="_autoFreezeOnDecode" /> Freeze on Decode
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Panel 3: Capture Recording & Flipper Zero (.sub / .cs8) Replay -->
+                    <div class="dso-panel">
+                        <div class="dso-panel-title">
+                            <span>3. Raw Stream Capture &amp; File Replay (.cs8 / .sub)</span>
+                            <span class="dso-mono" style="font-size: 0.72rem; color: #94a3b8;">@(_savedCaptures.Count) saved</span>
+                        </div>
+
+                        @if (!_isControlDeckCollapsed)
+                        {
+                            <div class="dso-form-row">
+                                <label>Rec Mode:</label>
+                                <select class="dso-input" style="flex: 1;" @bind="_recordingMode" disabled="@radio.Recorder.IsRecording">
+                                    <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
+                                    <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
+                                </select>
+                            </div>
+
+                            <div class="dso-form-row">
+                                <label>Capture Name:</label>
+                                <input type="text" @bind="_captureFileName" class="dso-input-wide" placeholder="e.g. garage_remote_315" disabled="@radio.Recorder.IsRecording" />
+                            </div>
+                        }
+
+                        @if (radio.Recorder.IsRecording)
+                        {
+                            <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <span class="d-flex align-items-center gap-2" style="font-size: 0.82rem; font-weight: 600; color: #f87171;">
+                                        <span class="dso-rec-dot"></span> RECORDING (@radio.Recorder.Mode)
+                                    </span>
+                                    <span class="dso-mono" style="font-size: 0.85rem; font-weight: 700; color: #fca5a5;">
+                                        @radio.Recorder.Elapsed.ToString(@"mm\:ss")
+                                    </span>
+                                </div>
+                                @if (!_isControlDeckCollapsed)
+                                {
+                                    <div class="d-flex justify-content-between text-secondary mb-2" style="font-size: 0.74rem;">
+                                        <span>Size: <strong class="text-light">@((radio.Recorder.BytesRecorded / (1024.0 * 1024.0)).ToString("F1")) MB</strong></span>
+                                        <span>Samples: <strong class="text-light">@(radio.Recorder.SamplesRecorded.ToString("N0"))</strong></span>
+                                        <span>Rate: <strong class="text-light">@radio.Recorder.DataRateMBps MB/s</strong></span>
+                                    </div>
+                                }
+                                <div class="d-flex gap-2">
+                                    <button class="btn btn-sm btn-danger flex-fill py-1" @onclick="StopRecording">
+                                        &#9632; Stop &amp; Save
+                                    </button>
+                                    <button class="btn btn-sm btn-outline-secondary py-1" @onclick="DiscardRecording">
+                                        &#x2715; Discard
+                                    </button>
+                                </div>
+                            </div>
                         }
                         else
                         {
-                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
-                            <span>Load Inspect</span>
+                            <div class="dso-form-row @(_isControlDeckCollapsed ? "mb-0" : "")">
+                                <button class="btn btn-sm btn-danger px-3" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
+                                    &#9679; Record to Disk
+                                </button>
+                                <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                    <span>Save Window (.cs8)</span>
+                                </button>
+                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                    <span>Save .sub</span>
+                                </button>
+                            </div>
                         }
-                    </button>
-                    @if (!string.IsNullOrEmpty(_selectedCapturePath) && _selectedCapturePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase))
-                    {
-                        @if (!_isReplaying)
-                        {
-                            <button class="btn btn-sm btn-success py-0" @onclick="StartReplay" disabled="@(radio.Recorder.IsRecording || _isLoadingCapture)">
-                                &#9654; Play Replay
-                            </button>
-                        }
-                        else
-                        {
-                            <button class="btn btn-sm btn-warning py-0" @onclick="StopReplay">
-                                &#9632; Stop Replay
-                            </button>
-                        }
-                    }
-                </div>
-                <button class="btn btn-sm btn-outline-danger py-0 d-inline-flex align-items-center gap-1" @onclick="DeleteSelectedCapture" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Delete selected capture file from disk">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
-                    <span>Delete</span>
-                </button>
-            </div>
 
-            <div class="dso-form-row mb-0">
-                <label>Upload .sub/.cs8:</label>
-                <InputFile OnChange="OnFileUploaded" accept=".sub,.cs8,.iq" class="form-control form-control-sm bg-dark text-light border-secondary" style="flex: 1;" disabled="@(_isReplaying || radio.Recorder.IsRecording)" />
+                        @if (!_isControlDeckCollapsed)
+                        {
+                            <hr style="border-color: #293548; margin: 0.5rem 0;" />
+
+                            <div class="dso-form-row">
+                                <label>Saved Files:</label>
+                                <select class="dso-input-wide" @bind="_selectedCapturePath" disabled="@(_isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
+                                    <option value="">-- Select saved .cs8 or .sub --</option>
+                                    @foreach (var item in _savedCaptures)
+                                    {
+                                        <option value="@item.FilePath">@item.DisplayText</option>
+                                    }
+                                </select>
+                            </div>
+
+                            <div class="dso-form-row mb-2 justify-content-between">
+                                <div class="d-flex gap-1 align-items-center">
+                                    <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="LoadSelectedCaptureAsync" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Load selected capture file and inspect in oscilloscope">
+                                        @if (_isLoadingCapture)
+                                        {
+                                            <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true" style="width: 0.72rem; height: 0.72rem;"></span>
+                                            <span>Loading...</span>
+                                        }
+                                        else
+                                        {
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
+                                            <span>Load Inspect</span>
+                                        }
+                                    </button>
+                                    @if (!string.IsNullOrEmpty(_selectedCapturePath) && _selectedCapturePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        @if (!_isReplaying)
+                                        {
+                                            <button class="btn btn-sm btn-success py-0" @onclick="StartReplay" disabled="@(radio.Recorder.IsRecording || _isLoadingCapture)">
+                                                &#9654; Play Replay
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <button class="btn btn-sm btn-warning py-0" @onclick="StopReplay">
+                                                &#9632; Stop Replay
+                                            </button>
+                                        }
+                                    }
+                                </div>
+                                <button class="btn btn-sm btn-outline-danger py-0 d-inline-flex align-items-center gap-1" @onclick="DeleteSelectedCapture" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Delete selected capture file from disk">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                                    <span>Delete</span>
+                                </button>
+                            </div>
+
+                            <div class="dso-form-row mb-0">
+                                <label>Upload .sub/.cs8:</label>
+                                <InputFile OnChange="OnFileUploaded" accept=".sub,.cs8,.iq" class="form-control form-control-sm bg-dark text-light border-secondary" style="flex: 1;" disabled="@(_isReplaying || radio.Recorder.IsRecording)" />
+                            </div>
+                        }
+                    </div>
+                </div>
             </div>
-        </div>
-    </div>
 
     <!-- Row 1: Wideband FFT Spectrum & Filtered Channel FFT Spectrum -->
     <div class="dso-spectrum-section @(_isSpectrumCollapsed ? "dso-section-collapsed" : "")"
@@ -480,6 +519,7 @@ else
     private bool _dockDecoderRight = false;
     private bool _isDecoderCollapsed = false;
     private bool _isSpectrumCollapsed = false;
+    private bool _isControlDeckCollapsed = false;
     private bool _canSnapToFit = false;
     private double _spectrumSplitPercent = 50.0;
     private ElementReference _workbenchRef;
@@ -536,6 +576,13 @@ else
         {
             ToggleSpectrumCollapse();
         }
+    }
+
+    private void ToggleControlDeckCollapse()
+    {
+        _isControlDeckCollapsed = !_isControlDeckCollapsed;
+        DisposeSplitters();
+        _ = RecheckSnapFitAsync();
     }
 
     private void DisposeSplitters()

@@ -1295,7 +1295,7 @@
                 const winHeight = window.innerHeight;
                 const topbar = workbenchEl.querySelector('.dso-topbar');
                 const topbarH = topbar ? topbar.getBoundingClientRect().height : 56;
-                const controlDeck = workbenchEl.querySelector('.dso-grid-3');
+                const controlDeck = workbenchEl.querySelector('.dso-control-deck-section') || workbenchEl.querySelector('.dso-grid-3');
                 const controlDeckH = controlDeck ? controlDeck.getBoundingClientRect().height : 260;
 
                 const spectrumSec = workbenchEl.querySelector('.dso-spectrum-section');
@@ -1335,7 +1335,7 @@
             let ro = null;
             if (typeof ResizeObserver !== 'undefined') {
                 ro = new ResizeObserver(() => checkSnapFit());
-                const controlDeck = workbenchEl.querySelector('.dso-grid-3');
+                const controlDeck = workbenchEl.querySelector('.dso-control-deck-section') || workbenchEl.querySelector('.dso-grid-3');
                 if (controlDeck) ro.observe(controlDeck);
             }
 
