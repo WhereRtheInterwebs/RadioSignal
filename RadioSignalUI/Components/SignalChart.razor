@@ -1,11 +1,13 @@
 @using RadioSignal.Models
+@using RadioSignal.Dsp
+@using RadioSignal.Protocols
 @using Microsoft.JSInterop
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
 <div class="dso-chart-card @(FillParent ? "dso-chart-fill-parent" : "")" @ref="chartCardRef">
     <div class="dso-chart-header">
-        <div>
+        <div class="d-flex align-items-center flex-wrap gap-2">
             <span class="dso-chart-title">@Title</span>
             @if (!string.IsNullOrEmpty(Subtitle))
             {
@@ -18,12 +20,71 @@
             {
                 <span class="dso-zoom-badge zoomed" title="Current Zoom Factor">@ZoomFactorText</span>
             }
-            <button type="button" 
-                    class="dso-chart-btn @(IsBoxZoomActive ? "active" : "")" 
-                    @onclick="ToggleBoxZoom" 
-                    title="Box Zoom: Click and drag a rectangle over the chart to zoom into that region (or hold Shift while dragging)">
-                <span>⬚</span> Box Zoom
-            </button>
+
+            <div class="dso-tool-group" role="group" aria-label="Chart interaction tools">
+                <button type="button"
+                        class="dso-chart-btn @(ActiveTool == "pan" ? "active" : "")"
+                        @onclick='() => SetTool("pan")'
+                        title="Pan & Inspect (Default): Drag to pan, wheel to zoom, Shift+drag for Box Zoom, drag trigger/cursor lines">
+                    <span>✋</span> <span class="d-none d-sm-inline">Pan</span>
+                </button>
+                <button type="button" 
+                        class="dso-chart-btn @(IsBoxZoomActive ? "active" : "")" 
+                        @onclick="ToggleBoxZoom" 
+                        title="Box Zoom: Click and drag a rectangle over the chart to zoom into that region (or hold Shift while dragging)">
+                    <span>⬚</span> <span class="d-none d-sm-inline">Box Zoom</span>
+                </button>
+                <button type="button"
+                        class="dso-chart-btn @(AreCursorsVisible ? "active" : "")"
+                        @onclick="ToggleCursors"
+                        title="Dual Delta Cursors (T1/T2 & Y1/Y2): Measure Δt (µs/ms), 1/Δt (bps/Hz), Te multiples, and ΔdB. Snaps to pulse edges!">
+                    <span>┃┃</span> <span class="d-none d-sm-inline">Cursors</span>
+                </button>
+                @if (EnableDecoderTools)
+                {
+                    <button type="button"
+                            class="dso-chart-btn @(ActiveTool == "ruler" ? "active" : "")"
+                            @onclick='() => ToggleTool("ruler")'
+                            title="Edge-Snapping Pulse Ruler & Bit-Clock Comb: Drag across pulses to measure exact µs width and project a repeating bit-period comb">
+                        <span>📏</span> <span class="d-none d-sm-inline">Bit Ruler</span>
+                    </button>
+                    <button type="button"
+                            class="dso-chart-btn @(ActiveTool == "annotate" ? "active" : "")"
+                            @onclick='() => ToggleTool("annotate")'
+                            title="Waveform Region & Pin Annotations: Drag across the chart to highlight & label protocol fields (Preamble, Address, Data, Glitch)">
+                        <span>🏷</span> <span class="d-none d-sm-inline">Annotate @(AnnotationCount > 0 ? $"({AnnotationCount})" : "")</span>
+                    </button>
+                }
+            </div>
+
+            @if (HasActiveRuler)
+            {
+                <button type="button"
+                        class="dso-chart-btn dso-chart-btn-warn"
+                        @onclick="ClearRulerAsync"
+                        title="Clear bit ruler and clock comb">
+                    <span>✕</span> Clear Ruler
+                </button>
+            }
+
+            <div class="dso-font-scale-control" title="Scale chart overlay & decoder font size (Click 'Aa' to reset to 100%)">
+                <button type="button"
+                        class="dso-font-scale-reset"
+                        @onclick="ResetFontScale"
+                        title="Reset font size to 100%">
+                    Aa
+                </button>
+                <input type="range"
+                       class="dso-font-scale-slider"
+                       min="0.7"
+                       max="2.0"
+                       step="0.05"
+                       @bind="FontScale"
+                       @bind:event="oninput"
+                       @bind:culture="System.Globalization.CultureInfo.InvariantCulture" />
+                <span class="dso-font-scale-val">@($"{Math.Round(FontScale * 100):F0}%")</span>
+            </div>
+
             @if (IsZoomed)
             {
                 <button type="button" class="dso-chart-btn" @onclick="ResetZoom" title="Reset Zoom to 100% full view">
@@ -38,6 +99,35 @@
             </button>
         </div>
     </div>
+
+    @if (ActiveTool == "annotate")
+    {
+        <div class="dso-annotation-toolbar">
+            <span class="dso-annotation-hint">🏷 Drag on chart to mark region (or click to pin):</span>
+            @foreach (var preset in AnnotationPresets)
+            {
+                <button type="button"
+                        class="dso-preset-chip @(SelectedAnnotationLabel == preset.Label ? "active" : "")"
+                        style="--chip-color: @preset.Color;"
+                        @onclick="() => SelectAnnotationPreset(preset.Label, preset.Color)">
+                    <span class="dso-chip-dot" style="background: @preset.Color;"></span>
+                    <span>@preset.Label</span>
+                </button>
+            }
+            <input type="text"
+                   class="dso-mini-input dso-annotation-custom-input"
+                   placeholder="Custom label..."
+                   @bind="SelectedAnnotationLabel"
+                   @bind:event="oninput" />
+            <button type="button"
+                    class="dso-chart-btn dso-chart-btn-warn"
+                    disabled="@(AnnotationCount == 0)"
+                    @onclick="ClearAnnotationsAsync"
+                    title="Clear all waveform annotations">
+                <span>✕</span> Clear @(AnnotationCount > 0 ? $"({AnnotationCount})" : "")
+            </button>
+        </div>
+    }
 
     @if (ShowManualInputs)
     {
@@ -126,8 +216,36 @@
     private ElementReference chartCardRef;
     private DotNetObjectReference<SignalChart>? dotNetRef;
 
-    private bool IsBoxZoomActive { get; set; } = false;
+    private string ActiveTool { get; set; } = "pan";
+    private bool IsBoxZoomActive => ActiveTool == "boxZoom";
+    private bool AreCursorsVisible { get; set; } = false;
+    private bool HasActiveRuler { get; set; } = false;
+    private int AnnotationCount { get; set; } = 0;
     private bool ShowManualInputs { get; set; } = false;
+    private double FontScale { get; set; } = 1.0;
+
+    private void ResetFontScale()
+    {
+        FontScale = 1.0;
+    }
+
+    private string SelectedAnnotationLabel { get; set; } = "Address";
+    private string SelectedAnnotationColor { get; set; } = "#38bdf8";
+
+    private static readonly (string Label, string Color)[] AnnotationPresets = new[]
+    {
+        ("Preamble / Sync", "#f59e0b"),
+        ("Address Bits", "#38bdf8"),
+        ("Button / Data", "#34d399"),
+        ("Rolling / CRC", "#a855f7"),
+        ("Glitch / Droop", "#f87171")
+    };
+
+    private void SelectAnnotationPreset(string label, string color)
+    {
+        SelectedAnnotationLabel = label;
+        SelectedAnnotationColor = color;
+    }
 
     [Parameter, EditorRequired]
     public ChartData[] SignalData { get; set; } = Array.Empty<ChartData>();
@@ -137,6 +255,30 @@
 
     [Parameter]
     public string SecondaryTitle { get; set; } = "Digital Slicer";
+
+    [Parameter]
+    public PulseSymbol[]? Pulses { get; set; }
+
+    [Parameter]
+    public DecodedSymbolSpan[]? DecodedSymbols { get; set; }
+
+    [Parameter]
+    public DecodedPacketSpan[]? DecodedPacketSpans { get; set; }
+
+    [Parameter]
+    public bool ShowProtocolAnnotations { get; set; } = false;
+
+    [Parameter]
+    public bool EnableDecoderTools { get; set; } = false;
+
+    [Parameter]
+    public double NominalTeUs { get; set; } = 0;
+
+    [Parameter]
+    public double NominalBitPeriodUs { get; set; } = 0;
+
+    [Parameter]
+    public EventCallback<(double HighTriggerDb, double HysteresisDb)> OnTriggerLevelsChanged { get; set; }
 
     [Parameter]
     public string Title { get; set; } = "";
@@ -515,9 +657,44 @@
         return Math.Round(val, 3).ToString();
     }
 
+    private void SetTool(string tool)
+    {
+        ActiveTool = tool;
+    }
+
+    private void ToggleTool(string tool)
+    {
+        ActiveTool = ActiveTool == tool ? "pan" : tool;
+    }
+
     private void ToggleBoxZoom()
     {
-        IsBoxZoomActive = !IsBoxZoomActive;
+        ActiveTool = ActiveTool == "boxZoom" ? "pan" : "boxZoom";
+    }
+
+    private void ToggleCursors()
+    {
+        AreCursorsVisible = !AreCursorsVisible;
+    }
+
+    private async Task ClearAnnotationsAsync()
+    {
+        AnnotationCount = 0;
+        try
+        {
+            await JS.InvokeVoidAsync("signalChartZoom.clearAnnotations", chartCardRef);
+        }
+        catch { }
+    }
+
+    private async Task ClearRulerAsync()
+    {
+        HasActiveRuler = false;
+        try
+        {
+            await JS.InvokeVoidAsync("signalChartZoom.clearRuler", chartCardRef);
+        }
+        catch { }
     }
 
     private object GetZoomConfig() => new
@@ -531,6 +708,7 @@
         primaryFill = PrimaryFill,
         secondaryTitle = SecondaryTitle,
         showTriggerLines = ShowTriggerLines,
+        canDragTriggerLines = ShowTriggerLines && OnTriggerLevelsChanged.HasDelegate,
         trigger = Trigger,
         lowTrigger = LowTrigger,
         dataMinX = DataMinX,
@@ -542,7 +720,19 @@
         currentMinY = (double)EffectiveMinY,
         currentMaxY = (double)EffectiveMaxY,
         minXSpan = MinXSpan,
-        isBoxZoomActive = IsBoxZoomActive
+        isBoxZoomActive = IsBoxZoomActive,
+        activeTool = ActiveTool,
+        areCursorsVisible = AreCursorsVisible,
+        showProtocolAnnotations = ShowProtocolAnnotations,
+        enableDecoderTools = EnableDecoderTools,
+        nominalTeUs = NominalTeUs,
+        nominalBitPeriodUs = NominalBitPeriodUs,
+        fontScale = FontScale,
+        annotationLabel = string.IsNullOrWhiteSpace(SelectedAnnotationLabel) ? "Note" : SelectedAnnotationLabel,
+        annotationColor = SelectedAnnotationColor,
+        pulses = Pulses,
+        decodedSymbols = DecodedSymbols,
+        decodedPacketSpans = DecodedPacketSpans
     };
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -563,7 +753,10 @@
     {
         SetXRange(minX, maxX);
         SetYRange(minY, maxY);
-        IsBoxZoomActive = false;
+        if (ActiveTool == "boxZoom")
+        {
+            ActiveTool = "pan";
+        }
         StateHasChanged();
     }
 
@@ -588,15 +781,38 @@
         _userMaxX = null;
         _userMinY = null;
         _userMaxY = null;
-        IsBoxZoomActive = false;
+        if (ActiveTool == "boxZoom")
+        {
+            ActiveTool = "pan";
+        }
         StateHasChanged();
     }
 
     [JSInvokable]
     public void CancelBoxZoom()
     {
-        IsBoxZoomActive = false;
+        ActiveTool = "pan";
         StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task ApplyTriggerLevels(double highTriggerDb, double hysteresisDb)
+    {
+        if (OnTriggerLevelsChanged.HasDelegate)
+        {
+            await OnTriggerLevelsChanged.InvokeAsync((Math.Round(highTriggerDb, 1), Math.Round(hysteresisDb, 1)));
+        }
+    }
+
+    [JSInvokable]
+    public void OnDrawingsStateChanged(bool hasRuler, int annotationCount)
+    {
+        if (HasActiveRuler != hasRuler || AnnotationCount != annotationCount)
+        {
+            HasActiveRuler = hasRuler;
+            AnnotationCount = annotationCount;
+            StateHasChanged();
+        }
     }
 
     public async ValueTask DisposeAsync()
