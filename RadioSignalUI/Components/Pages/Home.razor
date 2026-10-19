@@ -435,8 +435,11 @@
                 }
             </div>
             <div class="dso-pane-header-actions" style="text-transform: none;">
-                <label class="me-2" style="font-size: 0.78rem; color: #cbd5e1; cursor: pointer;">
-                    <InputCheckbox @bind-Value="_showDigitalOverlay" /> Overlay Digital Slicer
+                <label class="me-2" style="font-size: 0.78rem; color: #cbd5e1; cursor: pointer;" title="Overlay the Schmitt-trigger sliced digital waveform on the RF envelope">
+                    <InputCheckbox @bind-Value="_showDigitalOverlay" /> Digital Slicer
+                </label>
+                <label class="me-2" style="font-size: 0.78rem; color: #34d399; cursor: pointer;" title="Display decoded protocol bits (0/1), SYNC/PILOT framing, hex nibbles, and pulse durations on the chart">
+                    <InputCheckbox @bind-Value="_showBitAnnotations" /> Decoded Bits
                 </label>
                 <button class="btn btn-sm @(!_showFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 15 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(15)">15 ms</button>
                 <button class="btn btn-sm @(!_showFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 30 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
@@ -450,8 +453,16 @@
         <SignalChart SignalData="@GetActiveTimeDomainEnvelope()"
                      SecondaryData="@(_showDigitalOverlay && !_showFullCaptureOverview ? _currentFrame?.Slicer.DigitalSlicerTrace : null)"
                      SecondaryTitle="Sliced Digital Logic"
+                     Pulses="@(_currentFrame?.Slicer.Pulses)"
+                     DecodedSymbols="@(_currentFrame?.Analysis.AllSymbols)"
+                     DecodedPacketSpans="@(_currentFrame?.Analysis.PacketSpans)"
+                     ShowProtocolAnnotations="@(_showBitAnnotations && !_showFullCaptureOverview)"
+                     EnableDecoderTools="true"
+                     NominalTeUs="@(_currentFrame?.Analysis.ShortPulseMeanUs ?? 0)"
+                     NominalBitPeriodUs="@((_currentFrame != null && _currentFrame.Analysis.ShortPulseMeanUs > 0 && _currentFrame.Analysis.LongPulseMeanUs > 0) ? (_currentFrame.Analysis.ShortPulseMeanUs + _currentFrame.Analysis.LongPulseMeanUs) : 0)"
+                     OnTriggerLevelsChanged="OnChartTriggerLevelsDragged"
                      Title="@(_showFullCaptureOverview ? "Full Capture Envelope (dB vs ms)" : "Locked Burst Envelope (dB vs ms)")"
-                     Subtitle="Peak-preserving decimation ensures narrow pulses are never averaged away"
+                     Subtitle="Drag trigger lines to re-slice, or use Cursors / Bit Ruler / Annotate tools in toolbar"
                      FillParent="@(_dockDecoderRight || _canSnapToFit)"
                      HeightPx="270"
                      MinY="0"
@@ -934,6 +945,7 @@ else
     private bool _isStreaming = false;
     private bool _autoFreezeOnDecode = true;
     private bool _showDigitalOverlay = true;
+    private bool _showBitAnnotations = true;
     private bool _showFullCaptureOverview = false;
 
     private CaptureRecordingMode _recordingMode = CaptureRecordingMode.FullRaw;
@@ -1025,6 +1037,7 @@ else
                     Confidence = pkt.Confidence,
                     ModulationSummary = pkt.ModulationSummary,
                     ReplayTimingsUs = pkt.ReplayTimingsUs,
+                    Symbols = pkt.Symbols,
                     RawIqWindowBytes = pkt.RawIqWindowBytes,
                     CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
                     CaptureSampleRateMHz = pkt.CaptureSampleRateMHz,
@@ -1072,6 +1085,15 @@ else
         _showFullCaptureOverview = false;
         radio.DsoSettings.ZoomWindowMs = ms;
         OnDspParameterChanged();
+    }
+
+    private void OnChartTriggerLevelsDragged((double HighTriggerDb, double HysteresisDb) levels)
+    {
+        radio.DsoSettings.UseManualTrigger = true;
+        radio.DsoSettings.ManualTriggerDb = Math.Clamp(levels.HighTriggerDb, MinManualTriggerDb, MaxManualTriggerDb);
+        radio.DsoSettings.HysteresisDb = Math.Clamp(levels.HysteresisDb, MinHysteresisDb, MaxHysteresisDb);
+        OnDspParameterChanged();
+        _statusBanner = $"Updated Schmitt trigger from chart: High = {radio.DsoSettings.ManualTriggerDb:F1} dB, Low = {(radio.DsoSettings.ManualTriggerDb - radio.DsoSettings.HysteresisDb):F1} dB (Hysteresis {radio.DsoSettings.HysteresisDb:F1} dB).";
     }
 
     private void ReconnectHardware()

@@ -6,6 +6,42 @@ using RadioSignal.Dsp;
 
 namespace RadioSignal.Protocols
 {
+    public enum DecodedSymbolKind
+    {
+        Sync,
+        Pilot,
+        BitZero,
+        BitOne,
+        Stop
+    }
+
+    /// <summary>
+    /// Time-aligned symbol or bit annotation extracted by the protocol decoder for oscilloscope logic-slicer overlay.
+    /// </summary>
+    public readonly record struct DecodedSymbolSpan(
+        DecodedSymbolKind Kind,
+        string Label,
+        int BitIndex,
+        double StartTimeMs,
+        double EndTimeMs,
+        double FirstPhaseUs,
+        double SecondPhaseUs,
+        string ProtocolName,
+        string PacketHex);
+
+    /// <summary>
+    /// Represents a single decoded frame burst span within the capture window (including individual repeats).
+    /// </summary>
+    public readonly record struct DecodedPacketSpan(
+        string ProtocolName,
+        string Hex,
+        string Binary,
+        int BitCount,
+        double StartTimeMs,
+        double EndTimeMs,
+        double TeShortUs,
+        double TeLongUs);
+
     /// <summary>
     /// Represents a decoded RF packet with full protocol metadata, timing measurements, and replay timings.
     /// </summary>
@@ -35,6 +71,11 @@ namespace RadioSignal.Protocols
         public int[] ReplayTimingsUs { get; init; } = Array.Empty<int>();
 
         /// <summary>
+        /// Per-symbol / per-bit timing annotations for this packet instance.
+        /// </summary>
+        public DecodedSymbolSpan[] Symbols { get; init; } = Array.Empty<DecodedSymbolSpan>();
+
+        /// <summary>
         /// Optional in-memory raw signed 8-bit I/Q capture window (.cs8 format) from which this packet was decoded.
         /// </summary>
         public byte[] RawIqWindowBytes { get; set; } = Array.Empty<byte>();
@@ -61,6 +102,8 @@ namespace RadioSignal.Protocols
         public double RatioLongToShort => ShortPulseMeanUs > 0 ? Math.Round(LongPulseMeanUs / ShortPulseMeanUs, 2) : 0;
         public string EncodingGuess { get; init; } = "None";
         public List<DecodedPacket> DecodedPackets { get; init; } = new();
+        public DecodedSymbolSpan[] AllSymbols { get; init; } = Array.Empty<DecodedSymbolSpan>();
+        public DecodedPacketSpan[] PacketSpans { get; init; } = Array.Empty<DecodedPacketSpan>();
     }
 
     /// <summary>
@@ -162,6 +205,7 @@ namespace RadioSignal.Protocols
             var (tShort, nShort, tLong, nLong, tSync, nSync, clusterCv) = ClusterPulseDurations(pulses);
 
             var discoveredPackets = new List<DecodedPacket>();
+            var allMatchedInstances = new List<DecodedPacket>();
 
             // 2. Try matching against all Known Signatures first (validates bit period, duty ratio, and sync boundaries!)
             var signatureCandidates = new List<DecodedPacket>();
@@ -170,6 +214,7 @@ namespace RadioSignal.Protocols
                 var matches = TryDecodeWithSignature(pulses, sig);
                 foreach (var m in matches)
                 {
+                    allMatchedInstances.Add(m);
                     AddOrIncrementPacket(signatureCandidates, m);
                 }
             }
@@ -206,7 +251,37 @@ namespace RadioSignal.Protocols
                 var blindPackets = TryBlindPwmDecode(pulses, tShort, tLong, tSync, clusterCv);
                 foreach (var bp in blindPackets)
                 {
+                    allMatchedInstances.Add(bp);
                     AddOrIncrementPacket(discoveredPackets, bp);
+                }
+            }
+
+            // Collect per-frame PacketSpans and AllSymbols for all instances of the winning decoded packets
+            var validInstances = allMatchedInstances
+                .Where(inst => discoveredPackets.Any(dp =>
+                    dp.ProtocolName == inst.ProtocolName &&
+                    dp.Binary == inst.Binary))
+                .OrderBy(inst => inst.BurstStartTimeMs)
+                .ToList();
+
+            var packetSpans = new List<DecodedPacketSpan>(validInstances.Count);
+            var allSymbols = new List<DecodedSymbolSpan>(validInstances.Count * 28);
+
+            foreach (var inst in validInstances)
+            {
+                packetSpans.Add(new DecodedPacketSpan(
+                    ProtocolName: inst.ProtocolName,
+                    Hex: inst.Hex,
+                    Binary: inst.Binary,
+                    BitCount: inst.BitCount,
+                    StartTimeMs: inst.BurstStartTimeMs,
+                    EndTimeMs: inst.BurstEndTimeMs,
+                    TeShortUs: inst.MeasuredTeShortUs,
+                    TeLongUs: inst.MeasuredTeLongUs));
+
+                if (inst.Symbols.Length > 0)
+                {
+                    allSymbols.AddRange(inst.Symbols);
                 }
             }
 
@@ -233,7 +308,9 @@ namespace RadioSignal.Protocols
                 SyncGapMeanUs = Math.Round(tSync, 0),
                 SyncGapCount = nSync,
                 EncodingGuess = encodingGuess,
-                DecodedPackets = discoveredPackets
+                DecodedPackets = discoveredPackets,
+                AllSymbols = allSymbols.ToArray(),
+                PacketSpans = packetSpans.ToArray()
             };
         }
 
@@ -355,6 +432,8 @@ namespace RadioSignal.Protocols
                         string bin = sb.ToString();
                         ulong val = Convert.ToUInt64(bin, 2);
                         int hexDigits = (bits + 3) / 4;
+                        string protoName = $"{sig.Name} {bits}bit";
+                        string hexStr = $"0x{val.ToString($"X{hexDigits}")}";
 
                         double avgBitPeriod = sumBitPeriod / bits;
                         double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
@@ -363,12 +442,60 @@ namespace RadioSignal.Protocols
                         int endPulseIdx = Math.Min(n - 1, p - 1);
                         int lastHighIdx = FindLastHighPulseIndex(pulses, i, endPulseIdx);
 
+                        var symbols = new List<DecodedSymbolSpan>(bits + 2);
+                        if (precededBySync && i > 0)
+                        {
+                            var syncPulse = pulses[i - 1];
+                            double syncStartMs = (i - 1 == 0)
+                                ? Math.Max(syncPulse.StartTimeMs, pulses[i].StartTimeMs - 1.2)
+                                : Math.Max(syncPulse.StartTimeMs, pulses[i].StartTimeMs - 2.5);
+                            symbols.Add(new DecodedSymbolSpan(
+                                Kind: DecodedSymbolKind.Sync,
+                                Label: "SYNC",
+                                BitIndex: -1,
+                                StartTimeMs: syncStartMs,
+                                EndTimeMs: syncPulse.EndTimeMs,
+                                FirstPhaseUs: Math.Round(syncPulse.DurationUs, 1),
+                                SecondPhaseUs: 0,
+                                ProtocolName: protoName,
+                                PacketHex: hexStr));
+                        }
+
+                        // Pilot pulse
+                        symbols.Add(new DecodedSymbolSpan(
+                            Kind: DecodedSymbolKind.Pilot,
+                            Label: "P",
+                            BitIndex: -1,
+                            StartTimeMs: pulses[i].StartTimeMs,
+                            EndTimeMs: pulses[i].EndTimeMs,
+                            FirstPhaseUs: Math.Round(pulses[i].DurationUs, 1),
+                            SecondPhaseUs: 0,
+                            ProtocolName: protoName,
+                            PacketHex: hexStr));
+
+                        for (int bIdx = 0; bIdx < bits; bIdx++)
+                        {
+                            var lowP = pulses[i + 1 + bIdx * 2];
+                            var highP = pulses[i + 1 + bIdx * 2 + 1];
+                            char bitChar = bin[bIdx];
+                            symbols.Add(new DecodedSymbolSpan(
+                                Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                                Label: bitChar.ToString(),
+                                BitIndex: bIdx,
+                                StartTimeMs: lowP.StartTimeMs,
+                                EndTimeMs: highP.EndTimeMs,
+                                FirstPhaseUs: Math.Round(lowP.DurationUs, 1),
+                                SecondPhaseUs: Math.Round(highP.DurationUs, 1),
+                                ProtocolName: protoName,
+                                PacketHex: hexStr));
+                        }
+
                         results.Add(new DecodedPacket
                         {
-                            ProtocolName = $"{sig.Name} {bits}bit",
+                            ProtocolName = protoName,
                             IsKnownSignature = true,
                             Binary = bin,
-                            Hex = $"0x{val.ToString($"X{hexDigits}")}",
+                            Hex = hexStr,
                             RawValue = val,
                             BitCount = bits,
                             MeasuredTeShortUs = Math.Round(avgShort, 1),
@@ -377,6 +504,7 @@ namespace RadioSignal.Protocols
                             Confidence = Math.Round(confidence, 3),
                             ModulationSummary = $"PWM ({sig.Name}, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
                             ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                            Symbols = symbols.ToArray(),
                             BurstStartTimeMs = pulses[i].StartTimeMs,
                             BurstEndTimeMs = pulses[lastHighIdx].EndTimeMs
                         });
@@ -453,6 +581,7 @@ namespace RadioSignal.Protocols
                     }
 
                     // Check what immediately follows the collected bit pairs (e.g. Princeton / PT2262 1*TE Stop Pulse + Sync Gap)
+                    int? stopPulseIdx = null;
                     if (!followedBySync && bitPairs.Count > 0)
                     {
                         double estTe = (sumBitPeriod / bitPairs.Count) / (1.0 + expectedRatio);
@@ -468,10 +597,12 @@ namespace RadioSignal.Protocols
                             {
                                 followedBySync = true;
                                 syncUs = pulses[p + 1].DurationUs;
+                                stopPulseIdx = p;
                                 p += 2;
                             }
                             else if (p + 1 >= n && precededBySync)
                             {
+                                stopPulseIdx = p;
                                 p += 1;
                             }
                         }
@@ -530,6 +661,8 @@ namespace RadioSignal.Protocols
                     string bin = sb.ToString();
                     ulong val = Convert.ToUInt64(bin, 2);
                     int hexDigits = (bits + 3) / 4;
+                    string protoName = $"{sig.Name} {bits}bit";
+                    string hexStr = $"0x{val.ToString($"X{hexDigits}")}";
 
                     double avgBitPeriod = sumBitPeriod / bits;
                     double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
@@ -538,12 +671,68 @@ namespace RadioSignal.Protocols
                     int endPulseIdx = Math.Min(n - 1, p - 1);
                     int lastHighIdx = FindLastHighPulseIndex(pulses, i, endPulseIdx);
 
+                    var symbols = new List<DecodedSymbolSpan>(bits + 2);
+                    if (precededBySync && i > 0)
+                    {
+                        var syncPulse = pulses[i - 1];
+                        double syncStartMs = (i - 1 == 0)
+                            ? Math.Max(syncPulse.StartTimeMs, pulses[i].StartTimeMs - 1.2)
+                            : Math.Max(syncPulse.StartTimeMs, pulses[i].StartTimeMs - 2.5);
+                        symbols.Add(new DecodedSymbolSpan(
+                            Kind: DecodedSymbolKind.Sync,
+                            Label: "SYNC",
+                            BitIndex: -1,
+                            StartTimeMs: syncStartMs,
+                            EndTimeMs: syncPulse.EndTimeMs,
+                            FirstPhaseUs: Math.Round(syncPulse.DurationUs, 1),
+                            SecondPhaseUs: 0,
+                            ProtocolName: protoName,
+                            PacketHex: hexStr));
+                    }
+
+                    for (int bIdx = 0; bIdx < bits; bIdx++)
+                    {
+                        int hpIdx = i + bIdx * 2;
+                        var highP = pulses[hpIdx];
+                        var (highUs, lowUs) = bitPairs[bIdx];
+                        double bitEndMs = (hpIdx + 1 < n && !pulses[hpIdx + 1].IsHigh && Math.Abs(pulses[hpIdx + 1].DurationUs - lowUs) < 1.0)
+                            ? pulses[hpIdx + 1].EndTimeMs
+                            : Math.Round(highP.EndTimeMs + (lowUs / 1000.0), 4);
+                        char bitChar = bin[bIdx];
+
+                        symbols.Add(new DecodedSymbolSpan(
+                            Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                            Label: bitChar.ToString(),
+                            BitIndex: bIdx,
+                            StartTimeMs: highP.StartTimeMs,
+                            EndTimeMs: bitEndMs,
+                            FirstPhaseUs: Math.Round(highUs, 1),
+                            SecondPhaseUs: Math.Round(lowUs, 1),
+                            ProtocolName: protoName,
+                            PacketHex: hexStr));
+                    }
+
+                    if (stopPulseIdx.HasValue && stopPulseIdx.Value < n)
+                    {
+                        var sp = pulses[stopPulseIdx.Value];
+                        symbols.Add(new DecodedSymbolSpan(
+                            Kind: DecodedSymbolKind.Stop,
+                            Label: "S",
+                            BitIndex: -1,
+                            StartTimeMs: sp.StartTimeMs,
+                            EndTimeMs: sp.EndTimeMs,
+                            FirstPhaseUs: Math.Round(sp.DurationUs, 1),
+                            SecondPhaseUs: 0,
+                            ProtocolName: protoName,
+                            PacketHex: hexStr));
+                    }
+
                     results.Add(new DecodedPacket
                     {
-                        ProtocolName = $"{sig.Name} {bits}bit",
+                        ProtocolName = protoName,
                         IsKnownSignature = true,
                         Binary = bin,
-                        Hex = $"0x{val.ToString($"X{hexDigits}")}",
+                        Hex = hexStr,
                         RawValue = val,
                         BitCount = bits,
                         MeasuredTeShortUs = Math.Round(avgShort, 1),
@@ -552,6 +741,7 @@ namespace RadioSignal.Protocols
                         Confidence = Math.Round(confidence, 3),
                         ModulationSummary = $"PWM ({sig.Name}, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
                         ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                        Symbols = symbols.ToArray(),
                         BurstStartTimeMs = pulses[i].StartTimeMs,
                         BurstEndTimeMs = pulses[lastHighIdx].EndTimeMs
                     });
@@ -693,6 +883,7 @@ namespace RadioSignal.Protocols
 
                 // Check if followed by a real sync/quiet gap (either directly or after a 1*TShort stop pulse)
                 bool followedBySync = false;
+                int? stopPulseIdx = null;
                 if (p < n && !pulses[p].IsHigh && pulses[p].DurationUs >= 3500)
                 {
                     followedBySync = true;
@@ -701,6 +892,7 @@ namespace RadioSignal.Protocols
                          !pulses[p + 1].IsHigh && pulses[p + 1].DurationUs >= 3500)
                 {
                     followedBySync = true;
+                    stopPulseIdx = p;
                     p += 2;
                 }
 
@@ -710,15 +902,68 @@ namespace RadioSignal.Protocols
                     string bin = sb.ToString();
                     ulong val = Convert.ToUInt64(bin, 2);
                     int hexDigits = (bits + 3) / 4;
+                    string protoName = $"Generic PWM ({bits}bit)";
+                    string hexStr = $"0x{val.ToString($"X{hexDigits}")}";
                     int endPulseIdx = Math.Min(n - 1, p - 1);
                     int lastHighIdx = FindLastHighPulseIndex(pulses, i, endPulseIdx);
 
+                    var symbols = new List<DecodedSymbolSpan>(bits + 2);
+                    if (precededBySync && i > 0)
+                    {
+                        var syncPulse = pulses[i - 1];
+                        double syncStartMs = (i - 1 == 0)
+                            ? Math.Max(syncPulse.StartTimeMs, pulses[i].StartTimeMs - 1.2)
+                            : Math.Max(syncPulse.StartTimeMs, pulses[i].StartTimeMs - 2.5);
+                        symbols.Add(new DecodedSymbolSpan(
+                            Kind: DecodedSymbolKind.Sync,
+                            Label: "SYNC",
+                            BitIndex: -1,
+                            StartTimeMs: syncStartMs,
+                            EndTimeMs: syncPulse.EndTimeMs,
+                            FirstPhaseUs: Math.Round(syncPulse.DurationUs, 1),
+                            SecondPhaseUs: 0,
+                            ProtocolName: protoName,
+                            PacketHex: hexStr));
+                    }
+
+                    for (int bIdx = 0; bIdx < bits; bIdx++)
+                    {
+                        var highP = pulses[i + bIdx * 2];
+                        var lowP = pulses[i + bIdx * 2 + 1];
+                        char bitChar = bin[bIdx];
+                        symbols.Add(new DecodedSymbolSpan(
+                            Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                            Label: bitChar.ToString(),
+                            BitIndex: bIdx,
+                            StartTimeMs: highP.StartTimeMs,
+                            EndTimeMs: lowP.EndTimeMs,
+                            FirstPhaseUs: Math.Round(highP.DurationUs, 1),
+                            SecondPhaseUs: Math.Round(lowP.DurationUs, 1),
+                            ProtocolName: protoName,
+                            PacketHex: hexStr));
+                    }
+
+                    if (stopPulseIdx.HasValue && stopPulseIdx.Value < n)
+                    {
+                        var sp = pulses[stopPulseIdx.Value];
+                        symbols.Add(new DecodedSymbolSpan(
+                            Kind: DecodedSymbolKind.Stop,
+                            Label: "S",
+                            BitIndex: -1,
+                            StartTimeMs: sp.StartTimeMs,
+                            EndTimeMs: sp.EndTimeMs,
+                            FirstPhaseUs: Math.Round(sp.DurationUs, 1),
+                            SecondPhaseUs: 0,
+                            ProtocolName: protoName,
+                            PacketHex: hexStr));
+                    }
+
                     results.Add(new DecodedPacket
                     {
-                        ProtocolName = $"Generic PWM ({bits}bit)",
+                        ProtocolName = protoName,
                         IsKnownSignature = false,
                         Binary = bin,
-                        Hex = $"0x{val.ToString($"X{hexDigits}")}",
+                        Hex = hexStr,
                         RawValue = val,
                         BitCount = bits,
                         MeasuredTeShortUs = Math.Round(tShort, 1),
@@ -727,6 +972,7 @@ namespace RadioSignal.Protocols
                         Confidence = Math.Round(Math.Clamp(1.0 - clusterCv, 0.65, 0.90), 2),
                         ModulationSummary = $"Blind PWM (T0={tShort:F0}µs, T1={tLong:F0}µs)",
                         ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                        Symbols = symbols.ToArray(),
                         BurstStartTimeMs = pulses[i].StartTimeMs,
                         BurstEndTimeMs = pulses[lastHighIdx].EndTimeMs
                     });

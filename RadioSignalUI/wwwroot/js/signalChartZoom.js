@@ -64,14 +64,26 @@
             this.hoverPos = null;
             this.plotBounds = { left: 52, right: 450, top: 14, bottom: 200, width: 398, height: 186 };
 
+            // Interactive Drawing & Measurement Tool State
+            this.cursors = { t1: null, t2: null, y1: null, y2: null };
+            this.activeRuler = null; // { x1, x2, y }
+            this.annotations = [];   // [{ id, x1, x2, y, label, color, isPin, closeHitBox }]
+            this.draftAnnotation = null;
+            this.nextAnnotationId = 1;
+            this.hoveredInteractive = null; // 'trigHigh' | 'trigLow' | 't1' | 't2' | 'y1' | 'y2' | null
+            this.draggingInteractive = null;
+
             this.boundEvents = [];
             this.initResizeObserver();
             this.initEvents();
+            this.ensureCursorsInitialized();
             this.renderCanvas();
             this.syncDom();
         }
 
         update(newConfig, signalData, secondaryData) {
+            const prevMinX = this.config.dataMinX;
+            const prevMaxX = this.config.dataMaxX;
             this.config = Object.assign(this.config, newConfig);
             if (signalData !== undefined && signalData !== null) {
                 this.signalData = signalData;
@@ -79,8 +91,145 @@
             if (secondaryData !== undefined) {
                 this.secondaryData = secondaryData;
             }
+            // Re-anchor cursors if data domain shifted completely
+            if (this.config.areCursorsVisible) {
+                this.ensureCursorsInitialized(prevMinX !== this.config.dataMinX && prevMaxX !== this.config.dataMaxX);
+            }
             this.renderCanvas();
             this.syncDom();
+        }
+
+        clearDrawings() {
+            this.activeRuler = null;
+            this.annotations = [];
+            this.draftAnnotation = null;
+            this.renderCanvas();
+            this.notifyDrawingsState();
+        }
+
+        clearAnnotations() {
+            this.annotations = [];
+            this.draftAnnotation = null;
+            this.renderCanvas();
+            this.notifyDrawingsState();
+        }
+
+        clearRuler() {
+            this.activeRuler = null;
+            this.renderCanvas();
+            this.notifyDrawingsState();
+        }
+
+        getFontScale() {
+            const fs = Number(this.config.fontScale);
+            return (isFinite(fs) && fs >= 0.5 && fs <= 3.0) ? fs : 1.0;
+        }
+
+        scaledFont(basePx, weight = '') {
+            const fs = this.getFontScale();
+            const px = Math.round(basePx * fs * 10) / 10;
+            return `${weight ? weight + ' ' : ''}${px}px "Cascadia Mono", Consolas, monospace`;
+        }
+
+        notifyDrawingsState() {
+            if (this.dotNet) {
+                this.dotNet.invokeMethodAsync('OnDrawingsStateChanged', !!this.activeRuler, this.annotations.length);
+            }
+        }
+
+        ensureCursorsInitialized(forceReset = false) {
+            if (!this.config.areCursorsVisible) return;
+            const minX = this.config.currentMinX ?? 0;
+            const maxX = this.config.currentMaxX ?? 30;
+            const spanX = Math.max(1e-6, maxX - minX);
+            const minY = this.config.currentMinY ?? 0;
+            const maxY = this.config.currentMaxY ?? 70;
+            const spanY = Math.max(1, maxY - minY);
+
+            const outOfBounds = this.cursors.t1 === null ||
+                this.cursors.t2 === null ||
+                forceReset ||
+                this.cursors.t1 < (this.config.dataMinX ?? minX) - spanX ||
+                this.cursors.t2 > (this.config.dataMaxX ?? maxX) + spanX;
+
+            if (outOfBounds) {
+                let t1 = minX + spanX * 0.30;
+                let t2 = minX + spanX * 0.65;
+
+                // If decoded symbols exist in the current view, snap initial T1/T2 to the first bit's start and end!
+                const syms = this.config.decodedSymbols;
+                if (syms && syms.length > 0) {
+                    const firstBit = syms.find(s => (s.kind === 2 || s.kind === 3) && s.startTimeMs >= minX && s.endTimeMs <= maxX);
+                    if (firstBit) {
+                        t1 = firstBit.startTimeMs;
+                        t2 = firstBit.endTimeMs;
+                    }
+                }
+
+                this.cursors.t1 = Number(t1.toFixed(4));
+                this.cursors.t2 = Number(t2.toFixed(4));
+                this.cursors.y1 = (this.config.lowTrigger !== null && this.config.lowTrigger !== undefined)
+                    ? this.config.lowTrigger
+                    : Math.round(minY + spanY * 0.28);
+                this.cursors.y2 = (this.config.trigger !== null && this.config.trigger !== undefined && this.config.showTriggerLines)
+                    ? this.config.trigger
+                    : Math.round(minY + spanY * 0.72);
+            }
+        }
+
+        snapToPulseEdge(dataX, maxPixelDist = 8, disableSnap = false) {
+            if (disableSnap) return { x: dataX, snapped: false };
+            const b = this.plotBounds;
+            const spanX = Math.max(1e-9, this.config.currentMaxX - this.config.currentMinX);
+            const maxDataDist = (maxPixelDist / Math.max(1, b.width)) * spanX;
+
+            let bestX = dataX;
+            let bestDist = maxDataDist;
+            let snapped = false;
+
+            const pulses = this.config.pulses;
+            if (pulses && pulses.length > 0) {
+                for (let i = 0; i < pulses.length; i++) {
+                    const p = pulses[i];
+                    const dStart = Math.abs(p.startTimeMs - dataX);
+                    if (dStart < bestDist) {
+                        bestDist = dStart;
+                        bestX = p.startTimeMs;
+                        snapped = true;
+                    }
+                    const dEnd = Math.abs(p.endTimeMs - dataX);
+                    if (dEnd < bestDist) {
+                        bestDist = dEnd;
+                        bestX = p.endTimeMs;
+                        snapped = true;
+                    }
+                }
+            }
+            return { x: bestX, snapped };
+        }
+
+        findPulseAt(dataX) {
+            const pulses = this.config.pulses;
+            if (!pulses || pulses.length === 0) return null;
+            for (let i = 0; i < pulses.length; i++) {
+                const p = pulses[i];
+                if (dataX >= p.startTimeMs && dataX <= p.endTimeMs) {
+                    return p;
+                }
+            }
+            return null;
+        }
+
+        findSymbolAt(dataX) {
+            const syms = this.config.decodedSymbols;
+            if (!syms || syms.length === 0) return null;
+            for (let i = 0; i < syms.length; i++) {
+                const s = syms[i];
+                if (dataX >= s.startTimeMs && dataX <= s.endTimeMs) {
+                    return s;
+                }
+            }
+            return null;
         }
 
         initResizeObserver() {
@@ -149,11 +298,13 @@
             ctx.save();
             ctx.scale(dpr, dpr);
 
-            // Fixed, clean plot margins:
-            const plotLeft = 52;
+            const fs = this.getFontScale();
+
+            // Fixed, clean plot margins (expand slightly if font scale > 1.2):
+            const plotLeft = Math.round(52 * Math.max(1, (fs - 1) * 0.35 + 1));
             const plotRight = Math.max(plotLeft + 50, width - 16);
             const plotTop = 14;
-            const plotBottom = Math.max(plotTop + 30, height - 24);
+            const plotBottom = Math.max(plotTop + 30, height - Math.round(24 * Math.max(1, (fs - 1) * 0.4 + 1)));
             const plotWidth = plotRight - plotLeft;
             const plotHeight = plotBottom - plotTop;
 
@@ -178,9 +329,8 @@
             ctx.fillRect(plotLeft, plotTop, plotWidth, plotHeight);
 
             // 3. Grid Lines & Axis Ticks
-            // Y-Axis Ticks:
-            const yTicks = getNiceTicks(minY, maxY, Math.max(3, Math.floor(plotHeight / 36)));
-            ctx.font = '10px "Cascadia Mono", Consolas, monospace';
+            const yTicks = getNiceTicks(minY, maxY, Math.max(3, Math.floor(plotHeight / (36 * Math.max(0.85, fs * 0.85)))));
+            ctx.font = this.scaledFont(10);
             ctx.textAlign = 'right';
             ctx.textBaseline = 'middle';
 
@@ -201,8 +351,7 @@
                 ctx.fillText(formatNumber(tick, 0), plotLeft - 6, cy);
             }
 
-            // X-Axis Ticks:
-            const xTicks = getNiceTicks(minX, maxX, Math.max(3, Math.floor(plotWidth / 75)));
+            const xTicks = getNiceTicks(minX, maxX, Math.max(3, Math.floor(plotWidth / (75 * Math.max(0.85, fs * 0.85)))));
             ctx.textAlign = 'center';
             ctx.textBaseline = 'top';
 
@@ -223,25 +372,53 @@
                 ctx.fillText(formatNumber(tick, 3), cx, plotBottom + 5);
             }
 
-            // 4. Trigger Lines (if enabled)
+            // 4. Trigger & Hysteresis Lines (with interactive drag handles when enabled)
             if (this.config.showTriggerLines) {
+                const canDrag = !!this.config.canDragTriggerLines;
+                const trigPillH = Math.round(14 * fs);
+
+                // Shaded hysteresis band between High and Low trigger when both are visible
+                if (this.config.trigger !== null && this.config.trigger !== undefined &&
+                    this.config.lowTrigger !== null && this.config.lowTrigger !== undefined) {
+                    const cyHigh = Math.max(plotTop, Math.min(plotBottom, yToCanvas(this.config.trigger)));
+                    const cyLow = Math.max(plotTop, Math.min(plotBottom, yToCanvas(this.config.lowTrigger)));
+                    if (cyLow > cyHigh) {
+                        ctx.fillStyle = 'rgba(250, 173, 20, 0.045)';
+                        ctx.fillRect(plotLeft, cyHigh, plotWidth, cyLow - cyHigh);
+                    }
+                }
+
                 if (this.config.trigger !== null && this.config.trigger !== undefined) {
                     const trigVal = this.config.trigger;
                     if (trigVal >= minY && trigVal <= maxY) {
                         const cy = yToCanvas(trigVal);
+                        const isActive = this.hoveredInteractive === 'trigHigh' || this.draggingInteractive === 'trigHigh';
                         ctx.beginPath();
-                        ctx.strokeStyle = '#ff4d4f';
-                        ctx.lineWidth = 1.5;
+                        ctx.strokeStyle = isActive ? '#ff7875' : '#ff4d4f';
+                        ctx.lineWidth = isActive ? 2.4 : 1.5;
                         ctx.setLineDash([5, 3]);
                         ctx.moveTo(plotLeft, cy);
                         ctx.lineTo(plotRight, cy);
                         ctx.stroke();
 
-                        ctx.fillStyle = '#ff4d4f';
-                        ctx.font = 'bold 9px "Cascadia Mono", Consolas, monospace';
+                        const labelText = canDrag ? `⇅ Trig ${trigVal.toFixed(1)} dB` : `Trig ${trigVal.toFixed(1)} dB`;
+                        ctx.font = this.scaledFont(9, 'bold');
+                        const tw = ctx.measureText(labelText).width + Math.round(10 * fs);
+                        const pillY = Math.max(plotTop + 2, cy - trigPillH - 2);
+
+                        ctx.setLineDash([]);
+                        ctx.fillStyle = isActive ? 'rgba(255, 77, 79, 0.28)' : 'rgba(9, 14, 23, 0.88)';
+                        ctx.strokeStyle = '#ff4d4f';
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.roundRect(plotRight - tw - 4, pillY, tw, trigPillH, 3);
+                        ctx.fill();
+                        ctx.stroke();
+
+                        ctx.fillStyle = '#ff7875';
                         ctx.textAlign = 'right';
-                        ctx.textBaseline = 'bottom';
-                        ctx.fillText(`Trig ${trigVal.toFixed(1)} dB`, plotRight - 4, cy - 2);
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(labelText, plotRight - 4 - Math.round(5 * fs), pillY + trigPillH * 0.5);
                     }
                 }
 
@@ -249,13 +426,36 @@
                     const lowTrigVal = this.config.lowTrigger;
                     if (lowTrigVal >= minY && lowTrigVal <= maxY) {
                         const cy = yToCanvas(lowTrigVal);
+                        const isActive = this.hoveredInteractive === 'trigLow' || this.draggingInteractive === 'trigLow';
                         ctx.beginPath();
-                        ctx.strokeStyle = '#faad14';
-                        ctx.lineWidth = 1.2;
+                        ctx.strokeStyle = isActive ? '#ffd666' : '#faad14';
+                        ctx.lineWidth = isActive ? 2.2 : 1.2;
                         ctx.setLineDash([2, 2]);
                         ctx.moveTo(plotLeft, cy);
                         ctx.lineTo(plotRight, cy);
                         ctx.stroke();
+
+                        if (canDrag || isActive) {
+                            const hystVal = (this.config.trigger ?? lowTrigVal) - lowTrigVal;
+                            const labelText = `⇅ Low ${lowTrigVal.toFixed(1)} dB (Hyst ${hystVal.toFixed(1)} dB)`;
+                            ctx.font = this.scaledFont(9, 'bold');
+                            const tw = ctx.measureText(labelText).width + Math.round(10 * fs);
+                            const pillY = Math.min(plotBottom - trigPillH - 2, cy + 2);
+
+                            ctx.setLineDash([]);
+                            ctx.fillStyle = isActive ? 'rgba(250, 173, 20, 0.25)' : 'rgba(9, 14, 23, 0.85)';
+                            ctx.strokeStyle = '#faad14';
+                            ctx.lineWidth = 1;
+                            ctx.beginPath();
+                            ctx.roundRect(plotRight - tw - 4, pillY, tw, trigPillH, 3);
+                            ctx.fill();
+                            ctx.stroke();
+
+                            ctx.fillStyle = '#ffc53d';
+                            ctx.textAlign = 'right';
+                            ctx.textBaseline = 'middle';
+                            ctx.fillText(labelText, plotRight - 4 - Math.round(5 * fs), pillY + trigPillH * 0.5);
+                        }
                     }
                 }
             }
@@ -307,6 +507,14 @@
             }
 
             // 6. Secondary Signal (e.g. Sliced Digital Trace)
+            const hasBitAnnotations = !!(this.config.showProtocolAnnotations &&
+                ((this.config.decodedSymbols && this.config.decodedSymbols.length > 0) ||
+                 (this.config.pulses && this.config.pulses.length > 0)));
+            const hasPacketHeader = !!(this.config.decodedPacketSpans && this.config.decodedPacketSpans.length > 0);
+            const protocolTrackHeight = hasBitAnnotations
+                ? (hasPacketHeader ? Math.round(40 * fs) : Math.round(22 * fs))
+                : 0;
+
             if (this.secondaryData && this.secondaryData.length > 0) {
                 ctx.save();
                 ctx.beginPath();
@@ -336,22 +544,45 @@
                 ctx.stroke();
                 ctx.restore();
 
-                // Secondary Title Legend Pill
+                // Secondary Title Legend Pill (shifted below bit lane when protocol annotations are active)
                 if (this.config.secondaryTitle) {
+                    ctx.font = this.scaledFont(9, 'bold');
+                    const legW = Math.round(ctx.measureText(this.config.secondaryTitle).width + 16 * fs);
+                    const legH = Math.round(18 * fs);
+                    const legendY = hasBitAnnotations ? (plotTop + protocolTrackHeight + 4) : (plotTop + 4);
                     ctx.fillStyle = 'rgba(82, 196, 26, 0.15)';
                     ctx.strokeStyle = 'rgba(82, 196, 26, 0.5)';
                     ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.roundRect(plotRight - 124, plotTop + 4, 120, 18, 3);
+                    ctx.roundRect(plotRight - legW - 4, legendY, legW, legH, 3);
                     ctx.fill();
                     ctx.stroke();
 
                     ctx.fillStyle = '#52c41a';
-                    ctx.font = 'bold 9px "Cascadia Mono", Consolas, monospace';
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
-                    ctx.fillText(this.config.secondaryTitle, plotRight - 64, plotTop + 13);
+                    ctx.fillText(this.config.secondaryTitle, plotRight - 4 - legW * 0.5, legendY + legH * 0.5);
                 }
+            }
+
+            // 6b. Logic-Analyzer Protocol & Decoded Bit Annotation Lane + Slicer Pulse Width Callouts
+            if (hasBitAnnotations) {
+                this.renderProtocolAnnotations(ctx, this.plotBounds, minX, maxX, minY, maxY, xToCanvas, yToCanvas);
+            }
+
+            // 6c. User Waveform Region & Pin Annotations
+            if ((this.annotations && this.annotations.length > 0) || this.draftAnnotation) {
+                this.renderAnnotations(ctx, this.plotBounds, minX, maxX, minY, maxY, xToCanvas, yToCanvas);
+            }
+
+            // 6d. Edge-Snapping Bit Ruler & Clock Comb
+            if (this.activeRuler) {
+                this.renderRuler(ctx, this.plotBounds, minX, maxX, minY, maxY, xToCanvas, yToCanvas);
+            }
+
+            // 6e. Dual Time & Amplitude Cursors (T1/T2 & Y1/Y2)
+            if (this.config.areCursorsVisible) {
+                this.renderCursors(ctx, this.plotBounds, minX, maxX, minY, maxY, xToCanvas, yToCanvas, hasBitAnnotations);
             }
 
             // 7. Outer Plot Frame
@@ -360,7 +591,7 @@
             ctx.setLineDash([]);
             ctx.strokeRect(plotLeft, plotTop, plotWidth, plotHeight);
 
-            // 8. Crosshair Cursor (when hovering inside plot)
+            // 8. Crosshair Cursor & Rich Decoder Hover Tooltip
             if (this.hoverPos && !this.isSelecting && !this.isPanning &&
                 this.hoverPos.x >= plotLeft && this.hoverPos.x <= plotRight &&
                 this.hoverPos.y >= plotTop && this.hoverPos.y <= plotBottom) {
@@ -381,35 +612,93 @@
                 ctx.moveTo(hx, plotTop);
                 ctx.lineTo(hx, plotBottom);
                 ctx.stroke();
-                // Live Coordinate Tooltip Pill (only when not selecting a box)
-                if (!this.isSelecting) {
-                    const liveX = minX + ((hx - plotLeft) / plotWidth) * spanX;
-                    const liveY = minY + ((plotBottom - hy) / plotHeight) * spanY;
-                    const pillText = `X: ${formatNumber(liveX, 3)} | Y: ${liveY.toFixed(1)} dB`;
 
-                    ctx.font = '10px "Cascadia Mono", Consolas, monospace';
-                    const pillWidth = ctx.measureText(pillText).width + 12;
+                // Show magnetic edge-snap indicator when using Ruler or Cursors
+                const rawDataX = minX + ((hx - plotLeft) / plotWidth) * spanX;
+                const liveY = minY + ((plotBottom - hy) / plotHeight) * spanY;
+                if (this.config.activeTool === 'ruler' || this.config.areCursorsVisible) {
+                    const snap = this.snapToPulseEdge(rawDataX, 8, false);
+                    if (snap.snapped) {
+                        const sx = xToCanvas(snap.x);
+                        ctx.beginPath();
+                        ctx.strokeStyle = '#34d399';
+                        ctx.lineWidth = 1.5;
+                        ctx.setLineDash([4, 2]);
+                        ctx.moveTo(sx, plotTop);
+                        ctx.lineTo(sx, plotBottom);
+                        ctx.stroke();
+                    }
+                }
+
+                // Multi-line Rich Decoder & Pulse Tooltip Pill
+                if (!this.isSelecting && !this.draggingInteractive) {
+                    const lines = [];
+                    lines.push({
+                        text: `X: ${formatNumber(rawDataX, 3)} ms | Y: ${liveY.toFixed(1)} dB`,
+                        color: '#38bdf8'
+                    });
+
+                    const pulse = this.findPulseAt(rawDataX);
+                    if (pulse) {
+                        const durStr = pulse.durationUs >= 1000
+                            ? `${(pulse.durationUs / 1000).toFixed(2)} ms (${Math.round(pulse.durationUs)} µs)`
+                            : `${pulse.durationUs.toFixed(1)} µs`;
+                        lines.push({
+                            text: `Slicer: ${pulse.isHigh ? 'HIGH (1)' : 'LOW (0)'} • ${durStr}`,
+                            color: pulse.isHigh ? '#4ade80' : '#94a3b8'
+                        });
+                    }
+
+                    const sym = this.findSymbolAt(rawDataX);
+                    if (sym) {
+                        if (sym.kind === 2 || sym.kind === 3) {
+                            lines.push({
+                                text: `${sym.protocolName} (${sym.packetHex}) • Bit #${sym.bitIndex} = ${sym.label} [${Math.round(sym.firstPhaseUs)}/${Math.round(sym.secondPhaseUs)} µs]`,
+                                color: sym.kind === 3 ? '#6ee7b7' : '#7dd3fc'
+                            });
+                        } else {
+                            lines.push({
+                                text: `${sym.protocolName} (${sym.packetHex}) • ${sym.label} (${Math.round(sym.firstPhaseUs)} µs)`,
+                                color: '#fcd34d'
+                            });
+                        }
+                    }
+
+                    ctx.font = this.scaledFont(10);
+                    let maxTextW = 0;
+                    for (const l of lines) {
+                        const w = ctx.measureText(l.text).width;
+                        if (w > maxTextW) maxTextW = w;
+                    }
+
+                    const pillWidth = maxTextW + Math.round(14 * fs);
+                    const lineHeight = Math.round(14 * fs);
+                    const pillHeight = lines.length * lineHeight + Math.round(6 * fs);
                     let pillX = hx + 12;
-                    let pillY = hy - 18;
-                    if (pillX + pillWidth > plotRight) pillX = hx - pillWidth - 10;
-                    if (pillY < plotTop + 2) pillY = hy + 12;
+                    let pillY = hy - pillHeight - 6;
+                    if (pillX + pillWidth > plotRight) pillX = Math.max(plotLeft + 4, hx - pillWidth - 10);
+                    if (pillY < plotTop + protocolTrackHeight + 4) pillY = Math.min(plotBottom - pillHeight - 4, hy + 12);
 
-                    ctx.fillStyle = '#090e17';
-                    ctx.strokeStyle = '#38bdf8';
+                    ctx.setLineDash([]);
+                    ctx.fillStyle = 'rgba(9, 14, 23, 0.94)';
+                    ctx.strokeStyle = sym ? '#10b981' : '#38bdf8';
                     ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.roundRect(pillX, pillY, pillWidth, 18, 3);
+                    ctx.roundRect(pillX, pillY, pillWidth, pillHeight, 4);
                     ctx.fill();
                     ctx.stroke();
 
-                    ctx.fillStyle = '#38bdf8';
                     ctx.textAlign = 'left';
                     ctx.textBaseline = 'middle';
-                    ctx.fillText(pillText, pillX + 6, pillY + 9);
+                    for (let i = 0; i < lines.length; i++) {
+                        ctx.fillStyle = lines[i].color;
+                        ctx.fillText(lines[i].text, pillX + Math.round(7 * fs), pillY + Math.round(3 * fs) + (i + 0.5) * lineHeight);
+                    }
                 }
+                ctx.restore();
             }
 
-            // 7. Render Box Zoom Marquee directly on canvas (100% reliable)
+            // 9. Render Box Zoom Marquee directly on canvas
             if (this.isSelecting && this.selectionBox && this.selectionBox.width > 0 && this.selectionBox.height > 0) {
                 const sb = this.selectionBox;
                 ctx.save();
@@ -427,13 +716,604 @@
         }
 
         // ==========================================
-        // CANVAS INTERACTION (Box Zoom, Wheel, Pan)
+        // LOGIC-ANALYZER PROTOCOL & BIT ANNOTATION LANE
+        // ==========================================
+        renderProtocolAnnotations(ctx, b, minX, maxX, minY, maxY, xToCanvas, yToCanvas) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(b.left, b.top, b.width, b.height);
+            ctx.clip();
+
+            const fs = this.getFontScale();
+            const pulses = this.config.pulses || [];
+            const symbols = this.config.decodedSymbols || [];
+            const packetSpans = this.config.decodedPacketSpans || [];
+
+            const headerH = Math.round(15 * fs);
+            const symH = Math.round(19 * fs);
+            const symTop = packetSpans.length > 0 ? (b.top + headerH + 4) : (b.top + 2);
+            const trackHeight = packetSpans.length > 0 ? (headerH + symH + 6) : (symH + 4);
+
+            // 1. Slicer Pulse Width Callouts (µs) when zoomed in enough
+            if (pulses.length > 0 && this.secondaryData && this.secondaryData.length > 0) {
+                ctx.font = this.scaledFont(9);
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const pulsePillH = Math.round(14 * fs);
+
+                for (let i = 0; i < pulses.length; i++) {
+                    const p = pulses[i];
+                    if (p.endTimeMs < minX || p.startTimeMs > maxX) continue;
+
+                    const px1 = Math.max(b.left, xToCanvas(p.startTimeMs));
+                    const px2 = Math.min(b.right, xToCanvas(p.endTimeMs));
+                    const pw = px2 - px1;
+                    if (pw < 18) continue;
+
+                    const midX = (px1 + px2) * 0.5;
+                    const durText = p.durationUs >= 1000
+                        ? `${(p.durationUs / 1000).toFixed(2)}ms`
+                        : `${Math.round(p.durationUs)}µs`;
+
+                    const tw = ctx.measureText(durText).width + Math.round(8 * fs);
+                    if (tw > pw - 2) continue;
+
+                    // Position HIGH pulse duration pill near upper-mid slicer level, LOW pulse near lower slicer level
+                    const py = p.isHigh
+                        ? Math.max(b.top + trackHeight + pulsePillH, b.top + b.height * 0.36)
+                        : Math.min(b.bottom - pulsePillH, b.bottom - b.height * 0.16);
+
+                    ctx.setLineDash([]);
+                    ctx.fillStyle = p.isHigh ? 'rgba(6, 78, 59, 0.85)' : 'rgba(15, 23, 42, 0.85)';
+                    ctx.strokeStyle = p.isHigh ? 'rgba(74, 222, 128, 0.55)' : 'rgba(148, 163, 184, 0.4)';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.roundRect(midX - tw * 0.5, py - pulsePillH * 0.5, tw, pulsePillH, 3);
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.fillStyle = p.isHigh ? '#86efac' : '#cbd5e1';
+                    ctx.fillText(durText, midX, py);
+                }
+            }
+
+            // 2. Top Logic-Analyzer Track Backdrop
+            if (symbols.length > 0 || packetSpans.length > 0) {
+                ctx.fillStyle = 'rgba(8, 13, 22, 0.86)';
+                ctx.fillRect(b.left, b.top, b.width, trackHeight);
+                ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+                ctx.lineWidth = 1;
+                ctx.setLineDash([]);
+                ctx.beginPath();
+                ctx.moveTo(b.left, b.top + trackHeight);
+                ctx.lineTo(b.right, b.top + trackHeight);
+                ctx.stroke();
+            }
+
+            // 3. Tier 1: Packet Frame Header Banner (Protocol + Hex + BitCount)
+            const headerTop = b.top + 2;
+            for (let i = 0; i < packetSpans.length; i++) {
+                const pkt = packetSpans[i];
+                if (pkt.endTimeMs < minX || pkt.startTimeMs > maxX) continue;
+
+                const x1 = Math.max(b.left + 1, xToCanvas(pkt.startTimeMs));
+                const x2 = Math.min(b.right - 1, xToCanvas(pkt.endTimeMs));
+                const w = x2 - x1;
+                if (w < 6) continue;
+
+                ctx.setLineDash([]);
+                ctx.fillStyle = 'rgba(30, 41, 59, 0.92)';
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(x1, headerTop, w, headerH, 3);
+                ctx.fill();
+                ctx.stroke();
+
+                if (w >= 28) {
+                    ctx.font = this.scaledFont(9.5, 'bold');
+                    const fullHdr = `${pkt.protocolName}: ${pkt.hex} (${pkt.bitCount}b • T0=${Math.round(pkt.teShortUs)}µs)`;
+                    const medHdr = `${pkt.protocolName}: ${pkt.hex}`;
+                    let headerLabel = pkt.hex;
+                    if (ctx.measureText(fullHdr).width <= w - 8) {
+                        headerLabel = fullHdr;
+                    } else if (ctx.measureText(medHdr).width <= w - 8) {
+                        headerLabel = medHdr;
+                    }
+                    ctx.fillStyle = '#e0f2fe';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.rect(x1 + 2, headerTop, Math.max(0, w - 4), headerH);
+                    ctx.clip();
+                    ctx.fillText(headerLabel, (x1 + x2) * 0.5, headerTop + headerH * 0.5);
+                    ctx.restore();
+                }
+            }
+
+            // 4. Tier 2: Individual Decoded Symbol & Bit Cells (SYNC, PILOT, 0, 1, STOP)
+            for (let i = 0; i < symbols.length; i++) {
+                const sym = symbols[i];
+                if (sym.endTimeMs < minX || sym.startTimeMs > maxX) continue;
+
+                const rawX1 = xToCanvas(sym.startTimeMs);
+                const rawX2 = xToCanvas(sym.endTimeMs);
+                const x1 = Math.max(b.left, rawX1);
+                const x2 = Math.min(b.right, rawX2);
+                const bw = x2 - x1;
+                if (bw < 1.2) continue;
+
+                // Vertical bit boundary guide down through the slicer trace
+                const isNibbleStart = sym.bitIndex > 0 && (sym.bitIndex % 4 === 0);
+                if (rawX1 >= b.left && rawX1 <= b.right && (isNibbleStart || bw >= 12)) {
+                    ctx.beginPath();
+                    ctx.strokeStyle = isNibbleStart ? 'rgba(56, 189, 248, 0.30)' : 'rgba(148, 163, 184, 0.12)';
+                    ctx.lineWidth = isNibbleStart ? 1.2 : 0.8;
+                    ctx.setLineDash(isNibbleStart ? [3, 2] : [2, 3]);
+                    ctx.moveTo(rawX1, symTop + symH);
+                    ctx.lineTo(rawX1, b.bottom);
+                    ctx.stroke();
+                }
+
+                // Style by symbol kind: 0=Sync, 1=Pilot, 2=BitZero, 3=BitOne, 4=Stop
+                let bgFill = 'rgba(14, 165, 233, 0.25)';
+                let borderCol = '#0ea5e9';
+                let textCol = '#bae6fd';
+
+                if (sym.kind === 0) { // Sync
+                    bgFill = 'rgba(245, 158, 11, 0.22)';
+                    borderCol = '#f59e0b';
+                    textCol = '#fde68a';
+                } else if (sym.kind === 1 || sym.kind === 4) { // Pilot / Stop
+                    bgFill = 'rgba(168, 85, 247, 0.26)';
+                    borderCol = '#a855f7';
+                    textCol = '#e9d5ff';
+                } else if (sym.kind === 3) { // Bit '1'
+                    bgFill = 'rgba(16, 185, 129, 0.28)';
+                    borderCol = '#10b981';
+                    textCol = '#a7f3d0';
+                }
+
+                ctx.setLineDash([]);
+                ctx.fillStyle = bgFill;
+                ctx.strokeStyle = borderCol;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                if (bw >= 6) {
+                    ctx.roundRect(x1 + 0.4, symTop, Math.max(1, bw - 0.8), symH, 2.5);
+                } else {
+                    ctx.rect(x1, symTop, bw, symH);
+                }
+                ctx.fill();
+                if (bw >= 3) ctx.stroke();
+
+                // Adaptive text rendering inside the bit cell (auto-fits to scaled font width)
+                if (bw >= 6) {
+                    ctx.font = bw >= 16 * fs
+                        ? this.scaledFont(10, 'bold')
+                        : this.scaledFont(8.5, 'bold');
+
+                    let candidates = [sym.label];
+                    if (sym.kind === 0) {
+                        candidates = [`SYNC ${(sym.firstPhaseUs / 1000).toFixed(1)}ms`, 'SYNC', 'S'];
+                    } else if (sym.kind === 1) {
+                        candidates = ['PILOT', 'P'];
+                    } else if (sym.kind === 4) {
+                        candidates = ['STOP', 'S'];
+                    } else if (sym.kind === 2 || sym.kind === 3) {
+                        candidates = [
+                            `${sym.label} (#${sym.bitIndex}) ${Math.round(sym.firstPhaseUs)}/${Math.round(sym.secondPhaseUs)}µs`,
+                            `${sym.label} #${sym.bitIndex}`,
+                            sym.label
+                        ];
+                    }
+
+                    let cellText = null;
+                    for (let c = 0; c < candidates.length; c++) {
+                        if (ctx.measureText(candidates[c]).width <= bw - 3) {
+                            cellText = candidates[c];
+                            break;
+                        }
+                    }
+
+                    if (cellText !== null) {
+                        ctx.fillStyle = textCol;
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.rect(x1 + 1, symTop, Math.max(0, bw - 2), symH);
+                        ctx.clip();
+                        ctx.fillText(cellText, (x1 + x2) * 0.5, symTop + symH * 0.5 + 0.5);
+                        ctx.restore();
+                    }
+                }
+            }
+
+            ctx.restore();
+        }
+
+        // ==========================================
+        // DUAL TIME & AMPLITUDE CURSORS (T1/T2 & Y1/Y2)
+        // ==========================================
+        renderCursors(ctx, b, minX, maxX, minY, maxY, xToCanvas, yToCanvas, hasBitAnnotations) {
+            this.ensureCursorsInitialized();
+            const c = this.cursors;
+            if (c.t1 === null || c.t2 === null) return;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(b.left, b.top, b.width, b.height);
+            ctx.clip();
+
+            const fs = this.getFontScale();
+            const cx1 = xToCanvas(c.t1);
+            const cx2 = xToCanvas(c.t2);
+            const cy1 = c.y1 !== null ? yToCanvas(c.y1) : null;
+            const cy2 = c.y2 !== null ? yToCanvas(c.y2) : null;
+
+            // Shaded delta band between T1 and T2
+            const leftX = Math.max(b.left, Math.min(cx1, cx2));
+            const rightX = Math.min(b.right, Math.max(cx1, cx2));
+            if (rightX > leftX) {
+                ctx.fillStyle = 'rgba(34, 211, 238, 0.05)';
+                ctx.fillRect(leftX, b.top, rightX - leftX, b.height);
+            }
+
+            const hPillH = Math.round(14 * fs);
+            // Draw Y1 and Y2 horizontal amplitude cursors
+            const drawHCursor = (val, cy, label, color, isHovered) => {
+                if (cy === null || cy < b.top || cy > b.bottom) return;
+                ctx.beginPath();
+                ctx.strokeStyle = color;
+                ctx.lineWidth = isHovered ? 2.2 : 1.2;
+                ctx.setLineDash([4, 3]);
+                ctx.moveTo(b.left, cy);
+                ctx.lineTo(b.right, cy);
+                ctx.stroke();
+
+                ctx.setLineDash([]);
+                const tag = `${label}: ${val.toFixed(1)} dB`;
+                ctx.font = this.scaledFont(9, 'bold');
+                const tw = ctx.measureText(tag).width + Math.round(8 * fs);
+                const py = Math.max(b.top + 2, Math.min(b.bottom - hPillH - 1, cy - hPillH * 0.5));
+                ctx.fillStyle = '#090e17';
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(b.left + 4, py, tw, hPillH, 3);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = color;
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(tag, b.left + 4 + Math.round(4 * fs), py + hPillH * 0.5);
+            };
+
+            drawHCursor(c.y1, cy1, 'Y1', '#a78bfa', this.hoveredInteractive === 'y1' || this.draggingInteractive === 'y1');
+            drawHCursor(c.y2, cy2, 'Y2', '#fb923c', this.hoveredInteractive === 'y2' || this.draggingInteractive === 'y2');
+
+            // Draw T1 and T2 vertical time cursors
+            const hasPacketHeader = !!(this.config.decodedPacketSpans && this.config.decodedPacketSpans.length > 0);
+            const trackHeight = hasBitAnnotations
+                ? (hasPacketHeader ? Math.round(40 * fs) : Math.round(22 * fs))
+                : 0;
+            const flagTop = hasBitAnnotations ? (b.top + trackHeight + 3) : (b.top + 4);
+            const vPillH = Math.round(15 * fs);
+            const drawVCursor = (val, cx, label, color, isHovered) => {
+                if (cx < b.left || cx > b.right) return;
+                ctx.beginPath();
+                ctx.strokeStyle = color;
+                ctx.lineWidth = isHovered ? 2.4 : 1.6;
+                ctx.setLineDash([]);
+                ctx.moveTo(cx, b.top);
+                ctx.lineTo(cx, b.bottom);
+                ctx.stroke();
+
+                const tag = `${label}: ${val.toFixed(3)}ms`;
+                ctx.font = this.scaledFont(9, 'bold');
+                const tw = ctx.measureText(tag).width + Math.round(8 * fs);
+                const fx = Math.max(b.left + 2, Math.min(b.right - tw - 2, cx - tw * 0.5));
+                ctx.fillStyle = '#090e17';
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.roundRect(fx, flagTop, tw, vPillH, 3);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = color;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(tag, fx + tw * 0.5, flagTop + vPillH * 0.5);
+            };
+
+            drawVCursor(c.t1, cx1, 'T1', '#22d3ee', this.hoveredInteractive === 't1' || this.draggingInteractive === 't1');
+            drawVCursor(c.t2, cx2, 'T2', '#f472b6', this.hoveredInteractive === 't2' || this.draggingInteractive === 't2');
+
+            // Dual Cursor Readout HUD Box
+            const dtMs = Math.abs(c.t2 - c.t1);
+            const dtUs = dtMs * 1000.0;
+            const freqHz = dtMs > 1e-6 ? (1000.0 / dtMs) : 0;
+            const dyDb = (c.y2 !== null && c.y1 !== null) ? (c.y2 - c.y1) : 0;
+
+            const line1 = `┃┃ Δt: ${dtUs >= 1000 ? `${dtMs.toFixed(3)} ms (${Math.round(dtUs)} µs)` : `${dtUs.toFixed(1)} µs`} | 1/Δt: ${freqHz >= 1000 ? `${(freqHz / 1000).toFixed(2)} kHz` : `${Math.round(freqHz)} Hz`} (${Math.round(freqHz)} bps)`;
+            let line2 = `   ΔY: ${dyDb >= 0 ? '+' : ''}${dyDb.toFixed(1)} dB (${c.y1.toFixed(1)} → ${c.y2.toFixed(1)} dB)`;
+            if (this.config.nominalTeUs > 0) {
+                const teMult = dtUs / this.config.nominalTeUs;
+                line2 += ` | ${teMult.toFixed(2)}× T0`;
+            }
+            if (this.config.nominalBitPeriodUs > 0) {
+                const bitMult = dtUs / this.config.nominalBitPeriodUs;
+                line2 += ` (${bitMult.toFixed(2)} bits)`;
+            }
+
+            ctx.font = this.scaledFont(9.5);
+            const boxW = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + Math.round(14 * fs);
+            const boxH = Math.round(32 * fs);
+            const boxX = b.left + 8;
+            const boxY = Math.min(b.bottom - boxH - 6, flagTop + vPillH + 4);
+
+            ctx.fillStyle = 'rgba(9, 14, 23, 0.92)';
+            ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(boxX, boxY, boxW, boxH, 4);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#67e8f9';
+            ctx.fillText(line1, boxX + Math.round(7 * fs), boxY + boxH * 0.32);
+            ctx.fillStyle = '#f9a8d4';
+            ctx.fillText(line2, boxX + Math.round(7 * fs), boxY + boxH * 0.72);
+
+            ctx.restore();
+        }
+
+        // ==========================================
+        // EDGE-SNAPPING BIT RULER & CLOCK COMB
+        // ==========================================
+        renderRuler(ctx, b, minX, maxX, minY, maxY, xToCanvas, yToCanvas) {
+            const r = this.activeRuler;
+            if (!r) return;
+
+            const startX = Math.min(r.x1, r.x2);
+            const endX = Math.max(r.x1, r.x2);
+            const dtMs = endX - startX;
+            const dtUs = dtMs * 1000.0;
+            if (dtUs < 0.5) return;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(b.left, b.top, b.width, b.height);
+            ctx.clip();
+
+            const fs = this.getFontScale();
+            const cx1 = xToCanvas(startX);
+            const cx2 = xToCanvas(endX);
+            const cy = Math.max(b.top + Math.round(48 * fs), Math.min(b.bottom - 24, yToCanvas(r.y)));
+
+            // Determine Bit-Clock Comb period (either NominalBitPeriodUs, NominalTeUs, or auto-subdivision)
+            let combStepUs = 0;
+            let combUnitLabel = 'bits';
+            if (this.config.nominalBitPeriodUs > 0 && dtUs >= this.config.nominalBitPeriodUs * 1.2) {
+                combStepUs = this.config.nominalBitPeriodUs;
+                combUnitLabel = 'bits';
+            } else if (this.config.nominalTeUs > 0 && dtUs >= this.config.nominalTeUs * 1.2) {
+                combStepUs = this.config.nominalTeUs;
+                combUnitLabel = '×T0';
+            }
+
+            // Render repeating Bit-Clock Comb teeth across [startX, endX]
+            if (combStepUs > 0) {
+                const stepMs = combStepUs / 1000.0;
+                const maxTeeth = Math.min(96, Math.floor(dtMs / stepMs));
+                for (let k = 0; k <= maxTeeth; k++) {
+                    const tx = startX + k * stepMs;
+                    const tcx = xToCanvas(tx);
+                    if (tcx < b.left || tcx > b.right) continue;
+
+                    const nextTcx = xToCanvas(Math.min(endX, tx + stepMs));
+                    if (k < maxTeeth && (k % 2 === 0)) {
+                        ctx.fillStyle = 'rgba(52, 211, 153, 0.06)';
+                        ctx.fillRect(tcx, b.top, Math.max(1, nextTcx - tcx), b.height);
+                    }
+
+                    ctx.beginPath();
+                    ctx.strokeStyle = k === 0 ? '#34d399' : 'rgba(52, 211, 153, 0.45)';
+                    ctx.lineWidth = (k % 4 === 0) ? 1.4 : 0.9;
+                    ctx.setLineDash([3, 2]);
+                    ctx.moveTo(tcx, cy - 22);
+                    ctx.lineTo(tcx, b.bottom);
+                    ctx.stroke();
+
+                    if (k > 0 && (nextTcx - tcx) >= 16 * fs) {
+                        ctx.setLineDash([]);
+                        ctx.fillStyle = '#6ee7b7';
+                        ctx.font = this.scaledFont(8.5);
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'bottom';
+                        ctx.fillText(`#${k}`, (tcx + xToCanvas(tx - stepMs)) * 0.5, cy - 4);
+                    }
+                }
+            }
+
+            // Boundary vertical calipers at startX and endX
+            ctx.setLineDash([]);
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(cx1, cy - 16);
+            ctx.lineTo(cx1, cy + 16);
+            ctx.moveTo(cx2, cy - 16);
+            ctx.lineTo(cx2, cy + 16);
+            ctx.moveTo(cx1, cy);
+            ctx.lineTo(cx2, cy);
+            ctx.stroke();
+
+            // Arrowheads
+            if (cx2 - cx1 >= 14) {
+                ctx.fillStyle = '#34d399';
+                ctx.beginPath();
+                ctx.moveTo(cx1, cy);
+                ctx.lineTo(cx1 + 6, cy - 4);
+                ctx.lineTo(cx1 + 6, cy + 4);
+                ctx.closePath();
+                ctx.moveTo(cx2, cy);
+                ctx.lineTo(cx2 - 6, cy - 4);
+                ctx.lineTo(cx2 - 6, cy + 4);
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            // Ruler & Bit-Comb Readout Badge
+            const baud = dtUs > 0 ? Math.round(1_000_000 / dtUs) : 0;
+            let badgeText = `📏 ${dtUs >= 1000 ? `${dtMs.toFixed(3)} ms (${Math.round(dtUs)} µs)` : `${dtUs.toFixed(1)} µs`} | ${baud} bps`;
+            if (combStepUs > 0) {
+                const count = dtUs / combStepUs;
+                badgeText += ` | ${count.toFixed(2)} ${combUnitLabel}`;
+            }
+
+            ctx.font = this.scaledFont(9.5, 'bold');
+            const badgeH = Math.round(18 * fs);
+            const bw = ctx.measureText(badgeText).width + Math.round(12 * fs);
+            const midCx = Math.max(b.left + bw * 0.5 + 4, Math.min(b.right - bw * 0.5 - 4, (cx1 + cx2) * 0.5));
+            const by = Math.max(b.top + Math.round(44 * fs), cy - badgeH - 8);
+
+            ctx.fillStyle = 'rgba(6, 78, 59, 0.94)';
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.roundRect(midCx - bw * 0.5, by, bw, badgeH, 4);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#ecfdf5';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badgeText, midCx, by + badgeH * 0.5);
+
+            ctx.restore();
+        }
+
+        // ==========================================
+        // WAVEFORM REGION HIGHLIGHTS & PIN ANNOTATIONS
+        // ==========================================
+        renderAnnotations(ctx, b, minX, maxX, minY, maxY, xToCanvas, yToCanvas) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(b.left, b.top, b.width, b.height);
+            ctx.clip();
+
+            const fs = this.getFontScale();
+            const badgeH = Math.round(15 * fs);
+            const list = this.draftAnnotation
+                ? [...this.annotations, this.draftAnnotation]
+                : this.annotations;
+
+            for (let i = 0; i < list.length; i++) {
+                const ann = list[i];
+                ann.closeHitBox = null;
+                const x1 = Math.min(ann.x1, ann.x2);
+                const x2 = Math.max(ann.x1, ann.x2);
+                if (x2 < minX || x1 > maxX) continue;
+
+                const cx1 = Math.max(b.left, xToCanvas(x1));
+                const cx2 = Math.min(b.right, xToCanvas(x2));
+                const color = ann.color || '#38bdf8';
+
+                if (ann.isPin) {
+                    const px = xToCanvas(ann.x1);
+                    const py = Math.max(b.top + Math.round(45 * fs), Math.min(b.bottom - 18, yToCanvas(ann.y)));
+
+                    ctx.beginPath();
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1.5;
+                    ctx.setLineDash([3, 2]);
+                    ctx.moveTo(px, py);
+                    ctx.lineTo(px, b.bottom);
+                    ctx.stroke();
+
+                    ctx.setLineDash([]);
+                    ctx.fillStyle = color;
+                    ctx.beginPath();
+                    ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    const labelStr = `📌 ${ann.label} (${ann.x1.toFixed(2)}ms) ×`;
+                    ctx.font = this.scaledFont(9, 'bold');
+                    const tw = ctx.measureText(labelStr).width + Math.round(10 * fs);
+                    const lx = Math.max(b.left + 2, Math.min(b.right - tw - 2, px - tw * 0.5));
+                    const ly = py - badgeH - 5;
+
+                    ctx.fillStyle = 'rgba(9, 14, 23, 0.92)';
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1.2;
+                    ctx.beginPath();
+                    ctx.roundRect(lx, ly, tw, badgeH, 3);
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(labelStr, lx + Math.round(5 * fs), ly + badgeH * 0.5);
+                    ann.closeHitBox = { left: lx, right: lx + tw, top: ly, bottom: ly + badgeH };
+                } else {
+                    const spanW = Math.max(2, cx2 - cx1);
+                    ctx.setLineDash([]);
+                    ctx.fillStyle = color + '22';
+                    ctx.fillRect(cx1, b.top, spanW, b.height);
+
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1.5;
+                    ctx.beginPath();
+                    ctx.moveTo(cx1, b.top);
+                    ctx.lineTo(cx1, b.bottom);
+                    ctx.moveTo(cx2, b.top);
+                    ctx.lineTo(cx2, b.bottom);
+                    ctx.stroke();
+
+                    const durUs = Math.round((x2 - x1) * 1000);
+                    const labelStr = `${ann.label} (${durUs >= 1000 ? ((x2 - x1).toFixed(2) + 'ms') : (durUs + 'µs')})${ann.isDraft ? '' : ' ×'}`;
+                    ctx.font = this.scaledFont(9, 'bold');
+                    const tw = ctx.measureText(labelStr).width + Math.round(10 * fs);
+                    const lx = Math.max(b.left + 2, Math.min(b.right - tw - 2, (cx1 + cx2) * 0.5 - tw * 0.5));
+                    const ly = b.bottom - badgeH - 5 - (i % 2) * (badgeH + 3);
+
+                    ctx.fillStyle = 'rgba(9, 14, 23, 0.92)';
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1.2;
+                    ctx.beginPath();
+                    ctx.roundRect(lx, ly, tw, badgeH, 3);
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(labelStr, lx + Math.round(5 * fs), ly + badgeH * 0.5);
+                    if (!ann.isDraft) {
+                        ann.closeHitBox = { left: lx, right: lx + tw, top: ly, bottom: ly + badgeH };
+                    }
+                }
+            }
+
+            ctx.restore();
+        }
+
+        // ==========================================
+        // CANVAS INTERACTION (Box Zoom, Cursors, Ruler, Trigger Drag, Annotate, Pan)
         // ==========================================
         initCanvasEvents() {
             if (!this.canvas) return;
 
             let isSelecting = false;
             let isPanning = false;
+            let isDrawingRuler = false;
+            let isDrawingAnnotation = false;
             let startClientX = 0;
             let startClientY = 0;
             let startRelX = 0;
@@ -442,6 +1322,63 @@
             let origMaxX = 0;
             let origMinY = 0;
             let origMaxY = 0;
+
+            const canvasToDataX = (cx) => {
+                const b = this.plotBounds;
+                const clamped = Math.max(b.left, Math.min(b.right, cx));
+                return this.config.currentMinX + ((clamped - b.left) / b.width) * (this.config.currentMaxX - this.config.currentMinX);
+            };
+
+            const canvasToDataY = (cy) => {
+                const b = this.plotBounds;
+                const clamped = Math.max(b.top, Math.min(b.bottom, cy));
+                return this.config.currentMinY + ((b.bottom - clamped) / b.height) * (this.config.currentMaxY - this.config.currentMinY);
+            };
+
+            const xToCanvas = (x) => {
+                const b = this.plotBounds;
+                return b.left + ((x - this.config.currentMinX) / Math.max(1e-9, this.config.currentMaxX - this.config.currentMinX)) * b.width;
+            };
+
+            const yToCanvas = (y) => {
+                const b = this.plotBounds;
+                return b.bottom - ((y - this.config.currentMinY) / Math.max(1e-9, this.config.currentMaxY - this.config.currentMinY)) * b.height;
+            };
+
+            const hitTestInteractive = (cx, cy) => {
+                const b = this.plotBounds;
+                if (cx < b.left - 6 || cx > b.right + 6 || cy < b.top - 6 || cy > b.bottom + 6) return null;
+
+                // 1. Check Dual Cursors first when visible
+                if (this.config.areCursorsVisible && this.cursors.t1 !== null && this.cursors.t2 !== null) {
+                    const t1Px = xToCanvas(this.cursors.t1);
+                    if (Math.abs(cx - t1Px) <= 7) return 't1';
+                    const t2Px = xToCanvas(this.cursors.t2);
+                    if (Math.abs(cx - t2Px) <= 7) return 't2';
+                    if (this.cursors.y1 !== null) {
+                        const y1Px = yToCanvas(this.cursors.y1);
+                        if (Math.abs(cy - y1Px) <= 6) return 'y1';
+                    }
+                    if (this.cursors.y2 !== null) {
+                        const y2Px = yToCanvas(this.cursors.y2);
+                        if (Math.abs(cy - y2Px) <= 6) return 'y2';
+                    }
+                }
+
+                // 2. Check Trigger & Low Hysteresis Threshold lines when draggable
+                if (this.config.canDragTriggerLines && this.config.showTriggerLines) {
+                    if (this.config.trigger !== null && this.config.trigger !== undefined) {
+                        const trigPx = yToCanvas(this.config.trigger);
+                        if (Math.abs(cy - trigPx) <= 6) return 'trigHigh';
+                    }
+                    if (this.config.lowTrigger !== null && this.config.lowTrigger !== undefined) {
+                        const lowPx = yToCanvas(this.config.lowTrigger);
+                        if (Math.abs(cy - lowPx) <= 6) return 'trigLow';
+                    }
+                }
+
+                return null;
+            };
 
             // Shift / Escape key listener for shortcuts
             const onKeyDown = (e) => {
@@ -458,7 +1395,17 @@
                         if (this.boxBadge) this.boxBadge.style.display = 'none';
                         this.renderCanvas();
                     }
-                    if (this.config.isBoxZoomActive) {
+                    if (isDrawingRuler) {
+                        isDrawingRuler = false;
+                        this.activeRuler = null;
+                        this.renderCanvas();
+                    }
+                    if (isDrawingAnnotation) {
+                        isDrawingAnnotation = false;
+                        this.draftAnnotation = null;
+                        this.renderCanvas();
+                    }
+                    if (this.config.isBoxZoomActive || (this.config.activeTool && this.config.activeTool !== 'pan')) {
                         this.dotNet.invokeMethodAsync('CancelBoxZoom');
                     }
                 }
@@ -472,20 +1419,8 @@
             this.addEventListenerWithCleanup(window, 'keydown', onKeyDown);
             this.addEventListenerWithCleanup(window, 'keyup', onKeyUp);
 
-            const canvasToDataX = (cx) => {
-                const b = this.plotBounds;
-                const clamped = Math.max(b.left, Math.min(b.right, cx));
-                return this.config.currentMinX + ((clamped - b.left) / b.width) * (this.config.currentMaxX - this.config.currentMinX);
-            };
-
-            const canvasToDataY = (cy) => {
-                const b = this.plotBounds;
-                const clamped = Math.max(b.top, Math.min(b.bottom, cy));
-                return this.config.currentMinY + ((b.bottom - clamped) / b.height) * (this.config.currentMaxY - this.config.currentMinY);
-            };
-
             const onPointerDown = (e) => {
-                if (e.button !== 0) return; // Primary left button only
+                if (e.button !== 0) return;
 
                 const rect = this.canvas.getBoundingClientRect();
                 const b = this.plotBounds;
@@ -493,14 +1428,35 @@
                 const clientRelX = e.clientX - rect.left;
                 const clientRelY = e.clientY - rect.top;
 
-                // Clamp start point to plot bounds so dragging starting from margins works smoothly
+                // Check if user clicked an annotation badge to delete it
+                for (let i = this.annotations.length - 1; i >= 0; i--) {
+                    const hb = this.annotations[i].closeHitBox;
+                    if (hb && clientRelX >= hb.left && clientRelX <= hb.right && clientRelY >= hb.top && clientRelY <= hb.bottom) {
+                        e.preventDefault();
+                        this.annotations.splice(i, 1);
+                        this.renderCanvas();
+                        this.notifyDrawingsState();
+                        return;
+                    }
+                }
+
                 startRelX = Math.max(b.left, Math.min(b.right, clientRelX));
                 startRelY = Math.max(b.top, Math.min(b.bottom, clientRelY));
                 startClientX = e.clientX;
                 startClientY = e.clientY;
 
-                // Decide between Box Zoom vs Pan
-                const shouldBoxZoom = !!(this.config.isBoxZoomActive || e.shiftKey);
+                // Check if grabbing a cursor or trigger line
+                const hit = hitTestInteractive(clientRelX, clientRelY);
+                if (hit && !e.shiftKey && !this.config.isBoxZoomActive) {
+                    e.preventDefault();
+                    this.draggingInteractive = hit;
+                    try { this.canvas.setPointerCapture(e.pointerId); } catch { }
+                    this.renderCanvas();
+                    return;
+                }
+
+                const tool = this.config.activeTool || 'pan';
+                const shouldBoxZoom = !!(this.config.isBoxZoomActive || tool === 'boxZoom' || e.shiftKey);
 
                 if (shouldBoxZoom) {
                     e.preventDefault();
@@ -523,8 +1479,35 @@
                         this.boxBadge.style.display = 'block';
                     }
                     this.renderCanvas();
+                } else if (tool === 'ruler') {
+                    e.preventDefault();
+                    isDrawingRuler = true;
+                    const rawX = canvasToDataX(startRelX);
+                    const snapped = this.snapToPulseEdge(rawX, 10, e.altKey);
+                    const startY = canvasToDataY(startRelY);
+                    this.activeRuler = { x1: snapped.x, x2: snapped.x, y: startY };
+                    try { this.canvas.setPointerCapture(e.pointerId); } catch { }
+                    this.renderCanvas();
+                } else if (tool === 'annotate') {
+                    e.preventDefault();
+                    isDrawingAnnotation = true;
+                    const rawX = canvasToDataX(startRelX);
+                    const snapped = this.snapToPulseEdge(rawX, 8, e.altKey);
+                    const startY = canvasToDataY(startRelY);
+                    this.draftAnnotation = {
+                        id: this.nextAnnotationId++,
+                        x1: snapped.x,
+                        x2: snapped.x,
+                        y: startY,
+                        label: this.config.annotationLabel || 'Note',
+                        color: this.config.annotationColor || '#38bdf8',
+                        isPin: false,
+                        isDraft: true
+                    };
+                    try { this.canvas.setPointerCapture(e.pointerId); } catch { }
+                    this.renderCanvas();
                 } else {
-                    // Panning mode (left drag without shift)
+                    // Default Panning mode
                     e.preventDefault();
                     isPanning = true;
                     this.isPanning = true;
@@ -543,6 +1526,49 @@
                 const curCanvasX = e.clientX - rect.left;
                 const curCanvasY = e.clientY - rect.top;
                 this.hoverPos = { x: curCanvasX, y: curCanvasY };
+
+                if (this.draggingInteractive) {
+                    e.preventDefault();
+                    const mode = this.draggingInteractive;
+                    if (mode === 't1' || mode === 't2') {
+                        const rawX = canvasToDataX(curCanvasX);
+                        const snapped = this.snapToPulseEdge(rawX, 8, e.altKey);
+                        this.cursors[mode] = Number(snapped.x.toFixed(4));
+                    } else if (mode === 'y1' || mode === 'y2') {
+                        const rawY = canvasToDataY(curCanvasY);
+                        this.cursors[mode] = Number(rawY.toFixed(1));
+                    } else if (mode === 'trigHigh') {
+                        const rawY = Math.max(0, Math.min(100, canvasToDataY(curCanvasY)));
+                        const curHyst = Math.max(0.5, (this.config.trigger ?? 35) - (this.config.lowTrigger ?? 32));
+                        this.config.trigger = Number(rawY.toFixed(1));
+                        this.config.lowTrigger = Number((this.config.trigger - curHyst).toFixed(1));
+                    } else if (mode === 'trigLow') {
+                        const highDb = this.config.trigger ?? 35;
+                        const rawLow = Math.max(highDb - 20.0, Math.min(highDb - 0.5, canvasToDataY(curCanvasY)));
+                        this.config.lowTrigger = Number(rawLow.toFixed(1));
+                    }
+                    this.renderCanvas();
+                    return;
+                }
+
+                if (isDrawingRuler && this.activeRuler) {
+                    e.preventDefault();
+                    const rawX = canvasToDataX(curCanvasX);
+                    const snapped = this.snapToPulseEdge(rawX, 10, e.altKey);
+                    this.activeRuler.x2 = snapped.x;
+                    this.activeRuler.y = canvasToDataY(curCanvasY);
+                    this.renderCanvas();
+                    return;
+                }
+
+                if (isDrawingAnnotation && this.draftAnnotation) {
+                    e.preventDefault();
+                    const rawX = canvasToDataX(curCanvasX);
+                    const snapped = this.snapToPulseEdge(rawX, 8, e.altKey);
+                    this.draftAnnotation.x2 = snapped.x;
+                    this.renderCanvas();
+                    return;
+                }
 
                 if (isSelecting) {
                     e.preventDefault();
@@ -599,11 +1625,69 @@
                     this.renderCanvas();
                     this.syncDom();
                 } else {
+                    const hit = hitTestInteractive(curCanvasX, curCanvasY);
+                    this.hoveredInteractive = hit;
+                    if (this.canvas) {
+                        if (hit === 't1' || hit === 't2') {
+                            this.canvas.style.cursor = 'ew-resize';
+                        } else if (hit === 'y1' || hit === 'y2' || hit === 'trigHigh' || hit === 'trigLow') {
+                            this.canvas.style.cursor = 'ns-resize';
+                        } else if (this.config.activeTool === 'ruler' || this.config.activeTool === 'annotate' || this.config.isBoxZoomActive) {
+                            this.canvas.style.cursor = 'crosshair';
+                        } else {
+                            this.canvas.style.cursor = '';
+                        }
+                    }
                     this.renderCanvas();
                 }
             };
 
             const onPointerUp = (e) => {
+                if (this.draggingInteractive) {
+                    const dragged = this.draggingInteractive;
+                    this.draggingInteractive = null;
+                    try { this.canvas.releasePointerCapture(e.pointerId); } catch { }
+                    this.renderCanvas();
+
+                    if ((dragged === 'trigHigh' || dragged === 'trigLow') && this.dotNet) {
+                        const highDb = Number((this.config.trigger ?? 35).toFixed(1));
+                        const lowDb = Number((this.config.lowTrigger ?? (highDb - 3)).toFixed(1));
+                        const hystDb = Math.max(0.5, Number((highDb - lowDb).toFixed(1)));
+                        this.dotNet.invokeMethodAsync('ApplyTriggerLevels', highDb, hystDb);
+                    }
+                    return;
+                }
+
+                if (isDrawingRuler) {
+                    isDrawingRuler = false;
+                    try { this.canvas.releasePointerCapture(e.pointerId); } catch { }
+                    if (this.activeRuler && Math.abs(this.activeRuler.x2 - this.activeRuler.x1) < 1e-5) {
+                        this.activeRuler = null;
+                    }
+                    this.renderCanvas();
+                    this.notifyDrawingsState();
+                    return;
+                }
+
+                if (isDrawingAnnotation) {
+                    isDrawingAnnotation = false;
+                    try { this.canvas.releasePointerCapture(e.pointerId); } catch { }
+                    if (this.draftAnnotation) {
+                        const rect = this.canvas.getBoundingClientRect();
+                        const endRelX = e.clientX - rect.left;
+                        const isPinClick = Math.abs(endRelX - startRelX) < 5;
+                        this.draftAnnotation.isPin = isPinClick;
+                        this.draftAnnotation.isDraft = false;
+                        this.draftAnnotation.label = this.config.annotationLabel || 'Note';
+                        this.draftAnnotation.color = this.config.annotationColor || '#38bdf8';
+                        this.annotations.push(this.draftAnnotation);
+                        this.draftAnnotation = null;
+                        this.renderCanvas();
+                        this.notifyDrawingsState();
+                    }
+                    return;
+                }
+
                 if (isSelecting) {
                     isSelecting = false;
                     this.isSelecting = false;
@@ -659,7 +1743,8 @@
 
             const onPointerLeave = () => {
                 this.hoverPos = null;
-                if (!isSelecting && !isPanning) {
+                this.hoveredInteractive = null;
+                if (!isSelecting && !isPanning && !this.draggingInteractive) {
                     this.renderCanvas();
                 }
             };
@@ -1003,15 +2088,16 @@
             }
 
             // Sync Box Zoom active cursor classes
+            const isCrosshairTool = !!(this.config.isBoxZoomActive || this.config.activeTool === 'ruler' || this.config.activeTool === 'annotate');
             if (this.chartWrapper) {
-                if (this.config.isBoxZoomActive) {
+                if (isCrosshairTool) {
                     this.chartWrapper.classList.add('dso-box-zoom-active');
                 } else {
                     this.chartWrapper.classList.remove('dso-box-zoom-active');
                 }
             }
             if (this.canvas) {
-                if (this.config.isBoxZoomActive) {
+                if (isCrosshairTool) {
                     this.canvas.classList.add('dso-box-zoom-active');
                 } else {
                     this.canvas.classList.remove('dso-box-zoom-active');
@@ -1054,6 +2140,30 @@
             const handler = instances.get(containerEl);
             if (handler) {
                 handler.update(newConfig, signalData, secondaryData);
+            }
+        },
+
+        clearDrawings: function (containerEl) {
+            if (!containerEl) return;
+            const handler = instances.get(containerEl);
+            if (handler) {
+                handler.clearDrawings();
+            }
+        },
+
+        clearAnnotations: function (containerEl) {
+            if (!containerEl) return;
+            const handler = instances.get(containerEl);
+            if (handler) {
+                handler.clearAnnotations();
+            }
+        },
+
+        clearRuler: function (containerEl) {
+            if (!containerEl) return;
+            const handler = instances.get(containerEl);
+            if (handler) {
+                handler.clearRuler();
             }
         },
 
