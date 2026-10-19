@@ -1,0 +1,422 @@
+/* Base Decoder Panel Layout */
+.dso-decoder-panel {
+    box-sizing: border-box;
+    margin-bottom: 0;
+}
+
+/* Dropdown Filter Menu & Backdrop */
+.dso-dropdown-backdrop {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 40;
+    background: transparent;
+}
+
+.dso-filter-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    min-width: 210px;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.5rem;
+    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.6), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
+    z-index: 50;
+}
+
+.dso-filter-item {
+    display: flex;
+    align-items: center;
+    padding: 0.25rem 0.4rem;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    color: #e2e8f0;
+    user-select: none;
+    transition: background 0.12s ease;
+}
+
+.dso-filter-item:hover {
+    background: #27354a;
+}
+
+.dso-filter-item input[type="checkbox"] {
+    accent-color: #38bdf8;
+    cursor: pointer;
+    width: 14px;
+    height: 14px;
+}
+
+/* History Table View (Bottom / Wide View) */
+.dso-history-table-container {
+    max-height: 360px;
+    overflow-y: auto;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f141c;
+}
+
+.dso-history-table-container::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+.dso-history-table-container::-webkit-scrollbar-track {
+    background: #0f141c;
+}
+
+.dso-history-table-container::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 3px;
+}
+
+.dso-history-table-container::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}
+
+.dso-history-table-container thead th {
+    position: sticky;
+    top: 0;
+    background: #161f2c;
+    z-index: 2;
+    box-shadow: 0 1px 0 #334155;
+}
+
+.dso-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+}
+
+.dso-table th {
+    text-align: left;
+    padding: 0.45rem 0.6rem;
+    border-bottom: 1px solid #334155;
+    color: #94a3b8;
+    font-weight: 600;
+}
+
+.dso-table td {
+    padding: 0.45rem 0.6rem;
+    border-bottom: 1px solid #1e293b;
+    vertical-align: middle;
+}
+
+/* History Cards View (Sidebar & Mobile Layout) */
+.dso-history-cards-container {
+    display: none;
+    flex-direction: column;
+    gap: 0.6rem;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f141c;
+}
+
+.dso-history-cards-container::-webkit-scrollbar {
+    width: 6px;
+}
+
+.dso-history-cards-container::-webkit-scrollbar-track {
+    background: #0f141c;
+}
+
+.dso-history-cards-container::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 3px;
+}
+
+.dso-history-cards-container::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}
+
+/* Narrow (Right Sidebar) Mode Switching */
+.dso-decoder-narrow .dso-history-table-container {
+    display: none;
+}
+
+.dso-decoder-narrow .dso-history-cards-container {
+    display: flex;
+    max-height: calc(100vh - 180px);
+}
+
+.dso-decoder-narrow .dso-decoder-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+}
+
+.dso-decoder-narrow .dso-decoder-live-stats {
+    display: block;
+    width: 100%;
+    font-size: 0.72rem !important;
+    line-height: 1.35;
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 4px;
+    padding: 0.25rem 0.45rem;
+}
+
+.dso-decoder-narrow .dso-decoder-empty-state {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    padding: 1.5rem 1rem !important;
+}
+
+/* Packet Cards */
+.dso-packet-card {
+    background: #0f172a;
+    border: 1px solid #293548;
+    border-radius: 6px;
+    padding: 0.55rem 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    transition: border-color 0.15s ease;
+}
+
+.dso-packet-card:hover {
+    border-color: #38bdf8;
+}
+
+.dso-packet-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.dso-packet-meta-pill {
+    font-size: 0.72rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    color: #cbd5e1;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    padding: 0.1rem 0.4rem;
+    font-weight: 600;
+}
+
+.dso-packet-time {
+    font-size: 0.73rem;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.dso-packet-binary-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+    background: #090e17;
+    border: 1px solid #1e293b;
+    border-radius: 4px;
+    padding: 0.25rem 0.45rem;
+}
+
+.dso-packet-binary {
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    word-break: break-all;
+    line-height: 1.3;
+    flex: 1;
+}
+
+.dso-packet-bits {
+    font-size: 0.7rem;
+    color: #38bdf8;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.dso-packet-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem 0.65rem;
+    font-size: 0.72rem;
+    color: #94a3b8;
+}
+
+.dso-packet-metrics strong {
+    color: #e2e8f0;
+    font-weight: 600;
+}
+
+.dso-packet-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    padding-top: 0.2rem;
+    border-top: 1px solid #1e293b;
+}
+
+.dso-packet-actions .btn {
+    font-size: 0.72rem;
+    padding: 0.1rem 0.45rem;
+}
+
+/* Collapsed Protocol Decoder Styles (Both Orientations) */
+.dso-decoder-collapsed-rail {
+    width: 42px;
+    padding: 0.65rem 0.25rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
+    cursor: pointer;
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    box-sizing: border-box;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-decoder-collapsed-rail:hover {
+    background: #1e293b;
+    border-color: #38bdf8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
+}
+
+.dso-rail-expand-btn {
+    font-size: 0.75rem;
+    line-height: 1;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+
+.dso-rail-badge {
+    font-size: 0.7rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    padding: 0.15rem 0.35rem;
+    flex-shrink: 0;
+}
+
+.dso-rail-vertical-label {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #94a3b8;
+    text-transform: uppercase;
+    white-space: nowrap;
+    margin-top: 0.5rem;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    transition: color 0.15s ease;
+}
+
+.dso-decoder-collapsed-rail:hover .dso-rail-vertical-label {
+    color: #38bdf8;
+}
+
+/* Horizontal Collapsed Bar (Bottom View & Mobile Fallback) */
+.dso-decoder-collapsed-bar {
+    padding: 0.45rem 0.85rem;
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    margin-bottom: 0.5rem;
+}
+
+.dso-decoder-collapsed-bar:hover {
+    background: #1e293b;
+    border-color: #38bdf8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.15);
+}
+
+.dso-decoder-collapsed-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    font-size: 0.84rem;
+    color: #cbd5e1;
+}
+
+.dso-decoder-collapsed-header .fw-bold {
+    color: #f8fafc;
+}
+
+/* Header Collapse & Layout Toggle Buttons */
+.dso-collapse-pane-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.72rem;
+    padding: 0.15rem 0.45rem;
+    transition: all 0.15s ease;
+}
+
+.dso-collapse-pane-btn:hover {
+    color: #38bdf8;
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.1);
+}
+
+.dso-layout-toggle-btn {
+    white-space: nowrap;
+}
+
+/* Responsive Media Queries */
+@media (max-width: 991.98px) {
+    .dso-layout-toggle-btn {
+        display: none !important;
+    }
+
+    .dso-decoder-narrow .dso-history-cards-container {
+        max-height: 440px;
+    }
+}
+
+@media (max-width: 768px) {
+    .dso-history-table-container {
+        display: none;
+    }
+
+    .dso-history-cards-container {
+        display: flex;
+        max-height: 440px;
+    }
+
+    .dso-decoder-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.45rem;
+    }
+
+    .dso-decoder-live-stats {
+        display: block;
+        width: 100%;
+        font-size: 0.72rem !important;
+        line-height: 1.35;
+        background: #0f172a;
+        border: 1px solid #1e293b;
+        border-radius: 4px;
+        padding: 0.25rem 0.45rem;
+    }
+}

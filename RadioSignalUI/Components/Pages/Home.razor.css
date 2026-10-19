@@ -1,0 +1,540 @@
+/* Workbench Shell & Topbar */
+.dso-workbench {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding-bottom: 0.5rem;
+}
+
+.dso-topbar {
+    position: sticky;
+    top: 0.5rem;
+    z-index: 30;
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.dso-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.dso-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.15rem;
+    letter-spacing: 0.02em;
+}
+
+.dso-telemetry-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
+    font-size: 0.82rem;
+    color: #94a3b8;
+}
+
+.dso-telemetry-strip strong {
+    color: #f1f5f9;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+}
+
+/* Workspace Grid & Columns */
+.dso-workspace-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    min-width: 0;
+}
+
+.dso-main-column {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    flex: 1;
+    min-width: 0;
+}
+
+.dso-main-column > .dso-grid-3 {
+    margin-bottom: 0.5rem;
+}
+
+.dso-decoder-column {
+    min-width: 0;
+}
+
+.dso-workspace-body.dso-dock-bottom .dso-decoder-column.dso-decoder-column-collapsed {
+    margin-top: 0.5rem;
+}
+
+/* Dock-Right Layout (Desktop) */
+@media (min-width: 992px) {
+    .dso-workspace-body.dso-dock-right {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 12px var(--dso-decoder-right-width, 380px);
+        align-items: stretch;
+        gap: 0;
+        margin-bottom: 0;
+        transition: none;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-main-column {
+        min-height: calc(100vh - var(--dso-topbar-height, 54px) - 2rem);
+        min-height: calc(100dvh - var(--dso-topbar-height, 54px) - 2rem);
+        display: flex;
+        flex-direction: column;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-envelope-panel {
+        flex: 1 1 0%;
+        display: flex;
+        flex-direction: column;
+        min-height: 290px;
+        margin-bottom: 0;
+    }
+
+    .dso-workspace-body.dso-dock-right.dso-decoder-collapsed {
+        grid-template-columns: minmax(0, 1fr) 42px;
+        column-gap: 0.65rem;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-splitter-v-sidebar {
+        position: sticky;
+        top: calc(0.5rem + var(--dso-topbar-height, 54px) + 0.65rem);
+        height: calc(100vh - var(--dso-topbar-height, 54px) - 2rem);
+        height: calc(100dvh - var(--dso-topbar-height, 54px) - 2rem);
+        min-height: 250px;
+        margin: 0;
+        width: 12px;
+    }
+
+    .dso-workspace-body.dso-dock-right .dso-decoder-column {
+        position: sticky;
+        top: calc(0.5rem + var(--dso-topbar-height, 54px) + 0.65rem);
+        height: calc(100vh - var(--dso-topbar-height, 54px) - 2rem);
+        height: calc(100dvh - var(--dso-topbar-height, 54px) - 2rem);
+        min-height: 250px;
+        display: flex;
+        flex-direction: column;
+        transition: width 0.2s ease;
+    }
+
+    .dso-workspace-body.dso-dock-right.dso-decoder-collapsed .dso-decoder-column {
+        width: 42px;
+        min-width: 42px;
+    }
+
+    .dso-workspace-body.dso-dock-right.dso-decoder-collapsed ::deep .dso-decoder-collapsed-rail {
+        height: 100%;
+        min-height: 250px;
+    }
+
+    .dso-workspace-body.dso-dock-right ::deep .dso-decoder-panel {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        margin-bottom: 0;
+    }
+
+    .dso-workspace-body.dso-dock-right ::deep .dso-decoder-narrow .dso-history-cards-container {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+        overflow-y: auto;
+    }
+
+    .dso-workspace-body.dso-dock-right ::deep .dso-decoder-narrow .dso-decoder-empty-state {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        text-align: center;
+        padding: 1.5rem 1rem !important;
+    }
+}
+
+.dso-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 0.85rem;
+}
+
+.dso-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+    gap: 0.85rem;
+}
+
+/* Spectrum Row Section, Splitter & Resizing */
+.dso-spectrum-section {
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    transition: all 0.2s ease;
+}
+
+.dso-spectrum-section:not(.dso-section-collapsed) {
+    min-height: 290px;
+}
+
+.dso-spectrum-section.dso-section-collapsed {
+    padding-bottom: 0.65rem;
+    margin-bottom: 0.5rem;
+}
+
+.dso-spectrum-header {
+    margin-bottom: 0;
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.dso-spectrum-section:not(.dso-section-collapsed) .dso-spectrum-header {
+    margin-bottom: 0.5rem;
+    border-bottom: 1px solid #293548;
+    padding-bottom: 0.35rem;
+}
+
+.dso-spectrum-split {
+    display: flex;
+    align-items: stretch;
+    width: 100%;
+    position: relative;
+    min-width: 0;
+    min-height: 235px;
+    gap: 0;
+}
+
+.dso-spectrum-left,
+.dso-spectrum-right {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* Vertical Splitters */
+.dso-splitter-v {
+    width: 12px;
+    cursor: col-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    user-select: none;
+    touch-action: none;
+    margin: 0 2px;
+    z-index: 10;
+    transition: background-color 0.15s ease;
+    border-radius: 4px;
+}
+
+.dso-splitter-v:hover,
+.dso-splitter-v:active {
+    background: rgba(56, 189, 248, 0.2);
+}
+
+.dso-splitter-handle {
+    width: 4px;
+    height: 36px;
+    border-radius: 2px;
+    background: #334155;
+    transition: background 0.15s ease, height 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-splitter-v:hover .dso-splitter-handle,
+.dso-splitter-v:active .dso-splitter-handle {
+    background: #38bdf8;
+    height: 48px;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+}
+
+/* Horizontal Splitters */
+.dso-splitter-h {
+    height: 10px;
+    cursor: row-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    user-select: none;
+    touch-action: none;
+    margin: 0;
+    z-index: 10;
+    transition: background-color 0.15s ease;
+    border-radius: 4px;
+}
+
+.dso-splitter-h:hover,
+.dso-splitter-h:active {
+    background: rgba(56, 189, 248, 0.2);
+}
+
+.dso-splitter-h .dso-splitter-handle {
+    height: 4px;
+    width: 36px;
+    border-radius: 2px;
+    background: #334155;
+    transition: background 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-splitter-h:hover .dso-splitter-handle,
+.dso-splitter-h:active .dso-splitter-handle {
+    background: #38bdf8;
+    width: 48px;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+}
+
+/* Snap to Fit (Viewport-anchored bottom mode) */
+.dso-workbench.dso-snap-fit {
+    height: calc(100vh - 1rem);
+    height: calc(100dvh - 1rem);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.dso-workbench.dso-snap-fit .dso-topbar {
+    position: relative;
+    top: 0;
+    flex-shrink: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-main-column {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-grid-3 {
+    flex: 0 0 auto;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-spectrum-section {
+    flex: 0 0 auto;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-envelope-panel {
+    flex: 1 1 0%;
+    min-height: 200px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-decoder-column {
+    flex: 0 0 var(--dso-decoder-bottom-height, 260px);
+    min-height: 200px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom .dso-decoder-column.dso-decoder-column-collapsed {
+    flex: 0 0 auto;
+    min-height: auto;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom ::deep .dso-decoder-panel {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+}
+
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom ::deep .dso-decoder-wide .dso-history-table-container {
+    flex: 1 1 0%;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+}
+
+/* Envelope Oscilloscope Panel */
+.dso-envelope-panel {
+    display: flex;
+    flex-direction: column;
+    transition: all 0.2s ease;
+    min-height: 290px;
+}
+
+/* Floating Toast Notification Popup */
+.dso-toast-container {
+    position: fixed;
+    top: 1.25rem;
+    right: 1.5rem;
+    z-index: 9999;
+    max-width: 480px;
+    pointer-events: none;
+}
+
+.dso-toast {
+    pointer-events: auto;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.85rem;
+    background: #1e293b;
+    border: 1px solid #38bdf8;
+    border-radius: 8px;
+    padding: 0.7rem 1rem 0.8rem 1rem;
+    color: #f8fafc;
+    font-size: 0.84rem;
+    box-shadow: 0 12px 28px -4px rgba(0, 0, 0, 0.7), 0 0 15px rgba(56, 189, 248, 0.25);
+    animation: dso-toast-slide-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dso-toast-content {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.dso-toast-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(56, 189, 248, 0.2);
+    color: #38bdf8;
+    font-size: 0.8rem;
+    font-weight: 700;
+    font-style: normal;
+    flex-shrink: 0;
+}
+
+.dso-toast-message {
+    color: #e2e8f0;
+    line-height: 1.35;
+    word-break: break-word;
+}
+
+.dso-toast-close {
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    cursor: pointer;
+    padding: 0.2rem 0.35rem;
+    margin-left: 0.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.9rem;
+    line-height: 1;
+    border-radius: 4px;
+    transition: color 0.15s ease, background-color 0.15s ease;
+    flex-shrink: 0;
+}
+
+.dso-toast-close:hover {
+    color: #f8fafc;
+    background-color: rgba(255, 255, 255, 0.1);
+}
+
+.dso-toast-progress {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    height: 3px;
+    width: 100%;
+    background: linear-gradient(90deg, #38bdf8, #818cf8);
+    animation: dso-toast-shrink 4s linear forwards;
+}
+
+@keyframes dso-toast-slide-in {
+    from {
+        opacity: 0;
+        transform: translateY(-10px) scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes dso-toast-shrink {
+    from {
+        width: 100%;
+    }
+    to {
+        width: 0%;
+    }
+}
+
+.dso-collapse-toggle-top-btn {
+    font-size: 0.74rem;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+
+/* Responsive Overrides */
+@media (max-width: 768px) {
+    .dso-spectrum-split {
+        flex-direction: column;
+        gap: 0.85rem;
+    }
+
+    .dso-spectrum-left,
+    .dso-spectrum-right {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+    }
+
+    .dso-splitter-v {
+        display: none !important;
+    }
+}
+
+@media (max-width: 576px) {
+    .dso-toast-container {
+        top: 0.75rem;
+        left: 0.75rem;
+        right: 0.75rem;
+        max-width: none;
+    }
+
+    .dso-topbar {
+        padding: 0.5rem 0.75rem;
+    }
+
+    .dso-brand {
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+}
