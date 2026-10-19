@@ -55,6 +55,7 @@
 }
 
 .dso-chart-subtitle {
+    margin-left: 0.5rem;
     font-size: 0.78rem;
     color: #94a3b8;
     font-family: 'Cascadia Mono', 'Consolas', monospace;
