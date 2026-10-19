@@ -231,8 +231,8 @@
             <div class="dso-form-row">
                 <label>Rec Mode:</label>
                 <select class="dso-input" style="flex: 1;" @bind="_recordingMode" disabled="@radio.Recorder.IsRecording">
-                    <option value="@CaptureRecordingMode.FullRaw">Full Raw (8 MSPS / 16 MB/s)</option>
-                    <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~1 MB/s)</option>
+                    <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
+                    <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
                 </select>
             </div>
 
@@ -451,6 +451,33 @@
 
     // Dynamic boundary constraints & validation limits
     private double ActiveSampleRate => Math.Clamp(SampRate, MinSampleRateMSPS, MaxSampleRateMSPS);
+    private string RawRecordingDataRateEstimate =>
+        FormatDataRate(ActiveSampleRate * 1_000_000.0 * 2.0);
+    private string FilteredRecordingDataRateEstimate =>
+        FormatDataRate(radio.DsoSettings.EffectiveDecimatedSampleRateKHz * 1000.0 * 2.0);
+
+    private static string FormatDataRate(double bytesPerSec)
+    {
+        if (bytesPerSec <= 0)
+            return "0 B/s";
+
+        if (bytesPerSec >= 1_000_000.0)
+        {
+            double mb = Math.Round(bytesPerSec / 1_000_000.0, 2);
+            return $"{mb.ToString("0.##")} MB/s";
+        }
+
+        if (bytesPerSec >= 1_000.0)
+        {
+            double kb = Math.Round(bytesPerSec / 1_000.0, 2);
+            if (kb >= 1000.0)
+                return "1 MB/s";
+            return $"{kb.ToString("0.##")} KB/s";
+        }
+
+        return $"{Math.Round(bytesPerSec):F0} B/s";
+    }
+
     private double MaxNyquistKHz => (ActiveSampleRate * 1000.0) / 2.0;
     private double MinNyquistKHz => -MaxNyquistKHz;
 
@@ -486,6 +513,7 @@
     {
         Freq = Math.Clamp(Freq, MinCenterFreqMHz, MaxCenterFreqMHz);
         SampRate = Math.Clamp(SampRate, MinSampleRateMSPS, MaxSampleRateMSPS);
+        radio.DsoSettings.SampleRateMHz = SampRate;
         LnaGain = Math.Clamp(LnaGain, MinLnaGainDb, MaxLnaGainDb);
         VgaGain = Math.Clamp(VgaGain, MinVgaGainDb, MaxVgaGainDb);
         TxPower = Math.Clamp(TxPower, MinTxPowerDb, MaxTxPowerDb);
