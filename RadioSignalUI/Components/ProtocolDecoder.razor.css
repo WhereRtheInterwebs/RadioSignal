@@ -253,6 +253,16 @@
     font-weight: 600;
 }
 
+.dso-btn-icon {
+    display: inline-block;
+    vertical-align: -0.125em;
+    flex-shrink: 0;
+}
+
+.dso-table td .btn {
+    white-space: nowrap;
+}
+
 .dso-packet-actions {
     display: flex;
     flex-wrap: wrap;
@@ -264,7 +274,8 @@
 
 .dso-packet-actions .btn {
     font-size: 0.72rem;
-    padding: 0.1rem 0.45rem;
+    padding: 0.15rem 0.45rem;
+    min-height: 24px;
 }
 
 /* Collapsed Protocol Decoder Styles (Both Orientations) */

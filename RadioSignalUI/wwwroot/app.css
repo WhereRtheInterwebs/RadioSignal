@@ -181,6 +181,12 @@ body:has(.dso-snap-fit) {
     font-family: 'Cascadia Mono', 'Consolas', monospace;
 }
 
+.dso-btn-icon {
+    display: inline-block;
+    vertical-align: -0.125em;
+    flex-shrink: 0;
+}
+
 .dso-hex-pill {
     background: rgba(16, 185, 129, 0.15);
     color: #34d399;

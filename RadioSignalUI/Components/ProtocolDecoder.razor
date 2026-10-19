@@ -357,21 +357,26 @@ else
                                 <div class="d-flex gap-1">
                                     @if (pkt.ReplayTimingsUs.Length > 0 || pkt.HasRawCapture)
                                     {
-                                        <button class="btn btn-sm btn-outline-primary py-0" style="font-size: 0.75rem;" @onclick="() => OnViewPacket.InvokeAsync(pkt)" title="@(pkt.HasRawCapture ? $"View raw RF capture window (SNR {pkt.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")">
-                                            View
+                                        <button class="btn btn-sm btn-outline-primary py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="() => OnViewPacket.InvokeAsync(pkt)" title="@(pkt.HasRawCapture ? $"View raw RF capture window (SNR {pkt.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"/><path d="M0 8s3-5.5 8-5.5S16 8 16 8s-3 5.5-8 5.5S0 8 0 8m8 3.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7"/></svg>
+                                            <span>View</span>
                                         </button>
-                                        <button class="btn btn-sm btn-outline-success py-0" style="font-size: 0.75rem;" @onclick="() => OnReplayPacket.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Transmit via radio and view reproduced signal in oscilloscope">
-                                            Replay TX
+                                        <button class="btn btn-sm btn-outline-success py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="() => OnReplayPacket.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Transmit via radio and view reproduced signal in oscilloscope">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                                            <span>TX</span>
                                         </button>
-                                        <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.75rem;" @onclick="() => OnSavePacketCs8.InvokeAsync(pkt)" disabled="@(!pkt.HasRawCapture)" title="@(pkt.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet")">
-                                            Save Window (.cs8)
+                                        <button class="btn btn-sm btn-outline-warning py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="() => OnSavePacketCs8.InvokeAsync(pkt)" disabled="@(!pkt.HasRawCapture)" title="@(pkt.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet")">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                            <span>Window (.cs8)</span>
                                         </button>
-                                        <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.75rem;" @onclick="() => OnExportPacketSub.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Export to Flipper Zero .sub file">
-                                            Save .sub
+                                        <button class="btn btn-sm btn-outline-info py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="() => OnExportPacketSub.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Export to Flipper Zero .sub file">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                            <span>.sub</span>
                                         </button>
                                     }
-                                    <button class="btn btn-sm btn-outline-danger py-0" style="font-size: 0.75rem;" @onclick="() => RemovePacket(pkt)" title="Remove this item from history">
-                                        Remove
+                                    <button class="btn btn-sm btn-outline-danger py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="() => RemovePacket(pkt)" title="Remove this item from history">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                                        <span>Remove</span>
                                     </button>
                                 </div>
                             </td>
@@ -411,21 +416,23 @@ else
                     <div class="dso-packet-actions">
                         @if (pkt.ReplayTimingsUs.Length > 0 || pkt.HasRawCapture)
                         {
-                            <button class="btn btn-sm btn-outline-primary py-0" @onclick="() => OnViewPacket.InvokeAsync(pkt)" title="@(pkt.HasRawCapture ? $"View raw RF capture window (SNR {pkt.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")">
-                                View
+                            <button class="btn btn-sm btn-outline-primary py-0 d-inline-flex align-items-center justify-content-center" @onclick="() => OnViewPacket.InvokeAsync(pkt)" title="@(pkt.HasRawCapture ? $"View raw RF capture window (SNR {pkt.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")" aria-label="View packet">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"/><path d="M0 8s3-5.5 8-5.5S16 8 16 8s-3 5.5-8 5.5S0 8 0 8m8 3.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7"/></svg>
                             </button>
-                            <button class="btn btn-sm btn-outline-success py-0" @onclick="() => OnReplayPacket.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Transmit via radio and view reproduced signal in oscilloscope">
-                                Replay TX
+                            <button class="btn btn-sm btn-outline-success py-0 d-inline-flex align-items-center justify-content-center" @onclick="() => OnReplayPacket.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Transmit via radio and view reproduced signal in oscilloscope" aria-label="Replay transmit">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
                             </button>
-                            <button class="btn btn-sm btn-outline-warning py-0" @onclick="() => OnSavePacketCs8.InvokeAsync(pkt)" disabled="@(!pkt.HasRawCapture)" title="@(pkt.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet")">
-                                .cs8
+                            <button class="btn btn-sm btn-outline-warning py-0 d-inline-flex align-items-center gap-1" @onclick="() => OnSavePacketCs8.InvokeAsync(pkt)" disabled="@(!pkt.HasRawCapture)" title="@(pkt.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet")">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                <span>.cs8</span>
                             </button>
-                            <button class="btn btn-sm btn-outline-info py-0" @onclick="() => OnExportPacketSub.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Export to Flipper Zero .sub file">
-                                .sub
+                            <button class="btn btn-sm btn-outline-info py-0 d-inline-flex align-items-center gap-1" @onclick="() => OnExportPacketSub.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Export to Flipper Zero .sub file">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                <span>.sub</span>
                             </button>
                         }
-                        <button class="btn btn-sm btn-outline-danger py-0 ms-auto" @onclick="() => RemovePacket(pkt)" title="Remove this item from history">
-                            &#10005;
+                        <button class="btn btn-sm btn-outline-danger py-0 ms-auto d-inline-flex align-items-center justify-content-center" @onclick="() => RemovePacket(pkt)" title="Remove this item from history" aria-label="Remove packet">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
                         </button>
                     </div>
                 </div>

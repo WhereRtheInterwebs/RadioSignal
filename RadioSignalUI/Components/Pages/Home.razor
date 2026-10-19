@@ -94,19 +94,31 @@
             <div class="dso-form-row">
                 <label>CAME (12-bit):</label>
                 <input type="text" @bind="_cameHexInput" class="dso-input" placeholder="0xBB8" />
-                <button class="btn btn-sm btn-success" @onclick="SendOrInjectCame" title="Transmits if HackRF connected, and injects into DSO">TX / Inject</button>
+                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectCame" title="Transmits if HackRF connected, and injects into DSO">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                    <span>TX / Inject</span>
+                </button>
             </div>
 
             <div class="dso-form-row">
                 <label>Princeton (24b):</label>
                 <input type="text" @bind="_princetonHexInput" class="dso-input" placeholder="0xCC24C1" />
-                <button class="btn btn-sm btn-success" @onclick="SendOrInjectPrinceton" title="Transmits if HackRF connected, and injects into DSO">TX / Inject</button>
+                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectPrinceton" title="Transmits if HackRF connected, and injects into DSO">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                    <span>TX / Inject</span>
+                </button>
             </div>
 
             <div class="dso-form-row">
                 <label>Other Test Burst:</label>
-                <button class="btn btn-sm btn-outline-info" @onclick="InjectNiceFlo">Nice FLO (0xABC)</button>
-                <button class="btn btn-sm btn-outline-info" @onclick="InjectEv1527">EV1527 (0xA5F01D)</button>
+                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectNiceFlo">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                    <span>Nice FLO (0xABC)</span>
+                </button>
+                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectEv1527">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                    <span>EV1527 (0xA5F01D)</span>
+                </button>
             </div>
 
             <div class="dso-form-row mb-0">
@@ -238,11 +250,13 @@
                     <button class="btn btn-sm btn-danger px-3" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
                         &#9679; Record to Disk
                     </button>
-                    <button class="btn btn-sm btn-outline-success" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
-                        Save Window (.cs8)
+                    <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                        <span>Save Window (.cs8)</span>
                     </button>
-                    <button class="btn btn-sm btn-outline-info" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)">
-                        Export .sub
+                    <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                        <span>Save .sub</span>
                     </button>
                 </div>
             }
@@ -262,7 +276,7 @@
 
             <div class="dso-form-row mb-2 justify-content-between">
                 <div class="d-flex gap-1 align-items-center">
-                    <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center" @onclick="LoadSelectedCaptureAsync" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
+                    <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="LoadSelectedCaptureAsync" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Load selected capture file and inspect in oscilloscope">
                         @if (_isLoadingCapture)
                         {
                             <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true" style="width: 0.72rem; height: 0.72rem;"></span>
@@ -270,6 +284,7 @@
                         }
                         else
                         {
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
                             <span>Load Inspect</span>
                         }
                     </button>
@@ -289,8 +304,9 @@
                         }
                     }
                 </div>
-                <button class="btn btn-sm btn-outline-danger py-0" @onclick="DeleteSelectedCapture" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
-                    Delete
+                <button class="btn btn-sm btn-outline-danger py-0 d-inline-flex align-items-center gap-1" @onclick="DeleteSelectedCapture" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Delete selected capture file from disk">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                    <span>Delete</span>
                 </button>
             </div>
 
