@@ -6,13 +6,110 @@
 @using Microsoft.AspNetCore.Components.Forms
 @inject RadioPipeline radio
 
-<div class="dso-panel">
-    <div class="dso-panel-title">
+@if (IsCollapsed)
+{
+    @if (IsNarrowLayout)
+    {
+        <!-- Narrow Right-Sidebar Collapsed View (Vertical Rail on Desktop, Horizontal Bar on Mobile) -->
+        <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-rail d-none d-lg-flex"
+             @onclick="HandleToggleCollapse"
+             title="Click to expand Protocol Decoder sidebar">
+            <button type="button" 
+                    class="btn btn-sm btn-outline-info py-1 px-1 dso-rail-expand-btn"
+                    @onclick="HandleToggleCollapse" 
+                    @onclick:stopPropagation="true"
+                    title="Expand Protocol Decoder sidebar">
+                ◀
+            </button>
+            <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary") dso-rail-badge" title="@Packets.Count decoded packet(s)">
+                @Packets.Count
+            </span>
+            <div class="dso-rail-vertical-label">
+                <span>Protocol Decoder</span>
+            </div>
+        </div>
+
+        <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar d-flex d-lg-none"
+             @onclick="HandleToggleCollapse"
+             title="Click to expand Protocol Decoder pane">
+            <div class="dso-decoder-collapsed-header w-100">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                    <button type="button"
+                            class="btn btn-sm btn-outline-info py-0 px-2"
+                            @onclick="HandleToggleCollapse"
+                            @onclick:stopPropagation="true"
+                            title="Expand Protocol Decoder pane">
+                        ▲ Expand
+                    </button>
+                    <span class="fw-bold">Protocol Decoder</span>
+                    <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
+                        @Packets.Count
+                    </span>
+                    @if (CurrentFrame?.Analysis != null && !string.IsNullOrEmpty(CurrentFrame.Analysis.EncodingGuess) && CurrentFrame.Analysis.EncodingGuess != "Unknown")
+                    {
+                        <span class="dso-mono d-none d-sm-inline" style="font-size: 0.74rem; color: #34d399;">
+                            @CurrentFrame.Analysis.EncodingGuess | T0: @(CurrentFrame.Analysis.ShortPulseMeanUs)µs | T1: @(CurrentFrame.Analysis.LongPulseMeanUs)µs
+                        </span>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        <!-- Bottom View Collapsed View (Horizontal Bar) -->
+        <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar"
+             @onclick="HandleToggleCollapse"
+             title="Click to expand Protocol Decoder pane">
+            <div class="dso-decoder-collapsed-header">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                    <button type="button"
+                            class="btn btn-sm btn-outline-info py-0 px-2"
+                            @onclick="HandleToggleCollapse"
+                            @onclick:stopPropagation="true"
+                            title="Expand Protocol Decoder pane">
+                        ▲ Expand
+                    </button>
+                    <span class="fw-bold">Protocol Decoder</span>
+                    <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
+                        @Packets.Count
+                    </span>
+                    @if (CurrentFrame?.Analysis != null && !string.IsNullOrEmpty(CurrentFrame.Analysis.EncodingGuess) && CurrentFrame.Analysis.EncodingGuess != "Unknown")
+                    {
+                        <span class="dso-mono d-none d-md-inline" style="font-size: 0.76rem; color: #34d399;">
+                            @CurrentFrame.Analysis.EncodingGuess |
+                            Short: @(CurrentFrame.Analysis.ShortPulseMeanUs)µs |
+                            Long: @(CurrentFrame.Analysis.LongPulseMeanUs)µs |
+                            Ratio: @(CurrentFrame.Analysis.RatioLongToShort):1
+                        </span>
+                    }
+                </div>
+                <div class="d-flex align-items-center gap-2" style="text-transform: none;">
+                    @if (OnToggleLayout.HasDelegate)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary py-0 dso-layout-toggle-btn"
+                                style="font-size: 0.72rem; text-transform: none;"
+                                @onclick="() => OnToggleLayout.InvokeAsync()"
+                                @onclick:stopPropagation="true"
+                                title="Move Protocol Decoder to right sidebar">
+                            ◨ Right Sidebar
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+}
+else
+{
+<div class="dso-panel dso-decoder-panel @(IsNarrowLayout ? "dso-decoder-narrow" : "dso-decoder-wide")">
+    <div class="dso-panel-title dso-decoder-header">
         <div class="d-flex align-items-center flex-wrap gap-2">
-            <span>Protocol Decoder &amp; Captured Packet History (@Packets.Count)</span>
+            <span>@(IsNarrowLayout ? $"Protocol Decoder ({Packets.Count})" : $"Protocol Decoder & Captured Packet History ({Packets.Count})")</span>
             @if (CurrentFrame != null)
             {
-                <span class="dso-mono" style="font-size: 0.78rem; color: #34d399; text-transform: none;">
+                <span class="dso-mono dso-decoder-live-stats" style="font-size: 0.78rem; color: #34d399; text-transform: none;">
                     @CurrentFrame.Analysis.EncodingGuess |
                     Short (T0): @(CurrentFrame.Analysis.ShortPulseMeanUs) µs (@CurrentFrame.Analysis.ShortPulseCount) |
                     Long (T1): @(CurrentFrame.Analysis.LongPulseMeanUs) µs (@CurrentFrame.Analysis.LongPulseCount) |
@@ -21,10 +118,10 @@
                 </span>
             }
         </div>
-        <div class="d-flex align-items-center gap-2" style="text-transform: none;">
+        <div class="d-flex align-items-center flex-wrap gap-2" style="text-transform: none;">
             <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.76rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
                 <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
-                <span>Capture Raw Window</span>
+                <span>@(IsNarrowLayout ? "Raw Win" : "Capture Raw Window")</span>
             </label>
             @if (AvailableProtocols.Any())
             {
@@ -73,27 +170,59 @@
             @if (Packets.Count > 0)
             {
                 <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="ClearHistory">
-                    Clear History
+                    @(IsNarrowLayout ? "Clear" : "Clear History")
                 </button>
             }
+            @if (OnToggleLayout.HasDelegate)
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-info py-0 dso-layout-toggle-btn"
+                        style="font-size: 0.72rem; text-transform: none;"
+                        @onclick="() => OnToggleLayout.InvokeAsync()"
+                        title="@(IsNarrowLayout ? "Move Protocol Decoder to bottom wide view" : "Move Protocol Decoder to right sidebar narrow view")">
+                    @if (IsNarrowLayout)
+                    {
+                        <span>&#x2B13; Bottom View</span>
+                    }
+                    else
+                    {
+                        <span>&#x25E8; Right Sidebar</span>
+                    }
+                </button>
+            }
+            <button type="button"
+                    class="btn btn-sm btn-outline-secondary py-0 dso-collapse-pane-btn"
+                    style="font-size: 0.72rem; text-transform: none;"
+                    @onclick="HandleToggleCollapse"
+                    title="@(IsNarrowLayout ? "Collapse Protocol Decoder sidebar" : "Collapse Protocol Decoder pane")">
+                @if (IsNarrowLayout)
+                {
+                    <span>&#x25B6; Collapse</span>
+                }
+                else
+                {
+                    <span>&#x25BC; Collapse</span>
+                }
+            </button>
         </div>
     </div>
 
     @if (Packets.Count == 0)
     {
-        <div class="text-secondary py-2" style="font-size: 0.85rem;">
-            No decoded packets yet. Click <strong>TX / Inject</strong> on CAME / Princeton / Nice FLO / EV1527 above, or transmit from your Flipper Zero while streaming.
+        <div class="text-secondary py-2 dso-decoder-empty-state" style="font-size: 0.85rem;">
+            No decoded packets yet. Click <strong>TX / Inject</strong> on CAME / Princeton / Nice FLO / EV1527, or transmit from your Flipper Zero while streaming.
         </div>
     }
     else if (!DisplayedPackets.Any())
     {
-        <div class="text-secondary py-2" style="font-size: 0.85rem;">
+        <div class="text-secondary py-2 dso-decoder-empty-state" style="font-size: 0.85rem;">
             No packets matching the selected protocol filter (@FilterButtonText).
             <button class="btn btn-sm btn-link p-0 text-info ms-2" @onclick="SelectAllProtocols">Show all protocols</button>
         </div>
     }
     else
     {
+        <!-- Wide View Table (Desktop Bottom Dock) -->
         <div class="dso-history-table-container">
             <table class="dso-table">
                 <thead>
@@ -156,8 +285,60 @@
                 </tbody>
             </table>
         </div>
+
+        <!-- Narrow / Mobile Card List (Right Sidebar & Mobile Viewport) -->
+        <div class="dso-history-cards-container">
+            @foreach (var pkt in DisplayedPackets)
+            {
+                <div class="dso-packet-card">
+                    <div class="dso-packet-card-top">
+                        <div class="d-flex align-items-center flex-wrap gap-1">
+                            <span class="dso-badge @(pkt.IsKnownSignature ? "dso-badge-ok" : "dso-badge-sim")">
+                                @pkt.ProtocolName
+                            </span>
+                            <span class="dso-hex-pill">@pkt.Hex</span>
+                            <span class="dso-packet-meta-pill" title="Hit count">@pkt.RepeatCount&times;</span>
+                        </div>
+                        <span class="dso-mono dso-packet-time">@pkt.Timestamp.ToString("HH:mm:ss")</span>
+                    </div>
+
+                    <div class="dso-packet-binary-row">
+                        <span class="dso-mono dso-packet-binary">@pkt.Binary</span>
+                        <span class="dso-mono dso-packet-bits">@pkt.BitCount b</span>
+                    </div>
+
+                    <div class="dso-packet-metrics dso-mono">
+                        <span title="Short / Long / Sync pulse timings">T0/T1/Sync: <strong>@pkt.MeasuredTeShortUs</strong>/<strong>@pkt.MeasuredTeLongUs</strong>/<strong>@pkt.MeasuredSyncUs</strong> µs</span>
+                        <span><strong>@pkt.EstimatedBaudRate</strong> bps</span>
+                        <span>Conf: <strong>@((pkt.Confidence * 100).ToString("F0"))%</strong></span>
+                    </div>
+
+                    <div class="dso-packet-actions">
+                        @if (pkt.ReplayTimingsUs.Length > 0 || pkt.HasRawCapture)
+                        {
+                            <button class="btn btn-sm btn-outline-primary py-0" @onclick="() => OnViewPacket.InvokeAsync(pkt)" title="@(pkt.HasRawCapture ? $"View raw RF capture window (SNR {pkt.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")">
+                                View
+                            </button>
+                            <button class="btn btn-sm btn-outline-success py-0" @onclick="() => OnReplayPacket.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Transmit via radio and view reproduced signal in oscilloscope">
+                                Replay TX
+                            </button>
+                            <button class="btn btn-sm btn-outline-warning py-0" @onclick="() => OnSavePacketCs8.InvokeAsync(pkt)" disabled="@(!pkt.HasRawCapture)" title="@(pkt.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet")">
+                                .cs8
+                            </button>
+                            <button class="btn btn-sm btn-outline-info py-0" @onclick="() => OnExportPacketSub.InvokeAsync(pkt)" disabled="@(pkt.ReplayTimingsUs.Length == 0)" title="Export to Flipper Zero .sub file">
+                                .sub
+                            </button>
+                        }
+                        <button class="btn btn-sm btn-outline-danger py-0 ms-auto" @onclick="() => RemovePacket(pkt)" title="Remove this item from history">
+                            &#10005;
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
     }
 </div>
+}
 
 @code {
     [Parameter]
@@ -165,6 +346,34 @@
 
     [Parameter]
     public List<DecodedPacket> Packets { get; set; } = new();
+
+    [Parameter]
+    public bool IsNarrowLayout { get; set; } = false;
+
+    [Parameter]
+    public bool IsCollapsed { get; set; } = false;
+
+    [Parameter]
+    public EventCallback OnToggleCollapse { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> IsCollapsedChanged { get; set; }
+
+    [Parameter]
+    public EventCallback OnToggleLayout { get; set; }
+
+    private async Task HandleToggleCollapse()
+    {
+        IsCollapsed = !IsCollapsed;
+        if (IsCollapsedChanged.HasDelegate)
+        {
+            await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+        }
+        if (OnToggleCollapse.HasDelegate)
+        {
+            await OnToggleCollapse.InvokeAsync();
+        }
+    }
 
     [Parameter]
     public EventCallback<DecodedPacket> OnViewPacket { get; set; }

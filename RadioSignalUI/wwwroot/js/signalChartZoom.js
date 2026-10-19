@@ -1042,4 +1042,36 @@
             }
         }
     };
+
+    // Auto-track .dso-topbar height and update CSS custom property --dso-topbar-height
+    function updateTopbarHeight() {
+        const topbar = document.querySelector('.dso-topbar');
+        if (topbar) {
+            const h = topbar.getBoundingClientRect().height;
+            if (h > 0) {
+                document.documentElement.style.setProperty('--dso-topbar-height', `${Math.ceil(h)}px`);
+            }
+        }
+    }
+
+    if (typeof window !== 'undefined') {
+        window.addEventListener('resize', updateTopbarHeight);
+        if (typeof ResizeObserver !== 'undefined') {
+            const ro = new ResizeObserver(() => updateTopbarHeight());
+            const tryObserve = () => {
+                const topbar = document.querySelector('.dso-topbar');
+                if (topbar) {
+                    ro.observe(topbar);
+                    updateTopbarHeight();
+                } else {
+                    setTimeout(tryObserve, 150);
+                }
+            };
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', tryObserve);
+            } else {
+                tryObserve();
+            }
+        }
+    }
 })();
