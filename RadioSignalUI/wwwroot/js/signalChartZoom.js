@@ -85,8 +85,19 @@
 
         initResizeObserver() {
             if (typeof ResizeObserver !== 'undefined' && this.chartWrapper) {
-                this.resizeObserver = new ResizeObserver(() => {
-                    this.renderCanvas();
+                let lastW = 0;
+                let lastH = 0;
+                this.resizeObserver = new ResizeObserver((entries) => {
+                    for (const entry of entries) {
+                        const cr = entry.contentRect;
+                        const w = Math.round(cr.width);
+                        const h = Math.round(cr.height);
+                        if (w > 0 && h > 0 && (Math.abs(w - lastW) >= 1 || Math.abs(h - lastH) >= 1)) {
+                            lastW = w;
+                            lastH = h;
+                            this.renderCanvas();
+                        }
+                    }
                 });
                 this.resizeObserver.observe(this.chartWrapper);
             }
@@ -111,15 +122,28 @@
             if (!this.canvas || !this.ctx) return;
             const ctx = this.ctx;
 
-            const rect = this.canvas.getBoundingClientRect();
-            const width = rect.width || (this.chartWrapper ? this.chartWrapper.clientWidth : 500);
-            const height = rect.height || (this.config.heightPx || 220);
+            let width = this.chartWrapper ? this.chartWrapper.clientWidth : 0;
+            let height = 0;
+
+            if (this.config.fillParent && this.chartWrapper && this.chartWrapper.clientHeight > 0) {
+                height = this.chartWrapper.clientHeight;
+            } else if (this.canvas) {
+                const rect = this.canvas.getBoundingClientRect();
+                if (!width) width = Math.round(rect.width);
+                height = Math.round(rect.height) || (this.config.heightPx || 220);
+            }
+
+            width = width || 500;
+            height = height || (this.config.heightPx || 220);
             if (width <= 0 || height <= 0) return;
 
             const dpr = window.devicePixelRatio || 1;
-            if (this.canvas.width !== Math.round(width * dpr) || this.canvas.height !== Math.round(height * dpr)) {
-                this.canvas.width = Math.round(width * dpr);
-                this.canvas.height = Math.round(height * dpr);
+            const targetW = Math.round(width * dpr);
+            const targetH = Math.round(height * dpr);
+
+            if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+                this.canvas.width = targetW;
+                this.canvas.height = targetH;
             }
 
             ctx.save();
@@ -1040,6 +1064,293 @@
                 handler.destroy();
                 instances.delete(containerEl);
             }
+        },
+
+        initSplitter: function (containerEl, splitterEl, leftEl, rightEl, initialPercent, dotNetHelper) {
+            if (!containerEl || !splitterEl || !leftEl || !rightEl) return;
+            let currentPct = initialPercent || 50;
+
+            function applyPercent(pct) {
+                currentPct = Math.min(80, Math.max(20, pct));
+                leftEl.style.flex = `0 0 calc(${currentPct}% - 6px)`;
+                rightEl.style.flex = `1 1 calc(${100 - currentPct}% - 6px)`;
+            }
+
+            applyPercent(currentPct);
+
+            let isDragging = false;
+
+            const onPointerMove = (e) => {
+                if (!isDragging) return;
+                const rect = containerEl.getBoundingClientRect();
+                if (rect.width <= 0) return;
+                const pct = ((e.clientX - rect.left) / rect.width) * 100;
+                applyPercent(pct);
+            };
+
+            const onPointerUp = (e) => {
+                if (!isDragging) return;
+                isDragging = false;
+                window.removeEventListener('pointermove', onPointerMove);
+                window.removeEventListener('pointerup', onPointerUp);
+                document.body.style.removeProperty('user-select');
+                document.body.style.removeProperty('cursor');
+                if (dotNetHelper) {
+                    dotNetHelper.invokeMethodAsync('OnSplitterChanged', currentPct);
+                }
+            };
+
+            splitterEl.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0) return;
+                isDragging = true;
+                document.body.style.userSelect = 'none';
+                document.body.style.cursor = 'col-resize';
+                window.addEventListener('pointermove', onPointerMove);
+                window.addEventListener('pointerup', onPointerUp);
+            });
+
+            splitterEl.addEventListener('dblclick', () => {
+                applyPercent(50);
+                if (dotNetHelper) {
+                    dotNetHelper.invokeMethodAsync('OnSplitterChanged', 50);
+                }
+            });
+
+            return {
+                setPercent: function (pct) {
+                    applyPercent(pct);
+                }
+            };
+        },
+
+        initHorizontalSplitter: function (splitterEl, options, dotNetHelper) {
+            if (!splitterEl) return;
+            const opt = Object.assign({
+                cssVarName: '--dso-spectrum-height',
+                defaultHeight: 240,
+                minHeight: 160,
+                maxHeight: 500,
+                isBottomTarget: false // true if dragging adjusts bottom element (e.g. decoder)
+            }, options || {});
+
+            let isDragging = false;
+            let startY = 0;
+            let startHeight = opt.defaultHeight;
+
+            function getCurrentHeight() {
+                const val = getComputedStyle(document.documentElement).getPropertyValue(opt.cssVarName).trim();
+                const parsed = parseInt(val, 10);
+                return isNaN(parsed) ? opt.defaultHeight : parsed;
+            }
+
+            function setHeight(h) {
+                const clamped = Math.max(opt.minHeight, Math.min(opt.maxHeight, Math.round(h)));
+                document.documentElement.style.setProperty(opt.cssVarName, `${clamped}px`);
+                if (dotNetHelper) {
+                    dotNetHelper.invokeMethodAsync('OnSplitterHeightChanged', opt.cssVarName, clamped);
+                }
+                return clamped;
+            }
+
+            const onPointerMove = (e) => {
+                if (!isDragging) return;
+                const deltaY = e.clientY - startY;
+                const targetH = opt.isBottomTarget ? (startHeight - deltaY) : (startHeight + deltaY);
+                setHeight(targetH);
+            };
+
+            const onPointerUp = (e) => {
+                if (!isDragging) return;
+                isDragging = false;
+                window.removeEventListener('pointermove', onPointerMove);
+                window.removeEventListener('pointerup', onPointerUp);
+                document.body.style.removeProperty('user-select');
+                document.body.style.removeProperty('cursor');
+            };
+
+            const onPointerDown = (e) => {
+                if (e.button !== 0) return;
+                isDragging = true;
+                startY = e.clientY;
+                startHeight = getCurrentHeight();
+                document.body.style.userSelect = 'none';
+                document.body.style.cursor = 'row-resize';
+                window.addEventListener('pointermove', onPointerMove);
+                window.addEventListener('pointerup', onPointerUp);
+            };
+
+            const onDblClick = () => {
+                setHeight(opt.defaultHeight);
+            };
+
+            splitterEl.addEventListener('pointerdown', onPointerDown);
+            splitterEl.addEventListener('dblclick', onDblClick);
+
+            return {
+                setHeight: function (h) {
+                    setHeight(h);
+                },
+                dispose: function () {
+                    splitterEl.removeEventListener('pointerdown', onPointerDown);
+                    splitterEl.removeEventListener('dblclick', onDblClick);
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+                }
+            };
+        },
+
+        initRightSidebarSplitter: function (splitterEl, options, dotNetHelper) {
+            if (!splitterEl) return;
+            const opt = Object.assign({
+                cssVarName: '--dso-decoder-right-width',
+                defaultWidth: 380,
+                minWidth: 280,
+                maxWidth: 650
+            }, options || {});
+
+            let isDragging = false;
+            let startX = 0;
+            let startWidth = opt.defaultWidth;
+
+            function getCurrentWidth() {
+                const val = getComputedStyle(document.documentElement).getPropertyValue(opt.cssVarName).trim();
+                const parsed = parseInt(val, 10);
+                return isNaN(parsed) ? opt.defaultWidth : parsed;
+            }
+
+            function setWidth(w) {
+                const clamped = Math.max(opt.minWidth, Math.min(opt.maxWidth, Math.round(w)));
+                document.documentElement.style.setProperty(opt.cssVarName, `${clamped}px`);
+                if (dotNetHelper) {
+                    dotNetHelper.invokeMethodAsync('OnSplitterWidthChanged', opt.cssVarName, clamped);
+                }
+                return clamped;
+            }
+
+            const onPointerMove = (e) => {
+                if (!isDragging) return;
+                const deltaX = e.clientX - startX;
+                // Decoder is on the right, so moving left (deltaX < 0) increases width
+                const targetW = startWidth - deltaX;
+                setWidth(targetW);
+            };
+
+            const onPointerUp = (e) => {
+                if (!isDragging) return;
+                isDragging = false;
+                window.removeEventListener('pointermove', onPointerMove);
+                window.removeEventListener('pointerup', onPointerUp);
+                document.body.style.removeProperty('user-select');
+                document.body.style.removeProperty('cursor');
+            };
+
+            const onPointerDown = (e) => {
+                if (e.button !== 0) return;
+                isDragging = true;
+                startX = e.clientX;
+                startWidth = getCurrentWidth();
+                document.body.style.userSelect = 'none';
+                document.body.style.cursor = 'col-resize';
+                window.addEventListener('pointermove', onPointerMove);
+                window.addEventListener('pointerup', onPointerUp);
+            };
+
+            const onDblClick = () => {
+                setWidth(opt.defaultWidth);
+            };
+
+            splitterEl.addEventListener('pointerdown', onPointerDown);
+            splitterEl.addEventListener('dblclick', onDblClick);
+
+            return {
+                setWidth: function (w) {
+                    setWidth(w);
+                },
+                dispose: function () {
+                    splitterEl.removeEventListener('pointerdown', onPointerDown);
+                    splitterEl.removeEventListener('dblclick', onDblClick);
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+                }
+            };
+        },
+
+        initLayoutSnapDetector: function (workbenchEl, dotNetHelper) {
+            if (!workbenchEl) return;
+            let lastState = null;
+
+            function checkSnapFit() {
+                if (!workbenchEl) return;
+                const bodyEl = workbenchEl.querySelector('.dso-workspace-body');
+                const isDockRight = bodyEl && bodyEl.classList.contains('dso-dock-right');
+                if (isDockRight) {
+                    workbenchEl.classList.remove('dso-snap-fit');
+                    if (lastState !== false) {
+                        lastState = false;
+                        if (dotNetHelper) dotNetHelper.invokeMethodAsync('OnSnapFitChanged', false);
+                    }
+                    return;
+                }
+
+                const winHeight = window.innerHeight;
+                const topbar = workbenchEl.querySelector('.dso-topbar');
+                const topbarH = topbar ? topbar.getBoundingClientRect().height : 56;
+                const controlDeck = workbenchEl.querySelector('.dso-grid-3');
+                const controlDeckH = controlDeck ? controlDeck.getBoundingClientRect().height : 260;
+
+                const spectrumSec = workbenchEl.querySelector('.dso-spectrum-section');
+                const isSpectrumCollapsed = spectrumSec ? spectrumSec.classList.contains('dso-section-collapsed') : false;
+                const spectrumH = isSpectrumCollapsed ? (spectrumSec ? spectrumSec.getBoundingClientRect().height : 42) : 290;
+
+                const decoderCol = workbenchEl.querySelector('.dso-decoder-column');
+                const isDecoderCollapsed = decoderCol ? (decoderCol.classList.contains('dso-decoder-column-collapsed') || workbenchEl.querySelector('.dso-decoder-collapsed-bar') !== null) : false;
+                const decoderH = isDecoderCollapsed ? 42 : 200;
+
+                const minEnvelopeH = 200;
+                const topbarMargin = 12; // gap between topbar and frontend row
+                const splittersAndGaps = 20; // 10px per active horizontal splitter
+
+                const totalNeeded = topbarH + topbarMargin + controlDeckH + spectrumH + decoderH + minEnvelopeH + splittersAndGaps;
+                const canSnap = winHeight >= totalNeeded;
+
+                if (canSnap) {
+                    if (window.scrollY > 0) window.scrollTo(0, 0);
+                    if (workbenchEl.scrollTop > 0) workbenchEl.scrollTop = 0;
+                    workbenchEl.classList.add('dso-snap-fit');
+                } else {
+                    workbenchEl.classList.remove('dso-snap-fit');
+                }
+
+                if (lastState !== canSnap) {
+                    lastState = canSnap;
+                    if (dotNetHelper) {
+                        dotNetHelper.invokeMethodAsync('OnSnapFitChanged', canSnap);
+                    }
+                }
+            }
+
+            const onResize = () => checkSnapFit();
+            window.addEventListener('resize', onResize);
+
+            let ro = null;
+            if (typeof ResizeObserver !== 'undefined') {
+                ro = new ResizeObserver(() => checkSnapFit());
+                const controlDeck = workbenchEl.querySelector('.dso-grid-3');
+                if (controlDeck) ro.observe(controlDeck);
+            }
+
+            // Run initial check
+            setTimeout(checkSnapFit, 20);
+
+            return {
+                recheck: function () {
+                    checkSnapFit();
+                },
+                dispose: function () {
+                    window.removeEventListener('resize', onResize);
+                    if (ro) ro.disconnect();
+                }
+            };
         }
     };
 

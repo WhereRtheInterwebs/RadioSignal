@@ -3,7 +3,7 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
-<div class="dso-chart-card" @ref="chartCardRef">
+<div class="dso-chart-card @(FillParent ? "dso-chart-fill-parent" : "")" @ref="chartCardRef">
     <div class="dso-chart-header">
         <div>
             <span class="dso-chart-title">@Title</span>
@@ -53,7 +53,7 @@
     <!-- Main Chart Row: Chart on Left, Vertical Zoom Scrubber on Right -->
     <div class="dso-chart-main-row">
         <div class="dso-chart-wrapper @(IsBoxZoomActive ? "dso-box-zoom-active" : "")">
-            <canvas class="dso-canvas-chart @(IsBoxZoomActive ? "dso-box-zoom-active" : "")" style="@($"height: {HeightPx}px;")"></canvas>
+            <canvas class="dso-canvas-chart @(IsBoxZoomActive ? "dso-box-zoom-active" : "")" style="@(FillParent ? "height: 100%; min-height: 150px;" : $"height: {HeightPx}px;")"></canvas>
 
             <!-- Box Zoom Rubberband Marquee Overlay -->
             <div class="dso-box-zoom-overlay @(IsBoxZoomActive ? "dso-active" : "")">
@@ -146,6 +146,9 @@
 
     [Parameter]
     public int HeightPx { get; set; } = 250;
+
+    [Parameter]
+    public bool FillParent { get; set; } = false;
 
     [Parameter]
     public bool Smooth { get; set; } = false;
@@ -522,6 +525,7 @@
         title = Title,
         subtitle = Subtitle,
         heightPx = HeightPx,
+        fillParent = FillParent,
         smooth = Smooth,
         primaryColor = PrimaryColor,
         primaryFill = PrimaryFill,
