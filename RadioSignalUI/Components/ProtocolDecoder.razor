@@ -13,12 +13,12 @@
         <!-- Narrow Right-Sidebar Collapsed View (Vertical Rail on Desktop, Horizontal Bar on Mobile) -->
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-rail d-none d-lg-flex"
              @onclick="HandleToggleCollapse"
-             title="Click to expand Protocol Decoder sidebar">
+             title="Expand">
             <button type="button" 
                     class="btn btn-sm btn-outline-info py-1 px-1 dso-rail-expand-btn dso-pane-chevron-btn"
                     @onclick="HandleToggleCollapse" 
                     @onclick:stopPropagation="true"
-                    title="Expand Protocol Decoder sidebar">
+                    title="Expand">
                 ◀
             </button>
             @if (OnToggleLayout.HasDelegate)
@@ -27,7 +27,7 @@
                         class="btn btn-sm btn-outline-info py-1 px-1 dso-rail-dock-btn dso-layout-toggle-btn dso-pane-chevron-btn"
                         @onclick="() => OnToggleLayout.InvokeAsync()"
                         @onclick:stopPropagation="true"
-                        title="Move Protocol Decoder to bottom wide view">
+                        title="Dock Bottom">
                     <span>⬓</span>
                 </button>
             }
@@ -41,7 +41,7 @@
 
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar d-flex d-lg-none"
              @onclick="HandleToggleCollapse"
-             title="Click to expand Protocol Decoder pane">
+             title="Expand">
             <div class="dso-section-header dso-decoder-collapsed-header w-100 d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center flex-wrap gap-2">
                     <span class="dso-section-title">Captured Packets</span>
@@ -63,7 +63,7 @@
                                 style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
                                 @onclick="() => OnToggleLayout.InvokeAsync()"
                                 @onclick:stopPropagation="true"
-                                title="Move Protocol Decoder to bottom wide view">
+                                title="Dock Bottom">
                             <span>⬓</span>
                         </button>
                     }
@@ -71,7 +71,7 @@
                             class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn"
                             @onclick="HandleToggleCollapse"
                             @onclick:stopPropagation="true"
-                            title="Expand Protocol Decoder pane">
+                            title="Expand">
                         ▼
                     </button>
                 </div>
@@ -83,7 +83,7 @@
         <!-- Bottom View Collapsed View (Horizontal Bar) -->
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar"
              @onclick="HandleToggleCollapse"
-             title="Click to expand Protocol Decoder pane">
+             title="Expand">
             <div class="dso-section-header dso-decoder-collapsed-header d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center flex-wrap gap-2">
                     <span class="dso-section-title">Captured Packets</span>
@@ -108,7 +108,7 @@
                                 style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
                                 @onclick="() => OnToggleLayout.InvokeAsync()"
                                 @onclick:stopPropagation="true"
-                                title="Move Protocol Decoder to right sidebar">
+                                title="Dock Right">
                             <span>◨</span>
                         </button>
                     }
@@ -116,7 +116,7 @@
                             class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn"
                             @onclick="HandleToggleCollapse"
                             @onclick:stopPropagation="true"
-                            title="@(IsSnapFit ? "Expand Protocol Decoder pane upward" : "Expand Protocol Decoder pane")">
+                            title="Expand">
                         @(IsSnapFit ? "▲" : "▼")
                     </button>
                 </div>
@@ -145,7 +145,7 @@ else
                                 class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
                                 style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
                                 @onclick="() => OnToggleLayout.InvokeAsync()"
-                                title="Move Protocol Decoder to bottom wide view">
+                                title="Dock Bottom">
                             <span>⬓</span>
                         </button>
                     }
@@ -153,7 +153,7 @@ else
                             class="btn btn-sm btn-outline-secondary py-0 px-2 dso-collapse-pane-btn dso-pane-chevron-btn"
                             style="font-size: 0.74rem;"
                             @onclick="HandleToggleCollapse"
-                            title="Collapse Protocol Decoder sidebar">
+                            title="Collapse">
                         <span>▶</span>
                     </button>
                 </div>
@@ -307,7 +307,7 @@ else
                                 class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
                                 style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
                                 @onclick="() => OnToggleLayout.InvokeAsync()"
-                                title="Move Protocol Decoder to right sidebar">
+                                title="Dock Right">
                             <span>◨</span>
                         </button>
                     }
@@ -315,7 +315,7 @@ else
                             class="btn btn-sm btn-outline-secondary py-0 px-2 dso-collapse-pane-btn dso-pane-chevron-btn"
                             style="font-size: 0.74rem;"
                             @onclick="HandleToggleCollapse"
-                            title="@(IsSnapFit ? "Collapse Protocol Decoder pane downward" : "Collapse Protocol Decoder pane")">
+                            title="Collapse">
                         <span>@(IsSnapFit ? "▼" : "▲")</span>
                     </button>
                 </div>
