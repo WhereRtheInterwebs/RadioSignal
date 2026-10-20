@@ -149,7 +149,7 @@ else
             <div class="d-flex align-items-center flex-wrap gap-2 w-100 pt-1 border-top border-secondary border-opacity-25" style="text-transform: none;">
                 <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.74rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
                     <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
-                    <span>Raw Win</span>
+                    <span>Capture Raw RF</span>
                 </label>
                 @if (AvailableProtocols.Any())
                 {
@@ -227,7 +227,7 @@ else
             <div class="d-flex align-items-center flex-wrap gap-2 ms-auto" style="text-transform: none;">
                 <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.74rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
                     <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
-                    <span>Capture Raw Window</span>
+                    <span>Capture Raw RF</span>
                 </label>
                 @if (AvailableProtocols.Any())
                 {
@@ -305,7 +305,7 @@ else
     @if (Packets.Count == 0)
     {
         <div class="text-secondary py-2 dso-decoder-empty-state" style="font-size: 0.85rem;">
-            No decoded packets yet. Click <strong>TX / Inject</strong> on CAME / Princeton / Nice FLO / EV1527, or transmit from your Flipper Zero while streaming.
+            No decoded packets yet. Click <strong>TX / Inject</strong> on CAME / Princeton / Nice FLO / EV1527, or transmit from a device while streaming.
         </div>
     }
     else if (!DisplayedPackets.Any())
