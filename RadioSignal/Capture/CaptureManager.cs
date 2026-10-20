@@ -41,6 +41,8 @@ namespace RadioSignal.Capture
         public string DisplaySize { get; set; } = string.Empty;
         public string DisplayText { get; set; } = string.Empty;
         public CaptureMetadata? Metadata { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public string DisplayCreatedAt => CreatedAt != default ? CreatedAt.ToString("yyyy-MM-dd HH:mm:ss") : string.Empty;
     }
 
     /// <summary>
@@ -233,6 +235,10 @@ namespace RadioSignal.Capture
                     extra = $" ~{meta.DurationMs:F0}ms";
                 }
 
+                DateTime createdAt = (meta != null && meta.CapturedAtUtc != default)
+                    ? meta.CapturedAtUtc.ToLocalTime()
+                    : (fi.Exists ? (fi.CreationTime != default ? fi.CreationTime : fi.LastWriteTime) : DateTime.Now);
+
                 list.Add(new SavedCaptureInfo
                 {
                     FilePath = file,
@@ -240,7 +246,8 @@ namespace RadioSignal.Capture
                     FileSizeBytes = bytes,
                     DisplaySize = displaySize,
                     DisplayText = $"{fileName} ({displaySize}{extra})",
-                    Metadata = meta
+                    Metadata = meta,
+                    CreatedAt = createdAt
                 });
             }
 

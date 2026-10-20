@@ -605,3 +605,453 @@
         gap: 0.45rem;
     }
 }
+
+/* =========================================================================
+   RF Signal Library (Panel 3) & Slide-Out Saves Drawer
+   ========================================================================= */
+
+.dso-drawer-launch-btn {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #38bdf8;
+    border-color: #0284c7;
+    background: rgba(2, 132, 199, 0.12);
+    border-radius: 4px;
+    padding: 0.1rem 0.45rem;
+    transition: all 0.15s ease;
+}
+
+.dso-drawer-launch-btn:hover {
+    background: rgba(56, 189, 248, 0.25);
+    border-color: #38bdf8;
+    color: #ffffff;
+}
+
+.dso-rec-config-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+}
+
+.dso-rec-name-box {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex: 1 1 120px;
+    min-width: 95px;
+}
+
+.dso-rec-name-box label {
+    font-size: 0.74rem;
+    color: #94a3b8;
+    margin-bottom: 0;
+    white-space: nowrap;
+}
+
+.dso-rec-name-box input {
+    flex: 1;
+    min-width: 0;
+}
+
+.dso-rec-mode-box {
+    flex: 2 1 180px;
+    min-width: 170px;
+}
+
+.dso-rec-mode-box select {
+    width: 100%;
+}
+
+.dso-rec-dot-mini {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: #ffffff;
+    display: inline-block;
+}
+
+.dso-panel-divider {
+    border-color: #293548;
+    margin: 0.45rem 0;
+}
+
+.dso-latest-capture-section {
+    margin-top: 0.15rem;
+}
+
+.dso-section-mini-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #94a3b8;
+}
+
+.dso-dot-active {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: #34d399;
+    display: inline-block;
+}
+
+.dso-rich-card {
+    background: #101725;
+    border: 1px solid #293548;
+    border-radius: 6px;
+    padding: 0.45rem 0.6rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dso-rich-card:hover {
+    border-color: #3b82f6;
+}
+
+.dso-rich-card-active {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(16, 23, 37, 0.95);
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.08);
+}
+
+.dso-rich-card-selected {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.1);
+}
+
+.dso-card-empty {
+    padding: 0.55rem;
+    justify-content: center;
+    text-align: center;
+}
+
+.dso-card-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.dso-card-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #f1f5f9;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dso-drawer-card-title {
+    max-width: none !important;
+    white-space: normal;
+    word-break: break-all;
+    flex: 1 1 auto;
+}
+
+.dso-format-badge {
+    font-size: 0.64rem;
+    font-weight: 800;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    padding: 0.1rem 0.35rem;
+    border-radius: 3px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+}
+
+.badge-cs8 {
+    background: rgba(30, 58, 138, 0.6);
+    color: #93c5fd;
+    border: 1px solid #1d4ed8;
+}
+
+.badge-sub {
+    background: rgba(88, 28, 135, 0.6);
+    color: #d8b4fe;
+    border: 1px solid #7e22ce;
+}
+
+.dso-freq-tag {
+    font-size: 0.7rem;
+    color: #38bdf8;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dso-card-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.7rem;
+    color: #94a3b8;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    margin-top: 0.2rem;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.dso-drawer-card .dso-card-meta {
+    flex-wrap: wrap !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    margin-top: 0 !important;
+}
+
+.dso-drawer-card {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 0.35rem !important;
+    padding: 0.55rem 0.75rem !important;
+}
+
+.dso-card-header-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    width: 100%;
+}
+
+.dso-card-body-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    border-top: 1px solid rgba(41, 53, 72, 0.5);
+    padding-top: 0.35rem;
+    margin-top: 0.15rem;
+}
+
+.dso-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+}
+
+.dso-card-actions .btn {
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.72rem;
+    box-sizing: border-box;
+}
+
+.dso-btn-delete {
+    height: 24px !important;
+    min-height: 24px;
+    width: 26px;
+    padding: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+
+/* Drag & Drop Upload Zone */
+.dso-dropzone-wrapper {
+    position: relative;
+    border: 1px dashed #334155;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.55);
+    transition: border-color 0.15s ease, background 0.15s ease;
+    overflow: hidden;
+    cursor: pointer;
+    margin-top: 0.45rem;
+}
+
+.dso-dropzone-wrapper:hover {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.06);
+}
+
+.dso-dropzone-wrapper ::deep input[type="file"],
+.dso-dropzone-wrapper ::deep .dso-dropzone-input,
+.dso-dropzone-input {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    opacity: 0 !important;
+    cursor: pointer !important;
+    z-index: 10 !important;
+    font-size: 0 !important;
+    color: transparent !important;
+    line-height: 0 !important;
+    border: none !important;
+    background: transparent !important;
+}
+
+.dso-dropzone-visual {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.35rem 0.55rem;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.dso-dropzone-icon {
+    font-size: 0.95rem;
+    margin-right: 0.4rem;
+}
+
+.dso-dropzone-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.dso-dropzone-title {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+
+.dso-dropzone-sub {
+    font-size: 0.65rem;
+    color: #64748b;
+}
+
+.dso-dropzone-tag {
+    font-size: 0.68rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    color: #64748b;
+    padding: 0.1rem 0.3rem;
+    background: #1e293b;
+    border-radius: 3px;
+    margin-left: 0.3rem;
+}
+
+/* Slide-Out Saves Drawer */
+.dso-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(2px);
+    z-index: 998;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+}
+
+.dso-drawer-backdrop.dso-drawer-backdrop-open {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.dso-library-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 540px;
+    background: #161f2c;
+    border-left: 1px solid #293548;
+    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.65);
+    z-index: 999;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    transform: translateX(100%);
+    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    padding: 1.15rem 1.15rem 0.85rem;
+    box-sizing: border-box;
+}
+
+.dso-library-drawer.dso-drawer-open {
+    transform: translateX(0);
+}
+
+.dso-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid #293548;
+}
+
+.dso-drawer-filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.65rem 0;
+}
+
+.dso-search-box {
+    position: relative;
+}
+
+.dso-search-clear {
+    position: absolute;
+    right: 0.5rem;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: #94a3b8;
+    cursor: pointer;
+    font-size: 0.8rem;
+    line-height: 1;
+}
+
+.dso-search-clear:hover {
+    color: #f1f5f9;
+}
+
+.dso-filter-chips {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.dso-chip {
+    background: #1e293b;
+    border: 1px solid #334155;
+    color: #94a3b8;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    padding: 0.2rem 0.5rem;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.dso-chip:hover {
+    color: #ffffff;
+    border-color: #64748b;
+}
+
+.dso-chip.dso-chip-active {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+.dso-drawer-card-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+    margin-bottom: 0.75rem;
+}
+
+.dso-drawer-footer {
+    border-top: 1px solid #293548;
+    padding-top: 0.65rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
