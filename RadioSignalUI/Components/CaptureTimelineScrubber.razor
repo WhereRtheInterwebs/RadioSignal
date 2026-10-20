@@ -1,0 +1,648 @@
+@using System.Globalization
+@using System.Text
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
+@using RadioSignal.Capture
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+@if (Overview != null && Overview.TotalDurationMs > 0)
+{
+    <div class="dso-timeline-scrubber-section @(IsCollapsed ? "dso-section-collapsed" : "")">
+        <!-- Header Bar -->
+        <div class="dso-panel-title dso-timeline-header" @onclick="OnHeaderClick">
+            <div class="d-flex align-items-center flex-wrap gap-2" style="min-width: 0;">
+                @if (IsRecording)
+                {
+                    <span class="dso-badge @(IsDvrTimeshifted ? "dso-badge-sim" : "dso-badge-rec") py-0 px-2" style="font-size: 0.7rem;">
+                        <span class="dso-rec-dot me-1"></span>
+                        @(IsDvrTimeshifted ? "DVR TIMESHIFT (REC ACTIVE)" : "LIVE DVR RECORDING")
+                    </span>
+                }
+                else
+                {
+                    <span class="dso-format-badge badge-cs8">CS8 TIMELINE</span>
+                }
+
+                <span class="text-light fw-bold text-truncate" style="font-size: 0.82rem; max-width: 260px;" title="@Overview.FileName">
+                    @Overview.FileName
+                </span>
+
+                <span class="dso-mono d-none d-sm-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
+                    @Overview.CenterFrequencyMHz.ToString("F2") MHz &bull; @Overview.SampleRateMHz.ToString("0.##") MSPS &bull; @(Overview.Markers.Count) activity marker(s)
+                </span>
+            </div>
+
+            <div class="dso-pane-header-actions" @onclick:stopPropagation="true">
+                @if (IsRecording && IsDvrTimeshifted)
+                {
+                    <button type="button"
+                            class="btn btn-sm btn-danger py-0 px-2 d-inline-flex align-items-center gap-1"
+                            style="font-size: 0.72rem; font-weight: 700;"
+                            @onclick="() => OnReturnToLive.InvokeAsync()"
+                            title="Unfreeze DVR timeshift view and return to live RF stream">
+                        <span>&#x26A1; Return to Live</span>
+                    </button>
+                }
+
+                <div class="dso-timeline-timecode dso-mono" title="Current Playhead Timestamp / Total Capture Duration">
+                    <span class="text-info fw-bold">@FormatTimecode(CurrentTimeMs)</span>
+                    <span class="text-secondary"> / @FormatTimecode(Overview.TotalDurationMs)</span>
+                    <span class="d-none d-md-inline text-secondary ms-1" style="font-size: 0.7rem;">
+                        (@CurrentTimeMs.ToString("F1") ms)
+                    </span>
+                </div>
+
+                <button type="button"
+                        class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn"
+                        @onclick="ToggleCollapse"
+                        title="@(IsCollapsed ? "Expand Capture Timeline Scrubber" : "Collapse Capture Timeline Scrubber")">
+                    <span>@(IsCollapsed ? "▼" : "▲")</span>
+                </button>
+            </div>
+        </div>
+
+        @if (!IsCollapsed)
+        {
+            <!-- Transport & Step Controls Row -->
+            <div class="dso-timeline-transport-bar">
+                <div class="d-flex align-items-center flex-wrap gap-1">
+                    <!-- Restart / Step Backward -->
+                    <button type="button"
+                            class="dso-transport-btn"
+                            @onclick="() => SeekToMsAsync(0)"
+                            title="Jump to start of capture (0.0 ms)">
+                        &#x23EE;
+                    </button>
+                    <button type="button"
+                            class="dso-transport-btn"
+                            @onclick="() => StepByMsAsync(-WindowDurationMs)"
+                            title="@($"Step backward 1 frame (-{WindowDurationMs:F0} ms)")">
+                        &#x23EA; -1F
+                    </button>
+                    <button type="button"
+                            class="dso-transport-btn"
+                            @onclick="() => StepByMsAsync(-10.0)"
+                            title="Fine step backward (-10 ms)">
+                        &#x25C0; -10ms
+                    </button>
+
+                    <!-- Play / Pause Primary Button -->
+                    @if (IsReplaying)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-warning py-0 px-3 fw-bold d-inline-flex align-items-center gap-1"
+                                style="height: 25px; font-size: 0.75rem;"
+                                @onclick="() => OnPauseReplay.InvokeAsync()"
+                                title="Pause playback at current timestamp">
+                            <span>&#x23F8; Pause</span>
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-success py-0 px-3 fw-bold d-inline-flex align-items-center gap-1"
+                                style="height: 25px; font-size: 0.75rem;"
+                                disabled="@IsRecording"
+                                @onclick="() => OnPlayFromCurrent.InvokeAsync()"
+                                title="@(IsRecording ? "Stop recording or click a spike on the timeline to DVR-scrub" : "Play capture from current playhead position")">
+                            <span>&#x25B6; Play</span>
+                        </button>
+                    }
+
+                    <!-- Step Forward -->
+                    <button type="button"
+                            class="dso-transport-btn"
+                            @onclick="() => StepByMsAsync(10.0)"
+                            title="Fine step forward (+10 ms)">
+                        +10ms &#x25B6;
+                    </button>
+                    <button type="button"
+                            class="dso-transport-btn"
+                            @onclick="() => StepByMsAsync(WindowDurationMs)"
+                            title="@($"Step forward 1 frame (+{WindowDurationMs:F0} ms)")">
+                        +1F &#x23E9;
+                    </button>
+
+                    <span class="dso-transport-sep"></span>
+
+                    <!-- Jump to Prev / Next Burst Marker -->
+                    <button type="button"
+                            class="dso-transport-btn dso-transport-btn-marker"
+                            disabled="@(Overview.Markers.Count == 0)"
+                            @onclick="JumpToPreviousMarkerAsync"
+                            title="Jump to previous RF burst spike or decoded packet">
+                        &#x23EE; Prev Peak
+                    </button>
+                    <button type="button"
+                            class="dso-transport-btn dso-transport-btn-marker"
+                            disabled="@(Overview.Markers.Count == 0)"
+                            @onclick="JumpToNextMarkerAsync"
+                            title="Jump to next RF burst spike or decoded packet">
+                        Next Peak &#x23ED;
+                    </button>
+                </div>
+
+                <!-- Right Side: Speed, Window Size, Loop & Auto-Pause -->
+                <div class="d-flex align-items-center flex-wrap gap-2 ms-auto" style="font-size: 0.74rem;">
+                    <div class="d-inline-flex align-items-center gap-1" title="Slice duration loaded into the oscilloscope per scrub step">
+                        <span class="text-secondary">Slice:</span>
+                        <select class="dso-mini-select" value="@WindowDurationMs.ToString(CultureInfo.InvariantCulture)" @onchange="OnWindowSizeSelectChanged">
+                            <option value="30">30 ms</option>
+                            <option value="70">70 ms</option>
+                            <option value="125">125 ms</option>
+                        </select>
+                    </div>
+
+                    <div class="d-inline-flex align-items-center gap-1" title="Playback speed multiplier">
+                        <span class="text-secondary">Speed:</span>
+                        <select class="dso-mini-select" value="@PlaybackSpeed.ToString(CultureInfo.InvariantCulture)" @onchange="OnSpeedSelectChanged">
+                            <option value="0.1">0.1x</option>
+                            <option value="0.25">0.25x</option>
+                            <option value="0.5">0.5x</option>
+                            <option value="1">1.0x</option>
+                            <option value="2">2.0x</option>
+                        </select>
+                    </div>
+
+                    <label class="d-inline-flex align-items-center gap-1 text-light mb-0" style="cursor: pointer;" title="Loop playback continuously when reaching the end of the file">
+                        <InputCheckbox Value="@LoopPlayback" ValueChanged="OnLoopChanged" ValueExpression="() => LoopPlayback" />
+                        <span>Loop</span>
+                    </label>
+
+                    <label class="d-inline-flex align-items-center gap-1 mb-0" style="color: #34d399; cursor: pointer;" title="Automatically pause replay when a protocol packet is decoded">
+                        <InputCheckbox Value="@PauseReplayOnDecode" ValueChanged="OnPauseOnDecodeChanged" ValueExpression="() => PauseReplayOnDecode" />
+                        <span>Pause on Decode</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Audacity-Style Two-Tone RF Activity Waveform Track -->
+            <div class="dso-timeline-track-container" @ref="_trackRef" title="Click or drag anywhere to scrub through the capture in time">
+                <!-- Top Marker Pins Rail -->
+                @if (Overview.Markers.Count > 0)
+                {
+                    <div class="dso-timeline-markers-rail">
+                        @foreach (var marker in GetVisibleMarkers())
+                        {
+                            double leftPct = Math.Clamp((marker.TimeMs / Math.Max(1.0, Overview.TotalDurationMs)) * 100.0, 0.5, 99.0);
+                            <button type="button"
+                                    class="dso-timeline-marker-pin @(marker.IsDecoded ? "marker-decoded" : "marker-burst")"
+                                    style="left: @(leftPct.ToString("F2", CultureInfo.InvariantCulture))%;"
+                                    @onclick="() => JumpToMarkerAsync(marker)"
+                                    @onclick:stopPropagation="true"
+                                    title="@($"{marker.Label} @ {marker.TimeMs:F1} ms ({marker.PeakDb:F1} dB) — Click to center in DSO")">
+                                <span class="dso-marker-dot"></span>
+                                <span class="dso-marker-label">@marker.Label</span>
+                            </button>
+                        }
+                    </div>
+                }
+
+                <!-- SVG Waveform (Peak Envelope + Noise Floor Band + Trigger Line) -->
+                <svg class="dso-timeline-svg" viewBox="0 0 1000 64" preserveAspectRatio="none">
+                    <defs>
+                        <linearGradient id="dso-tl-peak-grad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.65" />
+                            <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.12" />
+                        </linearGradient>
+                        <linearGradient id="dso-tl-noise-grad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32" />
+                            <stop offset="100%" stop-color="#1e293b" stop-opacity="0.45" />
+                        </linearGradient>
+                    </defs>
+
+                    <!-- Outer Peak Envelope Silhouette -->
+                    @if (!string.IsNullOrEmpty(_cachedPeakAreaPath))
+                    {
+                        <path d="@_cachedPeakAreaPath" fill="url(#dso-tl-peak-grad)" />
+                        <path d="@_cachedPeakLinePath" fill="none" stroke="#38bdf8" stroke-width="1.3" />
+                    }
+
+                    <!-- Inner Noise Floor / RMS Band -->
+                    @if (!string.IsNullOrEmpty(_cachedNoiseAreaPath))
+                    {
+                        <path d="@_cachedNoiseAreaPath" fill="url(#dso-tl-noise-grad)" />
+                    }
+
+                    <!-- Trigger Threshold Reference Line -->
+                    <line x1="0" y1="@TriggerSvgY" x2="1000" y2="@TriggerSvgY"
+                          stroke="#ff4d4f" stroke-width="1.1" stroke-dasharray="5,4" opacity="0.75" />
+                </svg>
+
+                <!-- Active Frame Window Lens ([CurrentTimeMs .. CurrentTimeMs + WindowDurationMs]) -->
+                <div class="dso-timeline-window-lens"
+                     style="left: @(PlayheadLeftPct.ToString("F2", CultureInfo.InvariantCulture))%; width: @(WindowWidthPct.ToString("F2", CultureInfo.InvariantCulture))%;">
+                </div>
+
+                <!-- Vertical Playhead Line & Handle -->
+                <div class="dso-timeline-playhead"
+                     style="left: @(PlayheadLeftPct.ToString("F2", CultureInfo.InvariantCulture))%;">
+                    <div class="dso-timeline-playhead-head"></div>
+                </div>
+
+                <!-- Time Scale Ruler Labels Along Bottom -->
+                <div class="dso-timeline-ruler">
+                    @foreach (var tick in GetTimeTicks())
+                    {
+                        <span class="dso-timeline-tick" style="left: @(tick.Pct.ToString("F1", CultureInfo.InvariantCulture))%;">
+                            @tick.Label
+                        </span>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public CaptureTimelineOverview? Overview { get; set; }
+
+    [Parameter]
+    public double CurrentTimeMs { get; set; }
+
+    [Parameter]
+    public EventCallback<double> CurrentTimeMsChanged { get; set; }
+
+    [Parameter]
+    public double WindowDurationMs { get; set; } = 70.0;
+
+    [Parameter]
+    public EventCallback<double> WindowDurationMsChanged { get; set; }
+
+    [Parameter]
+    public double PlaybackSpeed { get; set; } = 1.0;
+
+    [Parameter]
+    public EventCallback<double> PlaybackSpeedChanged { get; set; }
+
+    [Parameter]
+    public bool LoopPlayback { get; set; } = true;
+
+    [Parameter]
+    public EventCallback<bool> LoopPlaybackChanged { get; set; }
+
+    [Parameter]
+    public bool PauseReplayOnDecode { get; set; } = false;
+
+    [Parameter]
+    public EventCallback<bool> PauseReplayOnDecodeChanged { get; set; }
+
+    [Parameter]
+    public bool IsReplaying { get; set; }
+
+    [Parameter]
+    public bool IsRecording { get; set; }
+
+    [Parameter]
+    public bool IsDvrTimeshifted { get; set; }
+
+    [Parameter]
+    public double ActiveTriggerDb { get; set; } = 35.0;
+
+    [Parameter]
+    public bool IsCollapsed { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> IsCollapsedChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<double> OnSeekToMs { get; set; }
+
+    [Parameter]
+    public EventCallback OnPlayFromCurrent { get; set; }
+
+    [Parameter]
+    public EventCallback OnPauseReplay { get; set; }
+
+    [Parameter]
+    public EventCallback OnReturnToLive { get; set; }
+
+    private ElementReference _trackRef;
+    private DotNetObjectReference<CaptureTimelineScrubber>? _dotNetRef;
+    private IJSObjectReference? _scrubberJs;
+    private bool _wasCollapsed = false;
+    private string? _lastOverviewKey;
+    private string _cachedPeakAreaPath = string.Empty;
+    private string _cachedPeakLinePath = string.Empty;
+    private string _cachedNoiseAreaPath = string.Empty;
+
+    private double MinDisplayDb => Overview != null ? Math.Max(0.0, Overview.BaselineNoiseFloorDb - 5.0) : 0.0;
+    private double MaxDisplayDb => Overview != null ? Math.Max(MinDisplayDb + 18.0, Overview.MaxPeakDb + 6.0) : 70.0;
+
+    private string TriggerSvgY
+    {
+        get
+        {
+            double trig = ActiveTriggerDb > 0 ? ActiveTriggerDb : (Overview?.SuggestedTriggerDb ?? 35.0);
+            double norm = Math.Clamp((trig - MinDisplayDb) / Math.Max(1.0, MaxDisplayDb - MinDisplayDb), 0.0, 1.0);
+            double y = 60.0 - (norm * 54.0);
+            return y.ToString("F1", CultureInfo.InvariantCulture);
+        }
+    }
+
+    private double PlayheadLeftPct
+    {
+        get
+        {
+            if (Overview == null || Overview.TotalDurationMs <= 0) return 0;
+            return Math.Clamp((CurrentTimeMs / Overview.TotalDurationMs) * 100.0, 0.0, 100.0);
+        }
+    }
+
+    private double WindowWidthPct
+    {
+        get
+        {
+            if (Overview == null || Overview.TotalDurationMs <= 0) return 5.0;
+            double pct = (WindowDurationMs / Overview.TotalDurationMs) * 100.0;
+            return Math.Clamp(pct, 0.4, Math.Max(0.4, 100.0 - PlayheadLeftPct));
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Overview == null || Overview.Buckets.Length == 0)
+        {
+            _cachedPeakAreaPath = string.Empty;
+            _cachedPeakLinePath = string.Empty;
+            _cachedNoiseAreaPath = string.Empty;
+            _lastOverviewKey = null;
+            return;
+        }
+
+        string key = $"{Overview.FilePath}:{Overview.TotalDurationMs:F1}:{Overview.Buckets.Length}:{Overview.MaxPeakDb:F1}:{Overview.BaselineNoiseFloorDb:F1}";
+        if (key != _lastOverviewKey)
+        {
+            _lastOverviewKey = key;
+            BuildSvgWaveformPaths();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        _dotNetRef ??= DotNetObjectReference.Create(this);
+
+        if (Overview != null && Overview.TotalDurationMs > 0 && !IsCollapsed)
+        {
+            if (_scrubberJs == null || _wasCollapsed)
+            {
+                _wasCollapsed = false;
+                await DisposeJsScrubberAsync();
+                try
+                {
+                    _scrubberJs = await JS.InvokeAsync<IJSObjectReference>(
+                        "signalChartZoom.initTimelineScrubber",
+                        _trackRef,
+                        _dotNetRef);
+                }
+                catch { }
+            }
+        }
+        else if (IsCollapsed && !_wasCollapsed)
+        {
+            _wasCollapsed = true;
+            await DisposeJsScrubberAsync();
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnTrackScrubbedFraction(double fraction)
+    {
+        if (Overview == null || Overview.TotalDurationMs <= 0)
+            return;
+
+        double maxStartMs = Math.Max(0.0, Overview.TotalDurationMs - (WindowDurationMs * 0.25));
+        double targetMs = Math.Round(Math.Clamp(fraction * Overview.TotalDurationMs, 0.0, maxStartMs), 1);
+        await SeekToMsAsync(targetMs);
+    }
+
+    private async Task SeekToMsAsync(double targetMs)
+    {
+        if (Overview == null) return;
+        double maxStartMs = Math.Max(0.0, Overview.TotalDurationMs - Math.Min(WindowDurationMs * 0.25, Overview.TotalDurationMs));
+        double clampedMs = Math.Round(Math.Clamp(targetMs, 0.0, maxStartMs), 1);
+
+        CurrentTimeMs = clampedMs;
+        if (CurrentTimeMsChanged.HasDelegate)
+        {
+            await CurrentTimeMsChanged.InvokeAsync(clampedMs);
+        }
+        if (OnSeekToMs.HasDelegate)
+        {
+            await OnSeekToMs.InvokeAsync(clampedMs);
+        }
+    }
+
+    private Task StepByMsAsync(double deltaMs)
+    {
+        return SeekToMsAsync(CurrentTimeMs + deltaMs);
+    }
+
+    private Task JumpToMarkerAsync(CaptureTimelineMarker marker)
+    {
+        // Position the window ~8 ms before the marker start so the entire burst is framed nicely
+        double leadInMs = Math.Min(10.0, WindowDurationMs * 0.15);
+        return SeekToMsAsync(Math.Max(0.0, marker.TimeMs - leadInMs));
+    }
+
+    private Task JumpToPreviousMarkerAsync()
+    {
+        if (Overview == null || Overview.Markers.Count == 0)
+            return Task.CompletedTask;
+
+        var prev = Overview.Markers
+            .Where(m => m.TimeMs < CurrentTimeMs - 2.0)
+            .OrderByDescending(m => m.TimeMs)
+            .FirstOrDefault() ?? Overview.Markers[^1];
+
+        return JumpToMarkerAsync(prev);
+    }
+
+    private Task JumpToNextMarkerAsync()
+    {
+        if (Overview == null || Overview.Markers.Count == 0)
+            return Task.CompletedTask;
+
+        var next = Overview.Markers
+            .Where(m => m.TimeMs > CurrentTimeMs + 12.0)
+            .OrderBy(m => m.TimeMs)
+            .FirstOrDefault() ?? Overview.Markers[0];
+
+        return JumpToMarkerAsync(next);
+    }
+
+    private async Task OnWindowSizeSelectChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double winMs))
+        {
+            WindowDurationMs = winMs;
+            if (WindowDurationMsChanged.HasDelegate)
+            {
+                await WindowDurationMsChanged.InvokeAsync(winMs);
+            }
+            await SeekToMsAsync(CurrentTimeMs);
+        }
+    }
+
+    private async Task OnSpeedSelectChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double speed))
+        {
+            PlaybackSpeed = speed;
+            if (PlaybackSpeedChanged.HasDelegate)
+            {
+                await PlaybackSpeedChanged.InvokeAsync(speed);
+            }
+        }
+    }
+
+    private async Task OnLoopChanged(bool val)
+    {
+        LoopPlayback = val;
+        if (LoopPlaybackChanged.HasDelegate)
+        {
+            await LoopPlaybackChanged.InvokeAsync(val);
+        }
+    }
+
+    private async Task OnPauseOnDecodeChanged(bool val)
+    {
+        PauseReplayOnDecode = val;
+        if (PauseReplayOnDecodeChanged.HasDelegate)
+        {
+            await PauseReplayOnDecodeChanged.InvokeAsync(val);
+        }
+    }
+
+    private async Task OnHeaderClick()
+    {
+        if (IsCollapsed)
+        {
+            await ToggleCollapse();
+        }
+    }
+
+    private async Task ToggleCollapse()
+    {
+        IsCollapsed = !IsCollapsed;
+        if (IsCollapsedChanged.HasDelegate)
+        {
+            await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+        }
+    }
+
+    private void BuildSvgWaveformPaths()
+    {
+        if (Overview == null || Overview.Buckets.Length == 0)
+            return;
+
+        var buckets = Overview.Buckets;
+        int len = buckets.Length;
+        double minDb = MinDisplayDb;
+        double spanDb = Math.Max(1.0, MaxDisplayDb - minDb);
+
+        var peakLine = new StringBuilder(len * 18);
+        var peakArea = new StringBuilder(len * 18 + 32);
+        var noiseArea = new StringBuilder(len * 18 + 32);
+
+        peakArea.Append("M 0,62 ");
+        noiseArea.Append("M 0,62 ");
+
+        for (int i = 0; i < len; i++)
+        {
+            double x = len > 1 ? (i * 1000.0) / (len - 1) : 500.0;
+
+            double pNorm = Math.Clamp((buckets[i].PeakDb - minDb) / spanDb, 0.0, 1.0);
+            double py = Math.Clamp(60.0 - (pNorm * 54.0), 3.0, 61.0);
+
+            double nNorm = Math.Clamp((buckets[i].NoiseFloorDb - minDb) / spanDb, 0.0, 1.0);
+            double ny = Math.Clamp(60.0 - (nNorm * 54.0), 6.0, 61.5);
+
+            if (i == 0)
+                peakLine.AppendFormat(CultureInfo.InvariantCulture, "M {0:F1},{1:F1} ", x, py);
+            else
+                peakLine.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, py);
+
+            peakArea.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, py);
+            noiseArea.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, ny);
+        }
+
+        peakArea.Append("L 1000,62 Z");
+        noiseArea.Append("L 1000,62 Z");
+
+        _cachedPeakLinePath = peakLine.ToString();
+        _cachedPeakAreaPath = peakArea.ToString();
+        _cachedNoiseAreaPath = noiseArea.ToString();
+    }
+
+    private IEnumerable<CaptureTimelineMarker> GetVisibleMarkers()
+    {
+        if (Overview == null || Overview.Markers.Count == 0)
+            yield break;
+
+        // Prioritize decoded markers and space out pins so they don't overlap excessively
+        double minSpacingMs = Overview.TotalDurationMs * 0.025;
+        double lastPinMs = -999999;
+
+        foreach (var m in Overview.Markers)
+        {
+            if (m.IsDecoded || (m.TimeMs - lastPinMs) >= minSpacingMs)
+            {
+                lastPinMs = m.TimeMs;
+                yield return m;
+            }
+        }
+    }
+
+    private IEnumerable<(double Pct, string Label)> GetTimeTicks()
+    {
+        if (Overview == null || Overview.TotalDurationMs <= 0)
+            yield break;
+
+        double totalMs = Overview.TotalDurationMs;
+        int tickCount = 6;
+        for (int i = 0; i <= tickCount; i++)
+        {
+            double pct = (i * 100.0) / tickCount;
+            double ms = (i * totalMs) / tickCount;
+            string label = totalMs >= 1000.0
+                ? $"{(ms / 1000.0):F2}s"
+                : $"{ms:F0}ms";
+            yield return (pct, label);
+        }
+    }
+
+    private static string FormatTimecode(double ms)
+    {
+        if (ms < 0) ms = 0;
+        var ts = TimeSpan.FromMilliseconds(ms);
+        if (ts.TotalMinutes >= 1.0)
+        {
+            return $"{(int)ts.TotalMinutes:00}:{ts.Seconds:00}.{ts.Milliseconds:000}";
+        }
+        return $"{ts.Seconds:00}.{ts.Milliseconds:000}s";
+    }
+
+    private async Task DisposeJsScrubberAsync()
+    {
+        if (_scrubberJs != null)
+        {
+            try
+            {
+                await _scrubberJs.InvokeVoidAsync("dispose");
+                await _scrubberJs.DisposeAsync();
+            }
+            catch { }
+            _scrubberJs = null;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DisposeJsScrubberAsync();
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+    }
+}

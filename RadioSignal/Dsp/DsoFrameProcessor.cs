@@ -87,6 +87,7 @@ namespace RadioSignal.Dsp
     {
         public DateTime Timestamp { get; init; } = DateTime.Now;
         public string SourceLabel { get; init; } = "Live HackRF";
+        public double CaptureOffsetMs { get; init; }
         public int RawSampleCount { get; init; }
         public int DecimatedSampleCount { get; init; }
         public double CaptureDurationMs { get; init; }
@@ -119,13 +120,14 @@ namespace RadioSignal.Dsp
             ReadOnlySpan<byte> rawIqBytes,
             DsoSettings settings,
             string sourceLabel = "Live HackRF",
-            bool captureDecimatedIq = false)
+            bool captureDecimatedIq = false,
+            double captureOffsetMs = 0.0)
         {
             var sw = Stopwatch.StartNew();
             int sampleCount = rawIqBytes.Length / 2;
             if (sampleCount == 0)
             {
-                return new DsoFrameResult { SourceLabel = sourceLabel };
+                return new DsoFrameResult { SourceLabel = sourceLabel, CaptureOffsetMs = Math.Round(captureOffsetMs, 2) };
             }
 
             int decimation = Math.Clamp(settings.DecimationFactor, 1, 500);
@@ -260,6 +262,7 @@ namespace RadioSignal.Dsp
                 {
                     Timestamp = DateTime.Now,
                     SourceLabel = sourceLabel,
+                    CaptureOffsetMs = Math.Round(captureOffsetMs, 2),
                     RawSampleCount = actualSamples,
                     DecimatedSampleCount = decimatedCount,
                     CaptureDurationMs = Math.Round(actualSamples * 1000.0 / inputRateHz, 2),

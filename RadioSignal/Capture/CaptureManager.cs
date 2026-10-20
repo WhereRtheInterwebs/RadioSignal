@@ -1,10 +1,13 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using RadioSignal.Dsp;
 
 namespace RadioSignal.Capture
@@ -43,6 +46,37 @@ namespace RadioSignal.Capture
         public CaptureMetadata? Metadata { get; set; }
         public DateTime CreatedAt { get; set; }
         public string DisplayCreatedAt => CreatedAt != default ? CreatedAt.ToString("yyyy-MM-dd HH:mm:ss") : string.Empty;
+    }
+
+    public readonly record struct CaptureTimelineBucket(
+        double TimeMs,
+        float PeakDb,
+        float NoiseFloorDb,
+        bool Triggered);
+
+    public sealed class CaptureTimelineMarker
+    {
+        public double TimeMs { get; set; }
+        public double DurationMs { get; set; }
+        public string Label { get; set; } = string.Empty;
+        public string? ProtocolHex { get; set; }
+        public bool IsDecoded { get; set; }
+        public double PeakDb { get; set; }
+    }
+
+    public sealed class CaptureTimelineOverview
+    {
+        public string FilePath { get; set; } = string.Empty;
+        public string FileName { get; set; } = string.Empty;
+        public double CenterFrequencyMHz { get; set; } = 315.0;
+        public double SampleRateMHz { get; set; } = 8.0;
+        public long TotalSamples { get; set; }
+        public double TotalDurationMs { get; set; }
+        public double BaselineNoiseFloorDb { get; set; } = 15.0;
+        public double MaxPeakDb { get; set; } = 60.0;
+        public double SuggestedTriggerDb { get; set; } = 35.0;
+        public CaptureTimelineBucket[] Buckets { get; set; } = Array.Empty<CaptureTimelineBucket>();
+        public List<CaptureTimelineMarker> Markers { get; set; } = new();
     }
 
     /// <summary>
@@ -192,6 +226,288 @@ namespace RadioSignal.Capture
             };
 
             return (rawBytes, meta);
+        }
+
+        /// <summary>
+        /// Reads a random-access time slice [startTimeMs .. startTimeMs + durationMs] from a .cs8 / .iq file.
+        /// Uses FileShare.ReadWrite so it works even while RawCaptureRecorder is actively writing to the file.
+        /// </summary>
+        public static byte[] ReadRawIqSlice(
+            string filePath,
+            double startTimeMs,
+            double durationMs,
+            double fallbackCenterFreqMHz,
+            double fallbackSampleRateMHz,
+            out CaptureMetadata metadata,
+            out double actualStartTimeMs,
+            out double totalFileDurationMs)
+        {
+            var meta = TryLoadMetadata(filePath);
+            var fi = new FileInfo(filePath);
+            long fileLength = fi.Exists ? (fi.Length & ~1L) : 0; // Align to 2-byte I/Q pair boundary
+            long totalSamples = fileLength / 2;
+
+            double sampleRateMHz = meta?.SampleRateMHz > 0 ? meta.SampleRateMHz : (fallbackSampleRateMHz > 0 ? fallbackSampleRateMHz : 8.0);
+            double centerFreqMHz = meta?.CenterFrequencyMHz > 0 ? meta.CenterFrequencyMHz : (fallbackCenterFreqMHz > 0 ? fallbackCenterFreqMHz : 315.0);
+            double samplesPerMs = sampleRateMHz * 1000.0;
+
+            totalFileDurationMs = samplesPerMs > 0 ? Math.Round(totalSamples / samplesPerMs, 2) : 0;
+
+            metadata = meta ?? new CaptureMetadata
+            {
+                FileName = Path.GetFileName(filePath),
+                CenterFrequencyMHz = centerFreqMHz,
+                SampleRateMHz = sampleRateMHz,
+                SampleCount = (int)Math.Min(int.MaxValue, totalSamples)
+            };
+
+            if (totalSamples <= 0 || !fi.Exists)
+            {
+                actualStartTimeMs = 0;
+                return Array.Empty<byte>();
+            }
+
+            long requestedWindowSamples = (long)Math.Clamp(Math.Round(Math.Max(1.0, durationMs) * samplesPerMs), 1024, 2_000_000);
+            long actualWindowSamples = Math.Min(totalSamples, requestedWindowSamples);
+
+            long maxStartSample = Math.Max(0, totalSamples - actualWindowSamples);
+            long startSample = (long)Math.Clamp(Math.Round(Math.Max(0.0, startTimeMs) * samplesPerMs), 0, maxStartSample);
+
+            actualStartTimeMs = samplesPerMs > 0 ? Math.Round(startSample / samplesPerMs, 2) : 0;
+
+            int bytesToRead = (int)(actualWindowSamples * 2);
+            long byteOffset = startSample * 2;
+
+            byte[] buffer = new byte[bytesToRead];
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (byteOffset > 0 && byteOffset < fs.Length)
+            {
+                fs.Seek(byteOffset, SeekOrigin.Begin);
+            }
+
+            int totalRead = 0;
+            while (totalRead < bytesToRead)
+            {
+                int read = fs.Read(buffer, totalRead, bytesToRead - totalRead);
+                if (read <= 0) break;
+                totalRead += read;
+            }
+
+            totalRead &= ~1; // Ensure even byte count (complete I/Q pairs)
+            if (totalRead < bytesToRead)
+            {
+                return buffer[..totalRead];
+            }
+
+            return buffer;
+        }
+
+        /// <summary>
+        /// Builds a fast Audacity-style low-resolution RF envelope activity time series across an entire .cs8 / .iq capture.
+        /// Computes both Peak dB (using 32-sample micro-windows so narrow OOK pulses stand out clearly) and Noise Floor dB per bucket,
+        /// and automatically identifies high-SNR burst activity markers.
+        /// </summary>
+        public static Task<CaptureTimelineOverview> BuildTimelineOverviewAsync(
+            string filePath,
+            int bucketCount = 600,
+            double? fallbackCenterFreqMHz = null,
+            double? fallbackSampleRateMHz = null,
+            double? triggerThresholdDb = null,
+            CancellationToken ct = default)
+        {
+            return Task.Run(() =>
+            {
+                var meta = TryLoadMetadata(filePath);
+                var fi = new FileInfo(filePath);
+                long fileLength = fi.Exists ? (fi.Length & ~1L) : 0;
+                long totalSamples = fileLength / 2;
+
+                double sampleRateMHz = meta?.SampleRateMHz > 0
+                    ? meta.SampleRateMHz
+                    : (fallbackSampleRateMHz > 0 ? fallbackSampleRateMHz.Value : 8.0);
+                double centerFreqMHz = meta?.CenterFrequencyMHz > 0
+                    ? meta.CenterFrequencyMHz
+                    : (fallbackCenterFreqMHz > 0 ? fallbackCenterFreqMHz.Value : 315.0);
+
+                double samplesPerMs = sampleRateMHz * 1000.0;
+                double totalDurationMs = samplesPerMs > 0 ? Math.Round(totalSamples / samplesPerMs, 2) : 0;
+
+                var overview = new CaptureTimelineOverview
+                {
+                    FilePath = filePath,
+                    FileName = Path.GetFileName(filePath),
+                    CenterFrequencyMHz = centerFreqMHz,
+                    SampleRateMHz = sampleRateMHz,
+                    TotalSamples = totalSamples,
+                    TotalDurationMs = totalDurationMs
+                };
+
+                if (totalSamples <= 0 || !fi.Exists)
+                {
+                    return overview;
+                }
+
+                int actualBuckets = (int)Math.Clamp(totalSamples / 32, 16, Math.Clamp(bucketCount, 64, 1200));
+                var buckets = new CaptureTimelineBucket[actualBuckets];
+                var rawPeakDb = new float[actualBuckets];
+                var rawNoiseDb = new float[actualBuckets];
+
+                const int maxSamplesPerBucket = 4096;
+                byte[] rentedBytes = ArrayPool<byte>.Shared.Rent(maxSamplesPerBucket * 2);
+
+                try
+                {
+                    using var fs = new FileStream(
+                        filePath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite,
+                        bufferSize: 64 * 1024,
+                        FileOptions.RandomAccess);
+
+                    for (int b = 0; b < actualBuckets; b++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+
+                        long bucketStartSample = (b * totalSamples) / actualBuckets;
+                        long bucketEndSample = ((b + 1) * totalSamples) / actualBuckets;
+                        long bucketSpanSamples = Math.Max(1, bucketEndSample - bucketStartSample);
+
+                        int sampleStride = (int)Math.Min(maxSamplesPerBucket, bucketSpanSamples);
+                        int bytesToRead = sampleStride * 2;
+                        long byteOffset = bucketStartSample * 2;
+
+                        fs.Seek(byteOffset, SeekOrigin.Begin);
+                        int totalRead = 0;
+                        while (totalRead < bytesToRead)
+                        {
+                            int r = fs.Read(rentedBytes, totalRead, bytesToRead - totalRead);
+                            if (r <= 0) break;
+                            totalRead += r;
+                        }
+
+                        int actualReadSamples = totalRead / 2;
+                        if (actualReadSamples <= 0)
+                        {
+                            rawPeakDb[b] = 10f;
+                            rawNoiseDb[b] = 10f;
+                            continue;
+                        }
+
+                        // Compute mean I/Q for fast DC offset removal
+                        long sumI = 0, sumQ = 0;
+                        for (int i = 0; i < actualReadSamples; i++)
+                        {
+                            sumI += (sbyte)rentedBytes[2 * i];
+                            sumQ += (sbyte)rentedBytes[2 * i + 1];
+                        }
+                        float meanI = (float)sumI / actualReadSamples;
+                        float meanQ = (float)sumQ / actualReadSamples;
+
+                        // Evaluate 32-sample micro-windows so narrow RF pulses hit full peak dB
+                        int microWin = Math.Min(32, actualReadSamples);
+                        int winCount = Math.Max(1, actualReadSamples / microWin);
+                        float maxWinDb = -20f;
+                        float minWinDb = 120f;
+                        float sumWinDb = 0f;
+
+                        for (int w = 0; w < winCount; w++)
+                        {
+                            int baseIdx = w * microWin;
+                            float sumPower = 0f;
+                            for (int j = 0; j < microWin; j++)
+                            {
+                                int idx = baseIdx + j;
+                                float di = (sbyte)rentedBytes[2 * idx] - meanI;
+                                float dq = (sbyte)rentedBytes[2 * idx + 1] - meanQ;
+                                sumPower += (di * di) + (dq * dq);
+                            }
+                            float meanPower = sumPower / microWin;
+                            float db = 10f * MathF.Log10(meanPower + 1e-6f) + 20f;
+
+                            if (db > maxWinDb) maxWinDb = db;
+                            if (db < minWinDb) minWinDb = db;
+                            sumWinDb += db;
+                        }
+
+                        float avgWinDb = sumWinDb / winCount;
+                        // Weighted lower band for noise floor so brief pulses in a bucket don't inflate its baseline
+                        float estNoiseDb = (minWinDb * 0.45f) + (avgWinDb * 0.55f);
+
+                        rawPeakDb[b] = MathF.Round(Math.Clamp(maxWinDb, 0f, 95f), 1);
+                        rawNoiseDb[b] = MathF.Round(Math.Clamp(estNoiseDb, 0f, rawPeakDb[b]), 1);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rentedBytes);
+                }
+
+                // Compute global baseline noise floor (median of bucket noise floors) and peak
+                var sortedNoise = (float[])rawNoiseDb.Clone();
+                Array.Sort(sortedNoise);
+                double baselineNoiseDb = Math.Round(sortedNoise[sortedNoise.Length / 2], 1);
+                double maxPeakDb = Math.Round(rawPeakDb.Max(), 1);
+
+                double dynamicRange = Math.Max(0, maxPeakDb - baselineNoiseDb);
+                double autoTriggerDb = dynamicRange >= 8.0
+                    ? Math.Round(baselineNoiseDb + Math.Max(7.5, dynamicRange * 0.42), 1)
+                    : Math.Round(baselineNoiseDb + 8.0, 1);
+
+                double effectiveTriggerDb = triggerThresholdDb ?? autoTriggerDb;
+
+                overview.BaselineNoiseFloorDb = baselineNoiseDb;
+                overview.MaxPeakDb = Math.Max(baselineNoiseDb + 10.0, maxPeakDb);
+                overview.SuggestedTriggerDb = effectiveTriggerDb;
+
+                double bucketDurationMs = actualBuckets > 0 ? totalDurationMs / actualBuckets : 1.0;
+
+                for (int b = 0; b < actualBuckets; b++)
+                {
+                    double tMs = Math.Round(b * bucketDurationMs, 2);
+                    bool trig = rawPeakDb[b] >= effectiveTriggerDb && (rawPeakDb[b] - baselineNoiseDb) >= 6.5;
+                    buckets[b] = new CaptureTimelineBucket(tMs, rawPeakDb[b], rawNoiseDb[b], trig);
+                }
+
+                overview.Buckets = buckets;
+
+                // Group triggered buckets into contiguous activity markers (merging gaps <= 25 ms)
+                double mergeGapMs = Math.Max(25.0, bucketDurationMs * 2.5);
+                CaptureTimelineMarker? activeMarker = null;
+
+                for (int b = 0; b < actualBuckets; b++)
+                {
+                    if (!buckets[b].Triggered)
+                        continue;
+
+                    double bStartMs = buckets[b].TimeMs;
+                    double bEndMs = bStartMs + bucketDurationMs;
+
+                    if (activeMarker != null && (bStartMs - (activeMarker.TimeMs + activeMarker.DurationMs)) <= mergeGapMs)
+                    {
+                        activeMarker.DurationMs = Math.Round(bEndMs - activeMarker.TimeMs, 1);
+                        if (buckets[b].PeakDb > activeMarker.PeakDb)
+                        {
+                            activeMarker.PeakDb = buckets[b].PeakDb;
+                            activeMarker.Label = $"RF Activity ({activeMarker.PeakDb:F0} dB)";
+                        }
+                    }
+                    else
+                    {
+                        activeMarker = new CaptureTimelineMarker
+                        {
+                            TimeMs = Math.Round(bStartMs, 1),
+                            DurationMs = Math.Round(bucketDurationMs, 1),
+                            PeakDb = buckets[b].PeakDb,
+                            IsDecoded = false,
+                            Label = $"RF Activity ({buckets[b].PeakDb:F0} dB)"
+                        };
+                        overview.Markers.Add(activeMarker);
+                    }
+                }
+
+                return overview;
+            }, ct);
         }
 
         public static string FormatFileSize(long bytes)

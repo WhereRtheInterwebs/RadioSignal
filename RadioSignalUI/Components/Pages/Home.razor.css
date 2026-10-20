@@ -396,7 +396,8 @@
     flex: 0 0 auto;
 }
 
-.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom ::deep .dso-spectrum-section {
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom ::deep .dso-spectrum-section,
+.dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom ::deep .dso-timeline-scrubber-section {
     flex: 0 0 auto;
 }
 

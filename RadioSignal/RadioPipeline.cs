@@ -121,6 +121,7 @@ namespace RadioSignal
         public byte[] RawBuffer { get; private set; } = Array.Empty<byte>();
         private Complex[] iqSamples = Array.Empty<Complex>();
         public RawCaptureRecorder Recorder { get; } = new();
+        public double ReplayPlaybackSpeed { get; set; } = 1.0;
 
         public RadioPipeline(double StartingFreqMHz)
         {
@@ -233,7 +234,87 @@ namespace RadioSignal
             if (RawBuffer == null || RawBuffer.Length == 0)
                 return null;
 
-            LatestFrame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, $"{LastCaptureSourceLabel} (Replayed)");
+            double currentOffsetMs = LatestFrame?.CaptureOffsetMs ?? 0.0;
+            LatestFrame = FrameProcessor.ProcessFrame(
+                RawBuffer,
+                DsoSettings,
+                $"{LastCaptureSourceLabel} (Replayed)",
+                captureDecimatedIq: false,
+                captureOffsetMs: currentOffsetMs);
+            return LatestFrame;
+        }
+
+        /// <summary>
+        /// Seeks directly to [startTimeMs .. startTimeMs + windowDurationMs] in a .cs8 / .iq capture file,
+        /// loads the slice into RawBuffer, and processes it through the full DSO + Protocol Decoder pipeline.
+        /// </summary>
+        public DsoFrameResult? ReadAndProcessFileSlice(
+            string filePath,
+            double startTimeMs,
+            double windowDurationMs = 70.0)
+        {
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+                return null;
+
+            byte[] sliceBytes = CaptureManager.ReadRawIqSlice(
+                filePath,
+                startTimeMs,
+                windowDurationMs,
+                CenterFrequencyMHz,
+                SampleRateMHz,
+                out var meta,
+                out double actualStartMs,
+                out _);
+
+            if (sliceBytes.Length == 0)
+                return null;
+
+            double fileSampleRateMHz = meta.SampleRateMHz > 0 ? meta.SampleRateMHz : SampleRateMHz;
+            double fileCenterFreqMHz = meta.CenterFrequencyMHz > 0 ? meta.CenterFrequencyMHz : CenterFrequencyMHz;
+
+            DsoSettings.CenterFrequencyMHz = fileCenterFreqMHz;
+            DsoSettings.SampleRateMHz = fileSampleRateMHz;
+            if (fileSampleRateMHz <= 1.0 && DsoSettings.DecimationFactor > 4)
+            {
+                DsoSettings.DecimationFactor = 1;
+            }
+
+            var sliceSettings = new DsoSettings
+            {
+                CenterFrequencyMHz = fileCenterFreqMHz,
+                SampleRateMHz = fileSampleRateMHz,
+                DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : Math.Clamp(DsoSettings.DecimationFactor, 1, 500),
+                EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
+                ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
+                FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
+                TriggerMode = DsoSettings.TriggerMode,
+                UseManualTrigger = DsoSettings.UseManualTrigger,
+                ManualTriggerDb = DsoSettings.ManualTriggerDb,
+                HysteresisDb = DsoSettings.HysteresisDb,
+                MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
+                ZoomWindowMs = DsoSettings.ZoomWindowMs,
+                FftPeakHold = DsoSettings.FftPeakHold,
+                ChartPointCount = DsoSettings.ChartPointCount,
+                CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow
+            };
+
+            RawBuffer = sliceBytes;
+            string baseName = Path.GetFileName(filePath);
+            LastCaptureSourceLabel = $"Scrub: {baseName} @ {actualStartMs:F1} ms";
+
+            LatestFrame = FrameProcessor.ProcessFrame(
+                sliceBytes,
+                sliceSettings,
+                LastCaptureSourceLabel,
+                captureDecimatedIq: false,
+                captureOffsetMs: actualStartMs);
+
+            if (LatestFrame.Slicer.Triggered || LatestFrame.Analysis.DecodedPackets.Count > 0)
+            {
+                LastTriggeredFrame = LatestFrame;
+                LastTriggeredRawBuffer = (byte[])sliceBytes.Clone();
+            }
+
             return LatestFrame;
         }
 
@@ -428,12 +509,15 @@ namespace RadioSignal
         /// <summary>
         /// Reads a saved .cs8 raw I/Q file sequentially in frames and streams them through the DSO FrameProcessor,
         /// pacing playback in simulated real-time (or accelerated) for offline oscilloscope inspection and protocol decoding.
+        /// Supports starting from any arbitrary millisecond offset for seamless play/pause/scrubbing.
         /// </summary>
         public async IAsyncEnumerable<DsoFrameResult> StreamFileReplayAsync(
             string filePath,
             [EnumeratorCancellation] CancellationToken cancellationToken,
             double playbackSpeed = 1.0,
-            int samplesPerFrame = 1_000_000)
+            int samplesPerFrame = 1_000_000,
+            double startOffsetMs = 0.0,
+            double windowDurationMs = 70.0)
         {
             if (!File.Exists(filePath))
                 yield break;
@@ -441,46 +525,47 @@ namespace RadioSignal
             var meta = CaptureManager.TryLoadMetadata(filePath);
             double fileSampleRateMHz = meta?.SampleRateMHz ?? SampleRateMHz;
             double fileCenterFreqMHz = meta?.CenterFrequencyMHz ?? CenterFrequencyMHz;
+            double samplesPerMs = fileSampleRateMHz * 1000.0;
 
-            // Target ~70 ms of RF data per frame for smooth 14-16 FPS paced playback unless custom frame size requested
+            double targetWindowSec = Math.Clamp(windowDurationMs, 10.0, 250.0) / 1000.0;
+
+            // Target ~windowDurationMs of RF data per frame for smooth paced playback unless custom frame size requested
             int effectiveSamples = (samplesPerFrame <= 0 || samplesPerFrame == 1_000_000)
-                ? Math.Clamp((int)Math.Round(fileSampleRateMHz * 1_000_000 * 0.07), 16384, 500_000)
+                ? Math.Clamp((int)Math.Round(fileSampleRateMHz * 1_000_000 * targetWindowSec), 4096, 1_000_000)
                 : samplesPerFrame;
 
             int byteLen = effectiveSamples * 2;
             byte[] frameBuffer = new byte[byteLen];
 
-            // Replay-specific DSP settings so singleton settings and live RF parameters are NEVER corrupted
-            var replaySettings = new DsoSettings
-            {
-                CenterFrequencyMHz = fileCenterFreqMHz,
-                SampleRateMHz = fileSampleRateMHz,
-                DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : Math.Clamp(DsoSettings.DecimationFactor, 1, 32),
-                EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
-                ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
-                FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
-                TriggerMode = DsoSettings.TriggerMode,
-                UseManualTrigger = DsoSettings.UseManualTrigger,
-                ManualTriggerDb = DsoSettings.ManualTriggerDb,
-                HysteresisDb = DsoSettings.HysteresisDb,
-                MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
-                ZoomWindowMs = DsoSettings.ZoomWindowMs,
-                FftPeakHold = DsoSettings.FftPeakHold,
-                ChartPointCount = DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow
-            };
-
             await using var fs = new FileStream(
                 filePath,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read,
+                FileShare.ReadWrite,
                 bufferSize: 128 * 1024,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
 
-            double frameDurationMs = (effectiveSamples / (fileSampleRateMHz * 1_000_000.0)) * 1000.0;
-            int delayMs = playbackSpeed <= 0 ? 0 : Math.Max(5, (int)(frameDurationMs / playbackSpeed));
+            long startSample = 0;
+            if (startOffsetMs > 0 && samplesPerMs > 0)
+            {
+                startSample = (long)Math.Round(startOffsetMs * samplesPerMs);
+                long startByteOffset = startSample * 2L;
+                if (startByteOffset < fs.Length)
+                {
+                    fs.Seek(startByteOffset, SeekOrigin.Begin);
+                }
+                else
+                {
+                    startSample = 0;
+                }
+            }
 
+            if (playbackSpeed > 0)
+            {
+                ReplayPlaybackSpeed = playbackSpeed;
+            }
+
+            long currentSampleOffset = startSample;
             int frameNumber = 0;
             string baseName = Path.GetFileName(filePath);
 
@@ -494,14 +579,43 @@ namespace RadioSignal
                     totalRead += bytesRead;
                 }
 
+                totalRead &= ~1;
                 if (totalRead == 0) break; // End of file reached
 
                 frameNumber++;
+                double currentOffsetMs = samplesPerMs > 0 ? Math.Round(currentSampleOffset / samplesPerMs, 2) : 0.0;
+                currentSampleOffset += (totalRead / 2);
+
                 byte[] chunk = totalRead == byteLen ? frameBuffer : frameBuffer[..totalRead];
                 RawBuffer = chunk;
-                LastCaptureSourceLabel = $"Replay: {baseName} (#{frameNumber})";
+                LastCaptureSourceLabel = $"Replay: {baseName} @ {currentOffsetMs:F0} ms";
 
-                var frame = FrameProcessor.ProcessFrame(chunk, replaySettings, LastCaptureSourceLabel);
+                // Dynamically read live DsoSettings filter/trigger tweaks while keeping file RF freq & rate
+                var replaySettings = new DsoSettings
+                {
+                    CenterFrequencyMHz = fileCenterFreqMHz,
+                    SampleRateMHz = fileSampleRateMHz,
+                    DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : Math.Clamp(DsoSettings.DecimationFactor, 1, 500),
+                    EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
+                    ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
+                    FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
+                    TriggerMode = DsoSettings.TriggerMode,
+                    UseManualTrigger = DsoSettings.UseManualTrigger,
+                    ManualTriggerDb = DsoSettings.ManualTriggerDb,
+                    HysteresisDb = DsoSettings.HysteresisDb,
+                    MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
+                    ZoomWindowMs = DsoSettings.ZoomWindowMs,
+                    FftPeakHold = DsoSettings.FftPeakHold,
+                    ChartPointCount = DsoSettings.ChartPointCount,
+                    CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow
+                };
+
+                var frame = FrameProcessor.ProcessFrame(
+                    chunk,
+                    replaySettings,
+                    LastCaptureSourceLabel,
+                    captureDecimatedIq: false,
+                    captureOffsetMs: currentOffsetMs);
                 LatestFrame = frame;
 
                 if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
@@ -512,6 +626,9 @@ namespace RadioSignal
 
                 yield return frame;
 
+                double activeSpeed = playbackSpeed <= 0 ? 0 : Math.Max(0.05, ReplayPlaybackSpeed);
+                double actualFrameDurationMs = (totalRead / 2.0) / Math.Max(1.0, samplesPerMs);
+                int delayMs = activeSpeed <= 0 ? 0 : Math.Max(5, (int)(actualFrameDurationMs / activeSpeed));
                 if (delayMs > 0)
                 {
                     await Task.Delay(delayMs, cancellationToken);

@@ -78,12 +78,12 @@ namespace RadioSignal.Capture
             _description = description ?? $"{centerFrequencyMHz:F3} MHz @ {sampleRateMHz:F2} MSPS ({mode})";
             _bytesRecorded = 0;
 
-            // 128KB OS write buffer with async I/O and sequential hint
+            // 128KB OS write buffer with async I/O and FileShare.ReadWrite for live DVR timeshift seeking
             _fileStream = new FileStream(
                 targetFilePath,
                 FileMode.Create,
                 FileAccess.Write,
-                FileShare.Read,
+                FileShare.ReadWrite,
                 bufferSize: 128 * 1024,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
 
@@ -153,6 +153,7 @@ namespace RadioSignal.Capture
                             ArrayPool<byte>.Shared.Return(block.Array);
                         }
                     }
+                    await stream.FlushAsync(ct).ConfigureAwait(false);
                 }
                 await stream.FlushAsync(ct).ConfigureAwait(false);
             }

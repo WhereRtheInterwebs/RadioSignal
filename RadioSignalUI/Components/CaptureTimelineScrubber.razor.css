@@ -1,0 +1,271 @@
+.dso-timeline-scrubber-section {
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    margin-bottom: 0.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    transition: all 0.2s ease;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+.dso-timeline-scrubber-section.dso-section-collapsed {
+    padding-bottom: 0.5rem;
+    cursor: pointer;
+    user-select: none;
+}
+
+.dso-timeline-scrubber-section.dso-section-collapsed:hover {
+    background: #1e293b;
+    border-color: #38bdf8;
+}
+
+.dso-timeline-header {
+    margin-bottom: 0;
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.dso-timeline-scrubber-section:not(.dso-section-collapsed) .dso-timeline-header {
+    padding-bottom: 0.32rem;
+    border-bottom: 1px solid #293548;
+}
+
+.dso-timeline-timecode {
+    background: #0b121e;
+    border: 1px solid #293548;
+    border-radius: 4px;
+    padding: 0.12rem 0.5rem;
+    font-size: 0.78rem;
+    white-space: nowrap;
+}
+
+/* Transport Controls Row */
+.dso-timeline-transport-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+}
+
+.dso-transport-btn {
+    height: 25px;
+    background: #1e293b;
+    border: 1px solid #334155;
+    color: #cbd5e1;
+    border-radius: 4px;
+    padding: 0 0.45rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    transition: all 0.12s ease;
+    user-select: none;
+}
+
+.dso-transport-btn:hover:not(:disabled) {
+    background: #27354a;
+    color: #38bdf8;
+    border-color: #38bdf8;
+}
+
+.dso-transport-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.dso-transport-btn-marker {
+    border-color: rgba(52, 211, 153, 0.35);
+    color: #6ee7b7;
+    background: rgba(6, 78, 59, 0.35);
+}
+
+.dso-transport-btn-marker:hover:not(:disabled) {
+    background: rgba(16, 185, 129, 0.25);
+    border-color: #34d399;
+    color: #ecfdf5;
+}
+
+.dso-transport-sep {
+    width: 1px;
+    height: 18px;
+    background: #334155;
+    margin: 0 0.2rem;
+}
+
+.dso-mini-select {
+    background: #0f172a;
+    border: 1px solid #334155;
+    color: #f8fafc;
+    border-radius: 4px;
+    padding: 0.1rem 0.35rem;
+    height: 24px;
+    font-size: 0.73rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    cursor: pointer;
+}
+
+/* Audacity-Style Waveform Track */
+.dso-timeline-track-container {
+    position: relative;
+    height: 64px;
+    background: #080d16;
+    border: 1px solid #293548;
+    border-radius: 6px;
+    overflow: hidden;
+    cursor: ew-resize;
+    user-select: none;
+    touch-action: none;
+}
+
+.dso-timeline-track-container:hover {
+    border-color: #3b82f6;
+}
+
+.dso-timeline-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+}
+
+/* Marker Pins along Top Rail */
+.dso-timeline-markers-rail {
+    position: absolute;
+    top: 2px;
+    left: 0;
+    right: 0;
+    height: 18px;
+    z-index: 8;
+    pointer-events: none;
+}
+
+.dso-timeline-marker-pin {
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 0.63rem;
+    font-weight: 700;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    line-height: 1.1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+    z-index: 9;
+}
+
+.dso-timeline-marker-pin:hover {
+    transform: translateX(-50%) scale(1.06);
+    z-index: 12;
+}
+
+.dso-timeline-marker-pin.marker-decoded {
+    background: rgba(6, 78, 59, 0.92);
+    border: 1px solid #34d399;
+    color: #ecfdf5;
+    box-shadow: 0 1px 6px rgba(16, 185, 129, 0.35);
+}
+
+.dso-timeline-marker-pin.marker-burst {
+    background: rgba(120, 53, 15, 0.88);
+    border: 1px solid #fbbf24;
+    color: #fef3c7;
+    box-shadow: 0 1px 5px rgba(245, 158, 11, 0.3);
+}
+
+.dso-marker-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    display: inline-block;
+}
+
+.dso-marker-label {
+    max-width: 115px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Active DSO Window Lens */
+.dso-timeline-window-lens {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    min-width: 3px;
+    background: rgba(56, 189, 248, 0.16);
+    border-left: 1px solid rgba(56, 189, 248, 0.55);
+    border-right: 1px solid rgba(56, 189, 248, 0.55);
+    pointer-events: none;
+    z-index: 4;
+}
+
+/* Playhead Line & Triangle Handle */
+.dso-timeline-playhead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: #fbbf24;
+    box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+    pointer-events: none;
+    z-index: 10;
+    transform: translateX(-1px);
+}
+
+.dso-timeline-playhead-head {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 0;
+    height: 0;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-top: 8px solid #fbbf24;
+}
+
+/* Bottom Time Scale Ruler */
+.dso-timeline-ruler {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 1px;
+    height: 13px;
+    pointer-events: none;
+    z-index: 6;
+}
+
+.dso-timeline-tick {
+    position: absolute;
+    bottom: 0;
+    transform: translateX(-50%);
+    font-size: 0.6rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    color: #94a3b8;
+    background: rgba(8, 13, 22, 0.72);
+    padding: 0 3px;
+    border-radius: 2px;
+    white-space: nowrap;
+}
+
+.dso-timeline-tick:first-child {
+    transform: translateX(2px);
+}
+
+.dso-timeline-tick:last-child {
+    transform: translateX(-102%);
+}

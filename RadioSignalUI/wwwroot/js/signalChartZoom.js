@@ -2612,11 +2612,14 @@
                 const isDecoderCollapsed = decoderCol ? (decoderCol.classList.contains('dso-decoder-column-collapsed') || workbenchEl.querySelector('.dso-decoder-collapsed-bar') !== null) : false;
                 const decoderH = isDecoderCollapsed ? 42 : 200;
 
+                const scrubberSec = workbenchEl.querySelector('.dso-timeline-scrubber-section');
+                const scrubberH = scrubberSec ? scrubberSec.getBoundingClientRect().height + 8 : 0;
+
                 const minEnvelopeH = 200;
                 const topbarMargin = 12; // gap between topbar and frontend row
                 const splittersAndGaps = 20; // 10px per active horizontal splitter
 
-                const totalNeeded = topbarH + topbarMargin + controlDeckH + spectrumH + decoderH + minEnvelopeH + splittersAndGaps;
+                const totalNeeded = topbarH + topbarMargin + controlDeckH + spectrumH + scrubberH + decoderH + minEnvelopeH + splittersAndGaps;
                 const canSnap = winHeight >= totalNeeded;
 
                 if (canSnap) {
@@ -2655,6 +2658,85 @@
                 dispose: function () {
                     window.removeEventListener('resize', onResize);
                     if (ro) ro.disconnect();
+                }
+            };
+        },
+
+        initTimelineScrubber: function (trackEl, dotNetHelper) {
+            if (!trackEl) return null;
+
+            let isDragging = false;
+            let rafPending = false;
+            let pendingFraction = 0;
+
+            const getFractionFromEvent = (e) => {
+                const rect = trackEl.getBoundingClientRect();
+                if (!rect || rect.width <= 0) return 0;
+                const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                return relX / rect.width;
+            };
+
+            const flushScrub = () => {
+                rafPending = false;
+                if (dotNetHelper) {
+                    dotNetHelper.invokeMethodAsync('OnTrackScrubbedFraction', pendingFraction);
+                }
+            };
+
+            const scheduleScrub = (fraction) => {
+                pendingFraction = Math.max(0, Math.min(1, fraction));
+                // Optimistically move playhead & lens in DOM immediately for zero-latency visual feedback
+                const playheadEl = trackEl.querySelector('.dso-timeline-playhead');
+                if (playheadEl) {
+                    playheadEl.style.left = `${(pendingFraction * 100).toFixed(2)}%`;
+                }
+                const lensEl = trackEl.querySelector('.dso-timeline-window-lens');
+                if (lensEl) {
+                    lensEl.style.left = `${(pendingFraction * 100).toFixed(2)}%`;
+                }
+                if (!rafPending) {
+                    rafPending = true;
+                    requestAnimationFrame(flushScrub);
+                }
+            };
+
+            const onPointerMove = (e) => {
+                if (!isDragging) return;
+                scheduleScrub(getFractionFromEvent(e));
+            };
+
+            const onPointerUp = (e) => {
+                if (!isDragging) return;
+                isDragging = false;
+                document.body.style.removeProperty('user-select');
+                document.body.style.removeProperty('cursor');
+                window.removeEventListener('pointermove', onPointerMove);
+                window.removeEventListener('pointerup', onPointerUp);
+                scheduleScrub(getFractionFromEvent(e));
+            };
+
+            const onPointerDown = (e) => {
+                if (e.button !== 0) return;
+                // Ignore if clicking directly on a marker pill button that handles its own click
+                if (e.target && e.target.closest && e.target.closest('.dso-timeline-marker-pin')) {
+                    return;
+                }
+                e.preventDefault();
+                isDragging = true;
+                document.body.style.userSelect = 'none';
+                document.body.style.cursor = 'ew-resize';
+                window.addEventListener('pointermove', onPointerMove);
+                window.addEventListener('pointerup', onPointerUp);
+                scheduleScrub(getFractionFromEvent(e));
+            };
+
+            trackEl.addEventListener('pointerdown', onPointerDown);
+
+            return {
+                dispose: function () {
+                    trackEl.removeEventListener('pointerdown', onPointerDown);
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
                 }
             };
         },

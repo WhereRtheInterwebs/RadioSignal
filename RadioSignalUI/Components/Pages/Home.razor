@@ -71,6 +71,24 @@
                                 SampRate="@SampRate"
                                 OnToggleCollapse="RecheckSnapFitAsync" />
 
+            <!-- Audacity-Style Raw Capture Activity Timeline & Scrubber Component -->
+            <CaptureTimelineScrubber Overview="@_timelineOverview"
+                                     @bind-CurrentTimeMs="_scrubTimeMs"
+                                     @bind-WindowDurationMs="_scrubWindowMs"
+                                     @bind-PlaybackSpeed="_playbackSpeed"
+                                     @bind-PlaybackSpeed:after="OnPlaybackSpeedChanged"
+                                     @bind-LoopPlayback="_loopReplay"
+                                     @bind-PauseReplayOnDecode="_pauseReplayOnDecode"
+                                     @bind-IsCollapsed="_isTimelineCollapsed"
+                                     IsReplaying="@_isReplaying"
+                                     IsRecording="@radio.Recorder.IsRecording"
+                                     IsDvrTimeshifted="@_isDvrTimeshifted"
+                                     ActiveTriggerDb="@(_currentFrame?.Slicer.HighThresholdDb ?? radio.DsoSettings.ManualTriggerDb)"
+                                     OnSeekToMs="SeekCaptureToMsAsync"
+                                     OnPlayFromCurrent="StartReplay"
+                                     OnPauseReplay="StopReplay"
+                                     OnReturnToLive="ReturnToLiveFromDvr" />
+
             <!-- RF Envelope & Logic Slicer Oscilloscope Section Component -->
             <DsoEnvelopeSection CurrentFrame="@_currentFrame"
                                 DockDecoderRight="@_dockDecoderRight"
@@ -176,6 +194,19 @@
     private System.Threading.Timer? _recordingTimer;
     private bool _isRendering = false;
 
+    // Audacity-Style Timeline Scrubber & DVR Timeshift State
+    private CaptureTimelineOverview? _timelineOverview;
+    private bool _isTimelineCollapsed = false;
+    private double _scrubTimeMs = 0.0;
+    private double _scrubWindowMs = 70.0;
+    private double _playbackSpeed = 1.0;
+    private bool _loopReplay = true;
+    private bool _pauseReplayOnDecode = false;
+    private bool _isDvrTimeshifted = false;
+    private readonly List<CaptureTimelineBucket> _liveRecordBuckets = new();
+    private readonly List<CaptureTimelineMarker> _liveRecordMarkers = new();
+    private double _liveRecordDurationMs = 0.0;
+
     [JSInvokable]
     public void OnSnapFitChanged(bool canSnap)
     {
@@ -271,7 +302,13 @@
 
     private void OnDspParameterChanged()
     {
-        if (!_isStreaming && radio.RawBuffer.Length > 0)
+        if (_isDvrTimeshifted)
+        {
+            _ = SeekCaptureToMsAsync(_scrubTimeMs);
+            return;
+        }
+
+        if (!_isStreaming && !_isReplaying && radio.RawBuffer.Length > 0)
         {
             try
             {
@@ -286,6 +323,12 @@
 
     private void ReprocessFrozen()
     {
+        if (_isDvrTimeshifted)
+        {
+            _ = SeekCaptureToMsAsync(_scrubTimeMs);
+            return;
+        }
+
         if (radio.RawBuffer.Length > 0)
         {
             try
@@ -315,6 +358,224 @@
         UpdateFrame(radio.InjectSyntheticBurst(burst.Timings, burst.Label, burst.OffsetKHz, burst.NoiseStdDev, repeats: burst.Repeats));
     }
 
+    private void OnPlaybackSpeedChanged()
+    {
+        radio.ReplayPlaybackSpeed = _playbackSpeed;
+        if (_isReplaying)
+        {
+            ToastService.Show($"Playback speed updated to {_playbackSpeed:0.##}x.");
+        }
+    }
+
+    private void AppendLiveRecordingTimelineFrame(DsoFrameResult frame)
+    {
+        if (_timelineOverview == null || !radio.Recorder.IsRecording)
+            return;
+
+        double frameStartMs = _liveRecordDurationMs;
+        double frameDurMs = Math.Max(1.0, frame.CaptureDurationMs);
+        _liveRecordDurationMs += frameDurMs;
+
+        float peakDb = (float)Math.Round(frame.Slicer.PeakPowerDb, 1);
+        float noiseDb = (float)Math.Round(frame.Slicer.NoiseFloorDb, 1);
+        double highThreshDb = frame.Slicer.HighThresholdDb;
+
+        var fullEnv = frame.Slicer.FullCaptureEnvelope;
+        if (fullEnv != null && fullEnv.Length >= 8)
+        {
+            // Subdivide the frame's 600-point envelope into 32 fine buckets (~2ms each)
+            // so individual bursts, pulse trains, and noise valleys stand out crisply in real time!
+            int subBucketCount = Math.Min(32, fullEnv.Length);
+            double subDurMs = frameDurMs / subBucketCount;
+
+            for (int s = 0; s < subBucketCount; s++)
+            {
+                int startIdx = (s * fullEnv.Length) / subBucketCount;
+                int endIdx = Math.Max(startIdx + 1, ((s + 1) * fullEnv.Length) / subBucketCount);
+
+                float subMaxDb = -20f;
+                float subMinDb = 120f;
+                float subSumDb = 0f;
+                int count = 0;
+
+                for (int i = startIdx; i < endIdx && i < fullEnv.Length; i++)
+                {
+                    float val = (float)fullEnv[i].y;
+                    if (val > subMaxDb) subMaxDb = val;
+                    if (val < subMinDb) subMinDb = val;
+                    subSumDb += val;
+                    count++;
+                }
+
+                float avgDb = count > 0 ? subSumDb / count : noiseDb;
+                float estNoiseDb = MathF.Round(Math.Clamp((subMinDb * 0.45f) + (avgDb * 0.55f), 0f, subMaxDb), 1);
+                float estPeakDb = MathF.Round(Math.Clamp(subMaxDb, 0f, 95f), 1);
+                double bucketTimeMs = Math.Round(frameStartMs + (s * subDurMs), 2);
+                bool trig = estPeakDb >= highThreshDb && (estPeakDb - noiseDb) >= 6.5f;
+
+                _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig));
+            }
+        }
+        else
+        {
+            _liveRecordBuckets.Add(new CaptureTimelineBucket(
+                Math.Round(frameStartMs, 1),
+                peakDb,
+                noiseDb,
+                frame.Slicer.Triggered));
+        }
+
+        // Keep live bucket count bounded (<= 1200) via peak-preserving pairwise compaction for long recordings
+        if (_liveRecordBuckets.Count > 1200)
+        {
+            int pairCount = _liveRecordBuckets.Count / 2;
+            var compacted = new List<CaptureTimelineBucket>(pairCount + 1);
+            for (int i = 0; i < pairCount; i++)
+            {
+                var a = _liveRecordBuckets[2 * i];
+                var b = _liveRecordBuckets[2 * i + 1];
+                compacted.Add(new CaptureTimelineBucket(
+                    a.TimeMs,
+                    Math.Max(a.PeakDb, b.PeakDb),
+                    MathF.Round((a.NoiseFloorDb + b.NoiseFloorDb) * 0.5f, 1),
+                    a.Triggered || b.Triggered));
+            }
+            if ((_liveRecordBuckets.Count & 1) != 0)
+            {
+                compacted.Add(_liveRecordBuckets[^1]);
+            }
+            _liveRecordBuckets.Clear();
+            _liveRecordBuckets.AddRange(compacted);
+        }
+
+        if (frame.Analysis.DecodedPackets.Count > 0)
+        {
+            foreach (var pkt in frame.Analysis.DecodedPackets)
+            {
+                double absMs = Math.Round(frameStartMs + pkt.BurstStartTimeMs, 1);
+                _liveRecordMarkers.Add(new CaptureTimelineMarker
+                {
+                    TimeMs = absMs,
+                    DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
+                    Label = $"{pkt.ProtocolName} {pkt.Hex}",
+                    ProtocolHex = pkt.Hex,
+                    IsDecoded = true,
+                    PeakDb = peakDb
+                });
+            }
+        }
+        else if (frame.Slicer.Triggered)
+        {
+            double absMs = Math.Round(frameStartMs + frame.Slicer.BurstStartMs, 1);
+            if (_liveRecordMarkers.Count == 0 || (absMs - _liveRecordMarkers[^1].TimeMs) > 40.0)
+            {
+                _liveRecordMarkers.Add(new CaptureTimelineMarker
+                {
+                    TimeMs = absMs,
+                    DurationMs = Math.Max(5.0, Math.Round(frame.Slicer.BurstEndMs - frame.Slicer.BurstStartMs, 1)),
+                    Label = $"RF Burst ({peakDb:F0} dB)",
+                    IsDecoded = false,
+                    PeakDb = peakDb
+                });
+            }
+        }
+
+        _timelineOverview.TotalSamples = radio.Recorder.SamplesRecorded;
+        _timelineOverview.TotalDurationMs = Math.Round(_liveRecordDurationMs, 1);
+        _timelineOverview.BaselineNoiseFloorDb = noiseDb;
+        _timelineOverview.SuggestedTriggerDb = highThreshDb;
+        if (peakDb > _timelineOverview.MaxPeakDb)
+        {
+            _timelineOverview.MaxPeakDb = peakDb;
+        }
+        _timelineOverview.Buckets = _liveRecordBuckets.ToArray();
+        _timelineOverview.Markers = new List<CaptureTimelineMarker>(_liveRecordMarkers);
+
+        if (!_isDvrTimeshifted)
+        {
+            _scrubTimeMs = Math.Round(frameStartMs, 1);
+        }
+    }
+
+    private void ReturnToLiveFromDvr()
+    {
+        _isDvrTimeshifted = false;
+        if (_timelineOverview != null)
+        {
+            _scrubTimeMs = Math.Max(0.0, _timelineOverview.TotalDurationMs - _scrubWindowMs);
+        }
+        ToastService.Show("Returned to live RF stream.");
+    }
+
+    private async Task SeekCaptureToMsAsync(double targetMs)
+    {
+        string? targetPath = radio.Recorder.IsRecording
+            ? radio.Recorder.CurrentFilePath
+            : (_timelineOverview?.FilePath ?? _selectedCapturePath);
+
+        if (string.IsNullOrEmpty(targetPath) || !File.Exists(targetPath))
+            return;
+
+        if (_isReplaying)
+        {
+            _replayCts?.Cancel();
+            await Task.Delay(25);
+        }
+
+        if (radio.Recorder.IsRecording && !_isDvrTimeshifted)
+        {
+            _isDvrTimeshifted = true;
+            ToastService.Show("DVR Timeshift active: Live display paused on historical slice while disk recording continues.");
+        }
+
+        _scrubTimeMs = targetMs;
+        _showFullCaptureOverview = false;
+
+        try
+        {
+            var frame = await Task.Run(() => radio.ReadAndProcessFileSlice(targetPath, targetMs, _scrubWindowMs));
+            if (frame != null)
+            {
+                Freq = radio.DsoSettings.CenterFrequencyMHz;
+                SampRate = radio.DsoSettings.SampleRateMHz;
+                UpdateFrame(frame, addToHistory: true);
+
+                if (_timelineOverview != null && frame.Analysis.DecodedPackets.Count > 0)
+                {
+                    bool addedMarker = false;
+                    foreach (var pkt in frame.Analysis.DecodedPackets)
+                    {
+                        double absMs = Math.Round(frame.CaptureOffsetMs + pkt.BurstStartTimeMs, 1);
+                        _timelineOverview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 35.0);
+                        if (!_timelineOverview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 10.0 && m.ProtocolHex == pkt.Hex))
+                        {
+                            _timelineOverview.Markers.Add(new CaptureTimelineMarker
+                            {
+                                TimeMs = absMs,
+                                DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
+                                Label = $"{pkt.ProtocolName} {pkt.Hex}",
+                                ProtocolHex = pkt.Hex,
+                                IsDecoded = true,
+                                PeakDb = Math.Round(frame.Slicer.PeakPowerDb, 1)
+                            });
+                            addedMarker = true;
+                        }
+                    }
+                    if (addedMarker)
+                    {
+                        _timelineOverview.Markers.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Scrub error: {ex.Message}");
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
     private async Task StartStreaming()
     {
         if (_isStreaming) return;
@@ -337,11 +598,24 @@
         {
             await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 500_000))
             {
+                if (radio.Recorder.IsRecording)
+                {
+                    AppendLiveRecordingTimelineFrame(frame);
+                }
+
                 if (_isRendering) continue;
                 _isRendering = true;
                 try
                 {
-                    UpdateFrame(frame);
+                    if (!_isDvrTimeshifted)
+                    {
+                        UpdateFrame(frame);
+                    }
+                    else if (frame.Analysis?.DecodedPackets != null && frame.Analysis.DecodedPackets.Count > 0)
+                    {
+                        // Still capture decoded packets to history even while user is DVR-inspecting an earlier burst
+                        PacketHistory.AddOrUpdatePackets(frame.Analysis.DecodedPackets, false);
+                    }
                     await InvokeAsync(StateHasChanged);
                 }
                 finally
@@ -381,7 +655,25 @@
         try
         {
             string path = await radio.StartRecordingAsync(_recordingMode, _captureFileName);
-            ToastService.Show($"Recording ({_recordingMode}) started: {Path.GetFileName(path)}");
+            _selectedCapturePath = path;
+            _isDvrTimeshifted = false;
+            _liveRecordBuckets.Clear();
+            _liveRecordMarkers.Clear();
+            _liveRecordDurationMs = 0.0;
+            _scrubTimeMs = 0.0;
+
+            _timelineOverview = new CaptureTimelineOverview
+            {
+                FilePath = path,
+                FileName = Path.GetFileName(path),
+                CenterFrequencyMHz = radio.Recorder.CenterFrequencyMHz,
+                SampleRateMHz = radio.Recorder.SampleRateMHz,
+                BaselineNoiseFloorDb = 15.0,
+                MaxPeakDb = 55.0,
+                SuggestedTriggerDb = radio.DsoSettings.ManualTriggerDb
+            };
+
+            ToastService.Show($"Recording ({_recordingMode}) started: {Path.GetFileName(path)} — Click any spike on the timeline to DVR-scrub!");
             _recordingTimer?.Dispose();
             _recordingTimer = new System.Threading.Timer(_ => InvokeAsync(StateHasChanged), null, 500, 500);
 
@@ -389,6 +681,7 @@
             {
                 _ = StartStreaming();
             }
+            _ = RecheckSnapFitAsync();
         }
         catch (Exception ex)
         {
@@ -403,6 +696,7 @@
         {
             _recordingTimer?.Dispose();
             _recordingTimer = null;
+            _isDvrTimeshifted = false;
 
             string filePath = radio.Recorder.CurrentFilePath ?? string.Empty;
             var meta = await radio.StopRecordingAsync();
@@ -410,14 +704,32 @@
             if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
             {
                 _selectedCapturePath = filePath;
+                var builtOverview = await CaptureManager.BuildTimelineOverviewAsync(
+                    filePath,
+                    bucketCount: 600,
+                    fallbackCenterFreqMHz: meta.CenterFrequencyMHz,
+                    fallbackSampleRateMHz: meta.SampleRateMHz);
+
+                // Preserve decoded packet markers captured during live recording
+                foreach (var decMarker in _liveRecordMarkers.Where(m => m.IsDecoded))
+                {
+                    builtOverview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - decMarker.TimeMs) <= 35.0);
+                    if (!builtOverview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - decMarker.TimeMs) <= 10.0))
+                    {
+                        builtOverview.Markers.Add(decMarker);
+                    }
+                }
+                builtOverview.Markers.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
+                _timelineOverview = builtOverview;
             }
-            ToastService.Show($"Recorded {meta.FileName} ({meta.SampleCount:N0} samples, {meta.DurationMs:F0} ms, {meta.SampleRateMHz} MSPS).");
+            ToastService.Show($"Recorded {meta.FileName} ({meta.SampleCount:N0} samples, {meta.DurationMs:F0} ms, {meta.SampleRateMHz} MSPS). Use timeline scrubber to inspect!");
         }
         catch (Exception ex)
         {
             ToastService.Show($"Error stopping recording: {ex.Message}");
         }
         await InvokeAsync(StateHasChanged);
+        _ = RecheckSnapFitAsync();
     }
 
     private async Task DiscardRecording()
@@ -425,9 +737,14 @@
         if (!radio.Recorder.IsRecording) return;
         _recordingTimer?.Dispose();
         _recordingTimer = null;
+        _isDvrTimeshifted = false;
+        _timelineOverview = null;
+        _liveRecordBuckets.Clear();
+        _liveRecordMarkers.Clear();
         await radio.CancelAndDiscardRecordingAsync();
         ToastService.Show("Recording discarded and file deleted.");
         await InvokeAsync(StateHasChanged);
+        _ = RecheckSnapFitAsync();
     }
 
     private async Task StartReplay()
@@ -441,32 +758,107 @@
             await Task.Delay(50);
         }
 
+        if (_timelineOverview == null || !string.Equals(_timelineOverview.FilePath, _selectedCapturePath, StringComparison.OrdinalIgnoreCase))
+        {
+            _timelineOverview = await CaptureManager.BuildTimelineOverviewAsync(
+                _selectedCapturePath,
+                bucketCount: 600,
+                fallbackCenterFreqMHz: Freq,
+                fallbackSampleRateMHz: SampRate);
+            _scrubTimeMs = 0.0;
+        }
+        else if (_scrubTimeMs >= Math.Max(0.0, _timelineOverview.TotalDurationMs - (_scrubWindowMs * 0.5)))
+        {
+            _scrubTimeMs = 0.0;
+        }
+
         _isReplaying = true;
         _replayCts = new CancellationTokenSource();
         string filename = Path.GetFileName(_selectedCapturePath);
-        ToastService.Show($"Replaying {filename}...");
+        ToastService.Show($"Replaying {filename} from {_scrubTimeMs:F0} ms ({_playbackSpeed:0.##}x)...");
+        _ = RecheckSnapFitAsync();
 
         try
         {
-            await foreach (var frame in radio.StreamFileReplayAsync(_selectedCapturePath, _replayCts.Token))
+            bool pausedOnDecode = false;
+            do
             {
-                if (_isRendering) continue;
-                _isRendering = true;
-                try
+                await foreach (var frame in radio.StreamFileReplayAsync(
+                    _selectedCapturePath,
+                    _replayCts.Token,
+                    playbackSpeed: _playbackSpeed,
+                    samplesPerFrame: 0,
+                    startOffsetMs: _scrubTimeMs,
+                    windowDurationMs: _scrubWindowMs))
                 {
-                    UpdateFrame(frame);
-                    await InvokeAsync(StateHasChanged);
+                    _scrubTimeMs = frame.CaptureOffsetMs;
+
+                    if (_timelineOverview != null && frame.Analysis.DecodedPackets.Count > 0)
+                    {
+                        bool added = false;
+                        foreach (var pkt in frame.Analysis.DecodedPackets)
+                        {
+                            double absMs = Math.Round(frame.CaptureOffsetMs + pkt.BurstStartTimeMs, 1);
+                            _timelineOverview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 35.0);
+                            if (!_timelineOverview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 10.0 && m.ProtocolHex == pkt.Hex))
+                            {
+                                _timelineOverview.Markers.Add(new CaptureTimelineMarker
+                                {
+                                    TimeMs = absMs,
+                                    DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
+                                    Label = $"{pkt.ProtocolName} {pkt.Hex}",
+                                    ProtocolHex = pkt.Hex,
+                                    IsDecoded = true,
+                                    PeakDb = Math.Round(frame.Slicer.PeakPowerDb, 1)
+                                });
+                                added = true;
+                            }
+                        }
+                        if (added)
+                        {
+                            _timelineOverview.Markers.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
+                        }
+                    }
+
+                    if (_isRendering) continue;
+                    _isRendering = true;
+                    try
+                    {
+                        UpdateFrame(frame);
+                        await InvokeAsync(StateHasChanged);
+                    }
+                    finally
+                    {
+                        _isRendering = false;
+                    }
+
+                    if (_pauseReplayOnDecode && frame.Analysis.DecodedPackets.Count > 0)
+                    {
+                        var pkt = frame.Analysis.DecodedPackets[0];
+                        ToastService.Show($"Paused replay on decoded packet: {pkt.ProtocolName} ({pkt.Hex}) @ {_scrubTimeMs:F0} ms");
+                        pausedOnDecode = true;
+                        break;
+                    }
                 }
-                finally
+
+                if (pausedOnDecode || _replayCts.Token.IsCancellationRequested)
+                    break;
+
+                if (_loopReplay)
                 {
-                    _isRendering = false;
+                    _scrubTimeMs = 0.0;
                 }
             }
-            ToastService.Show($"Finished replaying {filename}.");
+            while (_loopReplay && !_replayCts.Token.IsCancellationRequested);
+
+            if (!pausedOnDecode && !_replayCts.Token.IsCancellationRequested)
+            {
+                ToastService.Show($"Finished replaying {filename}.");
+            }
         }
         catch (OperationCanceledException)
         {
-            ToastService.Show($"Replay of {filename} stopped.");
+            ToastService.Show($"Paused {filename} at {_scrubTimeMs:F0} ms.");
         }
         catch (Exception ex)
         {
@@ -490,7 +882,14 @@
         if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath) || _isLoadingCapture)
             return;
 
+        if (_isReplaying)
+        {
+            _replayCts?.Cancel();
+            await Task.Delay(30);
+        }
+
         _isLoadingCapture = true;
+        _isDvrTimeshifted = false;
         string fileName = Path.GetFileName(filePath);
         ToastService.Show($"Loading and analyzing {fileName}...");
         await InvokeAsync(StateHasChanged);
@@ -502,6 +901,8 @@
             var result = await CaptureLoader.LoadFileAsync(filePath, _simOffsetKHz, _simNoiseStd);
             Freq = result.FrequencyMHz;
             SampRate = result.SampleRateMHz;
+            _timelineOverview = result.TimelineOverview;
+            _scrubTimeMs = result.InitialOffsetMs;
 
             foreach (var decFrame in result.DecodedFrames)
             {
@@ -523,12 +924,17 @@
         {
             _isLoadingCapture = false;
             await InvokeAsync(StateHasChanged);
+            _ = RecheckSnapFitAsync();
         }
     }
 
     private async Task ReplayCaptureFromPathAsync(string filePath)
     {
-        _selectedCapturePath = filePath;
+        if (!string.Equals(_selectedCapturePath, filePath, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedCapturePath = filePath;
+            _scrubTimeMs = 0.0;
+        }
         await StartReplay();
     }
 
@@ -552,9 +958,15 @@
     {
         if (string.IsNullOrEmpty(filePath)) return;
         string filename = Path.GetFileName(filePath);
+        if (_timelineOverview != null && string.Equals(_timelineOverview.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
+        {
+            _timelineOverview = null;
+            _scrubTimeMs = 0.0;
+        }
         CaptureManager.DeleteCapture(filePath);
         RefreshSavedCapturesList();
         ToastService.Show($"Deleted capture {filename}.");
+        _ = RecheckSnapFitAsync();
     }
 
     private void RefreshSavedCapturesList()
@@ -566,7 +978,7 @@
         }
     }
 
-    private void SaveRawCs8Capture()
+    private async Task SaveRawCs8Capture()
     {
         if (radio.RawBuffer.Length == 0) return;
         string savedPath = CaptureManager.SaveRawIqCapture(
@@ -577,7 +989,15 @@
 
         RefreshSavedCapturesList();
         _selectedCapturePath = savedPath;
+        _timelineOverview = await CaptureManager.BuildTimelineOverviewAsync(
+            savedPath,
+            bucketCount: 300,
+            fallbackCenterFreqMHz: radio.CenterFrequencyMHz,
+            fallbackSampleRateMHz: radio.SampleRateMHz);
+        _scrubTimeMs = 0.0;
         ToastService.Show($"Saved raw I/Q capture to {Path.GetFileName(savedPath)} ({radio.RawBuffer.Length / 2:N0} samples).");
+        await InvokeAsync(StateHasChanged);
+        _ = RecheckSnapFitAsync();
     }
 
     private void ExportCurrentFlipperSub()
