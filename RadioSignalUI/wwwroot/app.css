@@ -1,9 +1,10 @@
 :root {
     --dso-topbar-height: 56px;
     --dso-decoder-right-width: 380px;
-    --dso-decoder-bottom-height: 260px;
+    --dso-decoder-bottom-height: 210px;
     --dso-spectrum-chart-height: 220px;
     --dso-timeline-track-height: 64px;
+    --dso-envelope-min-height: 250px;
 }
 
 html, body {
