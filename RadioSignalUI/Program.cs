@@ -33,4 +33,32 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
     .WithStaticAssets();
 
+app.MapGet("/api/captures/download", (string? file) =>
+{
+    if (string.IsNullOrWhiteSpace(file))
+        return Results.BadRequest("File parameter is required.");
+
+    string fileName = Path.GetFileName(file);
+    string filePath = Path.Combine(RadioSignal.Capture.CaptureManager.DefaultCaptureDirectory, fileName);
+
+    if (!File.Exists(filePath))
+    {
+        if (File.Exists(file) && Path.GetFullPath(file).StartsWith(RadioSignal.Capture.CaptureManager.DefaultCaptureDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            filePath = file;
+            fileName = Path.GetFileName(filePath);
+        }
+        else
+        {
+            return Results.NotFound($"Capture file '{fileName}' not found.");
+        }
+    }
+
+    string contentType = fileName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase)
+        ? "text/plain; charset=utf-8"
+        : "application/octet-stream";
+
+    return Results.File(filePath, contentType, fileDownloadName: fileName, enableRangeProcessing: true);
+});
+
 app.Run();

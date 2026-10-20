@@ -59,6 +59,7 @@
                            OnLoadCapture="LoadCaptureFromPathAsync"
                            OnReplayCapture="ReplayCaptureFromPathAsync"
                            OnStopReplay="StopReplay"
+                           OnDownloadCapture="DownloadCaptureByPath"
                            OnDeleteCapture="DeleteCaptureByPath"
                            OnFileUploaded="OnFileUploaded"
                            OnInjectBurst="HandleInjectBurst" />
@@ -129,6 +130,7 @@
                       OnLoadCapture="LoadCaptureFromPathAsync"
                       OnReplayCapture="ReplayCaptureFromPathAsync"
                       OnStopReplay="StopReplay"
+                      OnDownloadCapture="DownloadCaptureByPath"
                       OnDeleteCapture="DeleteCaptureByPath" />
 
 @code {
@@ -528,6 +530,22 @@
     {
         _selectedCapturePath = filePath;
         await StartReplay();
+    }
+
+    private async Task DownloadCaptureByPath(string filePath)
+    {
+        if (string.IsNullOrEmpty(filePath)) return;
+        string filename = Path.GetFileName(filePath);
+        try
+        {
+            string downloadUrl = $"/api/captures/download?file={Uri.EscapeDataString(filename)}";
+            await JS.InvokeVoidAsync("signalChartZoom.downloadFile", downloadUrl, filename);
+            ToastService.Show($"Downloading {filename}...");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Download failed: {ex.Message}");
+        }
     }
 
     private void DeleteCaptureByPath(string filePath)

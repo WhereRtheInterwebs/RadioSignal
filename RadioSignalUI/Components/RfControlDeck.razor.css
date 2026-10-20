@@ -320,6 +320,7 @@
     box-sizing: border-box;
 }
 
+.dso-btn-download,
 .dso-btn-delete {
     height: 24px !important;
     min-height: 24px;
