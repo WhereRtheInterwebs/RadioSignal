@@ -322,13 +322,25 @@
     flex-shrink: 0;
 }
 
+.dso-section-header,
+.dso-decoder-header {
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #38bdf8;
+    margin-bottom: 0.55rem;
+    border-bottom: 1px solid #293548;
+    padding-bottom: 0.35rem;
+}
+
 .dso-rail-vertical-label {
     writing-mode: vertical-rl;
     transform: rotate(180deg);
     font-size: 0.74rem;
-    font-weight: 600;
+    font-weight: 700;
     letter-spacing: 0.08em;
-    color: #94a3b8;
+    color: #38bdf8;
     text-transform: uppercase;
     white-space: nowrap;
     margin-top: 0.5rem;
@@ -339,7 +351,7 @@
 }
 
 .dso-decoder-collapsed-rail:hover .dso-rail-vertical-label {
-    color: #38bdf8;
+    color: #7dd3fc;
 }
 
 /* Horizontal Collapsed Bar (Bottom View & Mobile Fallback) */
@@ -370,8 +382,12 @@
     color: #cbd5e1;
 }
 
-.dso-decoder-collapsed-header .fw-bold {
-    color: #f8fafc;
+.dso-decoder-collapsed-header .fw-bold,
+.dso-decoder-collapsed-header .dso-section-title {
+    color: #38bdf8;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
 }
 
 /* Header Collapse & Layout Toggle Buttons */

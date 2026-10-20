@@ -17,13 +17,16 @@
     margin-bottom: 0.4rem;
 }
 
+.dso-section-header,
 .dso-control-deck-header {
     border-bottom: 1px solid #293548;
     padding-bottom: 0.45rem;
     margin-bottom: 0.65rem;
+    color: #38bdf8;
 }
 
-.dso-control-deck-section.dso-deck-collapsed .dso-control-deck-header {
+.dso-control-deck-section.dso-deck-collapsed .dso-control-deck-header,
+.dso-control-deck-section.dso-deck-collapsed .dso-section-header {
     margin-bottom: 0.35rem;
     padding-bottom: 0.25rem;
     border-bottom-color: #1e293b;
@@ -35,7 +38,7 @@
     border-color: #1f2a3a;
 }
 
-.dso-control-deck-section.dso-deck-collapsed .dso-panel-title {
+.dso-control-deck-section.dso-deck-collapsed .dso-panel .dso-panel-title {
     margin-bottom: 0.35rem;
     padding-bottom: 0.25rem;
     font-size: 0.74rem;
@@ -61,7 +64,7 @@
     box-sizing: border-box;
 }
 
-.dso-panel-title {
+.dso-panel .dso-panel-title {
     font-weight: 700;
     color: #e2e8f0;
     font-size: 0.86rem;

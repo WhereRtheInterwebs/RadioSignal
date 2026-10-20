@@ -10,8 +10,9 @@
 {
     <div class="dso-timeline-scrubber-section @(IsCollapsed ? "dso-section-collapsed" : "")">
         <!-- Header Bar -->
-        <div class="dso-panel-title dso-timeline-header" @onclick="OnHeaderClick">
+        <div class="dso-section-header dso-timeline-header" @onclick="OnHeaderClick">
             <div class="d-flex align-items-center flex-wrap gap-2" style="min-width: 0;">
+                <span class="dso-section-title">Timeline Scrubber</span>
                 @if (IsRecording)
                 {
                     <span class="dso-badge @(IsDvrTimeshifted ? "dso-badge-sim" : "dso-badge-rec") py-0 px-2" style="font-size: 0.7rem;">
@@ -19,9 +20,12 @@
                         @(IsDvrTimeshifted ? "DVR TIMESHIFT (REC ACTIVE)" : "LIVE DVR RECORDING")
                     </span>
                 }
-                else
+                else if (!string.IsNullOrEmpty(Overview.FileName))
                 {
-                    <span class="dso-format-badge badge-cs8">Timeline Scrubber</span>
+                    var isSub = Overview.FileName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase);
+                    <span class="dso-format-badge @(isSub ? "badge-sub" : "badge-cs8")">
+                        @(isSub ? "SUB" : "CS8")
+                    </span>
                 }
 
                 <span class="text-light fw-bold text-truncate" style="font-size: 0.82rem; max-width: 260px;" title="@Overview.FileName">

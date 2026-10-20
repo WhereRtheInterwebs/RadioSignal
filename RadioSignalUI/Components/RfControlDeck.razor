@@ -11,9 +11,9 @@
 
 <!-- 3-Column Control Deck (Collapsible) -->
 <div class="dso-control-deck-section @(IsCollapsed ? "dso-deck-collapsed" : "")">
-    <div class="dso-panel-title dso-control-deck-header">
+    <div class="dso-section-header dso-control-deck-header">
         <div class="d-flex align-items-center flex-wrap gap-2">
-            <span>RF Control Deck &amp; Signal Configuration</span>
+            <span class="dso-section-title">RF Control Deck &amp; Signal Configuration</span>
             <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
                 @Freq.ToString("F2") MHz | @SampRate.ToString("0.#") MSPS | @(IsStreaming ? "Streaming" : "Idle") | @(SavedCaptures?.Count ?? 0) saved
             </span>
