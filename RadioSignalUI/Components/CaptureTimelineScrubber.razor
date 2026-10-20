@@ -178,7 +178,7 @@
             </div>
 
             <!-- Audacity-Style Two-Tone RF Activity Waveform Track -->
-            <div class="dso-timeline-track-container" @ref="_trackRef" title="Click or drag anywhere to scrub through the capture in time">
+            <div class="dso-timeline-track-container" @ref="_trackRef" style="height: var(--dso-timeline-track-height, 64px);" title="Click or drag anywhere to scrub through the capture in time">
                 <!-- Top Marker Pins Rail -->
                 @if (Overview.Markers.Count > 0)
                 {
@@ -253,6 +253,13 @@
             </div>
         }
     </div>
+
+    @if (!IsCollapsed)
+    {
+        <div class="dso-splitter-h" @ref="_splitterHRef" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize timeline scrubber height (Double-click to reset)">
+            <div class="dso-splitter-handle"></div>
+        </div>
+    }
 }
 
 @code {
@@ -319,9 +326,14 @@
     [Parameter]
     public EventCallback OnReturnToLive { get; set; }
 
+    [Parameter]
+    public EventCallback OnToggleCollapse { get; set; }
+
     private ElementReference _trackRef;
+    private ElementReference _splitterHRef;
     private DotNetObjectReference<CaptureTimelineScrubber>? _dotNetRef;
     private IJSObjectReference? _scrubberJs;
+    private IJSObjectReference? _splitterHJs;
     private bool _wasCollapsed = false;
     private string? _lastOverviewKey;
     private string _cachedPeakAreaPath = string.Empty;
@@ -399,11 +411,32 @@
                 }
                 catch { }
             }
+
+            if (_splitterHJs == null)
+            {
+                try
+                {
+                    _splitterHJs = await JS.InvokeAsync<IJSObjectReference>(
+                        "signalChartZoom.initHorizontalSplitter",
+                        _splitterHRef,
+                        new
+                        {
+                            cssVarName = "--dso-timeline-track-height",
+                            defaultHeight = 64,
+                            minHeight = 44,
+                            maxHeight = 350,
+                            isBottomTarget = false
+                        },
+                        _dotNetRef);
+                }
+                catch { }
+            }
         }
         else if (IsCollapsed && !_wasCollapsed)
         {
             _wasCollapsed = true;
             await DisposeJsScrubberAsync();
+            await DisposeJsSplitterAsync();
         }
     }
 
@@ -527,9 +560,14 @@
     private async Task ToggleCollapse()
     {
         IsCollapsed = !IsCollapsed;
+        await DisposeJsSplitterAsync();
         if (IsCollapsedChanged.HasDelegate)
         {
             await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+        }
+        if (OnToggleCollapse.HasDelegate)
+        {
+            await OnToggleCollapse.InvokeAsync();
         }
     }
 
@@ -639,9 +677,29 @@
         }
     }
 
+    private async Task DisposeJsSplitterAsync()
+    {
+        if (_splitterHJs != null)
+        {
+            try
+            {
+                await _splitterHJs.InvokeVoidAsync("dispose");
+                await _splitterHJs.DisposeAsync();
+            }
+            catch { }
+            _splitterHJs = null;
+        }
+    }
+
+    [JSInvokable]
+    public void OnSplitterHeightChanged(string cssVarName, int newHeight)
+    {
+    }
+
     public async ValueTask DisposeAsync()
     {
         await DisposeJsScrubberAsync();
+        await DisposeJsSplitterAsync();
         _dotNetRef?.Dispose();
         _dotNetRef = null;
     }
