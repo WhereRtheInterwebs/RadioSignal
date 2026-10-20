@@ -1,0 +1,219 @@
+@using System.Globalization
+@using System.IO
+@using System.Linq
+@using RadioSignal.Capture
+
+<!-- Slide-Out Library Drawer ('View All Saves') -->
+<div class="dso-drawer-backdrop @(IsOpen ? "dso-drawer-backdrop-open" : "")" @onclick="CloseDrawer"></div>
+<aside class="dso-library-drawer @(IsOpen ? "dso-drawer-open" : "")" aria-hidden="@(!IsOpen)">
+    <div class="dso-drawer-header">
+        <div class="d-flex align-items-center gap-2">
+            <span style="font-size: 1.15rem;">&#x1F4C1;</span>
+            <div>
+                <h5 class="mb-0 text-light" style="font-size: 0.95rem; font-weight: 700;">
+                    All Saved Captures
+                    <span class="dso-mono ms-1" style="font-size: 0.74rem; color: #38bdf8; font-weight: 400;">(@(Captures?.Count ?? 0))</span>
+                </h5>
+                <span class="text-secondary" style="font-size: 0.72rem;">Search, inspect parameters, replay, or delete captures</span>
+            </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="CloseDrawer" title="Close drawer">
+            &#x2715; Close
+        </button>
+    </div>
+
+    <div class="dso-drawer-filter-bar">
+        <div class="dso-search-box flex-fill">
+            <input type="text" class="dso-input w-100" placeholder="Search capture name, protocol, freq..." @bind="_librarySearchQuery" @bind:event="oninput" />
+            @if (!string.IsNullOrEmpty(_librarySearchQuery))
+            {
+                <button type="button" class="dso-search-clear" @onclick="() => _librarySearchQuery = string.Empty">&#x2715;</button>
+            }
+        </div>
+        <div class="dso-filter-chips">
+            <button type="button" class="dso-chip @(_libraryTypeFilter == "all" ? "dso-chip-active" : "")" @onclick='() => _libraryTypeFilter = "all"'>All</button>
+            <button type="button" class="dso-chip @(_libraryTypeFilter == "cs8" ? "dso-chip-active" : "")" @onclick='() => _libraryTypeFilter = "cs8"'>.cs8</button>
+            <button type="button" class="dso-chip @(_libraryTypeFilter == "sub" ? "dso-chip-active" : "")" @onclick='() => _libraryTypeFilter = "sub"'>.sub</button>
+        </div>
+    </div>
+
+    <div class="dso-drawer-card-list">
+        @if (!FilteredSavedCaptures.Any())
+        {
+            <div class="p-4 text-center text-secondary" style="font-size: 0.8rem;">
+                No captures match the current search / filter.
+            </div>
+        }
+        else
+        {
+            @foreach (var cap in FilteredSavedCaptures)
+            {
+                bool isCs8 = cap.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) || cap.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase);
+                bool isSelected = cap.FilePath == SelectedCapturePath;
+                <div class="dso-rich-card dso-drawer-card @(isSelected ? "dso-rich-card-selected" : "") mb-2">
+                    <div class="dso-card-header-row">
+                        <span class="dso-format-badge flex-shrink-0 @(isCs8 ? "badge-cs8" : "badge-sub")">
+                            @(isCs8 ? "CS8 RAW" : "SUB FLIPPER")
+                        </span>
+                        <span class="dso-card-title dso-drawer-card-title" title="@cap.FileName">@cap.FileName</span>
+                        @if (cap.Metadata != null)
+                        {
+                            <span class="dso-freq-tag ms-auto flex-shrink-0">@cap.Metadata.CenterFrequencyMHz.ToString("F2") MHz</span>
+                        }
+                    </div>
+                    <div class="dso-card-body-row">
+                        <div class="dso-card-meta">
+                            <span>Size: <strong class="text-light">@cap.DisplaySize</strong></span>
+                            @if (cap.Metadata != null)
+                            {
+                                <span>&bull;</span>
+                                <span>Duration: <strong class="text-light">@(cap.Metadata.DurationMs) ms</strong></span>
+                                <span>&bull;</span>
+                                <span>Rate: <strong class="text-light">@(cap.Metadata.SampleRateMHz) MSPS</strong></span>
+                                <span>&bull;</span>
+                                <span>Samples: <strong class="text-light">@(cap.Metadata.SampleCount.ToString("N0"))</strong></span>
+                            }
+                            @if (!string.IsNullOrEmpty(cap.DisplayCreatedAt))
+                            {
+                                <span>&bull;</span>
+                                <span>Created: <strong class="text-light">@cap.DisplayCreatedAt</strong></span>
+                            }
+                        </div>
+                        <div class="dso-card-actions">
+                            <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="() => HandleLoad(cap.FilePath)" disabled="@(IsLoadingCapture || IsReplaying)" title="Load and inspect this capture">
+                                @if (IsLoadingCapture && SelectedCapturePath == cap.FilePath)
+                                {
+                                    <span class="spinner-border spinner-border-sm" role="status" style="width: 0.65rem; height: 0.65rem;"></span>
+                                }
+                                else
+                                {
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
+                                }
+                                <span>Inspect</span>
+                            </button>
+                            @if (isCs8)
+                            {
+                                @if (IsReplaying && SelectedCapturePath == cap.FilePath)
+                                {
+                                    <button class="btn btn-sm btn-warning py-0" @onclick="() => OnStopReplay.InvokeAsync()" title="Stop replay">
+                                        &#9632; Stop
+                                    </button>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-sm btn-success py-0" @onclick="() => HandleReplay(cap.FilePath)" disabled="@(IsRecording || IsLoadingCapture)" title="Replay this capture over the air">
+                                        &#9654; Replay
+                                    </button>
+                                }
+                            }
+                            <button class="btn btn-sm btn-outline-danger dso-btn-delete py-0" @onclick="() => OnDeleteCapture.InvokeAsync(cap.FilePath)" disabled="@(IsReplaying || IsRecording || IsLoadingCapture)" title="Delete capture">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
+        }
+    </div>
+
+    <div class="dso-drawer-footer">
+        <div class="text-secondary" style="font-size: 0.72rem;">
+            <span>Directory: </span>
+            <code class="dso-mono text-light">@CaptureManager.DefaultCaptureDirectory</code>
+        </div>
+    </div>
+</aside>
+
+@code {
+    [Parameter]
+    public bool IsOpen { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> IsOpenChanged { get; set; }
+
+    [Parameter]
+    public List<SavedCaptureInfo> Captures { get; set; } = new();
+
+    [Parameter]
+    public string SelectedCapturePath { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool IsLoadingCapture { get; set; }
+
+    [Parameter]
+    public bool IsReplaying { get; set; }
+
+    [Parameter]
+    public bool IsRecording { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnLoadCapture { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnReplayCapture { get; set; }
+
+    [Parameter]
+    public EventCallback OnStopReplay { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnDeleteCapture { get; set; }
+
+    private string _librarySearchQuery = string.Empty;
+    private string _libraryTypeFilter = "all";
+
+    private IEnumerable<SavedCaptureInfo> FilteredSavedCaptures
+    {
+        get
+        {
+            var items = Captures?.AsEnumerable() ?? Enumerable.Empty<SavedCaptureInfo>();
+            if (_libraryTypeFilter == "cs8")
+            {
+                items = items.Where(c => c.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) || c.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase));
+            }
+            else if (_libraryTypeFilter == "sub")
+            {
+                items = items.Where(c => c.FilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (!string.IsNullOrWhiteSpace(_librarySearchQuery))
+            {
+                string query = _librarySearchQuery.Trim();
+                items = items.Where(c =>
+                    c.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (c.Metadata != null && (
+                        c.Metadata.Description.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        c.Metadata.CenterFrequencyMHz.ToString(CultureInfo.InvariantCulture).Contains(query, StringComparison.OrdinalIgnoreCase)
+                    ))
+                );
+            }
+            return items;
+        }
+    }
+
+    private async Task CloseDrawer()
+    {
+        IsOpen = false;
+        if (IsOpenChanged.HasDelegate)
+        {
+            await IsOpenChanged.InvokeAsync(false);
+        }
+    }
+
+    private async Task HandleLoad(string path)
+    {
+        await CloseDrawer();
+        if (OnLoadCapture.HasDelegate)
+        {
+            await OnLoadCapture.InvokeAsync(path);
+        }
+    }
+
+    private async Task HandleReplay(string path)
+    {
+        await CloseDrawer();
+        if (OnReplayCapture.HasDelegate)
+        {
+            await OnReplayCapture.InvokeAsync(path);
+        }
+    }
+}

@@ -1,0 +1,31 @@
+.dso-envelope-panel {
+    min-height: 280px;
+    margin-bottom: 0;
+    background: #161f2c;
+    border: 1px solid #243044;
+    border-radius: 6px;
+    padding: 0.65rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+}
+
+.dso-panel-title {
+    font-weight: 700;
+    color: #e2e8f0;
+    font-size: 0.86rem;
+    border-bottom: 1px solid #293548;
+    padding-bottom: 0.35rem;
+    margin-bottom: 0.55rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+}
+
+.dso-pane-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}

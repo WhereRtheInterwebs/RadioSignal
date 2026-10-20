@@ -1,0 +1,106 @@
+@using System.Threading
+@using System.Threading.Tasks
+@inject ToastService ToastService
+@implements IDisposable
+
+<div class="dso-toast-container" aria-live="polite">
+    @if (!string.IsNullOrEmpty(_toastMessage))
+    {
+        <div @key="_toastId" class="dso-toast" role="alert">
+            <div class="dso-toast-content">
+                <span class="dso-toast-icon">&#x2139;</span>
+                <span class="dso-toast-message">@_toastMessage</span>
+            </div>
+            <button type="button" class="dso-toast-close" @onclick="DismissToast" aria-label="Close" title="Dismiss notification">&#10005;</button>
+            <div class="dso-toast-progress"></div>
+        </div>
+    }
+</div>
+
+@code {
+    private string _toastMessage = string.Empty;
+    private int _toastId = 0;
+    private CancellationTokenSource? _toastCts;
+    private readonly object _toastLock = new();
+
+    protected override void OnInitialized()
+    {
+        ToastService.OnShow += HandleShow;
+        ToastService.OnDismiss += HandleDismiss;
+    }
+
+    private void HandleShow(string message, int durationMs)
+    {
+        lock (_toastLock)
+        {
+            _toastCts?.Cancel();
+            _toastCts?.Dispose();
+            _toastCts = null;
+
+            _toastMessage = message ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(_toastMessage))
+            {
+                _ = InvokeAsync(StateHasChanged);
+                return;
+            }
+
+            _toastId++;
+            int currentId = _toastId;
+            var cts = new CancellationTokenSource();
+            _toastCts = cts;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(durationMs, cts.Token);
+                    lock (_toastLock)
+                    {
+                        if (!cts.IsCancellationRequested && _toastId == currentId)
+                        {
+                            _toastMessage = string.Empty;
+                        }
+                        else
+                        {
+                            return;
+                        }
+                    }
+                    await InvokeAsync(StateHasChanged);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            });
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void DismissToast()
+    {
+        ToastService.Dismiss();
+    }
+
+    private void HandleDismiss()
+    {
+        lock (_toastLock)
+        {
+            _toastCts?.Cancel();
+            _toastCts?.Dispose();
+            _toastCts = null;
+            _toastMessage = string.Empty;
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        ToastService.OnShow -= HandleShow;
+        ToastService.OnDismiss -= HandleDismiss;
+        lock (_toastLock)
+        {
+            _toastCts?.Cancel();
+            _toastCts?.Dispose();
+            _toastCts = null;
+        }
+    }
+}

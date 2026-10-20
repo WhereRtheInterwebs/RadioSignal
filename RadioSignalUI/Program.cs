@@ -1,5 +1,6 @@
 using RadioSignal;
 using RadioSignalUI.Components;
+using RadioSignalUI.Services;
 using Radzen;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -9,6 +10,9 @@ builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddRadzenComponents();
 builder.Services.AddSingleton(x => new RadioPipeline(315));
+builder.Services.AddScoped<ToastService>();
+builder.Services.AddScoped<CaptureFileLoader>();
+builder.Services.AddScoped<PacketHistoryManager>();
 
 var app = builder.Build();
 

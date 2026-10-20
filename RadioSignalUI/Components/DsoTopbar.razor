@@ -1,0 +1,65 @@
+@using RadioSignal
+@using RadioSignal.Capture
+@using RadioSignal.Dsp
+@inject RadioPipeline radio
+
+<!-- Top Status & Live Telemetry Bar -->
+<div class="dso-topbar">
+    <div class="dso-brand">
+        <h4>RF Oscilloscope &amp; Decoder</h4>
+        @if (radio.IsHardwareConnected)
+        {
+            <span class="dso-badge dso-badge-ok">● HackRF Connected</span>
+        }
+        else
+        {
+            <span class="dso-badge dso-badge-sim" title="@radio.HardwareStatusMessage">● Sim / Replay Mode</span>
+            <button class="btn btn-sm btn-outline-info py-0" @onclick="() => OnReconnectHardware.InvokeAsync()">Connect HackRF</button>
+        }
+        @if (radio.Recorder.IsRecording)
+        {
+            <span class="dso-badge dso-badge-rec">
+                <span class="dso-rec-dot me-1"></span> REC @(radio.Recorder.Mode == CaptureRecordingMode.FullRaw ? "RAW" : "DEC") (@radio.Recorder.Elapsed.ToString(@"mm\:ss"))
+            </span>
+        }
+        @if (IsReplaying)
+        {
+            <span class="dso-badge dso-badge-replay">
+                ▶ REPLAYING
+            </span>
+        }
+        @if (CurrentFrame != null)
+        {
+            <span class="dso-badge dso-badge-trig">@CurrentFrame.SourceLabel (#@FrameCounter)</span>
+        }
+    </div>
+
+    <div class="dso-telemetry-strip">
+        @if (CurrentFrame != null)
+        {
+            <span>DSP Time: <strong>@CurrentFrame.ProcessingTimeMs ms</strong></span>
+            <span>Samples: <strong>@CurrentFrame.RawSampleCount.ToString("N0") &rarr; @CurrentFrame.DecimatedSampleCount.ToString("N0")</strong></span>
+            <span>Decimated Rate: <strong>@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs)</strong></span>
+            <span>Noise / Peak: <strong>@CurrentFrame.Slicer.NoiseFloorDb dB / @CurrentFrame.Slicer.PeakPowerDb dB (SNR: @CurrentFrame.Slicer.SnrDb.ToString("F1") dB)</strong></span>
+            <span>Trigger: <strong style="color: @(CurrentFrame.Slicer.Triggered ? "#34d399" : "#fbbf24")">@(CurrentFrame.Slicer.Triggered ? "LOCKED" : "WAITING (NOISE)")</strong></span>
+        }
+        else
+        {
+            <span>Ready — Click <strong>Inject Test Burst</strong>, <strong>Start Stream</strong>, or <strong>Load Capture</strong> to begin.</span>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter]
+    public DsoFrameResult? CurrentFrame { get; set; }
+
+    [Parameter]
+    public int FrameCounter { get; set; }
+
+    [Parameter]
+    public bool IsReplaying { get; set; }
+
+    [Parameter]
+    public EventCallback OnReconnectHardware { get; set; }
+}

@@ -1,0 +1,774 @@
+@using System.Globalization
+@using System.IO
+@using Microsoft.AspNetCore.Components.Forms
+@using RadioSignal
+@using RadioSignal.Capture
+@using RadioSignal.Dsp
+@using RadioSignal.Models
+@using RadioSignalUI.Services
+@inject RadioPipeline radio
+@inject ToastService ToastService
+
+<!-- 3-Column Control Deck (Collapsible) -->
+<div class="dso-control-deck-section @(IsCollapsed ? "dso-deck-collapsed" : "")">
+    <div class="dso-panel-title dso-control-deck-header">
+        <div class="d-flex align-items-center flex-wrap gap-2">
+            <span>RF Control Deck &amp; Signal Configuration</span>
+            <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
+                @Freq.ToString("F2") MHz | @SampRate.ToString("0.#") MSPS | @(IsStreaming ? "Streaming" : "Idle") | @(SavedCaptures?.Count ?? 0) saved
+            </span>
+        </div>
+        <div class="dso-pane-header-actions">
+            <button type="button" 
+                    class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn" 
+                    style="font-size: 0.74rem;" 
+                    @onclick="ToggleCollapse" 
+                    @onclick:stopPropagation="true"
+                    title="@(IsCollapsed ? "Expand Control Deck" : "Collapse Control Deck")">
+                <span>@(IsCollapsed ? "▼" : "▲")</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="dso-grid-3">
+        <!-- Panel 1: RF Frontend & Signal Generator / Transmitter -->
+        <div class="dso-panel">
+            <div class="dso-panel-title">
+                <span>1. RF Frontend &amp; Signal Generator</span>
+                <span class="dso-mono" style="font-size: 0.75rem; color: #94a3b8;">@Freq.ToString("F2") MHz</span>
+            </div>
+
+            <div class="dso-form-row @(IsCollapsed ? "mb-0" : "")">
+                <label>Center (MHz):</label>
+                <InputNumber @bind-Value="FreqInput" min="@MinCenterFreqMHz" max="@MaxCenterFreqMHz" step="0.1" class="dso-input" />
+                <label style="min-width: 85px;">Rate (MSPS):</label>
+                <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnSampRateChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-input" />
+                <button class="btn btn-sm btn-primary" @onclick="ApplyRfSettings">Apply</button>
+            </div>
+
+            @if (!IsCollapsed)
+            {
+                <div class="dso-form-row">
+                    <label>LNA / VGA (dB):</label>
+                    <InputNumber @bind-Value="LnaGainInput" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="8" class="dso-input" />
+                    <InputNumber @bind-Value="VgaGainInput" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="2" class="dso-input" />
+                    <label style="min-width: 55px;">TX dB:</label>
+                    <InputNumber @bind-Value="TxPowerInput" min="@MinTxPowerDb" max="@MaxTxPowerDb" step="1" class="dso-input" style="width: 65px;" />
+                </div>
+
+                <hr style="border-color: #293548; margin: 0.5rem 0;" />
+
+                <div class="dso-form-row">
+                    <label>Signal Gen:</label>
+                    <select class="dso-input" style="width: auto; min-width: 120px; flex: 1;" @bind="_selectedGeneratorProtocol" @bind:after="OnGeneratorProtocolChanged">
+                        <option value="CAME">CAME (12-bit)</option>
+                        <option value="Princeton">Princeton (24b)</option>
+                        <option value="NiceFlo">Nice FLO (12b)</option>
+                        <option value="EV1527">EV1527 (24b)</option>
+                    </select>
+                    <input type="text" @bind="_generatorCodeInput" class="dso-input" style="width: 90px;" placeholder="@SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedGeneratorProtocol)" />
+                    <button class="btn btn-sm btn-danger d-inline-flex align-items-center gap-1"
+                            @onclick="TransmitSignalOnly"
+                            disabled="@(!radio.IsHardwareConnected)"
+                            title="@(radio.IsHardwareConnected ? "Transmit code over the air via connected HackRF" : "TX disabled: HackRF hardware not connected (simulation mode)")">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                        <span>TX Only</span>
+                    </button>
+                    <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1"
+                            @onclick="InjectSignalOnly"
+                            title="Synthesize and inject the configured protocol code directly into the DSO oscilloscope pipeline">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/><path d="M6.271 5.055a.5.5 0 0 1 .52.038l3.5 2.5a.5.5 0 0 1 0 .814l-3.5 2.5A.5.5 0 0 1 6 10.5v-5a.5.5 0 0 1 .271-.445"/></svg>
+                        <span>Inject DSO</span>
+                    </button>
+                </div>
+
+                <div class="dso-form-row mb-0">
+                    <label>Sim Offset (kHz):</label>
+                    <InputNumber @bind-Value="SimOffsetInput" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" />
+                    <label style="min-width: 75px;">Sim Noise:</label>
+                    <InputNumber @bind-Value="SimNoiseInput" min="@MinSimNoise" max="@MaxSimNoise" step="0.5" class="dso-input" style="width: 70px;" />
+                </div>
+            }
+        </div>
+
+        <!-- Panel 2: Anti-Aliased FIR Decimator & Oscilloscope Trigger -->
+        <div class="dso-panel">
+            <div class="dso-panel-title">
+                <span>2. Channel Filter, Decimator &amp; Trigger</span>
+                <div class="d-flex gap-1">
+                    @if (!IsCollapsed)
+                    {
+                        @if (radio.LastTriggeredRawBuffer.Length > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.72rem;" @onclick="() => OnRestoreLastTriggered.InvokeAsync()" title="Load the last triggered burst back onto the oscilloscope">
+                                Last Burst
+                            </button>
+                        }
+                        <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.72rem;" @onclick="() => OnReprocessFrozen.InvokeAsync()" disabled="@(radio.RawBuffer.Length == 0)">
+                            &#x21bb; Re-Run Frozen
+                        </button>
+                    }
+                </div>
+            </div>
+
+            @if (!IsCollapsed)
+            {
+                <div class="dso-form-row">
+                    <label>
+                        <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="HandleDspParamChange" /> Narrow FIR (kHz):
+                    </label>
+                    <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="HandleDspParamChange" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                    <label style="min-width: 75px;">Offset (kHz):</label>
+                    <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="HandleDspParamChange" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                </div>
+
+                <div class="dso-form-row">
+                    <label>Decimate (M):</label>
+                    <InputNumber @bind-Value="DecimationInput" @bind-Value:after="HandleDspParamChange" min="@MinDecimation" max="@MaxDecimation" step="1" class="dso-input" />
+                    <span class="text-secondary" style="font-size: 0.78rem;">
+                        &rarr; @radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs/sample)
+                    </span>
+                </div>
+
+                <div class="dso-form-row">
+                    <label>Trigger Mode:</label>
+                    <select class="dso-input" style="width: 110px;" @bind="radio.DsoSettings.TriggerMode">
+                        <option value="@TriggerMode.Auto">Auto (Live)</option>
+                        <option value="@TriggerMode.Normal">Normal (Hold)</option>
+                        <option value="@TriggerMode.Single">Single Shot</option>
+                    </select>
+                    <label style="min-width: 80px;">
+                        <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="HandleDspParamChange" /> Manual dB:
+                    </label>
+                    <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="HandleDspParamChange" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
+                </div>
+
+                <div class="dso-form-row">
+                    <label>Hysteresis (dB):</label>
+                    <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="HandleDspParamChange" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-input" />
+                    <label style="min-width: 85px;">Glitch (µs):</label>
+                    <InputNumber @bind-Value="GlitchInput" @bind-Value:after="HandleDspParamChange" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-input" />
+                </div>
+            }
+
+            <div class="dso-form-row @(IsCollapsed ? "mb-0" : "mt-2 mb-0") justify-content-between">
+                <div class="d-flex gap-2">
+                    <button class="btn btn-sm btn-primary px-3" @onclick="() => OnStartStreaming.InvokeAsync()" disabled="@IsStreaming">
+                        &#9654; Start Stream
+                    </button>
+                    <button class="btn btn-sm btn-danger px-3" @onclick="() => OnStopStreaming.InvokeAsync()" disabled="@(!IsStreaming)">
+                        &#9632; Stop / Freeze
+                    </button>
+                </div>
+                <label style="font-size: 0.78rem; color: #38bdf8; cursor: pointer; min-width: auto;">
+                    <InputCheckbox @bind-Value="AutoFreezeOnDecode" @bind-Value:after="OnAutoFreezeChanged" /> Freeze on Decode
+                </label>
+            </div>
+        </div>
+
+        <!-- Panel 3: RF Signal Library -->
+        <div class="dso-panel">
+            <div class="dso-panel-title">
+                <span>3. RF Signal Library</span>
+                <button type="button" class="btn btn-sm dso-drawer-launch-btn py-0" @onclick="() => OnOpenLibraryDrawer.InvokeAsync()" title="View all saved captures in slide-out drawer">
+                    View All Saves (@(SavedCaptures?.Count ?? 0)) &#x2197;
+                </button>
+            </div>
+
+            @if (!IsCollapsed)
+            {
+                @if (radio.Recorder.IsRecording)
+                {
+                    <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="d-flex align-items-center gap-2" style="font-size: 0.82rem; font-weight: 600; color: #f87171;">
+                                <span class="dso-rec-dot"></span> RECORDING (@radio.Recorder.Mode)
+                            </span>
+                            <span class="dso-mono" style="font-size: 0.85rem; font-weight: 700; color: #fca5a5;">
+                                @radio.Recorder.Elapsed.ToString(@"mm\:ss")
+                            </span>
+                        </div>
+                        <div class="d-flex justify-content-between text-secondary mb-2" style="font-size: 0.74rem;">
+                            <span>Size: <strong class="text-light">@((radio.Recorder.BytesRecorded / (1024.0 * 1024.0)).ToString("F1")) MB</strong></span>
+                            <span>Samples: <strong class="text-light">@(radio.Recorder.SamplesRecorded.ToString("N0"))</strong></span>
+                            <span>Rate: <strong class="text-light">@radio.Recorder.DataRateMBps MB/s</strong></span>
+                        </div>
+                        <div class="d-flex gap-2">
+                            <button class="btn btn-sm btn-danger flex-fill py-1" @onclick="() => OnStopRecording.InvokeAsync()">
+                                &#9632; Stop &amp; Save
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary py-1" @onclick="() => OnDiscardRecording.InvokeAsync()">
+                                &#x2715; Discard
+                            </button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="dso-rec-config-row mb-2">
+                        <div class="dso-rec-name-box">
+                            <label>Name:</label>
+                            <input type="text" @bind="CaptureFileName" class="dso-input dso-input-mono" placeholder="e.g. garage_315" disabled="@radio.Recorder.IsRecording" />
+                        </div>
+                        <div class="dso-rec-mode-box">
+                            <select class="dso-input dso-input-mono" @bind="RecordingMode" disabled="@radio.Recorder.IsRecording">
+                                <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
+                                <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- Record & Save Buttons Toolbar with Click or Drag Ingest Zone -->
+                    <div class="dso-rec-actions-row mb-2">
+                        <button class="btn btn-sm btn-danger px-2 d-inline-flex align-items-center gap-1 flex-shrink-0" @onclick="() => OnStartRecording.InvokeAsync()" disabled="@IsReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
+                            <span class="dso-rec-dot-mini me-1"></span>
+                            <span>Record Disk</span>
+                        </button>
+                        <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnSaveRawCs8.InvokeAsync()" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Saves only the current ~125ms frozen window">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                            <span>Save .cs8</span>
+                        </button>
+                        <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnExportCurrentFlipperSub.InvokeAsync()" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                            <span>Save .sub</span>
+                        </button>
+
+                        <!-- Click or Drag-and-Drop Ingest Zone -->
+                        <div class="dso-dropzone-wrapper" title="Click or drop a .cs8, .iq, or .sub file to import">
+                            <InputFile OnChange="OnFileChange"
+                                       accept=".sub,.cs8,.iq"
+                                       class="dso-dropzone-input"
+                                       style="position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 !important; cursor: pointer; z-index: 10; font-size: 0 !important; border: none; background: transparent; padding: 0; margin: 0;"
+                                       disabled="@(IsReplaying || radio.Recorder.IsRecording)" />
+                            <div class="dso-dropzone-visual">
+                                <div class="d-flex align-items-center" style="min-width: 0; overflow: hidden;">
+                                    <span class="dso-dropzone-icon">&#x1F4E5;</span>
+                                    <div class="dso-dropzone-text">
+                                        <span class="dso-dropzone-title">Click or Drag &amp; Drop .cs8 / .sub</span>
+                                        <span class="dso-dropzone-sub">Auto-loads into Library &amp; DSO envelope</span>
+                                    </div>
+                                </div>
+                                <span class="dso-dropzone-tag">/Captures</span>
+                            </div>
+                        </div>
+                    </div>
+                }
+
+                <hr class="dso-panel-divider" />
+
+                <!-- Single Latest Card -->
+                <div class="dso-latest-capture-section mb-2">
+                    <div class="dso-section-mini-label d-flex justify-content-between align-items-center mb-1">
+                        <span class="d-flex align-items-center gap-1">
+                            <span class="dso-dot-active"></span>
+                            <span>Latest Capture</span>
+                        </span>
+                        <span class="text-secondary" style="font-size: 0.7rem;">Active Slot</span>
+                    </div>
+
+                    @if (ActiveSavedCapture != null)
+                    {
+                        var cap = ActiveSavedCapture;
+                        bool isCs8 = cap.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) || cap.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase);
+                        <div class="dso-rich-card dso-rich-card-active">
+                            <div class="dso-card-main">
+                                <div class="d-flex align-items-center gap-2 flex-nowrap" style="min-width: 0;">
+                                    <span class="dso-format-badge flex-shrink-0 @(isCs8 ? "badge-cs8" : "badge-sub")">
+                                        @(isCs8 ? "CS8 RAW" : "SUB FLIPPER")
+                                    </span>
+                                    <span class="dso-card-title" title="@cap.FileName">@cap.FileName</span>
+                                    @if (cap.Metadata != null)
+                                    {
+                                        <span class="dso-freq-tag flex-shrink-0">@cap.Metadata.CenterFrequencyMHz.ToString("F2") MHz</span>
+                                    }
+                                </div>
+                                <div class="dso-card-meta">
+                                    <span>@cap.DisplaySize</span>
+                                    @if (cap.Metadata != null)
+                                    {
+                                        <span>&bull;</span>
+                                        <span>@(cap.Metadata.DurationMs) ms</span>
+                                        <span>&bull;</span>
+                                        <span>@(cap.Metadata.SampleRateMHz) MSPS</span>
+                                    }
+                                    @if (!string.IsNullOrEmpty(cap.DisplayCreatedAt))
+                                    {
+                                        <span>&bull;</span>
+                                        <span title="File created at">@cap.DisplayCreatedAt</span>
+                                    }
+                                </div>
+                            </div>
+                            <div class="dso-card-actions">
+                                <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="() => OnLoadCapture.InvokeAsync(cap.FilePath)" disabled="@(IsLoadingCapture || IsReplaying)" title="Load this capture onto the oscilloscope">
+                                    @if (IsLoadingCapture && SelectedCapturePath == cap.FilePath)
+                                    {
+                                        <span class="spinner-border spinner-border-sm" role="status" style="width: 0.65rem; height: 0.65rem;"></span>
+                                    }
+                                    else
+                                    {
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
+                                    }
+                                    <span>Inspect</span>
+                                </button>
+                                @if (isCs8)
+                                {
+                                    @if (IsReplaying && SelectedCapturePath == cap.FilePath)
+                                    {
+                                        <button class="btn btn-sm btn-warning py-0" @onclick="() => OnStopReplay.InvokeAsync()" title="Stop replay">
+                                            &#9632; Stop
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <button class="btn btn-sm btn-success py-0" @onclick="() => OnReplayCapture.InvokeAsync(cap.FilePath)" disabled="@(radio.Recorder.IsRecording || IsLoadingCapture)" title="Play this capture over the air via HackRF">
+                                            &#9654; Replay
+                                        </button>
+                                    }
+                                }
+                                <button class="btn btn-sm btn-outline-danger dso-btn-delete py-0" @onclick="() => OnDeleteCapture.InvokeAsync(cap.FilePath)" disabled="@(IsReplaying || radio.Recorder.IsRecording || IsLoadingCapture)" title="Delete this file">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                                </button>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="dso-rich-card dso-card-empty">
+                            <span class="text-secondary" style="font-size: 0.74rem;">No saved captures yet. Record a burst or import a file below.</span>
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <!-- Minimal Collapsed Quick Bar -->
+                <div class="dso-form-row mb-0">
+                    <button class="btn btn-sm btn-danger px-2" @onclick="() => OnStartRecording.InvokeAsync()" disabled="@IsReplaying" title="Record to disk">
+                        &#9679; Record
+                    </button>
+                    <button class="btn btn-sm btn-outline-success py-0 px-2" @onclick="() => OnSaveRawCs8.InvokeAsync()" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Save frozen .cs8">
+                        Save .cs8
+                    </button>
+                    <button class="btn btn-sm btn-outline-info py-0 px-2" @onclick="() => OnExportCurrentFlipperSub.InvokeAsync()" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Save .sub">
+                        Save .sub
+                    </button>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter]
+    public bool IsCollapsed { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> IsCollapsedChanged { get; set; }
+
+    [Parameter]
+    public bool IsStreaming { get; set; }
+
+    [Parameter]
+    public bool IsReplaying { get; set; }
+
+    [Parameter]
+    public bool AutoFreezeOnDecode { get; set; } = true;
+
+    [Parameter]
+    public EventCallback<bool> AutoFreezeOnDecodeChanged { get; set; }
+
+    [Parameter]
+    public DsoFrameResult? CurrentFrame { get; set; }
+
+    [Parameter]
+    public List<SavedCaptureInfo> SavedCaptures { get; set; } = new();
+
+    [Parameter]
+    public string SelectedCapturePath { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool IsLoadingCapture { get; set; }
+
+    [Parameter]
+    public string CaptureFileName { get; set; } = string.Empty;
+
+    [Parameter]
+    public EventCallback<string> CaptureFileNameChanged { get; set; }
+
+    [Parameter]
+    public CaptureRecordingMode RecordingMode { get; set; } = CaptureRecordingMode.FullRaw;
+
+    [Parameter]
+    public EventCallback<CaptureRecordingMode> RecordingModeChanged { get; set; }
+
+    [Parameter]
+    public EventCallback OnDspParameterChanged { get; set; }
+
+    [Parameter]
+    public EventCallback OnRestoreLastTriggered { get; set; }
+
+    [Parameter]
+    public EventCallback OnReprocessFrozen { get; set; }
+
+    [Parameter]
+    public EventCallback OnStartStreaming { get; set; }
+
+    [Parameter]
+    public EventCallback OnStopStreaming { get; set; }
+
+    [Parameter]
+    public EventCallback OnOpenLibraryDrawer { get; set; }
+
+    [Parameter]
+    public EventCallback OnStartRecording { get; set; }
+
+    [Parameter]
+    public EventCallback OnStopRecording { get; set; }
+
+    [Parameter]
+    public EventCallback OnDiscardRecording { get; set; }
+
+    [Parameter]
+    public EventCallback OnSaveRawCs8 { get; set; }
+
+    [Parameter]
+    public EventCallback OnExportCurrentFlipperSub { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnLoadCapture { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnReplayCapture { get; set; }
+
+    [Parameter]
+    public EventCallback OnStopReplay { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnDeleteCapture { get; set; }
+
+    [Parameter]
+    public EventCallback<InputFileChangeEventArgs> OnFileUploaded { get; set; }
+
+    [Parameter]
+    public EventCallback<(int[] Timings, string Label, double OffsetKHz, double NoiseStdDev, int Repeats)> OnInjectBurst { get; set; }
+
+    [Parameter]
+    public double Freq { get; set; } = 315.0;
+
+    [Parameter]
+    public EventCallback<double> FreqChanged { get; set; }
+
+    [Parameter]
+    public double SampRate { get; set; } = 8.0;
+
+    [Parameter]
+    public EventCallback<double> SampRateChanged { get; set; }
+
+    [Parameter]
+    public double LnaGain { get; set; } = 40.0;
+
+    [Parameter]
+    public EventCallback<double> LnaGainChanged { get; set; }
+
+    [Parameter]
+    public double VgaGain { get; set; } = 40.0;
+
+    [Parameter]
+    public EventCallback<double> VgaGainChanged { get; set; }
+
+    [Parameter]
+    public double TxPower { get; set; } = 15.0;
+
+    [Parameter]
+    public EventCallback<double> TxPowerChanged { get; set; }
+
+    [Parameter]
+    public double SimOffsetKHz { get; set; } = 20.0;
+
+    [Parameter]
+    public EventCallback<double> SimOffsetKHzChanged { get; set; }
+
+    [Parameter]
+    public double SimNoiseStd { get; set; } = 2.5;
+
+    [Parameter]
+    public EventCallback<double> SimNoiseStdChanged { get; set; }
+
+    private string _selectedGeneratorProtocol = "CAME";
+    private string _generatorCodeInput = "0xBB8";
+
+    // Dynamic boundary constraints & validation limits
+    private double ActiveSampleRate => Math.Clamp(SampRate, MinSampleRateMSPS, MaxSampleRateMSPS);
+    private string RawRecordingDataRateEstimate => FormatDataRate(ActiveSampleRate * 1_000_000.0 * 2.0);
+    private string FilteredRecordingDataRateEstimate => FormatDataRate(radio.DsoSettings.EffectiveDecimatedSampleRateKHz * 1000.0 * 2.0);
+
+    private static string FormatDataRate(double bytesPerSec)
+    {
+        if (bytesPerSec <= 0) return "0 B/s";
+        if (bytesPerSec >= 1_000_000.0)
+        {
+            double mb = Math.Round(bytesPerSec / 1_000_000.0, 2);
+            return $"{mb.ToString("0.##")} MB/s";
+        }
+        if (bytesPerSec >= 1_000.0)
+        {
+            double kb = Math.Round(bytesPerSec / 1_000.0, 2);
+            if (kb >= 1000.0) return "1 MB/s";
+            return $"{kb.ToString("0.##")} KB/s";
+        }
+        return $"{Math.Round(bytesPerSec):F0} B/s";
+    }
+
+    private double MaxNyquistKHz => (ActiveSampleRate * 1000.0) / 2.0;
+    private double MinNyquistKHz => -MaxNyquistKHz;
+
+    private double MinCenterFreqMHz => 1.0;
+    private double MaxCenterFreqMHz => 6000.0;
+    private double MinSampleRateMSPS => 0.01;
+    private double MaxSampleRateMSPS => 20.0;
+
+    private double MinLnaGainDb => 0.0;
+    private double MaxLnaGainDb => 40.0;
+    private double MinVgaGainDb => 0.0;
+    private double MaxVgaGainDb => 62.0;
+    private double MinTxPowerDb => 0.0;
+    private double MaxTxPowerDb => 47.0;
+
+    private double MinSimNoise => 0.0;
+    private double MaxSimNoise => 50.0;
+
+    private double MinChannelBwKHz => 10.0;
+    private double MaxChannelBwKHz => ActiveSampleRate * 1000.0;
+
+    private int MinDecimation => 1;
+    private int MaxDecimation => Math.Min(500, Math.Max(1, (int)(ActiveSampleRate * 1000.0 / 10.0)));
+
+    private double MinManualTriggerDb => 0.0;
+    private double MaxManualTriggerDb => 100.0;
+    private double MinHysteresisDb => 0.5;
+    private double MaxHysteresisDb => 20.0;
+    private double MinGlitchUs => 1.0;
+    private double MaxGlitchUs => 5000.0;
+
+    public void ClampParameters()
+    {
+        Freq = Math.Clamp(Freq, MinCenterFreqMHz, MaxCenterFreqMHz);
+        SampRate = Math.Clamp(SampRate, MinSampleRateMSPS, MaxSampleRateMSPS);
+        radio.DsoSettings.SampleRateMHz = SampRate;
+        LnaGain = Math.Clamp(LnaGain, MinLnaGainDb, MaxLnaGainDb);
+        VgaGain = Math.Clamp(VgaGain, MinVgaGainDb, MaxVgaGainDb);
+        TxPower = Math.Clamp(TxPower, MinTxPowerDb, MaxTxPowerDb);
+
+        SimOffsetKHz = Math.Clamp(SimOffsetKHz, MinNyquistKHz, MaxNyquistKHz);
+        SimNoiseStd = Math.Clamp(SimNoiseStd, MinSimNoise, MaxSimNoise);
+
+        radio.DsoSettings.ChannelBandwidthKHz = Math.Clamp(radio.DsoSettings.ChannelBandwidthKHz, MinChannelBwKHz, MaxChannelBwKHz);
+        radio.DsoSettings.FrequencyOffsetKHz = Math.Clamp(radio.DsoSettings.FrequencyOffsetKHz, MinNyquistKHz, MaxNyquistKHz);
+        radio.DsoSettings.DecimationFactor = Math.Clamp(radio.DsoSettings.DecimationFactor, MinDecimation, MaxDecimation);
+        radio.DsoSettings.ManualTriggerDb = Math.Clamp(radio.DsoSettings.ManualTriggerDb, MinManualTriggerDb, MaxManualTriggerDb);
+        radio.DsoSettings.HysteresisDb = Math.Clamp(radio.DsoSettings.HysteresisDb, MinHysteresisDb, MaxHysteresisDb);
+        radio.DsoSettings.MinPulseWidthUs = Math.Clamp(radio.DsoSettings.MinPulseWidthUs, MinGlitchUs, MaxGlitchUs);
+    }
+
+    private double FreqInput
+    {
+        get => Freq;
+        set
+        {
+            Freq = Math.Clamp(value, MinCenterFreqMHz, MaxCenterFreqMHz);
+            radio.CenterFrequencyMHz = Freq;
+            if (FreqChanged.HasDelegate) _ = FreqChanged.InvokeAsync(Freq);
+        }
+    }
+
+    private double SampRateInput
+    {
+        get => SampRate;
+        set
+        {
+            SampRate = Math.Clamp(value, MinSampleRateMSPS, MaxSampleRateMSPS);
+            radio.DsoSettings.SampleRateMHz = SampRate;
+            ClampParameters();
+            if (SampRateChanged.HasDelegate) _ = SampRateChanged.InvokeAsync(SampRate);
+        }
+    }
+
+    private double LnaGainInput
+    {
+        get => LnaGain;
+        set
+        {
+            LnaGain = Math.Clamp(value, MinLnaGainDb, MaxLnaGainDb);
+            if (LnaGainChanged.HasDelegate) _ = LnaGainChanged.InvokeAsync(LnaGain);
+        }
+    }
+
+    private double VgaGainInput
+    {
+        get => VgaGain;
+        set
+        {
+            VgaGain = Math.Clamp(value, MinVgaGainDb, MaxVgaGainDb);
+            if (VgaGainChanged.HasDelegate) _ = VgaGainChanged.InvokeAsync(VgaGain);
+        }
+    }
+
+    private double TxPowerInput
+    {
+        get => TxPower;
+        set
+        {
+            TxPower = Math.Clamp(value, MinTxPowerDb, MaxTxPowerDb);
+            if (TxPowerChanged.HasDelegate) _ = TxPowerChanged.InvokeAsync(TxPower);
+        }
+    }
+
+    private double SimOffsetInput
+    {
+        get => SimOffsetKHz;
+        set
+        {
+            SimOffsetKHz = Math.Clamp(value, MinNyquistKHz, MaxNyquistKHz);
+            if (SimOffsetKHzChanged.HasDelegate) _ = SimOffsetKHzChanged.InvokeAsync(SimOffsetKHz);
+        }
+    }
+
+    private double SimNoiseInput
+    {
+        get => SimNoiseStd;
+        set
+        {
+            SimNoiseStd = Math.Clamp(value, MinSimNoise, MaxSimNoise);
+            if (SimNoiseStdChanged.HasDelegate) _ = SimNoiseStdChanged.InvokeAsync(SimNoiseStd);
+        }
+    }
+
+    private double ChannelBandwidthInput
+    {
+        get => radio.DsoSettings.ChannelBandwidthKHz;
+        set => radio.DsoSettings.ChannelBandwidthKHz = Math.Clamp(value, MinChannelBwKHz, MaxChannelBwKHz);
+    }
+
+    private double FrequencyOffsetInput
+    {
+        get => radio.DsoSettings.FrequencyOffsetKHz;
+        set => radio.DsoSettings.FrequencyOffsetKHz = Math.Clamp(value, MinNyquistKHz, MaxNyquistKHz);
+    }
+
+    private int DecimationInput
+    {
+        get => radio.DsoSettings.DecimationFactor;
+        set => radio.DsoSettings.DecimationFactor = Math.Clamp(value, MinDecimation, MaxDecimation);
+    }
+
+    private double ManualTriggerInput
+    {
+        get => radio.DsoSettings.ManualTriggerDb;
+        set => radio.DsoSettings.ManualTriggerDb = Math.Clamp(value, MinManualTriggerDb, MaxManualTriggerDb);
+    }
+
+    private double HysteresisInput
+    {
+        get => radio.DsoSettings.HysteresisDb;
+        set => radio.DsoSettings.HysteresisDb = Math.Clamp(value, MinHysteresisDb, MaxHysteresisDb);
+    }
+
+    private double GlitchInput
+    {
+        get => radio.DsoSettings.MinPulseWidthUs;
+        set => radio.DsoSettings.MinPulseWidthUs = Math.Clamp(value, MinGlitchUs, MaxGlitchUs);
+    }
+
+    private SavedCaptureInfo? ActiveSavedCapture =>
+        SavedCaptures?.FirstOrDefault(c => c.FilePath == SelectedCapturePath) ?? SavedCaptures?.FirstOrDefault();
+
+    private async Task ToggleCollapse()
+    {
+        IsCollapsed = !IsCollapsed;
+        if (IsCollapsedChanged.HasDelegate)
+        {
+            await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+        }
+    }
+
+    private async Task OnSampRateChanged()
+    {
+        ClampParameters();
+        radio.DsoSettings.SampleRateMHz = SampRate;
+        await HandleDspParamChange();
+    }
+
+    private async Task HandleDspParamChange()
+    {
+        ClampParameters();
+        if (OnDspParameterChanged.HasDelegate)
+        {
+            await OnDspParameterChanged.InvokeAsync();
+        }
+    }
+
+    private async Task OnAutoFreezeChanged()
+    {
+        if (AutoFreezeOnDecodeChanged.HasDelegate)
+        {
+            await AutoFreezeOnDecodeChanged.InvokeAsync(AutoFreezeOnDecode);
+        }
+    }
+
+    private void OnGeneratorProtocolChanged()
+    {
+        if (string.IsNullOrWhiteSpace(_generatorCodeInput) ||
+            _generatorCodeInput is "0xBB8" or "0xCC24C1" or "0xABC" or "0xA5F01D")
+        {
+            _generatorCodeInput = SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedGeneratorProtocol);
+        }
+    }
+
+    public async Task ApplyRfSettings()
+    {
+        ClampParameters();
+        try
+        {
+            await radio.SetFrequencyAsync(Freq);
+            await radio.SetSampleRateAsync(SampRate);
+            radio.SetLNAGainDb(LnaGain).SetVGAGainDb(VgaGain).SetTXVGAGainDb(TxPower);
+            ToastService.Show($"Applied RF settings: {Freq:F3} MHz @ {SampRate:F2} MSPS (LNA={LnaGain}dB, VGA={VgaGain}dB)");
+            await HandleDspParamChange();
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Error applying RF settings: {ex.Message}");
+        }
+    }
+
+    private async Task TransmitSignalOnly()
+    {
+        if (!radio.IsHardwareConnected)
+        {
+            ToastService.Show("TX aborted: HackRF hardware is not connected.");
+            return;
+        }
+
+        var (timings, label, code) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings);
+        ToastService.Show($"Transmitted {label} ({code}) over RF ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain).");
+    }
+
+    private async Task InjectSignalOnly()
+    {
+        var (timings, label, code) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
+        if (OnInjectBurst.HasDelegate)
+        {
+            await OnInjectBurst.InvokeAsync((timings, label, SimOffsetKHz, SimNoiseStd, 3));
+        }
+        ToastService.Show($"Injected {label} ({code}) into DSO oscilloscope.");
+    }
+
+    private async Task OnFileChange(InputFileChangeEventArgs e)
+    {
+        if (OnFileUploaded.HasDelegate)
+        {
+            await OnFileUploaded.InvokeAsync(e);
+        }
+    }
+}

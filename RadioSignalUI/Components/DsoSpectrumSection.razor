@@ -1,0 +1,198 @@
+@using System.Globalization
+@using RadioSignal
+@using RadioSignal.Dsp
+@using RadioSignal.Models
+@inject RadioPipeline radio
+@inject IJSRuntime JS
+@implements IDisposable
+
+<!-- Row 1: Wideband FFT Spectrum & Filtered Channel FFT Spectrum -->
+<div class="dso-spectrum-section @(IsCollapsed ? "dso-section-collapsed" : "")"
+     @onclick="OnSectionClicked"
+     title="@(IsCollapsed ? "Click to expand Spectrum Analysis" : null)">
+    <div class="dso-panel-title dso-spectrum-header">
+        <div class="d-flex align-items-center flex-wrap gap-2">
+            <span>RF Spectrum Analysis (FFT)</span>
+            <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
+                @Freq.ToString("F2") MHz | BW: @(radio.DsoSettings.ChannelBandwidthKHz) kHz | Offset: @(radio.DsoSettings.FrequencyOffsetKHz) kHz | Rate: @(radio.DsoSettings.EffectiveDecimatedSampleRateKHz) kSPS
+            </span>
+        </div>
+        <div class="dso-pane-header-actions">
+            <button type="button" 
+                    class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn" 
+                    style="font-size: 0.74rem;" 
+                    @onclick="ToggleCollapse" 
+                    @onclick:stopPropagation="true"
+                    title="@(IsCollapsed ? "Expand Spectrum Analysis" : "Collapse Spectrum Analysis")">
+                <span>@(IsCollapsed ? "▼" : "▲")</span>
+            </button>
+        </div>
+    </div>
+
+    @if (!IsCollapsed)
+    {
+        <div class="dso-spectrum-split" @ref="_spectrumContainerRef" style="height: var(--dso-spectrum-chart-height, 240px); min-height: 235px;">
+            <div class="dso-spectrum-left" @ref="_spectrumLeftRef" style="@($"flex: 0 0 calc({_spectrumSplitPercent.ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
+                <SignalChart SignalData="@(CurrentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
+                             Title="Wideband RF Spectrum (FFT)"
+                             Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
+                             FillParent="true"
+                             HeightPx="220"
+                             MinY="0"
+                             MaxY="105"
+                             PrimaryColor="#38bdf8"
+                             PrimaryFill="rgba(56, 189, 248, 0.16)" />
+            </div>
+
+            <div class="dso-splitter-v" @ref="_splitterRef" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize spectrum charts (Double-click for 50/50)">
+                <div class="dso-splitter-handle"></div>
+            </div>
+
+            <div class="dso-spectrum-right" @ref="_spectrumRightRef" style="@($"flex: 1 1 calc({(100.0 - _spectrumSplitPercent).ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
+                <SignalChart SignalData="@(CurrentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
+                             Title="Channel Spectrum (FFT)"
+                             Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
+                             FillParent="true"
+                             HeightPx="220"
+                             MinY="0"
+                             MaxY="105"
+                             PrimaryColor="#a855f7"
+                             PrimaryFill="rgba(168, 85, 247, 0.16)" />
+            </div>
+        </div>
+    }
+</div>
+
+@if (!IsCollapsed)
+{
+    <div class="dso-splitter-h" @ref="_splitterH1Ref" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize spectrum height (Double-click to reset)">
+        <div class="dso-splitter-handle"></div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public DsoFrameResult? CurrentFrame { get; set; }
+
+    [Parameter]
+    public double Freq { get; set; }
+
+    [Parameter]
+    public double SampRate { get; set; }
+
+    [Parameter]
+    public bool IsCollapsed { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> IsCollapsedChanged { get; set; }
+
+    [Parameter]
+    public EventCallback OnToggleCollapse { get; set; }
+
+    private double _spectrumSplitPercent = 50.0;
+    private ElementReference _spectrumContainerRef;
+    private ElementReference _splitterRef;
+    private ElementReference _spectrumLeftRef;
+    private ElementReference _spectrumRightRef;
+    private ElementReference _splitterH1Ref;
+    private DotNetObjectReference<DsoSpectrumSection>? _dotNetRef;
+    private IJSObjectReference? _splitterJs;
+    private IJSObjectReference? _splitterH1Js;
+    private bool _splitterInitialized = false;
+
+    [JSInvokable]
+    public void OnSplitterChanged(double pct)
+    {
+        _spectrumSplitPercent = pct;
+        StateHasChanged();
+    }
+
+    private async Task ToggleCollapse()
+    {
+        IsCollapsed = !IsCollapsed;
+        DisposeSplitters();
+        if (IsCollapsedChanged.HasDelegate)
+        {
+            await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+        }
+        if (OnToggleCollapse.HasDelegate)
+        {
+            await OnToggleCollapse.InvokeAsync();
+        }
+    }
+
+    private async Task OnSectionClicked()
+    {
+        if (IsCollapsed)
+        {
+            await ToggleCollapse();
+        }
+    }
+
+    private void DisposeSplitters()
+    {
+        _splitterInitialized = false;
+        if (_splitterJs != null)
+        {
+            _ = _splitterJs.DisposeAsync();
+            _splitterJs = null;
+        }
+        if (_splitterH1Js != null)
+        {
+            _ = _splitterH1Js.DisposeAsync();
+            _splitterH1Js = null;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        _dotNetRef ??= DotNetObjectReference.Create(this);
+
+        if (!IsCollapsed && (!_splitterInitialized || firstRender))
+        {
+            _splitterInitialized = true;
+            try
+            {
+                _splitterJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "signalChartZoom.initSplitter",
+                    _spectrumContainerRef,
+                    _splitterRef,
+                    _spectrumLeftRef,
+                    _spectrumRightRef,
+                    _spectrumSplitPercent,
+                    _dotNetRef);
+            }
+            catch
+            {
+                // Container may not be rendered if collapsed
+            }
+        }
+
+        if (!IsCollapsed && _splitterH1Js == null)
+        {
+            try
+            {
+                _splitterH1Js = await JS.InvokeAsync<IJSObjectReference>(
+                    "signalChartZoom.initHorizontalSplitter",
+                    _splitterH1Ref,
+                    new
+                    {
+                        cssVarName = "--dso-spectrum-chart-height",
+                        defaultHeight = 240,
+                        minHeight = 235,
+                        maxHeight = 550,
+                        isBottomTarget = false
+                    },
+                    _dotNetRef);
+            }
+            catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+        DisposeSplitters();
+    }
+}

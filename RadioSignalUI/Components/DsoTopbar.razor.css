@@ -1,0 +1,51 @@
+.dso-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.dso-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.dso-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.15rem;
+    letter-spacing: 0.02em;
+}
+
+.dso-telemetry-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
+    font-size: 0.82rem;
+    color: #94a3b8;
+}
+
+.dso-telemetry-strip strong {
+    color: #f1f5f9;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+}
+
+@media (max-width: 768px) {
+    .dso-topbar {
+        padding: 0.5rem 0.75rem;
+    }
+
+    .dso-brand {
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+}
