@@ -274,20 +274,39 @@
                                     </div>
                                 </div>
 
-                                <!-- Option A 3-Button Instant Record/Save Toolbar -->
-                                <div class="dso-form-row mb-2 justify-content-between">
-                                    <button class="btn btn-sm btn-danger px-2 d-inline-flex align-items-center gap-1" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
+                                <!-- Record & Save Buttons Toolbar with Click or Drag Ingest Zone -->
+                                <div class="dso-rec-actions-row mb-2">
+                                    <button class="btn btn-sm btn-danger px-2 d-inline-flex align-items-center gap-1 flex-shrink-0" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
                                         <span class="dso-rec-dot-mini me-1"></span>
                                         <span>Record Disk</span>
                                     </button>
-                                    <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
+                                    <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
                                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
                                         <span>Save .cs8</span>
                                     </button>
-                                    <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
+                                    <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
                                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
                                         <span>Save .sub</span>
                                     </button>
+
+                                    <!-- Click or Drag-and-Drop Ingest Zone -->
+                                    <div class="dso-dropzone-wrapper" title="Click or drop a .cs8, .iq, or .sub file to import">
+                                        <InputFile OnChange="OnFileUploaded"
+                                                   accept=".sub,.cs8,.iq"
+                                                   class="dso-dropzone-input"
+                                                   style="position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 !important; cursor: pointer; z-index: 10; font-size: 0 !important; border: none; background: transparent; padding: 0; margin: 0;"
+                                                   disabled="@(_isReplaying || radio.Recorder.IsRecording)" />
+                                        <div class="dso-dropzone-visual">
+                                            <div class="d-flex align-items-center" style="min-width: 0; overflow: hidden;">
+                                                <span class="dso-dropzone-icon">&#x1F4E5;</span>
+                                                <div class="dso-dropzone-text">
+                                                    <span class="dso-dropzone-title">Click or Drag &amp; Drop .cs8 / .sub</span>
+                                                    <span class="dso-dropzone-sub">Auto-loads into Library &amp; DSO envelope</span>
+                                                </div>
+                                            </div>
+                                            <span class="dso-dropzone-tag">/Captures</span>
+                                        </div>
+                                    </div>
                                 </div>
                             }
 
@@ -371,28 +390,9 @@
                                 else
                                 {
                                     <div class="dso-rich-card dso-card-empty">
-                                        <span class="text-secondary" style="font-size: 0.74rem;">No saved captures yet. Record a burst or import a file below.</span>
+                                        <span class="text-secondary" style="font-size: 0.74rem;">No saved captures yet. Record a burst or import a file.</span>
                                     </div>
                                 }
-                            </div>
-
-                            <!-- Option A Click or Drag-and-Drop Ingest Zone -->
-                            <div class="dso-dropzone-wrapper" title="Click or drop a .cs8, .iq, or .sub file to import">
-                                <InputFile OnChange="OnFileUploaded"
-                                           accept=".sub,.cs8,.iq"
-                                           class="dso-dropzone-input"
-                                           style="position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 !important; cursor: pointer; z-index: 10; font-size: 0 !important; border: none; background: transparent; padding: 0; margin: 0;"
-                                           disabled="@(_isReplaying || radio.Recorder.IsRecording)" />
-                                <div class="dso-dropzone-visual">
-                                    <div class="d-flex align-items-center">
-                                        <span class="dso-dropzone-icon">&#x1F4E5;</span>
-                                        <div class="dso-dropzone-text">
-                                            <span class="dso-dropzone-title">Click or Drag &amp; Drop .cs8 / .sub</span>
-                                            <span class="dso-dropzone-sub">Auto-loads into Library &amp; DSO envelope</span>
-                                        </div>
-                                    </div>
-                                    <span class="dso-dropzone-tag">/Captures</span>
-                                </div>
                             </div>
                         }
                         else

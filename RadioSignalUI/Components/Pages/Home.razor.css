@@ -857,6 +857,12 @@
 }
 
 /* Drag & Drop Upload Zone */
+.dso-rec-actions-row {
+    display: flex;
+    align-items: stretch;
+    gap: 0.4rem;
+}
+
 .dso-dropzone-wrapper {
     position: relative;
     border: 1px dashed #334155;
@@ -865,7 +871,10 @@
     transition: border-color 0.15s ease, background 0.15s ease;
     overflow: hidden;
     cursor: pointer;
-    margin-top: 0.45rem;
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
 }
 
 .dso-dropzone-wrapper:hover {
@@ -894,14 +903,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0.35rem 0.55rem;
+    padding: 0.2rem 0.5rem;
+    width: 100%;
     pointer-events: none;
     z-index: 1;
 }
 
 .dso-dropzone-icon {
     font-size: 0.95rem;
-    margin-right: 0.4rem;
+    margin-right: 0.35rem;
+    flex-shrink: 0;
 }
 
 .dso-dropzone-text {
@@ -909,17 +920,26 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
+    justify-content: center;
 }
 
 .dso-dropzone-title {
-    font-size: 0.74rem;
+    font-size: 0.72rem;
     font-weight: 600;
     color: #cbd5e1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.15;
 }
 
 .dso-dropzone-sub {
-    font-size: 0.65rem;
+    font-size: 0.62rem;
     color: #64748b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.1;
 }
 
 .dso-dropzone-tag {
@@ -930,6 +950,8 @@
     background: #1e293b;
     border-radius: 3px;
     margin-left: 0.3rem;
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 /* Slide-Out Saves Drawer */
