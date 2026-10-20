@@ -2620,7 +2620,7 @@
                 const minEnvelopeH = 200;
                 const topbarMargin = 12; // gap between topbar and frontend row
                 const splittersCount = workbenchEl.querySelectorAll('.dso-splitter-h').length;
-                const splittersAndGaps = Math.max(20, splittersCount * 12);
+                const splittersAndGaps = Math.max(20, splittersCount * 10);
 
                 const totalNeeded = topbarH + topbarMargin + controlDeckH + spectrumH + scrubberH + decoderH + minEnvelopeH + splittersAndGaps;
                 const canSnap = winHeight >= totalNeeded;
