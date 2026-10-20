@@ -252,3 +252,42 @@ body:has(.dso-snap-fit) {
         min-width: 90px;
     }
 }
+
+/* Global Uniform Horizontal Splitters */
+.dso-splitter-h {
+    height: 10px;
+    cursor: row-resize;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    touch-action: none;
+    margin: 0;
+    z-index: 10;
+    transition: background-color 0.15s ease;
+    border-radius: 4px;
+}
+
+.dso-splitter-h:hover,
+.dso-splitter-h:active,
+.dso-splitter-h:focus {
+    background: rgba(56, 189, 248, 0.2);
+    outline: none;
+}
+
+.dso-splitter-h .dso-splitter-handle {
+    height: 4px;
+    width: 36px;
+    border-radius: 2px;
+    background: #334155;
+    transition: background 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-splitter-h:hover .dso-splitter-handle,
+.dso-splitter-h:active .dso-splitter-handle,
+.dso-splitter-h:focus .dso-splitter-handle {
+    background: #38bdf8;
+    width: 48px;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+}
