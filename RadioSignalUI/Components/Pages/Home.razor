@@ -77,7 +77,7 @@
                                      IsReplaying="@_isReplaying"
                                      IsRecording="@radio.Recorder.IsRecording"
                                      IsDvrTimeshifted="@_isDvrTimeshifted"
-                                     ActiveTriggerDb="@(_currentFrame?.Slicer.HighThresholdDb ?? radio.DsoSettings.ManualTriggerDb)"
+                                     ActiveTriggerDb="@(_currentFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk ? (_timelineOverview?.SuggestedTriggerDb ?? radio.DsoSettings.ManualTriggerDb) : (_currentFrame?.Slicer.HighThresholdDb ?? radio.DsoSettings.ManualTriggerDb))"
                                      OnSeekToMs="SeekCaptureToMsAsync"
                                      OnPlayFromCurrent="StartReplay"
                                      OnPauseReplay="StopReplay"
@@ -425,128 +425,171 @@
         if (_timelineOverview == null || !radio.Recorder.IsRecording)
             return;
 
-        double frameStartMs = _liveRecordDurationMs;
-        double frameDurMs = Math.Max(1.0, frame.CaptureDurationMs);
-        _liveRecordDurationMs += frameDurMs;
-
-        float peakDb = (float)Math.Round(frame.Slicer.PeakPowerDb, 1);
-        float noiseDb = (float)Math.Round(frame.Slicer.NoiseFloorDb, 1);
-        double highThreshDb = frame.Slicer.HighThresholdDb;
-
-        var fullEnv = frame.Slicer.FullCaptureEnvelope;
-        if (fullEnv != null && fullEnv.Length >= 8)
+        try
         {
-            // Subdivide the frame's 600-point envelope into 32 fine buckets (~2ms each)
-            // so individual bursts, pulse trains, and noise valleys stand out crisply in real time!
-            int subBucketCount = Math.Min(32, fullEnv.Length);
-            double subDurMs = frameDurMs / subBucketCount;
+            double frameStartMs = _liveRecordDurationMs;
+            double frameDurMs = Math.Max(1.0, frame.CaptureDurationMs);
+            _liveRecordDurationMs += frameDurMs;
 
-            for (int s = 0; s < subBucketCount; s++)
+            float peakDb = (float)Math.Round(frame.Slicer.PeakPowerDb, 1);
+            float noiseDb = (float)Math.Round(frame.Slicer.NoiseFloorDb, 1);
+            bool isFsk = frame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk
+                || string.Equals(frame.Slicer.YUnit, "kHz", StringComparison.OrdinalIgnoreCase);
+
+            // In FM/FSK mode, HighThresholdDb is frequency deviation in kHz, not RF power in dB.
+            // For RF power activity triggering, compute an RF power threshold in dB.
+            double rfTriggerDb = isFsk
+                ? (radio.DsoSettings.UseManualTrigger ? radio.DsoSettings.ManualTriggerDb : Math.Round(noiseDb + Math.Max(7.0, (peakDb - noiseDb) * 0.4), 1))
+                : (radio.DsoSettings.UseManualTrigger ? radio.DsoSettings.ManualTriggerDb : frame.Slicer.HighThresholdDb);
+
+            var fullEnv = frame.Slicer.FullCaptureEnvelope;
+            if (isFsk)
             {
-                int startIdx = (s * fullEnv.Length) / subBucketCount;
-                int endIdx = Math.Max(startIdx + 1, ((s + 1) * fullEnv.Length) / subBucketCount);
+                // In FM/FSK, fullEnv is a bipolar frequency chart (kHz), NOT power (dB).
+                // Subdivide the frame into 32 fine buckets using the RF burst bounds so the activity
+                // block stands out accurately on the timeline waveform track.
+                int subBucketCount = 32;
+                double subDurMs = frameDurMs / subBucketCount;
+                double burstStartMs = frame.Slicer.BurstStartMs;
+                double burstEndMs = frame.Slicer.BurstEndMs;
+                bool hasBurst = frame.Slicer.Triggered && (burstEndMs > burstStartMs);
 
-                float subMaxDb = -20f;
-                float subMinDb = 120f;
-                float subSumDb = 0f;
-                int count = 0;
-
-                for (int i = startIdx; i < endIdx && i < fullEnv.Length; i++)
+                for (int s = 0; s < subBucketCount; s++)
                 {
-                    float val = (float)fullEnv[i].y;
-                    if (val > subMaxDb) subMaxDb = val;
-                    if (val < subMinDb) subMinDb = val;
-                    subSumDb += val;
-                    count++;
+                    double relMs = s * subDurMs;
+                    double bucketTimeMs = Math.Round(frameStartMs + relMs, 2);
+                    bool inBurst = hasBurst && (relMs >= burstStartMs - 0.5 && relMs <= burstEndMs + 0.5);
+
+                    float estPeakDb = inBurst ? peakDb : MathF.Max(noiseDb, noiseDb + 1.0f);
+                    float estNoiseDb = noiseDb;
+                    bool trig = inBurst && ((estPeakDb >= rfTriggerDb) || (estPeakDb - noiseDb >= 6.5f));
+
+                    _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig));
                 }
-
-                float avgDb = count > 0 ? subSumDb / count : noiseDb;
-                float estNoiseDb = MathF.Round(Math.Clamp((subMinDb * 0.45f) + (avgDb * 0.55f), 0f, subMaxDb), 1);
-                float estPeakDb = MathF.Round(Math.Clamp(subMaxDb, 0f, 95f), 1);
-                double bucketTimeMs = Math.Round(frameStartMs + (s * subDurMs), 2);
-                bool trig = estPeakDb >= highThreshDb && (estPeakDb - noiseDb) >= 6.5f;
-
-                _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig));
             }
-        }
-        else
-        {
-            _liveRecordBuckets.Add(new CaptureTimelineBucket(
-                Math.Round(frameStartMs, 1),
-                peakDb,
-                noiseDb,
-                frame.Slicer.Triggered));
-        }
+            else if (fullEnv != null && fullEnv.Length >= 8)
+            {
+                // Subdivide the frame's 600-point envelope into 32 fine buckets (~2ms each)
+                // so individual bursts, pulse trains, and noise valleys stand out crisply in real time!
+                int subBucketCount = Math.Min(32, fullEnv.Length);
+                double subDurMs = frameDurMs / subBucketCount;
 
-        // Keep live bucket count bounded (<= 1200) via peak-preserving pairwise compaction for long recordings
-        if (_liveRecordBuckets.Count > 1200)
-        {
-            int pairCount = _liveRecordBuckets.Count / 2;
-            var compacted = new List<CaptureTimelineBucket>(pairCount + 1);
-            for (int i = 0; i < pairCount; i++)
-            {
-                var a = _liveRecordBuckets[2 * i];
-                var b = _liveRecordBuckets[2 * i + 1];
-                compacted.Add(new CaptureTimelineBucket(
-                    a.TimeMs,
-                    Math.Max(a.PeakDb, b.PeakDb),
-                    MathF.Round((a.NoiseFloorDb + b.NoiseFloorDb) * 0.5f, 1),
-                    a.Triggered || b.Triggered));
-            }
-            if ((_liveRecordBuckets.Count & 1) != 0)
-            {
-                compacted.Add(_liveRecordBuckets[^1]);
-            }
-            _liveRecordBuckets.Clear();
-            _liveRecordBuckets.AddRange(compacted);
-        }
-
-        if (frame.Analysis.DecodedPackets.Count > 0)
-        {
-            foreach (var pkt in frame.Analysis.DecodedPackets)
-            {
-                double absMs = Math.Round(frameStartMs + pkt.BurstStartTimeMs, 1);
-                _liveRecordMarkers.Add(new CaptureTimelineMarker
+                for (int s = 0; s < subBucketCount; s++)
                 {
-                    TimeMs = absMs,
-                    DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
-                    Label = $"{pkt.ProtocolName} {pkt.Hex}",
-                    ProtocolHex = pkt.Hex,
-                    IsDecoded = true,
-                    PeakDb = peakDb
-                });
+                    int startIdx = (s * fullEnv.Length) / subBucketCount;
+                    int endIdx = Math.Max(startIdx + 1, ((s + 1) * fullEnv.Length) / subBucketCount);
+
+                    float subMaxDb = -20f;
+                    float subMinDb = 120f;
+                    float subSumDb = 0f;
+                    int count = 0;
+
+                    for (int i = startIdx; i < endIdx && i < fullEnv.Length; i++)
+                    {
+                        float val = (float)fullEnv[i].y;
+                        if (count == 0 || val > subMaxDb) subMaxDb = val;
+                        if (count == 0 || val < subMinDb) subMinDb = val;
+                        subSumDb += val;
+                        count++;
+                    }
+
+                    float avgDb = count > 0 ? subSumDb / count : noiseDb;
+                    float estPeakDb = count > 0 ? MathF.Round(Math.Clamp(subMaxDb, 0f, 95f), 1) : peakDb;
+                    float rawNoise = count > 0 ? ((subMinDb * 0.45f) + (avgDb * 0.55f)) : noiseDb;
+                    float estNoiseDb = MathF.Round(Math.Clamp(rawNoise, 0f, estPeakDb), 1);
+                    double bucketTimeMs = Math.Round(frameStartMs + (s * subDurMs), 2);
+                    bool trig = estPeakDb >= rfTriggerDb && (estPeakDb - noiseDb) >= 6.5f;
+
+                    _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig));
+                }
             }
-        }
-        else if (frame.Slicer.Triggered)
-        {
-            double absMs = Math.Round(frameStartMs + frame.Slicer.BurstStartMs, 1);
-            if (_liveRecordMarkers.Count == 0 || (absMs - _liveRecordMarkers[^1].TimeMs) > 40.0)
+            else
             {
-                _liveRecordMarkers.Add(new CaptureTimelineMarker
+                _liveRecordBuckets.Add(new CaptureTimelineBucket(
+                    Math.Round(frameStartMs, 1),
+                    peakDb,
+                    noiseDb,
+                    frame.Slicer.Triggered));
+            }
+
+            // Keep live bucket count bounded (<= 1200) via peak-preserving pairwise compaction for long recordings
+            if (_liveRecordBuckets.Count > 1200)
+            {
+                int pairCount = _liveRecordBuckets.Count / 2;
+                var compacted = new List<CaptureTimelineBucket>(pairCount + 1);
+                for (int i = 0; i < pairCount; i++)
                 {
-                    TimeMs = absMs,
-                    DurationMs = Math.Max(5.0, Math.Round(frame.Slicer.BurstEndMs - frame.Slicer.BurstStartMs, 1)),
-                    Label = $"RF Burst ({peakDb:F0} dB)",
-                    IsDecoded = false,
-                    PeakDb = peakDb
-                });
+                    var a = _liveRecordBuckets[2 * i];
+                    var b = _liveRecordBuckets[2 * i + 1];
+                    compacted.Add(new CaptureTimelineBucket(
+                        a.TimeMs,
+                        Math.Max(a.PeakDb, b.PeakDb),
+                        MathF.Round((a.NoiseFloorDb + b.NoiseFloorDb) * 0.5f, 1),
+                        a.Triggered || b.Triggered));
+                }
+                if ((_liveRecordBuckets.Count & 1) != 0)
+                {
+                    compacted.Add(_liveRecordBuckets[^1]);
+                }
+                _liveRecordBuckets.Clear();
+                _liveRecordBuckets.AddRange(compacted);
+            }
+
+            if (frame.Analysis?.DecodedPackets != null && frame.Analysis.DecodedPackets.Count > 0)
+            {
+                foreach (var pkt in frame.Analysis.DecodedPackets)
+                {
+                    double absMs = Math.Round(frameStartMs + pkt.BurstStartTimeMs, 1);
+                    _liveRecordMarkers.Add(new CaptureTimelineMarker
+                    {
+                        TimeMs = absMs,
+                        DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
+                        Label = $"{pkt.ProtocolName} {pkt.Hex}",
+                        ProtocolHex = pkt.Hex,
+                        IsDecoded = true,
+                        PeakDb = peakDb
+                    });
+                }
+            }
+            else if (frame.Slicer.Triggered)
+            {
+                double absMs = Math.Round(frameStartMs + frame.Slicer.BurstStartMs, 1);
+                if (_liveRecordMarkers.Count == 0 || (absMs - _liveRecordMarkers[^1].TimeMs) > 40.0)
+                {
+                    string markerLabel = isFsk
+                        ? $"FSK Burst ({peakDb:F0} dB, ±{frame.Slicer.FskDeviationKHz:F0} kHz)"
+                        : $"RF Burst ({peakDb:F0} dB)";
+
+                    _liveRecordMarkers.Add(new CaptureTimelineMarker
+                    {
+                        TimeMs = absMs,
+                        DurationMs = Math.Max(5.0, Math.Round(frame.Slicer.BurstEndMs - frame.Slicer.BurstStartMs, 1)),
+                        Label = markerLabel,
+                        IsDecoded = false,
+                        PeakDb = peakDb
+                    });
+                }
+            }
+
+            _timelineOverview.TotalSamples = radio.Recorder.SamplesRecorded;
+            _timelineOverview.TotalDurationMs = Math.Round(_liveRecordDurationMs, 1);
+            _timelineOverview.BaselineNoiseFloorDb = noiseDb;
+            _timelineOverview.SuggestedTriggerDb = Math.Round(rfTriggerDb, 1);
+            if (peakDb > _timelineOverview.MaxPeakDb)
+            {
+                _timelineOverview.MaxPeakDb = peakDb;
+            }
+            _timelineOverview.Buckets = _liveRecordBuckets.ToArray();
+            _timelineOverview.Markers = new List<CaptureTimelineMarker>(_liveRecordMarkers);
+
+            if (!_isDvrTimeshifted)
+            {
+                _scrubTimeMs = Math.Round(frameStartMs, 1);
             }
         }
-
-        _timelineOverview.TotalSamples = radio.Recorder.SamplesRecorded;
-        _timelineOverview.TotalDurationMs = Math.Round(_liveRecordDurationMs, 1);
-        _timelineOverview.BaselineNoiseFloorDb = noiseDb;
-        _timelineOverview.SuggestedTriggerDb = highThreshDb;
-        if (peakDb > _timelineOverview.MaxPeakDb)
+        catch (Exception ex)
         {
-            _timelineOverview.MaxPeakDb = peakDb;
-        }
-        _timelineOverview.Buckets = _liveRecordBuckets.ToArray();
-        _timelineOverview.Markers = new List<CaptureTimelineMarker>(_liveRecordMarkers);
-
-        if (!_isDvrTimeshifted)
-        {
-            _scrubTimeMs = Math.Round(frameStartMs, 1);
+            System.Diagnostics.Debug.WriteLine($"[Timeline] Error in AppendLiveRecordingTimelineFrame: {ex.Message}");
         }
     }
 
