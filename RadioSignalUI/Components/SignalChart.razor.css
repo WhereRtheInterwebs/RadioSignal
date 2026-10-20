@@ -153,6 +153,34 @@
     box-shadow: 0 0 8px rgba(56, 189, 248, 0.3);
 }
 
+.dso-chart-btn-peak.active,
+.dso-tool-group .dso-chart-btn-peak.active {
+    background: rgba(245, 158, 11, 0.22);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.65);
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.35);
+}
+
+.dso-peak-hold-decay-select {
+    width: auto;
+    min-width: 80px;
+    height: 23px;
+    padding: 0.1rem 0.3rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: #0f172a;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.dso-peak-hold-decay-select:focus {
+    outline: none;
+    border-color: #f59e0b;
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.4);
+}
+
 .dso-chart-btn-warn {
     border-color: rgba(248, 113, 113, 0.45);
     color: #fca5a5;

@@ -37,9 +37,18 @@
                 <button type="button"
                         class="dso-chart-btn @(AreCursorsVisible ? "active" : "")"
                         @onclick="ToggleCursors"
-                        title="Dual Delta Cursors (T1/T2 & Y1/Y2): Measure Δt (µs/ms), 1/Δt (bps/Hz), Te multiples, and ΔdB. Snaps to pulse edges!">
+                        title="Dual Delta Cursors (T1/T2 & Y1/Y2): Measure Δt (µs/ms) or Δf (kHz/MHz), and ΔdB. Snaps to pulse edges!">
                     <span>┃┃</span> <span class="d-none d-sm-inline">Cursors</span>
                 </button>
+                @if (EnablePeakHold)
+                {
+                    <button type="button"
+                            class="dso-chart-btn dso-chart-btn-peak @(IsPeakHoldActive ? "active" : "")"
+                            @onclick="TogglePeakHold"
+                            title="Peak Hold: Capture and hold maximum spectral power peaks across sweeps/frames (Max Hold)">
+                        <span>📈</span> <span class="d-none d-sm-inline">Peak Hold</span>
+                    </button>
+                }
                 @if (EnableDecoderTools)
                 {
                     <button type="button"
@@ -56,6 +65,23 @@
                     </button>
                 }
             </div>
+
+            @if (EnablePeakHold && IsPeakHoldActive)
+            {
+                <button type="button"
+                        class="dso-chart-btn dso-chart-btn-warn"
+                        @onclick="ResetPeakHoldAsync"
+                        title="Reset held spectral peaks to current frame">
+                    <span>↺</span> <span class="d-none d-sm-inline">Reset Peak</span>
+                </button>
+                <select class="dso-mini-input dso-peak-hold-decay-select"
+                        @bind="PeakHoldMode"
+                        @bind:after="OnPeakHoldModeChanged"
+                        title="Peak Hold Mode: Infinite Max Hold or continuous Slow Decay">
+                    <option value="max">Max Hold</option>
+                    <option value="decay">Decay</option>
+                </select>
+            }
 
             @if (HasActiveRuler)
             {
@@ -270,6 +296,48 @@
 
     [Parameter]
     public bool EnableDecoderTools { get; set; } = false;
+
+    [Parameter]
+    public bool EnablePeakHold { get; set; } = false;
+
+    [Parameter]
+    public bool IsPeakHoldActive { get; set; } = false;
+
+    [Parameter]
+    public EventCallback<bool> IsPeakHoldActiveChanged { get; set; }
+
+    [Parameter]
+    public string PeakHoldColor { get; set; } = "#f59e0b";
+
+    [Parameter]
+    public string XUnit { get; set; } = "ms";
+
+    public string PeakHoldMode { get; set; } = "max";
+
+    public async Task TogglePeakHold()
+    {
+        IsPeakHoldActive = !IsPeakHoldActive;
+        if (IsPeakHoldActiveChanged.HasDelegate)
+        {
+            await IsPeakHoldActiveChanged.InvokeAsync(IsPeakHoldActive);
+        }
+        await JS.InvokeVoidAsync("signalChartZoom.update", chartCardRef, GetZoomConfig(), SignalData, SecondaryData);
+        StateHasChanged();
+    }
+
+    public async Task ResetPeakHoldAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("signalChartZoom.resetPeakHold", chartCardRef);
+        }
+        catch { }
+    }
+
+    private async Task OnPeakHoldModeChanged()
+    {
+        await JS.InvokeVoidAsync("signalChartZoom.update", chartCardRef, GetZoomConfig(), SignalData, SecondaryData);
+    }
 
     [Parameter]
     public double NominalTeUs { get; set; } = 0;
@@ -725,6 +793,11 @@
         areCursorsVisible = AreCursorsVisible,
         showProtocolAnnotations = ShowProtocolAnnotations,
         enableDecoderTools = EnableDecoderTools,
+        enablePeakHold = EnablePeakHold,
+        isPeakHoldActive = IsPeakHoldActive,
+        peakHoldColor = PeakHoldColor,
+        peakHoldMode = PeakHoldMode,
+        xUnit = XUnit,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,

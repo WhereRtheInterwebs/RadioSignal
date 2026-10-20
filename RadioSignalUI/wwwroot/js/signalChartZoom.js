@@ -73,6 +73,11 @@
             this.hoveredInteractive = null; // 'trigHigh' | 'trigLow' | 't1' | 't2' | 'y1' | 'y2' | null
             this.draggingInteractive = null;
 
+            // Peak Hold Tool State
+            this.peakHoldData = null;
+            this.peakHoldMaxStat = null;
+            this.lastProcessedSignalData = null;
+
             this.boundEvents = [];
             this.initResizeObserver();
             this.initEvents();
@@ -85,15 +90,85 @@
             const prevMinX = this.config.dataMinX;
             const prevMaxX = this.config.dataMaxX;
             this.config = Object.assign(this.config, newConfig);
+            const isNewSignalData = signalData !== undefined && signalData !== null && signalData !== this.lastProcessedSignalData;
             if (signalData !== undefined && signalData !== null) {
                 this.signalData = signalData;
             }
             if (secondaryData !== undefined) {
                 this.secondaryData = secondaryData;
             }
+
+            // Update Peak Hold trace
+            if (this.config.enablePeakHold && this.config.isPeakHoldActive && this.signalData && this.signalData.length > 0) {
+                const spts = this.signalData;
+                const slen = spts.length;
+                const needsInit = !this.peakHoldData ||
+                                  this.peakHoldData.length !== slen ||
+                                  Math.abs(this.peakHoldData[0].x - spts[0].x) > 1e-4 ||
+                                  Math.abs(this.peakHoldData[slen - 1].x - spts[slen - 1].x) > 1e-4;
+
+                if (needsInit) {
+                    this.peakHoldData = new Array(slen);
+                    for (let i = 0; i < slen; i++) {
+                        this.peakHoldData[i] = { x: spts[i].x, y: spts[i].y };
+                    }
+                } else if (isNewSignalData) {
+                    const isDecay = this.config.peakHoldMode === 'decay';
+                    const decayAmount = this.config.peakHoldDecayDb || 0.35;
+                    for (let i = 0; i < slen; i++) {
+                        const liveY = spts[i].y;
+                        let heldY = this.peakHoldData[i].y;
+                        if (isDecay) {
+                            heldY = Math.max(liveY, heldY - decayAmount);
+                        } else {
+                            if (liveY > heldY) heldY = liveY;
+                        }
+                        this.peakHoldData[i].y = heldY;
+                    }
+                }
+
+                this.lastProcessedSignalData = this.signalData;
+
+                let maxVal = -Infinity;
+                let maxFreq = spts[0].x;
+                for (let i = 0; i < this.peakHoldData.length; i++) {
+                    const val = this.peakHoldData[i].y;
+                    if (val > maxVal) {
+                        maxVal = val;
+                        maxFreq = this.peakHoldData[i].x;
+                    }
+                }
+                this.peakHoldMaxStat = { freq: maxFreq, db: maxVal };
+            } else if (!this.config.isPeakHoldActive) {
+                this.peakHoldData = null;
+                this.peakHoldMaxStat = null;
+            }
+
             // Re-anchor cursors if data domain shifted completely
             if (this.config.areCursorsVisible) {
                 this.ensureCursorsInitialized(prevMinX !== this.config.dataMinX && prevMaxX !== this.config.dataMaxX);
+            }
+            this.renderCanvas();
+            this.syncDom();
+        }
+
+        resetPeakHold() {
+            if (this.signalData && this.signalData.length > 0) {
+                this.peakHoldData = new Array(this.signalData.length);
+                let maxVal = -Infinity;
+                let maxFreq = this.signalData[0].x;
+                for (let i = 0; i < this.signalData.length; i++) {
+                    const pt = this.signalData[i];
+                    this.peakHoldData[i] = { x: pt.x, y: pt.y };
+                    if (pt.y > maxVal) {
+                        maxVal = pt.y;
+                        maxFreq = pt.x;
+                    }
+                }
+                this.peakHoldMaxStat = { freq: maxFreq, db: maxVal };
+            } else {
+                this.peakHoldData = null;
+                this.peakHoldMaxStat = null;
             }
             this.renderCanvas();
             this.syncDom();
@@ -506,6 +581,78 @@
                 ctx.restore();
             }
 
+            // 5b. Peak Hold Spectrum Trace (Overlaid on Primary live signal)
+            if (this.config.enablePeakHold && this.config.isPeakHoldActive && this.peakHoldData && this.peakHoldData.length > 0) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(plotLeft, plotTop, plotWidth, plotHeight);
+                ctx.clip();
+
+                const ppts = this.peakHoldData;
+                const plen = ppts.length;
+
+                let pStart = 0;
+                let pEnd = plen - 1;
+                while (pStart < plen - 1 && ppts[pStart + 1].x < minX) pStart++;
+                while (pEnd > 0 && ppts[pEnd - 1].x > maxX) pEnd--;
+
+                const pFirstX = Math.max(plotLeft, Math.min(plotRight, xToCanvas(ppts[pStart].x)));
+                const pFirstY = Math.max(plotTop, Math.min(plotBottom, yToCanvas(ppts[pStart].y)));
+
+                // Subtle Peak Hold Area Fill
+                ctx.beginPath();
+                ctx.moveTo(pFirstX, pFirstY);
+                for (let i = pStart + 1; i <= pEnd; i++) {
+                    ctx.lineTo(xToCanvas(ppts[i].x), yToCanvas(ppts[i].y));
+                }
+                const pLastX = Math.max(plotLeft, Math.min(plotRight, xToCanvas(ppts[pEnd].x)));
+                ctx.lineTo(pLastX, plotBottom);
+                ctx.lineTo(pFirstX, plotBottom);
+                ctx.closePath();
+                ctx.fillStyle = this.config.peakHoldFill || 'rgba(245, 158, 11, 0.08)';
+                ctx.fill();
+
+                // Peak Hold Line Trace
+                ctx.beginPath();
+                ctx.moveTo(pFirstX, pFirstY);
+                for (let i = pStart + 1; i <= pEnd; i++) {
+                    ctx.lineTo(xToCanvas(ppts[i].x), yToCanvas(ppts[i].y));
+                }
+                ctx.strokeStyle = this.config.peakHoldColor || '#f59e0b';
+                ctx.lineWidth = 1.9;
+                ctx.setLineDash([]);
+                ctx.stroke();
+
+                ctx.restore();
+
+                // Peak Hold Status Badge / Readout Pill
+                const modeLabel = this.config.peakHoldMode === 'decay' ? 'Decay' : 'Max';
+                const xUnit = this.config.xUnit || 'MHz';
+                let peakBadgeText = `▲ Peak Hold (${modeLabel})`;
+                if (this.peakHoldMaxStat && Number.isFinite(this.peakHoldMaxStat.db)) {
+                    peakBadgeText += `: ${this.peakHoldMaxStat.db.toFixed(1)} dB @ ${this.peakHoldMaxStat.freq.toFixed(3)} ${xUnit}`;
+                }
+
+                ctx.font = this.scaledFont(9, 'bold');
+                const badgeW = Math.round(ctx.measureText(peakBadgeText).width + 16 * fs);
+                const badgeH = Math.round(18 * fs);
+                const badgeY = plotTop + 4;
+                const badgeX = plotRight - badgeW - 4;
+
+                ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+                ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 3);
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = '#fbbf24';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(peakBadgeText, badgeX + badgeW * 0.5, badgeY + badgeH * 0.5);
+            }
+
             // 6. Secondary Signal (e.g. Sliced Digital Trace)
             const hasBitAnnotations = !!(this.config.showProtocolAnnotations &&
                 ((this.config.decodedSymbols && this.config.decodedSymbols.length > 0) ||
@@ -633,10 +780,39 @@
                 // Multi-line Rich Decoder & Pulse Tooltip Pill
                 if (!this.isSelecting && !this.draggingInteractive) {
                     const lines = [];
-                    lines.push({
-                        text: `X: ${formatNumber(rawDataX, 3)} ms | Y: ${liveY.toFixed(1)} dB`,
-                        color: '#38bdf8'
-                    });
+                    const xUnit = this.config.xUnit || 'ms';
+                    const isMhz = xUnit === 'MHz';
+                    const xDigits = isMhz ? 4 : 3;
+
+                    if (this.config.enablePeakHold && this.config.isPeakHoldActive && this.peakHoldData && this.peakHoldData.length > 0) {
+                        let heldY = null;
+                        const ppts = this.peakHoldData;
+                        let low = 0, high = ppts.length - 1;
+                        while (low <= high) {
+                            const mid = (low + high) >> 1;
+                            if (ppts[mid].x < rawDataX) low = mid + 1;
+                            else high = mid - 1;
+                        }
+                        const idx = Math.max(0, Math.min(ppts.length - 1, low));
+                        heldY = ppts[idx].y;
+                        const livePtY = (this.signalData && this.signalData[idx]) ? this.signalData[idx].y : liveY;
+                        const delta = heldY - livePtY;
+
+                        lines.push({
+                            text: `Freq: ${formatNumber(rawDataX, xDigits)} ${xUnit} | Live: ${livePtY.toFixed(1)} dB | Peak: ${heldY.toFixed(1)} dB (${delta >= 0 ? '+' : ''}${delta.toFixed(1)} dB)`,
+                            color: '#fbbf24'
+                        });
+                    } else if (isMhz) {
+                        lines.push({
+                            text: `Freq: ${formatNumber(rawDataX, xDigits)} MHz | Power: ${liveY.toFixed(1)} dB`,
+                            color: '#38bdf8'
+                        });
+                    } else {
+                        lines.push({
+                            text: `X: ${formatNumber(rawDataX, xDigits)} ms | Y: ${liveY.toFixed(1)} dB`,
+                            color: '#38bdf8'
+                        });
+                    }
 
                     const pulse = this.findPulseAt(rawDataX);
                     if (pulse) {
@@ -1011,7 +1187,8 @@
                 ctx.lineTo(cx, b.bottom);
                 ctx.stroke();
 
-                const tag = `${label}: ${val.toFixed(3)}ms`;
+                const isMhz = (this.config.xUnit || 'ms') === 'MHz';
+                const tag = isMhz ? `${label}: ${val.toFixed(4)} MHz` : `${label}: ${val.toFixed(3)}ms`;
                 ctx.font = this.scaledFont(9, 'bold');
                 const tw = ctx.measureText(tag).width + Math.round(8 * fs);
                 const fx = Math.max(b.left + 2, Math.min(b.right - tw - 2, cx - tw * 0.5));
@@ -1032,20 +1209,31 @@
             drawVCursor(c.t2, cx2, 'T2', '#f472b6', this.hoveredInteractive === 't2' || this.draggingInteractive === 't2');
 
             // Dual Cursor Readout HUD Box
-            const dtMs = Math.abs(c.t2 - c.t1);
-            const dtUs = dtMs * 1000.0;
-            const freqHz = dtMs > 1e-6 ? (1000.0 / dtMs) : 0;
+            const isMhz = (this.config.xUnit || 'ms') === 'MHz';
             const dyDb = (c.y2 !== null && c.y1 !== null) ? (c.y2 - c.y1) : 0;
+            let line1 = '';
+            let line2 = '';
 
-            const line1 = `┃┃ Δt: ${dtUs >= 1000 ? `${dtMs.toFixed(3)} ms (${Math.round(dtUs)} µs)` : `${dtUs.toFixed(1)} µs`} | 1/Δt: ${freqHz >= 1000 ? `${(freqHz / 1000).toFixed(2)} kHz` : `${Math.round(freqHz)} Hz`} (${Math.round(freqHz)} bps)`;
-            let line2 = `   ΔY: ${dyDb >= 0 ? '+' : ''}${dyDb.toFixed(1)} dB (${c.y1.toFixed(1)} → ${c.y2.toFixed(1)} dB)`;
-            if (this.config.nominalTeUs > 0) {
-                const teMult = dtUs / this.config.nominalTeUs;
-                line2 += ` | ${teMult.toFixed(2)}× T0`;
-            }
-            if (this.config.nominalBitPeriodUs > 0) {
-                const bitMult = dtUs / this.config.nominalBitPeriodUs;
-                line2 += ` (${bitMult.toFixed(2)} bits)`;
+            if (isMhz) {
+                const dfMHz = Math.abs(c.t2 - c.t1);
+                const dfKHz = dfMHz * 1000.0;
+                line1 = `┃┃ Δf: ${dfKHz >= 1000 ? `${dfMHz.toFixed(4)} MHz` : `${dfKHz.toFixed(2)} kHz`} | Span: ${Math.min(c.t1, c.t2).toFixed(4)} → ${Math.max(c.t1, c.t2).toFixed(4)} MHz`;
+                line2 = `   ΔY: ${dyDb >= 0 ? '+' : ''}${dyDb.toFixed(1)} dB (${c.y1 !== null ? c.y1.toFixed(1) : '—'} → ${c.y2 !== null ? c.y2.toFixed(1) : '—'} dB)`;
+            } else {
+                const dtMs = Math.abs(c.t2 - c.t1);
+                const dtUs = dtMs * 1000.0;
+                const freqHz = dtMs > 1e-6 ? (1000.0 / dtMs) : 0;
+
+                line1 = `┃┃ Δt: ${dtUs >= 1000 ? `${dtMs.toFixed(3)} ms (${Math.round(dtUs)} µs)` : `${dtUs.toFixed(1)} µs`} | 1/Δt: ${freqHz >= 1000 ? `${(freqHz / 1000).toFixed(2)} kHz` : `${Math.round(freqHz)} Hz`} (${Math.round(freqHz)} bps)`;
+                line2 = `   ΔY: ${dyDb >= 0 ? '+' : ''}${dyDb.toFixed(1)} dB (${c.y1 !== null ? c.y1.toFixed(1) : '—'} → ${c.y2 !== null ? c.y2.toFixed(1) : '—'} dB)`;
+                if (this.config.nominalTeUs > 0) {
+                    const teMult = dtUs / this.config.nominalTeUs;
+                    line2 += ` | ${teMult.toFixed(2)}× T0`;
+                }
+                if (this.config.nominalBitPeriodUs > 0) {
+                    const bitMult = dtUs / this.config.nominalBitPeriodUs;
+                    line2 += ` (${bitMult.toFixed(2)} bits)`;
+                }
             }
 
             ctx.font = this.scaledFont(9.5);
@@ -2164,6 +2352,14 @@
             const handler = instances.get(containerEl);
             if (handler) {
                 handler.clearRuler();
+            }
+        },
+
+        resetPeakHold: function (containerEl) {
+            if (!containerEl) return;
+            const handler = instances.get(containerEl);
+            if (handler) {
+                handler.resetPeakHold();
             }
         },
 

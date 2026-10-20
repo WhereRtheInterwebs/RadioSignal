@@ -148,7 +148,7 @@ namespace RadioSignal.Dsp
                     settings.SampleRateMHz,
                     fftSize: 512,
                     maxSegments: 16,
-                    usePeakHold: settings.FftPeakHold);
+                    usePeakHold: false);
 
                 double inputRateHz = settings.SampleRateMHz * 1_000_000.0;
                 double bwHz = settings.ChannelBandwidthKHz * 1_000.0;

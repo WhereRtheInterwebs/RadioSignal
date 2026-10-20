@@ -39,6 +39,20 @@
     cursor: default;
 }
 
+.dso-btn-peak-header {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.6);
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.3);
+    font-weight: 600;
+}
+
+.dso-btn-peak-header:hover {
+    background: rgba(245, 158, 11, 0.35);
+    color: #fef08a;
+    border-color: #f59e0b;
+}
+
 .dso-spectrum-section.dso-section-collapsed .dso-spectrum-header {
     margin-bottom: 0;
     padding-bottom: 0;

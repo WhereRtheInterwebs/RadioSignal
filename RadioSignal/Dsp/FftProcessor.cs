@@ -146,19 +146,22 @@ namespace RadioSignal.Dsp
                     // Convert power to dB (normalized so HackRF noise floor sits at ~20-35 dB and signals peak at ~65-85 dB)
                     double db = 10.0 * Math.Log10(magSqMax[srcIdx] + 1e-12) + 55.0;
 
+                    double liveDb = db;
+                    if (db > _persistentPeakDb[i])
+                        _persistentPeakDb[i] = db;
+                    else
+                        _persistentPeakDb[i] = _persistentPeakDb[i] * 0.98 + db * 0.02; // Slow decay
+
                     if (usePeakHold)
                     {
-                        if (db > _persistentPeakDb[i])
-                            _persistentPeakDb[i] = db;
-                        else
-                            _persistentPeakDb[i] = _persistentPeakDb[i] * 0.98 + db * 0.02; // Slow decay
                         db = _persistentPeakDb[i];
                     }
 
                     result[i] = new ChartData
                     {
                         x = Math.Round(freqMHz, 4),
-                        y = Math.Round(db, 2)
+                        y = Math.Round(db, 2),
+                        z = Math.Round(_persistentPeakDb[i], 2)
                     };
                 }
 

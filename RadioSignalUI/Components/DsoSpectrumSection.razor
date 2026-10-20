@@ -17,7 +17,26 @@
                 @Freq.ToString("F2") MHz | BW: @(radio.DsoSettings.ChannelBandwidthKHz) kHz | Offset: @(radio.DsoSettings.FrequencyOffsetKHz) kHz | Rate: @(radio.DsoSettings.EffectiveDecimatedSampleRateKHz) kSPS
             </span>
         </div>
-        <div class="dso-pane-header-actions">
+        <div class="dso-pane-header-actions d-flex align-items-center gap-1">
+            <button type="button" 
+                    class="btn btn-sm @((_widebandPeakHold || _channelPeakHold) ? "dso-btn-peak-header" : "btn-outline-secondary") py-0" 
+                    style="font-size: 0.74rem;" 
+                    @onclick="ToggleAllPeakHold" 
+                    @onclick:stopPropagation="true"
+                    title="@((_widebandPeakHold || _channelPeakHold) ? "Disable Peak Hold on both spectrum charts" : "Enable Peak Hold on both spectrum charts")">
+                <span>📈 Peak Hold: @((_widebandPeakHold || _channelPeakHold) ? "ON" : "OFF")</span>
+            </button>
+            @if (_widebandPeakHold || _channelPeakHold)
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-warning py-0"
+                        style="font-size: 0.74rem;"
+                        @onclick="ResetAllPeakHoldAsync"
+                        @onclick:stopPropagation="true"
+                        title="Reset held peaks on both spectrum charts">
+                    <span>↺ Reset</span>
+                </button>
+            }
             <button type="button" 
                     class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn" 
                     style="font-size: 0.74rem;" 
@@ -33,7 +52,8 @@
     {
         <div class="dso-spectrum-split" @ref="_spectrumContainerRef" style="height: var(--dso-spectrum-chart-height, 240px); min-height: 235px;">
             <div class="dso-spectrum-left" @ref="_spectrumLeftRef" style="@($"flex: 0 0 calc({_spectrumSplitPercent.ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
-                <SignalChart SignalData="@(CurrentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
+                <SignalChart @ref="_widebandChartRef"
+                             SignalData="@(CurrentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
                              Title="Wideband RF Spectrum (FFT)"
                              Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
                              FillParent="true"
@@ -41,7 +61,10 @@
                              MinY="0"
                              MaxY="105"
                              PrimaryColor="#38bdf8"
-                             PrimaryFill="rgba(56, 189, 248, 0.16)" />
+                             PrimaryFill="rgba(56, 189, 248, 0.16)"
+                             EnablePeakHold="true"
+                             @bind-IsPeakHoldActive="_widebandPeakHold"
+                             XUnit="MHz" />
             </div>
 
             <div class="dso-splitter-v" @ref="_splitterRef" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize spectrum charts (Double-click for 50/50)">
@@ -49,7 +72,8 @@
             </div>
 
             <div class="dso-spectrum-right" @ref="_spectrumRightRef" style="@($"flex: 1 1 calc({(100.0 - _spectrumSplitPercent).ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
-                <SignalChart SignalData="@(CurrentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
+                <SignalChart @ref="_channelChartRef"
+                             SignalData="@(CurrentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
                              Title="Channel Spectrum (FFT)"
                              Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
                              FillParent="true"
@@ -57,7 +81,10 @@
                              MinY="0"
                              MaxY="105"
                              PrimaryColor="#a855f7"
-                             PrimaryFill="rgba(168, 85, 247, 0.16)" />
+                             PrimaryFill="rgba(168, 85, 247, 0.16)"
+                             EnablePeakHold="true"
+                             @bind-IsPeakHoldActive="_channelPeakHold"
+                             XUnit="MHz" />
             </div>
         </div>
     }
@@ -90,6 +117,39 @@
     public EventCallback OnToggleCollapse { get; set; }
 
     private double _spectrumSplitPercent = 50.0;
+    private SignalChart? _widebandChartRef;
+    private SignalChart? _channelChartRef;
+    private bool _widebandPeakHold = false;
+    private bool _channelPeakHold = false;
+    private double _lastFreq;
+    private double _lastSampRate;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Math.Abs(_lastFreq - Freq) > 1e-6 || Math.Abs(_lastSampRate - SampRate) > 1e-6)
+        {
+            _lastFreq = Freq;
+            _lastSampRate = SampRate;
+            await ResetAllPeakHoldAsync();
+        }
+    }
+
+    private void ToggleAllPeakHold()
+    {
+        bool target = !(_widebandPeakHold || _channelPeakHold);
+        _widebandPeakHold = target;
+        _channelPeakHold = target;
+        StateHasChanged();
+    }
+
+    private async Task ResetAllPeakHoldAsync()
+    {
+        if (_widebandChartRef != null)
+            await _widebandChartRef.ResetPeakHoldAsync();
+        if (_channelChartRef != null)
+            await _channelChartRef.ResetPeakHoldAsync();
+    }
+
     private ElementReference _spectrumContainerRef;
     private ElementReference _splitterRef;
     private ElementReference _spectrumLeftRef;
