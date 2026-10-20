@@ -127,13 +127,13 @@
                                         disabled="@(!radio.IsHardwareConnected)"
                                         title="@(radio.IsHardwareConnected ? "Transmit code over the air via connected HackRF" : "TX disabled: HackRF hardware not connected (simulation mode)")">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                                    <span>TX</span>
+                                    <span>TX Only</span>
                                 </button>
                                 <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1"
                                         @onclick="InjectSignalOnly"
-                                        title="Synthesize burst and inject directly into the DSO oscilloscope pipeline">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M3.5 10a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 .5.5v8a.5.5 0 0 1-.5.5h-2a.5.5 0 0 0 0 1h2A1.5 1.5 0 0 0 14 9.5v-8A1.5 1.5 0 0 0 12.5 0h-9A1.5 1.5 0 0 0 2 1.5v8A1.5 1.5 0 0 0 3.5 11h2a.5.5 0 0 0 0-1z"/><path fill-rule="evenodd" d="M7.646 15.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 14.293V5.5a.5.5 0 0 0-1 0v8.793l-2.146-2.147a.5.5 0 0 0-.708.708z"/></svg>
-                                    <span>Inject</span>
+                                        title="Synthesize and inject the configured protocol code directly into the DSO oscilloscope pipeline">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/><path d="M6.271 5.055a.5.5 0 0 1 .52.038l3.5 2.5a.5.5 0 0 1 0 .814l-3.5 2.5A.5.5 0 0 1 6 10.5v-5a.5.5 0 0 1 .271-.445"/></svg>
+                                    <span>Inject DSO</span>
                                 </button>
                             </div>
 
@@ -225,125 +225,189 @@
                     <div class="dso-panel">
                         <div class="dso-panel-title">
                             <span>3. RF Signal Library</span>
-                            <span class="dso-mono" style="font-size: 0.72rem; color: #94a3b8;">@(_savedCaptures.Count) saved</span>
+                            <button type="button" class="btn btn-sm dso-drawer-launch-btn py-0" @onclick="OpenLibraryDrawer" title="View all saved captures in slide-out drawer">
+                                View All Saves (@_savedCaptures.Count) &#x2197;
+                            </button>
                         </div>
 
                         @if (!_isControlDeckCollapsed)
                         {
-                            <div class="dso-form-row">
-                                <label>Rec Mode:</label>
-                                <select class="dso-input" style="flex: 1;" @bind="_recordingMode" disabled="@radio.Recorder.IsRecording">
-                                    <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
-                                    <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
-                                </select>
-                            </div>
-
-                            <div class="dso-form-row">
-                                <label>Capture Name:</label>
-                                <input type="text" @bind="_captureFileName" class="dso-input-wide" placeholder="e.g. garage_remote_315" disabled="@radio.Recorder.IsRecording" />
-                            </div>
-                        }
-
-                        @if (radio.Recorder.IsRecording)
-                        {
-                            <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
-                                <div class="d-flex justify-content-between align-items-center mb-1">
-                                    <span class="d-flex align-items-center gap-2" style="font-size: 0.82rem; font-weight: 600; color: #f87171;">
-                                        <span class="dso-rec-dot"></span> RECORDING (@radio.Recorder.Mode)
-                                    </span>
-                                    <span class="dso-mono" style="font-size: 0.85rem; font-weight: 700; color: #fca5a5;">
-                                        @radio.Recorder.Elapsed.ToString(@"mm\:ss")
-                                    </span>
-                                </div>
-                                @if (!_isControlDeckCollapsed)
-                                {
+                            @if (radio.Recorder.IsRecording)
+                            {
+                                <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <span class="d-flex align-items-center gap-2" style="font-size: 0.82rem; font-weight: 600; color: #f87171;">
+                                            <span class="dso-rec-dot"></span> RECORDING (@radio.Recorder.Mode)
+                                        </span>
+                                        <span class="dso-mono" style="font-size: 0.85rem; font-weight: 700; color: #fca5a5;">
+                                            @radio.Recorder.Elapsed.ToString(@"mm\:ss")
+                                        </span>
+                                    </div>
                                     <div class="d-flex justify-content-between text-secondary mb-2" style="font-size: 0.74rem;">
                                         <span>Size: <strong class="text-light">@((radio.Recorder.BytesRecorded / (1024.0 * 1024.0)).ToString("F1")) MB</strong></span>
                                         <span>Samples: <strong class="text-light">@(radio.Recorder.SamplesRecorded.ToString("N0"))</strong></span>
                                         <span>Rate: <strong class="text-light">@radio.Recorder.DataRateMBps MB/s</strong></span>
                                     </div>
+                                    <div class="d-flex gap-2">
+                                        <button class="btn btn-sm btn-danger flex-fill py-1" @onclick="StopRecording">
+                                            &#9632; Stop &amp; Save
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-secondary py-1" @onclick="DiscardRecording">
+                                            &#x2715; Discard
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                            else
+                            {
+                                <!-- Option A 1-Row Combined Configuration -->
+                                <div class="dso-rec-config-row mb-2">
+                                    <div class="dso-rec-name-box">
+                                        <label>Name:</label>
+                                        <input type="text" @bind="_captureFileName" class="dso-input dso-input-mono" placeholder="e.g. garage_315" disabled="@radio.Recorder.IsRecording" />
+                                    </div>
+                                    <div class="dso-rec-mode-box">
+                                        <select class="dso-input dso-input-mono" @bind="_recordingMode" disabled="@radio.Recorder.IsRecording">
+                                            <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
+                                            <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <!-- Option A 3-Button Instant Record/Save Toolbar -->
+                                <div class="dso-form-row mb-2 justify-content-between">
+                                    <button class="btn btn-sm btn-danger px-2 d-inline-flex align-items-center gap-1" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
+                                        <span class="dso-rec-dot-mini me-1"></span>
+                                        <span>Record Disk</span>
+                                    </button>
+                                    <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                        <span>Save .cs8</span>
+                                    </button>
+                                    <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                                        <span>Save .sub</span>
+                                    </button>
+                                </div>
+                            }
+
+                            <hr class="dso-panel-divider" />
+
+                            <!-- Option C Single Latest Card (with Option A rich color badging and 1-click actions) -->
+                            <div class="dso-latest-capture-section mb-2">
+                                <div class="dso-section-mini-label d-flex justify-content-between align-items-center mb-1">
+                                    <span class="d-flex align-items-center gap-1">
+                                        <span class="dso-dot-active"></span>
+                                        <span>Latest Capture</span>
+                                    </span>
+                                    <span class="text-secondary" style="font-size: 0.7rem;">Active Slot</span>
+                                </div>
+
+                                @if (ActiveSavedCapture != null)
+                                {
+                                    var cap = ActiveSavedCapture;
+                                    bool isCs8 = cap.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) || cap.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase);
+                                    <div class="dso-rich-card dso-rich-card-active">
+                                        <div class="dso-card-main">
+                                            <div class="d-flex align-items-center gap-2 flex-nowrap" style="min-width: 0;">
+                                                <span class="dso-format-badge flex-shrink-0 @(isCs8 ? "badge-cs8" : "badge-sub")">
+                                                    @(isCs8 ? "CS8 RAW" : "SUB FLIPPER")
+                                                </span>
+                                                <span class="dso-card-title" title="@cap.FileName">@cap.FileName</span>
+                                                @if (cap.Metadata != null)
+                                                {
+                                                    <span class="dso-freq-tag flex-shrink-0">@cap.Metadata.CenterFrequencyMHz.ToString("F2") MHz</span>
+                                                }
+                                            </div>
+                                            <div class="dso-card-meta">
+                                                <span>@cap.DisplaySize</span>
+                                                @if (cap.Metadata != null)
+                                                {
+                                                    <span>&bull;</span>
+                                                    <span>@(cap.Metadata.DurationMs) ms</span>
+                                                    <span>&bull;</span>
+                                                    <span>@(cap.Metadata.SampleRateMHz) MSPS</span>
+                                                }
+                                                @if (!string.IsNullOrEmpty(cap.DisplayCreatedAt))
+                                                {
+                                                    <span>&bull;</span>
+                                                    <span title="File created at">@cap.DisplayCreatedAt</span>
+                                                }
+                                            </div>
+                                        </div>
+                                        <div class="dso-card-actions">
+                                            <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="() => LoadCaptureFromPathAsync(cap.FilePath)" disabled="@(_isLoadingCapture || _isReplaying)" title="Load this capture onto the oscilloscope">
+                                                @if (_isLoadingCapture && _selectedCapturePath == cap.FilePath)
+                                                {
+                                                    <span class="spinner-border spinner-border-sm" role="status" style="width: 0.65rem; height: 0.65rem;"></span>
+                                                }
+                                                else
+                                                {
+                                                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
+                                                }
+                                                <span>Inspect</span>
+                                            </button>
+                                            @if (isCs8)
+                                            {
+                                                @if (_isReplaying && _selectedCapturePath == cap.FilePath)
+                                                {
+                                                    <button class="btn btn-sm btn-warning py-0" @onclick="StopReplay" title="Stop replay">
+                                                        &#9632; Stop
+                                                    </button>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-sm btn-success py-0" @onclick="() => ReplayCaptureFromPathAsync(cap.FilePath)" disabled="@(radio.Recorder.IsRecording || _isLoadingCapture)" title="Play this capture over the air via HackRF">
+                                                        &#9654; Replay
+                                                    </button>
+                                                }
+                                            }
+                                            <button class="btn btn-sm btn-outline-danger dso-btn-delete py-0" @onclick="() => DeleteCaptureByPath(cap.FilePath)" disabled="@(_isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Delete this file">
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                                            </button>
+                                        </div>
+                                    </div>
                                 }
-                                <div class="d-flex gap-2">
-                                    <button class="btn btn-sm btn-danger flex-fill py-1" @onclick="StopRecording">
-                                        &#9632; Stop &amp; Save
-                                    </button>
-                                    <button class="btn btn-sm btn-outline-secondary py-1" @onclick="DiscardRecording">
-                                        &#x2715; Discard
-                                    </button>
+                                else
+                                {
+                                    <div class="dso-rich-card dso-card-empty">
+                                        <span class="text-secondary" style="font-size: 0.74rem;">No saved captures yet. Record a burst or import a file below.</span>
+                                    </div>
+                                }
+                            </div>
+
+                            <!-- Option A Click or Drag-and-Drop Ingest Zone -->
+                            <div class="dso-dropzone-wrapper" title="Click or drop a .cs8, .iq, or .sub file to import">
+                                <InputFile OnChange="OnFileUploaded"
+                                           accept=".sub,.cs8,.iq"
+                                           class="dso-dropzone-input"
+                                           style="position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 !important; cursor: pointer; z-index: 10; font-size: 0 !important; border: none; background: transparent; padding: 0; margin: 0;"
+                                           disabled="@(_isReplaying || radio.Recorder.IsRecording)" />
+                                <div class="dso-dropzone-visual">
+                                    <div class="d-flex align-items-center">
+                                        <span class="dso-dropzone-icon">&#x1F4E5;</span>
+                                        <div class="dso-dropzone-text">
+                                            <span class="dso-dropzone-title">Click or Drag &amp; Drop .cs8 / .sub</span>
+                                            <span class="dso-dropzone-sub">Auto-loads into Library &amp; DSO envelope</span>
+                                        </div>
+                                    </div>
+                                    <span class="dso-dropzone-tag">/Captures</span>
                                 </div>
                             </div>
                         }
                         else
                         {
-                            <div class="dso-form-row @(_isControlDeckCollapsed ? "mb-0" : "")">
-                                <button class="btn btn-sm btn-danger px-3" @onclick="StartRecording" disabled="@_isReplaying" title="Streams continuous raw I/Q directly to disk as time goes on">
-                                    &#9679; Record to Disk
-                                </button>
-                                <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Saves only the current ~125ms frozen window">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
-                                    <span>Save Window (.cs8)</span>
-                                </button>
-                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
-                                    <span>Save .sub</span>
-                                </button>
-                            </div>
-                        }
-
-                        @if (!_isControlDeckCollapsed)
-                        {
-                            <hr style="border-color: #293548; margin: 0.5rem 0;" />
-
-                            <div class="dso-form-row">
-                                <label>Saved Files:</label>
-                                <select class="dso-input-wide" @bind="_selectedCapturePath" disabled="@(_isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)">
-                                    <option value="">-- Select saved .cs8 or .sub --</option>
-                                    @foreach (var item in _savedCaptures)
-                                    {
-                                        <option value="@item.FilePath">@item.DisplayText</option>
-                                    }
-                                </select>
-                            </div>
-
-                            <div class="dso-form-row mb-2 justify-content-between">
-                                <div class="d-flex gap-1 align-items-center">
-                                    <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="LoadSelectedCaptureAsync" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Load selected capture file and inspect in oscilloscope">
-                                        @if (_isLoadingCapture)
-                                        {
-                                            <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true" style="width: 0.72rem; height: 0.72rem;"></span>
-                                            <span>Loading...</span>
-                                        }
-                                        else
-                                        {
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
-                                            <span>Load Inspect</span>
-                                        }
-                                    </button>
-                                    @if (!string.IsNullOrEmpty(_selectedCapturePath) && _selectedCapturePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        @if (!_isReplaying)
-                                        {
-                                            <button class="btn btn-sm btn-success py-0" @onclick="StartReplay" disabled="@(radio.Recorder.IsRecording || _isLoadingCapture)">
-                                                &#9654; Play Replay
-                                            </button>
-                                        }
-                                        else
-                                        {
-                                            <button class="btn btn-sm btn-warning py-0" @onclick="StopReplay">
-                                                &#9632; Stop Replay
-                                            </button>
-                                        }
-                                    }
-                                </div>
-                                <button class="btn btn-sm btn-outline-danger py-0 d-inline-flex align-items-center gap-1" @onclick="DeleteSelectedCapture" disabled="@(string.IsNullOrEmpty(_selectedCapturePath) || _isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Delete selected capture file from disk">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
-                                    <span>Delete</span>
-                                </button>
-                            </div>
-
+                            <!-- Minimal Collapsed Quick Bar -->
                             <div class="dso-form-row mb-0">
-                                <label>Upload .sub/.cs8:</label>
-                                <InputFile OnChange="OnFileUploaded" accept=".sub,.cs8,.iq" class="form-control form-control-sm bg-dark text-light border-secondary" style="flex: 1;" disabled="@(_isReplaying || radio.Recorder.IsRecording)" />
+                                <button class="btn btn-sm btn-danger px-2" @onclick="StartRecording" disabled="@_isReplaying" title="Record to disk">
+                                    &#9679; Record
+                                </button>
+                                <button class="btn btn-sm btn-outline-success py-0 px-2" @onclick="SaveRawCs8Capture" disabled="@(radio.RawBuffer.Length == 0 || _isReplaying)" title="Save frozen .cs8">
+                                    Save .cs8
+                                </button>
+                                <button class="btn btn-sm btn-outline-info py-0 px-2" @onclick="ExportCurrentFlipperSub" disabled="@(_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0)" title="Save .sub">
+                                    Save .sub
+                                </button>
                             </div>
                         }
                     </div>
@@ -519,6 +583,128 @@ else
         </div>
     }
 </div>
+
+<!-- Slide-Out Library Drawer ('View All Saves') -->
+<div class="dso-drawer-backdrop @(_isLibraryDrawerOpen ? "dso-drawer-backdrop-open" : "")" @onclick="CloseLibraryDrawer"></div>
+<aside class="dso-library-drawer @(_isLibraryDrawerOpen ? "dso-drawer-open" : "")" aria-hidden="@(!_isLibraryDrawerOpen)">
+    <div class="dso-drawer-header">
+        <div class="d-flex align-items-center gap-2">
+            <span style="font-size: 1.15rem;">&#x1F4C1;</span>
+            <div>
+                <h5 class="mb-0 text-light" style="font-size: 0.95rem; font-weight: 700;">
+                    All Saved Captures
+                    <span class="dso-mono ms-1" style="font-size: 0.74rem; color: #38bdf8; font-weight: 400;">(@_savedCaptures.Count)</span>
+                </h5>
+                <span class="text-secondary" style="font-size: 0.72rem;">Search, inspect parameters, replay, or delete captures</span>
+            </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="CloseLibraryDrawer" title="Close drawer">
+            &#x2715; Close
+        </button>
+    </div>
+
+    <div class="dso-drawer-filter-bar">
+        <div class="dso-search-box flex-fill">
+            <input type="text" class="dso-input w-100" placeholder="Search capture name, protocol, freq..." @bind="_librarySearchQuery" @bind:event="oninput" />
+            @if (!string.IsNullOrEmpty(_librarySearchQuery))
+            {
+                <button type="button" class="dso-search-clear" @onclick="() => _librarySearchQuery = string.Empty">&#x2715;</button>
+            }
+        </div>
+        <div class="dso-filter-chips">
+            <button type="button" class="dso-chip @(_libraryTypeFilter == "all" ? "dso-chip-active" : "")" @onclick='() => _libraryTypeFilter = "all"'>All</button>
+            <button type="button" class="dso-chip @(_libraryTypeFilter == "cs8" ? "dso-chip-active" : "")" @onclick='() => _libraryTypeFilter = "cs8"'>.cs8</button>
+            <button type="button" class="dso-chip @(_libraryTypeFilter == "sub" ? "dso-chip-active" : "")" @onclick='() => _libraryTypeFilter = "sub"'>.sub</button>
+        </div>
+    </div>
+
+    <div class="dso-drawer-card-list">
+        @if (!FilteredSavedCaptures.Any())
+        {
+            <div class="p-4 text-center text-secondary" style="font-size: 0.8rem;">
+                No captures match the current search / filter.
+            </div>
+        }
+        else
+        {
+            @foreach (var cap in FilteredSavedCaptures)
+            {
+                bool isCs8 = cap.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) || cap.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase);
+                bool isSelected = cap.FilePath == _selectedCapturePath;
+                <div class="dso-rich-card dso-drawer-card @(isSelected ? "dso-rich-card-selected" : "") mb-2">
+                    <div class="dso-card-header-row">
+                        <span class="dso-format-badge flex-shrink-0 @(isCs8 ? "badge-cs8" : "badge-sub")">
+                            @(isCs8 ? "CS8 RAW" : "SUB FLIPPER")
+                        </span>
+                        <span class="dso-card-title dso-drawer-card-title" title="@cap.FileName">@cap.FileName</span>
+                        @if (cap.Metadata != null)
+                        {
+                            <span class="dso-freq-tag ms-auto flex-shrink-0">@cap.Metadata.CenterFrequencyMHz.ToString("F2") MHz</span>
+                        }
+                    </div>
+                    <div class="dso-card-body-row">
+                        <div class="dso-card-meta">
+                            <span>Size: <strong class="text-light">@cap.DisplaySize</strong></span>
+                            @if (cap.Metadata != null)
+                            {
+                                <span>&bull;</span>
+                                <span>Duration: <strong class="text-light">@(cap.Metadata.DurationMs) ms</strong></span>
+                                <span>&bull;</span>
+                                <span>Rate: <strong class="text-light">@(cap.Metadata.SampleRateMHz) MSPS</strong></span>
+                                <span>&bull;</span>
+                                <span>Samples: <strong class="text-light">@(cap.Metadata.SampleCount.ToString("N0"))</strong></span>
+                            }
+                            @if (!string.IsNullOrEmpty(cap.DisplayCreatedAt))
+                            {
+                                <span>&bull;</span>
+                                <span>Created: <strong class="text-light">@cap.DisplayCreatedAt</strong></span>
+                            }
+                        </div>
+                        <div class="dso-card-actions">
+                            <button class="btn btn-sm btn-primary py-0 d-inline-flex align-items-center gap-1" @onclick="() => LoadCaptureFromDrawerAsync(cap.FilePath)" disabled="@(_isLoadingCapture || _isReplaying)" title="Load and inspect this capture">
+                                @if (_isLoadingCapture && _selectedCapturePath == cap.FilePath)
+                                {
+                                    <span class="spinner-border spinner-border-sm" role="status" style="width: 0.65rem; height: 0.65rem;"></span>
+                                }
+                                else
+                                {
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
+                                }
+                                <span>Inspect</span>
+                            </button>
+                            @if (isCs8)
+                            {
+                                @if (_isReplaying && _selectedCapturePath == cap.FilePath)
+                                {
+                                    <button class="btn btn-sm btn-warning py-0" @onclick="StopReplay" title="Stop replay">
+                                        &#9632; Stop
+                                    </button>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-sm btn-success py-0" @onclick="() => ReplayCaptureFromDrawerAsync(cap.FilePath)" disabled="@(radio.Recorder.IsRecording || _isLoadingCapture)" title="Replay this capture over the air">
+                                        &#9654; Replay
+                                    </button>
+                                }
+                            }
+                            <button class="btn btn-sm btn-outline-danger dso-btn-delete py-0" @onclick="() => DeleteCaptureByPath(cap.FilePath)" disabled="@(_isReplaying || radio.Recorder.IsRecording || _isLoadingCapture)" title="Delete capture">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
+        }
+    </div>
+
+    <div class="dso-drawer-footer">
+        <div class="text-secondary" style="font-size: 0.72rem;">
+            <span>Directory: </span>
+            <code class="dso-mono text-light">@CaptureManager.DefaultCaptureDirectory</code>
+        </div>
+    </div>
+</aside>
+
 
 @code {
     private bool _dockDecoderRight = false;
@@ -1426,6 +1612,80 @@ else
     private void StopReplay()
     {
         _replayCts?.Cancel();
+    }
+
+    private bool _isLibraryDrawerOpen = false;
+    private string _librarySearchQuery = string.Empty;
+    private string _libraryTypeFilter = "all";
+
+    private void OpenLibraryDrawer() => _isLibraryDrawerOpen = true;
+    private void CloseLibraryDrawer() => _isLibraryDrawerOpen = false;
+
+    private SavedCaptureInfo? ActiveSavedCapture =>
+        _savedCaptures.FirstOrDefault(c => c.FilePath == _selectedCapturePath) ?? _savedCaptures.FirstOrDefault();
+
+    private IEnumerable<SavedCaptureInfo> FilteredSavedCaptures
+    {
+        get
+        {
+            var items = _savedCaptures.AsEnumerable();
+            if (_libraryTypeFilter == "cs8")
+            {
+                items = items.Where(c => c.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) || c.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase));
+            }
+            else if (_libraryTypeFilter == "sub")
+            {
+                items = items.Where(c => c.FilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (!string.IsNullOrWhiteSpace(_librarySearchQuery))
+            {
+                string query = _librarySearchQuery.Trim();
+                items = items.Where(c =>
+                    c.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (c.Metadata != null && (
+                        c.Metadata.Description.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        c.Metadata.CenterFrequencyMHz.ToString(CultureInfo.InvariantCulture).Contains(query, StringComparison.OrdinalIgnoreCase)
+                    ))
+                );
+            }
+            return items;
+        }
+    }
+
+    private async Task LoadCaptureFromPathAsync(string filePath)
+    {
+        _selectedCapturePath = filePath;
+        await LoadSelectedCaptureAsync();
+    }
+
+    private async Task LoadCaptureFromDrawerAsync(string filePath)
+    {
+        _selectedCapturePath = filePath;
+        await LoadSelectedCaptureAsync();
+        CloseLibraryDrawer();
+    }
+
+    private async Task ReplayCaptureFromPathAsync(string filePath)
+    {
+        _selectedCapturePath = filePath;
+        await StartReplay();
+    }
+
+    private async Task ReplayCaptureFromDrawerAsync(string filePath)
+    {
+        _selectedCapturePath = filePath;
+        CloseLibraryDrawer();
+        await StartReplay();
+    }
+
+    private void DeleteCaptureByPath(string filePath)
+    {
+        if (string.IsNullOrEmpty(filePath)) return;
+        string filename = Path.GetFileName(filePath);
+        CaptureManager.DeleteCapture(filePath);
+        RefreshSavedCapturesList();
+        _statusBanner = $"Deleted capture {filename}.";
     }
 
     private void DeleteSelectedCapture()
