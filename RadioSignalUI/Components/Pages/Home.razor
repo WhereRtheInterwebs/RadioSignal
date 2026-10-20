@@ -152,6 +152,8 @@
                       OnDeleteCapture="DeleteCaptureByPath" />
 
 @code {
+    private const string DecoderDockStorageKey = "dso_decoder_dock_position";
+
     private bool _dockDecoderRight = false;
     private bool _isDecoderCollapsed = false;
     private bool _isSpectrumCollapsed = false;
@@ -217,11 +219,16 @@
         }
     }
 
-    private void ToggleDecoderPosition()
+    private async Task ToggleDecoderPosition()
     {
         _dockDecoderRight = !_dockDecoderRight;
         DisposeSplitters();
         _ = RecheckSnapFitAsync();
+        try
+        {
+            await JS.InvokeVoidAsync("signalChartZoom.setStorageItem", DecoderDockStorageKey, _dockDecoderRight ? "right" : "bottom");
+        }
+        catch { }
     }
 
     private void ToggleDecoderCollapse()
@@ -1161,6 +1168,26 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         _dotNetRef ??= DotNetObjectReference.Create(this);
+
+        if (firstRender)
+        {
+            try
+            {
+                var savedDock = await JS.InvokeAsync<string?>("signalChartZoom.getStorageItem", DecoderDockStorageKey);
+                if (!string.IsNullOrEmpty(savedDock))
+                {
+                    bool shouldDockRight = string.Equals(savedDock, "right", StringComparison.OrdinalIgnoreCase) ||
+                                           string.Equals(savedDock, "true", StringComparison.OrdinalIgnoreCase);
+                    if (_dockDecoderRight != shouldDockRight)
+                    {
+                        _dockDecoderRight = shouldDockRight;
+                        StateHasChanged();
+                        return;
+                    }
+                }
+            }
+            catch { }
+        }
 
         if (!_snapDetectorInitialized || firstRender)
         {

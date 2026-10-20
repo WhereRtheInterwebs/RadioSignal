@@ -2750,6 +2750,24 @@
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
+        },
+
+        getStorageItem: function (key) {
+            try {
+                return localStorage.getItem(key);
+            } catch (e) {
+                return null;
+            }
+        },
+
+        setStorageItem: function (key, value) {
+            try {
+                if (value === null || value === undefined) {
+                    localStorage.removeItem(key);
+                } else {
+                    localStorage.setItem(key, value);
+                }
+            } catch (e) { }
         }
     };
 
