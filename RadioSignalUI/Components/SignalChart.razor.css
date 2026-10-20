@@ -79,7 +79,7 @@
 .dso-mini-input,
 ::deep .dso-mini-input {
     width: 58px;
-    background: #0f172a;
+    background: #090d14;
     border: 1px solid #334155;
     color: #f8fafc;
     border-radius: 3px;
@@ -168,7 +168,7 @@
     padding: 0.1rem 0.3rem;
     font-size: 0.72rem;
     font-weight: 600;
-    background: #0f172a;
+    background: #090d14;
     border: 1px solid rgba(245, 158, 11, 0.45);
     color: #fbbf24;
     border-radius: 4px;
@@ -302,7 +302,7 @@
     font-family: 'Cascadia Mono', 'Consolas', monospace;
     padding: 0.1rem 0.35rem;
     border-radius: 3px;
-    background: #0f172a;
+    background: #090d14;
     border: 1px solid #334155;
     color: #94a3b8;
 }

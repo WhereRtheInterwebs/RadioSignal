@@ -46,8 +46,6 @@
                            @bind-SimOffsetKHz="_simOffsetKHz"
                            @bind-SimNoiseStd="_simNoiseStd"
                            OnDspParameterChanged="OnDspParameterChanged"
-                           OnRestoreLastTriggered="RestoreLastTriggered"
-                           OnReprocessFrozen="ReprocessFrozen"
                            OnStartStreaming="StartStreaming"
                            OnStopStreaming="StopStreaming"
                            OnOpenLibraryDrawer="() => _isLibraryDrawerOpen = true"
@@ -371,38 +369,6 @@
             {
                 ToastService.Show($"DSP processing error: {ex.Message}");
             }
-        }
-    }
-
-    private void ReprocessFrozen()
-    {
-        if (_isDvrTimeshifted)
-        {
-            _ = SeekCaptureToMsAsync(_scrubTimeMs);
-            return;
-        }
-
-        if (radio.RawBuffer.Length > 0)
-        {
-            try
-            {
-                UpdateFrame(radio.ReprocessFrozenBuffer());
-                ToastService.Show($"Processed current window ({_currentFrame?.RawSampleCount:N0} samples) in {_currentFrame?.ProcessingTimeMs} ms.");
-            }
-            catch (Exception ex)
-            {
-                ToastService.Show($"Error processing current window: {ex.Message}");
-            }
-        }
-    }
-
-    private void RestoreLastTriggered()
-    {
-        var restored = radio.RestoreLastTriggeredBurst();
-        if (restored != null)
-        {
-            UpdateFrame(restored);
-            ToastService.Show("Restored last triggered RF burst snapshot onto the oscilloscope.");
         }
     }
 
