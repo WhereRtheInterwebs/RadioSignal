@@ -64,13 +64,6 @@
                            OnFileUploaded="OnFileUploaded"
                            OnInjectBurst="HandleInjectBurst" />
 
-            <!-- Wideband & Channel FFT Spectrum Analysis Section Component -->
-            <DsoSpectrumSection @bind-IsCollapsed="_isSpectrumCollapsed"
-                                CurrentFrame="@_currentFrame"
-                                Freq="@Freq"
-                                SampRate="@SampRate"
-                                OnToggleCollapse="RecheckSnapFitAsync" />
-
             <!-- Audacity-Style Raw Capture Activity Timeline & Scrubber Component -->
             <CaptureTimelineScrubber Overview="@_timelineOverview"
                                      @bind-CurrentTimeMs="_scrubTimeMs"
@@ -88,6 +81,13 @@
                                      OnPlayFromCurrent="StartReplay"
                                      OnPauseReplay="StopReplay"
                                      OnReturnToLive="ReturnToLiveFromDvr" />
+
+            <!-- Wideband & Channel FFT Spectrum Analysis Section Component -->
+            <DsoSpectrumSection @bind-IsCollapsed="_isSpectrumCollapsed"
+                                CurrentFrame="@_currentFrame"
+                                Freq="@Freq"
+                                SampRate="@SampRate"
+                                OnToggleCollapse="RecheckSnapFitAsync" />
 
             <!-- RF Envelope & Logic Slicer Oscilloscope Section Component -->
             <DsoEnvelopeSection CurrentFrame="@_currentFrame"
