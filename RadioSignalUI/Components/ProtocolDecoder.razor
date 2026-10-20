@@ -42,9 +42,9 @@
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar d-flex d-lg-none"
              @onclick="HandleToggleCollapse"
              title="Click to expand Protocol Decoder pane">
-            <div class="dso-decoder-collapsed-header w-100 d-flex justify-content-between align-items-center">
+            <div class="dso-section-header dso-decoder-collapsed-header w-100 d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                    <span class="fw-bold">Captured Packets</span>
+                    <span class="dso-section-title">Captured Packets</span>
                     <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
                         @Packets.Count
                     </span>
@@ -84,9 +84,9 @@
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar"
              @onclick="HandleToggleCollapse"
              title="Click to expand Protocol Decoder pane">
-            <div class="dso-decoder-collapsed-header d-flex justify-content-between align-items-center">
+            <div class="dso-section-header dso-decoder-collapsed-header d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                    <span class="fw-bold">Captured Packets</span>
+                    <span class="dso-section-title">Captured Packets</span>
                     <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
                         @Packets.Count
                     </span>
@@ -129,11 +129,11 @@ else
 <div class="dso-panel dso-decoder-panel @(IsNarrowLayout ? "dso-decoder-narrow" : "dso-decoder-wide")">
     @if (IsNarrowLayout)
     {
-        <div class="dso-panel-title dso-decoder-header">
+        <div class="dso-section-header dso-decoder-header">
             <!-- Row 1: Title & Top-Right Actions -->
             <div class="d-flex align-items-center justify-content-between w-100 flex-nowrap gap-2">
                 <div class="d-flex align-items-center gap-2 min-w-0">
-                    <span class="fw-bold text-truncate">Captured Packets</span>
+                    <span class="dso-section-title text-truncate">Captured Packets</span>
                     <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
                         @Packets.Count
                     </span>
@@ -227,9 +227,9 @@ else
     }
     else
     {
-        <div class="dso-panel-title dso-decoder-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <div class="dso-section-header dso-decoder-header d-flex align-items-center justify-content-between flex-wrap gap-2">
             <div class="d-flex align-items-center flex-wrap gap-2 min-w-0">
-                <span class="fw-bold">Captured Packets</span>
+                <span class="dso-section-title">Captured Packets</span>
                 <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@Packets.Count decoded packet(s)">
                     @Packets.Count
                 </span>

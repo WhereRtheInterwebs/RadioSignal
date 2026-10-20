@@ -22,13 +22,16 @@
     border-color: #38bdf8;
 }
 
+.dso-section-header,
 .dso-timeline-header {
     margin-bottom: 0;
     border-bottom: none;
     padding-bottom: 0;
+    color: #38bdf8;
 }
 
-.dso-timeline-scrubber-section:not(.dso-section-collapsed) .dso-timeline-header {
+.dso-timeline-scrubber-section:not(.dso-section-collapsed) .dso-timeline-header,
+.dso-timeline-scrubber-section:not(.dso-section-collapsed) .dso-section-header {
     padding-bottom: 0.32rem;
     border-bottom: 1px solid #293548;
 }

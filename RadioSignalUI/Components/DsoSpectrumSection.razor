@@ -10,9 +10,9 @@
 <div class="dso-spectrum-section @(IsCollapsed ? "dso-section-collapsed" : "")"
      @onclick="OnSectionClicked"
      title="@(IsCollapsed ? "Click to expand Spectrum Analysis" : null)">
-    <div class="dso-panel-title dso-spectrum-header">
+    <div class="dso-section-header dso-spectrum-header">
         <div class="d-flex align-items-center flex-wrap gap-2">
-            <span>RF Spectrum Analysis (FFT)</span>
+            <span class="dso-section-title">RF Spectrum Analysis (FFT)</span>
             <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
                 @Freq.ToString("F2") MHz | BW: @(radio.DsoSettings.ChannelBandwidthKHz) kHz | Offset: @(radio.DsoSettings.FrequencyOffsetKHz) kHz | Rate: @(radio.DsoSettings.EffectiveDecimatedSampleRateKHz) kSPS
             </span>

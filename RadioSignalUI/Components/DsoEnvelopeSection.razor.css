@@ -10,6 +10,21 @@
     box-sizing: border-box;
 }
 
+.dso-section-header,
+.dso-envelope-header {
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #38bdf8;
+    margin-bottom: 0.55rem;
+    border-bottom: 1px solid #293548;
+    padding-bottom: 0.35rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
 .dso-panel-title {
     font-weight: 700;
     color: #e2e8f0;

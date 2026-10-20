@@ -32,11 +32,13 @@
     color: #38bdf8;
 }
 
+.dso-section-header,
 .dso-spectrum-header {
     margin-bottom: 0.55rem;
     border-bottom: 1px solid #293548;
     padding-bottom: 0.35rem;
     cursor: default;
+    color: #38bdf8;
 }
 
 .dso-btn-peak-header {
@@ -53,7 +55,8 @@
     border-color: #f59e0b;
 }
 
-.dso-spectrum-section.dso-section-collapsed .dso-spectrum-header {
+.dso-spectrum-section.dso-section-collapsed .dso-spectrum-header,
+.dso-spectrum-section.dso-section-collapsed .dso-section-header {
     margin-bottom: 0;
     padding-bottom: 0;
     border-bottom: none;

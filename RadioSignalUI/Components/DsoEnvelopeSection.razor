@@ -8,12 +8,12 @@
 
 <!-- Row 2: Synchronized Oscilloscope Burst Window + Digital Slicer Overlay -->
 <div class="dso-panel dso-envelope-panel">
-    <div class="dso-panel-title">
-        <div>
-            <span>RF Envelope &amp; Logic Slicer</span>
+    <div class="dso-section-header dso-envelope-header">
+        <div class="d-flex align-items-center flex-wrap gap-2">
+            <span class="dso-section-title">RF Envelope &amp; Logic Slicer</span>
             @if (CurrentFrame != null)
             {
-                <span class="ms-3 dso-mono" style="font-size: 0.78rem; color: #94a3b8; text-transform: none;">
+                <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
                     Window: @CurrentFrame.Slicer.BurstStartMs ms &ndash; @CurrentFrame.Slicer.BurstEndMs ms |
                     High Thresh: <strong style="color: #ff4d4f;">@CurrentFrame.Slicer.HighThresholdDb dB</strong> |
                     Low Thresh: <strong style="color: #faad14;">@CurrentFrame.Slicer.LowThresholdDb dB</strong>
