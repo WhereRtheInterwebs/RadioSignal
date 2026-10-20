@@ -301,7 +301,8 @@
     box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
 }
 
-.dso-rail-expand-btn {
+.dso-rail-expand-btn,
+.dso-rail-dock-btn {
     font-size: 0.75rem;
     line-height: 1;
     width: 28px;

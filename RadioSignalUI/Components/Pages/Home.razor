@@ -289,11 +289,11 @@
             try
             {
                 UpdateFrame(radio.ReprocessFrozenBuffer());
-                ToastService.Show($"Re-processed frozen capture ({_currentFrame?.RawSampleCount:N0} samples) in {_currentFrame?.ProcessingTimeMs} ms.");
+                ToastService.Show($"Processed current window ({_currentFrame?.RawSampleCount:N0} samples) in {_currentFrame?.ProcessingTimeMs} ms.");
             }
             catch (Exception ex)
             {
-                ToastService.Show($"Error re-processing frozen capture: {ex.Message}");
+                ToastService.Show($"Error processing current window: {ex.Message}");
             }
         }
     }
