@@ -6,12 +6,13 @@
     border-radius: 8px;
     padding: 0.65rem 0.85rem;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-    margin-bottom: 0.5rem;
+    margin-bottom: 0;
     transition: all 0.2s ease;
 }
 
 .dso-spectrum-section:not(.dso-section-collapsed) {
     flex: 0 0 auto;
+    margin-bottom: 0;
 }
 
 .dso-spectrum-section.dso-section-collapsed {
@@ -100,7 +101,7 @@
 }
 
 .dso-splitter-h {
-    height: 12px;
+    height: 8px;
     cursor: row-resize;
     position: relative;
     display: flex;
@@ -108,7 +109,7 @@
     justify-content: center;
     user-select: none;
     transition: background 0.15s ease;
-    margin: 0.1rem 0 0.35rem;
+    margin: 0;
     border-radius: 4px;
 }
 
@@ -148,6 +149,10 @@
 }
 
 @media (max-width: 768px) {
+    .dso-spectrum-section:not(.dso-section-collapsed) {
+        margin-bottom: 0.4rem;
+    }
+
     .dso-spectrum-split {
         flex-direction: column !important;
         height: auto !important;
