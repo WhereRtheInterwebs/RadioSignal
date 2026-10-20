@@ -114,32 +114,26 @@
                             <hr style="border-color: #293548; margin: 0.5rem 0;" />
 
                             <div class="dso-form-row">
-                                <label>CAME (12-bit):</label>
-                                <input type="text" @bind="_cameHexInput" class="dso-input" placeholder="0xBB8" />
-                                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectCame" title="Transmits if HackRF connected, and injects into DSO">
+                                <label>Signal Gen:</label>
+                                <select class="dso-input" style="width: auto; min-width: 120px; flex: 1;" @bind="_selectedGeneratorProtocol" @bind:after="OnGeneratorProtocolChanged">
+                                    <option value="CAME">CAME (12-bit)</option>
+                                    <option value="Princeton">Princeton (24b)</option>
+                                    <option value="NiceFlo">Nice FLO (12b)</option>
+                                    <option value="EV1527">EV1527 (24b)</option>
+                                </select>
+                                <input type="text" @bind="_generatorCodeInput" class="dso-input" style="width: 90px;" placeholder="@GetGeneratorPlaceholder()" />
+                                <button class="btn btn-sm btn-danger d-inline-flex align-items-center gap-1"
+                                        @onclick="TransmitSignalOnly"
+                                        disabled="@(!radio.IsHardwareConnected)"
+                                        title="@(radio.IsHardwareConnected ? "Transmit code over the air via connected HackRF" : "TX disabled: HackRF hardware not connected (simulation mode)")">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                                    <span>TX / Inject</span>
+                                    <span>TX</span>
                                 </button>
-                            </div>
-
-                            <div class="dso-form-row">
-                                <label>Princeton (24b):</label>
-                                <input type="text" @bind="_princetonHexInput" class="dso-input" placeholder="0xCC24C1" />
-                                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1" @onclick="SendOrInjectPrinceton" title="Transmits if HackRF connected, and injects into DSO">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                                    <span>TX / Inject</span>
-                                </button>
-                            </div>
-
-                            <div class="dso-form-row">
-                                <label>Other Test Burst:</label>
-                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectNiceFlo">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                                    <span>Nice FLO (0xABC)</span>
-                                </button>
-                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" @onclick="InjectEv1527">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                                    <span>EV1527 (0xA5F01D)</span>
+                                <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1"
+                                        @onclick="InjectSignalOnly"
+                                        title="Synthesize burst and inject directly into the DSO oscilloscope pipeline">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M3.5 10a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 .5.5v8a.5.5 0 0 1-.5.5h-2a.5.5 0 0 0 0 1h2A1.5 1.5 0 0 0 14 9.5v-8A1.5 1.5 0 0 0 12.5 0h-9A1.5 1.5 0 0 0 2 1.5v8A1.5 1.5 0 0 0 3.5 11h2a.5.5 0 0 0 0-1z"/><path fill-rule="evenodd" d="M7.646 15.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 14.293V5.5a.5.5 0 0 0-1 0v8.793l-2.146-2.147a.5.5 0 0 0-.708.708z"/></svg>
+                                    <span>Inject</span>
                                 </button>
                             </div>
 
@@ -660,8 +654,8 @@ else
     private double VgaGain = 40.0;
     private double TxPower = 15.0;
 
-    private string _cameHexInput = "0xBB8";
-    private string _princetonHexInput = "0xCC24C1";
+    private string _selectedGeneratorProtocol = "CAME";
+    private string _generatorCodeInput = "0xBB8";
     private double _simOffsetKHz = 20.0;
     private double _simNoiseStd = 2.5;
 
@@ -1179,48 +1173,88 @@ else
         return fallback;
     }
 
-    private async Task SendOrInjectCame()
+    private string GetGeneratorPlaceholder() => _selectedGeneratorProtocol switch
     {
-        ClampParameters();
-        int code = ParseHexOrInt(_cameHexInput, 0xBB8);
-        code = Math.Clamp(code, 0, 0xFFF);
-        var timings = GenerateCameTimings(code).ToArray();
-        if (radio.IsHardwareConnected)
+        "Princeton" => "0xCC24C1",
+        "NiceFlo" => "0xABC",
+        "EV1527" => "0xA5F01D",
+        _ => "0xBB8"
+    };
+
+    private void OnGeneratorProtocolChanged()
+    {
+        if (string.IsNullOrWhiteSpace(_generatorCodeInput) ||
+            _generatorCodeInput is "0xBB8" or "0xCC24C1" or "0xABC" or "0xA5F01D")
         {
-            await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings);
+            _generatorCodeInput = GetGeneratorPlaceholder();
         }
-        UpdateFrame(radio.InjectSyntheticBurst(timings, $"CAME 0x{code:X3}", _simOffsetKHz, _simNoiseStd, repeats: 3));
-        _statusBanner = $"Generated & analyzed CAME code 0x{code:X3} ({code}).";
     }
 
-    private async Task SendOrInjectPrinceton()
+    private (int[] Timings, string Label, int Code) PrepareGeneratorSignal()
     {
         ClampParameters();
-        int code = ParseHexOrInt(_princetonHexInput, 0xCC24C1);
-        code = Math.Clamp(code, 0, 0xFFFFFF);
-        var timings = GeneratePrincetonTimings(code).ToArray();
-        if (radio.IsHardwareConnected)
+
+        int defaultCode = _selectedGeneratorProtocol switch
         {
-            await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings);
+            "Princeton" => 0xCC24C1,
+            "NiceFlo" => 0xABC,
+            "EV1527" => 0xA5F01D,
+            _ => 0xBB8
+        };
+
+        int maxVal = _selectedGeneratorProtocol switch
+        {
+            "Princeton" or "EV1527" => 0xFFFFFF,
+            _ => 0xFFF
+        };
+
+        int hexDigits = _selectedGeneratorProtocol switch
+        {
+            "Princeton" or "EV1527" => 6,
+            _ => 3
+        };
+
+        int code = ParseHexOrInt(_generatorCodeInput, defaultCode);
+        code = Math.Clamp(code, 0, maxVal);
+
+        int[] timings = _selectedGeneratorProtocol switch
+        {
+            "Princeton" => GeneratePrincetonTimings(code).ToArray(),
+            "NiceFlo" => GenerateNiceFloTimings(code, 12).ToArray(),
+            "EV1527" => GenerateEv1527Timings(code).ToArray(),
+            _ => GenerateCameTimings(code).ToArray()
+        };
+
+        string protoName = _selectedGeneratorProtocol switch
+        {
+            "Princeton" => "Princeton",
+            "NiceFlo" => "Nice FLO",
+            "EV1527" => "EV1527",
+            _ => "CAME"
+        };
+
+        string protocolLabel = $"{protoName} 0x{code.ToString($"X{hexDigits}")}";
+        return (timings, protocolLabel, code);
+    }
+
+    private async Task TransmitSignalOnly()
+    {
+        if (!radio.IsHardwareConnected)
+        {
+            _statusBanner = "TX aborted: HackRF hardware is not connected.";
+            return;
         }
-        UpdateFrame(radio.InjectSyntheticBurst(timings, $"Princeton 0x{code:X6}", _simOffsetKHz, _simNoiseStd, repeats: 3));
-        _statusBanner = $"Generated & analyzed Princeton code 0x{code:X6} ({code}).";
+
+        var (timings, label, code) = PrepareGeneratorSignal();
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings);
+        _statusBanner = $"Transmitted {label} ({code}) over RF ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain).";
     }
 
-    private void InjectNiceFlo()
+    private void InjectSignalOnly()
     {
-        ClampParameters();
-        var timings = GenerateNiceFloTimings(0xABC, 12).ToArray();
-        UpdateFrame(radio.InjectSyntheticBurst(timings, "Nice FLO 0xABC", _simOffsetKHz, _simNoiseStd, repeats: 3));
-        _statusBanner = "Injected synthetic Nice FLO 12-bit burst (0xABC).";
-    }
-
-    private void InjectEv1527()
-    {
-        ClampParameters();
-        var timings = GenerateEv1527Timings(0xA5F01D).ToArray();
-        UpdateFrame(radio.InjectSyntheticBurst(timings, "EV1527 0xA5F01D", _simOffsetKHz, _simNoiseStd, repeats: 3));
-        _statusBanner = "Injected synthetic EV1527 24-bit burst (0xA5F01D).";
+        var (timings, label, code) = PrepareGeneratorSignal();
+        UpdateFrame(radio.InjectSyntheticBurst(timings, label, _simOffsetKHz, _simNoiseStd, repeats: 3));
+        _statusBanner = $"Injected {label} ({code}) into DSO oscilloscope.";
     }
 
     private async Task StartStreaming()
