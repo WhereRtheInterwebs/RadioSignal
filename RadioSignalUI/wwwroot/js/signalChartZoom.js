@@ -2453,7 +2453,7 @@
                 const clamped = Math.max(opt.minHeight, Math.min(opt.maxHeight, Math.round(h)));
                 document.documentElement.style.setProperty(opt.cssVarName, `${clamped}px`);
                 if (dotNetHelper) {
-                    dotNetHelper.invokeMethodAsync('OnSplitterHeightChanged', opt.cssVarName, clamped);
+                    dotNetHelper.invokeMethodAsync('OnSplitterHeightChanged', opt.cssVarName, clamped).catch(() => {});
                 }
                 return clamped;
             }
@@ -2472,6 +2472,7 @@
                 window.removeEventListener('pointerup', onPointerUp);
                 document.body.style.removeProperty('user-select');
                 document.body.style.removeProperty('cursor');
+                window.dispatchEvent(new Event('resize'));
             };
 
             const onPointerDown = (e) => {
@@ -2487,6 +2488,7 @@
 
             const onDblClick = () => {
                 setHeight(opt.defaultHeight);
+                window.dispatchEvent(new Event('resize'));
             };
 
             splitterEl.addEventListener('pointerdown', onPointerDown);
@@ -2617,7 +2619,8 @@
 
                 const minEnvelopeH = 200;
                 const topbarMargin = 12; // gap between topbar and frontend row
-                const splittersAndGaps = 20; // 10px per active horizontal splitter
+                const splittersCount = workbenchEl.querySelectorAll('.dso-splitter-h').length;
+                const splittersAndGaps = Math.max(20, splittersCount * 12);
 
                 const totalNeeded = topbarH + topbarMargin + controlDeckH + spectrumH + scrubberH + decoderH + minEnvelopeH + splittersAndGaps;
                 const canSnap = winHeight >= totalNeeded;

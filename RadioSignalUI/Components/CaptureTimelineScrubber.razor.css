@@ -3,7 +3,7 @@
     border: 1px solid #293548;
     border-radius: 8px;
     padding: 0.55rem 0.85rem;
-    margin-bottom: 0.5rem;
+    margin-bottom: 0.2rem;
     display: flex;
     flex-direction: column;
     gap: 0.45rem;
@@ -13,6 +13,7 @@
 
 .dso-timeline-scrubber-section.dso-section-collapsed {
     padding-bottom: 0.5rem;
+    margin-bottom: 0.5rem;
     cursor: pointer;
     user-select: none;
 }
@@ -115,7 +116,7 @@
 /* Audacity-Style Waveform Track */
 .dso-timeline-track-container {
     position: relative;
-    height: 64px;
+    height: var(--dso-timeline-track-height, 64px);
     background: #080d16;
     border: 1px solid #293548;
     border-radius: 6px;
@@ -268,4 +269,44 @@
 
 .dso-timeline-tick:last-child {
     transform: translateX(-102%);
+}
+
+/* Horizontal Splitter between Timeline Scrubber and Spectrum Row */
+.dso-splitter-h {
+    height: 12px;
+    cursor: row-resize;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    transition: background 0.15s ease;
+    margin: 0.1rem 0 0.35rem;
+    border-radius: 4px;
+}
+
+.dso-splitter-h:hover,
+.dso-splitter-h:focus {
+    background: rgba(56, 189, 248, 0.18);
+    outline: none;
+}
+
+.dso-splitter-handle {
+    width: 42px;
+    height: 4px;
+    border-radius: 2px;
+    background: #475569;
+    transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.dso-splitter-h:hover .dso-splitter-handle,
+.dso-splitter-h:focus .dso-splitter-handle {
+    background: #38bdf8;
+    transform: scale(1.15);
+}
+
+@media (max-width: 768px) {
+    .dso-splitter-h {
+        display: none !important;
+    }
 }

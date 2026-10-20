@@ -73,6 +73,7 @@
                                      @bind-LoopPlayback="_loopReplay"
                                      @bind-PauseReplayOnDecode="_pauseReplayOnDecode"
                                      @bind-IsCollapsed="_isTimelineCollapsed"
+                                     OnToggleCollapse="RecheckSnapFitAsync"
                                      IsReplaying="@_isReplaying"
                                      IsRecording="@radio.Recorder.IsRecording"
                                      IsDvrTimeshifted="@_isDvrTimeshifted"

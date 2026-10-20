@@ -3,6 +3,7 @@
     --dso-decoder-right-width: 380px;
     --dso-decoder-bottom-height: 260px;
     --dso-spectrum-chart-height: 220px;
+    --dso-timeline-track-height: 64px;
 }
 
 html, body {
