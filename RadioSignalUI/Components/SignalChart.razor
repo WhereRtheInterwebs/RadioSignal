@@ -312,6 +312,9 @@
     [Parameter]
     public string XUnit { get; set; } = "ms";
 
+    [Parameter]
+    public string YUnit { get; set; } = "dB";
+
     public string PeakHoldMode { get; set; } = "max";
 
     public async Task TogglePeakHold()
@@ -798,6 +801,7 @@
         peakHoldColor = PeakHoldColor,
         peakHoldMode = PeakHoldMode,
         xUnit = XUnit,
+        yUnit = YUnit,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,

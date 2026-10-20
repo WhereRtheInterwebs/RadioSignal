@@ -295,7 +295,9 @@ namespace RadioSignal
                 ZoomWindowMs = DsoSettings.ZoomWindowMs,
                 FftPeakHold = DsoSettings.FftPeakHold,
                 ChartPointCount = DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow
+                CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow,
+                DemodulationMode = DsoSettings.DemodulationMode,
+                InvertFskPolarity = DsoSettings.InvertFskPolarity
             };
 
             RawBuffer = sliceBytes;
@@ -319,7 +321,7 @@ namespace RadioSignal
         }
 
         /// <summary>
-        /// Injects a synthetic RF burst (e.g. CAME, Princeton, Nice FLO, EV1527) with realistic carrier offset and AWGN noise,
+        /// Injects a synthetic RF burst (e.g. CAME, Princeton, Nice FLO, EV1527, or 2-FSK Manchester/NRZ) with realistic carrier offset and AWGN noise,
         /// running it directly through the full oscilloscope DSP and decoder pipeline.
         /// </summary>
         public DsoFrameResult InjectSyntheticBurst(
@@ -327,15 +329,27 @@ namespace RadioSignal
             string label,
             double carrierOffsetKHz = 20.0,
             double noiseStdDev = 2.5,
-            int repeats = 3)
+            int repeats = 3,
+            bool isFsk = false,
+            double fskDeviationKHz = 30.0)
         {
-            var rawBytes = CaptureManager.SynthesizeRawIqBurst(
-                alternatingTimingsUs.ToArray(),
-                sampleRateMHz: DsoSettings.SampleRateMHz,
-                carrierOffsetKHz: carrierOffsetKHz,
-                signalAmplitude: 95.0,
-                noiseStdDev: noiseStdDev,
-                repeats: repeats);
+            var timingsArr = alternatingTimingsUs.ToArray();
+            var rawBytes = isFsk
+                ? CaptureManager.SynthesizeFskRawIqBurst(
+                    timingsArr,
+                    sampleRateMHz: DsoSettings.SampleRateMHz,
+                    carrierOffsetKHz: carrierOffsetKHz,
+                    fskDeviationKHz: fskDeviationKHz,
+                    signalAmplitude: 95.0,
+                    noiseStdDev: noiseStdDev,
+                    repeats: repeats)
+                : CaptureManager.SynthesizeRawIqBurst(
+                    timingsArr,
+                    sampleRateMHz: DsoSettings.SampleRateMHz,
+                    carrierOffsetKHz: carrierOffsetKHz,
+                    signalAmplitude: 95.0,
+                    noiseStdDev: noiseStdDev,
+                    repeats: repeats);
 
             var syntheticSettings = new DsoSettings
             {
@@ -353,7 +367,9 @@ namespace RadioSignal
                 ZoomWindowMs = DsoSettings.ZoomWindowMs,
                 FftPeakHold = DsoSettings.FftPeakHold,
                 ChartPointCount = DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = false
+                CaptureDecodedPacketRawWindow = false,
+                DemodulationMode = DsoSettings.DemodulationMode,
+                InvertFskPolarity = DsoSettings.InvertFskPolarity
             };
 
             return LoadAndProcessRawBuffer(rawBytes, $"Synthetic: {label}", syntheticSettings);
@@ -439,18 +455,38 @@ namespace RadioSignal
                         await Task.Delay(75, cancellationToken);
                         frameCounter++;
 
-                        int[] timings = (frameCounter % 2 == 0)
-                            ? Timings.GenerateCameTimings(0xBB8).ToArray()
-                            : Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
-
-                        string proto = (frameCounter % 2 == 0) ? "CAME 0xBB8" : "Princeton 0xCC24C1";
-                        RawBuffer = CaptureManager.SynthesizeRawIqBurst(
-                            timings,
-                            sampleRateMHz: DsoSettings.SampleRateMHz,
-                            carrierOffsetKHz: 15.0,
-                            signalAmplitude: 92.0,
-                            noiseStdDev: 2.5 + rng.NextDouble(),
-                            repeats: 3);
+                        bool simFsk = DsoSettings.DemodulationMode == DemodulationMode.FmFsk;
+                        int[] timings;
+                        string proto;
+                        if (simFsk)
+                        {
+                            timings = (frameCounter % 2 == 0)
+                                ? Timings.GenerateManchesterTimings(0xA5C30F, 24).ToArray()
+                                : Timings.GenerateCameTimings(0xBB8).ToArray();
+                            proto = (frameCounter % 2 == 0) ? "2-FSK Manchester 0xA5C30F" : "2-FSK CAME 0xBB8";
+                            RawBuffer = CaptureManager.SynthesizeFskRawIqBurst(
+                                timings,
+                                sampleRateMHz: DsoSettings.SampleRateMHz,
+                                carrierOffsetKHz: 15.0,
+                                fskDeviationKHz: 30.0,
+                                signalAmplitude: 92.0,
+                                noiseStdDev: 2.5 + rng.NextDouble(),
+                                repeats: 3);
+                        }
+                        else
+                        {
+                            timings = (frameCounter % 2 == 0)
+                                ? Timings.GenerateCameTimings(0xBB8).ToArray()
+                                : Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
+                            proto = (frameCounter % 2 == 0) ? "CAME 0xBB8" : "Princeton 0xCC24C1";
+                            RawBuffer = CaptureManager.SynthesizeRawIqBurst(
+                                timings,
+                                sampleRateMHz: DsoSettings.SampleRateMHz,
+                                carrierOffsetKHz: 15.0,
+                                signalAmplitude: 92.0,
+                                noiseStdDev: 2.5 + rng.NextDouble(),
+                                repeats: 3);
+                        }
 
                         LastCaptureSourceLabel = $"Simulated ({proto})";
                         bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
@@ -607,7 +643,9 @@ namespace RadioSignal
                     ZoomWindowMs = DsoSettings.ZoomWindowMs,
                     FftPeakHold = DsoSettings.FftPeakHold,
                     ChartPointCount = DsoSettings.ChartPointCount,
-                    CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow
+                    CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow,
+                    DemodulationMode = DsoSettings.DemodulationMode,
+                    InvertFskPolarity = DsoSettings.InvertFskPolarity
                 };
 
                 var frame = FrameProcessor.ProcessFrame(
@@ -638,10 +676,10 @@ namespace RadioSignal
         #endregion
 
         #region Transmit
-        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null) =>
-            TransmitCode(timings.ToArray(), FrequencyMHz);
+        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0) =>
+            TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz);
 
-        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null)
+        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0)
         {
             if (timings == null || timings.Length == 0)
                 return this;
@@ -657,7 +695,7 @@ namespace RadioSignal
                 {
                     // When no HackRF is attached, synthesize the transmitted code directly into the oscilloscope buffer so user can inspect it!
                     Console.WriteLine("HackRF not connected — routing transmitted signal into DSO capture buffer for inspection.");
-                    InjectSyntheticBurst(timings, "Loopback TX");
+                    InjectSyntheticBurst(timings, isFsk ? "Loopback 2-FSK TX" : "Loopback TX", isFsk: isFsk, fskDeviationKHz: fskDeviationKHz);
                     return this;
                 }
 
@@ -674,10 +712,12 @@ namespace RadioSignal
                 if (bufferSize % 2 != 0) bufferSize++;
 
                 byte[] txBuffer = new byte[bufferSize];
-                Console.WriteLine($"Generating {totalDurationUs / 1000.0:F2} ms signal buffer ({txBuffer.Length} bytes)...");
+                Console.WriteLine($"Generating {totalDurationUs / 1000.0:F2} ms {(isFsk ? $"2-FSK (±{fskDeviationKHz:F1} kHz)" : "OOK")} signal buffer ({txBuffer.Length} bytes)...");
 
                 long currentSampleIndex = 0;
                 bool isTransmitting = false;
+                double phase = 0.0;
+                double devRadPerSample = 2.0 * Math.PI * (fskDeviationKHz * 1_000.0) / sampleRate;
 
                 for (int i = 0; i < timings.Length; i++)
                 {
@@ -688,7 +728,18 @@ namespace RadioSignal
                     {
                         if ((currentSampleIndex * 2) >= bufferSize - 1) break;
 
-                        if (isTransmitting)
+                        if (isFsk)
+                        {
+                            double step = isTransmitting ? devRadPerSample : -devRadPerSample;
+                            sbyte iValue = (sbyte)Math.Clamp(Math.Round(125.0 * Math.Cos(phase)), -127, 127);
+                            sbyte qValue = (sbyte)Math.Clamp(Math.Round(125.0 * Math.Sin(phase)), -127, 127);
+                            txBuffer[currentSampleIndex * 2] = (byte)iValue;
+                            txBuffer[currentSampleIndex * 2 + 1] = (byte)qValue;
+                            phase += step;
+                            if (phase > Math.PI) phase -= 2.0 * Math.PI;
+                            else if (phase < -Math.PI) phase += 2.0 * Math.PI;
+                        }
+                        else if (isTransmitting)
                         {
                             sbyte iValue = 127;
                             sbyte qValue = 0;

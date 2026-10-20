@@ -51,7 +51,9 @@ public class CaptureFileLoader
                 label: $"Flipper .sub ({Path.GetFileName(path)})",
                 carrierOffsetKHz: simOffsetKHz,
                 noiseStdDev: simNoiseStd,
-                repeats: 2));
+                repeats: 2,
+                isFsk: sub.IsFsk,
+                fskDeviationKHz: sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0));
 
             result.DisplayFrame = frame;
             if (frame.Analysis.DecodedPackets.Count > 0)
@@ -182,7 +184,9 @@ public class CaptureFileLoader
                 ZoomWindowMs = _radio.DsoSettings.ZoomWindowMs,
                 FftPeakHold = _radio.DsoSettings.FftPeakHold,
                 ChartPointCount = _radio.DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = _radio.DsoSettings.CaptureDecodedPacketRawWindow
+                CaptureDecodedPacketRawWindow = _radio.DsoSettings.CaptureDecodedPacketRawWindow,
+                DemodulationMode = _radio.DsoSettings.DemodulationMode,
+                InvertFskPolarity = _radio.DsoSettings.InvertFskPolarity
             };
 
             var frame = await Task.Run(() => _radio.LoadAndProcessRawBuffer(rawBytes, $"File: {Path.GetFileName(path)}", fileSettings));

@@ -477,7 +477,8 @@
                         ctx.lineTo(plotRight, cy);
                         ctx.stroke();
 
-                        const labelText = canDrag ? `⇅ Trig ${trigVal.toFixed(1)} dB` : `Trig ${trigVal.toFixed(1)} dB`;
+                        const yUnitT = this.config.yUnit || 'dB';
+                        const labelText = canDrag ? `⇅ Trig ${trigVal.toFixed(1)} ${yUnitT}` : `Trig ${trigVal.toFixed(1)} ${yUnitT}`;
                         ctx.font = this.scaledFont(9, 'bold');
                         const tw = ctx.measureText(labelText).width + Math.round(10 * fs);
                         const pillY = Math.max(plotTop + 2, cy - trigPillH - 2);
@@ -513,7 +514,8 @@
 
                         if (canDrag || isActive) {
                             const hystVal = (this.config.trigger ?? lowTrigVal) - lowTrigVal;
-                            const labelText = `⇅ Low ${lowTrigVal.toFixed(1)} dB (Hyst ${hystVal.toFixed(1)} dB)`;
+                            const yUnitL = this.config.yUnit || 'dB';
+                            const labelText = `⇅ Low ${lowTrigVal.toFixed(1)} ${yUnitL} (Hyst ${hystVal.toFixed(1)} ${yUnitL})`;
                             ctx.font = this.scaledFont(9, 'bold');
                             const tw = ctx.measureText(labelText).width + Math.round(10 * fs);
                             const pillY = Math.min(plotBottom - trigPillH - 2, cy + 2);
@@ -810,7 +812,7 @@
                         });
                     } else {
                         lines.push({
-                            text: `X: ${formatNumber(rawDataX, xDigits)} ms | Y: ${liveY.toFixed(1)} dB`,
+                            text: `X: ${formatNumber(rawDataX, xDigits)} ms | Y: ${liveY.toFixed(1)} ${this.config.yUnit || 'dB'}`,
                             color: '#38bdf8'
                         });
                     }
@@ -1151,7 +1153,7 @@
                 ctx.stroke();
 
                 ctx.setLineDash([]);
-                const tag = `${label}: ${val.toFixed(1)} dB`;
+                const tag = `${label}: ${val.toFixed(1)} ${this.config.yUnit || 'dB'}`;
                 ctx.font = this.scaledFont(9, 'bold');
                 const tw = ctx.measureText(tag).width + Math.round(8 * fs);
                 const py = Math.max(b.top + 2, Math.min(b.bottom - hPillH - 1, cy - hPillH * 0.5));
@@ -1224,9 +1226,10 @@
                 const dtMs = Math.abs(c.t2 - c.t1);
                 const dtUs = dtMs * 1000.0;
                 const freqHz = dtMs > 1e-6 ? (1000.0 / dtMs) : 0;
+                const yU = this.config.yUnit || 'dB';
 
                 line1 = `┃┃ Δt: ${dtUs >= 1000 ? `${dtMs.toFixed(3)} ms (${Math.round(dtUs)} µs)` : `${dtUs.toFixed(1)} µs`} | 1/Δt: ${freqHz >= 1000 ? `${(freqHz / 1000).toFixed(2)} kHz` : `${Math.round(freqHz)} Hz`} (${Math.round(freqHz)} bps)`;
-                line2 = `   ΔY: ${dyDb >= 0 ? '+' : ''}${dyDb.toFixed(1)} dB (${c.y1 !== null ? c.y1.toFixed(1) : '—'} → ${c.y2 !== null ? c.y2.toFixed(1) : '—'} dB)`;
+                line2 = `   ΔY: ${dyDb >= 0 ? '+' : ''}${dyDb.toFixed(1)} ${yU} (${c.y1 !== null ? c.y1.toFixed(1) : '—'} → ${c.y2 !== null ? c.y2.toFixed(1) : '—'} ${yU})`;
                 if (this.config.nominalTeUs > 0) {
                     const teMult = dtUs / this.config.nominalTeUs;
                     line2 += ` | ${teMult.toFixed(2)}× T0`;

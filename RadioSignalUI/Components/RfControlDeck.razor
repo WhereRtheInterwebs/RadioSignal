@@ -65,6 +65,9 @@
                         <option value="Princeton">Princeton (24b)</option>
                         <option value="NiceFlo">Nice FLO (12b)</option>
                         <option value="EV1527">EV1527 (24b)</option>
+                        <option value="FSK_Manchester">2-FSK Manchester (24b)</option>
+                        <option value="FSK_NRZ">2-FSK NRZ + Sync (32b)</option>
+                        <option value="FSK_CAME">2-FSK CAME (12b)</option>
                     </select>
                     <input type="text" @bind="_generatorCodeInput" class="dso-input" style="width: 90px;" placeholder="@SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedGeneratorProtocol)" />
                     <button class="btn btn-sm btn-danger d-inline-flex align-items-center gap-1"
@@ -87,6 +90,8 @@
                     <InputNumber @bind-Value="SimOffsetInput" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" />
                     <label style="min-width: 75px;">Sim Noise:</label>
                     <InputNumber @bind-Value="SimNoiseInput" min="@MinSimNoise" max="@MaxSimNoise" step="0.5" class="dso-input" style="width: 70px;" />
+                    <label style="min-width: 70px;" title="FSK deviation (±kHz) used for 2-FSK generator protocols">FSK ±kHz:</label>
+                    <InputNumber @bind-Value="SimFskDevInput" min="1" max="500" step="1" class="dso-input" style="width: 65px;" />
                 </div>
             }
         </div>
@@ -131,6 +136,18 @@
                 </div>
 
                 <div class="dso-form-row">
+                    <label>Demod:</label>
+                    <select class="dso-input" style="width: 130px;" @bind="radio.DsoSettings.DemodulationMode" @bind:after="HandleDspParamChange" title="Auto tries AM/OOK first, then falls back to the FM discriminator / FSK slicer">
+                        <option value="@DemodulationMode.Auto">Auto (AM+FM)</option>
+                        <option value="@DemodulationMode.AmOok">AM / OOK (dB)</option>
+                        <option value="@DemodulationMode.FmFsk">FM / FSK (kHz)</option>
+                    </select>
+                    <label style="min-width: auto;" title="Swap mark/space (higher frequency = logic 0)">
+                        <InputCheckbox @bind-Value="radio.DsoSettings.InvertFskPolarity" @bind-Value:after="HandleDspParamChange" /> Inv FSK
+                    </label>
+                </div>
+
+                <div class="dso-form-row">
                     <label>Trigger Mode:</label>
                     <select class="dso-input" style="width: 110px;" @bind="radio.DsoSettings.TriggerMode">
                         <option value="@TriggerMode.Auto">Auto (Live)</option>
@@ -138,13 +155,13 @@
                         <option value="@TriggerMode.Single">Single Shot</option>
                     </select>
                     <label style="min-width: 80px;">
-                        <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="HandleDspParamChange" /> Manual dB:
+                        <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="HandleDspParamChange" /> Manual @(IsFmMode ? "kHz" : "dB"):
                     </label>
                     <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="HandleDspParamChange" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
                 </div>
 
                 <div class="dso-form-row">
-                    <label>Hysteresis (dB):</label>
+                    <label>Hysteresis (@(IsFmMode ? "kHz" : "dB")):</label>
                     <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="HandleDspParamChange" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-input" />
                     <label style="min-width: 85px;">Glitch (µs):</label>
                     <InputNumber @bind-Value="GlitchInput" @bind-Value:after="HandleDspParamChange" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-input" />
@@ -456,7 +473,7 @@
     public EventCallback<InputFileChangeEventArgs> OnFileUploaded { get; set; }
 
     [Parameter]
-    public EventCallback<(int[] Timings, string Label, double OffsetKHz, double NoiseStdDev, int Repeats)> OnInjectBurst { get; set; }
+    public EventCallback<(int[] Timings, string Label, double OffsetKHz, double NoiseStdDev, int Repeats, bool IsFsk, double FskDevKHz)> OnInjectBurst { get; set; }
 
     [Parameter]
     public double Freq { get; set; } = 315.0;
@@ -502,6 +519,13 @@
 
     private string _selectedGeneratorProtocol = "CAME";
     private string _generatorCodeInput = "0xBB8";
+    private double _simFskDevKHz = 30.0;
+
+    private double SimFskDevInput
+    {
+        get => _simFskDevKHz;
+        set => _simFskDevKHz = Math.Clamp(value, 1.0, 500.0);
+    }
 
     // Dynamic boundary constraints & validation limits
     private double ActiveSampleRate => Math.Clamp(SampRate, MinSampleRateMSPS, MaxSampleRateMSPS);
@@ -549,10 +573,13 @@
     private int MinDecimation => 1;
     private int MaxDecimation => Math.Min(500, Math.Max(1, (int)(ActiveSampleRate * 1000.0 / 10.0)));
 
-    private double MinManualTriggerDb => 0.0;
-    private double MaxManualTriggerDb => 100.0;
+    private bool IsFmMode => radio.DsoSettings.DemodulationMode == DemodulationMode.FmFsk
+        || (radio.DsoSettings.DemodulationMode == DemodulationMode.Auto && CurrentFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk);
+
+    private double MinManualTriggerDb => IsFmMode ? -200.0 : 0.0;
+    private double MaxManualTriggerDb => IsFmMode ? 200.0 : 100.0;
     private double MinHysteresisDb => 0.5;
-    private double MaxHysteresisDb => 20.0;
+    private double MaxHysteresisDb => IsFmMode ? 50.0 : 20.0;
     private double MinGlitchUs => 1.0;
     private double MaxGlitchUs => 5000.0;
 
@@ -724,7 +751,7 @@
     private void OnGeneratorProtocolChanged()
     {
         if (string.IsNullOrWhiteSpace(_generatorCodeInput) ||
-            _generatorCodeInput is "0xBB8" or "0xCC24C1" or "0xABC" or "0xA5F01D")
+            _generatorCodeInput is "0xBB8" or "0xCC24C1" or "0xABC" or "0xA5F01D" or "0xA5C30F" or "0xDEADBEEF")
         {
             _generatorCodeInput = SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedGeneratorProtocol);
         }
@@ -755,17 +782,17 @@
             return;
         }
 
-        var (timings, label, code) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings);
-        ToastService.Show($"Transmitted {label} ({code}) over RF ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain).");
+        var (timings, label, code, isFsk) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings, isFsk: isFsk, fskDeviationKHz: _simFskDevKHz);
+        ToastService.Show($"Transmitted {label} ({code}) over RF{(isFsk ? $" as 2-FSK ±{_simFskDevKHz:F0} kHz" : "")} ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain).");
     }
 
     private async Task InjectSignalOnly()
     {
-        var (timings, label, code) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
+        var (timings, label, code, isFsk) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
         if (OnInjectBurst.HasDelegate)
         {
-            await OnInjectBurst.InvokeAsync((timings, label, SimOffsetKHz, SimNoiseStd, 3));
+            await OnInjectBurst.InvokeAsync((timings, label, SimOffsetKHz, SimNoiseStd, 3, isFsk, _simFskDevKHz));
         }
         ToastService.Show($"Injected {label} ({code}) into DSO oscilloscope.");
     }

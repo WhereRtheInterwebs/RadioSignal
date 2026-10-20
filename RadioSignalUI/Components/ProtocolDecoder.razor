@@ -366,6 +366,10 @@ else
                                 <span class="dso-badge @(pkt.IsKnownSignature ? "dso-badge-ok" : "dso-badge-sim")">
                                     @pkt.ProtocolName
                                 </span>
+                                @if (pkt.IsFrequencyModulated)
+                                {
+                                    <span class="dso-packet-meta-pill" style="color: #c084fc; border-color: rgba(168, 85, 247, 0.5);" title="Frequency-modulated (2-FSK) packet">FSK &plusmn;@pkt.MeasuredFskDeviationKHz.ToString("F0") kHz</span>
+                                }
                             </td>
                             <td><span class="dso-hex-pill">@pkt.Hex</span></td>
                             <td class="dso-mono" style="color: #cbd5e1; word-break: break-all;">@pkt.Binary</td>
@@ -419,6 +423,10 @@ else
                             </span>
                             <span class="dso-hex-pill">@pkt.Hex</span>
                             <span class="dso-packet-meta-pill" title="Hit count">@pkt.RepeatCount&times;</span>
+                            @if (pkt.IsFrequencyModulated)
+                            {
+                                <span class="dso-packet-meta-pill" style="color: #c084fc; border-color: rgba(168, 85, 247, 0.5);" title="Frequency-modulated (2-FSK) packet">FSK &plusmn;@pkt.MeasuredFskDeviationKHz.ToString("F0") kHz</span>
+                            }
                         </div>
                         <span class="dso-mono dso-packet-time">@pkt.Timestamp.ToString("HH:mm:ss")</span>
                     </div>

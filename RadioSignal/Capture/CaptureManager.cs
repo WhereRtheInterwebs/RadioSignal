@@ -30,6 +30,8 @@ namespace RadioSignal.Capture
         public string Protocol { get; set; } = "RAW";
         public int BitLength { get; set; }
         public ulong? KeyValue { get; set; }
+        public bool IsFsk { get; set; }
+        public double FskDeviationKHz { get; set; } = 25.0;
         /// <summary>
         /// Alternating [OFF_us, ON_us, OFF_us, ON_us...] compatible with RadioPipeline.TransmitCode.
         /// </summary>
@@ -584,7 +586,9 @@ namespace RadioSignal.Capture
             ReadOnlySpan<PulseSymbol> pulses,
             double frequencyMHz,
             string? customName = null,
-            string? directory = null)
+            string? directory = null,
+            bool isFsk = false,
+            double fskDeviationKHz = 0.0)
         {
             var signedTimings = new List<int>(pulses.Length);
             for (int i = 0; i < pulses.Length; i++)
@@ -592,7 +596,7 @@ namespace RadioSignal.Capture
                 int us = Math.Max(1, (int)Math.Round(pulses[i].DurationUs));
                 signedTimings.Add(pulses[i].IsHigh ? us : -us);
             }
-            return WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory);
+            return WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory, isFsk, fskDeviationKHz);
         }
 
         /// <summary>
@@ -603,7 +607,9 @@ namespace RadioSignal.Capture
             double frequencyMHz,
             int repeats = 3,
             string? customName = null,
-            string? directory = null)
+            string? directory = null,
+            bool isFsk = false,
+            double fskDeviationKHz = 0.0)
         {
             var signedTimings = new List<int>(alternatingTimingsUs.Count * repeats);
             for (int r = 0; r < Math.Max(1, repeats); r++)
@@ -620,14 +626,16 @@ namespace RadioSignal.Capture
                 }
             }
 
-            return WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory);
+            return WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory, isFsk, fskDeviationKHz);
         }
 
         private static string WriteFlipperSubFile(
             List<int> signedTimings,
             double frequencyMHz,
             string? customName,
-            string? directory)
+            string? directory,
+            bool isFsk = false,
+            double fskDeviationKHz = 0.0)
         {
             string targetDir = directory ?? DefaultCaptureDirectory;
             Directory.CreateDirectory(targetDir);
@@ -642,11 +650,19 @@ namespace RadioSignal.Capture
             string subPath = Path.Combine(targetDir, safeName + ".sub");
             long freqHz = (long)Math.Round(frequencyMHz * 1_000_000.0);
 
+            string preset = "FuriHalSubGhzPresetOok650Async";
+            if (isFsk)
+            {
+                preset = (fskDeviationKHz > 0 && fskDeviationKHz <= 12.0)
+                    ? "FuriHalSubGhzPreset2FSKDev238Async"
+                    : "FuriHalSubGhzPreset2FSKDev476Async";
+            }
+
             var sb = new StringBuilder();
             sb.AppendLine("Filetype: Flipper SubGhz RAW File");
             sb.AppendLine("Version: 1");
             sb.AppendLine($"Frequency: {freqHz}");
-            sb.AppendLine("Preset: FuriHalSubGhzPresetOok650Async");
+            sb.AppendLine($"Preset: {preset}");
             sb.AppendLine("Protocol: RAW");
 
             // Flipper Zero conventions: up to 512 space-separated values per RAW_Data line
@@ -696,6 +712,17 @@ namespace RadioSignal.Capture
                 else if (key.Equals("Preset", StringComparison.OrdinalIgnoreCase))
                 {
                     result.Preset = val;
+                    if (val.Contains("2FSK", StringComparison.OrdinalIgnoreCase) ||
+                        val.Contains("FSK", StringComparison.OrdinalIgnoreCase))
+                    {
+                        result.IsFsk = true;
+                        if (val.Contains("238", StringComparison.OrdinalIgnoreCase))
+                            result.FskDeviationKHz = 12.0; // Use >= 12 kHz for crisp synthetic visualization at 500 kSPS decimated rate
+                        else if (val.Contains("476", StringComparison.OrdinalIgnoreCase))
+                            result.FskDeviationKHz = 47.6;
+                        else
+                            result.FskDeviationKHz = 25.0;
+                    }
                 }
                 else if (key.Equals("Protocol", StringComparison.OrdinalIgnoreCase))
                 {
@@ -840,6 +867,97 @@ namespace RadioSignal.Capture
                 if (onMask[n])
                 {
                     double phase = omega * n;
+                    var (sin, cos) = Math.SinCos(phase);
+                    nI += signalAmplitude * cos;
+                    nQ += signalAmplitude * sin;
+                }
+
+                sbyte iByte = (sbyte)Math.Clamp((int)Math.Round(nI), -127, 127);
+                sbyte qByte = (sbyte)Math.Clamp((int)Math.Round(nQ), -127, 127);
+                rawBytes[2 * n] = unchecked((byte)iByte);
+                rawBytes[2 * n + 1] = unchecked((byte)qByte);
+            }
+
+            return rawBytes;
+        }
+
+        /// <summary>
+        /// Synthesizes a realistic continuous-phase 2-FSK / GFSK HackRF signed 8-bit I/Q buffer from alternating [Space_us, Mark_us, Space_us, Mark_us...] timings.
+        /// The RF carrier remains at constant amplitude throughout the packet burst, shifting smoothly between (carrierOffsetKHz - fskDeviationKHz) for Space
+        /// and (carrierOffsetKHz + fskDeviationKHz) for Mark, with quiet AWGN thermal noise during lead-in and lead-out.
+        /// </summary>
+        public static byte[] SynthesizeFskRawIqBurst(
+            IReadOnlyList<int> alternatingTimingsUs,
+            double sampleRateMHz = 8.0,
+            double carrierOffsetKHz = 20.0,
+            double fskDeviationKHz = 30.0,
+            double signalAmplitude = 95.0,
+            double noiseStdDev = 2.5,
+            int repeats = 3,
+            double leadInMs = 4.0,
+            double leadOutMs = 6.0)
+        {
+            double sampleRateHz = sampleRateMHz * 1_000_000.0;
+            long singleFrameUs = 0;
+            for (int i = 0; i < alternatingTimingsUs.Count; i++)
+                singleFrameUs += Math.Max(0, alternatingTimingsUs[i]);
+
+            double trailingSpaceUs = 1200.0; // Trailing Space carrier hold after final Mark pulse so last bit's Space phase is inside carrier gate
+            double totalDurationSec = (leadInMs + leadOutMs) * 1e-3 + ((singleFrameUs * Math.Max(1, repeats)) + trailingSpaceUs) * 1e-6;
+            int totalSamples = (int)Math.Clamp(Math.Round(totalDurationSec * sampleRateHz), 16384, 1_500_000);
+            var rawBytes = new byte[totalSamples * 2];
+
+            var markMask = new bool[totalSamples];
+            int startBurstSample = (int)Math.Round((leadInMs * 1e-3) * sampleRateHz);
+            int currentSample = startBurstSample;
+
+            for (int r = 0; r < Math.Max(1, repeats); r++)
+            {
+                bool isMark = false;
+                for (int i = 0; i < alternatingTimingsUs.Count; i++)
+                {
+                    int pulseSamples = (int)Math.Round((alternatingTimingsUs[i] * 1e-6) * sampleRateHz);
+                    if (isMark && pulseSamples > 0)
+                    {
+                        int end = Math.Min(totalSamples, currentSample + pulseSamples);
+                        for (int s = Math.Max(0, currentSample); s < end; s++)
+                            markMask[s] = true;
+                    }
+                    currentSample += pulseSamples;
+                    isMark = !isMark;
+                }
+            }
+
+            int endBurstSample = Math.Min(totalSamples, currentSample + (int)Math.Round((trailingSpaceUs * 1e-6) * sampleRateHz));
+
+            // Keep carrier active from 1.5 ms before the first Mark transition through endBurstSample
+            int firstMarkSample = startBurstSample;
+            for (int s = startBurstSample; s < endBurstSample; s++)
+            {
+                if (markMask[s])
+                {
+                    firstMarkSample = s;
+                    break;
+                }
+            }
+            int carrierOnSample = Math.Max(startBurstSample, firstMarkSample - (int)Math.Round(2.0e-3 * sampleRateHz));
+
+            double omegaMark = 2.0 * Math.PI * ((carrierOffsetKHz + fskDeviationKHz) * 1000.0) / sampleRateHz;
+            double omegaSpace = 2.0 * Math.PI * ((carrierOffsetKHz - fskDeviationKHz) * 1000.0) / sampleRateHz;
+            double phase = 0.0;
+            var rng = new Random(42);
+
+            for (int n = 0; n < totalSamples; n++)
+            {
+                double nI = ((rng.NextDouble() + rng.NextDouble() + rng.NextDouble() - 1.5) * 1.414) * noiseStdDev;
+                double nQ = ((rng.NextDouble() + rng.NextDouble() + rng.NextDouble() - 1.5) * 1.414) * noiseStdDev;
+
+                if (n >= carrierOnSample && n < endBurstSample)
+                {
+                    phase += markMask[n] ? omegaMark : omegaSpace;
+                    if (phase > Math.PI * 2.0) phase -= Math.PI * 2.0;
+                    else if (phase < -Math.PI * 2.0) phase += Math.PI * 2.0;
+
                     var (sin, cos) = Math.SinCos(phase);
                     nI += signalAmplitude * cos;
                     nQ += signalAmplitude * sin;

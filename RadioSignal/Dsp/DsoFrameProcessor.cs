@@ -41,6 +41,9 @@ namespace RadioSignal.Dsp
             set => _decimationFactor = Math.Clamp(value, 1, 500);
         }
 
+        public DemodulationMode DemodulationMode { get; set; } = DemodulationMode.Auto;
+        public bool InvertFskPolarity { get; set; } = false;
+
         public TriggerMode TriggerMode { get; set; } = TriggerMode.Auto;
         public bool UseManualTrigger { get; set; } = false;
 
@@ -48,14 +51,14 @@ namespace RadioSignal.Dsp
         public double ManualTriggerDb
         {
             get => _manualTriggerDb;
-            set => _manualTriggerDb = Math.Clamp(value, 0.0, 100.0);
+            set => _manualTriggerDb = Math.Clamp(value, -200.0, 200.0);
         }
 
         private double _hysteresisDb = 3.0;
         public double HysteresisDb
         {
             get => _hysteresisDb;
-            set => _hysteresisDb = Math.Clamp(value, 0.5, 20.0);
+            set => _hysteresisDb = Math.Clamp(value, 0.5, 50.0);
         }
 
         private double _minPulseWidthUs = 80.0;
@@ -108,6 +111,7 @@ namespace RadioSignal.Dsp
         private readonly FftProcessor _widebandFft = new(512);
         private readonly FftProcessor _channelFft = new(512);
         private readonly EnvelopeSlicer _slicer = new();
+        private readonly FmDemodulator _fmDemodulator = new();
         private readonly ProtocolDecoderEngine _decoder = new();
 
         public void ResetPeakHold()
@@ -207,21 +211,61 @@ namespace RadioSignal.Dsp
                     });
                 }
 
-                // 6. Run High-Resolution Envelope Slicer (Schmitt trigger + Burst Window Isolation)
-                var slicerResult = _slicer.ProcessEnvelopeDb(
-                    envelopeDb.AsSpan(0, decimatedCount),
-                    effectiveRateHz,
-                    manualTriggerDb: settings.UseManualTrigger ? settings.ManualTriggerDb : null,
-                    hysteresisDb: settings.HysteresisDb,
-                    minPulseUs: settings.MinPulseWidthUs,
-                    preTriggerMs: 1.5,
-                    zoomWindowMs: settings.ZoomWindowMs,
-                    chartPoints: settings.ChartPointCount);
+                // 6. Run Slicer & Protocol Decoder according to DemodulationMode (AmOok, FmFsk, or Auto)
+                SlicerResult slicerResult;
+                BurstAnalysisSummary analysis;
 
-                // 7. Run Known Signature + Universal Histogram Protocol Decoder on the full-resolution PulseSymbols
-                var analysis = slicerResult.Pulses.Length >= 8
-                    ? _decoder.Analyze(slicerResult.Pulses)
-                    : new BurstAnalysisSummary { TotalPulses = slicerResult.Pulses.Length, EncodingGuess = "Waiting for signal..." };
+                if (settings.DemodulationMode == DemodulationMode.FmFsk)
+                {
+                    (slicerResult, analysis) = RunFskPipeline(decimatedSpan, envelopeDb.AsSpan(0, decimatedCount), effectiveRateHz, settings);
+                }
+                else if (settings.DemodulationMode == DemodulationMode.AmOok)
+                {
+                    slicerResult = _slicer.ProcessEnvelopeDb(
+                        envelopeDb.AsSpan(0, decimatedCount),
+                        effectiveRateHz,
+                        manualTriggerDb: settings.UseManualTrigger ? settings.ManualTriggerDb : null,
+                        hysteresisDb: settings.HysteresisDb,
+                        minPulseUs: settings.MinPulseWidthUs,
+                        preTriggerMs: 1.5,
+                        zoomWindowMs: settings.ZoomWindowMs,
+                        chartPoints: settings.ChartPointCount);
+
+                    analysis = slicerResult.Pulses.Length >= 8
+                        ? _decoder.Analyze(slicerResult.Pulses, isFsk: false)
+                        : new BurstAnalysisSummary { TotalPulses = slicerResult.Pulses.Length, EncodingGuess = "Waiting for signal..." };
+                }
+                else
+                {
+                    // Auto Mode: Run AM/OOK Slicer & Decoder first
+                    var ookSlicer = _slicer.ProcessEnvelopeDb(
+                        envelopeDb.AsSpan(0, decimatedCount),
+                        effectiveRateHz,
+                        manualTriggerDb: settings.UseManualTrigger ? settings.ManualTriggerDb : null,
+                        hysteresisDb: settings.HysteresisDb,
+                        minPulseUs: settings.MinPulseWidthUs,
+                        preTriggerMs: 1.5,
+                        zoomWindowMs: settings.ZoomWindowMs,
+                        chartPoints: settings.ChartPointCount);
+
+                    var ookAnalysis = ookSlicer.Pulses.Length >= 8
+                        ? _decoder.Analyze(ookSlicer.Pulses, isFsk: false)
+                        : new BurstAnalysisSummary { TotalPulses = ookSlicer.Pulses.Length, EncodingGuess = "Waiting for signal..." };
+
+                    slicerResult = ookSlicer;
+                    analysis = ookAnalysis;
+
+                    // If OOK did not decode any valid packet and a strong RF carrier is present, probe FM/FSK demodulation
+                    if (ookAnalysis.DecodedPackets.Count == 0 && (ookSlicer.SnrDb >= 5.0 || ookSlicer.PeakPowerDb >= 32.0))
+                    {
+                        var (fskSlicer, fskAnalysis) = RunFskPipeline(decimatedSpan, envelopeDb.AsSpan(0, decimatedCount), effectiveRateHz, settings);
+                        if (fskAnalysis.DecodedPackets.Count > 0 || (fskSlicer.Triggered && !ookSlicer.Triggered))
+                        {
+                            slicerResult = fskSlicer;
+                            analysis = fskAnalysis;
+                        }
+                    }
+                }
 
                 if (analysis.DecodedPackets.Count > 0)
                 {
@@ -280,6 +324,60 @@ namespace RadioSignal.Dsp
                 ArrayPool<ComplexF>.Shared.Return(decimatedComplex);
                 ArrayPool<float>.Shared.Return(envelopeDb);
             }
+        }
+
+        private (SlicerResult Slicer, BurstAnalysisSummary Analysis) RunFskPipeline(
+            ReadOnlySpan<ComplexF> decimatedSpan,
+            ReadOnlySpan<float> envelopeDbSpan,
+            double effectiveRateHz,
+            DsoSettings settings)
+        {
+            double? manualTrigKHz = (settings.UseManualTrigger && settings.DemodulationMode == DemodulationMode.FmFsk)
+                ? settings.ManualTriggerDb
+                : null;
+
+            var fskSlicer = _fmDemodulator.ProcessFsk(
+                decimatedSpan,
+                envelopeDbSpan,
+                effectiveRateHz,
+                invertPolarity: settings.InvertFskPolarity,
+                manualTriggerKHz: manualTrigKHz,
+                hysteresisKHz: settings.HysteresisDb,
+                minPulseUs: settings.MinPulseWidthUs,
+                preTriggerMs: 1.5,
+                zoomWindowMs: settings.ZoomWindowMs,
+                chartPoints: settings.ChartPointCount);
+
+            var fskAnalysis = fskSlicer.Pulses.Length >= 8
+                ? _decoder.Analyze(fskSlicer.Pulses, isFsk: true, fskDeviationKHz: fskSlicer.FskDeviationKHz)
+                : new BurstAnalysisSummary { TotalPulses = fskSlicer.Pulses.Length, EncodingGuess = "Waiting for FSK signal..." };
+
+            // In Auto mode, if primary Mark/Space polarity produced no decoded packets, check inverted Mark/Space polarity
+            if (fskAnalysis.DecodedPackets.Count == 0 && !settings.InvertFskPolarity && fskSlicer.FskDeviationKHz >= 1.5)
+            {
+                var invSlicer = _fmDemodulator.ProcessFsk(
+                    decimatedSpan,
+                    envelopeDbSpan,
+                    effectiveRateHz,
+                    invertPolarity: true,
+                    manualTriggerKHz: manualTrigKHz,
+                    hysteresisKHz: settings.HysteresisDb,
+                    minPulseUs: settings.MinPulseWidthUs,
+                    preTriggerMs: 1.5,
+                    zoomWindowMs: settings.ZoomWindowMs,
+                    chartPoints: settings.ChartPointCount);
+
+                if (invSlicer.Pulses.Length >= 8)
+                {
+                    var invAnalysis = _decoder.Analyze(invSlicer.Pulses, isFsk: true, fskDeviationKHz: invSlicer.FskDeviationKHz);
+                    if (invAnalysis.DecodedPackets.Count > 0)
+                    {
+                        return (invSlicer, invAnalysis);
+                    }
+                }
+            }
+
+            return (fskSlicer, fskAnalysis);
         }
 
         private static byte[] ExtractPacketRawWindow(

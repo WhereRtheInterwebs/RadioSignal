@@ -12,6 +12,13 @@ namespace RadioSignal.Dsp
         Single
     }
 
+    public enum DemodulationMode
+    {
+        Auto,
+        AmOok,
+        FmFsk
+    }
+
     /// <summary>
     /// Represents a single high or low pulse interval extracted by the hysteresis slicer at full decimated sample resolution.
     /// </summary>
@@ -27,12 +34,18 @@ namespace RadioSignal.Dsp
     /// </summary>
     public sealed class SlicerResult
     {
+        public DemodulationMode ActiveDemodulation { get; init; } = DemodulationMode.AmOok;
+        public string YUnit { get; init; } = "dB";
         public bool Triggered { get; init; }
         public double NoiseFloorDb { get; init; }
         public double PeakPowerDb { get; init; }
         public double SnrDb => Math.Max(0, Math.Round(PeakPowerDb - NoiseFloorDb, 1));
         public double HighThresholdDb { get; init; }
         public double LowThresholdDb { get; init; }
+        public double FskDeviationKHz { get; init; }
+        public double FskCenterOffsetKHz { get; init; }
+        public double FskMarkFreqKHz { get; init; }
+        public double FskSpaceFreqKHz { get; init; }
         public double BurstStartMs { get; init; }
         public double BurstEndMs { get; init; }
         public double EffectiveSampleRateHz { get; init; }
@@ -338,7 +351,7 @@ namespace RadioSignal.Dsp
         /// - NoiseCeilingDb: Top of background noise grass
         /// - PeakPowerDb: Sustained flat-top height of the loudest pulses
         /// </summary>
-        private static (double NoiseFloorDb, double NoiseCeilingDb, double PeakDb, int MaxSampleIdx) AnalyzeEnvelopeStatistics(
+        internal static (double NoiseFloorDb, double NoiseCeilingDb, double PeakDb, int MaxSampleIdx) AnalyzeEnvelopeStatistics(
             ReadOnlySpan<float> dbValues)
         {
             int len = dbValues.Length;
@@ -441,7 +454,7 @@ namespace RadioSignal.Dsp
             }
         }
 
-        private static void SuppressGlitches(Span<bool> states, int minRunSamples)
+        internal static void SuppressGlitches(Span<bool> states, int minRunSamples)
         {
             if (minRunSamples <= 1 || states.Length == 0) return;
 
@@ -469,7 +482,7 @@ namespace RadioSignal.Dsp
             }
         }
 
-        private static PulseSymbol[] ExtractPulses(
+        internal static PulseSymbol[] ExtractPulses(
             ReadOnlySpan<bool> states,
             int startIdx,
             int endIdx,
@@ -554,7 +567,7 @@ namespace RadioSignal.Dsp
             return chart;
         }
 
-        private static ChartData[] BuildDigitalTraceChart(
+        internal static ChartData[] BuildDigitalTraceChart(
             ReadOnlySpan<bool> states,
             int startIdx,
             int endIdx,

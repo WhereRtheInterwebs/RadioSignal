@@ -406,9 +406,9 @@
         }
     }
 
-    private void HandleInjectBurst((int[] Timings, string Label, double OffsetKHz, double NoiseStdDev, int Repeats) burst)
+    private void HandleInjectBurst((int[] Timings, string Label, double OffsetKHz, double NoiseStdDev, int Repeats, bool IsFsk, double FskDevKHz) burst)
     {
-        UpdateFrame(radio.InjectSyntheticBurst(burst.Timings, burst.Label, burst.OffsetKHz, burst.NoiseStdDev, repeats: burst.Repeats));
+        UpdateFrame(radio.InjectSyntheticBurst(burst.Timings, burst.Label, burst.OffsetKHz, burst.NoiseStdDev, repeats: burst.Repeats, isFsk: burst.IsFsk, fskDeviationKHz: burst.FskDevKHz));
     }
 
     private void OnPlaybackSpeedChanged()
@@ -1056,14 +1056,17 @@
     private void ExportCurrentFlipperSub()
     {
         if (_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0) return;
+        bool isFsk = _currentFrame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
         string subPath = CaptureManager.ExportFlipperSubFile(
             _currentFrame.Slicer.Pulses,
             radio.CenterFrequencyMHz,
-            _captureFileName);
+            _captureFileName,
+            isFsk: isFsk,
+            fskDeviationKHz: isFsk ? _currentFrame.Slicer.FskDeviationKHz : 0.0);
 
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
-        ToastService.Show($"Exported Flipper Zero RAW file: {Path.GetFileName(subPath)}");
+        ToastService.Show($"Exported Flipper Zero RAW file{(isFsk ? " (2-FSK preset)" : "")}: {Path.GetFileName(subPath)}");
     }
 
     private void ExportDecodedPacketSub(DecodedPacket pkt)
@@ -1077,7 +1080,9 @@
             pkt.ReplayTimingsUs,
             radio.CenterFrequencyMHz,
             repeats: 5,
-            customName: name);
+            customName: name,
+            isFsk: pkt.IsFrequencyModulated,
+            fskDeviationKHz: pkt.MeasuredFskDeviationKHz);
 
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
@@ -1155,7 +1160,9 @@
                 ZoomWindowMs = targetZoomMs,
                 FftPeakHold = radio.DsoSettings.FftPeakHold,
                 ChartPointCount = radio.DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = false
+                CaptureDecodedPacketRawWindow = false,
+                DemodulationMode = pkt.IsFrequencyModulated ? DemodulationMode.FmFsk : radio.DsoSettings.DemodulationMode,
+                InvertFskPolarity = radio.DsoSettings.InvertFskPolarity
             };
 
             var frame = radio.LoadAndProcessRawBuffer(
@@ -1177,7 +1184,9 @@
             $"Simulated {pkt.ProtocolName} {pkt.Hex}",
             _simOffsetKHz,
             _simNoiseStd,
-            repeats: 3);
+            repeats: 3,
+            isFsk: pkt.IsFrequencyModulated,
+            fskDeviationKHz: FskDevOrDefault(pkt));
         UpdateFrame(simFrame, addToHistory: false);
         ToastService.Show($"Loaded simulated reproduction of {pkt.ProtocolName} ({pkt.Hex}) into oscilloscope view (no raw capture stored).");
         await InvokeAsync(StateHasChanged);
@@ -1187,13 +1196,17 @@
     {
         if (pkt.ReplayTimingsUs.Length == 0) return;
         _showFullCaptureOverview = false;
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs);
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs, isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: FskDevOrDefault(pkt));
         UpdateFrame(
-            radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3),
+            radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3,
+                isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: FskDevOrDefault(pkt)),
             addToHistory: false);
         ToastService.Show($"Replayed {pkt.ProtocolName} ({pkt.Hex}).");
         await InvokeAsync(StateHasChanged);
     }
+
+    private static double FskDevOrDefault(DecodedPacket pkt) =>
+        pkt.MeasuredFskDeviationKHz > 0 ? pkt.MeasuredFskDeviationKHz : 30.0;
 
     private async Task OnFileUploaded(InputFileChangeEventArgs e)
     {

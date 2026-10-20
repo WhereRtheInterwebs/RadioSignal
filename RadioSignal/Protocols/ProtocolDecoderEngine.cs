@@ -64,6 +64,8 @@ namespace RadioSignal.Protocols
         public int RepeatCount { get; set; } = 1;
         public double Confidence { get; init; } = 1.0;
         public string ModulationSummary { get; init; } = string.Empty;
+        public bool IsFrequencyModulated { get; init; }
+        public double MeasuredFskDeviationKHz { get; init; }
 
         /// <summary>
         /// Alternating [OFF_us, ON_us, OFF_us, ON_us...] or Flipper-compatible signed timings (+ON, -OFF) for direct replay/export.
@@ -192,9 +194,10 @@ namespace RadioSignal.Protocols
         };
 
         /// <summary>
-        /// Analyzes a sliced pulse stream using both Known Signature Matching and Universal Histogram Clustering.
+        /// Analyzes a sliced pulse stream using Known Signature Matching, Universal PWM Histogram Clustering,
+        /// Manchester Bi-Phase Decoding, and FSK/NRZ Preamble+Sync Packet Decoding.
         /// </summary>
-        public BurstAnalysisSummary Analyze(ReadOnlySpan<PulseSymbol> pulses)
+        public BurstAnalysisSummary Analyze(ReadOnlySpan<PulseSymbol> pulses, bool isFsk = false, double fskDeviationKHz = 0.0)
         {
             if (pulses.Length < 8)
             {
@@ -214,8 +217,9 @@ namespace RadioSignal.Protocols
                 var matches = TryDecodeWithSignature(pulses, sig);
                 foreach (var m in matches)
                 {
-                    allMatchedInstances.Add(m);
-                    AddOrIncrementPacket(signatureCandidates, m);
+                    var tagged = TagPacketModulation(m, isFsk, fskDeviationKHz);
+                    allMatchedInstances.Add(tagged);
+                    AddOrIncrementPacket(signatureCandidates, tagged);
                 }
             }
 
@@ -241,7 +245,29 @@ namespace RadioSignal.Protocols
                         shortPkt.BurstEndTimeMs <= lp.BurstEndTimeMs + 2.0));
             }
 
-            // 3. Only run Universal Blind Decoder if no known signature matched AND pulses form tight, low-variance clusters (not noise!)
+            // 3. Try Manchester (Bi-Phase) Decoding if no Known PWM signature matched
+            if (discoveredPackets.Count == 0 && tShort >= 80 && tLong >= tShort * 1.55 && tLong <= tShort * 2.55)
+            {
+                var manchesterPackets = TryManchesterDecode(pulses, tShort, tLong, tSync, clusterCv, isFsk, fskDeviationKHz);
+                foreach (var mp in manchesterPackets)
+                {
+                    allMatchedInstances.Add(mp);
+                    AddOrIncrementPacket(discoveredPackets, mp);
+                }
+            }
+
+            // 4. Try NRZ / Preamble + Sync-Word Packet Decoding (especially common in 2-FSK / GFSK)
+            if (discoveredPackets.Count == 0)
+            {
+                var nrzPackets = TryFskNrzDecode(pulses, tSync, isFsk, fskDeviationKHz);
+                foreach (var np in nrzPackets)
+                {
+                    allMatchedInstances.Add(np);
+                    AddOrIncrementPacket(discoveredPackets, np);
+                }
+            }
+
+            // 5. Run Universal Blind PWM Decoder if no known signature, Manchester, or NRZ packet matched AND pulses form tight clusters
             if (discoveredPackets.Count == 0 &&
                 tShort >= 120 &&
                 tLong >= tShort * 1.6 &&
@@ -251,8 +277,9 @@ namespace RadioSignal.Protocols
                 var blindPackets = TryBlindPwmDecode(pulses, tShort, tLong, tSync, clusterCv);
                 foreach (var bp in blindPackets)
                 {
-                    allMatchedInstances.Add(bp);
-                    AddOrIncrementPacket(discoveredPackets, bp);
+                    var tagged = TagPacketModulation(bp, isFsk, fskDeviationKHz);
+                    allMatchedInstances.Add(tagged);
+                    AddOrIncrementPacket(discoveredPackets, tagged);
                 }
             }
 
@@ -979,6 +1006,487 @@ namespace RadioSignal.Protocols
 
                     i = Math.Max(i, p - 1);
                 }
+            }
+
+            return results;
+        }
+
+        private static DecodedPacket TagPacketModulation(DecodedPacket pkt, bool isFsk, double fskDevKHz)
+        {
+            if (!isFsk)
+                return pkt;
+
+            string fskProto = pkt.ProtocolName.Contains("FSK", StringComparison.OrdinalIgnoreCase)
+                ? pkt.ProtocolName
+                : $"{pkt.ProtocolName} (2-FSK)";
+
+            string devTag = fskDevKHz > 0 ? $"±{fskDevKHz:F1}kHz" : "2-FSK";
+            string modSummary = pkt.ModulationSummary.StartsWith("PWM", StringComparison.OrdinalIgnoreCase)
+                ? $"2-FSK {pkt.ModulationSummary} [{devTag}]"
+                : $"{pkt.ModulationSummary} [{devTag}]";
+
+            var updatedSymbols = pkt.Symbols.Select(s => s with { ProtocolName = fskProto }).ToArray();
+
+            return new DecodedPacket
+            {
+                Timestamp = pkt.Timestamp,
+                ProtocolName = fskProto,
+                IsKnownSignature = pkt.IsKnownSignature,
+                Binary = pkt.Binary,
+                Hex = pkt.Hex,
+                RawValue = pkt.RawValue,
+                BitCount = pkt.BitCount,
+                MeasuredTeShortUs = pkt.MeasuredTeShortUs,
+                MeasuredTeLongUs = pkt.MeasuredTeLongUs,
+                MeasuredSyncUs = pkt.MeasuredSyncUs,
+                RepeatCount = pkt.RepeatCount,
+                Confidence = pkt.Confidence,
+                ModulationSummary = modSummary,
+                IsFrequencyModulated = true,
+                MeasuredFskDeviationKHz = Math.Round(fskDevKHz, 1),
+                ReplayTimingsUs = pkt.ReplayTimingsUs,
+                Symbols = updatedSymbols,
+                RawIqWindowBytes = pkt.RawIqWindowBytes,
+                CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
+                CaptureSampleRateMHz = pkt.CaptureSampleRateMHz,
+                CaptureSnrDb = pkt.CaptureSnrDb,
+                BurstStartTimeMs = pkt.BurstStartTimeMs,
+                BurstEndTimeMs = pkt.BurstEndTimeMs
+            };
+        }
+
+        private readonly record struct HalfBitSlot(bool IsHigh, double StartMs, double EndMs, double DurationUs);
+
+        /// <summary>
+        /// Decodes Manchester (Bi-Phase) encoded frames where each bit cell (2*Te) contains a mid-bit transition:
+        /// - Bit '1' = (HIGH Te, LOW Te)
+        /// - Bit '0' = (LOW Te, HIGH Te)
+        /// preceded by a Sync gap + Start bit '1' (or preamble).
+        /// Every half-bit pair (s_{2k}, s_{2k+1}) MUST have opposite polarity (s_{2k} != s_{2k+1}).
+        /// </summary>
+        private static List<DecodedPacket> TryManchesterDecode(
+            ReadOnlySpan<PulseSymbol> pulses,
+            double tShort,
+            double tLong,
+            double tSync,
+            double clusterCv,
+            bool isFsk,
+            double fskDevKHz)
+        {
+            var results = new List<DecodedPacket>();
+            int n = pulses.Length;
+            double teUs = (tShort + (tLong * 0.5)) * 0.5;
+            if (teUs < 70 || teUs > 1500)
+                return results;
+
+            double minOneT = teUs * 0.52;
+            double maxOneT = teUs * 1.48;
+            double maxTwoT = teUs * 2.65;
+
+            for (int i = 0; i < n - 4; i++)
+            {
+                if (!pulses[i].IsHigh)
+                    continue;
+
+                bool precededBySync = (i > 0 && !pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= Math.Max(2500.0, teUs * 6.0));
+                if (!precededBySync)
+                    continue;
+
+                double syncUs = pulses[i - 1].DurationUs;
+                var slots = new List<HalfBitSlot>(140);
+                int p = i;
+                bool followedBySync = false;
+
+                while (p < n && slots.Count < 134)
+                {
+                    var pulse = pulses[p];
+                    double dur = pulse.DurationUs;
+
+                    if (!pulse.IsHigh && dur >= Math.Max(2500.0, teUs * 5.0))
+                    {
+                        followedBySync = true;
+                        // If we have an odd number of half-bit slots and the last slot was HIGH,
+                        // the trailing LOW half-bit of the final '1' bit merged into this Sync LOW gap!
+                        if ((slots.Count & 1) == 1 && slots[^1].IsHigh)
+                        {
+                            double halfMs = teUs / 1000.0;
+                            slots.Add(new HalfBitSlot(
+                                IsHigh: false,
+                                StartMs: pulse.StartTimeMs,
+                                EndMs: Math.Min(pulse.EndTimeMs, pulse.StartTimeMs + halfMs),
+                                DurationUs: teUs));
+                        }
+                        break;
+                    }
+
+                    if (dur >= minOneT && dur <= maxOneT)
+                    {
+                        slots.Add(new HalfBitSlot(pulse.IsHigh, pulse.StartTimeMs, pulse.EndTimeMs, dur));
+                        p++;
+                    }
+                    else if (dur > maxOneT && dur <= maxTwoT)
+                    {
+                        double midMs = (pulse.StartTimeMs + pulse.EndTimeMs) * 0.5;
+                        double halfDur = dur * 0.5;
+                        slots.Add(new HalfBitSlot(pulse.IsHigh, pulse.StartTimeMs, midMs, halfDur));
+                        slots.Add(new HalfBitSlot(pulse.IsHigh, midMs, pulse.EndTimeMs, halfDur));
+                        p++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                if (!followedBySync && p >= n && (slots.Count & 1) == 1 && slots[^1].IsHigh)
+                {
+                    double halfMs = teUs / 1000.0;
+                    slots.Add(new HalfBitSlot(false, slots[^1].EndMs, slots[^1].EndMs + halfMs, teUs));
+                    followedBySync = true;
+                }
+
+                int totalPairs = slots.Count / 2;
+                if (!followedBySync || totalPairs < 12)
+                    continue;
+
+                // Validate Manchester bi-phase invariant: every pair (2k, 2k+1) MUST be opposite polarity
+                int validPairs = 0;
+                for (int k = 0; k < totalPairs; k++)
+                {
+                    if (slots[2 * k].IsHigh != slots[2 * k + 1].IsHigh)
+                        validPairs++;
+                    else
+                        break;
+                }
+
+                if (validPairs < 12)
+                    continue;
+
+                // Extract raw bit string (where pair (HIGH, LOW) = '1' and (LOW, HIGH) = '0')
+                var rawBits = new char[validPairs];
+                for (int k = 0; k < validPairs; k++)
+                {
+                    rawBits[k] = slots[2 * k].IsHigh ? '1' : '0';
+                }
+
+                // Check if frame starts with a 1-bit Start Pilot ('1') before a standard 12, 16, 24, 32, or 48-bit payload
+                int dataStartPair = 0;
+                bool hasStartPilot = false;
+                if (rawBits[0] == '1' && ((validPairs - 1) is 12 or 16 or 24 or 32 or 48 or 64))
+                {
+                    dataStartPair = 1;
+                    hasStartPilot = true;
+                }
+
+                int bitCount = Math.Min(64, validPairs - dataStartPair);
+                if (bitCount < 12)
+                    continue;
+
+                string bin = new string(rawBits, dataStartPair, bitCount);
+                ulong val = Convert.ToUInt64(bin, 2);
+                int hexDigits = (bitCount + 3) / 4;
+                string modPrefix = isFsk ? "FSK Manchester" : "Manchester";
+                string protoName = $"{modPrefix} ({bitCount}bit)";
+                string hexStr = $"0x{val.ToString($"X{hexDigits}")}";
+
+                var symbols = new List<DecodedSymbolSpan>(bitCount + 2);
+                if (precededBySync && i > 0)
+                {
+                    var syncPulse = pulses[i - 1];
+                    double syncStartMs = Math.Max(syncPulse.StartTimeMs, pulses[i].StartTimeMs - 2.0);
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Sync,
+                        Label: "SYNC",
+                        BitIndex: -1,
+                        StartTimeMs: syncStartMs,
+                        EndTimeMs: syncPulse.EndTimeMs,
+                        FirstPhaseUs: Math.Round(syncPulse.DurationUs, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: protoName,
+                        PacketHex: hexStr));
+                }
+
+                if (hasStartPilot)
+                {
+                    var p0 = slots[0];
+                    var p1 = slots[1];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Pilot,
+                        Label: "P",
+                        BitIndex: -1,
+                        StartTimeMs: p0.StartMs,
+                        EndTimeMs: p1.EndMs,
+                        FirstPhaseUs: Math.Round(p0.DurationUs, 1),
+                        SecondPhaseUs: Math.Round(p1.DurationUs, 1),
+                        ProtocolName: protoName,
+                        PacketHex: hexStr));
+                }
+
+                for (int bIdx = 0; bIdx < bitCount; bIdx++)
+                {
+                    int pairIdx = dataStartPair + bIdx;
+                    var firstHalf = slots[2 * pairIdx];
+                    var secondHalf = slots[2 * pairIdx + 1];
+                    char bitChar = bin[bIdx];
+
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                        Label: bitChar.ToString(),
+                        BitIndex: bIdx,
+                        StartTimeMs: firstHalf.StartMs,
+                        EndTimeMs: secondHalf.EndMs,
+                        FirstPhaseUs: Math.Round(firstHalf.DurationUs, 1),
+                        SecondPhaseUs: Math.Round(secondHalf.DurationUs, 1),
+                        ProtocolName: protoName,
+                        PacketHex: hexStr));
+                }
+
+                int endPulseIdx = Math.Min(n - 1, Math.Max(i, p - 1));
+                int lastHighIdx = FindLastHighPulseIndex(pulses, i, endPulseIdx);
+                string devInfo = isFsk && fskDevKHz > 0 ? $", ±{fskDevKHz:F1}kHz" : "";
+
+                results.Add(new DecodedPacket
+                {
+                    ProtocolName = protoName,
+                    IsKnownSignature = true,
+                    Binary = bin,
+                    Hex = hexStr,
+                    RawValue = val,
+                    BitCount = bitCount,
+                    MeasuredTeShortUs = Math.Round(teUs, 1),
+                    MeasuredTeLongUs = Math.Round(teUs * 2.0, 1),
+                    MeasuredSyncUs = Math.Round(syncUs, 0),
+                    Confidence = Math.Round(Math.Clamp(0.95 - clusterCv * 0.5, 0.72, 0.98), 2),
+                    ModulationSummary = $"{modPrefix} (Te={teUs:F0}µs, 2Te={teUs * 2:F0}µs{devInfo})",
+                    IsFrequencyModulated = isFsk,
+                    MeasuredFskDeviationKHz = Math.Round(fskDevKHz, 1),
+                    ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                    Symbols = symbols.ToArray(),
+                    BurstStartTimeMs = pulses[i].StartTimeMs,
+                    BurstEndTimeMs = slots[2 * (dataStartPair + bitCount) - 1].EndMs
+                });
+
+                i = Math.Max(i, p - 1);
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// Decodes fixed-baud NRZ FSK/OOK packets preceded by an alternating 101010... preamble (>= 6 transitions)
+        /// and an optional 16-bit Sync Word (e.g. 0x2DD4 or 0xD391).
+        /// </summary>
+        private static List<DecodedPacket> TryFskNrzDecode(
+            ReadOnlySpan<PulseSymbol> pulses,
+            double tSync,
+            bool isFsk,
+            double fskDevKHz)
+        {
+            var results = new List<DecodedPacket>();
+            int n = pulses.Length;
+            if (n < 12)
+                return results;
+
+            for (int i = 0; i < n - 8; i++)
+            {
+                if (!pulses[i].IsHigh)
+                    continue;
+
+                bool precededBySync = (i > 0 && !pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= 2000.0);
+                if (!precededBySync)
+                    continue;
+
+                // Check for at least 6 alternating preamble pulses of approximately equal 1*Tb duration
+                double seedTb = (pulses[i].DurationUs + pulses[i + 1].DurationUs + pulses[i + 2].DurationUs + pulses[i + 3].DurationUs) * 0.25;
+                if (seedTb < 50 || seedTb > 1200)
+                    continue;
+
+                int preamblePulses = 0;
+                double sumPreambleUs = 0;
+                for (int k = i; k < n; k++)
+                {
+                    double d = pulses[k].DurationUs;
+                    if (Math.Abs(d - seedTb) <= seedTb * 0.30)
+                    {
+                        preamblePulses++;
+                        sumPreambleUs += d;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                if (preamblePulses < 6)
+                    continue;
+
+                double tbUs = sumPreambleUs / preamblePulses;
+                double tbMs = tbUs / 1000.0;
+                double syncUs = pulses[i - 1].DurationUs;
+
+                // Decompose all pulses from i onwards into individual NRZ bit cells of width tbUs
+                var nrzBits = new List<(char Bit, double StartMs, double EndMs)>(96);
+                int p = i;
+                bool followedBySync = false;
+
+                while (p < n && nrzBits.Count < 112)
+                {
+                    var pulse = pulses[p];
+                    if (!pulse.IsHigh && pulse.DurationUs >= Math.Max(2500.0, tbUs * 9.0))
+                    {
+                        followedBySync = true;
+                        break;
+                    }
+
+                    int runBits = (int)Math.Round(pulse.DurationUs / tbUs);
+                    if (runBits < 1 || runBits > 8)
+                        break;
+
+                    double expectedDur = runBits * tbUs;
+                    if (Math.Abs(pulse.DurationUs - expectedDur) > tbUs * 0.48)
+                        break;
+
+                    double stepMs = (pulse.EndTimeMs - pulse.StartTimeMs) / runBits;
+                    char bitChar = pulse.IsHigh ? '1' : '0';
+                    for (int b = 0; b < runBits; b++)
+                    {
+                        double bStart = pulse.StartTimeMs + b * stepMs;
+                        double bEnd = (b == runBits - 1) ? pulse.EndTimeMs : (bStart + stepMs);
+                        nrzBits.Add((bitChar, bStart, bEnd));
+                    }
+
+                    p++;
+                }
+
+                if (!followedBySync || nrzBits.Count < preamblePulses + 16)
+                    continue;
+
+                string fullBitStr = new string(nrzBits.Select(b => b.Bit).ToArray());
+
+                // Look for standard 16-bit FSK Sync Word (0x2DD4 = "0010110111010100" or 0xD391 = "1101001110010001")
+                const string sync2DD4 = "0010110111010100";
+                const string syncD391 = "1101001110010001";
+
+                int syncWordIdx = fullBitStr.IndexOf(sync2DD4, Math.Max(0, preamblePulses - 2), StringComparison.Ordinal);
+                string matchedSyncHex = "0x2DD4";
+                if (syncWordIdx < 0)
+                {
+                    syncWordIdx = fullBitStr.IndexOf(syncD391, Math.Max(0, preamblePulses - 2), StringComparison.Ordinal);
+                    matchedSyncHex = "0xD391";
+                }
+
+                int payloadStartIdx;
+                int payloadBitCount;
+                bool hasSyncWord = syncWordIdx >= 0;
+
+                if (hasSyncWord)
+                {
+                    payloadStartIdx = syncWordIdx + 16;
+                    int remainingBits = nrzBits.Count - payloadStartIdx;
+
+                    // If transmitter appended a 1-bit HIGH trailer pulse after a standard 16/24/32/48/64-bit payload, strip the 1-bit trailer
+                    if ((remainingBits - 1) is 16 or 24 or 32 or 48 or 64 && nrzBits[^1].Bit == '1')
+                    {
+                        payloadBitCount = remainingBits - 1;
+                    }
+                    else
+                    {
+                        payloadBitCount = Math.Min(64, remainingBits);
+                    }
+                }
+                else
+                {
+                    payloadStartIdx = preamblePulses;
+                    int remainingBits = nrzBits.Count - payloadStartIdx;
+                    if ((remainingBits - 1) is 16 or 24 or 32 or 48 or 64 && nrzBits[^1].Bit == '1')
+                    {
+                        payloadBitCount = remainingBits - 1;
+                    }
+                    else
+                    {
+                        payloadBitCount = Math.Min(64, remainingBits);
+                    }
+                }
+
+                if (payloadBitCount < 12)
+                    continue;
+
+                string payloadBin = fullBitStr.Substring(payloadStartIdx, payloadBitCount);
+                ulong val = Convert.ToUInt64(payloadBin, 2);
+                int hexDigits = (payloadBitCount + 3) / 4;
+                string modPrefix = isFsk ? "FSK NRZ" : "NRZ Packet";
+                string protoName = $"{modPrefix} ({payloadBitCount}bit)";
+                string hexStr = $"0x{val.ToString($"X{hexDigits}")}";
+                int baudRate = (int)Math.Round(1_000_000.0 / tbUs);
+
+                var symbols = new List<DecodedSymbolSpan>(payloadBitCount + 3);
+                // Mark Preamble span
+                symbols.Add(new DecodedSymbolSpan(
+                    Kind: DecodedSymbolKind.Pilot,
+                    Label: "PRE",
+                    BitIndex: -1,
+                    StartTimeMs: nrzBits[0].StartMs,
+                    EndTimeMs: nrzBits[(hasSyncWord ? syncWordIdx : payloadStartIdx) - 1].EndMs,
+                    FirstPhaseUs: Math.Round((hasSyncWord ? syncWordIdx : payloadStartIdx) * tbUs, 1),
+                    SecondPhaseUs: 0,
+                    ProtocolName: protoName,
+                    PacketHex: hexStr));
+
+                if (hasSyncWord)
+                {
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Sync,
+                        Label: $"SYNC {matchedSyncHex}",
+                        BitIndex: -1,
+                        StartTimeMs: nrzBits[syncWordIdx].StartMs,
+                        EndTimeMs: nrzBits[payloadStartIdx - 1].EndMs,
+                        FirstPhaseUs: Math.Round(16 * tbUs, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: protoName,
+                        PacketHex: hexStr));
+                }
+
+                for (int bIdx = 0; bIdx < payloadBitCount; bIdx++)
+                {
+                    var bitCell = nrzBits[payloadStartIdx + bIdx];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: bitCell.Bit == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                        Label: bitCell.Bit.ToString(),
+                        BitIndex: bIdx,
+                        StartTimeMs: Math.Round(bitCell.StartMs, 4),
+                        EndTimeMs: Math.Round(bitCell.EndMs, 4),
+                        FirstPhaseUs: Math.Round(tbUs, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: protoName,
+                        PacketHex: hexStr));
+                }
+
+                int endPulseIdx = Math.Min(n - 1, Math.Max(i, p - 1));
+                string devInfo = isFsk && fskDevKHz > 0 ? $", ±{fskDevKHz:F1}kHz" : "";
+                string syncInfo = hasSyncWord ? $", Sync={matchedSyncHex}" : "";
+
+                results.Add(new DecodedPacket
+                {
+                    ProtocolName = protoName,
+                    IsKnownSignature = hasSyncWord,
+                    Binary = payloadBin,
+                    Hex = hexStr,
+                    RawValue = val,
+                    BitCount = payloadBitCount,
+                    MeasuredTeShortUs = Math.Round(tbUs, 1),
+                    MeasuredTeLongUs = Math.Round(tbUs, 1),
+                    MeasuredSyncUs = Math.Round(syncUs, 0),
+                    Confidence = hasSyncWord ? 0.97 : 0.86,
+                    ModulationSummary = $"{modPrefix} ({baudRate} bps, Tb={tbUs:F0}µs{syncInfo}{devInfo})",
+                    IsFrequencyModulated = isFsk,
+                    MeasuredFskDeviationKHz = Math.Round(fskDevKHz, 1),
+                    ReplayTimingsUs = BuildReplayTimings(pulses, i, endPulseIdx),
+                    Symbols = symbols.ToArray(),
+                    BurstStartTimeMs = pulses[i].StartTimeMs,
+                    BurstEndTimeMs = nrzBits[payloadStartIdx + payloadBitCount - 1].EndMs
+                });
+
+                i = Math.Max(i, p - 1);
             }
 
             return results;

@@ -129,5 +129,122 @@ namespace RadioSignal
                 }
             }
         }
+
+        private static string GetBinaryStringFromUInt64(ulong data, int bitLength)
+        {
+            var chars = new char[bitLength];
+            for (int i = 0; i < bitLength; i++)
+            {
+                int shift = bitLength - 1 - i;
+                chars[i] = ((data >> shift) & 1UL) != 0 ? '1' : '0';
+            }
+            return new string(chars);
+        }
+
+        /// <summary>
+        /// Converts a payload into a Manchester (Bi-Phase) pulse sequence with a 1-bit Start Pilot ('1') and merged adjacent half-bits.
+        /// Returns alternating [OFF_us, ON_us, OFF_us, ON_us...].
+        /// </summary>
+        public static IEnumerable<int> GenerateManchesterTimings(ulong data, int bitLength = 24, int teUs = 250)
+        {
+            bitLength = Math.Clamp(bitLength, 8, 64);
+            string binary = GetBinaryStringFromUInt64(data, bitLength);
+
+            var timings = new List<int>(bitLength * 2 + 4);
+            bool lastIsOn = false;
+
+            void AppendSegment(bool isOn, int durUs)
+            {
+                if (timings.Count == 0)
+                {
+                    if (isOn)
+                    {
+                        timings.Add(8000); // Ensure index 0 is OFF
+                    }
+                    timings.Add(durUs);
+                    lastIsOn = isOn;
+                }
+                else if (lastIsOn == isOn)
+                {
+                    timings[^1] += durUs;
+                }
+                else
+                {
+                    timings.Add(durUs);
+                    lastIsOn = isOn;
+                }
+            }
+
+            // 8,000 us Sync gap (OFF/Space)
+            AppendSegment(false, 8000);
+
+            // 1-bit Start Pilot ('1' = HIGH Te, LOW Te)
+            AppendSegment(true, teUs);
+            AppendSegment(false, teUs);
+
+            foreach (char bit in binary)
+            {
+                if (bit == '1')
+                {
+                    AppendSegment(true, teUs);
+                    AppendSegment(false, teUs);
+                }
+                else
+                {
+                    AppendSegment(false, teUs);
+                    AppendSegment(true, teUs);
+                }
+            }
+
+            return timings;
+        }
+
+        /// <summary>
+        /// Converts a payload into a fixed-baud NRZ packet preceded by an 8-bit 0xAA (10101010) preamble and 16-bit 0x2DD4 sync word.
+        /// Returns alternating [OFF_us, ON_us, OFF_us, ON_us...].
+        /// </summary>
+        public static IEnumerable<int> GenerateFskNrzPacketTimings(
+            ulong data,
+            int bitLength = 32,
+            int tbUs = 200,
+            ushort syncWord = 0x2DD4)
+        {
+            bitLength = Math.Clamp(bitLength, 8, 64);
+            string syncBin = GetBinaryStringFromUInt64(syncWord, 16);
+            string payloadBin = GetBinaryStringFromUInt64(data, bitLength);
+            string fullBits = "10101010" + syncBin + payloadBin + "1"; // 1-bit HIGH trailer bounds trailing 0s
+
+            var timings = new List<int>(fullBits.Length + 4);
+            bool lastIsOn = false;
+
+            void AppendBit(bool isOn, int durUs)
+            {
+                if (timings.Count == 0)
+                {
+                    if (isOn) timings.Add(8000);
+                    timings.Add(durUs);
+                    lastIsOn = isOn;
+                }
+                else if (lastIsOn == isOn)
+                {
+                    timings[^1] += durUs;
+                }
+                else
+                {
+                    timings.Add(durUs);
+                    lastIsOn = isOn;
+                }
+            }
+
+            // 8,000 us inter-packet gap
+            AppendBit(false, 8000);
+
+            foreach (char c in fullBits)
+            {
+                AppendBit(c == '1', tbUs);
+            }
+
+            return timings;
+        }
     }
 }
