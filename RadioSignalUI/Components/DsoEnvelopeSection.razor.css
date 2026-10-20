@@ -1,5 +1,5 @@
 .dso-envelope-panel {
-    min-height: 280px;
+    min-height: var(--dso-envelope-min-height, 230px);
     margin-bottom: 0;
     background: #161f2c;
     border: 1px solid #243044;
@@ -8,6 +8,10 @@
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
+}
+
+.dso-envelope-panel.dso-envelope-expanded {
+    min-height: var(--dso-envelope-min-height, 280px);
 }
 
 .dso-panel-title {

@@ -2,6 +2,7 @@
 // Provides pixel-perfect 2D Box Zoom, Smooth Wheel Zoom, Drag Panning & Synchronized Scrubbers
 (function () {
     const instances = new Map();
+    const activeHorizontalSplitters = {};
 
     function formatNumber(val, decimals = 3) {
         if (val === null || val === undefined || isNaN(val)) return '';
@@ -2450,10 +2451,27 @@
             }
 
             function setHeight(h) {
-                const clamped = Math.max(opt.minHeight, Math.min(opt.maxHeight, Math.round(h)));
+                // Dynamically ensure the logic slicer (envelope) pane never drops below its minimum height
+                let effectiveMax = opt.maxHeight;
+                const envPanel = document.querySelector('.dso-envelope-panel');
+                const isSnapFit = document.querySelector('.dso-workbench.dso-snap-fit') !== null;
+
+                if (isSnapFit && envPanel) {
+                    const envMinHVar = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--dso-envelope-min-height').trim(), 10);
+                    const envMinH = (!isNaN(envMinHVar) && envMinHVar > 0) ? envMinHVar : 200;
+                    const currentEnvH = envPanel.getBoundingClientRect().height;
+                    const currentH = getCurrentHeight();
+                    const maxAllowedIncrease = Math.max(0, currentEnvH - envMinH);
+                    effectiveMax = Math.min(opt.maxHeight, currentH + maxAllowedIncrease);
+                }
+
+                const clamped = Math.max(opt.minHeight, Math.min(effectiveMax, Math.round(h)));
                 document.documentElement.style.setProperty(opt.cssVarName, `${clamped}px`);
                 if (dotNetHelper) {
-                    dotNetHelper.invokeMethodAsync('OnSplitterHeightChanged', opt.cssVarName, clamped);
+                    try {
+                        const p = dotNetHelper.invokeMethodAsync('OnSplitterHeightChanged', opt.cssVarName, clamped);
+                        if (p && p.catch) p.catch(() => {});
+                    } catch { }
                 }
                 return clamped;
             }
@@ -2492,17 +2510,41 @@
             splitterEl.addEventListener('pointerdown', onPointerDown);
             splitterEl.addEventListener('dblclick', onDblClick);
 
-            return {
+            const instance = {
                 setHeight: function (h) {
-                    setHeight(h);
+                    return setHeight(h);
+                },
+                setDefaultHeight: function (h) {
+                    opt.defaultHeight = h;
                 },
                 dispose: function () {
+                    delete activeHorizontalSplitters[opt.cssVarName];
                     splitterEl.removeEventListener('pointerdown', onPointerDown);
                     splitterEl.removeEventListener('dblclick', onDblClick);
                     window.removeEventListener('pointermove', onPointerMove);
                     window.removeEventListener('pointerup', onPointerUp);
                 }
             };
+
+            activeHorizontalSplitters[opt.cssVarName] = instance;
+            return instance;
+        },
+
+        adjustSplittersForBitAnnotations: function (opts) {
+            if (!opts) return;
+            const showBits = !!opts.showBits;
+            const targetDecoderH = opts.decoderHeight || (showBits ? 210 : 260);
+            const targetEnvMinH = opts.envelopeMinHeight || (showBits ? 250 : 200);
+
+            document.documentElement.style.setProperty('--dso-envelope-min-height', `${targetEnvMinH}px`);
+            document.documentElement.style.setProperty('--dso-decoder-bottom-height', `${targetDecoderH}px`);
+
+            if (activeHorizontalSplitters['--dso-decoder-bottom-height']) {
+                activeHorizontalSplitters['--dso-decoder-bottom-height'].setDefaultHeight(targetDecoderH);
+            }
+
+            // Notify resize so canvas charts and snap detection update smoothly
+            window.dispatchEvent(new Event('resize'));
         },
 
         initRightSidebarSplitter: function (splitterEl, options, dotNetHelper) {
@@ -2610,12 +2652,14 @@
 
                 const decoderCol = workbenchEl.querySelector('.dso-decoder-column');
                 const isDecoderCollapsed = decoderCol ? (decoderCol.classList.contains('dso-decoder-column-collapsed') || workbenchEl.querySelector('.dso-decoder-collapsed-bar') !== null) : false;
-                const decoderH = isDecoderCollapsed ? 42 : 200;
+                const currentDecoderVar = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--dso-decoder-bottom-height').trim(), 10);
+                const decoderH = isDecoderCollapsed ? 42 : ((!isNaN(currentDecoderVar) && currentDecoderVar > 0) ? currentDecoderVar : 200);
 
                 const scrubberSec = workbenchEl.querySelector('.dso-timeline-scrubber-section');
                 const scrubberH = scrubberSec ? scrubberSec.getBoundingClientRect().height + 8 : 0;
 
-                const minEnvelopeH = 200;
+                const envMinHVar = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--dso-envelope-min-height').trim(), 10);
+                const minEnvelopeH = (!isNaN(envMinHVar) && envMinHVar > 0) ? envMinHVar : 200;
                 const topbarMargin = 12; // gap between topbar and frontend row
                 const splittersAndGaps = 20; // 10px per active horizontal splitter
 

@@ -102,7 +102,7 @@
         flex: 1 1 0%;
         display: flex;
         flex-direction: column;
-        min-height: 290px;
+        min-height: var(--dso-envelope-min-height, 250px);
         margin-bottom: 0;
     }
 
@@ -403,7 +403,7 @@
 
 .dso-workbench.dso-snap-fit .dso-workspace-body.dso-dock-bottom ::deep .dso-envelope-panel {
     flex: 1 1 0%;
-    min-height: 200px;
+    min-height: var(--dso-envelope-min-height, 200px);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -444,7 +444,7 @@
     display: flex;
     flex-direction: column;
     transition: all 0.2s ease;
-    min-height: 290px;
+    min-height: var(--dso-envelope-min-height, 230px);
 }
 
 /* Floating Toast Notification Popup */

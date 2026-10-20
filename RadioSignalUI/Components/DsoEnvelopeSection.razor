@@ -7,7 +7,7 @@
 @inject ToastService ToastService
 
 <!-- Row 2: Synchronized Oscilloscope Burst Window + Digital Slicer Overlay -->
-<div class="dso-panel dso-envelope-panel">
+<div class="dso-panel dso-envelope-panel @(ShowBitAnnotations && !ShowFullCaptureOverview ? "dso-envelope-expanded" : "")">
     <div class="dso-panel-title">
         <div>
             <span>RF Envelope &amp; Logic Slicer</span>
@@ -25,7 +25,7 @@
                 <InputCheckbox @bind-Value="_showDigitalOverlay" /> Digital Slicer
             </label>
             <label class="me-2" style="font-size: 0.78rem; color: #34d399; cursor: pointer;" title="Display decoded protocol bits (0/1), SYNC/PILOT framing, hex nibbles, and pulse durations on the chart">
-                <InputCheckbox @bind-Value="_showBitAnnotations" /> Decoded Bits
+                <InputCheckbox Value="ShowBitAnnotations" ValueChanged="HandleBitAnnotationsChanged" ValueExpression="() => ShowBitAnnotations" /> Decoded Bits
             </label>
             <button class="btn btn-sm @(!ShowFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 15 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(15)">15 ms</button>
             <button class="btn btn-sm @(!ShowFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 30 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
@@ -42,7 +42,7 @@
                  Pulses="@(CurrentFrame?.Slicer.Pulses)"
                  DecodedSymbols="@(CurrentFrame?.Analysis.AllSymbols)"
                  DecodedPacketSpans="@(CurrentFrame?.Analysis.PacketSpans)"
-                 ShowProtocolAnnotations="@(_showBitAnnotations && !ShowFullCaptureOverview)"
+                 ShowProtocolAnnotations="@(ShowBitAnnotations && !ShowFullCaptureOverview)"
                  EnableDecoderTools="true"
                  NominalTeUs="@(CurrentFrame?.Analysis.ShortPulseMeanUs ?? 0)"
                  NominalBitPeriodUs="@((CurrentFrame != null && CurrentFrame.Analysis.ShortPulseMeanUs > 0 && CurrentFrame.Analysis.LongPulseMeanUs > 0) ? (CurrentFrame.Analysis.ShortPulseMeanUs + CurrentFrame.Analysis.LongPulseMeanUs) : 0)"
@@ -50,7 +50,7 @@
                  Title="@(ShowFullCaptureOverview ? "Full Capture Envelope (dB vs ms)" : "Locked Burst Envelope (dB vs ms)")"
                  Subtitle="Drag trigger lines to re-slice, or use Cursors / Bit Ruler / Annotate tools in toolbar"
                  FillParent="@(DockDecoderRight || CanSnapToFit)"
-                 HeightPx="270"
+                 HeightPx="@(ShowBitAnnotations && !ShowFullCaptureOverview ? 270 : 220)"
                  MinY="0"
                  MaxY="70"
                  ShowTriggerLines="true"
@@ -77,10 +77,24 @@
     public EventCallback<bool> ShowFullCaptureOverviewChanged { get; set; }
 
     [Parameter]
+    public bool ShowBitAnnotations { get; set; } = true;
+
+    [Parameter]
+    public EventCallback<bool> ShowBitAnnotationsChanged { get; set; }
+
+    [Parameter]
     public EventCallback OnDspParameterChanged { get; set; }
 
     private bool _showDigitalOverlay = true;
-    private bool _showBitAnnotations = true;
+
+    private async Task HandleBitAnnotationsChanged(bool val)
+    {
+        ShowBitAnnotations = val;
+        if (ShowBitAnnotationsChanged.HasDelegate)
+        {
+            await ShowBitAnnotationsChanged.InvokeAsync(val);
+        }
+    }
 
     private ChartData[] GetActiveTimeDomainEnvelope()
     {

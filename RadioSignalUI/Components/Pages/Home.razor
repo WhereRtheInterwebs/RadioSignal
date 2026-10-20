@@ -93,7 +93,10 @@
             <DsoEnvelopeSection CurrentFrame="@_currentFrame"
                                 DockDecoderRight="@_dockDecoderRight"
                                 CanSnapToFit="@_canSnapToFit"
-                                @bind-ShowFullCaptureOverview="_showFullCaptureOverview"
+                                ShowBitAnnotations="@_showBitAnnotations"
+                                ShowBitAnnotationsChanged="OnShowBitAnnotationsChanged"
+                                ShowFullCaptureOverview="@_showFullCaptureOverview"
+                                ShowFullCaptureOverviewChanged="OnShowFullCaptureOverviewChanged"
                                 OnDspParameterChanged="OnDspParameterChanged" />
         </div>
 
@@ -186,6 +189,48 @@
     private bool _isStreaming = false;
     private bool _autoFreezeOnDecode = true;
     private bool _showFullCaptureOverview = false;
+    private bool _showBitAnnotations = true;
+
+    private bool AreBitsShowing() => _showBitAnnotations && !_showFullCaptureOverview;
+
+    private async Task OnShowBitAnnotationsChanged(bool showBits)
+    {
+        _showBitAnnotations = showBits;
+        await UpdateSplittersForBitAnnotationsAsync(AreBitsShowing());
+    }
+
+    private async Task OnShowFullCaptureOverviewChanged(bool fullCapture)
+    {
+        _showFullCaptureOverview = fullCapture;
+        await UpdateSplittersForBitAnnotationsAsync(AreBitsShowing());
+    }
+
+    private async Task UpdateSplittersForBitAnnotationsAsync(bool showBits)
+    {
+        int targetDecoderHeight = showBits ? 210 : 260;
+        int targetEnvelopeMinHeight = showBits ? 250 : 200;
+
+        try
+        {
+            await JS.InvokeVoidAsync("signalChartZoom.adjustSplittersForBitAnnotations", new
+            {
+                showBits = showBits,
+                decoderHeight = targetDecoderHeight,
+                envelopeMinHeight = targetEnvelopeMinHeight,
+                deltaY = showBits ? -50 : 50
+            });
+        }
+        catch { }
+
+        await RecheckSnapFitAsync();
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void OnSplitterHeightChanged(string varName, int height)
+    {
+        // Invoked from JS horizontal splitters
+    }
 
     private CaptureRecordingMode _recordingMode = CaptureRecordingMode.FullRaw;
     private bool _isReplaying = false;
@@ -1180,13 +1225,14 @@
         {
             try
             {
+                int defaultDecoderH = AreBitsShowing() ? 210 : 260;
                 _splitterH2Js = await JS.InvokeAsync<IJSObjectReference>(
                     "signalChartZoom.initHorizontalSplitter",
                     _splitterH2Ref,
                     new
                     {
                         cssVarName = "--dso-decoder-bottom-height",
-                        defaultHeight = 260,
+                        defaultHeight = defaultDecoderH,
                         minHeight = 200,
                         maxHeight = 600,
                         isBottomTarget = true
