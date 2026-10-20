@@ -190,7 +190,7 @@ body:has(.dso-snap-fit) {
 }
 
 .dso-input {
-    background: #0f172a;
+    background: #090d14;
     border: 1px solid #334155;
     color: #f8fafc;
     border-radius: 4px;
@@ -201,7 +201,7 @@ body:has(.dso-snap-fit) {
 }
 
 .dso-input-wide {
-    background: #0f172a;
+    background: #090d14;
     border: 1px solid #334155;
     color: #f8fafc;
     border-radius: 4px;
@@ -209,6 +209,30 @@ body:has(.dso-snap-fit) {
     flex: 1;
     min-width: 140px;
     font-size: 0.83rem;
+}
+
+.dso-bare-input {
+    width: 100% !important;
+    min-width: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    color: #f8fafc !important;
+    font-size: 0.8rem !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace !important;
+}
+
+.dso-bare-input:focus {
+    outline: none !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+.dso-bare-input:disabled {
+    color: #64748b !important;
 }
 
 /* Shared Utility Classes */

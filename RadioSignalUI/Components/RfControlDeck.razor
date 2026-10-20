@@ -38,60 +38,137 @@
                 <span class="dso-mono" style="font-size: 0.75rem; color: #94a3b8;">@Freq.ToString("F2") MHz</span>
             </div>
 
-            <div class="dso-form-row @(IsCollapsed ? "mb-0" : "")">
-                <label>Center (MHz):</label>
-                <InputNumber @bind-Value="FreqInput" min="@MinCenterFreqMHz" max="@MaxCenterFreqMHz" step="0.1" class="dso-input" />
-                <label style="min-width: 85px;">Rate (MSPS):</label>
-                <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnSampRateChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-input" />
-                <button class="btn btn-sm btn-primary" @onclick="ApplyRfSettings">Apply</button>
-            </div>
-
-            @if (!IsCollapsed)
+            @if (IsCollapsed)
             {
-                <div class="dso-form-row">
-                    <label>LNA / VGA (dB):</label>
-                    <InputNumber @bind-Value="LnaGainInput" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="8" class="dso-input" />
-                    <InputNumber @bind-Value="VgaGainInput" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="2" class="dso-input" />
-                    <label style="min-width: 55px;">TX dB:</label>
-                    <InputNumber @bind-Value="TxPowerInput" min="@MinTxPowerDb" max="@MaxTxPowerDb" step="1" class="dso-input" style="width: 65px;" />
-                </div>
-
-                <hr style="border-color: #293548; margin: 0.5rem 0;" />
-
-                <div class="dso-form-row">
-                    <label>Signal Gen:</label>
-                    <select class="dso-input" style="width: auto; min-width: 120px; flex: 1;" @bind="_selectedGeneratorProtocol" @bind:after="OnGeneratorProtocolChanged">
-                        <option value="CAME">CAME (12-bit)</option>
-                        <option value="Princeton">Princeton (24b)</option>
-                        <option value="NiceFlo">Nice FLO (12b)</option>
-                        <option value="EV1527">EV1527 (24b)</option>
-                        <option value="FSK_Manchester">2-FSK Manchester (24b)</option>
-                        <option value="FSK_NRZ">2-FSK NRZ + Sync (32b)</option>
-                        <option value="FSK_CAME">2-FSK CAME (12b)</option>
-                    </select>
-                    <input type="text" @bind="_generatorCodeInput" class="dso-input" style="width: 90px;" placeholder="@SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedGeneratorProtocol)" />
-                    <button class="btn btn-sm btn-danger d-inline-flex align-items-center gap-1"
-                            @onclick="TransmitSignalOnly"
-                            disabled="@(!radio.IsHardwareConnected)"
-                            title="@(radio.IsHardwareConnected ? "Transmit code over the air via connected HackRF" : "TX disabled: HackRF hardware not connected (simulation mode)")">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
-                        <span>TX Only</span>
-                    </button>
-                    <button class="btn btn-sm btn-success d-inline-flex align-items-center gap-1"
-                            @onclick="InjectSignalOnly"
-                            title="Synthesize and inject the configured protocol code directly into the DSO oscilloscope pipeline">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/><path d="M6.271 5.055a.5.5 0 0 1 .52.038l3.5 2.5a.5.5 0 0 1 0 .814l-3.5 2.5A.5.5 0 0 1 6 10.5v-5a.5.5 0 0 1 .271-.445"/></svg>
-                        <span>Inject DSO</span>
-                    </button>
-                </div>
-
                 <div class="dso-form-row mb-0">
-                    <label>Sim Offset (kHz):</label>
-                    <InputNumber @bind-Value="SimOffsetInput" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" />
-                    <label style="min-width: 75px;">Sim Noise:</label>
-                    <InputNumber @bind-Value="SimNoiseInput" min="@MinSimNoise" max="@MaxSimNoise" step="0.5" class="dso-input" style="width: 70px;" />
-                    <label style="min-width: 70px;" title="FSK deviation (±kHz) used for 2-FSK generator protocols">FSK ±kHz:</label>
-                    <InputNumber @bind-Value="SimFskDevInput" min="1" max="500" step="1" class="dso-input" style="width: 65px;" />
+                    <div class="d-flex align-items-center gap-1 flex-fill">
+                        <span class="dso-cell-label">Center:</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="FreqInput" @bind-Value:after="OnRfParamChanged" min="@MinCenterFreqMHz" max="@MaxCenterFreqMHz" step="0.1" class="dso-bare-input" />
+                            <span class="dso-unit-tag">MHz</span>
+                        </div>
+                    </div>
+                    <div class="d-flex align-items-center gap-1 flex-fill">
+                        <span class="dso-cell-label">Rate:</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnRfParamChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-bare-input" />
+                            <span class="dso-unit-tag">MSPS</span>
+                        </div>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <!-- Row 1: RF Hardware Tuning (4 Columns) -->
+                <div class="dso-grid-4">
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="RF Center Tuning Frequency">Center Freq</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="FreqInput" @bind-Value:after="OnRfParamChanged" min="@MinCenterFreqMHz" max="@MaxCenterFreqMHz" step="0.1" class="dso-bare-input" />
+                            <span class="dso-unit-tag">MHz</span>
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="HackRF Hardware Sample Rate">Sample Rate</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnRfParamChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-bare-input" />
+                            <span class="dso-unit-tag">MSPS</span>
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Low-Noise Amplifier Gain (0 to 40 dB, 8 dB steps)">LNA Gain</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="LnaGainInput" @bind-Value:after="OnRfParamChanged" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="8" class="dso-bare-input" />
+                            <span class="dso-unit-tag">dB</span>
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Variable Gain Amplifier Baseband Gain (0 to 62 dB, 2 dB steps)">VGA Gain</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="VgaGainInput" @bind-Value:after="OnRfParamChanged" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="2" class="dso-bare-input" />
+                            <span class="dso-unit-tag">dB</span>
+                        </div>
+                    </div>
+                </div>
+
+                <hr class="dso-panel-divider" />
+
+                <!-- Row 2: Signal Generator & Simulation Parameters (4 Columns) -->
+                <div class="dso-grid-4">
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Synthetic protocol encoder preset">Protocol</span>
+                        <select class="dso-select-box" @bind="_selectedGeneratorProtocol" @bind:after="OnGeneratorProtocolChanged">
+                            <option value="CAME">CAME (12-bit)</option>
+                            <option value="Princeton">Princeton (24b)</option>
+                            <option value="NiceFlo">Nice FLO (12b)</option>
+                            <option value="EV1527">EV1527 (24b)</option>
+                            <option value="FSK_Manchester">2-FSK Manchester (24b)</option>
+                            <option value="FSK_NRZ">2-FSK NRZ + Sync (32b)</option>
+                            <option value="FSK_CAME">2-FSK CAME (12b)</option>
+                        </select>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Hexadecimal or binary code payload for protocol generator">Code / Value</span>
+                        <div class="dso-input-box">
+                            <input type="text" @bind="_generatorCodeInput" class="dso-bare-input" placeholder="@SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedGeneratorProtocol)" />
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Simulation carrier frequency offset from center">Sim Offset</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="SimOffsetInput" @bind-Value:after="HandleDspParamChange" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-bare-input" />
+                            <span class="dso-unit-tag">kHz</span>
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="FSK frequency deviation (±kHz) for 2-FSK protocols">FSK Dev</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="SimFskDevInput" @bind-Value:after="HandleDspParamChange" min="1" max="500" step="1" class="dso-bare-input" />
+                            <span class="dso-unit-tag">&plusmn;k</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Row 3: Auxiliary TX / Noise (Left) & Generator Actions (Right) -->
+                <div class="dso-form-row mt-2 mb-0 justify-content-between align-items-center flex-wrap gap-2">
+                    <div class="d-flex align-items-center gap-2">
+                        <div class="d-flex align-items-center gap-1">
+                            <span class="dso-cell-label" style="margin-bottom: 0;" title="Transmitter power gain (0 to 47 dB)">TX:</span>
+                            <div class="dso-input-box" style="width: 65px; height: 26px; padding: 0 0.4rem;">
+                                <InputNumber @bind-Value="TxPowerInput" @bind-Value:after="OnRfParamChanged" min="@MinTxPowerDb" max="@MaxTxPowerDb" step="1" class="dso-bare-input" />
+                                <span class="dso-unit-tag">dB</span>
+                            </div>
+                        </div>
+                        <div class="d-flex align-items-center gap-1 ms-1">
+                            <span class="dso-cell-label" style="margin-bottom: 0;" title="Gaussian noise standard deviation added to simulated bursts">Noise:</span>
+                            <div class="dso-input-box" style="width: 62px; height: 26px; padding: 0 0.4rem;">
+                                <InputNumber @bind-Value="SimNoiseInput" @bind-Value:after="HandleDspParamChange" min="@MinSimNoise" max="@MaxSimNoise" step="0.5" class="dso-bare-input" />
+                                <span class="dso-unit-tag">&sigma;</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="d-flex align-items-center gap-2 ms-auto">
+                        <button class="dso-btn-tx"
+                                @onclick="TransmitSignalOnly"
+                                disabled="@(!radio.IsHardwareConnected)"
+                                title="@(radio.IsHardwareConnected ? "Transmit code over the air via connected HackRF" : "TX disabled: HackRF hardware not connected (simulation mode)")">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                            <span>TX Only</span>
+                        </button>
+                        <button class="dso-btn-stream"
+                                @onclick="InjectSignalOnly"
+                                title="Synthesize and inject the configured protocol code directly into the DSO oscilloscope pipeline">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/><path d="M6.271 5.055a.5.5 0 0 1 .52.038l3.5 2.5a.5.5 0 0 1 0 .814l-3.5 2.5A.5.5 0 0 1 6 10.5v-5a.5.5 0 0 1 .271-.445"/></svg>
+                            <span>Inject DSO</span>
+                        </button>
+                    </div>
                 </div>
             }
         </div>
@@ -99,87 +176,133 @@
         <!-- Panel 2: Anti-Aliased FIR Decimator & Oscilloscope Trigger -->
         <div class="dso-panel">
             <div class="dso-panel-title">
-                <span>2. Channel Filter, Decimator &amp; Trigger</span>
-                <div class="d-flex gap-1">
-                    @if (!IsCollapsed)
-                    {
-                        @if (radio.LastTriggeredRawBuffer.Length > 0)
-                        {
-                            <button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.72rem;" @onclick="() => OnRestoreLastTriggered.InvokeAsync()" title="Load the last triggered burst back onto the oscilloscope">
-                                Last Burst
-                            </button>
-                        }
-                        <button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.72rem;" @onclick="() => OnReprocessFrozen.InvokeAsync()" disabled="@(radio.RawBuffer.Length == 0)" title="Process current window through the DSP and decoder pipeline">
-                            &#x21bb; Process Current Window
-                        </button>
-                    }
+                <span>2. Channel Filter &amp; Decimator</span>
+                <div class="dso-rate-chip" title="Effective decimated sample rate and time resolution">
+                    <span class="dso-rate-val">@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS</span>
+                    <span class="dso-rate-res">(@radio.DsoSettings.SampleResolutionUs µs)</span>
                 </div>
             </div>
 
             @if (!IsCollapsed)
             {
-                <div class="dso-form-row">
-                    <label>
-                        <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="HandleDspParamChange" /> Narrow FIR (kHz):
-                    </label>
-                    <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="HandleDspParamChange" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
-                    <label style="min-width: 75px;">Offset (kHz):</label>
-                    <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="HandleDspParamChange" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                <!-- Row 1: Channel Filter & Decimation in 4 columns -->
+                <div class="dso-grid-4">
+                    <div class="dso-col-cell">
+                        <label class="dso-cell-label" title="Enable narrowband FIR bandpass channel filter">
+                            <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="HandleDspParamChange" />
+                            <span>Narrow FIR</span>
+                        </label>
+                        <div class="dso-input-box @(!radio.DsoSettings.EnableNarrowbandFirFilter ? "is-disabled" : "")">
+                            <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="HandleDspParamChange" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-bare-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                            <span class="dso-unit-tag">kHz</span>
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Frequency offset from center frequency">FIR Offset</span>
+                        <div class="dso-input-box @(!radio.DsoSettings.EnableNarrowbandFirFilter ? "is-disabled" : "")">
+                            <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="HandleDspParamChange" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-bare-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                            <span class="dso-unit-tag">kHz</span>
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Decimation downsampling factor M">Decimate (M)</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="DecimationInput" @bind-Value:after="HandleDspParamChange" min="@MinDecimation" max="@MaxDecimation" step="1" class="dso-bare-input" />
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Sample time resolution after decimation">Resolution</span>
+                        <div class="dso-res-pill" title="Time elapsed per decimated sample">
+                            <span>@radio.DsoSettings.SampleResolutionUs µs/smp</span>
+                        </div>
+                    </div>
                 </div>
 
-                <div class="dso-form-row">
-                    <label>Decimate (M):</label>
-                    <InputNumber @bind-Value="DecimationInput" @bind-Value:after="HandleDspParamChange" min="@MinDecimation" max="@MaxDecimation" step="1" class="dso-input" />
-                    <span class="text-secondary" style="font-size: 0.78rem;">
-                        &rarr; @radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs/sample)
-                    </span>
-                </div>
+                <hr class="dso-panel-divider" />
 
-                <div class="dso-form-row">
-                    <label>Demod:</label>
-                    <select class="dso-input" style="width: 130px;" @bind="radio.DsoSettings.DemodulationMode" @bind:after="HandleDspParamChange" title="Auto tries AM/OOK first, then falls back to the FM discriminator / FSK slicer">
-                        <option value="@DemodulationMode.Auto">Auto (AM+FM)</option>
-                        <option value="@DemodulationMode.AmOok">AM / OOK (dB)</option>
-                        <option value="@DemodulationMode.FmFsk">FM / FSK (kHz)</option>
-                    </select>
-                    <label style="min-width: auto;" title="Swap mark/space (higher frequency = logic 0)">
-                        <InputCheckbox @bind-Value="radio.DsoSettings.InvertFskPolarity" @bind-Value:after="HandleDspParamChange" /> Inv FSK
-                    </label>
-                </div>
+                <!-- Row 2: Demod, Trigger Mode, Threshold, Hysteresis in 4 columns -->
+                <div class="dso-grid-4">
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Demodulation mode: AM/OOK envelope, FM/FSK frequency discriminator, or Auto">Demod</span>
+                        <select class="dso-select-box" @bind="radio.DsoSettings.DemodulationMode" @bind:after="HandleDspParamChange" title="Auto tries AM/OOK first, then falls back to the FM discriminator / FSK slicer">
+                            <option value="@DemodulationMode.Auto">Auto (AM+FM)</option>
+                            <option value="@DemodulationMode.AmOok">AM / OOK</option>
+                            <option value="@DemodulationMode.FmFsk">FM / FSK</option>
+                        </select>
+                    </div>
 
-                <div class="dso-form-row">
-                    <label>Trigger Mode:</label>
-                    <select class="dso-input" style="width: 110px;" @bind="radio.DsoSettings.TriggerMode">
-                        <option value="@TriggerMode.Auto">Auto (Live)</option>
-                        <option value="@TriggerMode.Normal">Normal (Hold)</option>
-                        <option value="@TriggerMode.Single">Single Shot</option>
-                    </select>
-                    <label style="min-width: 80px;">
-                        <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="HandleDspParamChange" /> Manual @(IsFmMode ? "kHz" : "dB"):
-                    </label>
-                    <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="HandleDspParamChange" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-input" style="width: 65px;" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
-                </div>
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Oscilloscope sweep trigger mode">Trigger Mode</span>
+                        <select class="dso-select-box" @bind="radio.DsoSettings.TriggerMode">
+                            <option value="@TriggerMode.Auto">Auto</option>
+                            <option value="@TriggerMode.Normal">Normal</option>
+                            <option value="@TriggerMode.Single">Single</option>
+                        </select>
+                    </div>
 
-                <div class="dso-form-row">
-                    <label>Hysteresis (@(IsFmMode ? "kHz" : "dB")):</label>
-                    <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="HandleDspParamChange" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-input" />
-                    <label style="min-width: 85px;">Glitch (µs):</label>
-                    <InputNumber @bind-Value="GlitchInput" @bind-Value:after="HandleDspParamChange" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-input" />
+                    <div class="dso-col-cell">
+                        <label class="dso-cell-label" title="Manual slicing threshold override">
+                            <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="HandleDspParamChange" />
+                            <span>Manual Trig</span>
+                        </label>
+                        <div class="dso-input-box @(!radio.DsoSettings.UseManualTrigger ? "is-disabled" : "")">
+                            <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="HandleDspParamChange" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-bare-input" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
+                            <span class="dso-unit-tag">@(IsFmMode ? "kHz" : "dB")</span>
+                        </div>
+                    </div>
+
+                    <div class="dso-col-cell">
+                        <span class="dso-cell-label" title="Logic slicer hysteresis margin to prevent noise chatter">Hysteresis</span>
+                        <div class="dso-input-box">
+                            <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="HandleDspParamChange" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-bare-input" />
+                            <span class="dso-unit-tag">@(IsFmMode ? "kHz" : "dB")</span>
+                        </div>
+                    </div>
                 </div>
             }
 
-            <div class="dso-form-row @(IsCollapsed ? "mb-0" : "mt-2 mb-0") justify-content-between">
-                <div class="d-flex gap-2">
-                    <button class="btn btn-sm btn-primary px-3" @onclick="() => OnStartStreaming.InvokeAsync()" disabled="@IsStreaming">
-                        &#9654; Start Stream
-                    </button>
-                    <button class="btn btn-sm btn-danger px-3" @onclick="() => OnStopStreaming.InvokeAsync()" disabled="@(!IsStreaming)">
-                        &#9632; Stop / Freeze
-                    </button>
+            <!-- Combined Row: Glitch, Inv FSK, Freeze on Decode (Left) & Stream / Stop Button (Right) -->
+            <div class="dso-form-row @(IsCollapsed ? "mb-0" : "mt-2 mb-0") justify-content-between align-items-center flex-wrap gap-2">
+                <div class="d-flex align-items-center gap-3">
+                    @if (!IsCollapsed)
+                    {
+                        <div class="d-flex align-items-center gap-1">
+                            <span class="dso-cell-label" style="margin-bottom: 0;" title="Minimum pulse duration before suppression">Glitch:</span>
+                            <div class="dso-input-box" style="width: 65px; height: 26px; padding: 0 0.4rem;">
+                                <InputNumber @bind-Value="GlitchInput" @bind-Value:after="HandleDspParamChange" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-bare-input" />
+                                <span class="dso-unit-tag">µs</span>
+                            </div>
+                        </div>
+                        <label class="dso-cell-label" style="cursor: pointer; margin-bottom: 0;" title="Swap mark/space (higher frequency = logic 0)">
+                            <InputCheckbox @bind-Value="radio.DsoSettings.InvertFskPolarity" @bind-Value:after="HandleDspParamChange" />
+                            <span class="ms-1">Inv FSK</span>
+                        </label>
+                    }
+                    <label class="d-flex align-items-center gap-1" style="font-size: 0.76rem; color: #cbd5e1; cursor: pointer; margin-bottom: 0;" title="Freeze oscilloscope immediately when a protocol packet is successfully decoded">
+                        <InputCheckbox @bind-Value="AutoFreezeOnDecode" @bind-Value:after="OnAutoFreezeChanged" />
+                        <span style="color: #93c5fd;">Freeze on Decode</span>
+                    </label>
                 </div>
-                <label style="font-size: 0.78rem; color: #38bdf8; cursor: pointer; min-width: auto;">
-                    <InputCheckbox @bind-Value="AutoFreezeOnDecode" @bind-Value:after="OnAutoFreezeChanged" /> Freeze on Decode
-                </label>
+
+                <div class="d-flex align-items-center ms-auto">
+                    @if (IsStreaming)
+                    {
+                        <button class="dso-btn-freeze" @onclick="() => OnStopStreaming.InvokeAsync()" title="Stop streaming and freeze buffer">
+                            <span>&#9632;</span>
+                            <span>Stop</span>
+                        </button>
+                    }
+                    else
+                    {
+                        <button class="dso-btn-stream" @onclick="() => OnStartStreaming.InvokeAsync()" title="Start live RF acquisition stream">
+                            <span>&#9654;</span>
+                            <span>Stream</span>
+                        </button>
+                    }
+                </div>
             </div>
         </div>
 
@@ -423,12 +546,6 @@
 
     [Parameter]
     public EventCallback OnDspParameterChanged { get; set; }
-
-    [Parameter]
-    public EventCallback OnRestoreLastTriggered { get; set; }
-
-    [Parameter]
-    public EventCallback OnReprocessFrozen { get; set; }
 
     [Parameter]
     public EventCallback OnStartStreaming { get; set; }
@@ -754,6 +871,25 @@
             _generatorCodeInput is "0xBB8" or "0xCC24C1" or "0xABC" or "0xA5F01D" or "0xA5C30F" or "0xDEADBEEF")
         {
             _generatorCodeInput = SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedGeneratorProtocol);
+        }
+    }
+
+    private async Task OnRfParamChanged()
+    {
+        ClampParameters();
+        try
+        {
+            if (radio.IsHardwareConnected || IsStreaming)
+            {
+                await radio.SetFrequencyAsync(Freq);
+                await radio.SetSampleRateAsync(SampRate);
+                radio.SetLNAGainDb(LnaGain).SetVGAGainDb(VgaGain).SetTXVGAGainDb(TxPower);
+            }
+            await HandleDspParamChange();
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Error updating RF parameters: {ex.Message}");
         }
     }
 
