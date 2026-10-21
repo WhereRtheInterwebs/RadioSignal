@@ -701,15 +701,31 @@
 .tc-inspector-column {
     display: flex;
     flex-direction: column;
+    min-height: 0;
+    max-height: calc(100vh - 100px);
+    max-height: calc(100dvh - 100px);
 }
 
 .tc-inspector-box {
     flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: calc(100vh - 100px);
+    max-height: calc(100dvh - 100px);
     overflow-y: auto;
+}
+
+.tc-inspector-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
 }
 
 .tc-form-section {
     margin-bottom: 0.75rem;
+    flex: 0 0 auto;
 }
 
 .tc-form-label {
@@ -730,6 +746,7 @@
     display: flex;
     gap: 0.5rem;
     margin-bottom: 0.75rem;
+    flex: 0 0 auto;
 }
 
 .tc-form-col {
@@ -793,6 +810,14 @@
 .tc-divider {
     border-color: #293548;
     margin: 0.75rem 0;
+    flex: 0 0 auto;
+}
+
+.tc-sequence-section {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
 }
 
 .tc-sequence-title {
@@ -808,15 +833,39 @@
     text-align: center;
     font-size: 0.75rem;
     color: #94a3b8;
+    flex: 0 0 auto;
 }
 
 .tc-actions-list {
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    max-height: 280px;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: calc(100vh - 440px);
+    max-height: calc(100dvh - 440px);
     overflow-y: auto;
-    padding-right: 0.2rem;
+    padding-right: 0.25rem;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f172a;
+}
+
+.tc-actions-list::-webkit-scrollbar {
+    width: 6px;
+}
+
+.tc-actions-list::-webkit-scrollbar-track {
+    background: #0f172a;
+    border-radius: 3px;
+}
+
+.tc-actions-list::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 3px;
+}
+
+.tc-actions-list::-webkit-scrollbar-thumb:hover {
+    background: #475569;
 }
 
 .tc-action-item {
@@ -919,10 +968,12 @@
 .tc-add-actions-bar {
     display: flex;
     gap: 0.5rem;
+    flex: 0 0 auto;
 }
 
 .tc-test-section {
     margin-top: 0.5rem;
+    flex: 0 0 auto;
 }
 
 .tc-empty-message {
@@ -934,6 +985,7 @@
     color: #94a3b8;
     font-size: 0.82rem;
     padding: 1.5rem;
+    flex: 1 1 auto;
 }
 
 /* Responsive adjustments */
