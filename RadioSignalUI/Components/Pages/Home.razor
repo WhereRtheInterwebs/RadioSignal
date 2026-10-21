@@ -1,970 +1,107 @@
 @page "/"
-@using System.IO
-@using System.Globalization
-@using Microsoft.AspNetCore.Components.Forms
 @using RadioSignal
-@using RadioSignal.Capture
-@using RadioSignal.Dsp
-@using RadioSignal.Models
-@using RadioSignal.Protocols
-@using RadioSignalUI.Components
-@using RadioSignalUI.Services
 @inject RadioPipeline radio
+@inject NavigationManager Navigation
 @inject IJSRuntime JS
-@inject ToastService ToastService
-@inject CaptureFileLoader CaptureLoader
-@inject PacketHistoryManager PacketHistory
-@implements IDisposable
+@implements IAsyncDisposable
 
-<PageTitle>RF Digital Storage Oscilloscope & Protocol Analyzer</PageTitle>
+<PageTitle>RadioSignal Lab</PageTitle>
 
-<div class="dso-workbench @(_canSnapToFit && !_dockDecoderRight ? "dso-snap-fit" : "")" @ref="_workbenchRef">
-    <!-- Top Status & Live Telemetry Bar Component -->
-    <DsoTopbar CurrentFrame="@_currentFrame"
-               FrameCounter="@_frameCounter"
-               IsReplaying="@_isReplaying"
-               OnReconnectHardware="ReconnectHardware" />
+<div class="launcher-shell">
+    <!-- Full-screen Animated Net Canvas Background -->
+    <canvas id="launcherNetCanvas" class="launcher-net-canvas"></canvas>
 
-    <div class="dso-workspace-body @(_dockDecoderRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "")">
-        <div class="dso-main-column">
-            <!-- 3-Column RF Control Deck Component -->
-            <RfControlDeck @bind-IsCollapsed="_isControlDeckCollapsed"
-                           IsStreaming="@_isStreaming"
-                           IsReplaying="@_isReplaying"
-                           @bind-AutoFreezeOnDecode="_autoFreezeOnDecode"
-                           CurrentFrame="@_currentFrame"
-                           SavedCaptures="@_savedCaptures"
-                           SelectedCapturePath="@_selectedCapturePath"
-                           IsLoadingCapture="@_isLoadingCapture"
-                           @bind-CaptureFileName="_captureFileName"
-                           @bind-RecordingMode="_recordingMode"
-                           @bind-Freq="Freq"
-                           @bind-SampRate="SampRate"
-                           @bind-LnaGain="LnaGain"
-                           @bind-VgaGain="VgaGain"
-                           @bind-TxPower="TxPower"
-                           @bind-SimOffsetKHz="_simOffsetKHz"
-                           @bind-SimNoiseStd="_simNoiseStd"
-                           OnDspParameterChanged="OnDspParameterChanged"
-                           OnStartStreaming="StartStreaming"
-                           OnStopStreaming="StopStreaming"
-                           OnOpenLibraryDrawer="() => _isLibraryDrawerOpen = true"
-                           OnStartRecording="StartRecording"
-                           OnStopRecording="StopRecording"
-                           OnDiscardRecording="DiscardRecording"
-                           OnSaveRawCs8="SaveRawCs8Capture"
-                           OnExportCurrentFlipperSub="ExportCurrentFlipperSub"
-                           OnLoadCapture="LoadCaptureFromPathAsync"
-                           OnReplayCapture="ReplayCaptureFromPathAsync"
-                           OnStopReplay="StopReplay"
-                           OnDownloadCapture="DownloadCaptureByPath"
-                           OnDeleteCapture="DeleteCaptureByPath"
-                           OnFileUploaded="OnFileUploaded"
-                           OnInjectBurst="HandleInjectBurst" />
+    <!-- Foreground UI Layer filling viewport -->
+    <div class="launcher-overlay">
+        <!-- Minimal Top Bar -->
+        <header class="launcher-topbar">
+            <div class="launcher-brand">
+                <span class="brand-title">RadioSignal</span>
+                <span class="brand-pill">Lab</span>
+            </div>
 
-            <!-- Audacity-Style Raw Capture Activity Timeline & Scrubber Component -->
-            <CaptureTimelineScrubber Overview="@_timelineOverview"
-                                     @bind-CurrentTimeMs="_scrubTimeMs"
-                                     @bind-WindowDurationMs="_scrubWindowMs"
-                                     @bind-PlaybackSpeed="_playbackSpeed"
-                                     @bind-PlaybackSpeed:after="OnPlaybackSpeedChanged"
-                                     @bind-LoopPlayback="_loopReplay"
-                                     @bind-PauseReplayOnDecode="_pauseReplayOnDecode"
-                                     @bind-IsCollapsed="_isTimelineCollapsed"
-                                     OnToggleCollapse="RecheckSnapFitAsync"
-                                     IsReplaying="@_isReplaying"
-                                     IsRecording="@radio.Recorder.IsRecording"
-                                     IsDvrTimeshifted="@_isDvrTimeshifted"
-                                     ActiveTriggerDb="@(_currentFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk ? (_timelineOverview?.SuggestedTriggerDb ?? radio.DsoSettings.ManualTriggerDb) : (_currentFrame?.Slicer.HighThresholdDb ?? radio.DsoSettings.ManualTriggerDb))"
-                                     OnSeekToMs="SeekCaptureToMsAsync"
-                                     OnPlayFromCurrent="StartReplay"
-                                     OnPauseReplay="StopReplay"
-                                     OnReturnToLive="ReturnToLiveFromDvr" />
+            <div class="launcher-hw-status" @onclick="HandleHardwareAction" title="@(radio.IsHardwareConnected ? "HackRF One connected via USB" : radio.HardwareStatusMessage)">
+                @if (radio.IsHardwareConnected)
+                {
+                    <span class="hw-indicator hw-online"></span>
+                    <span class="hw-text">HackRF One</span>
+                }
+                else
+                {
+                    <span class="hw-indicator hw-sim"></span>
+                    <span class="hw-text">Sim / Replay</span>
+                    <button type="button" class="hw-connect-btn" @onclick="ReconnectHardware" @onclick:stopPropagation="true">Connect</button>
+                }
+            </div>
+        </header>
 
-            <!-- Wideband & Channel FFT Spectrum Analysis Section Component -->
-            <DsoSpectrumSection @bind-IsCollapsed="_isSpectrumCollapsed"
-                                CurrentFrame="@_currentFrame"
-                                Freq="@Freq"
-                                SampRate="@SampRate"
-                                OnToggleCollapse="RecheckSnapFitAsync" />
-
-            <!-- RF Envelope & Logic Slicer Oscilloscope Section Component -->
-            <DsoEnvelopeSection CurrentFrame="@_currentFrame"
-                                DockDecoderRight="@_dockDecoderRight"
-                                CanSnapToFit="@_canSnapToFit"
-                                ShowBitAnnotations="@_showBitAnnotations"
-                                ShowBitAnnotationsChanged="OnShowBitAnnotationsChanged"
-                                ShowFullCaptureOverview="@_showFullCaptureOverview"
-                                ShowFullCaptureOverviewChanged="OnShowFullCaptureOverviewChanged"
-                                OnDspParameterChanged="OnDspParameterChanged" />
-        </div>
-
-        @if (_dockDecoderRight)
-        {
-            @if (!_isDecoderCollapsed)
-            {
-                <div class="dso-splitter-v dso-splitter-v-sidebar" @ref="_splitterV2Ref" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize right sidebar (Double-click to reset)">
-                    <div class="dso-splitter-handle"></div>
+        <!-- Minimal Card Centerpiece (Only Card on Screen) -->
+        <main class="launcher-main">
+            <a href="oscilloscope" class="tool-card-glass" title="Open RF Oscilloscope & Decoder">
+                <div class="card-header-row">
+                    <div class="tool-icon-box">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M3 12h3l3-7 4 14 3-7h5" />
+                        </svg>
+                    </div>
+                    <span class="card-route-tag">/oscilloscope</span>
                 </div>
-            }
-        }
-        else
-        {
-            @if (!_isDecoderCollapsed)
-            {
-                <div class="dso-splitter-h" @ref="_splitterH2Ref" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize decoder history height (Double-click to reset)">
-                    <div class="dso-splitter-handle"></div>
-                </div>
-            }
-        }
 
-        <!-- Protocol Decoder & Blind Histogram Pulse Analyzer Component -->
-        <div class="dso-decoder-column @(_isDecoderCollapsed ? "dso-decoder-column-collapsed" : "")">
-            <ProtocolDecoder CurrentFrame="@_currentFrame"
-                             Packets="@PacketHistory.Packets"
-                             IsNarrowLayout="@_dockDecoderRight"
-                             IsSnapFit="@_canSnapToFit"
-                             IsCollapsed="@_isDecoderCollapsed"
-                             OnToggleCollapse="ToggleDecoderCollapse"
-                             OnToggleLayout="ToggleDecoderPosition"
-                             OnViewPacket="ViewDecodedPacket"
-                             OnReplayPacket="ReplayDecodedPacket"
-                             OnSavePacketCs8="SaveDecodedPacketCs8"
-                             OnExportPacketSub="ExportDecodedPacketSub"
-                             OnRemovePacket="pkt => PacketHistory.Remove(pkt)"
-                             OnClearHistory="() => PacketHistory.Clear()" />
-        </div>
+                <div class="card-title-row">
+                    <h2 class="card-title">RF Oscilloscope &amp; Decoder</h2>
+                </div>
+
+                <p class="card-desc">
+                    Live wideband spectrum FFT, envelope logic slicer &amp; multi-protocol decoder.
+                </p>
+            </a>
+        </main>
+
+        <footer class="launcher-footer">
+            <!-- Spacer for clean vertical balance -->
+        </footer>
     </div>
 </div>
 
-<!-- Floating Toast Notification Component -->
-<DsoToast />
-
-<!-- Slide-Out Library Drawer Component -->
-<CaptureLibraryDrawer @bind-IsOpen="_isLibraryDrawerOpen"
-                      Captures="@_savedCaptures"
-                      SelectedCapturePath="@_selectedCapturePath"
-                      IsLoadingCapture="@_isLoadingCapture"
-                      IsReplaying="@_isReplaying"
-                      IsRecording="@radio.Recorder.IsRecording"
-                      OnLoadCapture="LoadCaptureFromPathAsync"
-                      OnReplayCapture="ReplayCaptureFromPathAsync"
-                      OnStopReplay="StopReplay"
-                      OnDownloadCapture="DownloadCaptureByPath"
-                      OnDeleteCapture="DeleteCaptureByPath" />
-
 @code {
-    private bool _dockDecoderRight = false;
-    private bool _isDecoderCollapsed = false;
-    private bool _isSpectrumCollapsed = false;
-    private bool _isControlDeckCollapsed = false;
-    private bool _canSnapToFit = false;
-
-    private ElementReference _workbenchRef;
-    private ElementReference _splitterH2Ref;
-    private ElementReference _splitterV2Ref;
-    private DotNetObjectReference<Home>? _dotNetRef;
-    private WorkbenchLayoutManager _layout = default!;
-
-    private double Freq = 315.0;
-    private double SampRate = 8.0;
-    private double LnaGain = 40.0;
-    private double VgaGain = 40.0;
-    private double TxPower = 15.0;
-    private double _simOffsetKHz = 20.0;
-    private double _simNoiseStd = 2.5;
-
-    private string _captureFileName = "";
-    private string _selectedCapturePath = "";
-    private List<SavedCaptureInfo> _savedCaptures = new();
-    private bool _isLibraryDrawerOpen = false;
-
-    private DsoFrameResult? _currentFrame;
-    private int _frameCounter = 0;
-    private CancellationTokenSource? _cts;
-    private bool _isStreaming = false;
-    private bool _autoFreezeOnDecode = true;
-    private bool _showFullCaptureOverview = false;
-    private bool _showBitAnnotations = true;
-
-    private bool AreBitsShowing() => _showBitAnnotations && !_showFullCaptureOverview;
-
-    private async Task OnShowBitAnnotationsChanged(bool showBits)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        _showBitAnnotations = showBits;
-        await _layout.AdjustSplittersForBitAnnotationsAsync(AreBitsShowing());
-        StateHasChanged();
-    }
-
-    private async Task OnShowFullCaptureOverviewChanged(bool fullCapture)
-    {
-        _showFullCaptureOverview = fullCapture;
-        await _layout.AdjustSplittersForBitAnnotationsAsync(AreBitsShowing());
-        StateHasChanged();
-    }
-
-    [JSInvokable]
-    public void OnSplitterHeightChanged(string varName, int height)
-    {
-        // Invoked from JS horizontal splitters
-    }
-
-    private CaptureRecordingMode _recordingMode = CaptureRecordingMode.FullRaw;
-    private bool _isReplaying = false;
-    private bool _isLoadingCapture = false;
-    private CancellationTokenSource? _replayCts;
-    private System.Threading.Timer? _recordingTimer;
-    private bool _isRendering = false;
-
-    // Audacity-Style Timeline Scrubber & DVR Timeshift State
-    private readonly LiveTimelineAggregator _timelineAggregator = new();
-    private CaptureTimelineOverview? _timelineOverview;
-    private bool _isTimelineCollapsed = false;
-    private double _scrubTimeMs = 0.0;
-    private double _scrubWindowMs = 70.0;
-    private double _playbackSpeed = 1.0;
-    private bool _loopReplay = true;
-    private bool _pauseReplayOnDecode = false;
-    private bool _isDvrTimeshifted = false;
-
-    [JSInvokable]
-    public void OnSnapFitChanged(bool canSnap)
-    {
-        if (_canSnapToFit != canSnap)
-        {
-            _canSnapToFit = canSnap;
-            StateHasChanged();
-        }
-    }
-
-    private async Task ToggleDecoderPosition()
-    {
-        _dockDecoderRight = !_dockDecoderRight;
-        _layout.DisposeSplitters();
-        _ = _layout.RecheckSnapFitAsync();
-        await _layout.SaveDockPositionAsync(_dockDecoderRight);
-    }
-
-    private void ToggleDecoderCollapse()
-    {
-        _isDecoderCollapsed = !_isDecoderCollapsed;
-        _layout.DisposeSplitters();
-        _ = _layout.RecheckSnapFitAsync();
-    }
-
-    private Task RecheckSnapFitAsync() => _layout.RecheckSnapFitAsync();
-
-    protected override void OnInitialized()
-    {
-        _layout = new WorkbenchLayoutManager(JS);
-        Freq = radio.CenterFrequencyMHz;
-        SampRate = radio.SampleRateMHz;
-        LnaGain = radio.LNAGainDb;
-        VgaGain = radio.VGAGainDb;
-        TxPower = radio.TXVGAGainDb;
-        RefreshSavedCapturesList();
-
-        radio.HardwareDisconnected += HandleHardwareDisconnected;
-        radio.HardwareConnected += HandleHardwareConnected;
-
-        if (radio.LatestFrame == null)
-        {
-            var initialTimings = RadioSignal.Timings.GenerateCameTimings(0xBB8).ToArray();
-            UpdateFrame(radio.InjectSyntheticBurst(
-                initialTimings,
-                label: "CAME 0xBB8 (Initial Demo)",
-                carrierOffsetKHz: _simOffsetKHz,
-                noiseStdDev: _simNoiseStd,
-                repeats: 3));
-        }
-        else
-        {
-            UpdateFrame(radio.LatestFrame);
-        }
-    }
-
-    private void UpdateFrame(DsoFrameResult? frame, bool addToHistory = true, bool forceUpdateRawCapture = false)
-    {
-        if (frame == null) return;
-        _currentFrame = frame;
-        _frameCounter++;
-
-        if (addToHistory && frame.Analysis?.DecodedPackets != null)
-        {
-            PacketHistory.AddOrUpdatePackets(frame.Analysis.DecodedPackets, forceUpdateRawCapture);
-        }
-    }
-
-    private void HandleHardwareDisconnected(string statusMessage)
-    {
-        _ = InvokeAsync(async () =>
-        {
-            if (radio.Recorder.IsRecording)
-            {
-                await StopRecording();
-            }
-            ToastService.Show("HackRF disconnected (hardware glitch detected). Switched to Simulation Mode. Reset HackRF and click 'Connect HackRF' to reconnect.");
-            StateHasChanged();
-        });
-    }
-
-    private void HandleHardwareConnected(string statusMessage)
-    {
-        _ = InvokeAsync(() =>
-        {
-            StateHasChanged();
-        });
-    }
-
-    private async Task ReconnectHardware()
-    {
-        if (_isStreaming)
-        {
-            await StopStreaming();
-        }
-        radio.TryConnectHardware();
-        ToastService.Show(radio.HardwareStatusMessage);
-        StateHasChanged();
-    }
-
-    private void OnDspParameterChanged()
-    {
-        if (_isDvrTimeshifted)
-        {
-            _ = SeekCaptureToMsAsync(_scrubTimeMs);
-            return;
-        }
-
-        if (!_isStreaming && !_isReplaying && radio.RawBuffer.Length > 0)
+        if (firstRender)
         {
             try
             {
-                UpdateFrame(radio.ReprocessFrozenBuffer());
+                await JS.InvokeVoidAsync("radioNetBackground.init", "launcherNetCanvas");
             }
-            catch (Exception ex)
+            catch
             {
-                ToastService.Show($"DSP processing error: {ex.Message}");
+                // Ignore JS interop failure during prerendering or page transition
             }
         }
     }
 
-    private void HandleInjectBurst((int[] Timings, string Label, double OffsetKHz, double NoiseStdDev, int Repeats, bool IsFsk, double FskDevKHz) burst)
+    private void HandleHardwareAction()
     {
-        UpdateFrame(radio.InjectSyntheticBurst(burst.Timings, burst.Label, burst.OffsetKHz, burst.NoiseStdDev, repeats: burst.Repeats, isFsk: burst.IsFsk, fskDeviationKHz: burst.FskDevKHz));
-    }
-
-    private void OnPlaybackSpeedChanged()
-    {
-        radio.ReplayPlaybackSpeed = _playbackSpeed;
-        if (_isReplaying)
+        if (!radio.IsHardwareConnected)
         {
-            ToastService.Show($"Playback speed updated to {_playbackSpeed:0.##}x.");
+            ReconnectHardware();
         }
     }
 
-    private void AppendLiveRecordingTimelineFrame(DsoFrameResult frame)
+    private void ReconnectHardware()
     {
-        if (_timelineAggregator.AppendLiveRecordingFrame(
-            frame,
-            _timelineOverview,
-            radio.Recorder.IsRecording,
-            radio.Recorder.SamplesRecorded,
-            radio.DsoSettings.UseManualTrigger,
-            radio.DsoSettings.ManualTriggerDb,
-            out double frameStartMs))
-        {
-            if (!_isDvrTimeshifted)
-            {
-                _scrubTimeMs = Math.Round(frameStartMs, 1);
-            }
-        }
+        radio.TryConnectHardware();
+        StateHasChanged();
     }
 
-    private void ReturnToLiveFromDvr()
+    public async ValueTask DisposeAsync()
     {
-        _isDvrTimeshifted = false;
-        if (_timelineOverview != null)
-        {
-            _scrubTimeMs = Math.Max(0.0, _timelineOverview.TotalDurationMs - _scrubWindowMs);
-        }
-        ToastService.Show("Returned to live RF stream.");
-    }
-
-    private async Task SeekCaptureToMsAsync(double targetMs)
-    {
-        string? targetPath = radio.Recorder.IsRecording
-            ? radio.Recorder.CurrentFilePath
-            : (_timelineOverview?.FilePath ?? _selectedCapturePath);
-
-        if (string.IsNullOrEmpty(targetPath) || !File.Exists(targetPath))
-            return;
-
-        if (_isReplaying)
-        {
-            _replayCts?.Cancel();
-            await Task.Delay(25);
-        }
-
-        if (radio.Recorder.IsRecording && !_isDvrTimeshifted)
-        {
-            _isDvrTimeshifted = true;
-            ToastService.Show("DVR Timeshift active: Live display paused on historical slice while disk recording continues.");
-        }
-
-        _scrubTimeMs = targetMs;
-        _showFullCaptureOverview = false;
-
         try
         {
-            var frame = await Task.Run(() => radio.ReadAndProcessFileSlice(targetPath, targetMs, _scrubWindowMs));
-            if (frame != null)
-            {
-                Freq = radio.DsoSettings.CenterFrequencyMHz;
-                SampRate = radio.DsoSettings.SampleRateMHz;
-                UpdateFrame(frame, addToHistory: true);
-                LiveTimelineAggregator.MergeDecodedPacketMarkers(_timelineOverview, frame);
-            }
+            await JS.InvokeVoidAsync("radioNetBackground.destroy");
         }
-        catch (Exception ex)
+        catch
         {
-            ToastService.Show($"Scrub error: {ex.Message}");
+            // Ignore during disposal
         }
-
-        await InvokeAsync(StateHasChanged);
-    }
-
-    private async Task StartStreaming()
-    {
-        if (_isStreaming) return;
-        _isStreaming = true;
-        _cts = new CancellationTokenSource();
-
-        if (SampRate < 2.0)
-        {
-            SampRate = 8.0;
-        }
-
-        await radio.SetFrequencyAsync(Freq);
-        await radio.SetSampleRateAsync(SampRate);
-        if (radio.DsoSettings.DecimationFactor <= 1 && radio.SampleRateMHz >= 4.0)
-        {
-            radio.DsoSettings.DecimationFactor = 16;
-        }
-
-        try
-        {
-            await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 500_000))
-            {
-                if (radio.Recorder.IsRecording)
-                {
-                    AppendLiveRecordingTimelineFrame(frame);
-                }
-
-                if (_isRendering) continue;
-                _isRendering = true;
-                try
-                {
-                    if (!_isDvrTimeshifted)
-                    {
-                        UpdateFrame(frame);
-                    }
-                    else if (frame.Analysis?.DecodedPackets != null && frame.Analysis.DecodedPackets.Count > 0)
-                    {
-                        // Still capture decoded packets to history even while user is DVR-inspecting an earlier burst
-                        PacketHistory.AddOrUpdatePackets(frame.Analysis.DecodedPackets, false);
-                    }
-                    await InvokeAsync(StateHasChanged);
-                }
-                finally
-                {
-                    _isRendering = false;
-                }
-
-                if (!radio.Recorder.IsRecording && _autoFreezeOnDecode && frame.Analysis.DecodedPackets.Count > 0)
-                {
-                    ToastService.Show($"Auto-froze on decoded packet: {frame.Analysis.DecodedPackets[0].ProtocolName} ({frame.Analysis.DecodedPackets[0].Hex})");
-                    break;
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            ToastService.Show($"Streaming error: {ex.Message}");
-        }
-        finally
-        {
-            _isStreaming = false;
-            await InvokeAsync(StateHasChanged);
-        }
-    }
-
-    private async Task StopStreaming()
-    {
-        if (radio.Recorder.IsRecording)
-        {
-            await StopRecording();
-        }
-        _cts?.Cancel();
-    }
-
-    private async Task StartRecording()
-    {
-        if (radio.Recorder.IsRecording) return;
-        try
-        {
-            string path = await radio.StartRecordingAsync(_recordingMode, _captureFileName);
-            _selectedCapturePath = path;
-            _isDvrTimeshifted = false;
-            _scrubTimeMs = 0.0;
-
-            _timelineOverview = _timelineAggregator.InitializeRecordingOverview(
-                path,
-                Path.GetFileName(path),
-                radio.Recorder.CenterFrequencyMHz,
-                radio.Recorder.SampleRateMHz,
-                radio.DsoSettings.ManualTriggerDb);
-
-            ToastService.Show($"Recording ({_recordingMode}) started: {Path.GetFileName(path)} — Click any spike on the timeline to DVR-scrub!");
-            _recordingTimer?.Dispose();
-            _recordingTimer = new System.Threading.Timer(_ => InvokeAsync(StateHasChanged), null, 500, 500);
-
-            if (!_isStreaming)
-            {
-                _ = StartStreaming();
-            }
-            _ = RecheckSnapFitAsync();
-        }
-        catch (Exception ex)
-        {
-            ToastService.Show($"Failed to start recording: {ex.Message}");
-        }
-    }
-
-    private async Task StopRecording()
-    {
-        if (!radio.Recorder.IsRecording) return;
-        try
-        {
-            _recordingTimer?.Dispose();
-            _recordingTimer = null;
-            _isDvrTimeshifted = false;
-
-            string filePath = radio.Recorder.CurrentFilePath ?? string.Empty;
-            var meta = await radio.StopRecordingAsync();
-            RefreshSavedCapturesList();
-            if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
-            {
-                _selectedCapturePath = filePath;
-                var builtOverview = await CaptureManager.BuildTimelineOverviewAsync(
-                    filePath,
-                    bucketCount: 600,
-                    fallbackCenterFreqMHz: meta.CenterFrequencyMHz,
-                    fallbackSampleRateMHz: meta.SampleRateMHz);
-
-                _timelineAggregator.PreserveLiveMarkersInBuiltOverview(builtOverview);
-                _timelineOverview = builtOverview;
-            }
-            ToastService.Show($"Recorded {meta.FileName} ({meta.SampleCount:N0} samples, {meta.DurationMs:F0} ms, {meta.SampleRateMHz} MSPS). Use timeline scrubber to inspect!");
-        }
-        catch (Exception ex)
-        {
-            ToastService.Show($"Error stopping recording: {ex.Message}");
-        }
-        await InvokeAsync(StateHasChanged);
-        _ = RecheckSnapFitAsync();
-    }
-
-    private async Task DiscardRecording()
-    {
-        if (!radio.Recorder.IsRecording) return;
-        _recordingTimer?.Dispose();
-        _recordingTimer = null;
-        _isDvrTimeshifted = false;
-        _timelineOverview = null;
-        _timelineAggregator.Reset();
-        await radio.CancelAndDiscardRecordingAsync();
-        ToastService.Show("Recording discarded and file deleted.");
-        await InvokeAsync(StateHasChanged);
-        _ = RecheckSnapFitAsync();
-    }
-
-    private async Task StartReplay()
-    {
-        if (string.IsNullOrEmpty(_selectedCapturePath) || !File.Exists(_selectedCapturePath))
-            return;
-
-        if (_isStreaming)
-        {
-            _cts?.Cancel();
-            await Task.Delay(50);
-        }
-
-        if (_timelineOverview == null || !string.Equals(_timelineOverview.FilePath, _selectedCapturePath, StringComparison.OrdinalIgnoreCase))
-        {
-            _timelineOverview = await CaptureManager.BuildTimelineOverviewAsync(
-                _selectedCapturePath,
-                bucketCount: 600,
-                fallbackCenterFreqMHz: Freq,
-                fallbackSampleRateMHz: SampRate);
-            _scrubTimeMs = 0.0;
-        }
-        else if (_scrubTimeMs >= Math.Max(0.0, _timelineOverview.TotalDurationMs - (_scrubWindowMs * 0.5)))
-        {
-            _scrubTimeMs = 0.0;
-        }
-
-        _isReplaying = true;
-        _replayCts = new CancellationTokenSource();
-        string filename = Path.GetFileName(_selectedCapturePath);
-        ToastService.Show($"Replaying {filename} from {_scrubTimeMs:F0} ms ({_playbackSpeed:0.##}x)...");
-        _ = RecheckSnapFitAsync();
-
-        try
-        {
-            bool pausedOnDecode = false;
-            do
-            {
-                await foreach (var frame in radio.StreamFileReplayAsync(
-                    _selectedCapturePath,
-                    _replayCts.Token,
-                    playbackSpeed: _playbackSpeed,
-                    samplesPerFrame: 0,
-                    startOffsetMs: _scrubTimeMs,
-                    windowDurationMs: _scrubWindowMs))
-                {
-                    _scrubTimeMs = frame.CaptureOffsetMs;
-                    LiveTimelineAggregator.MergeDecodedPacketMarkers(_timelineOverview, frame);
-
-                    if (_isRendering) continue;
-                    _isRendering = true;
-                    try
-                    {
-                        UpdateFrame(frame);
-                        await InvokeAsync(StateHasChanged);
-                    }
-                    finally
-                    {
-                        _isRendering = false;
-                    }
-
-                    if (_pauseReplayOnDecode && frame.Analysis.DecodedPackets.Count > 0)
-                    {
-                        var pkt = frame.Analysis.DecodedPackets[0];
-                        ToastService.Show($"Paused replay on decoded packet: {pkt.ProtocolName} ({pkt.Hex}) @ {_scrubTimeMs:F0} ms");
-                        pausedOnDecode = true;
-                        break;
-                    }
-                }
-
-                if (pausedOnDecode || _replayCts.Token.IsCancellationRequested)
-                    break;
-
-                if (_loopReplay)
-                {
-                    _scrubTimeMs = 0.0;
-                }
-            }
-            while (_loopReplay && !_replayCts.Token.IsCancellationRequested);
-
-            if (!pausedOnDecode && !_replayCts.Token.IsCancellationRequested)
-            {
-                ToastService.Show($"Finished replaying {filename}.");
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            ToastService.Show($"Paused {filename} at {_scrubTimeMs:F0} ms.");
-        }
-        catch (Exception ex)
-        {
-            ToastService.Show($"Error during replay: {ex.Message}");
-        }
-        finally
-        {
-            _isReplaying = false;
-            await InvokeAsync(StateHasChanged);
-        }
-    }
-
-    private void StopReplay()
-    {
-        _replayCts?.Cancel();
-    }
-
-    private async Task LoadCaptureFromPathAsync(string filePath)
-    {
-        _selectedCapturePath = filePath;
-        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath) || _isLoadingCapture)
-            return;
-
-        if (_isReplaying)
-        {
-            _replayCts?.Cancel();
-            await Task.Delay(30);
-        }
-
-        _isLoadingCapture = true;
-        _isDvrTimeshifted = false;
-        string fileName = Path.GetFileName(filePath);
-        ToastService.Show($"Loading and analyzing {fileName}...");
-        await InvokeAsync(StateHasChanged);
-
-        try
-        {
-            await Task.Yield();
-            _showFullCaptureOverview = false;
-            var result = await CaptureLoader.LoadFileAsync(filePath, _simOffsetKHz, _simNoiseStd);
-            Freq = result.FrequencyMHz;
-            SampRate = result.SampleRateMHz;
-            _timelineOverview = result.TimelineOverview;
-            _scrubTimeMs = result.InitialOffsetMs;
-
-            foreach (var decFrame in result.DecodedFrames)
-            {
-                UpdateFrame(decFrame, addToHistory: true, forceUpdateRawCapture: true);
-            }
-
-            if (result.DisplayFrame != null)
-            {
-                UpdateFrame(result.DisplayFrame, addToHistory: result.DecodedFrames.Count == 0, forceUpdateRawCapture: true);
-            }
-
-            ToastService.Show(result.StatusMessage);
-        }
-        catch (Exception ex)
-        {
-            ToastService.Show($"Error loading {fileName}: {ex.Message}");
-        }
-        finally
-        {
-            _isLoadingCapture = false;
-            await InvokeAsync(StateHasChanged);
-            _ = RecheckSnapFitAsync();
-        }
-    }
-
-    private async Task ReplayCaptureFromPathAsync(string filePath)
-    {
-        if (!string.Equals(_selectedCapturePath, filePath, StringComparison.OrdinalIgnoreCase))
-        {
-            _selectedCapturePath = filePath;
-            _scrubTimeMs = 0.0;
-        }
-        await StartReplay();
-    }
-
-    private async Task DownloadCaptureByPath(string filePath)
-    {
-        if (string.IsNullOrEmpty(filePath)) return;
-        string filename = Path.GetFileName(filePath);
-        try
-        {
-            string downloadUrl = $"/api/captures/download?file={Uri.EscapeDataString(filename)}";
-            await JS.InvokeVoidAsync("signalChartZoom.downloadFile", downloadUrl, filename);
-            ToastService.Show($"Downloading {filename}...");
-        }
-        catch (Exception ex)
-        {
-            ToastService.Show($"Download failed: {ex.Message}");
-        }
-    }
-
-    private void DeleteCaptureByPath(string filePath)
-    {
-        if (string.IsNullOrEmpty(filePath)) return;
-        string filename = Path.GetFileName(filePath);
-        if (_timelineOverview != null && string.Equals(_timelineOverview.FilePath, filePath, StringComparison.OrdinalIgnoreCase))
-        {
-            _timelineOverview = null;
-            _scrubTimeMs = 0.0;
-        }
-        CaptureManager.DeleteCapture(filePath);
-        RefreshSavedCapturesList();
-        ToastService.Show($"Deleted capture {filename}.");
-        _ = RecheckSnapFitAsync();
-    }
-
-    private void RefreshSavedCapturesList()
-    {
-        _savedCaptures = CaptureManager.ListSavedCapturesDetailed();
-        if ((string.IsNullOrEmpty(_selectedCapturePath) || !_savedCaptures.Any(c => c.FilePath == _selectedCapturePath)) && _savedCaptures.Count > 0)
-        {
-            _selectedCapturePath = _savedCaptures[0].FilePath;
-        }
-    }
-
-    private async Task SaveRawCs8Capture()
-    {
-        if (radio.RawBuffer.Length == 0) return;
-        string savedPath = CaptureExportHelper.SaveRawCs8Capture(
-            radio.RawBuffer,
-            radio.CenterFrequencyMHz,
-            radio.SampleRateMHz,
-            _captureFileName);
-
-        RefreshSavedCapturesList();
-        _selectedCapturePath = savedPath;
-        _timelineOverview = await CaptureManager.BuildTimelineOverviewAsync(
-            savedPath,
-            bucketCount: 300,
-            fallbackCenterFreqMHz: radio.CenterFrequencyMHz,
-            fallbackSampleRateMHz: radio.SampleRateMHz);
-        _scrubTimeMs = 0.0;
-        ToastService.Show($"Saved raw I/Q capture to {Path.GetFileName(savedPath)} ({radio.RawBuffer.Length / 2:N0} samples).");
-        await InvokeAsync(StateHasChanged);
-        _ = RecheckSnapFitAsync();
-    }
-
-    private void ExportCurrentFlipperSub()
-    {
-        var (subPath, isFsk) = CaptureExportHelper.ExportCurrentFlipperSub(
-            _currentFrame,
-            radio.CenterFrequencyMHz,
-            _captureFileName);
-        if (string.IsNullOrEmpty(subPath)) return;
-
-        RefreshSavedCapturesList();
-        _selectedCapturePath = subPath;
-        ToastService.Show($"Exported Flipper Zero RAW file{(isFsk ? " (2-FSK preset)" : "")}: {Path.GetFileName(subPath)}");
-    }
-
-    private void ExportDecodedPacketSub(DecodedPacket pkt)
-    {
-        string subPath = CaptureExportHelper.ExportDecodedPacketSub(
-            pkt,
-            radio.CenterFrequencyMHz,
-            _captureFileName);
-        if (string.IsNullOrEmpty(subPath)) return;
-
-        RefreshSavedCapturesList();
-        _selectedCapturePath = subPath;
-        ToastService.Show($"Exported clean {pkt.ProtocolName} ({pkt.Hex}) to Flipper file: {Path.GetFileName(subPath)}");
-    }
-
-    private void SaveDecodedPacketCs8(DecodedPacket pkt)
-    {
-        string savedPath = CaptureExportHelper.SaveDecodedPacketCs8(pkt, _captureFileName);
-        if (string.IsNullOrEmpty(savedPath)) return;
-
-        RefreshSavedCapturesList();
-        _selectedCapturePath = savedPath;
-        ToastService.Show($"Saved raw RF window for {pkt.ProtocolName} ({pkt.Hex}) to {Path.GetFileName(savedPath)} ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS).");
-    }
-
-    private async Task ViewDecodedPacket(DecodedPacket pkt)
-    {
-        _showFullCaptureOverview = false;
-
-        double targetZoomMs = PacketInspectionHelper.CalculateTargetZoomMs(pkt, radio.DsoSettings.ZoomWindowMs);
-        radio.DsoSettings.ZoomWindowMs = targetZoomMs;
-
-        if (pkt.HasRawCapture && pkt.RawIqWindowBytes.Length > 0)
-        {
-            Freq = pkt.CaptureCenterFrequencyMHz;
-            SampRate = pkt.CaptureSampleRateMHz;
-            radio.DsoSettings.CenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz;
-            radio.DsoSettings.SampleRateMHz = pkt.CaptureSampleRateMHz;
-            radio.DsoSettings.DecimationFactor = pkt.CaptureSampleRateMHz <= 1.0 ? 1 : Math.Clamp(radio.DsoSettings.DecimationFactor, 1, 32);
-
-            var viewSettings = PacketInspectionHelper.CreatePacketViewSettings(pkt, radio.DsoSettings, targetZoomMs);
-
-            var frame = radio.LoadAndProcessRawBuffer(
-                pkt.RawIqWindowBytes,
-                $"Raw Capture: {pkt.ProtocolName} {pkt.Hex}",
-                viewSettings);
-
-            UpdateFrame(frame, addToHistory: false);
-            ToastService.Show($"Viewing raw RF capture for {pkt.ProtocolName} ({pkt.Hex}) ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS, SNR {pkt.CaptureSnrDb:F1} dB).");
-            await InvokeAsync(StateHasChanged);
-            return;
-        }
-
-        if (pkt.ReplayTimingsUs.Length == 0) return;
-        radio.DsoSettings.SampleRateMHz = 8.0;
-        radio.DsoSettings.DecimationFactor = 16;
-        var simFrame = radio.InjectSyntheticBurst(
-            pkt.ReplayTimingsUs,
-            $"Simulated {pkt.ProtocolName} {pkt.Hex}",
-            _simOffsetKHz,
-            _simNoiseStd,
-            repeats: 3,
-            isFsk: pkt.IsFrequencyModulated,
-            fskDeviationKHz: PacketInspectionHelper.GetFskDevOrDefault(pkt));
-        UpdateFrame(simFrame, addToHistory: false);
-        ToastService.Show($"Loaded simulated reproduction of {pkt.ProtocolName} ({pkt.Hex}) into oscilloscope view (no raw capture stored).");
-        await InvokeAsync(StateHasChanged);
-    }
-
-    private async Task ReplayDecodedPacket(DecodedPacket pkt)
-    {
-        if (pkt.ReplayTimingsUs.Length == 0) return;
-        _showFullCaptureOverview = false;
-        double fskDev = PacketInspectionHelper.GetFskDevOrDefault(pkt);
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs, isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: fskDev);
-        UpdateFrame(
-            radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3,
-                isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: fskDev),
-            addToHistory: false);
-        ToastService.Show($"Replayed {pkt.ProtocolName} ({pkt.Hex}).");
-        await InvokeAsync(StateHasChanged);
-    }
-
-    private async Task OnFileUploaded(InputFileChangeEventArgs e)
-    {
-        if (e.File == null) return;
-        string targetPath = await CaptureExportHelper.SaveUploadedFileAsync(e.File);
-        RefreshSavedCapturesList();
-        _selectedCapturePath = targetPath;
-        await LoadCaptureFromPathAsync(targetPath);
-    }
-
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        _dotNetRef ??= DotNetObjectReference.Create(this);
-
-        if (firstRender)
-        {
-            var savedDockRight = await _layout.LoadSavedDockPositionRightAsync();
-            if (savedDockRight.HasValue && _dockDecoderRight != savedDockRight.Value)
-            {
-                _dockDecoderRight = savedDockRight.Value;
-                StateHasChanged();
-                return;
-            }
-        }
-
-        await _layout.EnsureSnapDetectorInitializedAsync(_workbenchRef, _dotNetRef);
-
-        // Initialize Splitter H2 (between Envelope and Bottom Decoder)
-        if (!_dockDecoderRight && !_isDecoderCollapsed)
-        {
-            await _layout.EnsureHorizontalSplitterAsync(_splitterH2Ref, _dotNetRef, AreBitsShowing());
-        }
-
-        // Initialize Splitter V2 (between Main Workbench and Right Sidebar Decoder)
-        if (_dockDecoderRight && !_isDecoderCollapsed)
-        {
-            await _layout.EnsureRightSidebarSplitterAsync(_splitterV2Ref, _dotNetRef);
-        }
-    }
-
-    public void Dispose()
-    {
-        radio.HardwareDisconnected -= HandleHardwareDisconnected;
-        radio.HardwareConnected -= HandleHardwareConnected;
-        _dotNetRef?.Dispose();
-        _dotNetRef = null;
-        if (_layout != null)
-        {
-            _ = _layout.DisposeAsync();
-        }
-        _recordingTimer?.Dispose();
-        _replayCts?.Cancel();
-        _replayCts?.Dispose();
-        _cts?.Cancel();
-        _cts?.Dispose();
     }
 }

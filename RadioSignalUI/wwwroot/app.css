@@ -25,9 +25,22 @@ a, .btn-link {
     padding-bottom: 0.25rem;
 }
 
-/* Global Viewport Scroll Lock for Snap-to-Fit Mode */
+/* Global Viewport Scroll Lock for Snap-to-Fit Mode & Launcher Home */
 html:has(.dso-snap-fit),
-body:has(.dso-snap-fit) {
+body:has(.dso-snap-fit),
+html:has(.launcher-shell),
+body:has(.launcher-shell) {
+    overflow: hidden;
+    height: 100vh;
+}
+
+body:has(.launcher-shell) .page,
+body:has(.launcher-shell) .page > main,
+body:has(.launcher-shell) article.content {
+    padding: 0 !important;
+    margin: 0 !important;
+    height: 100vh;
+    max-height: 100vh;
     overflow: hidden;
 }
 
