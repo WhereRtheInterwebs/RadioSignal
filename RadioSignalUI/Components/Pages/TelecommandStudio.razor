@@ -132,6 +132,7 @@
 
     private async void HandleActiveRemoteChanged()
     {
+        ValidateAndNotifyMissingCaptureFiles();
         await SyncBoundKeysToJsAsync();
         await InvokeAsync(StateHasChanged);
     }
@@ -149,12 +150,6 @@
     }
 
     private void HandleStateChanged() => InvokeAsync(StateHasChanged);
-
-    private void HandleActiveRemoteChanged()
-    {
-        ValidateAndNotifyMissingCaptureFiles();
-        InvokeAsync(StateHasChanged);
-    }
 
     /// <summary>
     /// Validates the existence of any capture files used in buttons of the loaded remote,

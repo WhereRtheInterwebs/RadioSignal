@@ -475,14 +475,6 @@
                 string.Equals(b.KeyBinding, selected.KeyBinding, StringComparison.OrdinalIgnoreCase));
     }
 
-    protected override void OnInitialized()
-    {
-        StudioService.OnActiveRemoteChanged += HandleStateChanged;
-        StudioService.OnTransmissionStateChanged += HandleStateChanged;
-    }
-
-    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
-
     private void ToggleIconDropdown() => _showIconDropdown = !_showIconDropdown;
     private void CloseIconDropdown() => _showIconDropdown = false;
 
@@ -542,12 +534,6 @@
         {
             await StudioService.TriggerButtonTransmitAsync(StudioService.SelectedButton);
         }
-    }
-
-    public void Dispose()
-    {
-        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
-        StudioService.OnTransmissionStateChanged -= HandleStateChanged;
     }
 
     private string GetActionTooltip(RemoteActionBlock act)
