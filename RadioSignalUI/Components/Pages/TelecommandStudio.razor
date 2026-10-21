@@ -1,6 +1,7 @@
 @page "/telecommand"
 @using System.IO
 @using System.Threading
+@using System.Globalization
 @using RadioSignal
 @using RadioSignal.Capture
 @using RadioSignalUI.Models
@@ -18,6 +19,12 @@
     <!-- Topbar -->
     <header class="tc-topbar">
         <div class="tc-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary py-0 d-inline-flex align-items-center gap-1 me-1 text-decoration-none" title="Return to Tools Launcher">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16">
+                    <path d="M8.707 1.5a1 1 0 0 0-1.414 0L.646 8.146a.5.5 0 0 0 .708.708L2 8.207V13.5A1.5 1.5 0 0 0 3.5 15h9a1.5 1.5 0 0 0 1.5-1.5V8.207l.646.647a.5.5 0 0 0 .708-.708L13 5.793V2.5a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1.293zM13 7.207V13.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V7.207l5-5z"/>
+                </svg>
+                <span>Tools</span>
+            </a>
             <span class="tc-brand-icon bi bi-broadcast-pin"></span>
             <div>
                 <h4>Telecommand Studio</h4>
@@ -38,9 +45,12 @@
 
             <!-- Global TX Power -->
             <div class="tc-control-group">
-                <label><i class="bi bi-reception-4 me-1"></i>TX Gain (dB):</label>
-                <input type="number" min="0" max="47" step="1" class="form-control form-control-sm tc-input-gain"
-                       @bind="StudioService.ActiveRemote.DefaultTxPowerDb" />
+                <label><i class="bi bi-reception-4 me-1"></i>TX Gain:</label>
+                <div class="tc-input-box tc-gain-input-box">
+                    <input type="number" min="0" max="47" step="1" class="tc-bare-input font-monospace"
+                           @bind="StudioService.ActiveRemote.DefaultTxPowerDb" />
+                    <span class="tc-unit-tag font-monospace">dB</span>
+                </div>
             </div>
 
             <!-- Hardware Status Pill -->
@@ -240,23 +250,23 @@
                     </div>
 
                     <!-- Remote Frequency & Fallback/Override Mode Toggle -->
-                    <div class="d-flex align-items-center gap-1 tc-canvas-freq-box">
-                        <div class="input-group input-group-sm">
-                            <span class="input-group-text bg-dark border-secondary text-muted tc-freq-addon"
-                                  title="@(StudioService.ActiveRemote.OverrideFrequency ? "Remote Override Frequency: Forces all buttons to transmit at this frequency" : "Remote Fallback Frequency: Used when an action has no captured frequency")">
-                                <i class="bi bi-soundwave text-info me-1"></i>Freq
-                            </span>
-                            <input type="number" step="0.01" class="form-control form-control-sm tc-canvas-freq-input font-monospace"
+                    <div class="d-flex align-items-center gap-2 tc-canvas-freq-box">
+                        <span class="tc-freq-label"
+                              title="@(StudioService.ActiveRemote.OverrideFrequency ? "Remote Override Frequency: Forces all buttons to transmit at this frequency" : "Remote Fallback Frequency: Used when an action has no captured frequency")">
+                            <i class="bi bi-soundwave text-info me-1"></i>Freq:
+                        </span>
+                        <div class="tc-input-box tc-canvas-freq-input-box">
+                            <input type="number" step="0.01" class="tc-bare-input font-monospace"
                                    @bind="StudioService.ActiveRemote.DefaultFrequencyMHz"
                                    title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override Frequency: Forces all buttons to transmit at this frequency" : "Fallback Frequency: Used when an action has no captured frequency")" />
-                            <span class="input-group-text bg-dark border-secondary text-muted font-monospace tc-freq-unit">MHz</span>
-                            <button type="button" class="btn btn-sm @(StudioService.ActiveRemote.OverrideFrequency ? "btn-warning tc-btn-override" : "btn-outline-secondary tc-btn-fallback")"
-                                    @onclick="() => StudioService.ActiveRemote.OverrideFrequency = !StudioService.ActiveRemote.OverrideFrequency"
-                                    title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override active: All buttons will transmit at this frequency. Click to switch to Fallback mode." : "Fallback active: Buttons use their captured signal frequency. Click to switch to Override mode.")">
-                                <i class="bi @(StudioService.ActiveRemote.OverrideFrequency ? "bi-lock-fill" : "bi-arrow-down-left-square") me-1"></i>
-                                @(StudioService.ActiveRemote.OverrideFrequency ? "Override" : "Fallback")
-                            </button>
+                            <span class="tc-unit-tag font-monospace">MHz</span>
                         </div>
+                        <button type="button" class="btn btn-sm @(StudioService.ActiveRemote.OverrideFrequency ? "btn-warning tc-btn-override" : "btn-outline-secondary tc-btn-fallback")"
+                                @onclick="() => StudioService.ActiveRemote.OverrideFrequency = !StudioService.ActiveRemote.OverrideFrequency"
+                                title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override active: All buttons will transmit at this frequency. Click to switch to Fallback mode." : "Fallback active: Buttons use their captured signal frequency. Click to switch to Override mode.")">
+                            <i class="bi @(StudioService.ActiveRemote.OverrideFrequency ? "bi-lock-fill" : "bi-arrow-down-left-square") me-1"></i>
+                            @(StudioService.ActiveRemote.OverrideFrequency ? "Override" : "Fallback")
+                        </button>
                     </div>
 
                     <div class="d-flex align-items-center gap-2">
@@ -560,25 +570,34 @@
             </div>
 
             <!-- Horizontal Splitter (Center Column: Canvas vs Log) -->
-            <div class="tc-splitter-h" @ref="_splitterHRef" title="Drag to resize transmission log">
+            <div class="tc-splitter-h @(_isLogCollapsed ? "d-none" : "")" @ref="_splitterHRef" title="Drag to resize transmission log">
                 <div class="tc-splitter-handle"></div>
             </div>
 
             <!-- Bottom: Collapsible TX Activity Log -->
             <div class="tc-log-section @(_isLogCollapsed ? "tc-log-collapsed" : "")">
-                <div class="tc-log-header">
+                <div class="tc-section-header tc-log-header" @onclick="ToggleLogCollapsed">
                     <div class="d-flex align-items-center gap-2">
-                        <button class="btn btn-link btn-sm p-0 text-light tc-log-toggle" @onclick="ToggleLogCollapsed"
-                                title="@(_isLogCollapsed ? "Expand Log" : "Collapse Log")">
-                            <i class="bi @(_isLogCollapsed ? "bi-chevron-up" : "bi-chevron-down") me-1"></i>
-                            <strong>Transmission Log</strong>
-                        </button>
-                        <span class="badge bg-dark border border-secondary text-info">@(StudioService.TxLogs.Count)</span>
+                        <span class="tc-section-title"><i class="bi bi-clock-history me-1 text-info"></i>Transmission Log</span>
+                        <span class="badge @(StudioService.TxLogs.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@(StudioService.TxLogs.Count) transmissions logged">
+                            @(StudioService.TxLogs.Count)
+                        </span>
                     </div>
 
                     <div class="d-flex align-items-center gap-2">
-                        <button class="btn btn-sm btn-outline-secondary p-1" @onclick="() => StudioService.ClearLogs()" title="Clear Log entries">
-                            <i class="bi bi-eraser me-1"></i>Clear
+                        @if (!_isLogCollapsed)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="() => StudioService.ClearLogs()" @onclick:stopPropagation="true" title="Clear Log entries">
+                                <i class="bi bi-eraser me-1"></i>Clear
+                            </button>
+                        }
+                        <button type="button" 
+                                class="btn btn-sm @(_isLogCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 px-2 tc-pane-chevron-btn" 
+                                style="font-size: 0.74rem;" 
+                                @onclick="ToggleLogCollapsed" 
+                                @onclick:stopPropagation="true"
+                                title="@(_isLogCollapsed ? "Expand Transmission Log" : "Collapse Transmission Log")">
+                            <span>@(_isLogCollapsed ? "▲" : "▼")</span>
                         </button>
                     </div>
                 </div>
@@ -639,10 +658,6 @@
             <div class="tc-panel-box tc-inspector-box">
                 <div class="tc-section-header">
                     <h6><i class="bi bi-sliders me-1 text-info"></i>Button Properties</h6>
-                    @if (StudioService.SelectedButton != null)
-                    {
-                        <span class="badge bg-dark border border-secondary text-info">Selected</span>
-                    }
                 </div>
 
                 @if (StudioService.SelectedButton == null)
@@ -763,17 +778,32 @@
                                                 @if (action.ActionType == RemoteActionType.DelayPause)
                                                 {
                                                     <span class="tc-action-type-badge tc-badge-pause"><i class="bi bi-hourglass-split me-1"></i>Pause</span>
-                                                    <span class="tc-action-title text-truncate">@(action.DelayMs) ms</span>
+                                                    <span class="tc-action-title text-truncate" title="Pause: @(action.DelayMs) ms">@(action.DelayMs) ms</span>
                                                 }
                                                 else
                                                 {
                                                     <span class="tc-action-type-badge tc-badge-signal"><i class="bi bi-broadcast me-1"></i>Burst</span>
-                                                    <span class="tc-action-title text-truncate">@action.Label</span>
-                                                    <span class="badge @(isOverride ? "bg-warning text-dark" : "bg-dark border border-secondary text-info") font-monospace ms-auto me-1"
-                                                          style="font-size: 0.65rem;"
-                                                          title="@(isOverride ? $"Remote Override is active: transmitting at {effFreq:F2} MHz" : $"Carrier frequency: {effFreq:F2} MHz")">
-                                                        @(effFreq.ToString("F2")) MHz@(isOverride ? " [OVR]" : "")
-                                                    </span>
+                                                    <span class="tc-action-title text-truncate" title="@GetActionTooltip(action)">@action.Label</span>
+                                                    <div class="tc-action-freq-badge @(isOverride ? "tc-freq-override" : "") ms-auto me-1"
+                                                         title="@(isOverride ? $"Remote Override is active: transmitting at {effFreq:F2} MHz (Override enabled; not editable)" : $"Carrier frequency: {effFreq:F2} MHz (Click to edit)")">
+                                                        <input type="number" step="0.01"
+                                                               class="tc-action-freq-input"
+                                                               disabled="@isOverride"
+                                                               draggable="false"
+                                                               @ondragstart:preventDefault="true"
+                                                               @ondragstart:stopPropagation="true"
+                                                               onpointerdown="event.stopPropagation();"
+                                                               onfocus="this.closest('.tc-action-item')?.setAttribute('draggable', 'false');"
+                                                               onblur="this.closest('.tc-action-item')?.setAttribute('draggable', 'true');"
+                                                               value="@(action.FrequencyMHz.HasValue ? action.FrequencyMHz.Value.ToString("F2", CultureInfo.InvariantCulture) : StudioService.ActiveRemote.DefaultFrequencyMHz.ToString("F2", CultureInfo.InvariantCulture))"
+                                                               @onchange="@(e => {
+                                                                   if (double.TryParse(e.Value?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var f) && f > 0)
+                                                                       action.FrequencyMHz = f;
+                                                                   else
+                                                                       action.FrequencyMHz = null;
+                                                               })" />
+                                                        <span class="tc-action-freq-unit">MHz@(isOverride ? " [OVR]" : "")</span>
+                                                    </div>
                                                 }
 
                                                 <button class="btn btn-link btn-sm p-0 text-muted @(action.ActionType == RemoteActionType.DelayPause ? "ms-auto" : "") tc-act-del"
@@ -806,20 +836,6 @@
                                                 else
                                                 {
                                                     <div class="tc-burst-grid">
-                                                        <div class="tc-burst-control">
-                                                            <label class="tc-mini-label">Freq:</label>
-                                                            <input type="number" step="0.01" class="form-control form-control-sm tc-input-mini tc-input-freq-step"
-                                                                   placeholder="@StudioService.ActiveRemote.DefaultFrequencyMHz.ToString("F2")"
-                                                                   disabled="@StudioService.ActiveRemote.OverrideFrequency"
-                                                                   value="@(action.FrequencyMHz.HasValue ? action.FrequencyMHz.Value.ToString("F2") : "")"
-                                                                   @onchange="@(e => {
-                                                                       if (double.TryParse(e.Value?.ToString(), out var f) && f > 0)
-                                                                           action.FrequencyMHz = f;
-                                                                       else
-                                                                           action.FrequencyMHz = null;
-                                                                   })"
-                                                                   title="@(StudioService.ActiveRemote.OverrideFrequency ? $"Disabled: Remote is set to Override mode ({StudioService.ActiveRemote.DefaultFrequencyMHz:F2} MHz)" : $"Custom frequency in MHz. Leave empty to use remote fallback ({StudioService.ActiveRemote.DefaultFrequencyMHz:F2} MHz)")" />
-                                                        </div>
                                                         <div class="tc-burst-control">
                                                             <label class="tc-mini-label">Repeats:</label>
                                                             <input type="number" min="1" max="50" class="form-control form-control-sm tc-input-mini"
@@ -936,13 +952,13 @@
                     "telecommandStudio.initLeftSplitter",
                     _splitterV1Ref,
                     _workspaceBodyRef,
-                    280, 200, 500);
+                    322, 200, 500);
 
                 _v2SplitterJs = await JS.InvokeAsync<IJSObjectReference>(
                     "telecommandStudio.initRightSplitter",
                     _splitterV2Ref,
                     _workspaceBodyRef,
-                    340, 260, 550);
+                    433, 270, 650);
 
                 _hSplitterJs = await JS.InvokeAsync<IJSObjectReference>(
                     "telecommandStudio.initLogSplitter",
@@ -1099,6 +1115,46 @@
         button.Icon = icon;
         _showIconDropdown = false;
         TriggerStateChange();
+    }
+
+    private string GetActionTooltip(RemoteActionBlock act)
+    {
+        if (act == null) return string.Empty;
+        if (act.ActionType == RemoteActionType.DelayPause)
+            return $"Pause: {act.DelayMs} ms";
+
+        var parts = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(act.SourceFilePath))
+        {
+            parts.Add($"File: {Path.GetFileName(act.SourceFilePath)}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(act.ProtocolName))
+        {
+            string protoText = $"Protocol: {act.ProtocolName}";
+            if (act.PayloadCode.HasValue)
+            {
+                protoText += $" (0x{act.PayloadCode.Value:X})";
+            }
+            parts.Add(protoText);
+        }
+        else if (act.PayloadCode.HasValue)
+        {
+            parts.Add($"Code: 0x{act.PayloadCode.Value:X}");
+        }
+
+        if (parts.Count > 0)
+        {
+            string meta = string.Join(" | ", parts);
+            if (!string.IsNullOrWhiteSpace(act.Label) && !meta.Contains(act.Label, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"{act.Label} — {meta}";
+            }
+            return meta;
+        }
+
+        return act.Label ?? "Burst Action";
     }
 
     private void OnPresetChanged(ChangeEventArgs e)

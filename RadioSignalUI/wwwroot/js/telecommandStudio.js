@@ -1,6 +1,6 @@
 (function () {
     window.telecommandStudio = {
-        initLeftSplitter: function (splitterEl, containerEl, defaultWidth = 280, minWidth = 200, maxWidth = 550) {
+        initLeftSplitter: function (splitterEl, containerEl, defaultWidth = 322, minWidth = 200, maxWidth = 550) {
             if (!splitterEl || !containerEl) return;
 
             let isDragging = false;
@@ -46,7 +46,7 @@
             };
         },
 
-        initRightSplitter: function (splitterEl, containerEl, defaultWidth = 340, minWidth = 260, maxWidth = 600) {
+        initRightSplitter: function (splitterEl, containerEl, defaultWidth = 433, minWidth = 270, maxWidth = 650) {
             if (!splitterEl || !containerEl) return;
 
             let isDragging = false;
