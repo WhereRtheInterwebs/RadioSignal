@@ -29,6 +29,17 @@
     animation: pulseGlow 1.2s infinite alternate;
 }
 
+.tc-remote-card.tc-card-missing-file {
+    border-color: #ef4444 !important;
+    background: linear-gradient(180deg, rgba(239, 68, 68, 0.15) 0%, #0f172a 100%);
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.35);
+}
+
+.tc-remote-card.tc-card-missing-file:hover {
+    border-color: #f87171 !important;
+    box-shadow: 0 0 14px rgba(239, 68, 68, 0.55);
+}
+
 @keyframes pulseGlow {
     from {
         box-shadow: 0 0 8px rgba(56, 189, 248, 0.3);
@@ -57,6 +68,14 @@
     font-size: 0.9rem;
     color: #f8fafc;
     flex: 1;
+}
+
+.tc-badge-missing {
+    font-size: 0.65rem;
+    padding: 0.15rem 0.35rem;
+    background-color: #ef4444 !important;
+    color: #ffffff !important;
+    border-radius: 4px;
 }
 
 .tc-btn-delete {
@@ -108,6 +127,12 @@
     color: #38bdf8;
 }
 
+.tc-mini-pill.tc-pill-missing-file {
+    background: rgba(239, 68, 68, 0.25);
+    color: #ef4444 !important;
+    border: 1px solid rgba(239, 68, 68, 0.6);
+}
+
 .tc-pill-overridden {
     border: 1px dashed rgba(245, 158, 11, 0.6);
     color: #fbbf24 !important;
@@ -139,6 +164,16 @@
 
 .tc-transmit-btn.active {
     background: rgba(56, 189, 248, 0.3);
+}
+
+.tc-transmit-btn.tc-transmit-btn-missing {
+    border-color: #ef4444 !important;
+    color: #ef4444 !important;
+    background: rgba(239, 68, 68, 0.08);
+}
+
+.tc-transmit-btn.tc-transmit-btn-missing:hover {
+    background: rgba(239, 68, 68, 0.2) !important;
 }
 
 .tc-tx-step-text {

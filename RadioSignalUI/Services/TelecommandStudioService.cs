@@ -34,15 +34,110 @@ public class TelecommandStudioService
 
     public int TotalButtonCount => ActiveRemote.Buttons.Count + ActiveRemote.Groups.Sum(g => g.Buttons.Count);
 
-    public IEnumerable<VirtualRemoteButton> GetAllButtons()
+    public IEnumerable<VirtualRemoteButton> GetAllButtons(VirtualRemote? remote = null)
     {
-        foreach (var b in ActiveRemote.Buttons)
+        var target = remote ?? ActiveRemote;
+        if (target == null) yield break;
+
+        foreach (var b in target.Buttons)
             yield return b;
-        foreach (var g in ActiveRemote.Groups)
+        foreach (var g in target.Groups)
         {
             foreach (var b in g.Buttons)
                 yield return b;
         }
+    }
+
+    /// <summary>
+    /// Checks whether a capture file referenced by path or filename exists on disk.
+    /// </summary>
+    public static bool CheckCaptureFileExists(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            return false;
+
+        try
+        {
+            if (File.Exists(filePath))
+                return true;
+        }
+        catch { }
+
+        try
+        {
+            string fileName = Path.GetFileName(filePath);
+            if (!string.IsNullOrEmpty(fileName))
+            {
+                string defaultDirFile = Path.Combine(CaptureManager.DefaultCaptureDirectory, fileName);
+                if (File.Exists(defaultDirFile))
+                    return true;
+
+                string appCaptures = Path.Combine(AppContext.BaseDirectory, "Captures", fileName);
+                if (File.Exists(appCaptures))
+                    return true;
+            }
+
+            if (!Path.IsPathRooted(filePath))
+            {
+                string relApp = Path.Combine(AppContext.BaseDirectory, filePath);
+                if (File.Exists(relApp))
+                    return true;
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Validates the existence of any capture files referenced by buttons in the given remote.
+    /// When missing, marks the button with HasMissingCapture = true and changes its color accent to red (#ef4444).
+    /// </summary>
+    /// <returns>The total number of buttons with missing capture files.</returns>
+    public int ValidateRemoteCaptureFiles(VirtualRemote? remote = null)
+    {
+        var target = remote ?? ActiveRemote;
+        if (target == null) return 0;
+
+        int missingButtonsCount = 0;
+        foreach (var btn in GetAllButtons(target))
+        {
+            btn.MissingCaptureFiles.Clear();
+            bool buttonHasMissing = false;
+
+            foreach (var action in btn.Actions)
+            {
+                if (action.ActionType == RemoteActionType.TransmitSignal &&
+                    !string.IsNullOrWhiteSpace(action.SourceFilePath))
+                {
+                    bool exists = CheckCaptureFileExists(action.SourceFilePath);
+                    action.IsMissingFile = !exists;
+                    if (!exists)
+                    {
+                        buttonHasMissing = true;
+                        string fileName = Path.GetFileName(action.SourceFilePath);
+                        if (string.IsNullOrEmpty(fileName)) fileName = action.SourceFilePath;
+                        if (!btn.MissingCaptureFiles.Contains(fileName))
+                        {
+                            btn.MissingCaptureFiles.Add(fileName);
+                        }
+                    }
+                }
+                else
+                {
+                    action.IsMissingFile = false;
+                }
+            }
+
+            btn.HasMissingCapture = buttonHasMissing;
+            if (buttonHasMissing)
+            {
+                btn.ColorAccent = "#ef4444"; // Red
+                missingButtonsCount++;
+            }
+        }
+
+        return missingButtonsCount;
     }
 
     public DragTransferPayload? ActiveDragPayload
@@ -56,6 +151,7 @@ public class TelecommandStudioService
         _radio = radio;
         _toast = toast;
         ActiveRemote = CreateCeilingFanPreset();
+        ValidateRemoteCaptureFiles(ActiveRemote);
         SelectedButton = GetAllButtons().FirstOrDefault();
     }
 
@@ -336,6 +432,8 @@ public class TelecommandStudioService
                     new RemoteActionBlock
                     {
                         Label = payload.Title,
+                        SourceFilePath = payload.FilePath,
+                        FrequencyMHz = payload.FrequencyMHz,
                         ProtocolName = payload.ProtocolName,
                         PayloadCode = payload.PayloadCode,
                         TimingsUs = payload.TimingsUs,
@@ -482,6 +580,7 @@ public class TelecommandStudioService
     public void SetActiveRemote(VirtualRemote remote)
     {
         ActiveRemote = remote;
+        ValidateRemoteCaptureFiles(ActiveRemote);
         SelectedButton = GetAllButtons().FirstOrDefault();
         OnActiveRemoteChanged?.Invoke();
     }
@@ -633,6 +732,21 @@ public class TelecommandStudioService
                 }
                 else if (action.ActionType == RemoteActionType.TransmitSignal)
                 {
+                    if (action.IsMissingFile || (!string.IsNullOrWhiteSpace(action.SourceFilePath) && !CheckCaptureFileExists(action.SourceFilePath)))
+                    {
+                        string? missName = Path.GetFileName(action.SourceFilePath);
+                        string displayName = !string.IsNullOrEmpty(missName) ? missName : (action.SourceFilePath ?? "Unknown file");
+                        AddLogEntry(new TxLogEntry
+                        {
+                            ButtonName = button.Label,
+                            ActionSummary = $"Capture file missing: '{displayName}'",
+                            FrequencyMHz = action.FrequencyMHz ?? remote.DefaultFrequencyMHz,
+                            Status = "Error",
+                            IsSimulated = _radio.IsHardwareConnected == false
+                        });
+                        continue;
+                    }
+
                     if (action.TimingsUs == null || action.TimingsUs.Length == 0)
                         continue;
 

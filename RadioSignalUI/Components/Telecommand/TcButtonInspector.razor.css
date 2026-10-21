@@ -310,6 +310,11 @@
     container-type: inline-size;
 }
 
+.tc-action-item.tc-action-missing-file {
+    border-color: rgba(239, 68, 68, 0.6) !important;
+    background: rgba(239, 68, 68, 0.08) !important;
+}
+
 @container (max-width: 344px) {
     .tc-action-type-badge.tc-badge-signal {
         display: none !important;

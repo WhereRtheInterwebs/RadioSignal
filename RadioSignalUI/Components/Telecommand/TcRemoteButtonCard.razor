@@ -7,9 +7,10 @@
 @{
     bool isSelected = StudioService.SelectedButton == Button;
     bool isTransmitting = StudioService.TransmittingButtonId == Button.Id;
+    bool hasMissingFile = Button.HasMissingCapture;
 }
 
-<div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "")"
+<div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "") @(hasMissingFile ? "tc-card-missing-file" : "")"
      style="--btn-accent: @Button.ColorAccent;"
      draggable="true"
      @ondragstart="HandleDragStart"
@@ -25,7 +26,14 @@
         <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
         <i class="bi @Button.Icon tc-btn-icon" style="color: @Button.ColorAccent;"></i>
         <span class="tc-btn-label text-truncate" title="@Button.Label">@Button.Label</span>
-        <button class="btn btn-link btn-sm p-0 text-muted tc-btn-delete"
+        @if (hasMissingFile)
+        {
+            <span class="badge bg-danger tc-badge-missing ms-auto"
+                  title="Missing capture file(s): @string.Join(", ", Button.MissingCaptureFiles)">
+                <i class="bi bi-exclamation-triangle-fill me-1"></i>Missing File
+            </span>
+        }
+        <button class="btn btn-link btn-sm p-0 text-muted tc-btn-delete @(hasMissingFile ? "ms-1" : "")"
                 @onclick:stopPropagation="true"
                 @onclick="HandleDelete"
                 title="Delete Button">
@@ -51,6 +59,12 @@
                                 <i class="bi bi-hourglass me-1"></i>@(act.DelayMs)ms
                             </span>
                         }
+                        else if (act.IsMissingFile)
+                        {
+                            <span class="tc-mini-pill tc-pill-missing-file" title="Capture file missing: @act.SourceFilePath">
+                                <i class="bi bi-exclamation-triangle-fill me-1"></i>@(Path.GetFileName(act.SourceFilePath) ?? act.Label) (Missing)
+                            </span>
+                        }
                         else
                         {
                             <span class="tc-mini-pill tc-pill-sig" title="@act.Label">
@@ -69,11 +83,12 @@
 
     <!-- Transmit Trigger Button -->
     <div class="tc-card-footer">
-        <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "")"
+        <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "") @(hasMissingFile ? "tc-transmit-btn-missing" : "")"
                 style="border-color: @Button.ColorAccent; color: @Button.ColorAccent;"
                 disabled="@isTransmitting"
                 @onclick:stopPropagation="true"
-                @onclick="HandleTransmit">
+                @onclick="HandleTransmit"
+                title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : "")">
             @if (isTransmitting)
             {
                 <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>

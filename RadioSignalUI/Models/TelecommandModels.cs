@@ -30,6 +30,9 @@ public class RemoteActionBlock
 
     // Delay parameters (if DelayPause)
     public int DelayMs { get; set; } = 500;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsMissingFile { get; set; } = false;
 }
 
 public class VirtualRemoteButton
@@ -41,6 +44,12 @@ public class VirtualRemoteButton
     public bool HoldToStream { get; set; } = false;
 
     public List<RemoteActionBlock> Actions { get; set; } = new();
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasMissingCapture { get; set; } = false;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<string> MissingCaptureFiles { get; set; } = new();
 }
 
 public class VirtualRemoteGroup
