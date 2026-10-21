@@ -300,26 +300,6 @@
     max-height: calc(100dvh - 440px);
     overflow-y: auto;
     padding-right: 0.25rem;
-    scrollbar-width: thin;
-    scrollbar-color: #334155 #0f172a;
-}
-
-.tc-actions-list::-webkit-scrollbar {
-    width: 6px;
-}
-
-.tc-actions-list::-webkit-scrollbar-track {
-    background: #0f172a;
-    border-radius: 3px;
-}
-
-.tc-actions-list::-webkit-scrollbar-thumb {
-    background: #334155;
-    border-radius: 3px;
-}
-
-.tc-actions-list::-webkit-scrollbar-thumb:hover {
-    background: #475569;
 }
 
 .tc-action-item {

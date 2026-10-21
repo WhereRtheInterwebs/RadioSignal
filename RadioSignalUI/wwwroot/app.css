@@ -7,6 +7,59 @@
     --dso-envelope-min-height: 250px;
 }
 
+/* ==========================================================================
+   Global Scrollbar Styles
+   Matches the ProtocolDecoder aesthetic (thin dark scrollbar with #334155 thumb,
+   #475569 hover, and #0f141c track). Applied globally across all pages,
+   especially Oscilloscope and Telecommand Studio.
+   ========================================================================== */
+
+/* Standard CSS scrollbar styling (Firefox, Chrome 121+, Edge, Safari 18+) */
+html,
+body,
+*,
+*::before,
+*::after {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f141c;
+}
+
+/* Explicit styling for Oscilloscope & Telecommand Studio workbenches */
+.dso-workbench,
+.dso-workbench *,
+.tc-workbench,
+.tc-workbench * {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f141c;
+}
+
+/* WebKit / Chromium custom scrollbars (Chrome, Edge, Safari, Opera) */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track {
+    background: #0f141c;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}
+
+::-webkit-scrollbar-thumb:active {
+    background: #64748b;
+}
+
+::-webkit-scrollbar-corner {
+    background: #0f141c;
+}
+
 html, body {
     font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
     background-color: #0f141c;
