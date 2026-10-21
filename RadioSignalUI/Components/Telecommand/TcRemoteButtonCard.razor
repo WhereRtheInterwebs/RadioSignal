@@ -26,6 +26,12 @@
         <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
         <i class="bi @Button.Icon tc-btn-icon" style="color: @Button.ColorAccent;"></i>
         <span class="tc-btn-label text-truncate" title="@Button.Label">@Button.Label</span>
+        @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
+        {
+            <span class="tc-card-keybind-badge" title="Keyboard shortcut: @Button.KeyBinding">
+                <kbd>@Button.KeyBinding</kbd>
+            </span>
+        }
         @if (hasMissingFile)
         {
             <span class="badge bg-danger tc-badge-missing ms-auto"
@@ -88,7 +94,7 @@
                 disabled="@isTransmitting"
                 @onclick:stopPropagation="true"
                 @onclick="HandleTransmit"
-                title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : "")">
+                title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Transmit Burst" : $"Transmit Burst [{Button.KeyBinding}]"))">
             @if (isTransmitting)
             {
                 <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
@@ -98,6 +104,10 @@
             {
                 <i class="bi bi-send-fill me-1"></i>
                 <span>Transmit Burst</span>
+                @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
+                {
+                    <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                }
             }
         </button>
     </div>

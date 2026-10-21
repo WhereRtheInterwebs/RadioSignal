@@ -42,6 +42,7 @@ public class VirtualRemoteButton
     public string Icon { get; set; } = "bi-broadcast";
     public string ColorAccent { get; set; } = "#38bdf8"; // Sky Blue
     public bool HoldToStream { get; set; } = false;
+    public string? KeyBinding { get; set; } // Keyboard shortcut key or combo (e.g., "1", "Space", "Ctrl+Enter")
 
     public List<RemoteActionBlock> Actions { get; set; } = new();
 

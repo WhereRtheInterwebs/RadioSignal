@@ -265,6 +265,105 @@
             a.click();
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
+        },
+
+        formatKeyEvent: function (e) {
+            if (!e || !e.key) return null;
+            if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+                return null;
+            }
+
+            const parts = [];
+            if (e.ctrlKey) parts.push('Ctrl');
+            if (e.altKey) parts.push('Alt');
+
+            let key = e.key;
+            if (key === ' ' || key === 'Spacebar') {
+                key = 'Space';
+            } else if (key.length === 1) {
+                if (e.shiftKey && (e.ctrlKey || e.altKey)) {
+                    parts.push('Shift');
+                }
+                key = key.toUpperCase();
+            } else {
+                if (e.shiftKey) {
+                    parts.push('Shift');
+                }
+            }
+
+            parts.push(key);
+            return parts.join('+');
+        },
+
+        initKeyBindings: function (dotNetHelper, initialBoundKeys) {
+            let boundKeysSet = new Set((initialBoundKeys || []).map(k => String(k).toUpperCase()));
+            window.telecommandStudio._currentBoundKeysSet = boundKeysSet;
+            window.telecommandStudio._dotNetHelper = dotNetHelper;
+
+            function onKeyDown(e) {
+                // If user is typing in a form input, textarea, select or contentEditable, do not trigger remote buttons
+                const target = e.target;
+                if (target) {
+                    const tag = target.tagName;
+                    if ((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) &&
+                        !target.classList.contains('tc-keybind-recorder')) {
+                        return;
+                    }
+                }
+
+                // If modifier alone, ignore
+                if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+                    return;
+                }
+
+                // If recorder is active, let recorder's own handler deal with it
+                if (target && target.closest && target.closest('.tc-recording')) {
+                    return;
+                }
+
+                // Ignore browser auto-repeat holding
+                if (e.repeat) return;
+
+                const formattedKey = window.telecommandStudio.formatKeyEvent(e);
+                if (!formattedKey) return;
+
+                const upperKey = formattedKey.toUpperCase();
+
+                if (boundKeysSet && boundKeysSet.has(upperKey)) {
+                    // Prevent default browser actions (like Space scrolling, Arrow keys scrolling)
+                    e.preventDefault();
+                    e.stopPropagation();
+
+                    try {
+                        dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', formattedKey);
+                    } catch (err) {
+                        console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
+                    }
+                }
+            }
+
+            window.addEventListener('keydown', onKeyDown, true);
+
+            return {
+                setBoundKeys: function (keys) {
+                    boundKeysSet = new Set((keys || []).map(k => String(k).toUpperCase()));
+                    window.telecommandStudio._currentBoundKeysSet = boundKeysSet;
+                },
+                dispose: function () {
+                    window.removeEventListener('keydown', onKeyDown, true);
+                    if (window.telecommandStudio._dotNetHelper === dotNetHelper) {
+                        window.telecommandStudio._dotNetHelper = null;
+                        window.telecommandStudio._currentBoundKeysSet = null;
+                    }
+                }
+            };
+        },
+
+        setBoundKeys: function (keys) {
+            if (window.telecommandStudio._currentBoundKeysSet) {
+                window.telecommandStudio._currentBoundKeysSet.clear();
+                (keys || []).forEach(k => window.telecommandStudio._currentBoundKeysSet.add(String(k).toUpperCase()));
+            }
         }
     };
 })();
