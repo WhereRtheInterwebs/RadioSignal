@@ -145,3 +145,31 @@
     font-size: 0.75rem;
     font-weight: 500;
 }
+
+.tc-card-keybind-badge {
+    margin-left: auto;
+    margin-right: 0.25rem;
+    display: inline-flex;
+    align-items: center;
+}
+
+.tc-card-keybind-badge kbd {
+    background: #1e293b;
+    border: 1px solid #475569;
+    border-radius: 3px;
+    box-shadow: 0 1px 0 #334155;
+    color: #38bdf8;
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.1rem 0.35rem;
+    letter-spacing: 0.03em;
+}
+
+.tc-transmit-key-hint {
+    margin-left: 0.35rem;
+    opacity: 0.85;
+    font-size: 0.72rem;
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-weight: 600;
+}

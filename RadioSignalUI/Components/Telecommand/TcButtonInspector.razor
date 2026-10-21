@@ -3,6 +3,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@implements IDisposable
 
 <aside class="tc-column tc-inspector-column">
     <div class="tc-panel-box tc-inspector-box">
@@ -82,6 +83,96 @@
                                        value="@selected.ColorAccent"
                                        @onchange="(e) => SetSelectedColor(selected, e.Value?.ToString() ?? selected.ColorAccent)" />
                             </label>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Keyboard Shortcut / Key Binding -->
+                <div class="tc-form-section">
+                    <div class="d-flex align-items-center justify-content-between mb-1">
+                        <label class="form-label tc-form-label mb-0">
+                            <i class="bi bi-keyboard me-1 text-info"></i>Key Binding
+                        </label>
+                        @if (!string.IsNullOrWhiteSpace(selected.KeyBinding))
+                        {
+                            <button type="button" class="btn btn-link btn-sm p-0 text-muted tc-keybind-clear-btn"
+                                    @onclick="() => ClearKeyBinding(selected)"
+                                    title="Remove keyboard shortcut">
+                                <i class="bi bi-x-circle me-1"></i>Clear
+                            </button>
+                        }
+                    </div>
+
+                    <div class="tc-keybind-control">
+                        @if (_isRecordingKey)
+                        {
+                            <div class="tc-keybind-recorder tc-recording"
+                                 tabindex="0"
+                                 @ref="_recorderRef"
+                                 @onkeydown="HandleRecorderKeyDown"
+                                 @onkeydown:preventDefault="true"
+                                 @onkeydown:stopPropagation="true"
+                                 @onblur="CancelKeyRecording">
+                                <div class="tc-recording-indicator">
+                                    <span class="spinner-grow spinner-grow-sm text-danger me-2" role="status"></span>
+                                    <span class="tc-rec-prompt">Press any key or combo...</span>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-outline-secondary tc-rec-cancel"
+                                        @onmousedown="CancelKeyRecording"
+                                        title="Cancel (Esc)">
+                                    Esc
+                                </button>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="tc-keybind-display-box" @onclick="StartKeyRecording" title="Click to bind a keyboard key">
+                                @if (string.IsNullOrWhiteSpace(selected.KeyBinding))
+                                {
+                                    <span class="tc-keybind-empty">
+                                        <i class="bi bi-plus-circle me-1"></i>Click to record shortcut key...
+                                    </span>
+                                }
+                                else
+                                {
+                                    <div class="d-flex align-items-center gap-2">
+                                        <kbd class="tc-keybind-kbd">@selected.KeyBinding</kbd>
+                                        <span class="tc-keybind-hint text-muted">Click to change</span>
+                                    </div>
+                                }
+                                <button type="button" class="btn btn-sm btn-outline-info tc-btn-record"
+                                        @onclick="StartKeyRecording"
+                                        @onclick:stopPropagation="true">
+                                    @(string.IsNullOrWhiteSpace(selected.KeyBinding) ? "Record Key" : "Rebind")
+                                </button>
+                            </div>
+                        }
+
+                        @* Conflict Warning *@
+                        @{
+                            var conflict = GetConflictingButton(selected);
+                        }
+                        @if (conflict != null)
+                        {
+                            <div class="tc-keybind-conflict-msg">
+                                <i class="bi bi-exclamation-triangle-fill text-warning me-1"></i>
+                                <span>Also bound to <strong>@conflict.Label</strong></span>
+                            </div>
+                        }
+
+                        @* Quick Key Presets *@
+                        <div class="tc-quick-keys-bar">
+                            <span class="tc-quick-label">Quick:</span>
+                            @foreach (var keyItem in _commonKeyPresets)
+                            {
+                                bool isMatch = string.Equals(selected.KeyBinding, keyItem.Key, StringComparison.OrdinalIgnoreCase);
+                                <button type="button"
+                                        class="tc-quick-key-pill @(isMatch ? "active" : "")"
+                                        title="Bind to @keyItem.Label"
+                                        @onclick="() => ToggleKeyPreset(selected, keyItem.Key)">
+                                    @keyItem.Display
+                                </button>
+                            }
                         </div>
                     </div>
                 </div>
@@ -230,6 +321,145 @@
 
     private bool _showIconDropdown = false;
     private int _draggedActionIndex = -1;
+    private bool _isRecordingKey = false;
+    private ElementReference _recorderRef;
+
+    private static readonly (string Key, string Display, string Label)[] _commonKeyPresets = new[]
+    {
+        ("1", "1", "Key 1"),
+        ("2", "2", "Key 2"),
+        ("3", "3", "Key 3"),
+        ("4", "4", "Key 4"),
+        ("0", "0", "Key 0"),
+        ("Space", "Space", "Spacebar"),
+        ("Enter", "Enter", "Enter"),
+        ("ArrowUp", "↑", "Arrow Up"),
+        ("ArrowDown", "↓", "Arrow Down"),
+        ("L", "L", "Key L"),
+        ("P", "P", "Key P")
+    };
+
+    protected override void OnInitialized()
+    {
+        StudioService.OnSelectedButtonChanged += HandleStateChanged;
+        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        StudioService.OnTransmissionStateChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        StudioService.OnSelectedButtonChanged -= HandleStateChanged;
+        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
+        StudioService.OnTransmissionStateChanged -= HandleStateChanged;
+    }
+
+    private async Task StartKeyRecording()
+    {
+        _isRecordingKey = true;
+        StateHasChanged();
+        await Task.Yield();
+        try
+        {
+            await _recorderRef.FocusAsync();
+        }
+        catch { }
+    }
+
+    private void CancelKeyRecording()
+    {
+        _isRecordingKey = false;
+    }
+
+    private void ClearKeyBinding(VirtualRemoteButton button)
+    {
+        StudioService.SetButtonKeyBinding(button, null);
+        _isRecordingKey = false;
+    }
+
+    private void ToggleKeyPreset(VirtualRemoteButton button, string key)
+    {
+        if (string.Equals(button.KeyBinding, key, StringComparison.OrdinalIgnoreCase))
+        {
+            ClearKeyBinding(button);
+        }
+        else
+        {
+            StudioService.SetButtonKeyBinding(button, key);
+            _isRecordingKey = false;
+        }
+    }
+
+    private void HandleRecorderKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "Escape")
+        {
+            CancelKeyRecording();
+            return;
+        }
+        if (e.Key is "Backspace" or "Delete")
+        {
+            if (StudioService.SelectedButton != null)
+            {
+                ClearKeyBinding(StudioService.SelectedButton);
+            }
+            CancelKeyRecording();
+            return;
+        }
+
+        var formatted = FormatKeyFromEventArgs(e);
+        if (!string.IsNullOrEmpty(formatted) && StudioService.SelectedButton != null)
+        {
+            StudioService.SetButtonKeyBinding(StudioService.SelectedButton, formatted);
+            _isRecordingKey = false;
+        }
+    }
+
+    private string? FormatKeyFromEventArgs(KeyboardEventArgs e)
+    {
+        if (e == null || string.IsNullOrWhiteSpace(e.Key)) return null;
+
+        if (e.Key is "Control" or "Shift" or "Alt" or "Meta")
+            return null;
+
+        var parts = new List<string>();
+        if (e.CtrlKey) parts.Add("Ctrl");
+        if (e.AltKey) parts.Add("Alt");
+
+        string key = e.Key;
+        if (key == " " || key == "Spacebar")
+        {
+            key = "Space";
+        }
+        else if (key.Length == 1)
+        {
+            if (e.ShiftKey && (e.CtrlKey || e.AltKey))
+            {
+                parts.Add("Shift");
+            }
+            key = key.ToUpperInvariant();
+        }
+        else
+        {
+            if (e.ShiftKey)
+            {
+                parts.Add("Shift");
+            }
+        }
+
+        parts.Add(key);
+        return string.Join("+", parts);
+    }
+
+    private VirtualRemoteButton? GetConflictingButton(VirtualRemoteButton selected)
+    {
+        if (string.IsNullOrWhiteSpace(selected.KeyBinding)) return null;
+
+        return StudioService.GetAllButtons()
+            .FirstOrDefault(b => b.Id != selected.Id &&
+                string.Equals(b.KeyBinding, selected.KeyBinding, StringComparison.OrdinalIgnoreCase));
+    }
 
     private void ToggleIconDropdown() => _showIconDropdown = !_showIconDropdown;
     private void CloseIconDropdown() => _showIconDropdown = false;

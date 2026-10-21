@@ -541,3 +541,158 @@
     padding: 1.5rem;
     flex: 1 1 auto;
 }
+
+/* Key Binding Control in Properties Pane */
+.tc-keybind-control {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.tc-keybind-display-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #090d14;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.35rem 0.6rem;
+    min-height: 34px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.tc-keybind-display-box:hover {
+    border-color: #38bdf8;
+    background: #0d1523;
+}
+
+.tc-keybind-kbd {
+    background: #1e293b;
+    border: 1px solid #475569;
+    border-radius: 4px;
+    box-shadow: 0 2px 0 #334155;
+    color: #38bdf8;
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+    font-size: 0.85rem;
+    font-weight: 700;
+    padding: 0.15rem 0.5rem;
+    letter-spacing: 0.05em;
+}
+
+.tc-keybind-empty {
+    color: #64748b;
+    font-size: 0.78rem;
+    font-style: italic;
+    display: flex;
+    align-items: center;
+}
+
+.tc-keybind-hint {
+    font-size: 0.72rem;
+}
+
+.tc-btn-record {
+    font-size: 0.75rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 4px;
+    line-height: 1.3;
+}
+
+.tc-keybind-recorder {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #1e1b4b;
+    border: 1px solid #6366f1;
+    border-radius: 6px;
+    padding: 0.35rem 0.6rem;
+    min-height: 34px;
+    outline: none;
+    box-shadow: 0 0 10px rgba(99, 102, 241, 0.4);
+    animation: tc-pulse-record 1.5s infinite;
+    cursor: default;
+}
+
+@keyframes tc-pulse-record {
+    0% { border-color: #6366f1; box-shadow: 0 0 5px rgba(99, 102, 241, 0.4); }
+    50% { border-color: #a855f7; box-shadow: 0 0 12px rgba(168, 85, 247, 0.6); }
+    100% { border-color: #6366f1; box-shadow: 0 0 5px rgba(99, 102, 241, 0.4); }
+}
+
+.tc-recording-indicator {
+    display: flex;
+    align-items: center;
+}
+
+.tc-rec-prompt {
+    font-size: 0.78rem;
+    color: #e0e7ff;
+    font-weight: 600;
+}
+
+.tc-rec-cancel {
+    font-size: 0.7rem;
+    padding: 0.1rem 0.4rem;
+}
+
+.tc-quick-keys-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    padding-top: 0.1rem;
+}
+
+.tc-quick-label {
+    font-size: 0.7rem;
+    color: #64748b;
+    font-weight: 600;
+    margin-right: 0.15rem;
+}
+
+.tc-quick-key-pill {
+    background: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    color: #94a3b8;
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.72rem;
+    padding: 0.1rem 0.4rem;
+    cursor: pointer;
+    transition: all 0.12s ease;
+}
+
+.tc-quick-key-pill:hover {
+    border-color: #38bdf8;
+    color: #38bdf8;
+    background: #1e293b;
+}
+
+.tc-quick-key-pill.active {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: #38bdf8;
+    color: #38bdf8;
+    font-weight: bold;
+}
+
+.tc-keybind-conflict-msg {
+    display: flex;
+    align-items: center;
+    font-size: 0.72rem;
+    color: #fbbf24;
+    background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    border-radius: 4px;
+    padding: 0.25rem 0.45rem;
+}
+
+.tc-keybind-clear-btn {
+    font-size: 0.72rem;
+    color: #94a3b8;
+    text-decoration: none;
+}
+
+.tc-keybind-clear-btn:hover {
+    color: #ef4444;
+}

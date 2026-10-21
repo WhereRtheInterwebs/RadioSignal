@@ -22,9 +22,10 @@ public class TelecommandStudioService
     public event Action? OnLogsChanged;
     public event Action? OnActiveRemoteChanged;
     public event Action? OnTransmissionStateChanged;
+    public event Action? OnSelectedButtonChanged;
 
     public VirtualRemote ActiveRemote { get; private set; }
-    public VirtualRemoteButton? SelectedButton { get; set; }
+    public VirtualRemoteButton? SelectedButton { get; private set; }
     public IReadOnlyList<TxLogEntry> TxLogs => _txLogs;
 
     public string? TransmittingButtonId { get; private set; }
@@ -489,6 +490,46 @@ public class TelecommandStudioService
     public void SelectButton(VirtualRemoteButton? button)
     {
         SelectedButton = button;
+        OnSelectedButtonChanged?.Invoke();
+    }
+
+    public void SetButtonKeyBinding(VirtualRemoteButton button, string? keyBinding)
+    {
+        button.KeyBinding = string.IsNullOrWhiteSpace(keyBinding) ? null : keyBinding.Trim();
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public bool TriggerButtonByKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+
+        var cleanKey = key.Trim();
+        var btn = GetAllButtons().FirstOrDefault(b =>
+            string.Equals(b.KeyBinding, cleanKey, StringComparison.OrdinalIgnoreCase));
+
+        if (btn != null)
+        {
+            SelectButton(btn);
+            if (TransmittingButtonId == null)
+            {
+                _ = InvokeButtonTransmitSafeAsync(btn);
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private async Task InvokeButtonTransmitSafeAsync(VirtualRemoteButton btn)
+    {
+        try
+        {
+            await TriggerButtonTransmitAsync(btn);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TelecommandStudio] Error in key-triggered transmit ({btn.KeyBinding}): {ex.Message}");
+        }
     }
 
     public void AddButtonToActiveRemote(VirtualRemoteButton button)
@@ -743,6 +784,7 @@ public class TelecommandStudioService
             Label = "Fan Off",
             Icon = "bi-power",
             ColorAccent = "#ef4444", // Red
+            KeyBinding = "0",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -764,6 +806,7 @@ public class TelecommandStudioService
             Label = "Fan Low & Light",
             Icon = "bi-lightning-charge",
             ColorAccent = "#38bdf8", // Sky Blue
+            KeyBinding = "M",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -801,6 +844,7 @@ public class TelecommandStudioService
             Label = "Light Toggle",
             Icon = "bi-lightbulb",
             ColorAccent = "#facc15", // Amber Yellow
+            KeyBinding = "L",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -822,6 +866,7 @@ public class TelecommandStudioService
             Label = "Speed 1 (Low)",
             Icon = "bi-fan",
             ColorAccent = "#10b981", // Emerald
+            KeyBinding = "1",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -843,6 +888,7 @@ public class TelecommandStudioService
             Label = "Speed 2 (Med)",
             Icon = "bi-fan",
             ColorAccent = "#06b6d4", // Cyan
+            KeyBinding = "2",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -864,6 +910,7 @@ public class TelecommandStudioService
             Label = "Speed 3 (High)",
             Icon = "bi-fan",
             ColorAccent = "#8b5cf6", // Purple
+            KeyBinding = "3",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -917,6 +964,7 @@ public class TelecommandStudioService
             Label = "Lock",
             Icon = "bi-lock-fill",
             ColorAccent = "#38bdf8",
+            KeyBinding = "1",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Lock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = lockSig.Code, TimingsUs = lockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
@@ -928,6 +976,7 @@ public class TelecommandStudioService
             Label = "Unlock",
             Icon = "bi-unlock-fill",
             ColorAccent = "#10b981",
+            KeyBinding = "2",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Unlock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = unlockSig.Code, TimingsUs = unlockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
@@ -939,6 +988,7 @@ public class TelecommandStudioService
             Label = "Trunk",
             Icon = "bi-box-arrow-up",
             ColorAccent = "#f59e0b",
+            KeyBinding = "3",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Trunk", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = trunkSig.Code, TimingsUs = trunkSig.Timings, RepeatCount = 15, InterBurstGapMs = 30 }
@@ -950,6 +1000,7 @@ public class TelecommandStudioService
             Label = "Panic",
             Icon = "bi-bell-fill",
             ColorAccent = "#ef4444",
+            KeyBinding = "4",
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Panic", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = panicSig.Code, TimingsUs = panicSig.Timings, RepeatCount = 20, InterBurstGapMs = 25 }

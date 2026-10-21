@@ -61,13 +61,15 @@
     private IJSObjectReference? _v1SplitterJs;
     private IJSObjectReference? _v2SplitterJs;
     private IJSObjectReference? _hSplitterJs;
+    private IJSObjectReference? _keyBindingsJs;
+    private DotNetObjectReference<TelecommandStudio>? _dotNetHelper;
 
     private bool _isLogCollapsed = false;
 
     protected override async Task OnInitializedAsync()
     {
         StudioService.OnLogsChanged += HandleStateChanged;
-        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        StudioService.OnActiveRemoteChanged += HandleActiveRemoteChanged;
         StudioService.OnTransmissionStateChanged += HandleStateChanged;
 
         await StudioService.LoadAvailableSignalsAsync();
@@ -96,12 +98,52 @@
                     _splitterHRef,
                     _workspaceBodyRef,
                     190, 80, 450);
+
+                _dotNetHelper = DotNetObjectReference.Create(this);
+                _keyBindingsJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "telecommandStudio.initKeyBindings",
+                    _dotNetHelper,
+                    GetBoundKeyList());
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[TelecommandStudio] Splitter initialization warning: {ex.Message}");
+                Console.WriteLine($"[TelecommandStudio] Initialization warning: {ex.Message}");
             }
         }
+    }
+
+    [JSInvokable]
+    public Task HandleBoundKeyPressed(string key)
+    {
+        StudioService.TriggerButtonByKey(key);
+        return Task.CompletedTask;
+    }
+
+    private string[] GetBoundKeyList()
+    {
+        return StudioService.GetAllButtons()
+            .Where(b => !string.IsNullOrWhiteSpace(b.KeyBinding))
+            .Select(b => b.KeyBinding!.Trim().ToUpperInvariant())
+            .Distinct()
+            .ToArray();
+    }
+
+    private async void HandleActiveRemoteChanged()
+    {
+        await SyncBoundKeysToJsAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task SyncBoundKeysToJsAsync()
+    {
+        try
+        {
+            if (_keyBindingsJs != null)
+            {
+                await _keyBindingsJs.InvokeVoidAsync("setBoundKeys", (object)GetBoundKeyList());
+            }
+        }
+        catch { }
     }
 
     private void HandleStateChanged() => InvokeAsync(StateHasChanged);
@@ -109,8 +151,14 @@
     public async ValueTask DisposeAsync()
     {
         StudioService.OnLogsChanged -= HandleStateChanged;
-        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
+        StudioService.OnActiveRemoteChanged -= HandleActiveRemoteChanged;
         StudioService.OnTransmissionStateChanged -= HandleStateChanged;
+
+        if (_keyBindingsJs != null)
+        {
+            try { await _keyBindingsJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+        _dotNetHelper?.Dispose();
 
         if (_v1SplitterJs != null)
         {
