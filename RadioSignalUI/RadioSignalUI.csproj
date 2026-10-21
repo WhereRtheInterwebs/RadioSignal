@@ -8,10 +8,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Radzen.Blazor" Version="8.3.2" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\RadioSignal\RadioSignal.csproj" />
   </ItemGroup>
 

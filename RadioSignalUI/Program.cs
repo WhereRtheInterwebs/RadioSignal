@@ -1,14 +1,12 @@
 using RadioSignal;
 using RadioSignalUI.Components;
 using RadioSignalUI.Services;
-using Radzen;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
-builder.Services.AddRadzenComponents();
 builder.Services.AddSingleton(x => new RadioPipeline(315));
 builder.Services.AddScoped<ToastService>();
 builder.Services.AddScoped<CaptureFileLoader>();
