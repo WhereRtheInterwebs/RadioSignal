@@ -1,0 +1,57 @@
+using System;
+using RadioSignal.Dsp;
+using RadioSignal.Models;
+using RadioSignal.Protocols;
+
+namespace RadioSignalUI.Services;
+
+/// <summary>
+/// Helper for calculating zoom windows, FSK parameters, and DSO settings when inspecting or replaying decoded packets.
+/// </summary>
+public static class PacketInspectionHelper
+{
+    public static double CalculateTargetZoomMs(DecodedPacket pkt, double currentZoom)
+    {
+        double burstSpanMs = (pkt.BurstEndTimeMs > pkt.BurstStartTimeMs)
+            ? (pkt.BurstEndTimeMs - pkt.BurstStartTimeMs + 4.0)
+            : 20.0;
+
+        if (currentZoom >= burstSpanMs && (currentZoom == 15 || currentZoom == 30 || currentZoom == 60))
+        {
+            return currentZoom;
+        }
+
+        if (burstSpanMs <= 15.0) return 15.0;
+        if (burstSpanMs <= 30.0) return 30.0;
+        return 60.0;
+    }
+
+    public static double GetFskDevOrDefault(DecodedPacket pkt, double fallback = 30.0) =>
+        pkt.MeasuredFskDeviationKHz > 0 ? pkt.MeasuredFskDeviationKHz : fallback;
+
+    public static DsoSettings CreatePacketViewSettings(DecodedPacket pkt, DsoSettings baseSettings, double targetZoomMs)
+    {
+        int decimation = pkt.CaptureSampleRateMHz <= 1.0 ? 1 : Math.Clamp(baseSettings.DecimationFactor, 1, 32);
+
+        return new DsoSettings
+        {
+            CenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
+            SampleRateMHz = pkt.CaptureSampleRateMHz,
+            DecimationFactor = decimation,
+            EnableNarrowbandFirFilter = baseSettings.EnableNarrowbandFirFilter,
+            ChannelBandwidthKHz = baseSettings.ChannelBandwidthKHz,
+            FrequencyOffsetKHz = baseSettings.FrequencyOffsetKHz,
+            TriggerMode = baseSettings.TriggerMode,
+            UseManualTrigger = baseSettings.UseManualTrigger,
+            ManualTriggerDb = baseSettings.ManualTriggerDb,
+            HysteresisDb = baseSettings.HysteresisDb,
+            MinPulseWidthUs = baseSettings.MinPulseWidthUs,
+            ZoomWindowMs = targetZoomMs,
+            FftPeakHold = baseSettings.FftPeakHold,
+            ChartPointCount = baseSettings.ChartPointCount,
+            CaptureDecodedPacketRawWindow = false,
+            DemodulationMode = pkt.IsFrequencyModulated ? DemodulationMode.FmFsk : baseSettings.DemodulationMode,
+            InvertFskPolarity = baseSettings.InvertFskPolarity
+        };
+    }
+}

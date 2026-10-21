@@ -154,8 +154,6 @@
                       OnDeleteCapture="DeleteCaptureByPath" />
 
 @code {
-    private const string DecoderDockStorageKey = "dso_decoder_dock_position";
-
     private bool _dockDecoderRight = false;
     private bool _isDecoderCollapsed = false;
     private bool _isSpectrumCollapsed = false;
@@ -166,10 +164,7 @@
     private ElementReference _splitterH2Ref;
     private ElementReference _splitterV2Ref;
     private DotNetObjectReference<Home>? _dotNetRef;
-    private IJSObjectReference? _splitterH2Js;
-    private IJSObjectReference? _splitterV2Js;
-    private IJSObjectReference? _snapDetectorJs;
-    private bool _snapDetectorInitialized = false;
+    private WorkbenchLayoutManager _layout = default!;
 
     private double Freq = 315.0;
     private double SampRate = 8.0;
@@ -197,33 +192,14 @@
     private async Task OnShowBitAnnotationsChanged(bool showBits)
     {
         _showBitAnnotations = showBits;
-        await UpdateSplittersForBitAnnotationsAsync(AreBitsShowing());
+        await _layout.AdjustSplittersForBitAnnotationsAsync(AreBitsShowing());
+        StateHasChanged();
     }
 
     private async Task OnShowFullCaptureOverviewChanged(bool fullCapture)
     {
         _showFullCaptureOverview = fullCapture;
-        await UpdateSplittersForBitAnnotationsAsync(AreBitsShowing());
-    }
-
-    private async Task UpdateSplittersForBitAnnotationsAsync(bool showBits)
-    {
-        int targetDecoderHeight = showBits ? 210 : 260;
-        int targetEnvelopeMinHeight = showBits ? 250 : 200;
-
-        try
-        {
-            await JS.InvokeVoidAsync("signalChartZoom.adjustSplittersForBitAnnotations", new
-            {
-                showBits = showBits,
-                decoderHeight = targetDecoderHeight,
-                envelopeMinHeight = targetEnvelopeMinHeight,
-                deltaY = showBits ? -50 : 50
-            });
-        }
-        catch { }
-
-        await RecheckSnapFitAsync();
+        await _layout.AdjustSplittersForBitAnnotationsAsync(AreBitsShowing());
         StateHasChanged();
     }
 
@@ -241,6 +217,7 @@
     private bool _isRendering = false;
 
     // Audacity-Style Timeline Scrubber & DVR Timeshift State
+    private readonly LiveTimelineAggregator _timelineAggregator = new();
     private CaptureTimelineOverview? _timelineOverview;
     private bool _isTimelineCollapsed = false;
     private double _scrubTimeMs = 0.0;
@@ -249,9 +226,6 @@
     private bool _loopReplay = true;
     private bool _pauseReplayOnDecode = false;
     private bool _isDvrTimeshifted = false;
-    private readonly List<CaptureTimelineBucket> _liveRecordBuckets = new();
-    private readonly List<CaptureTimelineMarker> _liveRecordMarkers = new();
-    private double _liveRecordDurationMs = 0.0;
 
     [JSInvokable]
     public void OnSnapFitChanged(bool canSnap)
@@ -266,50 +240,23 @@
     private async Task ToggleDecoderPosition()
     {
         _dockDecoderRight = !_dockDecoderRight;
-        DisposeSplitters();
-        _ = RecheckSnapFitAsync();
-        try
-        {
-            await JS.InvokeVoidAsync("signalChartZoom.setStorageItem", DecoderDockStorageKey, _dockDecoderRight ? "right" : "bottom");
-        }
-        catch { }
+        _layout.DisposeSplitters();
+        _ = _layout.RecheckSnapFitAsync();
+        await _layout.SaveDockPositionAsync(_dockDecoderRight);
     }
 
     private void ToggleDecoderCollapse()
     {
         _isDecoderCollapsed = !_isDecoderCollapsed;
-        DisposeSplitters();
-        _ = RecheckSnapFitAsync();
+        _layout.DisposeSplitters();
+        _ = _layout.RecheckSnapFitAsync();
     }
 
-    private void DisposeSplitters()
-    {
-        if (_splitterH2Js != null)
-        {
-            _ = _splitterH2Js.DisposeAsync();
-            _splitterH2Js = null;
-        }
-        if (_splitterV2Js != null)
-        {
-            _ = _splitterV2Js.DisposeAsync();
-            _splitterV2Js = null;
-        }
-    }
-
-    private async Task RecheckSnapFitAsync()
-    {
-        if (_snapDetectorJs != null)
-        {
-            try
-            {
-                await _snapDetectorJs.InvokeVoidAsync("recheck");
-            }
-            catch { }
-        }
-    }
+    private Task RecheckSnapFitAsync() => _layout.RecheckSnapFitAsync();
 
     protected override void OnInitialized()
     {
+        _layout = new WorkbenchLayoutManager(JS);
         Freq = radio.CenterFrequencyMHz;
         SampRate = radio.SampleRateMHz;
         LnaGain = radio.LNAGainDb;
@@ -417,174 +364,19 @@
 
     private void AppendLiveRecordingTimelineFrame(DsoFrameResult frame)
     {
-        if (_timelineOverview == null || !radio.Recorder.IsRecording)
-            return;
-
-        try
+        if (_timelineAggregator.AppendLiveRecordingFrame(
+            frame,
+            _timelineOverview,
+            radio.Recorder.IsRecording,
+            radio.Recorder.SamplesRecorded,
+            radio.DsoSettings.UseManualTrigger,
+            radio.DsoSettings.ManualTriggerDb,
+            out double frameStartMs))
         {
-            double frameStartMs = _liveRecordDurationMs;
-            double frameDurMs = Math.Max(1.0, frame.CaptureDurationMs);
-            _liveRecordDurationMs += frameDurMs;
-
-            float peakDb = (float)Math.Round(frame.Slicer.PeakPowerDb, 1);
-            float noiseDb = (float)Math.Round(frame.Slicer.NoiseFloorDb, 1);
-            bool isFsk = frame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk
-                || string.Equals(frame.Slicer.YUnit, "kHz", StringComparison.OrdinalIgnoreCase);
-
-            // In FM/FSK mode, HighThresholdDb is frequency deviation in kHz, not RF power in dB.
-            // For RF power activity triggering, compute an RF power threshold in dB.
-            double rfTriggerDb = isFsk
-                ? (radio.DsoSettings.UseManualTrigger ? radio.DsoSettings.ManualTriggerDb : Math.Round(noiseDb + Math.Max(7.0, (peakDb - noiseDb) * 0.4), 1))
-                : (radio.DsoSettings.UseManualTrigger ? radio.DsoSettings.ManualTriggerDb : frame.Slicer.HighThresholdDb);
-
-            var fullEnv = frame.Slicer.FullCaptureEnvelope;
-            if (isFsk)
-            {
-                // In FM/FSK, fullEnv is a bipolar frequency chart (kHz), NOT power (dB).
-                // Subdivide the frame into 32 fine buckets using the RF burst bounds so the activity
-                // block stands out accurately on the timeline waveform track.
-                int subBucketCount = 32;
-                double subDurMs = frameDurMs / subBucketCount;
-                double burstStartMs = frame.Slicer.BurstStartMs;
-                double burstEndMs = frame.Slicer.BurstEndMs;
-                bool hasBurst = frame.Slicer.Triggered && (burstEndMs > burstStartMs);
-
-                for (int s = 0; s < subBucketCount; s++)
-                {
-                    double relMs = s * subDurMs;
-                    double bucketTimeMs = Math.Round(frameStartMs + relMs, 2);
-                    bool inBurst = hasBurst && (relMs >= burstStartMs - 0.5 && relMs <= burstEndMs + 0.5);
-
-                    float estPeakDb = inBurst ? peakDb : MathF.Max(noiseDb, noiseDb + 1.0f);
-                    float estNoiseDb = noiseDb;
-                    bool trig = inBurst && ((estPeakDb >= rfTriggerDb) || (estPeakDb - noiseDb >= 6.5f));
-
-                    _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig));
-                }
-            }
-            else if (fullEnv != null && fullEnv.Length >= 8)
-            {
-                // Subdivide the frame's 600-point envelope into 32 fine buckets (~2ms each)
-                // so individual bursts, pulse trains, and noise valleys stand out crisply in real time!
-                int subBucketCount = Math.Min(32, fullEnv.Length);
-                double subDurMs = frameDurMs / subBucketCount;
-
-                for (int s = 0; s < subBucketCount; s++)
-                {
-                    int startIdx = (s * fullEnv.Length) / subBucketCount;
-                    int endIdx = Math.Max(startIdx + 1, ((s + 1) * fullEnv.Length) / subBucketCount);
-
-                    float subMaxDb = -20f;
-                    float subMinDb = 120f;
-                    float subSumDb = 0f;
-                    int count = 0;
-
-                    for (int i = startIdx; i < endIdx && i < fullEnv.Length; i++)
-                    {
-                        float val = (float)fullEnv[i].y;
-                        if (count == 0 || val > subMaxDb) subMaxDb = val;
-                        if (count == 0 || val < subMinDb) subMinDb = val;
-                        subSumDb += val;
-                        count++;
-                    }
-
-                    float avgDb = count > 0 ? subSumDb / count : noiseDb;
-                    float estPeakDb = count > 0 ? MathF.Round(Math.Clamp(subMaxDb, 0f, 95f), 1) : peakDb;
-                    float rawNoise = count > 0 ? ((subMinDb * 0.45f) + (avgDb * 0.55f)) : noiseDb;
-                    float estNoiseDb = MathF.Round(Math.Clamp(rawNoise, 0f, estPeakDb), 1);
-                    double bucketTimeMs = Math.Round(frameStartMs + (s * subDurMs), 2);
-                    bool trig = estPeakDb >= rfTriggerDb && (estPeakDb - noiseDb) >= 6.5f;
-
-                    _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig));
-                }
-            }
-            else
-            {
-                _liveRecordBuckets.Add(new CaptureTimelineBucket(
-                    Math.Round(frameStartMs, 1),
-                    peakDb,
-                    noiseDb,
-                    frame.Slicer.Triggered));
-            }
-
-            // Keep live bucket count bounded (<= 1200) via peak-preserving pairwise compaction for long recordings
-            if (_liveRecordBuckets.Count > 1200)
-            {
-                int pairCount = _liveRecordBuckets.Count / 2;
-                var compacted = new List<CaptureTimelineBucket>(pairCount + 1);
-                for (int i = 0; i < pairCount; i++)
-                {
-                    var a = _liveRecordBuckets[2 * i];
-                    var b = _liveRecordBuckets[2 * i + 1];
-                    compacted.Add(new CaptureTimelineBucket(
-                        a.TimeMs,
-                        Math.Max(a.PeakDb, b.PeakDb),
-                        MathF.Round((a.NoiseFloorDb + b.NoiseFloorDb) * 0.5f, 1),
-                        a.Triggered || b.Triggered));
-                }
-                if ((_liveRecordBuckets.Count & 1) != 0)
-                {
-                    compacted.Add(_liveRecordBuckets[^1]);
-                }
-                _liveRecordBuckets.Clear();
-                _liveRecordBuckets.AddRange(compacted);
-            }
-
-            if (frame.Analysis?.DecodedPackets != null && frame.Analysis.DecodedPackets.Count > 0)
-            {
-                foreach (var pkt in frame.Analysis.DecodedPackets)
-                {
-                    double absMs = Math.Round(frameStartMs + pkt.BurstStartTimeMs, 1);
-                    _liveRecordMarkers.Add(new CaptureTimelineMarker
-                    {
-                        TimeMs = absMs,
-                        DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
-                        Label = $"{pkt.ProtocolName} {pkt.Hex}",
-                        ProtocolHex = pkt.Hex,
-                        IsDecoded = true,
-                        PeakDb = peakDb
-                    });
-                }
-            }
-            else if (frame.Slicer.Triggered)
-            {
-                double absMs = Math.Round(frameStartMs + frame.Slicer.BurstStartMs, 1);
-                if (_liveRecordMarkers.Count == 0 || (absMs - _liveRecordMarkers[^1].TimeMs) > 40.0)
-                {
-                    string markerLabel = isFsk
-                        ? $"FSK Burst ({peakDb:F0} dB, ±{frame.Slicer.FskDeviationKHz:F0} kHz)"
-                        : $"RF Burst ({peakDb:F0} dB)";
-
-                    _liveRecordMarkers.Add(new CaptureTimelineMarker
-                    {
-                        TimeMs = absMs,
-                        DurationMs = Math.Max(5.0, Math.Round(frame.Slicer.BurstEndMs - frame.Slicer.BurstStartMs, 1)),
-                        Label = markerLabel,
-                        IsDecoded = false,
-                        PeakDb = peakDb
-                    });
-                }
-            }
-
-            _timelineOverview.TotalSamples = radio.Recorder.SamplesRecorded;
-            _timelineOverview.TotalDurationMs = Math.Round(_liveRecordDurationMs, 1);
-            _timelineOverview.BaselineNoiseFloorDb = noiseDb;
-            _timelineOverview.SuggestedTriggerDb = Math.Round(rfTriggerDb, 1);
-            if (peakDb > _timelineOverview.MaxPeakDb)
-            {
-                _timelineOverview.MaxPeakDb = peakDb;
-            }
-            _timelineOverview.Buckets = _liveRecordBuckets.ToArray();
-            _timelineOverview.Markers = new List<CaptureTimelineMarker>(_liveRecordMarkers);
-
             if (!_isDvrTimeshifted)
             {
                 _scrubTimeMs = Math.Round(frameStartMs, 1);
             }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[Timeline] Error in AppendLiveRecordingTimelineFrame: {ex.Message}");
         }
     }
 
@@ -630,33 +422,7 @@
                 Freq = radio.DsoSettings.CenterFrequencyMHz;
                 SampRate = radio.DsoSettings.SampleRateMHz;
                 UpdateFrame(frame, addToHistory: true);
-
-                if (_timelineOverview != null && frame.Analysis.DecodedPackets.Count > 0)
-                {
-                    bool addedMarker = false;
-                    foreach (var pkt in frame.Analysis.DecodedPackets)
-                    {
-                        double absMs = Math.Round(frame.CaptureOffsetMs + pkt.BurstStartTimeMs, 1);
-                        _timelineOverview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 35.0);
-                        if (!_timelineOverview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 10.0 && m.ProtocolHex == pkt.Hex))
-                        {
-                            _timelineOverview.Markers.Add(new CaptureTimelineMarker
-                            {
-                                TimeMs = absMs,
-                                DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
-                                Label = $"{pkt.ProtocolName} {pkt.Hex}",
-                                ProtocolHex = pkt.Hex,
-                                IsDecoded = true,
-                                PeakDb = Math.Round(frame.Slicer.PeakPowerDb, 1)
-                            });
-                            addedMarker = true;
-                        }
-                    }
-                    if (addedMarker)
-                    {
-                        _timelineOverview.Markers.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
-                    }
-                }
+                LiveTimelineAggregator.MergeDecodedPacketMarkers(_timelineOverview, frame);
             }
         }
         catch (Exception ex)
@@ -752,21 +518,14 @@
             string path = await radio.StartRecordingAsync(_recordingMode, _captureFileName);
             _selectedCapturePath = path;
             _isDvrTimeshifted = false;
-            _liveRecordBuckets.Clear();
-            _liveRecordMarkers.Clear();
-            _liveRecordDurationMs = 0.0;
             _scrubTimeMs = 0.0;
 
-            _timelineOverview = new CaptureTimelineOverview
-            {
-                FilePath = path,
-                FileName = Path.GetFileName(path),
-                CenterFrequencyMHz = radio.Recorder.CenterFrequencyMHz,
-                SampleRateMHz = radio.Recorder.SampleRateMHz,
-                BaselineNoiseFloorDb = 15.0,
-                MaxPeakDb = 55.0,
-                SuggestedTriggerDb = radio.DsoSettings.ManualTriggerDb
-            };
+            _timelineOverview = _timelineAggregator.InitializeRecordingOverview(
+                path,
+                Path.GetFileName(path),
+                radio.Recorder.CenterFrequencyMHz,
+                radio.Recorder.SampleRateMHz,
+                radio.DsoSettings.ManualTriggerDb);
 
             ToastService.Show($"Recording ({_recordingMode}) started: {Path.GetFileName(path)} — Click any spike on the timeline to DVR-scrub!");
             _recordingTimer?.Dispose();
@@ -805,16 +564,7 @@
                     fallbackCenterFreqMHz: meta.CenterFrequencyMHz,
                     fallbackSampleRateMHz: meta.SampleRateMHz);
 
-                // Preserve decoded packet markers captured during live recording
-                foreach (var decMarker in _liveRecordMarkers.Where(m => m.IsDecoded))
-                {
-                    builtOverview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - decMarker.TimeMs) <= 35.0);
-                    if (!builtOverview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - decMarker.TimeMs) <= 10.0))
-                    {
-                        builtOverview.Markers.Add(decMarker);
-                    }
-                }
-                builtOverview.Markers.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
+                _timelineAggregator.PreserveLiveMarkersInBuiltOverview(builtOverview);
                 _timelineOverview = builtOverview;
             }
             ToastService.Show($"Recorded {meta.FileName} ({meta.SampleCount:N0} samples, {meta.DurationMs:F0} ms, {meta.SampleRateMHz} MSPS). Use timeline scrubber to inspect!");
@@ -834,8 +584,7 @@
         _recordingTimer = null;
         _isDvrTimeshifted = false;
         _timelineOverview = null;
-        _liveRecordBuckets.Clear();
-        _liveRecordMarkers.Clear();
+        _timelineAggregator.Reset();
         await radio.CancelAndDiscardRecordingAsync();
         ToastService.Show("Recording discarded and file deleted.");
         await InvokeAsync(StateHasChanged);
@@ -887,33 +636,7 @@
                     windowDurationMs: _scrubWindowMs))
                 {
                     _scrubTimeMs = frame.CaptureOffsetMs;
-
-                    if (_timelineOverview != null && frame.Analysis.DecodedPackets.Count > 0)
-                    {
-                        bool added = false;
-                        foreach (var pkt in frame.Analysis.DecodedPackets)
-                        {
-                            double absMs = Math.Round(frame.CaptureOffsetMs + pkt.BurstStartTimeMs, 1);
-                            _timelineOverview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 35.0);
-                            if (!_timelineOverview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - absMs) <= 10.0 && m.ProtocolHex == pkt.Hex))
-                            {
-                                _timelineOverview.Markers.Add(new CaptureTimelineMarker
-                                {
-                                    TimeMs = absMs,
-                                    DurationMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1)),
-                                    Label = $"{pkt.ProtocolName} {pkt.Hex}",
-                                    ProtocolHex = pkt.Hex,
-                                    IsDecoded = true,
-                                    PeakDb = Math.Round(frame.Slicer.PeakPowerDb, 1)
-                                });
-                                added = true;
-                            }
-                        }
-                        if (added)
-                        {
-                            _timelineOverview.Markers.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
-                        }
-                    }
+                    LiveTimelineAggregator.MergeDecodedPacketMarkers(_timelineOverview, frame);
 
                     if (_isRendering) continue;
                     _isRendering = true;
@@ -1076,7 +799,7 @@
     private async Task SaveRawCs8Capture()
     {
         if (radio.RawBuffer.Length == 0) return;
-        string savedPath = CaptureManager.SaveRawIqCapture(
+        string savedPath = CaptureExportHelper.SaveRawCs8Capture(
             radio.RawBuffer,
             radio.CenterFrequencyMHz,
             radio.SampleRateMHz,
@@ -1097,14 +820,11 @@
 
     private void ExportCurrentFlipperSub()
     {
-        if (_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0) return;
-        bool isFsk = _currentFrame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
-        string subPath = CaptureManager.ExportFlipperSubFile(
-            _currentFrame.Slicer.Pulses,
+        var (subPath, isFsk) = CaptureExportHelper.ExportCurrentFlipperSub(
+            _currentFrame,
             radio.CenterFrequencyMHz,
-            _captureFileName,
-            isFsk: isFsk,
-            fskDeviationKHz: isFsk ? _currentFrame.Slicer.FskDeviationKHz : 0.0);
+            _captureFileName);
+        if (string.IsNullOrEmpty(subPath)) return;
 
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
@@ -1113,18 +833,11 @@
 
     private void ExportDecodedPacketSub(DecodedPacket pkt)
     {
-        if (pkt.ReplayTimingsUs.Length == 0) return;
-        string name = string.IsNullOrWhiteSpace(_captureFileName)
-            ? $"{pkt.ProtocolName.Replace(' ', '_')}_{pkt.Hex}"
-            : _captureFileName;
-
-        string subPath = CaptureManager.ExportFlipperSubFileFromAlternating(
-            pkt.ReplayTimingsUs,
+        string subPath = CaptureExportHelper.ExportDecodedPacketSub(
+            pkt,
             radio.CenterFrequencyMHz,
-            repeats: 5,
-            customName: name,
-            isFsk: pkt.IsFrequencyModulated,
-            fskDeviationKHz: pkt.MeasuredFskDeviationKHz);
+            _captureFileName);
+        if (string.IsNullOrEmpty(subPath)) return;
 
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
@@ -1133,17 +846,8 @@
 
     private void SaveDecodedPacketCs8(DecodedPacket pkt)
     {
-        if (!pkt.HasRawCapture) return;
-
-        string name = string.IsNullOrWhiteSpace(_captureFileName)
-            ? $"{pkt.ProtocolName.Replace(' ', '_')}_{pkt.Hex}_{pkt.Timestamp:HHmmss}"
-            : _captureFileName;
-
-        string savedPath = CaptureManager.SaveRawIqCapture(
-            pkt.RawIqWindowBytes,
-            pkt.CaptureCenterFrequencyMHz,
-            pkt.CaptureSampleRateMHz,
-            name);
+        string savedPath = CaptureExportHelper.SaveDecodedPacketCs8(pkt, _captureFileName);
+        if (string.IsNullOrEmpty(savedPath)) return;
 
         RefreshSavedCapturesList();
         _selectedCapturePath = savedPath;
@@ -1154,28 +858,7 @@
     {
         _showFullCaptureOverview = false;
 
-        double burstSpanMs = (pkt.BurstEndTimeMs > pkt.BurstStartTimeMs)
-            ? (pkt.BurstEndTimeMs - pkt.BurstStartTimeMs + 4.0)
-            : 20.0;
-
-        double currentZoom = radio.DsoSettings.ZoomWindowMs;
-        double targetZoomMs;
-        if (currentZoom >= burstSpanMs && (currentZoom == 15 || currentZoom == 30 || currentZoom == 60))
-        {
-            targetZoomMs = currentZoom;
-        }
-        else if (burstSpanMs <= 15.0)
-        {
-            targetZoomMs = 15.0;
-        }
-        else if (burstSpanMs <= 30.0)
-        {
-            targetZoomMs = 30.0;
-        }
-        else
-        {
-            targetZoomMs = 60.0;
-        }
+        double targetZoomMs = PacketInspectionHelper.CalculateTargetZoomMs(pkt, radio.DsoSettings.ZoomWindowMs);
         radio.DsoSettings.ZoomWindowMs = targetZoomMs;
 
         if (pkt.HasRawCapture && pkt.RawIqWindowBytes.Length > 0)
@@ -1186,26 +869,7 @@
             radio.DsoSettings.SampleRateMHz = pkt.CaptureSampleRateMHz;
             radio.DsoSettings.DecimationFactor = pkt.CaptureSampleRateMHz <= 1.0 ? 1 : Math.Clamp(radio.DsoSettings.DecimationFactor, 1, 32);
 
-            var viewSettings = new DsoSettings
-            {
-                CenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
-                SampleRateMHz = pkt.CaptureSampleRateMHz,
-                DecimationFactor = radio.DsoSettings.DecimationFactor,
-                EnableNarrowbandFirFilter = radio.DsoSettings.EnableNarrowbandFirFilter,
-                ChannelBandwidthKHz = radio.DsoSettings.ChannelBandwidthKHz,
-                FrequencyOffsetKHz = radio.DsoSettings.FrequencyOffsetKHz,
-                TriggerMode = radio.DsoSettings.TriggerMode,
-                UseManualTrigger = radio.DsoSettings.UseManualTrigger,
-                ManualTriggerDb = radio.DsoSettings.ManualTriggerDb,
-                HysteresisDb = radio.DsoSettings.HysteresisDb,
-                MinPulseWidthUs = radio.DsoSettings.MinPulseWidthUs,
-                ZoomWindowMs = targetZoomMs,
-                FftPeakHold = radio.DsoSettings.FftPeakHold,
-                ChartPointCount = radio.DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = false,
-                DemodulationMode = pkt.IsFrequencyModulated ? DemodulationMode.FmFsk : radio.DsoSettings.DemodulationMode,
-                InvertFskPolarity = radio.DsoSettings.InvertFskPolarity
-            };
+            var viewSettings = PacketInspectionHelper.CreatePacketViewSettings(pkt, radio.DsoSettings, targetZoomMs);
 
             var frame = radio.LoadAndProcessRawBuffer(
                 pkt.RawIqWindowBytes,
@@ -1228,7 +892,7 @@
             _simNoiseStd,
             repeats: 3,
             isFsk: pkt.IsFrequencyModulated,
-            fskDeviationKHz: FskDevOrDefault(pkt));
+            fskDeviationKHz: PacketInspectionHelper.GetFskDevOrDefault(pkt));
         UpdateFrame(simFrame, addToHistory: false);
         ToastService.Show($"Loaded simulated reproduction of {pkt.ProtocolName} ({pkt.Hex}) into oscilloscope view (no raw capture stored).");
         await InvokeAsync(StateHasChanged);
@@ -1238,29 +902,20 @@
     {
         if (pkt.ReplayTimingsUs.Length == 0) return;
         _showFullCaptureOverview = false;
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs, isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: FskDevOrDefault(pkt));
+        double fskDev = PacketInspectionHelper.GetFskDevOrDefault(pkt);
+        await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs, isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: fskDev);
         UpdateFrame(
             radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3,
-                isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: FskDevOrDefault(pkt)),
+                isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: fskDev),
             addToHistory: false);
         ToastService.Show($"Replayed {pkt.ProtocolName} ({pkt.Hex}).");
         await InvokeAsync(StateHasChanged);
     }
 
-    private static double FskDevOrDefault(DecodedPacket pkt) =>
-        pkt.MeasuredFskDeviationKHz > 0 ? pkt.MeasuredFskDeviationKHz : 30.0;
-
     private async Task OnFileUploaded(InputFileChangeEventArgs e)
     {
-        var file = e.File;
-        if (file == null) return;
-
-        string targetPath = Path.Combine(CaptureManager.DefaultCaptureDirectory, file.Name);
-        await using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write))
-        {
-            await file.OpenReadStream(maxAllowedSize: 64 * 1024 * 1024).CopyToAsync(fs);
-        }
-
+        if (e.File == null) return;
+        string targetPath = await CaptureExportHelper.SaveUploadedFileAsync(e.File);
         RefreshSavedCapturesList();
         _selectedCapturePath = targetPath;
         await LoadCaptureFromPathAsync(targetPath);
@@ -1272,77 +927,27 @@
 
         if (firstRender)
         {
-            try
+            var savedDockRight = await _layout.LoadSavedDockPositionRightAsync();
+            if (savedDockRight.HasValue && _dockDecoderRight != savedDockRight.Value)
             {
-                var savedDock = await JS.InvokeAsync<string?>("signalChartZoom.getStorageItem", DecoderDockStorageKey);
-                if (!string.IsNullOrEmpty(savedDock))
-                {
-                    bool shouldDockRight = string.Equals(savedDock, "right", StringComparison.OrdinalIgnoreCase) ||
-                                           string.Equals(savedDock, "true", StringComparison.OrdinalIgnoreCase);
-                    if (_dockDecoderRight != shouldDockRight)
-                    {
-                        _dockDecoderRight = shouldDockRight;
-                        StateHasChanged();
-                        return;
-                    }
-                }
+                _dockDecoderRight = savedDockRight.Value;
+                StateHasChanged();
+                return;
             }
-            catch { }
         }
 
-        if (!_snapDetectorInitialized || firstRender)
-        {
-            _snapDetectorInitialized = true;
-            try
-            {
-                _snapDetectorJs = await JS.InvokeAsync<IJSObjectReference>(
-                    "signalChartZoom.initLayoutSnapDetector",
-                    _workbenchRef,
-                    _dotNetRef);
-            }
-            catch { }
-        }
+        await _layout.EnsureSnapDetectorInitializedAsync(_workbenchRef, _dotNetRef);
 
         // Initialize Splitter H2 (between Envelope and Bottom Decoder)
-        if (!_dockDecoderRight && !_isDecoderCollapsed && _splitterH2Js == null)
+        if (!_dockDecoderRight && !_isDecoderCollapsed)
         {
-            try
-            {
-                int defaultDecoderH = AreBitsShowing() ? 210 : 260;
-                _splitterH2Js = await JS.InvokeAsync<IJSObjectReference>(
-                    "signalChartZoom.initHorizontalSplitter",
-                    _splitterH2Ref,
-                    new
-                    {
-                        cssVarName = "--dso-decoder-bottom-height",
-                        defaultHeight = defaultDecoderH,
-                        minHeight = 200,
-                        maxHeight = 600,
-                        isBottomTarget = true
-                    },
-                    _dotNetRef);
-            }
-            catch { }
+            await _layout.EnsureHorizontalSplitterAsync(_splitterH2Ref, _dotNetRef, AreBitsShowing());
         }
 
         // Initialize Splitter V2 (between Main Workbench and Right Sidebar Decoder)
-        if (_dockDecoderRight && !_isDecoderCollapsed && _splitterV2Js == null)
+        if (_dockDecoderRight && !_isDecoderCollapsed)
         {
-            try
-            {
-                _splitterV2Js = await JS.InvokeAsync<IJSObjectReference>(
-                    "signalChartZoom.initRightSidebarSplitter",
-                    _splitterV2Ref,
-                    new
-                    {
-                        cssVarName = "--dso-decoder-right-width",
-                        defaultWidth = 380,
-                        minWidth = 280,
-                        maxWidth = 650
-                    },
-                    _dotNetRef);
-            }
-            catch { }
+            await _layout.EnsureRightSidebarSplitterAsync(_splitterV2Ref, _dotNetRef);
         }
     }
 
@@ -1352,11 +957,9 @@
         radio.HardwareConnected -= HandleHardwareConnected;
         _dotNetRef?.Dispose();
         _dotNetRef = null;
-        DisposeSplitters();
-        if (_snapDetectorJs != null)
+        if (_layout != null)
         {
-            _ = _snapDetectorJs.DisposeAsync();
-            _snapDetectorJs = null;
+            _ = _layout.DisposeAsync();
         }
         _recordingTimer?.Dispose();
         _replayCts?.Cancel();
