@@ -27,7 +27,10 @@ namespace RadioSignal
                 _centerFrequencyMHz = value;
                 DsoSettings.CenterFrequencyMHz = value;
                 if (device != null)
-                    device.CarrierFrequencyMHz = _centerFrequencyMHz;
+                {
+                    try { device.CarrierFrequencyMHz = _centerFrequencyMHz; }
+                    catch (Exception ex) { DisconnectHardware($"Frequency update error: {ex.Message}"); }
+                }
             }
         }
 
@@ -40,7 +43,10 @@ namespace RadioSignal
                 _sampleRateMHz = value;
                 DsoSettings.SampleRateMHz = value;
                 if (device != null)
-                    device.SampleFrequencyMHz = _sampleRateMHz;
+                {
+                    try { device.SampleFrequencyMHz = _sampleRateMHz; }
+                    catch (Exception ex) { DisconnectHardware($"Sample rate update error: {ex.Message}"); }
+                }
             }
         }
 
@@ -52,7 +58,10 @@ namespace RadioSignal
             {
                 _filterBandwidthMHz = value;
                 if (device != null)
-                    device.FilterBandwidthMHz = _filterBandwidthMHz;
+                {
+                    try { device.FilterBandwidthMHz = _filterBandwidthMHz; }
+                    catch (Exception ex) { DisconnectHardware($"Bandwidth update error: {ex.Message}"); }
+                }
             }
         }
 
@@ -64,7 +73,10 @@ namespace RadioSignal
             {
                 _TXVGAGainDb = value;
                 if (device != null)
-                    device.TXVGAGainDb = _TXVGAGainDb;
+                {
+                    try { device.TXVGAGainDb = _TXVGAGainDb; }
+                    catch (Exception ex) { DisconnectHardware($"TX VGA update error: {ex.Message}"); }
+                }
             }
         }
 
@@ -76,7 +88,10 @@ namespace RadioSignal
             {
                 _LNAGainDb = value;
                 if (device != null)
-                    device.LNAGainDb = _LNAGainDb;
+                {
+                    try { device.LNAGainDb = _LNAGainDb; }
+                    catch (Exception ex) { DisconnectHardware($"LNA gain update error: {ex.Message}"); }
+                }
             }
         }
 
@@ -88,7 +103,10 @@ namespace RadioSignal
             {
                 _VGAGainDb = value;
                 if (device != null)
-                    device.VGAGainDb = _VGAGainDb;
+                {
+                    try { device.VGAGainDb = _VGAGainDb; }
+                    catch (Exception ex) { DisconnectHardware($"VGA gain update error: {ex.Message}"); }
+                }
             }
         }
 
@@ -100,13 +118,19 @@ namespace RadioSignal
             {
                 _AMPEnable = value;
                 if (device != null)
-                    device.AMPEnable = _AMPEnable;
+                {
+                    try { device.AMPEnable = _AMPEnable; }
+                    catch (Exception ex) { DisconnectHardware($"Amp enable update error: {ex.Message}"); }
+                }
             }
         }
         #endregion
 
         private readonly SemaphoreSlim TxRxLock = new(1);
         private NetHackrf? device;
+
+        public event Action<string>? HardwareDisconnected;
+        public event Action<string>? HardwareConnected;
 
         public bool IsHardwareConnected => device != null;
         public string HardwareStatusMessage { get; private set; } = "Not initialized";
@@ -155,6 +179,7 @@ namespace RadioSignal
                 VGAGainDb = _VGAGainDb;
                 SampleRateMHz = _sampleRateMHz;
                 HardwareStatusMessage = "HackRF One Connected";
+                HardwareConnected?.Invoke(HardwareStatusMessage);
                 return true;
             }
             catch (Exception ex)
@@ -163,6 +188,37 @@ namespace RadioSignal
                 HardwareStatusMessage = $"HackRF unavailable ({ex.Message}) — Simulation / Replay Mode active";
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Safely disconnects and disposes the HackRF transceiver, engaging simulation mode in the GUI.
+        /// Invoked when a hardware glitch/stall is detected or when disconnected manually.
+        /// </summary>
+        public void DisconnectHardware(string reason = "Hardware glitch detected")
+        {
+            if (device != null)
+            {
+                try
+                {
+                    device.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Exception while disposing HackRF: {ex.Message}");
+                }
+                finally
+                {
+                    device = null;
+                }
+            }
+            else
+            {
+                device = null;
+            }
+
+            HardwareStatusMessage = $"HackRF disconnected ({reason}) — Simulation / Replay Mode active";
+            Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
+            HardwareDisconnected?.Invoke(HardwareStatusMessage);
         }
 
         #region Set Functions
@@ -393,56 +449,119 @@ namespace RadioSignal
 
                 if (device != null)
                 {
-                    await WaitFinishStreaming();
-                    using var rxStream = device.StartRX();
-
-                    while (!cancellationToken.IsCancellationRequested)
+                    HackRFStream? rxStream = null;
+                    try
                     {
-                        // IMPORTANT: NetHackrf's HackRFStream.Read(byte[], int, int) blocks until all `count` bytes
-                        // are copied into RawBuffer, and then hardcoded-returns 0!
-                        // Run on background thread so Blazor UI & SignalR render loop are never blocked.
-                        bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
-                        var frame = await Task.Run(() =>
+                        await WaitFinishStreaming();
+                        rxStream = device.StartRX();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] HackRF RX setup failed: {ex.Message}");
+                        DisconnectHardware($"Streaming setup failed: {ex.Message}");
+                    }
+
+                    if (rxStream != null)
+                    {
+                        try
                         {
-                            rxStream.Read(RawBuffer, 0, RawBuffer.Length);
-                            return FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF", captureDecimatedIq: recordDecimated);
-                        }, cancellationToken);
+                            while (!cancellationToken.IsCancellationRequested)
+                            {
+                                // IMPORTANT: NetHackrf's HackRFStream.Read(byte[], int, int) blocks until all `count` bytes
+                                // are copied into RawBuffer, and then hardcoded-returns 0!
+                                // Run on background thread with internal try/catch so exceptions never escape Task.Run.
+                                bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
+                                Exception? readException = null;
+                                DsoFrameResult? frame = null;
 
-                        if (cancellationToken.IsCancellationRequested)
-                            break;
+                                var readTask = Task.Run(() =>
+                                {
+                                    try
+                                    {
+                                        rxStream.Read(RawBuffer, 0, RawBuffer.Length);
+                                        return FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF", captureDecimatedIq: recordDecimated);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Console.WriteLine($"[RadioPipeline] Exception caught inside Task.Run during rxStream.Read: {ex.Message}");
+                                        readException = ex;
+                                        return null;
+                                    }
+                                });
 
-                        LastCaptureSourceLabel = "Live HackRF";
+                                try
+                                {
+                                    // Normally 500,000 samples @ 2-20 MSPS takes 25-250 ms.
+                                    // If reading takes longer than 2.5s, the HackRF USB stream has stalled/glitched.
+                                    var timeoutTask = Task.Delay(2500, cancellationToken);
+                                    var completedTask = await Task.WhenAny(readTask, timeoutTask);
 
-                        if (Recorder.IsRecording)
-                        {
-                            if (Recorder.Mode == CaptureRecordingMode.FullRaw)
-                                Recorder.WriteChunk(RawBuffer);
-                            else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
-                                Recorder.WriteChunk(frame.DecimatedIqBytes);
+                                    if (completedTask == readTask)
+                                    {
+                                        frame = await readTask;
+                                    }
+                                    else
+                                    {
+                                        if (cancellationToken.IsCancellationRequested)
+                                            break;
+
+                                        readException ??= new TimeoutException("HackRF read stalled (hardware glitch / USB lockup)");
+                                    }
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    break;
+                                }
+                                catch (Exception ex)
+                                {
+                                    readException = ex;
+                                }
+
+                                if (readException != null || frame == null)
+                                {
+                                    Console.WriteLine($"[RadioPipeline] HackRF stream read failure: {readException?.Message ?? "Frame was null"}");
+                                    DisconnectHardware(readException?.Message ?? "Hardware read fault");
+                                    break;
+                                }
+
+                                LastCaptureSourceLabel = "Live HackRF";
+
+                                if (Recorder.IsRecording)
+                                {
+                                    if (Recorder.Mode == CaptureRecordingMode.FullRaw)
+                                        Recorder.WriteChunk(RawBuffer);
+                                    else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
+                                        Recorder.WriteChunk(frame.DecimatedIqBytes);
+                                }
+
+                                if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
+                                {
+                                    LastTriggeredFrame = frame;
+                                    LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
+                                }
+
+                                // In Normal or Single trigger mode, only update display when a valid burst triggers
+                                if (DsoSettings.TriggerMode == TriggerMode.Normal && !frame.Slicer.Triggered)
+                                    continue;
+
+                                if (DsoSettings.TriggerMode == TriggerMode.Single && !frame.Slicer.Triggered)
+                                    continue;
+
+                                LatestFrame = frame;
+                                yield return frame;
+
+                                // Give Blazor Server circuit time to push chart updates
+                                await Task.Delay(15, cancellationToken);
+
+                                // Single trigger automatically stops and freezes after locking onto a burst!
+                                if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
+                                    break;
+                            }
                         }
-
-                        if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
+                        finally
                         {
-                            LastTriggeredFrame = frame;
-                            LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
+                            try { rxStream.Dispose(); } catch { }
                         }
-
-                        // In Normal or Single trigger mode, only update display when a valid burst triggers
-                        if (DsoSettings.TriggerMode == TriggerMode.Normal && !frame.Slicer.Triggered)
-                            continue;
-
-                        if (DsoSettings.TriggerMode == TriggerMode.Single && !frame.Slicer.Triggered)
-                            continue;
-
-                        LatestFrame = frame;
-                        yield return frame;
-
-                        // Give Blazor Server circuit time to push chart updates
-                        await Task.Delay(15, cancellationToken);
-
-                        // Single trigger automatically stops and freezes after locking onto a burst!
-                        if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
-                            break;
                     }
                 }
                 else
@@ -757,15 +876,23 @@ namespace RadioSignal
                 }
 
                 Console.WriteLine("Signal buffer generated. Starting transmission...");
-                await WaitFinishStreaming();
-                using var txStream = device!.StartTX();
-
-                for (var i = 0; i < 50; i++)
+                try
                 {
-                    txStream.Write(txBuffer, 0, txBuffer.Length);
-                }
+                    await WaitFinishStreaming();
+                    using var txStream = device!.StartTX();
 
-                Console.WriteLine("Transmission stopped.");
+                    for (var i = 0; i < 50; i++)
+                    {
+                        txStream.Write(txBuffer, 0, txBuffer.Length);
+                    }
+
+                    Console.WriteLine("Transmission stopped.");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Transmission error: {ex.Message}");
+                    DisconnectHardware($"Transmit error: {ex.Message}");
+                }
             }
             finally
             {
@@ -809,6 +936,10 @@ namespace RadioSignal
                     }
                 }
             }
+            catch (Exception ex)
+            {
+                DisconnectHardware($"ReceiveCode error: {ex.Message}");
+            }
             finally
             {
                 TxRxLock.Release();
@@ -828,13 +959,47 @@ namespace RadioSignal
                 long bufferSize = buffer_size * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
-                using var rxStream = device!.StartRX();
-
-                while (!cancellationToken.IsCancellationRequested)
+                HackRFStream? rxStream = null;
+                try
                 {
-                    await rxStream.ReadAsync(RawBuffer, 0, RawBuffer.Length, cancellationToken);
-                    ConvertToIQ();
-                    yield return RawBuffer;
+                    rxStream = device!.StartRX();
+                }
+                catch (Exception ex)
+                {
+                    DisconnectHardware($"Raw stream setup error: {ex.Message}");
+                }
+
+                if (rxStream != null)
+                {
+                    try
+                    {
+                        while (!cancellationToken.IsCancellationRequested)
+                        {
+                            bool readSuccess = false;
+                            try
+                            {
+                                await rxStream.ReadAsync(RawBuffer, 0, RawBuffer.Length, cancellationToken);
+                                readSuccess = true;
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
+                            catch (Exception ex)
+                            {
+                                DisconnectHardware($"Raw stream error: {ex.Message}");
+                                break;
+                            }
+
+                            if (!readSuccess) break;
+                            ConvertToIQ();
+                            yield return RawBuffer;
+                        }
+                    }
+                    finally
+                    {
+                        try { rxStream.Dispose(); } catch { }
+                    }
                 }
             }
             finally
@@ -892,9 +1057,17 @@ namespace RadioSignal
 
         async Task WaitFinishStreaming()
         {
-            while (device != null && device.IsStreaming)
+            try
             {
-                await Task.Delay(50);
+                using var cts = new CancellationTokenSource(1500);
+                while (device != null && device.IsStreaming)
+                {
+                    await Task.Delay(50, cts.Token);
+                }
+            }
+            catch
+            {
+                // Timeout or device disconnected while waiting for stream stop
             }
         }
 
@@ -904,7 +1077,15 @@ namespace RadioSignal
             {
                 try { Recorder.CancelAndDiscardAsync().GetAwaiter().GetResult(); } catch { }
             }
-            device?.Dispose();
+            try
+            {
+                device?.Dispose();
+            }
+            catch { }
+            finally
+            {
+                device = null;
+            }
         }
     }
 }

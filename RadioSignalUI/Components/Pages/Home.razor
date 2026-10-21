@@ -317,6 +317,9 @@
         TxPower = radio.TXVGAGainDb;
         RefreshSavedCapturesList();
 
+        radio.HardwareDisconnected += HandleHardwareDisconnected;
+        radio.HardwareConnected += HandleHardwareConnected;
+
         if (radio.LatestFrame == null)
         {
             var initialTimings = RadioSignal.Timings.GenerateCameTimings(0xBB8).ToArray();
@@ -345,10 +348,36 @@
         }
     }
 
-    private void ReconnectHardware()
+    private void HandleHardwareDisconnected(string statusMessage)
     {
+        _ = InvokeAsync(async () =>
+        {
+            if (radio.Recorder.IsRecording)
+            {
+                await StopRecording();
+            }
+            ToastService.Show("HackRF disconnected (hardware glitch detected). Switched to Simulation Mode. Reset HackRF and click 'Connect HackRF' to reconnect.");
+            StateHasChanged();
+        });
+    }
+
+    private void HandleHardwareConnected(string statusMessage)
+    {
+        _ = InvokeAsync(() =>
+        {
+            StateHasChanged();
+        });
+    }
+
+    private async Task ReconnectHardware()
+    {
+        if (_isStreaming)
+        {
+            await StopStreaming();
+        }
         radio.TryConnectHardware();
         ToastService.Show(radio.HardwareStatusMessage);
+        StateHasChanged();
     }
 
     private void OnDspParameterChanged()
@@ -694,6 +723,10 @@
         }
         catch (OperationCanceledException)
         {
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Streaming error: {ex.Message}");
         }
         finally
         {
@@ -1315,6 +1348,8 @@
 
     public void Dispose()
     {
+        radio.HardwareDisconnected -= HandleHardwareDisconnected;
+        radio.HardwareConnected -= HandleHardwareConnected;
         _dotNetRef?.Dispose();
         _dotNetRef = null;
         DisposeSplitters();
