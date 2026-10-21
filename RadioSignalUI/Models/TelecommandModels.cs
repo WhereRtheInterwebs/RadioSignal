@@ -43,6 +43,16 @@ public class VirtualRemoteButton
     public List<RemoteActionBlock> Actions { get; set; } = new();
 }
 
+public class VirtualRemoteGroup
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "Button Group";
+    public string ColorAccent { get; set; } = "#38bdf8";
+    public bool IsCollapsed { get; set; } = false;
+
+    public List<VirtualRemoteButton> Buttons { get; set; } = new();
+}
+
 public class VirtualRemote
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -51,6 +61,7 @@ public class VirtualRemote
     public double DefaultTxPowerDb { get; set; } = 35.0;
     public bool OverrideFrequency { get; set; } = false;
     public List<VirtualRemoteButton> Buttons { get; set; } = new();
+    public List<VirtualRemoteGroup> Groups { get; set; } = new();
 }
 
 public class TxLogEntry
@@ -68,9 +79,11 @@ public class TxLogEntry
 public enum DragItemType
 {
     ButtonPrimitive,
+    ButtonGroupPrimitive,
     DelayPrimitive,
     LibrarySignal,
-    CanvasButton
+    CanvasButton,
+    CanvasGroup
 }
 
 public class DragTransferPayload
@@ -90,4 +103,7 @@ public class DragTransferPayload
     public int DefaultRepeats { get; set; } = 10;
     public int DefaultDelayMs { get; set; } = 500;
     public int SourceIndex { get; set; } = -1;
+    public string? SourceGroupId { get; set; } // null if standalone
+    public VirtualRemoteButton? SourceButton { get; set; }
+    public VirtualRemoteGroup? SourceGroup { get; set; }
 }

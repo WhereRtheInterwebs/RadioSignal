@@ -32,7 +32,7 @@
                 <select class="form-select form-select-sm tc-select" @onchange="OnPresetChanged">
                     <option value="fan" selected="@(StudioService.ActiveRemote.Name.Contains("Fan"))">Ceiling Fan &amp; Light</option>
                     <option value="keyfob" selected="@(StudioService.ActiveRemote.Name.Contains("Keyfob"))">4-Button Vehicle Keyfob</option>
-                    <option value="blank" selected="@(StudioService.ActiveRemote.Buttons.Count == 0)">Blank Canvas</option>
+                    <option value="blank" selected="@(StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0)">Blank Canvas</option>
                 </select>
             </div>
 
@@ -80,6 +80,18 @@
                         <i class="bi bi-app text-info me-2 fs-5"></i>
                         <div class="tc-drag-info">
                             <strong>Standard Button</strong>
+                            <small>Drag onto canvas</small>
+                        </div>
+                        <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+                    </div>
+
+                    <!-- Draggable Button Group -->
+                    <div class="tc-draggable-card tc-drag-group"
+                         draggable="true"
+                         @ondragstart="@(() => HandleDragStartPrimitive(DragItemType.ButtonGroupPrimitive, "New Button Group"))">
+                        <i class="bi bi-collection text-info me-2 fs-5"></i>
+                        <div class="tc-drag-info">
+                            <strong>Button Group</strong>
                             <small>Drag onto canvas</small>
                         </div>
                         <i class="bi bi-grip-vertical text-muted ms-auto"></i>
@@ -224,7 +236,7 @@
                         <input type="text" class="form-control form-control-sm tc-remote-name-input"
                                @bind="StudioService.ActiveRemote.Name"
                                placeholder="Remote Name..." />
-                        <span class="badge bg-secondary">@(StudioService.ActiveRemote.Buttons.Count) Buttons</span>
+                        <span class="badge bg-secondary">@(StudioService.TotalButtonCount) Buttons</span>
                     </div>
 
                     <!-- Remote Frequency & Fallback/Override Mode Toggle -->
@@ -248,6 +260,9 @@
                     </div>
 
                     <div class="d-flex align-items-center gap-2">
+                        <button class="btn btn-sm btn-outline-info" @onclick="AddNewGroupManual" title="Add a new button group">
+                            <i class="bi bi-collection me-1"></i>Add Group
+                        </button>
                         <button class="btn btn-sm btn-outline-info" @onclick="AddNewButtonManual">
                             <i class="bi bi-plus-lg me-1"></i>Add Button
                         </button>
@@ -257,113 +272,289 @@
                     </div>
                 </div>
 
-                <!-- Interactive Buttons Grid (Draggable to Reorder) -->
+                <!-- Interactive Buttons & Groups Stage -->
                 <div class="tc-canvas-stage">
-                    @if (StudioService.ActiveRemote.Buttons.Count == 0)
+                    @if (StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0)
                     {
                         <div class="tc-canvas-dropzone">
                             <i class="bi bi-cloud-arrow-down fs-1 text-muted"></i>
                             <h5>Your Remote Canvas is Empty</h5>
-                            <p class="text-muted">Drag a <strong>Standard Button</strong> from the toolbox on the left, or pick a preset above.</p>
-                            <button class="btn btn-sm btn-outline-info mt-2" @onclick="AddNewButtonManual">
-                                <i class="bi bi-plus-circle me-1"></i>Create First Button
-                            </button>
+                            <p class="text-muted">Drag a <strong>Button Group</strong> or <strong>Standard Button</strong> from the toolbox on the left, or pick a preset above.</p>
+                            <div class="d-flex gap-2 mt-2">
+                                <button class="btn btn-sm btn-outline-info" @onclick="AddNewGroupManual">
+                                    <i class="bi bi-collection me-1"></i>Create Button Group
+                                </button>
+                                <button class="btn btn-sm btn-outline-info" @onclick="AddNewButtonManual">
+                                    <i class="bi bi-plus-circle me-1"></i>Create First Button
+                                </button>
+                            </div>
                         </div>
                     }
                     else
                     {
-                        <div class="tc-buttons-grid">
-                            @for (int b = 0; b < StudioService.ActiveRemote.Buttons.Count; b++)
-                            {
-                                int btnIndex = b;
-                                var btn = StudioService.ActiveRemote.Buttons[btnIndex];
-                                bool isSelected = StudioService.SelectedButton == btn;
-                                bool isTransmitting = _transmittingButtonId == btn.Id;
+                        <!-- Render Button Groups -->
+                        @for (int g = 0; g < StudioService.ActiveRemote.Groups.Count; g++)
+                        {
+                            int groupIndex = g;
+                            var group = StudioService.ActiveRemote.Groups[groupIndex];
+                            bool isGroupDragOver = _dragOverGroupId == group.Id;
 
-                                <div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "")"
-                                     style="--btn-accent: @btn.ColorAccent;"
-                                     draggable="true"
-                                     @ondragstart="@(() => HandleDragStartButton(btn, btnIndex))"
-                                     @onclick="() => StudioService.SelectButton(btn)"
-                                     @ondrop="() => HandleDropOnButton(btn, btnIndex)"
-                                     @ondrop:stopPropagation="true"
-                                     @ondragover="HandleDragOver"
-                                     @ondragover:preventDefault="true">
+                            <div class="tc-button-group @(isGroupDragOver ? "tc-group-dragover" : "")"
+                                 draggable="true"
+                                 @ondragstart="@(() => HandleDragStartGroup(group, groupIndex))"
+                                 @ondragover="HandleDragOver"
+                                 @ondragover:preventDefault="true"
+                                 @ondragenter="() => _dragOverGroupId = group.Id"
+                                 @ondragleave="() => { if (_dragOverGroupId == group.Id) _dragOverGroupId = null; }"
+                                 @ondrop="() => HandleDropOnGroup(group, groupIndex)"
+                                 @ondrop:stopPropagation="true">
 
-                                    <!-- Button Faceplate Header -->
-                                    <div class="tc-card-header">
-                                        <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
-                                        <i class="bi @btn.Icon tc-btn-icon" style="color: @btn.ColorAccent;"></i>
-                                        <span class="tc-btn-label text-truncate" title="@btn.Label">@btn.Label</span>
-                                        <button class="btn btn-link btn-sm p-0 text-muted tc-btn-delete"
-                                                @onclick:stopPropagation="true"
-                                                @onclick="() => DeleteButton(btn)"
-                                                title="Delete Button">
-                                            <i class="bi bi-x"></i>
+                                <!-- Group Header -->
+                                <div class="tc-group-header">
+                                    <i class="bi bi-grip-vertical text-muted tc-group-drag-handle" title="Drag to reorder group"></i>
+                                    <i class="bi bi-collection tc-group-icon"></i>
+                                    <input type="text" class="tc-group-title-input"
+                                           @bind="group.Name"
+                                           placeholder="Group Name..."
+                                           draggable="false"
+                                           @ondragstart:stopPropagation="true" />
+                                    <span class="tc-group-badge">@(group.Buttons.Count) buttons</span>
+
+                                    <div class="tc-group-actions" draggable="false" @ondragstart:stopPropagation="true">
+                                        <button class="tc-group-btn" title="Add button to group"
+                                                @onclick="() => AddButtonToGroupManual(group)"
+                                                @onclick:stopPropagation="true">
+                                            <i class="bi bi-plus-lg"></i>
                                         </button>
-                                    </div>
-
-                                    <!-- Button Action Summary -->
-                                    <div class="tc-card-body">
-                                        <div class="tc-actions-summary">
-                                            @if (btn.Actions.Count == 0)
-                                            {
-                                                <span class="text-muted fst-italic"><i class="bi bi-arrow-down-short"></i>Drop signal here</span>
-                                            }
-                                            else
-                                            {
-                                                <div class="tc-action-pill-stack">
-                                                    @foreach (var act in btn.Actions.Take(3))
-                                                    {
-                                                        if (act.ActionType == RemoteActionType.DelayPause)
-                                                        {
-                                                            <span class="tc-mini-pill tc-pill-pause" title="@act.Label">
-                                                                <i class="bi bi-hourglass me-1"></i>@(act.DelayMs)ms
-                                                            </span>
-                                                        }
-                                                        else
-                                                        {
-                                                            var isOverridden = StudioService.ActiveRemote.OverrideFrequency;
-                                                            var stepFreq = isOverridden
-                                                                ? StudioService.ActiveRemote.DefaultFrequencyMHz
-                                                                : (act.FrequencyMHz ?? StudioService.ActiveRemote.DefaultFrequencyMHz);
-                                                            <span class="tc-mini-pill tc-pill-sig @(isOverridden ? "tc-pill-overridden" : "")"
-                                                                  title="@act.Label (@stepFreq.ToString("F2") MHz@(isOverridden ? " - Remote Override Active" : ""))">
-                                                                <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") · @(stepFreq.ToString("F2"))M@(isOverridden ? "!" : "")
-                                                            </span>
-                                                        }
-                                                    }
-                                                    @if (btn.Actions.Count > 3)
-                                                    {
-                                                        <span class="tc-mini-pill tc-pill-more">+@(btn.Actions.Count - 3) more</span>
-                                                    }
-                                                </div>
-                                            }
-                                        </div>
-                                    </div>
-
-                                    <!-- Transmit Trigger Button -->
-                                    <div class="tc-card-footer">
-                                        <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "")"
-                                                style="border-color: @btn.ColorAccent; color: @btn.ColorAccent;"
-                                                disabled="@isTransmitting"
-                                                @onclick:stopPropagation="true"
-                                                @onclick="() => TriggerButtonTransmit(btn)">
-                                            @if (isTransmitting)
-                                            {
-                                                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
-                                                <span class="tc-tx-step-text">@_activeStepProgress</span>
-                                            }
-                                            else
-                                            {
-                                                <i class="bi bi-send-fill me-1"></i>
-                                                <span>Transmit Burst</span>
-                                            }
+                                        @if (group.Buttons.Count > 0)
+                                        {
+                                            <button class="tc-group-btn" title="Ungroup buttons (move to canvas)"
+                                                    @onclick="() => HandleUngroup(group)"
+                                                    @onclick:stopPropagation="true">
+                                                <i class="bi bi-distribute-vertical"></i>
+                                            </button>
+                                        }
+                                        <button class="tc-group-btn" title="@(group.IsCollapsed ? "Expand Group" : "Collapse Group")"
+                                                @onclick="() => group.IsCollapsed = !group.IsCollapsed"
+                                                @onclick:stopPropagation="true">
+                                            <i class="bi @(group.IsCollapsed ? "bi-chevron-down" : "bi-chevron-up")"></i>
+                                        </button>
+                                        <button class="tc-group-btn tc-group-btn-delete" title="Delete Group"
+                                                @onclick="() => DeleteGroup(group)"
+                                                @onclick:stopPropagation="true">
+                                            <i class="bi bi-trash"></i>
                                         </button>
                                     </div>
                                 </div>
+
+                                <!-- Group Body / Buttons -->
+                                @if (!group.IsCollapsed)
+                                {
+                                    <div class="tc-group-body">
+                                        @if (group.Buttons.Count == 0)
+                                        {
+                                            <div class="tc-group-empty-dropzone"
+                                                 @onclick="() => AddButtonToGroupManual(group)">
+                                                <i class="bi bi-plus-square-dotted fs-4 d-block mb-1"></i>
+                                                <div><strong>Empty Button Group</strong></div>
+                                                <small class="text-muted">Drag buttons or library signals here, or click to add a button</small>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="tc-buttons-grid">
+                                                @for (int b = 0; b < group.Buttons.Count; b++)
+                                                {
+                                                    int btnIndex = b;
+                                                    var btn = group.Buttons[btnIndex];
+                                                    bool isSelected = StudioService.SelectedButton == btn;
+                                                    bool isTransmitting = _transmittingButtonId == btn.Id;
+
+                                                    <div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "")"
+                                                         style="--btn-accent: @btn.ColorAccent;"
+                                                         draggable="true"
+                                                         @ondragstart="@(() => HandleDragStartButton(btn, btnIndex, group.Id))"
+                                                         @ondragstart:stopPropagation="true"
+                                                         @onclick="() => StudioService.SelectButton(btn)"
+                                                         @ondrop="() => HandleDropOnButton(btn, btnIndex, group.Id)"
+                                                         @ondrop:stopPropagation="true"
+                                                         @ondragover="HandleDragOver"
+                                                         @ondragover:preventDefault="true">
+
+                                                        <!-- Button Faceplate Header -->
+                                                        <div class="tc-card-header">
+                                                            <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
+                                                            <i class="bi @btn.Icon tc-btn-icon" style="color: @btn.ColorAccent;"></i>
+                                                            <span class="tc-btn-label text-truncate" title="@btn.Label">@btn.Label</span>
+                                                            <button class="btn btn-link btn-sm p-0 text-muted tc-btn-delete"
+                                                                    @onclick:stopPropagation="true"
+                                                                    @onclick="() => DeleteButton(btn)"
+                                                                    title="Delete Button">
+                                                                <i class="bi bi-x"></i>
+                                                            </button>
+                                                        </div>
+
+                                                        <!-- Button Action Summary -->
+                                                        <div class="tc-card-body">
+                                                            <div class="tc-actions-summary">
+                                                                @if (btn.Actions.Count == 0)
+                                                                {
+                                                                    <span class="text-muted fst-italic"><i class="bi bi-arrow-down-short"></i>Drop signal here</span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <div class="tc-action-pill-stack">
+                                                                        @foreach (var act in btn.Actions.Take(3))
+                                                                        {
+                                                                            if (act.ActionType == RemoteActionType.DelayPause)
+                                                                            {
+                                                                                <span class="tc-mini-pill tc-pill-pause" title="@act.Label">
+                                                                                    <i class="bi bi-hourglass me-1"></i>@(act.DelayMs)ms
+                                                                                </span>
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                <span class="tc-mini-pill tc-pill-sig" title="@act.Label">
+                                                                                    <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") (@(act.RepeatCount)x)
+                                                                                </span>
+                                                                            }
+                                                                        }
+                                                                        @if (btn.Actions.Count > 3)
+                                                                        {
+                                                                            <span class="tc-mini-pill tc-pill-more">+@(btn.Actions.Count - 3) more</span>
+                                                                        }
+                                                                    </div>
+                                                                }
+                                                            </div>
+                                                        </div>
+
+                                                        <!-- Transmit Trigger Button -->
+                                                        <div class="tc-card-footer">
+                                                            <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "")"
+                                                                    style="border-color: @btn.ColorAccent; color: @btn.ColorAccent;"
+                                                                    disabled="@isTransmitting"
+                                                                    @onclick:stopPropagation="true"
+                                                                    @onclick="() => TriggerButtonTransmit(btn)">
+                                                                @if (isTransmitting)
+                                                                {
+                                                                    <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                                                                    <span class="tc-tx-step-text">@_activeStepProgress</span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <i class="bi bi-send-fill me-1"></i>
+                                                                    <span>Transmit Burst</span>
+                                                                }
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <!-- Render Standalone Buttons (if any) -->
+                        @if (StudioService.ActiveRemote.Buttons.Count > 0)
+                        {
+                            @if (StudioService.ActiveRemote.Groups.Count > 0)
+                            {
+                                <div class="tc-standalone-header">
+                                    <h6><i class="bi bi-grid me-1 text-info"></i>Standalone Buttons</h6>
+                                    <span class="badge bg-dark border border-secondary text-muted">@(StudioService.ActiveRemote.Buttons.Count)</span>
+                                </div>
                             }
-                        </div>
+                            <div class="tc-buttons-grid">
+                                @for (int b = 0; b < StudioService.ActiveRemote.Buttons.Count; b++)
+                                {
+                                    int btnIndex = b;
+                                    var btn = StudioService.ActiveRemote.Buttons[btnIndex];
+                                    bool isSelected = StudioService.SelectedButton == btn;
+                                    bool isTransmitting = _transmittingButtonId == btn.Id;
+
+                                    <div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "")"
+                                         style="--btn-accent: @btn.ColorAccent;"
+                                         draggable="true"
+                                         @ondragstart="@(() => HandleDragStartButton(btn, btnIndex, null))"
+                                         @ondragstart:stopPropagation="true"
+                                         @onclick="() => StudioService.SelectButton(btn)"
+                                         @ondrop="() => HandleDropOnButton(btn, btnIndex, null)"
+                                         @ondrop:stopPropagation="true"
+                                         @ondragover="HandleDragOver"
+                                         @ondragover:preventDefault="true">
+
+                                        <!-- Button Faceplate Header -->
+                                        <div class="tc-card-header">
+                                            <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
+                                            <i class="bi @btn.Icon tc-btn-icon" style="color: @btn.ColorAccent;"></i>
+                                            <span class="tc-btn-label text-truncate" title="@btn.Label">@btn.Label</span>
+                                            <button class="btn btn-link btn-sm p-0 text-muted tc-btn-delete"
+                                                    @onclick:stopPropagation="true"
+                                                    @onclick="() => DeleteButton(btn)"
+                                                    title="Delete Button">
+                                                <i class="bi bi-x"></i>
+                                            </button>
+                                        </div>
+
+                                        <!-- Button Action Summary -->
+                                        <div class="tc-card-body">
+                                            <div class="tc-actions-summary">
+                                                @if (btn.Actions.Count == 0)
+                                                {
+                                                    <span class="text-muted fst-italic"><i class="bi bi-arrow-down-short"></i>Drop signal here</span>
+                                                }
+                                                else
+                                                {
+                                                    <div class="tc-action-pill-stack">
+                                                        @foreach (var act in btn.Actions.Take(3))
+                                                        {
+                                                            if (act.ActionType == RemoteActionType.DelayPause)
+                                                            {
+                                                                <span class="tc-mini-pill tc-pill-pause" title="@act.Label">
+                                                                    <i class="bi bi-hourglass me-1"></i>@(act.DelayMs)ms
+                                                                </span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="tc-mini-pill tc-pill-sig" title="@act.Label">
+                                                                    <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") (@(act.RepeatCount)x)
+                                                                </span>
+                                                            }
+                                                        }
+                                                        @if (btn.Actions.Count > 3)
+                                                        {
+                                                            <span class="tc-mini-pill tc-pill-more">+@(btn.Actions.Count - 3) more</span>
+                                                        }
+                                                    </div>
+                                                }
+                                            </div>
+                                        </div>
+
+                                        <!-- Transmit Trigger Button -->
+                                        <div class="tc-card-footer">
+                                            <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "")"
+                                                    style="border-color: @btn.ColorAccent; color: @btn.ColorAccent;"
+                                                    disabled="@isTransmitting"
+                                                    @onclick:stopPropagation="true"
+                                                    @onclick="() => TriggerButtonTransmit(btn)">
+                                                @if (isTransmitting)
+                                                {
+                                                    <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                                                    <span class="tc-tx-step-text">@_activeStepProgress</span>
+                                                }
+                                                else
+                                                {
+                                                    <i class="bi bi-send-fill me-1"></i>
+                                                    <span>Transmit Burst</span>
+                                                }
+                                            </button>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
                     }
                 </div>
             </div>
@@ -690,6 +881,7 @@
     private string? _transmittingButtonId;
     private string _activeStepProgress = string.Empty;
     private int _draggedActionIndex = -1;
+    private string? _dragOverGroupId;
 
     private List<DragTransferPayload> _availableSignals = new();
 
@@ -938,19 +1130,54 @@
     {
         var btn = new VirtualRemoteButton
         {
-            Label = $"Button {StudioService.ActiveRemote.Buttons.Count + 1}",
+            Label = $"Button {StudioService.TotalButtonCount + 1}",
             ColorAccent = "#38bdf8"
         };
         StudioService.AddButtonToActiveRemote(btn);
         ToastService.Show($"Added {btn.Label}.");
     }
 
+    private void AddNewGroupManual()
+    {
+        var group = new VirtualRemoteGroup
+        {
+            Name = $"Button Group {StudioService.ActiveRemote.Groups.Count + 1}",
+            ColorAccent = "#38bdf8"
+        };
+        StudioService.AddGroupToActiveRemote(group);
+        ToastService.Show($"Added {group.Name}.");
+    }
+
+    private void AddButtonToGroupManual(VirtualRemoteGroup group)
+    {
+        var btn = new VirtualRemoteButton
+        {
+            Label = $"Button {StudioService.TotalButtonCount + 1}",
+            ColorAccent = group.ColorAccent
+        };
+        StudioService.AddButtonToGroup(group, btn);
+        ToastService.Show($"Added {btn.Label} to {group.Name}.");
+    }
+
     private void ClearRemoteButtons()
     {
         StudioService.ActiveRemote.Buttons.Clear();
+        StudioService.ActiveRemote.Groups.Clear();
         StudioService.SelectButton(null);
         StateHasChanged();
         ToastService.Show("Cleared remote canvas.");
+    }
+
+    private void DeleteGroup(VirtualRemoteGroup group)
+    {
+        StudioService.RemoveGroupFromActiveRemote(group, keepButtons: false);
+        ToastService.Show($"Deleted group '{group.Name}'.");
+    }
+
+    private void HandleUngroup(VirtualRemoteGroup group)
+    {
+        StudioService.RemoveGroupFromActiveRemote(group, keepButtons: true);
+        ToastService.Show($"Ungrouped '{group.Name}'. Buttons moved to canvas.");
     }
 
     private void DeleteButton(VirtualRemoteButton btn)
@@ -988,13 +1215,34 @@
         StudioService.ActiveDragPayload = sig;
     }
 
-    private void HandleDragStartButton(VirtualRemoteButton btn, int index)
+    private void HandleDragStartButton(VirtualRemoteButton btn, int index, string? sourceGroupId = null)
     {
+        VirtualRemoteGroup? srcGrp = null;
+        if (!string.IsNullOrEmpty(sourceGroupId))
+        {
+            srcGrp = StudioService.ActiveRemote.Groups.FirstOrDefault(g => g.Id == sourceGroupId);
+        }
+
         StudioService.ActiveDragPayload = new DragTransferPayload
         {
             ItemType = DragItemType.CanvasButton,
             Title = btn.Label,
-            SourceIndex = index
+            SourceIndex = index,
+            SourceGroupId = sourceGroupId,
+            SourceButton = btn,
+            SourceGroup = srcGrp
+        };
+    }
+
+    private void HandleDragStartGroup(VirtualRemoteGroup group, int index)
+    {
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = DragItemType.CanvasGroup,
+            Title = group.Name,
+            SourceIndex = index,
+            SourceGroup = group,
+            SourceGroupId = group.Id
         };
     }
 
@@ -1026,11 +1274,21 @@
         var payload = StudioService.ActiveDragPayload;
         if (payload == null) return;
 
-        if (payload.ItemType == DragItemType.ButtonPrimitive)
+        if (payload.ItemType == DragItemType.ButtonGroupPrimitive)
+        {
+            var group = new VirtualRemoteGroup
+            {
+                Name = $"Button Group {StudioService.ActiveRemote.Groups.Count + 1}",
+                ColorAccent = "#38bdf8"
+            };
+            StudioService.AddGroupToActiveRemote(group);
+            ToastService.Show($"Created {group.Name} on canvas.");
+        }
+        else if (payload.ItemType == DragItemType.ButtonPrimitive)
         {
             var btn = new VirtualRemoteButton
             {
-                Label = $"Button {StudioService.ActiveRemote.Buttons.Count + 1}",
+                Label = $"Button {StudioService.TotalButtonCount + 1}",
                 ColorAccent = "#38bdf8"
             };
             StudioService.AddButtonToActiveRemote(btn);
@@ -1068,29 +1326,178 @@
             };
             StudioService.AddButtonToActiveRemote(btn);
             string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
-            ToastService.Show($"Created button '{btn.Label}'{freqInfo}.");
+            ToastService.Show($"Created button '{btn.Label}' on canvas{freqInfo}.");
+        }
+        else if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+        {
+            // Moving from a group out to standalone canvas
+            if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
+            {
+                payload.SourceGroup.Buttons.Remove(payload.SourceButton);
+                StudioService.ActiveRemote.Buttons.Add(payload.SourceButton);
+                StudioService.SelectButton(payload.SourceButton);
+                ToastService.Show($"Moved '{payload.SourceButton.Label}' to standalone canvas.");
+            }
+        }
+        else if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
+        {
+            // Moving group to end of groups list
+            int sourceIndex = payload.SourceIndex;
+            if (sourceIndex >= 0 && sourceIndex < StudioService.ActiveRemote.Groups.Count)
+            {
+                var movedGroup = StudioService.ActiveRemote.Groups[sourceIndex];
+                StudioService.ActiveRemote.Groups.RemoveAt(sourceIndex);
+                StudioService.ActiveRemote.Groups.Add(movedGroup);
+                ToastService.Show($"Moved '{movedGroup.Name}' to end.");
+            }
         }
 
         StudioService.ActiveDragPayload = null;
+        StateHasChanged();
     }
 
-    private void HandleDropOnButton(VirtualRemoteButton targetButton, int targetIndex)
+    private void HandleDropOnGroup(VirtualRemoteGroup targetGroup, int targetGroupIndex)
+    {
+        _dragOverGroupId = null;
+        var payload = StudioService.ActiveDragPayload;
+        if (payload == null) return;
+
+        // Group reordering on canvas
+        if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
+        {
+            int sourceIndex = payload.SourceIndex;
+            if (sourceIndex >= 0 && sourceIndex < StudioService.ActiveRemote.Groups.Count && sourceIndex != targetGroupIndex)
+            {
+                var movedGroup = StudioService.ActiveRemote.Groups[sourceIndex];
+                StudioService.ActiveRemote.Groups.RemoveAt(sourceIndex);
+                if (targetGroupIndex >= StudioService.ActiveRemote.Groups.Count)
+                    StudioService.ActiveRemote.Groups.Add(movedGroup);
+                else
+                    StudioService.ActiveRemote.Groups.Insert(targetGroupIndex, movedGroup);
+                ToastService.Show($"Moved '{movedGroup.Name}' to position {targetGroupIndex + 1}.");
+            }
+            StudioService.ActiveDragPayload = null;
+            StateHasChanged();
+            return;
+        }
+
+        if (payload.ItemType == DragItemType.ButtonPrimitive)
+        {
+            var btn = new VirtualRemoteButton
+            {
+                Label = $"Button {StudioService.TotalButtonCount + 1}",
+                ColorAccent = targetGroup.ColorAccent
+            };
+            StudioService.AddButtonToGroup(targetGroup, btn);
+            ToastService.Show($"Added '{btn.Label}' to '{targetGroup.Name}'.");
+        }
+        else if (payload.ItemType == DragItemType.LibrarySignal)
+        {
+            var btn = new VirtualRemoteButton
+            {
+                Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
+                ColorAccent = payload.IsFsk ? "#8b5cf6" : targetGroup.ColorAccent,
+                Actions = new List<RemoteActionBlock>
+                {
+                    new RemoteActionBlock
+                    {
+                        Label = payload.Title,
+                        ProtocolName = payload.ProtocolName,
+                        PayloadCode = payload.PayloadCode,
+                        TimingsUs = payload.TimingsUs,
+                        IsFsk = payload.IsFsk,
+                        FskDeviationKHz = payload.FskDeviationKHz,
+                        RepeatCount = payload.DefaultRepeats,
+                        InterBurstGapMs = 25
+                    }
+                }
+            };
+            StudioService.AddButtonToGroup(targetGroup, btn);
+            ToastService.Show($"Created '{btn.Label}' in '{targetGroup.Name}'.");
+        }
+        else if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+        {
+            var movedBtn = payload.SourceButton;
+            if (payload.SourceGroupId == targetGroup.Id)
+            {
+                // Already in this group, move to end
+                targetGroup.Buttons.Remove(movedBtn);
+                targetGroup.Buttons.Add(movedBtn);
+            }
+            else
+            {
+                // Remove from previous source
+                if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
+                {
+                    payload.SourceGroup.Buttons.Remove(movedBtn);
+                }
+                else
+                {
+                    StudioService.ActiveRemote.Buttons.Remove(movedBtn);
+                }
+
+                targetGroup.Buttons.Add(movedBtn);
+                ToastService.Show($"Moved '{movedBtn.Label}' into '{targetGroup.Name}'.");
+            }
+            StudioService.SelectButton(movedBtn);
+        }
+
+        StudioService.ActiveDragPayload = null;
+        StateHasChanged();
+    }
+
+    private void HandleDropOnButton(VirtualRemoteButton targetButton, int targetIndex, string? targetGroupId)
     {
         var payload = StudioService.ActiveDragPayload;
         if (payload == null) return;
 
-        // Button reordering on canvas
-        if (payload.ItemType == DragItemType.CanvasButton)
+        var targetGroup = !string.IsNullOrEmpty(targetGroupId)
+            ? StudioService.ActiveRemote.Groups.FirstOrDefault(g => g.Id == targetGroupId)
+            : null;
+
+        var targetList = targetGroup != null ? targetGroup.Buttons : StudioService.ActiveRemote.Buttons;
+
+        // Button reordering or moving
+        if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
         {
-            int sourceIndex = payload.SourceIndex;
-            if (sourceIndex >= 0 && sourceIndex < StudioService.ActiveRemote.Buttons.Count && sourceIndex != targetIndex)
+            var movedBtn = payload.SourceButton;
+            bool isSameList = (payload.SourceGroupId == targetGroupId);
+
+            if (isSameList)
             {
-                var movedBtn = StudioService.ActiveRemote.Buttons[sourceIndex];
-                StudioService.ActiveRemote.Buttons.RemoveAt(sourceIndex);
-                StudioService.ActiveRemote.Buttons.Insert(targetIndex, movedBtn);
-                StudioService.SelectButton(movedBtn);
-                ToastService.Show($"Moved '{movedBtn.Label}' to position {targetIndex + 1}.");
+                int sourceIndex = payload.SourceIndex;
+                if (sourceIndex >= 0 && sourceIndex < targetList.Count && sourceIndex != targetIndex)
+                {
+                    targetList.RemoveAt(sourceIndex);
+                    if (targetIndex >= targetList.Count)
+                        targetList.Add(movedBtn);
+                    else
+                        targetList.Insert(targetIndex, movedBtn);
+                    ToastService.Show($"Moved '{movedBtn.Label}' to position {targetIndex + 1}.");
+                }
             }
+            else
+            {
+                // From another group or standalone
+                if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
+                {
+                    payload.SourceGroup.Buttons.Remove(movedBtn);
+                }
+                else
+                {
+                    StudioService.ActiveRemote.Buttons.Remove(movedBtn);
+                }
+
+                if (targetIndex >= targetList.Count)
+                    targetList.Add(movedBtn);
+                else
+                    targetList.Insert(targetIndex, movedBtn);
+
+                string targetName = targetGroup != null ? targetGroup.Name : "Canvas";
+                ToastService.Show($"Moved '{movedBtn.Label}' to '{targetName}'.");
+            }
+
+            StudioService.SelectButton(movedBtn);
             StudioService.ActiveDragPayload = null;
             StateHasChanged();
             return;
