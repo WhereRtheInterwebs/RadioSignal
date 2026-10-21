@@ -1,0 +1,147 @@
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+<div class="tc-canvas-section"
+     @ondrop="HandleDropOnCanvas"
+     @ondragover="HandleDragOver"
+     @ondragover:preventDefault="true">
+
+    <!-- Canvas Control Bar -->
+    <div class="tc-canvas-toolbar">
+        <div class="d-flex align-items-center gap-2">
+            <i class="bi bi-controller text-info fs-5"></i>
+            <input type="text" class="form-control form-control-sm tc-remote-name-input"
+                   @bind="StudioService.ActiveRemote.Name"
+                   placeholder="Remote Name..." />
+            <span class="badge bg-secondary">@(StudioService.TotalButtonCount) Buttons</span>
+        </div>
+
+        <!-- Remote Frequency & Fallback/Override Mode Toggle -->
+        <div class="d-flex align-items-center gap-2 tc-canvas-freq-box">
+            <span class="tc-freq-label"
+                  title="@(StudioService.ActiveRemote.OverrideFrequency ? "Remote Override Frequency: Forces all buttons to transmit at this frequency" : "Remote Fallback Frequency: Used when an action has no captured frequency")">
+                <i class="bi bi-soundwave text-info me-1"></i>Freq:
+            </span>
+            <div class="tc-input-box tc-canvas-freq-input-box">
+                <input type="number" step="0.01" class="tc-bare-input font-monospace"
+                       @bind="StudioService.ActiveRemote.DefaultFrequencyMHz"
+                       title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override Frequency: Forces all buttons to transmit at this frequency" : "Fallback Frequency: Used when an action has no captured frequency")" />
+                <span class="tc-unit-tag font-monospace">MHz</span>
+            </div>
+            <button type="button" class="btn btn-sm @(StudioService.ActiveRemote.OverrideFrequency ? "btn-warning tc-btn-override" : "btn-outline-secondary tc-btn-fallback")"
+                    @onclick="() => StudioService.ActiveRemote.OverrideFrequency = !StudioService.ActiveRemote.OverrideFrequency"
+                    title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override active: All buttons will transmit at this frequency. Click to switch to Fallback mode." : "Fallback active: Buttons use their captured signal frequency. Click to switch to Override mode.")">
+                <i class="bi @(StudioService.ActiveRemote.OverrideFrequency ? "bi-lock-fill" : "bi-arrow-down-left-square") me-1"></i>
+                @(StudioService.ActiveRemote.OverrideFrequency ? "Override" : "Fallback")
+            </button>
+        </div>
+
+        <div class="d-flex align-items-center gap-2">
+            <button class="btn btn-sm btn-outline-info" @onclick="AddNewGroupManual" title="Add a new button group">
+                <i class="bi bi-collection me-1"></i>Add Group
+            </button>
+            <button class="btn btn-sm btn-outline-info" @onclick="AddNewButtonManual">
+                <i class="bi bi-plus-lg me-1"></i>Add Button
+            </button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="ClearRemoteButtons" title="Clear all buttons on canvas">
+                <i class="bi bi-trash me-1"></i>Clear
+            </button>
+        </div>
+    </div>
+
+    <!-- Interactive Buttons & Groups Stage -->
+    <div class="tc-canvas-stage">
+        @if (StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0)
+        {
+            <div class="tc-canvas-dropzone">
+                <i class="bi bi-cloud-arrow-down fs-1 text-muted"></i>
+                <h5>Your Remote Canvas is Empty</h5>
+                <p class="text-muted">Drag a <strong>Button Group</strong> or <strong>Standard Button</strong> from the toolbox on the left, or pick a preset above.</p>
+                <div class="d-flex gap-2 mt-2">
+                    <button class="btn btn-sm btn-outline-info" @onclick="AddNewGroupManual">
+                        <i class="bi bi-collection me-1"></i>Create Button Group
+                    </button>
+                    <button class="btn btn-sm btn-outline-info" @onclick="AddNewButtonManual">
+                        <i class="bi bi-plus-circle me-1"></i>Create First Button
+                    </button>
+                </div>
+            </div>
+        }
+        else
+        {
+            <!-- Render Button Groups -->
+            @for (int g = 0; g < StudioService.ActiveRemote.Groups.Count; g++)
+            {
+                int groupIndex = g;
+                var group = StudioService.ActiveRemote.Groups[groupIndex];
+                <TcButtonGroup Group="@group"
+                               GroupIndex="@groupIndex"
+                               OnTransmit="@OnTransmit" />
+            }
+
+            <!-- Render Standalone Buttons (if any) -->
+            @if (StudioService.ActiveRemote.Buttons.Count > 0)
+            {
+                @if (StudioService.ActiveRemote.Groups.Count > 0)
+                {
+                    <div class="tc-standalone-header">
+                        <h6><i class="bi bi-grid me-1 text-info"></i>Standalone Buttons</h6>
+                        <span class="badge bg-dark border border-secondary text-muted">@(StudioService.ActiveRemote.Buttons.Count)</span>
+                    </div>
+                }
+                <div class="tc-buttons-grid">
+                    @for (int b = 0; b < StudioService.ActiveRemote.Buttons.Count; b++)
+                    {
+                        var btn = StudioService.ActiveRemote.Buttons[b];
+                        <TcRemoteButtonCard Button="@btn"
+                                            Index="@b"
+                                            GroupId="@((string?)null)"
+                                            OnTransmit="@OnTransmit" />
+                    }
+                </div>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+
+    private void HandleDragOver() { }
+
+    private void HandleDropOnCanvas()
+    {
+        StudioService.DropOnCanvas();
+    }
+
+    private void AddNewButtonManual()
+    {
+        var btn = new VirtualRemoteButton
+        {
+            Label = $"Button {StudioService.TotalButtonCount + 1}",
+            ColorAccent = "#38bdf8"
+        };
+        StudioService.AddButtonToActiveRemote(btn);
+        StudioService.ShowToast($"Added {btn.Label}.");
+    }
+
+    private void AddNewGroupManual()
+    {
+        var group = new VirtualRemoteGroup
+        {
+            Name = $"Button Group {StudioService.ActiveRemote.Groups.Count + 1}",
+            ColorAccent = "#38bdf8"
+        };
+        StudioService.AddGroupToActiveRemote(group);
+        StudioService.ShowToast($"Added {group.Name}.");
+    }
+
+    private void ClearRemoteButtons()
+    {
+        StudioService.ActiveRemote.Buttons.Clear();
+        StudioService.ActiveRemote.Groups.Clear();
+        StudioService.SelectButton(null);
+        StudioService.ShowToast("Cleared remote canvas.");
+    }
+}

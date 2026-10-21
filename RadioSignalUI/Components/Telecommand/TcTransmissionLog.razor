@@ -1,0 +1,86 @@
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+<div class="tc-log-section @(IsCollapsed ? "tc-log-collapsed" : "")">
+    <div class="tc-section-header tc-log-header" @onclick="ToggleCollapsed">
+        <div class="d-flex align-items-center gap-2">
+            <span class="tc-section-title"><i class="bi bi-clock-history me-1 text-info"></i>Transmission Log</span>
+            <span class="badge @(StudioService.TxLogs.Count > 0 ? "bg-info text-dark" : "bg-secondary")" title="@(StudioService.TxLogs.Count) transmissions logged">
+                @(StudioService.TxLogs.Count)
+            </span>
+        </div>
+
+        <div class="d-flex align-items-center gap-2">
+            @if (!IsCollapsed)
+            {
+                <button class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="() => StudioService.ClearLogs()" @onclick:stopPropagation="true" title="Clear Log entries">
+                    <i class="bi bi-eraser me-1"></i>Clear
+                </button>
+            }
+            <button type="button" 
+                    class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 px-2 tc-pane-chevron-btn" 
+                    style="font-size: 0.74rem;" 
+                    @onclick="ToggleCollapsed" 
+                    @onclick:stopPropagation="true"
+                    title="@(IsCollapsed ? "Expand Transmission Log" : "Collapse Transmission Log")">
+                <span>@(IsCollapsed ? "▲" : "▼")</span>
+            </button>
+        </div>
+    </div>
+
+    @if (!IsCollapsed)
+    {
+        <div class="tc-log-table-wrapper">
+            @if (StudioService.TxLogs.Count == 0)
+            {
+                <div class="tc-empty-message py-3">No transmissions logged yet. Fire a button to view burst details.</div>
+            }
+            else
+            {
+                <table class="table table-sm tc-log-table">
+                    <thead>
+                        <tr>
+                            <th>Time</th>
+                            <th>Button</th>
+                            <th>Frequency</th>
+                            <th>Bursts</th>
+                            <th>Duration</th>
+                            <th>Summary</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var entry in StudioService.TxLogs)
+                        {
+                            <tr>
+                                <td class="font-monospace text-muted">@entry.Timestamp.ToString("HH:mm:ss.fff")</td>
+                                <td><strong class="text-light">@entry.ButtonName</strong></td>
+                                <td class="font-monospace text-info">@entry.FrequencyMHz.ToString("F2") MHz</td>
+                                <td class="font-monospace">@entry.TotalBursts</td>
+                                <td class="font-monospace text-muted">@(entry.DurationMs) ms</td>
+                                <td class="text-truncate" style="max-width: 250px;">@entry.ActionSummary</td>
+                                <td>
+                                    <span class="badge @(entry.Status == "Success" ? "bg-success" : entry.Status == "Cancelled" ? "bg-secondary" : entry.Status == "Warning" ? "bg-warning text-dark" : "bg-danger")">
+                                        @entry.Status @(entry.IsSimulated ? "(Sim)" : "")
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public bool IsCollapsed { get; set; } = false;
+    [Parameter] public EventCallback<bool> IsCollapsedChanged { get; set; }
+
+    private async Task ToggleCollapsed()
+    {
+        IsCollapsed = !IsCollapsed;
+        await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+    }
+}

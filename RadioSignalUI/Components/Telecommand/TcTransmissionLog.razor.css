@@ -1,0 +1,106 @@
+.tc-log-section {
+    height: var(--tc-log-height);
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 0.6rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: height 0.2s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.tc-log-section.tc-log-collapsed {
+    height: auto !important;
+    min-height: 0;
+    padding: 0.45rem 0.85rem;
+    cursor: pointer;
+    margin-top: 0.5rem;
+}
+
+.tc-log-section.tc-log-collapsed .tc-log-header {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: none;
+}
+
+.tc-log-section.tc-log-collapsed:hover {
+    background: #1a2536;
+    border-color: #38bdf8;
+}
+
+.tc-log-section.tc-log-collapsed:hover .tc-pane-chevron-btn {
+    border-color: #38bdf8;
+    color: #38bdf8;
+}
+
+.tc-log-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 0 0 auto;
+    margin-bottom: 0.4rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid #293548;
+    user-select: none;
+}
+
+.tc-section-title {
+    font-size: 0.82rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #38bdf8;
+    display: flex;
+    align-items: center;
+}
+
+.tc-pane-chevron-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    min-width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    transition: all 0.15s ease;
+}
+
+.tc-pane-chevron-btn:hover {
+    color: #38bdf8;
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.1);
+}
+
+.tc-log-table-wrapper {
+    flex: 1 1 auto;
+    overflow-y: auto;
+}
+
+.tc-log-table {
+    margin: 0;
+    font-size: 0.78rem;
+    color: #cbd5e1;
+}
+
+.tc-log-table th {
+    background: #0f172a;
+    color: #94a3b8;
+    font-weight: 600;
+    position: sticky;
+    top: 0;
+    border-bottom: 1px solid #334155;
+    padding: 0.35rem 0.5rem;
+}
+
+.tc-log-table td {
+    padding: 0.35rem 0.5rem;
+    border-bottom: 1px solid #1e293b;
+    vertical-align: middle;
+}
+
+.tc-empty-message {
+    text-align: center;
+    color: #64748b;
+    font-size: 0.85rem;
+}

@@ -1,0 +1,139 @@
+@using System.Linq
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+@{
+    bool isSelected = StudioService.SelectedButton == Button;
+    bool isTransmitting = StudioService.TransmittingButtonId == Button.Id;
+}
+
+<div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "")"
+     style="--btn-accent: @Button.ColorAccent;"
+     draggable="true"
+     @ondragstart="HandleDragStart"
+     @ondragstart:stopPropagation="true"
+     @onclick="() => StudioService.SelectButton(Button)"
+     @ondrop="HandleDrop"
+     @ondrop:stopPropagation="true"
+     @ondragover="HandleDragOver"
+     @ondragover:preventDefault="true">
+
+    <!-- Button Faceplate Header -->
+    <div class="tc-card-header">
+        <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
+        <i class="bi @Button.Icon tc-btn-icon" style="color: @Button.ColorAccent;"></i>
+        <span class="tc-btn-label text-truncate" title="@Button.Label">@Button.Label</span>
+        <button class="btn btn-link btn-sm p-0 text-muted tc-btn-delete"
+                @onclick:stopPropagation="true"
+                @onclick="HandleDelete"
+                title="Delete Button">
+            <i class="bi bi-x"></i>
+        </button>
+    </div>
+
+    <!-- Button Action Summary -->
+    <div class="tc-card-body">
+        <div class="tc-actions-summary">
+            @if (Button.Actions.Count == 0)
+            {
+                <span class="text-muted fst-italic"><i class="bi bi-arrow-down-short"></i>Drop signal here</span>
+            }
+            else
+            {
+                <div class="tc-action-pill-stack">
+                    @foreach (var act in Button.Actions.Take(3))
+                    {
+                        if (act.ActionType == RemoteActionType.DelayPause)
+                        {
+                            <span class="tc-mini-pill tc-pill-pause" title="@act.Label">
+                                <i class="bi bi-hourglass me-1"></i>@(act.DelayMs)ms
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="tc-mini-pill tc-pill-sig" title="@act.Label">
+                                <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") (@(act.RepeatCount)x)
+                            </span>
+                        }
+                    }
+                    @if (Button.Actions.Count > 3)
+                    {
+                        <span class="tc-mini-pill tc-pill-more">+@(Button.Actions.Count - 3) more</span>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Transmit Trigger Button -->
+    <div class="tc-card-footer">
+        <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "")"
+                style="border-color: @Button.ColorAccent; color: @Button.ColorAccent;"
+                disabled="@isTransmitting"
+                @onclick:stopPropagation="true"
+                @onclick="HandleTransmit">
+            @if (isTransmitting)
+            {
+                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                <span class="tc-tx-step-text">@StudioService.ActiveStepProgress</span>
+            }
+            else
+            {
+                <i class="bi bi-send-fill me-1"></i>
+                <span>Transmit Burst</span>
+            }
+        </button>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public VirtualRemoteButton Button { get; set; } = default!;
+    [Parameter] public int Index { get; set; }
+    [Parameter] public string? GroupId { get; set; }
+    [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+
+    private void HandleDragStart()
+    {
+        VirtualRemoteGroup? srcGrp = null;
+        if (!string.IsNullOrEmpty(GroupId))
+        {
+            srcGrp = StudioService.ActiveRemote.Groups.FirstOrDefault(g => g.Id == GroupId);
+        }
+
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = DragItemType.CanvasButton,
+            Title = Button.Label,
+            SourceIndex = Index,
+            SourceGroupId = GroupId,
+            SourceButton = Button,
+            SourceGroup = srcGrp
+        };
+    }
+
+    private void HandleDragOver() { }
+
+    private void HandleDrop()
+    {
+        StudioService.DropOnButton(Button, Index, GroupId);
+    }
+
+    private void HandleDelete()
+    {
+        StudioService.RemoveButtonFromActiveRemote(Button);
+        StudioService.ShowToast($"Removed {Button.Label}.");
+    }
+
+    private async Task HandleTransmit()
+    {
+        if (OnTransmit.HasDelegate)
+        {
+            await OnTransmit.InvokeAsync(Button);
+        }
+        else
+        {
+            await StudioService.TriggerButtonTransmitAsync(Button);
+        }
+    }
+}

@@ -1,0 +1,59 @@
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+<div class="tc-panel-box tc-toolbox-section">
+    <div class="tc-section-header">
+        <h6><i class="bi bi-tools me-1 text-info"></i>Toolbox Primitives</h6>
+        <small class="text-muted">Drag to canvas/buttons</small>
+    </div>
+    <div class="tc-toolbox-items">
+        <!-- Draggable Standard Button -->
+        <div class="tc-draggable-card tc-drag-button"
+             draggable="true"
+             @ondragstart="@(() => HandleDragStartPrimitive(DragItemType.ButtonPrimitive, "New Button"))">
+            <i class="bi bi-app text-info me-2 fs-5"></i>
+            <div class="tc-drag-info">
+                <strong>Standard Button</strong>
+                <small>Drag onto canvas</small>
+            </div>
+            <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+        </div>
+
+        <!-- Draggable Button Group -->
+        <div class="tc-draggable-card tc-drag-group"
+             draggable="true"
+             @ondragstart="@(() => HandleDragStartPrimitive(DragItemType.ButtonGroupPrimitive, "New Button Group"))">
+            <i class="bi bi-collection text-info me-2 fs-5"></i>
+            <div class="tc-drag-info">
+                <strong>Button Group</strong>
+                <small>Drag onto canvas</small>
+            </div>
+            <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+        </div>
+
+        <!-- Draggable Delay / Pause Block -->
+        <div class="tc-draggable-card tc-drag-delay"
+             draggable="true"
+             @ondragstart="@(() => HandleDragStartPrimitive(DragItemType.DelayPrimitive, "Pause (500 ms)"))">
+            <i class="bi bi-hourglass-split text-warning me-2 fs-5"></i>
+            <div class="tc-drag-info">
+                <strong>Delay / Pause (500ms)</strong>
+                <small>Drag onto button to insert gap</small>
+            </div>
+            <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+        </div>
+    </div>
+</div>
+
+@code {
+    private void HandleDragStartPrimitive(DragItemType itemType, string title)
+    {
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = itemType,
+            Title = title,
+            DefaultDelayMs = 500
+        };
+    }
+}

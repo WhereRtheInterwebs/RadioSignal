@@ -1,0 +1,86 @@
+.tc-panel-box {
+    background: #141b27;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.75rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    box-sizing: border-box;
+}
+
+.tc-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 0.45rem;
+    margin-bottom: 0.65rem;
+    border-bottom: 1px solid #1e293b;
+}
+
+.tc-section-header h6 {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #f1f5f9;
+    letter-spacing: 0.02em;
+}
+
+.tc-toolbox-section {
+    flex: 0 0 auto;
+}
+
+.tc-toolbox-items {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.tc-draggable-card {
+    display: flex;
+    align-items: center;
+    background: #0d131f;
+    border: 1px solid #233147;
+    border-radius: 6px;
+    padding: 0.45rem 0.65rem;
+    cursor: grab;
+    user-select: none;
+    transition: all 0.15s ease;
+}
+
+.tc-draggable-card:hover {
+    border-color: #38bdf8;
+    background: #111a2a;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+}
+
+.tc-draggable-card:active {
+    cursor: grabbing;
+}
+
+.tc-drag-info {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+}
+
+.tc-drag-info strong {
+    font-size: 0.82rem;
+    color: #e2e8f0;
+}
+
+.tc-drag-info small {
+    font-size: 0.7rem;
+    color: #64748b;
+}
+
+.tc-drag-button {
+    border-left: 3px solid #38bdf8;
+}
+
+.tc-drag-group {
+    border-left: 3px solid #818cf8;
+}
+
+.tc-drag-delay {
+    border-left: 3px solid #f59e0b;
+}

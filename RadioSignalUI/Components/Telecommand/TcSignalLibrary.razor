@@ -1,0 +1,170 @@
+@using System.Globalization
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+<div class="tc-panel-box tc-library-section">
+    <div class="tc-section-header">
+        <h6><i class="bi bi-folder2-open me-1 text-info"></i>Signal Library</h6>
+        <span class="badge bg-dark border border-secondary text-info">@FilteredSignals.Count</span>
+    </div>
+
+    <!-- Search Filter -->
+    <div class="tc-search-bar mb-2">
+        <i class="bi bi-search text-muted"></i>
+        <input type="text" class="form-control form-control-sm tc-search-input"
+               placeholder="Filter captures or protocols..."
+               @bind="_searchQuery" @bind:event="oninput" />
+    </div>
+
+    <!-- Main Category Tabs -->
+    <div class="tc-category-tabs mb-2">
+        <button type="button" class="tc-tab-btn @(_selectedTab == "all" ? "active" : "")" @onclick='() => SetMainTab("all")'>All</button>
+        <button type="button" class="tc-tab-btn @(_selectedTab == "captures" ? "active" : "")" @onclick='() => SetMainTab("captures")'>Files (.sub/.cs8)</button>
+        <button type="button" class="tc-tab-btn @(_selectedTab == "protocols" ? "active" : "")" @onclick='() => SetMainTab("protocols")'>Protocols</button>
+    </div>
+
+    <!-- Branching Sub-filter for Files -->
+    @if (_selectedTab == "captures")
+    {
+        <div class="tc-subfilter-tabs mb-2">
+            <button type="button" class="tc-subfilter-btn @(_fileSubFilter == "all" ? "active" : "")" @onclick='() => _fileSubFilter = "all"'>All Files</button>
+            <button type="button" class="tc-subfilter-btn @(_fileSubFilter == "sub" ? "active" : "")" @onclick='() => _fileSubFilter = "sub"'>.sub (Flipper)</button>
+            <button type="button" class="tc-subfilter-btn @(_fileSubFilter == "cs8" ? "active" : "")" @onclick='() => _fileSubFilter = "cs8"'>.cs8 (Raw IQ)</button>
+        </div>
+    }
+
+    <!-- Branching Sub-filter for Protocols -->
+    @if (_selectedTab == "protocols")
+    {
+        <div class="tc-subfilter-tabs mb-2">
+            <button type="button" class="tc-subfilter-btn @(_protocolSubFilter == "all" ? "active" : "")" @onclick='() => _protocolSubFilter = "all"'>All</button>
+            @foreach (var proto in AvailableProtocolNames)
+            {
+                <button type="button" class="tc-subfilter-btn @(_protocolSubFilter == proto ? "active" : "")" @onclick="() => _protocolSubFilter = proto">@proto</button>
+            }
+        </div>
+    }
+
+    <!-- Scrollable Signal List -->
+    <div class="tc-library-scroll">
+        @if (FilteredSignals.Count == 0)
+        {
+            <div class="tc-empty-message">No matching signals found.</div>
+        }
+        else
+        {
+            @foreach (var sig in FilteredSignals)
+            {
+                <div class="tc-signal-item"
+                     draggable="true"
+                     @ondragstart="@(() => HandleDragStartSignal(sig))"
+                     title="Drag onto a button to bind this signal">
+                    <div class="tc-signal-top">
+                        <span class="tc-sig-badge tc-badge-format @(sig.FileFormat == "sub" ? "tc-fmt-sub" : sig.FileFormat == "cs8" ? "tc-fmt-cs8" : "tc-fmt-proto")">
+                            @(sig.FileFormat == "sub" ? ".sub" : sig.FileFormat == "cs8" ? ".cs8" : "PROTO")
+                        </span>
+                        <span class="tc-sig-badge @(sig.IsFsk ? "tc-badge-fsk" : "tc-badge-ook")">
+                            @(sig.IsFsk ? "2-FSK" : "OOK")
+                        </span>
+
+                        @if (sig.FrequencyMHz.HasValue && sig.FrequencyMHz.Value > 0)
+                        {
+                            <span class="tc-sig-freq font-monospace ms-auto me-1">
+                                @(sig.FrequencyMHz.Value.ToString("F2")) MHz
+                            </span>
+                        }
+
+                        <button class="btn btn-link btn-sm p-0 text-info tc-sig-quicktx"
+                                @onclick:stopPropagation="true"
+                                @onclick="() => TriggerQuickTest(sig)"
+                                title="Quick test single transmission">
+                            <i class="bi bi-play-circle-fill"></i>
+                        </button>
+                    </div>
+
+                    <!-- Filename as Main Header -->
+                    <div class="tc-signal-main-row">
+                        <strong class="tc-sig-name text-truncate">
+                            @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)
+                        </strong>
+                    </div>
+
+                    <!-- Code or Description as Subtitle -->
+                    <div class="tc-signal-bottom">
+                        <span class="tc-sig-meta font-monospace text-truncate">@(sig.ProtocolName ?? "Signal")</span>
+                        @if (sig.PayloadCode.HasValue)
+                        {
+                            <span class="tc-sig-code font-monospace">0x@(sig.PayloadCode.Value.ToString("X"))</span>
+                        }
+                        <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+                    </div>
+                </div>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback<DragTransferPayload> OnQuickTest { get; set; }
+
+    private string _searchQuery = string.Empty;
+    private string _selectedTab = "all"; // "all", "captures", "protocols"
+    private string _fileSubFilter = "all"; // "all", "sub", "cs8"
+    private string _protocolSubFilter = "all"; // "all", or specific protocol name
+
+    private IEnumerable<string> AvailableProtocolNames => StudioService.AvailableSignals
+        .Where(s => s.FileFormat == "proto" && !string.IsNullOrEmpty(s.ProtocolName))
+        .Select(s => s.ProtocolName!)
+        .Distinct()
+        .OrderBy(p => p);
+
+    private List<DragTransferPayload> FilteredSignals => StudioService.AvailableSignals
+        .Where(s =>
+        {
+            if (_selectedTab == "captures")
+            {
+                if (string.IsNullOrEmpty(s.FilePath)) return false;
+                if (_fileSubFilter == "sub" && s.FileFormat != "sub") return false;
+                if (_fileSubFilter == "cs8" && s.FileFormat != "cs8") return false;
+            }
+            else if (_selectedTab == "protocols")
+            {
+                if (!string.IsNullOrEmpty(s.FilePath)) return false;
+                if (_protocolSubFilter != "all" && !string.Equals(s.ProtocolName, _protocolSubFilter, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(_searchQuery)) return true;
+            string q = _searchQuery.Trim();
+            return (s.Title != null && s.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.SourceFileName != null && s.SourceFileName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.ProtocolName != null && s.ProtocolName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.PayloadCode.HasValue && s.PayloadCode.Value.ToString("X").Contains(q, StringComparison.OrdinalIgnoreCase));
+        })
+        .ToList();
+
+    private void SetMainTab(string tab)
+    {
+        _selectedTab = tab;
+        if (tab == "captures") _fileSubFilter = "all";
+        if (tab == "protocols") _protocolSubFilter = "all";
+    }
+
+    private void HandleDragStartSignal(DragTransferPayload sig)
+    {
+        StudioService.ActiveDragPayload = sig;
+    }
+
+    private async Task TriggerQuickTest(DragTransferPayload sig)
+    {
+        if (OnQuickTest.HasDelegate)
+        {
+            await OnQuickTest.InvokeAsync(sig);
+        }
+        else
+        {
+            await StudioService.QuickTestSignalAsync(sig);
+        }
+    }
+}

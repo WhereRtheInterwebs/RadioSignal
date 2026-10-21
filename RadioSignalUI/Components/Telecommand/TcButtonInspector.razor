@@ -1,0 +1,331 @@
+@using System.Globalization
+@using System.IO
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+<aside class="tc-column tc-inspector-column">
+    <div class="tc-panel-box tc-inspector-box">
+        <div class="tc-section-header">
+            <h6><i class="bi bi-sliders me-1 text-info"></i>Button Properties</h6>
+        </div>
+
+        @if (StudioService.SelectedButton == null)
+        {
+            <div class="tc-empty-message mt-4">
+                <i class="bi bi-cursor fs-2 text-muted mb-2"></i>
+                <p>Click on any button in the remote canvas to inspect its settings and build its action sequence.</p>
+            </div>
+        }
+        else
+        {
+            var selected = StudioService.SelectedButton;
+
+            <div class="tc-inspector-content">
+                <!-- Button Label & Appearance -->
+                <div class="tc-form-section">
+                    <label class="form-label tc-form-label">Button Label</label>
+                    <input type="text" class="form-control form-control-sm tc-input"
+                           @bind="selected.Label" @bind:after="TriggerStateChange" />
+                </div>
+
+                <!-- Icon & Color Picker -->
+                <div class="tc-form-row">
+                    <div class="tc-form-col">
+                        <label class="form-label tc-form-label">Icon</label>
+                        <div class="tc-icon-dropdown-container">
+                            <button type="button" 
+                                    class="form-select form-select-sm tc-select tc-icon-dropdown-btn @(_showIconDropdown ? "open" : "")"
+                                    @onclick="ToggleIconDropdown">
+                                <span class="d-flex align-items-center gap-2 text-truncate">
+                                    <i class="bi @selected.Icon tc-dropdown-icon" style="color: @selected.ColorAccent;"></i>
+                                    <span class="text-truncate">@TelecommandIcons.GetIconDisplayName(selected.Icon)</span>
+                                </span>
+                            </button>
+
+                            @if (_showIconDropdown)
+                            {
+                                <div class="tc-icon-dropdown-backdrop" @onclick="CloseIconDropdown"></div>
+                                <div class="tc-icon-dropdown-menu">
+                                    @foreach (var iconItem in TelecommandIcons.AvailableButtonIcons)
+                                    {
+                                        <button type="button"
+                                                class="tc-icon-option @(selected.Icon == iconItem.Icon ? "selected" : "")"
+                                                @onclick="() => SelectButtonIcon(selected, iconItem.Icon)">
+                                            <i class="bi @iconItem.Icon tc-option-icon" style="color: @(selected.Icon == iconItem.Icon ? selected.ColorAccent : "#38bdf8");"></i>
+                                            <span class="tc-option-label">@iconItem.Label</span>
+                                            @if (selected.Icon == iconItem.Icon)
+                                            {
+                                                <i class="bi bi-check2 ms-auto text-info"></i>
+                                            }
+                                        </button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="tc-form-col">
+                        <label class="form-label tc-form-label">Color Accent</label>
+                        <div class="tc-color-swatches">
+                            @foreach (var color in new[] { "#38bdf8", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899" })
+                            {
+                                <button type="button" class="tc-swatch @(selected.ColorAccent == color ? "active" : "")"
+                                        style="background: @color;"
+                                        @onclick="() => SetSelectedColor(selected, color)">
+                                </button>
+                            }
+                            <!-- Custom Browser Color Picker -->
+                            <label class="tc-swatch tc-swatch-custom" title="Custom color picker" style="background: @selected.ColorAccent;">
+                                <i class="bi bi-palette text-light"></i>
+                                <input type="color" class="tc-custom-color-input"
+                                       value="@selected.ColorAccent"
+                                       @onchange="(e) => SetSelectedColor(selected, e.Value?.ToString() ?? selected.ColorAccent)" />
+                            </label>
+                        </div>
+                    </div>
+                </div>
+
+                <hr class="tc-divider" />
+
+                <!-- Action Sequence Pipeline (Draggable to Reorder) -->
+                <div class="tc-sequence-section">
+                    <div class="d-flex align-items-center justify-content-between mb-2">
+                        <strong class="tc-sequence-title"><i class="bi bi-stack me-1 text-info"></i>Action Pipeline</strong>
+                        <span class="badge bg-secondary">@(selected.Actions.Count) Steps</span>
+                    </div>
+
+                    @if (selected.Actions.Count == 0)
+                    {
+                        <div class="tc-empty-submessage">
+                            Drag signals or delays onto this button from the library to build its sequence.
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="tc-actions-list">
+                            @for (int i = 0; i < selected.Actions.Count; i++)
+                            {
+                                int actionIndex = i;
+                                var action = selected.Actions[actionIndex];
+                                bool isOverride = StudioService.ActiveRemote.OverrideFrequency;
+                                double effFreq = isOverride
+                                    ? StudioService.ActiveRemote.DefaultFrequencyMHz
+                                    : (action.FrequencyMHz ?? StudioService.ActiveRemote.DefaultFrequencyMHz);
+
+                                <div class="tc-action-item"
+                                     draggable="true"
+                                     @ondragstart="@(() => HandleDragStartAction(actionIndex))"
+                                     @ondrop="@(() => HandleDropOnAction(selected, actionIndex))"
+                                     @ondrop:stopPropagation="true"
+                                     @ondragover="HandleDragOver"
+                                     @ondragover:preventDefault="true">
+
+                                    <div class="tc-action-header"
+                                         onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'true')">
+                                        <i class="bi bi-grip-vertical text-muted tc-action-drag-handle" title="Drag to reorder step"></i>
+                                        <span class="tc-step-num">@(actionIndex + 1)</span>
+                                        @if (action.ActionType == RemoteActionType.DelayPause)
+                                        {
+                                            <span class="tc-action-type-badge tc-badge-pause"><i class="bi bi-hourglass-split me-1"></i>Pause</span>
+                                            <span class="tc-action-title text-truncate" title="Pause: @(action.DelayMs) ms">@(action.DelayMs) ms</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="tc-action-type-badge tc-badge-signal"><i class="bi bi-broadcast me-1"></i>Burst</span>
+                                            <span class="tc-action-title text-truncate" title="@GetActionTooltip(action)">@action.Label</span>
+                                            <div class="tc-action-freq-badge @(isOverride ? "tc-freq-override" : "") ms-auto me-1"
+                                                 title="@(isOverride ? $"Remote Override is active: transmitting at {effFreq:F2} MHz (Override enabled; not editable)" : $"Carrier frequency: {effFreq:F2} MHz (Click to edit)")">
+                                                <input type="number" step="0.01"
+                                                       class="tc-action-freq-input"
+                                                       disabled="@isOverride"
+                                                       draggable="false"
+                                                       @ondragstart:preventDefault="true"
+                                                       @ondragstart:stopPropagation="true"
+                                                       onpointerdown="event.stopPropagation();"
+                                                       onfocus="this.closest('.tc-action-item')?.setAttribute('draggable', 'false');"
+                                                       onblur="this.closest('.tc-action-item')?.setAttribute('draggable', 'true');"
+                                                       value="@(action.FrequencyMHz.HasValue ? action.FrequencyMHz.Value.ToString("F2", CultureInfo.InvariantCulture) : StudioService.ActiveRemote.DefaultFrequencyMHz.ToString("F2", CultureInfo.InvariantCulture))"
+                                                       @onchange="@(e => {
+                                                           if (double.TryParse(e.Value?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var f) && f > 0)
+                                                               action.FrequencyMHz = f;
+                                                           else
+                                                               action.FrequencyMHz = null;
+                                                       })" />
+                                                <span class="tc-action-freq-unit">MHz@(isOverride ? " [OVR]" : "")</span>
+                                            </div>
+                                        }
+
+                                        <button class="btn btn-link btn-sm p-0 text-muted @(action.ActionType == RemoteActionType.DelayPause ? "ms-auto" : "") tc-act-del"
+                                                @onclick="() => selected.Actions.RemoveAt(actionIndex)"
+                                                title="Remove this step">
+                                            <i class="bi bi-x"></i>
+                                        </button>
+                                    </div>
+
+                                    <!-- Step Parameters -->
+                                    <div class="tc-action-body"
+                                         onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'false')"
+                                         onmouseleave="this.closest('.tc-action-item').setAttribute('draggable', 'true')">
+                                        @if (action.ActionType == RemoteActionType.DelayPause)
+                                        {
+                                            <div class="d-flex align-items-center gap-2">
+                                                <label class="tc-mini-label">Delay (ms):</label>
+                                                <input type="range" class="form-range tc-slider-nodrag" min="50" max="3000" step="50"
+                                                       draggable="false"
+                                                       @ondragstart:preventDefault="true"
+                                                       @ondragstart:stopPropagation="true"
+                                                       onpointerdown="this.closest('.tc-action-item').setAttribute('draggable', 'false'); event.stopPropagation();"
+                                                       onpointerup="this.closest('.tc-action-item').setAttribute('draggable', 'true')"
+                                                       onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'false')"
+                                                       onmouseleave="this.closest('.tc-action-item').setAttribute('draggable', 'true')"
+                                                       @bind="action.DelayMs" @bind:event="oninput" />
+                                                <span class="font-monospace text-info tc-mini-val">@(action.DelayMs)ms</span>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="tc-burst-grid">
+                                                <div class="tc-burst-control">
+                                                    <label class="tc-mini-label">Repeats:</label>
+                                                    <input type="number" min="1" max="50" class="form-control form-control-sm tc-input-mini"
+                                                           @bind="action.RepeatCount" />
+                                                </div>
+                                                <div class="tc-burst-control">
+                                                    <label class="tc-mini-label">Gap:</label>
+                                                    <input type="number" min="0" max="100" class="form-control form-control-sm tc-input-mini"
+                                                           @bind="action.InterBurstGapMs" />
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    <!-- Manual Add Action Buttons -->
+                    <div class="tc-add-actions-bar mt-2">
+                        <button class="btn btn-sm btn-outline-info flex-fill" @onclick="() => AddDelayToSelected(500)">
+                            <i class="bi bi-plus me-1"></i>Add 500ms Delay
+                        </button>
+                    </div>
+                </div>
+
+                <hr class="tc-divider" />
+
+                <!-- Quick Test Burst for Selected Button -->
+                <div class="tc-test-section">
+                    <button class="btn btn-info w-100" @onclick="TriggerTransmit">
+                        <i class="bi bi-lightning-charge-fill me-1"></i>Test Selected Button
+                    </button>
+                </div>
+            </div>
+        }
+    </div>
+</aside>
+
+@code {
+    [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+
+    private bool _showIconDropdown = false;
+    private int _draggedActionIndex = -1;
+
+    private void ToggleIconDropdown() => _showIconDropdown = !_showIconDropdown;
+    private void CloseIconDropdown() => _showIconDropdown = false;
+
+    private void TriggerStateChange() => StateHasChanged();
+
+    private void SelectButtonIcon(VirtualRemoteButton button, string icon)
+    {
+        button.Icon = icon;
+        _showIconDropdown = false;
+        TriggerStateChange();
+    }
+
+    private void SetSelectedColor(VirtualRemoteButton button, string color)
+    {
+        button.ColorAccent = color;
+        TriggerStateChange();
+    }
+
+    private void HandleDragStartAction(int index)
+    {
+        _draggedActionIndex = index;
+    }
+
+    private void HandleDragOver() { }
+
+    private void HandleDropOnAction(VirtualRemoteButton button, int targetIndex)
+    {
+        StudioService.ReorderActionInButton(button, _draggedActionIndex, targetIndex);
+        _draggedActionIndex = -1;
+    }
+
+    private void AddDelayToSelected(int ms)
+    {
+        if (StudioService.SelectedButton != null)
+        {
+            StudioService.AddActionToButton(StudioService.SelectedButton, new RemoteActionBlock
+            {
+                ActionType = RemoteActionType.DelayPause,
+                Label = $"Pause ({ms} ms)",
+                DelayMs = ms
+            });
+            StudioService.ShowToast($"Added {ms}ms delay.");
+        }
+    }
+
+    private async Task TriggerTransmit()
+    {
+        if (StudioService.SelectedButton == null) return;
+        if (OnTransmit.HasDelegate)
+        {
+            await OnTransmit.InvokeAsync(StudioService.SelectedButton);
+        }
+        else
+        {
+            await StudioService.TriggerButtonTransmitAsync(StudioService.SelectedButton);
+        }
+    }
+
+    private string GetActionTooltip(RemoteActionBlock act)
+    {
+        if (act == null) return string.Empty;
+        if (act.ActionType == RemoteActionType.DelayPause)
+            return $"Pause: {act.DelayMs} ms";
+
+        var parts = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(act.SourceFilePath))
+        {
+            parts.Add($"File: {Path.GetFileName(act.SourceFilePath)}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(act.ProtocolName))
+        {
+            string protoText = $"Protocol: {act.ProtocolName}";
+            if (act.PayloadCode.HasValue)
+            {
+                protoText += $" (0x{act.PayloadCode.Value:X})";
+            }
+            parts.Add(protoText);
+        }
+        else if (act.PayloadCode.HasValue)
+        {
+            parts.Add($"Code: 0x{act.PayloadCode.Value:X}");
+        }
+
+        if (parts.Count > 0)
+        {
+            string meta = string.Join(" | ", parts);
+            if (!string.IsNullOrWhiteSpace(act.Label) && !meta.Contains(act.Label, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"{act.Label} — {meta}";
+            }
+            return meta;
+        }
+
+        return act.Label ?? "Burst Action";
+    }
+}

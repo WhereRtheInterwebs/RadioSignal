@@ -107,3 +107,42 @@ public class DragTransferPayload
     public VirtualRemoteButton? SourceButton { get; set; }
     public VirtualRemoteGroup? SourceGroup { get; set; }
 }
+
+public static class TelecommandIcons
+{
+    public static readonly (string Icon, string Label)[] AvailableButtonIcons = new[]
+    {
+        ("bi-broadcast", "Broadcast"),
+        ("bi-power", "Power"),
+        ("bi-fan", "Fan"),
+        ("bi-lightbulb", "Light"),
+        ("bi-lightning-charge", "Macro / Turbo"),
+        ("bi-lock-fill", "Lock"),
+        ("bi-unlock-fill", "Unlock"),
+        ("bi-box-arrow-up", "Trunk / Eject"),
+        ("bi-bell-fill", "Bell / Alarm"),
+        ("bi-arrow-up-circle", "Up / Open"),
+        ("bi-arrow-down-circle", "Down / Close"),
+        ("bi-arrow-left-circle", "Left"),
+        ("bi-arrow-right-circle", "Right"),
+        ("bi-volume-up", "Volume Up"),
+        ("bi-volume-down", "Volume Down"),
+        ("bi-volume-mute", "Mute"),
+        ("bi-play-fill", "Play"),
+        ("bi-pause-fill", "Pause"),
+        ("bi-stop-fill", "Stop"),
+        ("bi-gear", "Settings"),
+        ("bi-controller", "Remote Control"),
+        ("bi-door-open", "Door / Garage"),
+        ("bi-shield-lock", "Security"),
+        ("bi-key-fill", "Key")
+    };
+
+    public static string GetIconDisplayName(string? icon)
+    {
+        if (string.IsNullOrWhiteSpace(icon)) return "Select Icon";
+        var match = System.Linq.Enumerable.FirstOrDefault(AvailableButtonIcons, i => i.Icon == icon);
+        if (!string.IsNullOrEmpty(match.Label)) return match.Label;
+        return icon.StartsWith("bi-") ? icon.Substring(3) : icon;
+    }
+}

@@ -1,0 +1,106 @@
+@using System.IO
+@using RadioSignal
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject RadioPipeline Radio
+@inject TelecommandStudioService StudioService
+@inject IJSRuntime JS
+@inject ToastService ToastService
+
+<header class="tc-topbar">
+    <div class="tc-brand">
+        <a href="/" class="btn btn-sm btn-outline-secondary py-0 d-inline-flex align-items-center gap-1 me-1 text-decoration-none" title="Return to Tools Launcher">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16">
+                <path d="M8.707 1.5a1 1 0 0 0-1.414 0L.646 8.146a.5.5 0 0 0 .708.708L2 8.207V13.5A1.5 1.5 0 0 0 3.5 15h9a1.5 1.5 0 0 0 1.5-1.5V8.207l.646.647a.5.5 0 0 0 .708-.708L13 5.793V2.5a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1.293zM13 7.207V13.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V7.207l5-5z"/>
+            </svg>
+            <span>Tools</span>
+        </a>
+        <span class="tc-brand-icon bi bi-broadcast-pin"></span>
+        <div>
+            <h4>Telecommand Studio</h4>
+            <span class="tc-subtitle">Visual Remote Builder &amp; Burst Orchestration</span>
+        </div>
+    </div>
+
+    <div class="tc-topbar-controls">
+        <!-- Preset Selector -->
+        <div class="tc-control-group">
+            <label><i class="bi bi-collection-play me-1"></i>Preset:</label>
+            <select class="form-select form-select-sm tc-select" @onchange="OnPresetChanged">
+                <option value="fan" selected="@(StudioService.ActiveRemote.Name.Contains("Fan"))">Ceiling Fan &amp; Light</option>
+                <option value="keyfob" selected="@(StudioService.ActiveRemote.Name.Contains("Keyfob"))">4-Button Vehicle Keyfob</option>
+                <option value="blank" selected="@(StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0)">Blank Canvas</option>
+            </select>
+        </div>
+
+        <!-- Global TX Power -->
+        <div class="tc-control-group">
+            <label><i class="bi bi-reception-4 me-1"></i>TX Gain:</label>
+            <div class="tc-input-box tc-gain-input-box">
+                <input type="number" min="0" max="47" step="1" class="tc-bare-input font-monospace"
+                       @bind="StudioService.ActiveRemote.DefaultTxPowerDb" />
+                <span class="tc-unit-tag font-monospace">dB</span>
+            </div>
+        </div>
+
+        <!-- Hardware Status Pill -->
+        <div class="tc-badge-status @(Radio.IsHardwareConnected ? "tc-badge-hw" : "tc-badge-sim")"
+             title="@(Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : "No HackRF detected — using DSO loopback synthesis")">
+            <i class="bi @(Radio.IsHardwareConnected ? "bi-check-circle-fill" : "bi-cpu") me-1"></i>
+            @(Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")
+        </div>
+
+        <!-- Actions -->
+        <button class="btn btn-sm btn-outline-info" @onclick="ExportRemoteJson" title="Export current remote to JSON">
+            <i class="bi bi-download me-1"></i>Export
+        </button>
+        <label class="btn btn-sm btn-outline-secondary mb-0" title="Import remote from JSON file">
+            <i class="bi bi-upload me-1"></i>Import
+            <InputFile OnChange="ImportRemoteFileAsync" style="display:none;" accept=".json" />
+        </label>
+    </div>
+</header>
+
+@code {
+    private void OnPresetChanged(ChangeEventArgs e)
+    {
+        string? val = e.Value?.ToString();
+        if (val == "fan")
+            StudioService.SetActiveRemote(StudioService.CreateCeilingFanPreset());
+        else if (val == "keyfob")
+            StudioService.SetActiveRemote(StudioService.CreateKeyfobPreset());
+        else if (val == "blank")
+            StudioService.SetActiveRemote(StudioService.CreateBlankRemote());
+    }
+
+    private async Task ExportRemoteJson()
+    {
+        string json = StudioService.ExportRemoteToJson(StudioService.ActiveRemote);
+        string filename = $"{StudioService.ActiveRemote.Name.Replace(" ", "_")}.remote.json";
+        await JS.InvokeVoidAsync("telecommandStudio.downloadTextFile", filename, json);
+        ToastService.Show($"Exported '{filename}'.");
+    }
+
+    private async Task ImportRemoteFileAsync(InputFileChangeEventArgs e)
+    {
+        try
+        {
+            using var stream = e.File.OpenReadStream(maxAllowedSize: 1024 * 1024);
+            using var reader = new StreamReader(stream);
+            string json = await reader.ReadToEndAsync();
+            var imported = StudioService.ImportRemoteFromJson(json);
+            if (imported != null)
+            {
+                ToastService.Show($"Loaded remote '{imported.Name}'.");
+            }
+            else
+            {
+                ToastService.Show("Failed to parse remote JSON.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Import error: {ex.Message}");
+        }
+    }
+}

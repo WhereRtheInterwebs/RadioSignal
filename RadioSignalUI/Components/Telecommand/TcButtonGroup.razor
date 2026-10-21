@@ -1,0 +1,132 @@
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+<div class="tc-button-group @(_isDragOver ? "tc-group-dragover" : "")"
+     draggable="true"
+     @ondragstart="HandleDragStart"
+     @ondragover="HandleDragOver"
+     @ondragover:preventDefault="true"
+     @ondragenter="() => _isDragOver = true"
+     @ondragleave="() => _isDragOver = false"
+     @ondrop="HandleDrop"
+     @ondrop:stopPropagation="true">
+
+    <!-- Group Header -->
+    <div class="tc-group-header">
+        <i class="bi bi-grip-vertical text-muted tc-group-drag-handle" title="Drag to reorder group"></i>
+        <i class="bi bi-collection tc-group-icon"></i>
+        <input type="text" class="tc-group-title-input"
+               @bind="Group.Name"
+               placeholder="Group Name..."
+               draggable="false"
+               @ondragstart:stopPropagation="true" />
+        <span class="tc-group-badge">@(Group.Buttons.Count) buttons</span>
+
+        <div class="tc-group-actions" draggable="false" @ondragstart:stopPropagation="true">
+            <button class="tc-group-btn" title="Add button to group"
+                    @onclick="AddButtonManual"
+                    @onclick:stopPropagation="true">
+                <i class="bi bi-plus-lg"></i>
+            </button>
+            @if (Group.Buttons.Count > 0)
+            {
+                <button class="tc-group-btn" title="Ungroup buttons (move to canvas)"
+                        @onclick="HandleUngroup"
+                        @onclick:stopPropagation="true">
+                    <i class="bi bi-distribute-vertical"></i>
+                </button>
+            }
+            <button class="tc-group-btn" title="@(Group.IsCollapsed ? "Expand Group" : "Collapse Group")"
+                    @onclick="() => Group.IsCollapsed = !Group.IsCollapsed"
+                    @onclick:stopPropagation="true">
+                <i class="bi @(Group.IsCollapsed ? "bi-chevron-down" : "bi-chevron-up")"></i>
+            </button>
+            <button class="tc-group-btn tc-group-btn-delete" title="Delete Group"
+                    @onclick="DeleteGroup"
+                    @onclick:stopPropagation="true">
+                <i class="bi bi-trash"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- Group Body / Buttons -->
+    @if (!Group.IsCollapsed)
+    {
+        <div class="tc-group-body">
+            @if (Group.Buttons.Count == 0)
+            {
+                <div class="tc-group-empty-dropzone"
+                     @onclick="AddButtonManual">
+                    <i class="bi bi-plus-square-dotted fs-4 d-block mb-1"></i>
+                    <div><strong>Empty Button Group</strong></div>
+                    <small class="text-muted">Drag buttons or library signals here, or click to add a button</small>
+                </div>
+            }
+            else
+            {
+                <div class="tc-buttons-grid">
+                    @for (int b = 0; b < Group.Buttons.Count; b++)
+                    {
+                        var btn = Group.Buttons[b];
+                        <TcRemoteButtonCard Button="@btn"
+                                            Index="@b"
+                                            GroupId="@Group.Id"
+                                            OnTransmit="@OnTransmit" />
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public VirtualRemoteGroup Group { get; set; } = default!;
+    [Parameter] public int GroupIndex { get; set; }
+    [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+
+    private bool _isDragOver = false;
+
+    private void HandleDragStart()
+    {
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = DragItemType.CanvasGroup,
+            Title = Group.Name,
+            SourceIndex = GroupIndex,
+            SourceGroup = Group,
+            SourceGroupId = Group.Id
+        };
+    }
+
+    private void HandleDragOver() { }
+
+    private void HandleDrop()
+    {
+        _isDragOver = false;
+        StudioService.DropOnGroup(Group, GroupIndex);
+    }
+
+    private void AddButtonManual()
+    {
+        var btn = new VirtualRemoteButton
+        {
+            Label = $"Button {StudioService.TotalButtonCount + 1}",
+            ColorAccent = Group.ColorAccent
+        };
+        StudioService.AddButtonToGroup(Group, btn);
+        StudioService.ShowToast($"Added {btn.Label} to {Group.Name}.");
+    }
+
+    private void HandleUngroup()
+    {
+        StudioService.RemoveGroupFromActiveRemote(Group, keepButtons: true);
+        StudioService.ShowToast($"Ungrouped '{Group.Name}'. Buttons moved to canvas.");
+    }
+
+    private void DeleteGroup()
+    {
+        StudioService.RemoveGroupFromActiveRemote(Group, keepButtons: false);
+        StudioService.ShowToast($"Deleted group '{Group.Name}'.");
+    }
+}

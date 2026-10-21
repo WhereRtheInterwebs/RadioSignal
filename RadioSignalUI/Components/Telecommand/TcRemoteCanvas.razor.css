@@ -1,0 +1,168 @@
+.tc-canvas-section {
+    flex: 1 1 auto;
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    min-height: 160px;
+}
+
+.tc-canvas-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.75rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid #293548;
+}
+
+.tc-remote-name-input {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: #f8fafc;
+    font-weight: 600;
+    font-size: 1rem;
+    width: 250px;
+    padding: 0.2rem 0.45rem;
+    transition: all 0.15s ease;
+}
+
+.tc-remote-name-input:hover {
+    border-color: #334155;
+    background: rgba(9, 13, 20, 0.4);
+}
+
+.tc-remote-name-input:focus,
+.form-control.tc-remote-name-input:focus {
+    background: #090d14 !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
+    color: #f8fafc !important;
+    outline: none !important;
+}
+
+.tc-canvas-freq-box {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.tc-freq-label {
+    font-size: 0.8rem;
+    color: #94a3b8;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.tc-canvas-freq-input-box {
+    width: 105px;
+}
+
+.tc-input-box {
+    display: flex;
+    align-items: center;
+    background: #090d14;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    height: 28px;
+    padding: 0 0.45rem;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tc-input-box:focus-within {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px #38bdf8;
+}
+
+.tc-bare-input {
+    width: 100% !important;
+    min-width: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    color: #f8fafc !important;
+    font-size: 0.8rem !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace !important;
+}
+
+.tc-unit-tag {
+    font-size: 0.72rem;
+    color: #38bdf8;
+    font-weight: 600;
+    margin-left: 0.25rem;
+    user-select: none;
+    letter-spacing: 0.02em;
+}
+
+.tc-btn-override {
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 0.2rem 0.55rem;
+    color: #1e293b;
+    border-color: #f59e0b;
+}
+
+.tc-btn-fallback {
+    font-size: 0.75rem;
+    padding: 0.2rem 0.55rem;
+    color: #94a3b8;
+    border-color: #334155;
+}
+
+.tc-btn-fallback:hover {
+    color: #f1f5f9;
+    border-color: #64748b;
+    background: #1e293b;
+}
+
+.tc-canvas-stage {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    min-height: 100px;
+    padding: 6px 4px;
+}
+
+.tc-canvas-dropzone {
+    height: 100%;
+    min-height: 120px;
+    border: 2px dashed #334155;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 2rem;
+    background: rgba(15, 23, 42, 0.4);
+}
+
+.tc-standalone-header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+    margin-bottom: 0.65rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px dashed #293548;
+}
+
+.tc-standalone-header h6 {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+
+.tc-buttons-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 0.85rem;
+    padding: 4px 2px;
+}

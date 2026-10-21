@@ -1,0 +1,156 @@
+.tc-topbar {
+    position: relative;
+    top: 0;
+    z-index: 30;
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.tc-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.tc-brand-icon {
+    font-size: 1.6rem;
+    color: #38bdf8;
+    filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.5));
+}
+
+.tc-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.15rem;
+    letter-spacing: 0.02em;
+}
+
+.tc-subtitle {
+    font-size: 0.75rem;
+    color: #94a3b8;
+    display: block;
+}
+
+.tc-topbar-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.tc-control-group {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.82rem;
+    color: #94a3b8;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.tc-control-group label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    white-space: nowrap;
+    margin-bottom: 0;
+    flex-shrink: 0;
+    color: #94a3b8;
+    font-size: 0.82rem;
+    user-select: none;
+}
+
+.tc-select {
+    background: #090d14;
+    border: 1px solid #334155;
+    color: #f8fafc;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-size: 0.82rem;
+    border-radius: 4px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tc-select:focus,
+.form-select.tc-select:focus {
+    background-color: #090d14 !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
+    color: #f8fafc !important;
+    outline: none !important;
+}
+
+.tc-gain-input-box {
+    width: 95px;
+}
+
+.tc-input-box {
+    display: flex;
+    align-items: center;
+    background: #090d14;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    height: 28px;
+    padding: 0 0.45rem;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tc-input-box:focus-within {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px #38bdf8;
+}
+
+.tc-bare-input {
+    width: 100% !important;
+    min-width: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    color: #f8fafc !important;
+    font-size: 0.8rem !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace !important;
+}
+
+.tc-unit-tag {
+    font-size: 0.72rem;
+    color: #38bdf8;
+    font-weight: 600;
+    margin-left: 0.25rem;
+    user-select: none;
+    letter-spacing: 0.02em;
+}
+
+.tc-badge-status {
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.25rem 0.6rem;
+    border-radius: 9999px;
+    letter-spacing: 0.03em;
+}
+
+.tc-badge-hw {
+    background: rgba(16, 185, 129, 0.15);
+    border: 1px solid #10b981;
+    color: #34d399;
+}
+
+.tc-badge-sim {
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid #38bdf8;
+    color: #7dd3fc;
+}

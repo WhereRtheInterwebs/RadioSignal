@@ -15,15 +15,22 @@ namespace RadioSignalUI.Services;
 public class TelecommandStudioService
 {
     private readonly RadioPipeline _radio;
+    private readonly ToastService? _toast;
     private readonly List<TxLogEntry> _txLogs = new();
     private DragTransferPayload? _activeDragPayload;
 
     public event Action? OnLogsChanged;
     public event Action? OnActiveRemoteChanged;
+    public event Action? OnTransmissionStateChanged;
 
     public VirtualRemote ActiveRemote { get; private set; }
     public VirtualRemoteButton? SelectedButton { get; set; }
     public IReadOnlyList<TxLogEntry> TxLogs => _txLogs;
+
+    public string? TransmittingButtonId { get; private set; }
+    public string ActiveStepProgress { get; private set; } = string.Empty;
+
+    public List<DragTransferPayload> AvailableSignals { get; } = new();
 
     public int TotalButtonCount => ActiveRemote.Buttons.Count + ActiveRemote.Groups.Sum(g => g.Buttons.Count);
 
@@ -44,11 +51,432 @@ public class TelecommandStudioService
         set => _activeDragPayload = value;
     }
 
-    public TelecommandStudioService(RadioPipeline radio)
+    public TelecommandStudioService(RadioPipeline radio, ToastService? toast = null)
     {
         _radio = radio;
+        _toast = toast;
         ActiveRemote = CreateCeilingFanPreset();
         SelectedButton = GetAllButtons().FirstOrDefault();
+    }
+
+    public void ShowToast(string message) => _toast?.Show(message);
+
+    public async Task LoadAvailableSignalsAsync()
+    {
+        AvailableSignals.Clear();
+
+        // 1. Synthetic protocol presets
+        var presets = new (string Proto, string Code, bool isFsk, double Freq)[]
+        {
+            ("Princeton", "0xCC24C1", false, 433.92),
+            ("Princeton", "0xCC24C2", false, 433.92),
+            ("Princeton", "0xCC24C4", false, 433.92),
+            ("EV1527", "0xA5F01D", false, 433.92),
+            ("NiceFlo", "0xABC", false, 315.00),
+            ("NiceFlo", "0xABD", false, 315.00),
+            ("FSK_Manchester", "0xA5C30F", true, 433.92),
+            ("FSK_NRZ", "0xDEADBEEF", true, 433.92),
+            ("FSK_CAME", "0xBB8", true, 433.92)
+        };
+
+        foreach (var p in presets)
+        {
+            var sig = SignalGeneratorHelper.PrepareSignal(p.Proto, p.Code);
+            AvailableSignals.Add(new DragTransferPayload
+            {
+                ItemType = DragItemType.LibrarySignal,
+                Title = sig.Label,
+                SourceFileName = $"{p.Proto} ({p.Code})",
+                ProtocolName = p.Proto,
+                PayloadCode = sig.Code,
+                TimingsUs = sig.Timings,
+                IsFsk = sig.IsFsk,
+                FileFormat = "proto",
+                FrequencyMHz = p.Freq,
+                DefaultRepeats = 10
+            });
+        }
+
+        // 2. Saved capture files (.sub, .cs8, .iq) from Captures directory
+        try
+        {
+            var savedFiles = await Task.Run(() => CaptureManager.ListSavedCapturesDetailed());
+            foreach (var file in savedFiles)
+            {
+                if (file.FileName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sub = CaptureManager.ImportFlipperSubFile(file.FilePath);
+                    AvailableSignals.Add(new DragTransferPayload
+                    {
+                        ItemType = DragItemType.LibrarySignal,
+                        Title = file.FileName,
+                        SourceFileName = file.FileName,
+                        FilePath = file.FilePath,
+                        FileFormat = "sub",
+                        FrequencyMHz = sub.FrequencyMHz > 0 ? sub.FrequencyMHz : 433.92,
+                        ProtocolName = sub.IsFsk ? "Flipper (FSK)" : "Flipper (OOK)",
+                        TimingsUs = sub.AlternatingTimingsUs,
+                        IsFsk = sub.IsFsk,
+                        FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
+                        DefaultRepeats = 5
+                    });
+                }
+                else if (file.FileName.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||
+                         file.FileName.EndsWith(".iq", StringComparison.OrdinalIgnoreCase))
+                {
+                    var meta = CaptureManager.TryLoadMetadata(file.FilePath);
+                    double freq = meta?.CenterFrequencyMHz ?? file.Metadata?.CenterFrequencyMHz ?? 433.92;
+                    AvailableSignals.Add(new DragTransferPayload
+                    {
+                        ItemType = DragItemType.LibrarySignal,
+                        Title = file.FileName,
+                        SourceFileName = file.FileName,
+                        FilePath = file.FilePath,
+                        FileFormat = "cs8",
+                        FrequencyMHz = freq,
+                        ProtocolName = "Raw I/Q Capture",
+                        IsFsk = false,
+                        DefaultRepeats = 1
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TelecommandStudio] Error loading saved captures: {ex.Message}");
+        }
+
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public async Task TriggerButtonTransmitAsync(VirtualRemoteButton button)
+    {
+        if (TransmittingButtonId != null) return;
+
+        TransmittingButtonId = button.Id;
+        ActiveStepProgress = "Initiating...";
+        OnTransmissionStateChanged?.Invoke();
+
+        try
+        {
+            await ExecuteButtonSequenceAsync(
+                ActiveRemote,
+                button,
+                progressText =>
+                {
+                    ActiveStepProgress = progressText;
+                    OnTransmissionStateChanged?.Invoke();
+                });
+        }
+        finally
+        {
+            TransmittingButtonId = null;
+            ActiveStepProgress = string.Empty;
+            OnTransmissionStateChanged?.Invoke();
+        }
+    }
+
+    public async Task QuickTestSignalAsync(DragTransferPayload sig)
+    {
+        try
+        {
+            double freq = ActiveRemote.OverrideFrequency
+                ? ActiveRemote.DefaultFrequencyMHz
+                : (sig.FrequencyMHz ?? ActiveRemote.DefaultFrequencyMHz);
+            await _radio.SetTXVGAGainDb(ActiveRemote.DefaultTxPowerDb)
+                .TransmitCode(
+                    sig.TimingsUs,
+                    FrequencyMHz: freq,
+                    isFsk: sig.IsFsk,
+                    fskDeviationKHz: sig.FskDeviationKHz,
+                    repeats: 5,
+                    interBurstGapMs: 25);
+
+            AddLogEntry(new TxLogEntry
+            {
+                ButtonName = "[Quick TX]",
+                ActionSummary = $"Fired single burst: {sig.Title}",
+                FrequencyMHz = freq,
+                TotalBursts = 5,
+                IsSimulated = _radio.IsHardwareConnected == false,
+                Status = "Success"
+            });
+            ShowToast($"Quick TX: {sig.Title}");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Quick TX error: {ex.Message}");
+        }
+    }
+
+    public void DropOnCanvas()
+    {
+        var payload = ActiveDragPayload;
+        if (payload == null) return;
+
+        if (payload.ItemType == DragItemType.ButtonGroupPrimitive)
+        {
+            var group = new VirtualRemoteGroup
+            {
+                Name = $"Button Group {ActiveRemote.Groups.Count + 1}",
+                ColorAccent = "#38bdf8"
+            };
+            AddGroupToActiveRemote(group);
+            ShowToast($"Created {group.Name} on canvas.");
+        }
+        else if (payload.ItemType == DragItemType.ButtonPrimitive)
+        {
+            var btn = new VirtualRemoteButton
+            {
+                Label = $"Button {TotalButtonCount + 1}",
+                ColorAccent = "#38bdf8"
+            };
+            AddButtonToActiveRemote(btn);
+            ShowToast("Button added to canvas.");
+        }
+        else if (payload.ItemType == DragItemType.LibrarySignal)
+        {
+            if (ActiveRemote.Buttons.Count == 0 && payload.FrequencyMHz.HasValue && payload.FrequencyMHz.Value > 0)
+            {
+                ActiveRemote.DefaultFrequencyMHz = payload.FrequencyMHz.Value;
+            }
+
+            var btn = new VirtualRemoteButton
+            {
+                Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
+                ColorAccent = payload.IsFsk ? "#8b5cf6" : "#38bdf8",
+                Actions = new List<RemoteActionBlock>
+                {
+                    new RemoteActionBlock
+                    {
+                        Label = payload.Title,
+                        SourceFilePath = payload.FilePath,
+                        FrequencyMHz = payload.FrequencyMHz,
+                        ProtocolName = payload.ProtocolName,
+                        PayloadCode = payload.PayloadCode,
+                        TimingsUs = payload.TimingsUs,
+                        IsFsk = payload.IsFsk,
+                        FskDeviationKHz = payload.FskDeviationKHz,
+                        RepeatCount = payload.DefaultRepeats,
+                        InterBurstGapMs = 25
+                    }
+                }
+            };
+            AddButtonToActiveRemote(btn);
+            string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
+            ShowToast($"Created button '{btn.Label}' on canvas{freqInfo}.");
+        }
+        else if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+        {
+            if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
+            {
+                payload.SourceGroup.Buttons.Remove(payload.SourceButton);
+                ActiveRemote.Buttons.Add(payload.SourceButton);
+                SelectButton(payload.SourceButton);
+                ShowToast($"Moved '{payload.SourceButton.Label}' to standalone canvas.");
+            }
+        }
+        else if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
+        {
+            int sourceIndex = payload.SourceIndex;
+            if (sourceIndex >= 0 && sourceIndex < ActiveRemote.Groups.Count)
+            {
+                var movedGroup = ActiveRemote.Groups[sourceIndex];
+                ActiveRemote.Groups.RemoveAt(sourceIndex);
+                ActiveRemote.Groups.Add(movedGroup);
+                ShowToast($"Moved '{movedGroup.Name}' to end.");
+            }
+        }
+
+        ActiveDragPayload = null;
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void DropOnGroup(VirtualRemoteGroup targetGroup, int targetGroupIndex)
+    {
+        var payload = ActiveDragPayload;
+        if (payload == null) return;
+
+        if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
+        {
+            int sourceIndex = payload.SourceIndex;
+            if (sourceIndex >= 0 && sourceIndex < ActiveRemote.Groups.Count && sourceIndex != targetGroupIndex)
+            {
+                var movedGroup = ActiveRemote.Groups[sourceIndex];
+                ActiveRemote.Groups.RemoveAt(sourceIndex);
+                if (targetGroupIndex >= ActiveRemote.Groups.Count)
+                    ActiveRemote.Groups.Add(movedGroup);
+                else
+                    ActiveRemote.Groups.Insert(targetGroupIndex, movedGroup);
+                ShowToast($"Moved '{movedGroup.Name}' to position {targetGroupIndex + 1}.");
+            }
+            ActiveDragPayload = null;
+            OnActiveRemoteChanged?.Invoke();
+            return;
+        }
+
+        if (payload.ItemType == DragItemType.ButtonPrimitive)
+        {
+            var btn = new VirtualRemoteButton
+            {
+                Label = $"Button {TotalButtonCount + 1}",
+                ColorAccent = targetGroup.ColorAccent
+            };
+            AddButtonToGroup(targetGroup, btn);
+            ShowToast($"Added '{btn.Label}' to '{targetGroup.Name}'.");
+        }
+        else if (payload.ItemType == DragItemType.LibrarySignal)
+        {
+            var btn = new VirtualRemoteButton
+            {
+                Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
+                ColorAccent = payload.IsFsk ? "#8b5cf6" : targetGroup.ColorAccent,
+                Actions = new List<RemoteActionBlock>
+                {
+                    new RemoteActionBlock
+                    {
+                        Label = payload.Title,
+                        ProtocolName = payload.ProtocolName,
+                        PayloadCode = payload.PayloadCode,
+                        TimingsUs = payload.TimingsUs,
+                        IsFsk = payload.IsFsk,
+                        FskDeviationKHz = payload.FskDeviationKHz,
+                        RepeatCount = payload.DefaultRepeats,
+                        InterBurstGapMs = 25
+                    }
+                }
+            };
+            AddButtonToGroup(targetGroup, btn);
+            ShowToast($"Created '{btn.Label}' in '{targetGroup.Name}'.");
+        }
+        else if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+        {
+            var movedBtn = payload.SourceButton;
+            if (payload.SourceGroupId == targetGroup.Id)
+            {
+                targetGroup.Buttons.Remove(movedBtn);
+                targetGroup.Buttons.Add(movedBtn);
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
+                {
+                    payload.SourceGroup.Buttons.Remove(movedBtn);
+                }
+                else
+                {
+                    ActiveRemote.Buttons.Remove(movedBtn);
+                }
+
+                targetGroup.Buttons.Add(movedBtn);
+                ShowToast($"Moved '{movedBtn.Label}' into '{targetGroup.Name}'.");
+            }
+            SelectButton(movedBtn);
+        }
+
+        ActiveDragPayload = null;
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void DropOnButton(VirtualRemoteButton targetButton, int targetIndex, string? targetGroupId)
+    {
+        var payload = ActiveDragPayload;
+        if (payload == null) return;
+
+        var targetGroup = !string.IsNullOrEmpty(targetGroupId)
+            ? ActiveRemote.Groups.FirstOrDefault(g => g.Id == targetGroupId)
+            : null;
+
+        var targetList = targetGroup != null ? targetGroup.Buttons : ActiveRemote.Buttons;
+
+        if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+        {
+            var movedBtn = payload.SourceButton;
+            bool isSameList = (payload.SourceGroupId == targetGroupId);
+
+            if (isSameList)
+            {
+                int sourceIndex = payload.SourceIndex;
+                if (sourceIndex >= 0 && sourceIndex < targetList.Count && sourceIndex != targetIndex)
+                {
+                    targetList.RemoveAt(sourceIndex);
+                    if (targetIndex >= targetList.Count)
+                        targetList.Add(movedBtn);
+                    else
+                        targetList.Insert(targetIndex, movedBtn);
+                    ShowToast($"Moved '{movedBtn.Label}' to position {targetIndex + 1}.");
+                }
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
+                {
+                    payload.SourceGroup.Buttons.Remove(movedBtn);
+                }
+                else
+                {
+                    ActiveRemote.Buttons.Remove(movedBtn);
+                }
+
+                if (targetIndex >= targetList.Count)
+                    targetList.Add(movedBtn);
+                else
+                    targetList.Insert(targetIndex, movedBtn);
+
+                string targetName = targetGroup != null ? targetGroup.Name : "Canvas";
+                ShowToast($"Moved '{movedBtn.Label}' to '{targetName}'.");
+            }
+
+            SelectButton(movedBtn);
+            ActiveDragPayload = null;
+            OnActiveRemoteChanged?.Invoke();
+            return;
+        }
+
+        if (payload.ItemType == DragItemType.DelayPrimitive)
+        {
+            AddActionToButton(targetButton, new RemoteActionBlock
+            {
+                ActionType = RemoteActionType.DelayPause,
+                Label = "Pause (500 ms)",
+                DelayMs = 500
+            });
+            ShowToast($"Added 500ms delay to '{targetButton.Label}'.");
+        }
+        else if (payload.ItemType == DragItemType.LibrarySignal)
+        {
+            AddActionToButton(targetButton, new RemoteActionBlock
+            {
+                Label = payload.Title,
+                SourceFilePath = payload.FilePath,
+                FrequencyMHz = payload.FrequencyMHz,
+                ProtocolName = payload.ProtocolName,
+                PayloadCode = payload.PayloadCode,
+                TimingsUs = payload.TimingsUs,
+                IsFsk = payload.IsFsk,
+                FskDeviationKHz = payload.FskDeviationKHz,
+                RepeatCount = payload.DefaultRepeats,
+                InterBurstGapMs = 25
+            });
+            string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
+            ShowToast($"Bound '{payload.Title}' to '{targetButton.Label}'{freqInfo}.");
+        }
+
+        SelectButton(targetButton);
+        ActiveDragPayload = null;
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void ReorderActionInButton(VirtualRemoteButton button, int sourceIndex, int targetIndex)
+    {
+        if (sourceIndex >= 0 && sourceIndex < button.Actions.Count && sourceIndex != targetIndex)
+        {
+            var act = button.Actions[sourceIndex];
+            button.Actions.RemoveAt(sourceIndex);
+            button.Actions.Insert(targetIndex, act);
+            OnActiveRemoteChanged?.Invoke();
+            ShowToast($"Moved step to position {targetIndex + 1}.");
+        }
     }
 
     public void SetActiveRemote(VirtualRemote remote)
