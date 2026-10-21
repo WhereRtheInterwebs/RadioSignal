@@ -25,7 +25,9 @@ a, .btn-link {
     padding-bottom: 0.25rem;
 }
 
-/* Global Viewport Scroll Lock for Snap-to-Fit Mode & Launcher Home */
+/* Global Viewport Scroll Lock for Snap-to-Fit Mode, Telecommand Studio & Launcher Home */
+html:has(.tc-workbench),
+body:has(.tc-workbench),
 html:has(.dso-snap-fit),
 body:has(.dso-snap-fit),
 html:has(.launcher-shell),

@@ -459,21 +459,36 @@
                         <div class="tc-form-row">
                             <div class="tc-form-col">
                                 <label class="form-label tc-form-label">Icon</label>
-                                <select class="form-select form-select-sm tc-select"
-                                        @bind="selected.Icon" @bind:after="TriggerStateChange">
-                                    <option value="bi-broadcast">Broadcast</option>
-                                    <option value="bi-power">Power</option>
-                                    <option value="bi-fan">Fan</option>
-                                    <option value="bi-lightbulb">Light</option>
-                                    <option value="bi-lightning-charge">Macro / Turbo</option>
-                                    <option value="bi-lock-fill">Lock</option>
-                                    <option value="bi-unlock-fill">Unlock</option>
-                                    <option value="bi-bell-fill">Bell / Alarm</option>
-                                    <option value="bi-arrow-up-circle">Up / Open</option>
-                                    <option value="bi-arrow-down-circle">Down / Close</option>
-                                    <option value="bi-gear">Settings</option>
-                                    <option value="bi-controller">Remote Control</option>
-                                </select>
+                                <div class="tc-icon-dropdown-container">
+                                    <button type="button" 
+                                            class="form-select form-select-sm tc-select tc-icon-dropdown-btn @(_showIconDropdown ? "open" : "")"
+                                            @onclick="ToggleIconDropdown">
+                                        <span class="d-flex align-items-center gap-2 text-truncate">
+                                            <i class="bi @selected.Icon tc-dropdown-icon" style="color: @selected.ColorAccent;"></i>
+                                            <span class="text-truncate">@GetIconDisplayName(selected.Icon)</span>
+                                        </span>
+                                    </button>
+
+                                    @if (_showIconDropdown)
+                                    {
+                                        <div class="tc-icon-dropdown-backdrop" @onclick="CloseIconDropdown"></div>
+                                        <div class="tc-icon-dropdown-menu">
+                                            @foreach (var iconItem in _availableButtonIcons)
+                                            {
+                                                <button type="button"
+                                                        class="tc-icon-option @(selected.Icon == iconItem.Icon ? "selected" : "")"
+                                                        @onclick="() => SelectButtonIcon(selected, iconItem.Icon)">
+                                                    <i class="bi @iconItem.Icon tc-option-icon" style="color: @(selected.Icon == iconItem.Icon ? selected.ColorAccent : "#38bdf8");"></i>
+                                                    <span class="tc-option-label">@iconItem.Label</span>
+                                                    @if (selected.Icon == iconItem.Icon)
+                                                    {
+                                                        <i class="bi bi-check2 ms-auto text-info"></i>
+                                                    }
+                                                </button>
+                                            }
+                                        </div>
+                                    }
+                                </div>
                             </div>
 
                             <div class="tc-form-col">
@@ -528,7 +543,8 @@
                                              @ondragover="HandleDragOver"
                                              @ondragover:preventDefault="true">
 
-                                            <div class="tc-action-header">
+                                            <div class="tc-action-header"
+                                                 onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'true')">
                                                 <i class="bi bi-grip-vertical text-muted tc-action-drag-handle" title="Drag to reorder step"></i>
                                                 <span class="tc-step-num">@(actionIndex + 1)</span>
                                                 @if (action.ActionType == RemoteActionType.DelayPause)
@@ -550,12 +566,21 @@
                                             </div>
 
                                             <!-- Step Parameters -->
-                                            <div class="tc-action-body">
+                                            <div class="tc-action-body"
+                                                 onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'false')"
+                                                 onmouseleave="this.closest('.tc-action-item').setAttribute('draggable', 'true')">
                                                 @if (action.ActionType == RemoteActionType.DelayPause)
                                                 {
                                                     <div class="d-flex align-items-center gap-2">
                                                         <label class="tc-mini-label">Delay (ms):</label>
-                                                        <input type="range" class="form-range" min="50" max="3000" step="50"
+                                                        <input type="range" class="form-range tc-slider-nodrag" min="50" max="3000" step="50"
+                                                               draggable="false"
+                                                               @ondragstart:preventDefault="true"
+                                                               @ondragstart:stopPropagation="true"
+                                                               onpointerdown="this.closest('.tc-action-item').setAttribute('draggable', 'false'); event.stopPropagation();"
+                                                               onpointerup="this.closest('.tc-action-item').setAttribute('draggable', 'true')"
+                                                               onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'false')"
+                                                               onmouseleave="this.closest('.tc-action-item').setAttribute('draggable', 'true')"
                                                                @bind="action.DelayMs" @bind:event="oninput" />
                                                         <span class="font-monospace text-info tc-mini-val">@(action.DelayMs)ms</span>
                                                     </div>
@@ -795,6 +820,53 @@
     private void HandleLogsChanged() => InvokeAsync(StateHasChanged);
     private void HandleRemoteChanged() => InvokeAsync(StateHasChanged);
     private void TriggerStateChange() => StateHasChanged();
+
+    private static readonly (string Icon, string Label)[] _availableButtonIcons = new[]
+    {
+        ("bi-broadcast", "Broadcast"),
+        ("bi-power", "Power"),
+        ("bi-fan", "Fan"),
+        ("bi-lightbulb", "Light"),
+        ("bi-lightning-charge", "Macro / Turbo"),
+        ("bi-lock-fill", "Lock"),
+        ("bi-unlock-fill", "Unlock"),
+        ("bi-box-arrow-up", "Trunk / Eject"),
+        ("bi-bell-fill", "Bell / Alarm"),
+        ("bi-arrow-up-circle", "Up / Open"),
+        ("bi-arrow-down-circle", "Down / Close"),
+        ("bi-arrow-left-circle", "Left"),
+        ("bi-arrow-right-circle", "Right"),
+        ("bi-volume-up", "Volume Up"),
+        ("bi-volume-down", "Volume Down"),
+        ("bi-volume-mute", "Mute"),
+        ("bi-play-fill", "Play"),
+        ("bi-pause-fill", "Pause"),
+        ("bi-stop-fill", "Stop"),
+        ("bi-gear", "Settings"),
+        ("bi-controller", "Remote Control"),
+        ("bi-door-open", "Door / Garage"),
+        ("bi-shield-lock", "Security"),
+        ("bi-key-fill", "Key")
+    };
+
+    private bool _showIconDropdown = false;
+    private void ToggleIconDropdown() => _showIconDropdown = !_showIconDropdown;
+    private void CloseIconDropdown() => _showIconDropdown = false;
+
+    private string GetIconDisplayName(string? icon)
+    {
+        if (string.IsNullOrWhiteSpace(icon)) return "Select Icon";
+        var match = _availableButtonIcons.FirstOrDefault(i => i.Icon == icon);
+        if (!string.IsNullOrEmpty(match.Label)) return match.Label;
+        return icon.StartsWith("bi-") ? icon.Substring(3) : icon;
+    }
+
+    private void SelectButtonIcon(VirtualRemoteButton button, string icon)
+    {
+        button.Icon = icon;
+        _showIconDropdown = false;
+        TriggerStateChange();
+    }
 
     private void OnPresetChanged(ChangeEventArgs e)
     {
