@@ -36,13 +36,6 @@
                 </select>
             </div>
 
-            <!-- Global Frequency -->
-            <div class="tc-control-group">
-                <label><i class="bi bi-soundwave me-1"></i>Freq (MHz):</label>
-                <input type="number" step="0.01" class="form-control form-control-sm tc-input-freq"
-                       @bind="StudioService.ActiveRemote.DefaultFrequencyMHz" />
-            </div>
-
             <!-- Global TX Power -->
             <div class="tc-control-group">
                 <label><i class="bi bi-reception-4 me-1"></i>TX Gain (dB):</label>
@@ -234,6 +227,26 @@
                         <span class="badge bg-secondary">@(StudioService.ActiveRemote.Buttons.Count) Buttons</span>
                     </div>
 
+                    <!-- Remote Frequency & Fallback/Override Mode Toggle -->
+                    <div class="d-flex align-items-center gap-1 tc-canvas-freq-box">
+                        <div class="input-group input-group-sm">
+                            <span class="input-group-text bg-dark border-secondary text-muted tc-freq-addon"
+                                  title="@(StudioService.ActiveRemote.OverrideFrequency ? "Remote Override Frequency: Forces all buttons to transmit at this frequency" : "Remote Fallback Frequency: Used when an action has no captured frequency")">
+                                <i class="bi bi-soundwave text-info me-1"></i>Freq
+                            </span>
+                            <input type="number" step="0.01" class="form-control form-control-sm tc-canvas-freq-input font-monospace"
+                                   @bind="StudioService.ActiveRemote.DefaultFrequencyMHz"
+                                   title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override Frequency: Forces all buttons to transmit at this frequency" : "Fallback Frequency: Used when an action has no captured frequency")" />
+                            <span class="input-group-text bg-dark border-secondary text-muted font-monospace tc-freq-unit">MHz</span>
+                            <button type="button" class="btn btn-sm @(StudioService.ActiveRemote.OverrideFrequency ? "btn-warning tc-btn-override" : "btn-outline-secondary tc-btn-fallback")"
+                                    @onclick="() => StudioService.ActiveRemote.OverrideFrequency = !StudioService.ActiveRemote.OverrideFrequency"
+                                    title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override active: All buttons will transmit at this frequency. Click to switch to Fallback mode." : "Fallback active: Buttons use their captured signal frequency. Click to switch to Override mode.")">
+                                <i class="bi @(StudioService.ActiveRemote.OverrideFrequency ? "bi-lock-fill" : "bi-arrow-down-left-square") me-1"></i>
+                                @(StudioService.ActiveRemote.OverrideFrequency ? "Override" : "Fallback")
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="d-flex align-items-center gap-2">
                         <button class="btn btn-sm btn-outline-info" @onclick="AddNewButtonManual">
                             <i class="bi bi-plus-lg me-1"></i>Add Button
@@ -310,8 +323,13 @@
                                                         }
                                                         else
                                                         {
-                                                            <span class="tc-mini-pill tc-pill-sig" title="@act.Label">
-                                                                <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") (@(act.RepeatCount)x)
+                                                            var isOverridden = StudioService.ActiveRemote.OverrideFrequency;
+                                                            var stepFreq = isOverridden
+                                                                ? StudioService.ActiveRemote.DefaultFrequencyMHz
+                                                                : (act.FrequencyMHz ?? StudioService.ActiveRemote.DefaultFrequencyMHz);
+                                                            <span class="tc-mini-pill tc-pill-sig @(isOverridden ? "tc-pill-overridden" : "")"
+                                                                  title="@act.Label (@stepFreq.ToString("F2") MHz@(isOverridden ? " - Remote Override Active" : ""))">
+                                                                <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") · @(stepFreq.ToString("F2"))M@(isOverridden ? "!" : "")
                                                             </span>
                                                         }
                                                     }
@@ -519,6 +537,10 @@
                                     {
                                         int actionIndex = i;
                                         var action = selected.Actions[actionIndex];
+                                        bool isOverride = StudioService.ActiveRemote.OverrideFrequency;
+                                        double effFreq = isOverride
+                                            ? StudioService.ActiveRemote.DefaultFrequencyMHz
+                                            : (action.FrequencyMHz ?? StudioService.ActiveRemote.DefaultFrequencyMHz);
 
                                         <div class="tc-action-item"
                                              draggable="true"
@@ -540,9 +562,14 @@
                                                 {
                                                     <span class="tc-action-type-badge tc-badge-signal"><i class="bi bi-broadcast me-1"></i>Burst</span>
                                                     <span class="tc-action-title text-truncate">@action.Label</span>
+                                                    <span class="badge @(isOverride ? "bg-warning text-dark" : "bg-dark border border-secondary text-info") font-monospace ms-auto me-1"
+                                                          style="font-size: 0.65rem;"
+                                                          title="@(isOverride ? $"Remote Override is active: transmitting at {effFreq:F2} MHz" : $"Carrier frequency: {effFreq:F2} MHz")">
+                                                        @(effFreq.ToString("F2")) MHz@(isOverride ? " [OVR]" : "")
+                                                    </span>
                                                 }
 
-                                                <button class="btn btn-link btn-sm p-0 text-muted ms-auto tc-act-del"
+                                                <button class="btn btn-link btn-sm p-0 text-muted @(action.ActionType == RemoteActionType.DelayPause ? "ms-auto" : "") tc-act-del"
                                                         @onclick="() => selected.Actions.RemoveAt(actionIndex)"
                                                         title="Remove this step">
                                                     <i class="bi bi-x"></i>
@@ -564,12 +591,26 @@
                                                 {
                                                     <div class="tc-burst-grid">
                                                         <div class="tc-burst-control">
+                                                            <label class="tc-mini-label">Freq:</label>
+                                                            <input type="number" step="0.01" class="form-control form-control-sm tc-input-mini tc-input-freq-step"
+                                                                   placeholder="@StudioService.ActiveRemote.DefaultFrequencyMHz.ToString("F2")"
+                                                                   disabled="@StudioService.ActiveRemote.OverrideFrequency"
+                                                                   value="@(action.FrequencyMHz.HasValue ? action.FrequencyMHz.Value.ToString("F2") : "")"
+                                                                   @onchange="@(e => {
+                                                                       if (double.TryParse(e.Value?.ToString(), out var f) && f > 0)
+                                                                           action.FrequencyMHz = f;
+                                                                       else
+                                                                           action.FrequencyMHz = null;
+                                                                   })"
+                                                                   title="@(StudioService.ActiveRemote.OverrideFrequency ? $"Disabled: Remote is set to Override mode ({StudioService.ActiveRemote.DefaultFrequencyMHz:F2} MHz)" : $"Custom frequency in MHz. Leave empty to use remote fallback ({StudioService.ActiveRemote.DefaultFrequencyMHz:F2} MHz)")" />
+                                                        </div>
+                                                        <div class="tc-burst-control">
                                                             <label class="tc-mini-label">Repeats:</label>
                                                             <input type="number" min="1" max="50" class="form-control form-control-sm tc-input-mini"
                                                                    @bind="action.RepeatCount" />
                                                         </div>
                                                         <div class="tc-burst-control">
-                                                            <label class="tc-mini-label">Gap (ms):</label>
+                                                            <label class="tc-mini-label">Gap:</label>
                                                             <input type="number" min="0" max="100" class="form-control form-control-sm tc-input-mini"
                                                                    @bind="action.InterBurstGapMs" />
                                                         </div>
@@ -925,6 +966,12 @@
         }
         else if (payload.ItemType == DragItemType.LibrarySignal)
         {
+            // If active remote currently has 0 buttons and payload has a frequency, update remote's default frequency to match
+            if (StudioService.ActiveRemote.Buttons.Count == 0 && payload.FrequencyMHz.HasValue && payload.FrequencyMHz.Value > 0)
+            {
+                StudioService.ActiveRemote.DefaultFrequencyMHz = payload.FrequencyMHz.Value;
+            }
+
             // Dropping a signal directly onto the canvas creates a button with that signal pre-bound!
             var btn = new VirtualRemoteButton
             {
@@ -935,6 +982,8 @@
                     new RemoteActionBlock
                     {
                         Label = payload.Title,
+                        SourceFilePath = payload.FilePath,
+                        FrequencyMHz = payload.FrequencyMHz,
                         ProtocolName = payload.ProtocolName,
                         PayloadCode = payload.PayloadCode,
                         TimingsUs = payload.TimingsUs,
@@ -946,7 +995,8 @@
                 }
             };
             StudioService.AddButtonToActiveRemote(btn);
-            ToastService.Show($"Created button '{btn.Label}'.");
+            string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
+            ToastService.Show($"Created button '{btn.Label}'{freqInfo}.");
         }
 
         StudioService.ActiveDragPayload = null;
@@ -990,6 +1040,8 @@
             StudioService.AddActionToButton(targetButton, new RemoteActionBlock
             {
                 Label = payload.Title,
+                SourceFilePath = payload.FilePath,
+                FrequencyMHz = payload.FrequencyMHz,
                 ProtocolName = payload.ProtocolName,
                 PayloadCode = payload.PayloadCode,
                 TimingsUs = payload.TimingsUs,
@@ -998,7 +1050,8 @@
                 RepeatCount = payload.DefaultRepeats,
                 InterBurstGapMs = 25
             });
-            ToastService.Show($"Bound '{payload.Title}' to '{targetButton.Label}'.");
+            string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
+            ToastService.Show($"Bound '{payload.Title}' to '{targetButton.Label}'{freqInfo}.");
         }
 
         StudioService.SelectButton(targetButton);
@@ -1037,7 +1090,9 @@
     {
         try
         {
-            double freq = sig.FrequencyMHz ?? StudioService.ActiveRemote.DefaultFrequencyMHz;
+            double freq = StudioService.ActiveRemote.OverrideFrequency
+                ? StudioService.ActiveRemote.DefaultFrequencyMHz
+                : (sig.FrequencyMHz ?? StudioService.ActiveRemote.DefaultFrequencyMHz);
             await Radio.SetTXVGAGainDb(StudioService.ActiveRemote.DefaultTxPowerDb)
                 .TransmitCode(
                     sig.TimingsUs,

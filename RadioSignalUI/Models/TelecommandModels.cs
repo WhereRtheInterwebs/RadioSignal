@@ -17,6 +17,7 @@ public class RemoteActionBlock
 
     // Signal details (if TransmitSignal)
     public string? SourceFilePath { get; set; }
+    public double? FrequencyMHz { get; set; }
     public string? ProtocolName { get; set; }
     public ulong? PayloadCode { get; set; }
     public int[] TimingsUs { get; set; } = Array.Empty<int>();
@@ -48,6 +49,7 @@ public class VirtualRemote
     public string Name { get; set; } = "Custom Remote";
     public double DefaultFrequencyMHz { get; set; } = 433.92;
     public double DefaultTxPowerDb { get; set; } = 35.0;
+    public bool OverrideFrequency { get; set; } = false;
     public List<VirtualRemoteButton> Buttons { get; set; } = new();
 }
 

@@ -114,6 +114,7 @@ public class TelecommandStudioService
         int totalBurstsFired = 0;
         int stepIdx = 1;
         int totalSteps = button.Actions.Count;
+        var freqsUsed = new List<double>();
 
         try
         {
@@ -131,10 +132,18 @@ public class TelecommandStudioService
                     if (action.TimingsUs == null || action.TimingsUs.Length == 0)
                         continue;
 
-                    onStepProgress?.Invoke($"Transmitting {action.Label} ({action.RepeatCount}x) [{stepIdx}/{totalSteps}]");
-
                     double txGain = remote.DefaultTxPowerDb;
-                    double freq = remote.DefaultFrequencyMHz;
+                    double freq = remote.OverrideFrequency
+                        ? remote.DefaultFrequencyMHz
+                        : (action.FrequencyMHz ?? remote.DefaultFrequencyMHz);
+
+                    if (!freqsUsed.Contains(freq))
+                    {
+                        freqsUsed.Add(freq);
+                    }
+
+                    string overrideTag = remote.OverrideFrequency ? " [OVERRIDE]" : "";
+                    onStepProgress?.Invoke($"Transmitting {action.Label} @ {freq:F2} MHz{overrideTag} ({action.RepeatCount}x) [{stepIdx}/{totalSteps}]");
 
                     await _radio.SetTXVGAGainDb(txGain)
                         .TransmitCode(
@@ -154,11 +163,17 @@ public class TelecommandStudioService
             sw.Stop();
             onStepProgress?.Invoke(string.Empty);
 
+            double primaryFreq = freqsUsed.Count > 0 ? freqsUsed[0] : remote.DefaultFrequencyMHz;
+            string overrideLog = remote.OverrideFrequency ? " [Override]" : "";
+            string freqDetail = freqsUsed.Count > 1
+                ? $" [{string.Join(", ", freqsUsed.Select(f => $"{f:F2} MHz"))}]"
+                : "";
+
             AddLogEntry(new TxLogEntry
             {
                 ButtonName = button.Label,
-                ActionSummary = $"{button.Actions.Count} action(s) executed ({totalBurstsFired} total bursts)",
-                FrequencyMHz = remote.DefaultFrequencyMHz,
+                ActionSummary = $"{button.Actions.Count} action(s) executed ({totalBurstsFired} total bursts){overrideLog}{freqDetail}",
+                FrequencyMHz = primaryFreq,
                 TotalBursts = totalBurstsFired,
                 DurationMs = sw.ElapsedMilliseconds,
                 IsSimulated = _radio.IsHardwareConnected == false,
@@ -169,11 +184,12 @@ public class TelecommandStudioService
         {
             sw.Stop();
             onStepProgress?.Invoke(string.Empty);
+            double primaryFreq = freqsUsed.Count > 0 ? freqsUsed[0] : remote.DefaultFrequencyMHz;
             AddLogEntry(new TxLogEntry
             {
                 ButtonName = button.Label,
                 ActionSummary = "Transmission sequence cancelled by user",
-                FrequencyMHz = remote.DefaultFrequencyMHz,
+                FrequencyMHz = primaryFreq,
                 DurationMs = sw.ElapsedMilliseconds,
                 Status = "Cancelled",
                 IsSimulated = _radio.IsHardwareConnected == false
@@ -183,11 +199,12 @@ public class TelecommandStudioService
         {
             sw.Stop();
             onStepProgress?.Invoke(string.Empty);
+            double primaryFreq = freqsUsed.Count > 0 ? freqsUsed[0] : remote.DefaultFrequencyMHz;
             AddLogEntry(new TxLogEntry
             {
                 ButtonName = button.Label,
                 ActionSummary = $"Error: {ex.Message}",
-                FrequencyMHz = remote.DefaultFrequencyMHz,
+                FrequencyMHz = primaryFreq,
                 DurationMs = sw.ElapsedMilliseconds,
                 Status = "Error",
                 IsSimulated = _radio.IsHardwareConnected == false
@@ -243,6 +260,7 @@ public class TelecommandStudioService
                 {
                     Label = "Princeton 0xCC24C1 (Power)",
                     ProtocolName = "Princeton",
+                    FrequencyMHz = 433.92,
                     PayloadCode = powerSig.Code,
                     TimingsUs = powerSig.Timings,
                     RepeatCount = 10,
@@ -263,6 +281,7 @@ public class TelecommandStudioService
                 {
                     Label = "Fan Speed 1 Burst",
                     ProtocolName = "Princeton",
+                    FrequencyMHz = 433.92,
                     PayloadCode = speed1Sig.Code,
                     TimingsUs = speed1Sig.Timings,
                     RepeatCount = 8,
@@ -278,6 +297,7 @@ public class TelecommandStudioService
                 {
                     Label = "EV1527 Light Toggle",
                     ProtocolName = "EV1527",
+                    FrequencyMHz = 433.92,
                     PayloadCode = lightSig.Code,
                     TimingsUs = lightSig.Timings,
                     RepeatCount = 8,
@@ -298,6 +318,7 @@ public class TelecommandStudioService
                 {
                     Label = "EV1527 Light Toggle",
                     ProtocolName = "EV1527",
+                    FrequencyMHz = 433.92,
                     PayloadCode = lightSig.Code,
                     TimingsUs = lightSig.Timings,
                     RepeatCount = 10,
@@ -318,6 +339,7 @@ public class TelecommandStudioService
                 {
                     Label = "Speed 1",
                     ProtocolName = "Princeton",
+                    FrequencyMHz = 433.92,
                     PayloadCode = speed1Sig.Code,
                     TimingsUs = speed1Sig.Timings,
                     RepeatCount = 10,
@@ -338,6 +360,7 @@ public class TelecommandStudioService
                 {
                     Label = "Speed 2",
                     ProtocolName = "Princeton",
+                    FrequencyMHz = 433.92,
                     PayloadCode = speed2Sig.Code,
                     TimingsUs = speed2Sig.Timings,
                     RepeatCount = 10,
@@ -358,6 +381,7 @@ public class TelecommandStudioService
                 {
                     Label = "Speed 3",
                     ProtocolName = "Princeton",
+                    FrequencyMHz = 433.92,
                     PayloadCode = speed3Sig.Code,
                     TimingsUs = speed3Sig.Timings,
                     RepeatCount = 10,
@@ -391,7 +415,7 @@ public class TelecommandStudioService
             ColorAccent = "#38bdf8",
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Lock", ProtocolName = "NiceFlo", PayloadCode = lockSig.Code, TimingsUs = lockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
+                new RemoteActionBlock { Label = "NiceFlo Lock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = lockSig.Code, TimingsUs = lockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
             }
         });
 
@@ -402,7 +426,7 @@ public class TelecommandStudioService
             ColorAccent = "#10b981",
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Unlock", ProtocolName = "NiceFlo", PayloadCode = unlockSig.Code, TimingsUs = unlockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
+                new RemoteActionBlock { Label = "NiceFlo Unlock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = unlockSig.Code, TimingsUs = unlockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
             }
         });
 
@@ -413,7 +437,7 @@ public class TelecommandStudioService
             ColorAccent = "#f59e0b",
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Trunk", ProtocolName = "NiceFlo", PayloadCode = trunkSig.Code, TimingsUs = trunkSig.Timings, RepeatCount = 15, InterBurstGapMs = 30 }
+                new RemoteActionBlock { Label = "NiceFlo Trunk", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = trunkSig.Code, TimingsUs = trunkSig.Timings, RepeatCount = 15, InterBurstGapMs = 30 }
             }
         });
 
@@ -424,7 +448,7 @@ public class TelecommandStudioService
             ColorAccent = "#ef4444",
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Panic", ProtocolName = "NiceFlo", PayloadCode = panicSig.Code, TimingsUs = panicSig.Timings, RepeatCount = 20, InterBurstGapMs = 25 }
+                new RemoteActionBlock { Label = "NiceFlo Panic", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = panicSig.Code, TimingsUs = panicSig.Timings, RepeatCount = 20, InterBurstGapMs = 25 }
             }
         });
 
