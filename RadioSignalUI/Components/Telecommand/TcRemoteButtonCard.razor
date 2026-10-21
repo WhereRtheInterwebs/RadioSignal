@@ -2,6 +2,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@implements IDisposable
 
 @{
     bool isSelected = StudioService.SelectedButton == Button;
@@ -93,6 +94,14 @@
     [Parameter] public string? GroupId { get; set; }
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
 
+    protected override void OnInitialized()
+    {
+        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        StudioService.OnTransmissionStateChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
     private void HandleDragStart()
     {
         VirtualRemoteGroup? srcGrp = null;
@@ -135,5 +144,11 @@
         {
             await StudioService.TriggerButtonTransmitAsync(Button);
         }
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
+        StudioService.OnTransmissionStateChanged -= HandleStateChanged;
     }
 }

@@ -1,6 +1,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@implements IDisposable
 
 <div class="tc-canvas-section"
      @ondrop="HandleDropOnCanvas"
@@ -108,6 +109,14 @@
 @code {
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
 
+    protected override void OnInitialized()
+    {
+        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        StudioService.OnTransmissionStateChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
     private void HandleDragOver() { }
 
     private void HandleDropOnCanvas()
@@ -139,9 +148,12 @@
 
     private void ClearRemoteButtons()
     {
-        StudioService.ActiveRemote.Buttons.Clear();
-        StudioService.ActiveRemote.Groups.Clear();
-        StudioService.SelectButton(null);
-        StudioService.ShowToast("Cleared remote canvas.");
+        StudioService.ClearRemoteButtons();
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
+        StudioService.OnTransmissionStateChanged -= HandleStateChanged;
     }
 }

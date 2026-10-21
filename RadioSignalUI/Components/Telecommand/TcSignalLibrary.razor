@@ -2,6 +2,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@implements IDisposable
 
 <div class="tc-panel-box tc-library-section">
     <div class="tc-section-header">
@@ -113,6 +114,13 @@
     private string _fileSubFilter = "all"; // "all", "sub", "cs8"
     private string _protocolSubFilter = "all"; // "all", or specific protocol name
 
+    protected override void OnInitialized()
+    {
+        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
     private IEnumerable<string> AvailableProtocolNames => StudioService.AvailableSignals
         .Where(s => s.FileFormat == "proto" && !string.IsNullOrEmpty(s.ProtocolName))
         .Select(s => s.ProtocolName!)
@@ -166,5 +174,10 @@
         {
             await StudioService.QuickTestSignalAsync(sig);
         }
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
     }
 }

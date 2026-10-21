@@ -3,6 +3,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@implements IDisposable
 
 <aside class="tc-column tc-inspector-column">
     <div class="tc-panel-box tc-inspector-box">
@@ -231,22 +232,33 @@
     private bool _showIconDropdown = false;
     private int _draggedActionIndex = -1;
 
+    protected override void OnInitialized()
+    {
+        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        StudioService.OnTransmissionStateChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
     private void ToggleIconDropdown() => _showIconDropdown = !_showIconDropdown;
     private void CloseIconDropdown() => _showIconDropdown = false;
 
-    private void TriggerStateChange() => StateHasChanged();
+    private void TriggerStateChange()
+    {
+        StudioService.NotifyRemoteChanged();
+    }
 
     private void SelectButtonIcon(VirtualRemoteButton button, string icon)
     {
         button.Icon = icon;
         _showIconDropdown = false;
-        TriggerStateChange();
+        StudioService.NotifyRemoteChanged();
     }
 
     private void SetSelectedColor(VirtualRemoteButton button, string color)
     {
         button.ColorAccent = color;
-        TriggerStateChange();
+        StudioService.NotifyRemoteChanged();
     }
 
     private void HandleDragStartAction(int index)
@@ -287,6 +299,12 @@
         {
             await StudioService.TriggerButtonTransmitAsync(StudioService.SelectedButton);
         }
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
+        StudioService.OnTransmissionStateChanged -= HandleStateChanged;
     }
 
     private string GetActionTooltip(RemoteActionBlock act)

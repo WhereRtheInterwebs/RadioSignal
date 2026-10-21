@@ -6,6 +6,7 @@
 @inject TelecommandStudioService StudioService
 @inject IJSRuntime JS
 @inject ToastService ToastService
+@implements IDisposable
 
 <header class="tc-topbar">
     <div class="tc-brand">
@@ -62,6 +63,13 @@
 </header>
 
 @code {
+    protected override void OnInitialized()
+    {
+        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
     private void OnPresetChanged(ChangeEventArgs e)
     {
         string? val = e.Value?.ToString();
@@ -102,5 +110,10 @@
         {
             ToastService.Show($"Import error: {ex.Message}");
         }
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
     }
 }

@@ -486,9 +486,24 @@ public class TelecommandStudioService
         OnActiveRemoteChanged?.Invoke();
     }
 
+    public void NotifyRemoteChanged()
+    {
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void ClearRemoteButtons()
+    {
+        ActiveRemote.Buttons.Clear();
+        ActiveRemote.Groups.Clear();
+        SelectedButton = null;
+        OnActiveRemoteChanged?.Invoke();
+        ShowToast("Cleared remote canvas.");
+    }
+
     public void SelectButton(VirtualRemoteButton? button)
     {
         SelectedButton = button;
+        OnActiveRemoteChanged?.Invoke();
     }
 
     public void AddButtonToActiveRemote(VirtualRemoteButton button)

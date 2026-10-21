@@ -1,6 +1,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@implements IDisposable
 
 <div class="tc-button-group @(_isDragOver ? "tc-group-dragover" : "")"
      draggable="true"
@@ -87,6 +88,14 @@
 
     private bool _isDragOver = false;
 
+    protected override void OnInitialized()
+    {
+        StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        StudioService.OnTransmissionStateChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
     private void HandleDragStart()
     {
         StudioService.ActiveDragPayload = new DragTransferPayload
@@ -128,5 +137,11 @@
     {
         StudioService.RemoveGroupFromActiveRemote(Group, keepButtons: false);
         StudioService.ShowToast($"Deleted group '{Group.Name}'.");
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnActiveRemoteChanged -= HandleStateChanged;
+        StudioService.OnTransmissionStateChanged -= HandleStateChanged;
     }
 }

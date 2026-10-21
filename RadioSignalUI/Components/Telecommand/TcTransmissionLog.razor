@@ -1,6 +1,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@implements IDisposable
 
 <div class="tc-log-section @(IsCollapsed ? "tc-log-collapsed" : "")">
     <div class="tc-section-header tc-log-header" @onclick="ToggleCollapsed">
@@ -78,9 +79,21 @@
     [Parameter] public bool IsCollapsed { get; set; } = false;
     [Parameter] public EventCallback<bool> IsCollapsedChanged { get; set; }
 
+    protected override void OnInitialized()
+    {
+        StudioService.OnLogsChanged += HandleLogsChanged;
+    }
+
+    private void HandleLogsChanged() => InvokeAsync(StateHasChanged);
+
     private async Task ToggleCollapsed()
     {
         IsCollapsed = !IsCollapsed;
         await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnLogsChanged -= HandleLogsChanged;
     }
 }
