@@ -25,6 +25,19 @@ public class TelecommandStudioService
     public VirtualRemoteButton? SelectedButton { get; set; }
     public IReadOnlyList<TxLogEntry> TxLogs => _txLogs;
 
+    public int TotalButtonCount => ActiveRemote.Buttons.Count + ActiveRemote.Groups.Sum(g => g.Buttons.Count);
+
+    public IEnumerable<VirtualRemoteButton> GetAllButtons()
+    {
+        foreach (var b in ActiveRemote.Buttons)
+            yield return b;
+        foreach (var g in ActiveRemote.Groups)
+        {
+            foreach (var b in g.Buttons)
+                yield return b;
+        }
+    }
+
     public DragTransferPayload? ActiveDragPayload
     {
         get => _activeDragPayload;
@@ -35,13 +48,13 @@ public class TelecommandStudioService
     {
         _radio = radio;
         ActiveRemote = CreateCeilingFanPreset();
-        SelectedButton = ActiveRemote.Buttons.FirstOrDefault();
+        SelectedButton = GetAllButtons().FirstOrDefault();
     }
 
     public void SetActiveRemote(VirtualRemote remote)
     {
         ActiveRemote = remote;
-        SelectedButton = remote.Buttons.FirstOrDefault();
+        SelectedButton = GetAllButtons().FirstOrDefault();
         OnActiveRemoteChanged?.Invoke();
     }
 
@@ -57,11 +70,59 @@ public class TelecommandStudioService
         OnActiveRemoteChanged?.Invoke();
     }
 
+    public void AddGroupToActiveRemote(VirtualRemoteGroup group)
+    {
+        ActiveRemote.Groups.Add(group);
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void AddButtonToGroup(VirtualRemoteGroup group, VirtualRemoteButton button)
+    {
+        group.Buttons.Add(button);
+        SelectedButton = button;
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void RemoveGroupFromActiveRemote(VirtualRemoteGroup group, bool keepButtons = false)
+    {
+        var target = ActiveRemote.Groups.FirstOrDefault(g => g == group || g.Id == group.Id);
+        if (target == null) return;
+
+        if (keepButtons)
+        {
+            ActiveRemote.Buttons.AddRange(target.Buttons);
+        }
+        else if (SelectedButton != null && target.Buttons.Any(b => b.Id == SelectedButton.Id))
+        {
+            SelectedButton = GetAllButtons().FirstOrDefault(b => !target.Buttons.Any(tb => tb.Id == b.Id));
+        }
+
+        ActiveRemote.Groups.Remove(target);
+        OnActiveRemoteChanged?.Invoke();
+    }
+
     public void RemoveButtonFromActiveRemote(VirtualRemoteButton button)
     {
-        ActiveRemote.Buttons.Remove(button);
-        if (SelectedButton == button)
-            SelectedButton = ActiveRemote.Buttons.FirstOrDefault();
+        var targetBtn = ActiveRemote.Buttons.FirstOrDefault(b => b == button || b.Id == button.Id);
+        if (targetBtn != null)
+        {
+            ActiveRemote.Buttons.Remove(targetBtn);
+        }
+        else
+        {
+            foreach (var group in ActiveRemote.Groups)
+            {
+                var grpBtn = group.Buttons.FirstOrDefault(b => b == button || b.Id == button.Id);
+                if (grpBtn != null)
+                {
+                    group.Buttons.Remove(grpBtn);
+                    break;
+                }
+            }
+        }
+
+        if (SelectedButton?.Id == button.Id)
+            SelectedButton = GetAllButtons().FirstOrDefault();
         OnActiveRemoteChanged?.Invoke();
     }
 
@@ -366,7 +427,22 @@ public class TelecommandStudioService
             }
         };
 
-        remote.Buttons.AddRange(new[] { btnOff, btnMacro, btnLight, btnSpd1, btnSpd2, btnSpd3 });
+        var fanGroup = new VirtualRemoteGroup
+        {
+            Name = "Fan Speeds & Power",
+            ColorAccent = "#38bdf8",
+            Buttons = new List<VirtualRemoteButton> { btnOff, btnSpd1, btnSpd2, btnSpd3 }
+        };
+
+        var lightGroup = new VirtualRemoteGroup
+        {
+            Name = "Light & Automation",
+            ColorAccent = "#facc15",
+            Buttons = new List<VirtualRemoteButton> { btnLight, btnMacro }
+        };
+
+        remote.Groups.Add(fanGroup);
+        remote.Groups.Add(lightGroup);
         return remote;
     }
 
@@ -438,7 +514,8 @@ public class TelecommandStudioService
             Name = "New Virtual Remote",
             DefaultFrequencyMHz = 433.92,
             DefaultTxPowerDb = 35.0,
-            Buttons = new List<VirtualRemoteButton>()
+            Buttons = new List<VirtualRemoteButton>(),
+            Groups = new List<VirtualRemoteGroup>()
         };
     }
 }
