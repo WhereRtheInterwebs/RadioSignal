@@ -11,6 +11,7 @@ builder.Services.AddSingleton(x => new RadioPipeline(315));
 builder.Services.AddScoped<ToastService>();
 builder.Services.AddScoped<CaptureFileLoader>();
 builder.Services.AddScoped<PacketHistoryManager>();
+builder.Services.AddScoped<TelecommandStudioService>();
 
 var app = builder.Build();
 

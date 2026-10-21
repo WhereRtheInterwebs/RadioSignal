@@ -132,6 +132,8 @@
     display: flex;
     justify-content: center;
     align-items: center;
+    gap: 1.75rem;
+    flex-wrap: wrap;
     width: 100%;
     pointer-events: auto;
     padding: 1.5rem 0;
@@ -140,7 +142,7 @@
 .tool-card-glass {
     display: block;
     width: 100%;
-    max-width: 500px;
+    max-width: 450px;
     background: rgba(18, 25, 38, 0.78);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);

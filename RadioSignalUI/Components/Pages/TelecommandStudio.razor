@@ -1,0 +1,1116 @@
+@page "/telecommand"
+@using System.IO
+@using System.Threading
+@using RadioSignal
+@using RadioSignal.Capture
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject RadioPipeline Radio
+@inject TelecommandStudioService StudioService
+@inject CaptureFileLoader CaptureLoader
+@inject ToastService ToastService
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>Telecommand Studio - RadioSignal</PageTitle>
+
+<div class="tc-workbench" @ref="_workbenchRef">
+    <!-- Topbar -->
+    <header class="tc-topbar">
+        <div class="tc-brand">
+            <span class="tc-brand-icon bi bi-broadcast-pin"></span>
+            <div>
+                <h4>Telecommand Studio</h4>
+                <span class="tc-subtitle">Visual Remote Builder &amp; Burst Orchestration</span>
+            </div>
+        </div>
+
+        <div class="tc-topbar-controls">
+            <!-- Preset Selector -->
+            <div class="tc-control-group">
+                <label><i class="bi bi-collection-play me-1"></i>Preset:</label>
+                <select class="form-select form-select-sm tc-select" @onchange="OnPresetChanged">
+                    <option value="fan" selected="@(StudioService.ActiveRemote.Name.Contains("Fan"))">Ceiling Fan &amp; Light</option>
+                    <option value="keyfob" selected="@(StudioService.ActiveRemote.Name.Contains("Keyfob"))">4-Button Vehicle Keyfob</option>
+                    <option value="blank" selected="@(StudioService.ActiveRemote.Buttons.Count == 0)">Blank Canvas</option>
+                </select>
+            </div>
+
+            <!-- Global Frequency -->
+            <div class="tc-control-group">
+                <label><i class="bi bi-soundwave me-1"></i>Freq (MHz):</label>
+                <input type="number" step="0.01" class="form-control form-control-sm tc-input-freq"
+                       @bind="StudioService.ActiveRemote.DefaultFrequencyMHz" />
+            </div>
+
+            <!-- Global TX Power -->
+            <div class="tc-control-group">
+                <label><i class="bi bi-reception-4 me-1"></i>TX Gain (dB):</label>
+                <input type="number" min="0" max="47" step="1" class="form-control form-control-sm tc-input-gain"
+                       @bind="StudioService.ActiveRemote.DefaultTxPowerDb" />
+            </div>
+
+            <!-- Hardware Status Pill -->
+            <div class="tc-badge-status @(Radio.IsHardwareConnected ? "tc-badge-hw" : "tc-badge-sim")"
+                 title="@(Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : "No HackRF detected — using DSO loopback synthesis")">
+                <i class="bi @(Radio.IsHardwareConnected ? "bi-check-circle-fill" : "bi-cpu") me-1"></i>
+                @(Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")
+            </div>
+
+            <!-- Actions -->
+            <button class="btn btn-sm btn-outline-info" @onclick="ExportRemoteJson" title="Export current remote to JSON">
+                <i class="bi bi-download me-1"></i>Export
+            </button>
+            <label class="btn btn-sm btn-outline-secondary mb-0" title="Import remote from JSON file">
+                <i class="bi bi-upload me-1"></i>Import
+                <InputFile OnChange="ImportRemoteFileAsync" style="display:none;" accept=".json" />
+            </label>
+        </div>
+    </header>
+
+    <!-- Main 3-Column Studio Body -->
+    <div class="tc-workspace-body" @ref="_workspaceBodyRef">
+
+        <!-- Column 1: Toolbox & Signal Library -->
+        <aside class="tc-column tc-lib-column">
+            <!-- Top Section: Toolbox Primitives -->
+            <div class="tc-panel-box tc-toolbox-section">
+                <div class="tc-section-header">
+                    <h6><i class="bi bi-tools me-1 text-info"></i>Toolbox Primitives</h6>
+                    <small class="text-muted">Drag to canvas/buttons</small>
+                </div>
+                <div class="tc-toolbox-items">
+                    <!-- Draggable Standard Button -->
+                    <div class="tc-draggable-card tc-drag-button"
+                         draggable="true"
+                         @ondragstart="@(() => HandleDragStartPrimitive(DragItemType.ButtonPrimitive, "New Button"))">
+                        <i class="bi bi-app text-info me-2 fs-5"></i>
+                        <div class="tc-drag-info">
+                            <strong>Standard Button</strong>
+                            <small>Drag onto canvas</small>
+                        </div>
+                        <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+                    </div>
+
+                    <!-- Draggable Delay / Pause Block -->
+                    <div class="tc-draggable-card tc-drag-delay"
+                         draggable="true"
+                         @ondragstart="@(() => HandleDragStartPrimitive(DragItemType.DelayPrimitive, "Pause (500 ms)"))">
+                        <i class="bi bi-hourglass-split text-warning me-2 fs-5"></i>
+                        <div class="tc-drag-info">
+                            <strong>Delay / Pause (500ms)</strong>
+                            <small>Drag onto button to insert gap</small>
+                        </div>
+                        <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bottom Section: Signal & Capture Library -->
+            <div class="tc-panel-box tc-library-section">
+                <div class="tc-section-header">
+                    <h6><i class="bi bi-folder2-open me-1 text-info"></i>Signal Library</h6>
+                    <span class="badge bg-dark border border-secondary text-info">@_filteredSignals.Count</span>
+                </div>
+
+                <!-- Search Filter -->
+                <div class="tc-search-bar mb-2">
+                    <i class="bi bi-search text-muted"></i>
+                    <input type="text" class="form-control form-control-sm tc-search-input"
+                           placeholder="Filter captures or protocols..."
+                           @bind="_searchQuery" @bind:event="oninput" />
+                </div>
+
+                <!-- Main Category Tabs -->
+                <div class="tc-category-tabs mb-2">
+                    <button type="button" class="tc-tab-btn @(_selectedTab == "all" ? "active" : "")" @onclick='() => SetMainTab("all")'>All</button>
+                    <button type="button" class="tc-tab-btn @(_selectedTab == "captures" ? "active" : "")" @onclick='() => SetMainTab("captures")'>Files (.sub/.cs8)</button>
+                    <button type="button" class="tc-tab-btn @(_selectedTab == "protocols" ? "active" : "")" @onclick='() => SetMainTab("protocols")'>Protocols</button>
+                </div>
+
+                <!-- Branching Sub-filter for Files -->
+                @if (_selectedTab == "captures")
+                {
+                    <div class="tc-subfilter-tabs mb-2">
+                        <button type="button" class="tc-subfilter-btn @(_fileSubFilter == "all" ? "active" : "")" @onclick='() => _fileSubFilter = "all"'>All Files</button>
+                        <button type="button" class="tc-subfilter-btn @(_fileSubFilter == "sub" ? "active" : "")" @onclick='() => _fileSubFilter = "sub"'>.sub (Flipper)</button>
+                        <button type="button" class="tc-subfilter-btn @(_fileSubFilter == "cs8" ? "active" : "")" @onclick='() => _fileSubFilter = "cs8"'>.cs8 (Raw IQ)</button>
+                    </div>
+                }
+
+                <!-- Branching Sub-filter for Protocols -->
+                @if (_selectedTab == "protocols")
+                {
+                    <div class="tc-subfilter-tabs mb-2">
+                        <button type="button" class="tc-subfilter-btn @(_protocolSubFilter == "all" ? "active" : "")" @onclick='() => _protocolSubFilter = "all"'>All</button>
+                        @foreach (var proto in _availableProtocolNames)
+                        {
+                            <button type="button" class="tc-subfilter-btn @(_protocolSubFilter == proto ? "active" : "")" @onclick="() => _protocolSubFilter = proto">@proto</button>
+                        }
+                    </div>
+                }
+
+                <!-- Scrollable Signal List -->
+                <div class="tc-library-scroll">
+                    @if (_filteredSignals.Count == 0)
+                    {
+                        <div class="tc-empty-message">No matching signals found.</div>
+                    }
+                    else
+                    {
+                        @foreach (var sig in _filteredSignals)
+                        {
+                            <div class="tc-signal-item"
+                                 draggable="true"
+                                 @ondragstart="@(() => HandleDragStartSignal(sig))"
+                                 title="Drag onto a button to bind this signal">
+                                <div class="tc-signal-top">
+                                    <span class="tc-sig-badge tc-badge-format @(sig.FileFormat == "sub" ? "tc-fmt-sub" : sig.FileFormat == "cs8" ? "tc-fmt-cs8" : "tc-fmt-proto")">
+                                        @(sig.FileFormat == "sub" ? ".sub" : sig.FileFormat == "cs8" ? ".cs8" : "PROTO")
+                                    </span>
+                                    <span class="tc-sig-badge @(sig.IsFsk ? "tc-badge-fsk" : "tc-badge-ook")">
+                                        @(sig.IsFsk ? "2-FSK" : "OOK")
+                                    </span>
+
+                                    @if (sig.FrequencyMHz.HasValue && sig.FrequencyMHz.Value > 0)
+                                    {
+                                        <span class="tc-sig-freq font-monospace ms-auto me-1">
+                                            @(sig.FrequencyMHz.Value.ToString("F2")) MHz
+                                        </span>
+                                    }
+
+                                    <button class="btn btn-link btn-sm p-0 text-info tc-sig-quicktx"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => QuickTestSignal(sig)"
+                                            title="Quick test single transmission">
+                                        <i class="bi bi-play-circle-fill"></i>
+                                    </button>
+                                </div>
+
+                                <!-- Filename as Main Header -->
+                                <div class="tc-signal-main-row">
+                                    <strong class="tc-sig-name text-truncate">
+                                        @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)
+                                    </strong>
+                                </div>
+
+                                <!-- Code or Description as Subtitle -->
+                                <div class="tc-signal-bottom">
+                                    <span class="tc-sig-meta font-monospace text-truncate">@(sig.ProtocolName ?? "Signal")</span>
+                                    @if (sig.PayloadCode.HasValue)
+                                    {
+                                        <span class="tc-sig-code font-monospace">0x@(sig.PayloadCode.Value.ToString("X"))</span>
+                                    }
+                                    <i class="bi bi-grip-vertical text-muted ms-auto"></i>
+                                </div>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        </aside>
+
+        <!-- Vertical Splitter 1 (Left to Center) -->
+        <div class="tc-splitter-v" @ref="_splitterV1Ref" title="Drag to resize library pane">
+            <div class="tc-splitter-handle"></div>
+        </div>
+
+        <!-- Column 2: Center Workspace (Remote Canvas on top, TX Log on bottom) -->
+        <main class="tc-column tc-center-column">
+
+            <!-- Top: Virtual Remote Playground Canvas -->
+            <div class="tc-canvas-section"
+                 @ondrop="HandleDropOnCanvas"
+                 @ondragover="HandleDragOver"
+                 @ondragover:preventDefault="true">
+
+                <!-- Canvas Control Bar -->
+                <div class="tc-canvas-toolbar">
+                    <div class="d-flex align-items-center gap-2">
+                        <i class="bi bi-controller text-info fs-5"></i>
+                        <input type="text" class="form-control form-control-sm tc-remote-name-input"
+                               @bind="StudioService.ActiveRemote.Name"
+                               placeholder="Remote Name..." />
+                        <span class="badge bg-secondary">@(StudioService.ActiveRemote.Buttons.Count) Buttons</span>
+                    </div>
+
+                    <div class="d-flex align-items-center gap-2">
+                        <button class="btn btn-sm btn-outline-info" @onclick="AddNewButtonManual">
+                            <i class="bi bi-plus-lg me-1"></i>Add Button
+                        </button>
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="ClearRemoteButtons" title="Clear all buttons on canvas">
+                            <i class="bi bi-trash me-1"></i>Clear
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Interactive Buttons Grid (Draggable to Reorder) -->
+                <div class="tc-canvas-stage">
+                    @if (StudioService.ActiveRemote.Buttons.Count == 0)
+                    {
+                        <div class="tc-canvas-dropzone">
+                            <i class="bi bi-cloud-arrow-down fs-1 text-muted"></i>
+                            <h5>Your Remote Canvas is Empty</h5>
+                            <p class="text-muted">Drag a <strong>Standard Button</strong> from the toolbox on the left, or pick a preset above.</p>
+                            <button class="btn btn-sm btn-outline-info mt-2" @onclick="AddNewButtonManual">
+                                <i class="bi bi-plus-circle me-1"></i>Create First Button
+                            </button>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="tc-buttons-grid">
+                            @for (int b = 0; b < StudioService.ActiveRemote.Buttons.Count; b++)
+                            {
+                                int btnIndex = b;
+                                var btn = StudioService.ActiveRemote.Buttons[btnIndex];
+                                bool isSelected = StudioService.SelectedButton == btn;
+                                bool isTransmitting = _transmittingButtonId == btn.Id;
+
+                                <div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "")"
+                                     style="--btn-accent: @btn.ColorAccent;"
+                                     draggable="true"
+                                     @ondragstart="@(() => HandleDragStartButton(btn, btnIndex))"
+                                     @onclick="() => StudioService.SelectButton(btn)"
+                                     @ondrop="() => HandleDropOnButton(btn, btnIndex)"
+                                     @ondrop:stopPropagation="true"
+                                     @ondragover="HandleDragOver"
+                                     @ondragover:preventDefault="true">
+
+                                    <!-- Button Faceplate Header -->
+                                    <div class="tc-card-header">
+                                        <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
+                                        <i class="bi @btn.Icon tc-btn-icon" style="color: @btn.ColorAccent;"></i>
+                                        <span class="tc-btn-label text-truncate" title="@btn.Label">@btn.Label</span>
+                                        <button class="btn btn-link btn-sm p-0 text-muted tc-btn-delete"
+                                                @onclick:stopPropagation="true"
+                                                @onclick="() => DeleteButton(btn)"
+                                                title="Delete Button">
+                                            <i class="bi bi-x"></i>
+                                        </button>
+                                    </div>
+
+                                    <!-- Button Action Summary -->
+                                    <div class="tc-card-body">
+                                        <div class="tc-actions-summary">
+                                            @if (btn.Actions.Count == 0)
+                                            {
+                                                <span class="text-muted fst-italic"><i class="bi bi-arrow-down-short"></i>Drop signal here</span>
+                                            }
+                                            else
+                                            {
+                                                <div class="tc-action-pill-stack">
+                                                    @foreach (var act in btn.Actions.Take(3))
+                                                    {
+                                                        if (act.ActionType == RemoteActionType.DelayPause)
+                                                        {
+                                                            <span class="tc-mini-pill tc-pill-pause" title="@act.Label">
+                                                                <i class="bi bi-hourglass me-1"></i>@(act.DelayMs)ms
+                                                            </span>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="tc-mini-pill tc-pill-sig" title="@act.Label">
+                                                                <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") (@(act.RepeatCount)x)
+                                                            </span>
+                                                        }
+                                                    }
+                                                    @if (btn.Actions.Count > 3)
+                                                    {
+                                                        <span class="tc-mini-pill tc-pill-more">+@(btn.Actions.Count - 3) more</span>
+                                                    }
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+
+                                    <!-- Transmit Trigger Button -->
+                                    <div class="tc-card-footer">
+                                        <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "")"
+                                                style="border-color: @btn.ColorAccent; color: @btn.ColorAccent;"
+                                                disabled="@isTransmitting"
+                                                @onclick:stopPropagation="true"
+                                                @onclick="() => TriggerButtonTransmit(btn)">
+                                            @if (isTransmitting)
+                                            {
+                                                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                                                <span class="tc-tx-step-text">@_activeStepProgress</span>
+                                            }
+                                            else
+                                            {
+                                                <i class="bi bi-send-fill me-1"></i>
+                                                <span>Transmit Burst</span>
+                                            }
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+
+            <!-- Horizontal Splitter (Center Column: Canvas vs Log) -->
+            <div class="tc-splitter-h" @ref="_splitterHRef" title="Drag to resize transmission log">
+                <div class="tc-splitter-handle"></div>
+            </div>
+
+            <!-- Bottom: Collapsible TX Activity Log -->
+            <div class="tc-log-section @(_isLogCollapsed ? "tc-log-collapsed" : "")">
+                <div class="tc-log-header">
+                    <div class="d-flex align-items-center gap-2">
+                        <button class="btn btn-link btn-sm p-0 text-light tc-log-toggle" @onclick="ToggleLogCollapsed"
+                                title="@(_isLogCollapsed ? "Expand Log" : "Collapse Log")">
+                            <i class="bi @(_isLogCollapsed ? "bi-chevron-up" : "bi-chevron-down") me-1"></i>
+                            <strong>Transmission Log</strong>
+                        </button>
+                        <span class="badge bg-dark border border-secondary text-info">@(StudioService.TxLogs.Count)</span>
+                    </div>
+
+                    <div class="d-flex align-items-center gap-2">
+                        <button class="btn btn-sm btn-outline-secondary p-1" @onclick="() => StudioService.ClearLogs()" title="Clear Log entries">
+                            <i class="bi bi-eraser me-1"></i>Clear
+                        </button>
+                    </div>
+                </div>
+
+                @if (!_isLogCollapsed)
+                {
+                    <div class="tc-log-table-wrapper">
+                        @if (StudioService.TxLogs.Count == 0)
+                        {
+                            <div class="tc-empty-message py-3">No transmissions logged yet. Fire a button to view burst details.</div>
+                        }
+                        else
+                        {
+                            <table class="table table-sm tc-log-table">
+                                <thead>
+                                    <tr>
+                                        <th>Time</th>
+                                        <th>Button</th>
+                                        <th>Frequency</th>
+                                        <th>Bursts</th>
+                                        <th>Duration</th>
+                                        <th>Summary</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var entry in StudioService.TxLogs)
+                                    {
+                                        <tr>
+                                            <td class="font-monospace text-muted">@entry.Timestamp.ToString("HH:mm:ss.fff")</td>
+                                            <td><strong class="text-light">@entry.ButtonName</strong></td>
+                                            <td class="font-monospace text-info">@entry.FrequencyMHz.ToString("F2") MHz</td>
+                                            <td class="font-monospace">@entry.TotalBursts</td>
+                                            <td class="font-monospace text-muted">@(entry.DurationMs) ms</td>
+                                            <td class="text-truncate" style="max-width: 250px;">@entry.ActionSummary</td>
+                                            <td>
+                                                <span class="badge @(entry.Status == "Success" ? "bg-success" : entry.Status == "Cancelled" ? "bg-secondary" : entry.Status == "Warning" ? "bg-warning text-dark" : "bg-danger")">
+                                                    @entry.Status @(entry.IsSimulated ? "(Sim)" : "")
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                    </div>
+                }
+            </div>
+        </main>
+
+        <!-- Vertical Splitter 2 (Center to Right) -->
+        <div class="tc-splitter-v" @ref="_splitterV2Ref" title="Drag to resize inspector pane">
+            <div class="tc-splitter-handle"></div>
+        </div>
+
+        <!-- Column 3: Button Properties & Action Sequence Builder -->
+        <aside class="tc-column tc-inspector-column">
+            <div class="tc-panel-box tc-inspector-box">
+                <div class="tc-section-header">
+                    <h6><i class="bi bi-sliders me-1 text-info"></i>Button Properties</h6>
+                    @if (StudioService.SelectedButton != null)
+                    {
+                        <span class="badge bg-dark border border-secondary text-info">Selected</span>
+                    }
+                </div>
+
+                @if (StudioService.SelectedButton == null)
+                {
+                    <div class="tc-empty-message mt-4">
+                        <i class="bi bi-cursor fs-2 text-muted mb-2"></i>
+                        <p>Click on any button in the remote canvas to inspect its settings and build its action sequence.</p>
+                    </div>
+                }
+                else
+                {
+                    var selected = StudioService.SelectedButton;
+
+                    <div class="tc-inspector-content">
+                        <!-- Button Label & Appearance -->
+                        <div class="tc-form-section">
+                            <label class="form-label tc-form-label">Button Label</label>
+                            <input type="text" class="form-control form-control-sm tc-input"
+                                   @bind="selected.Label" @bind:after="TriggerStateChange" />
+                        </div>
+
+                        <!-- Icon & Color Picker -->
+                        <div class="tc-form-row">
+                            <div class="tc-form-col">
+                                <label class="form-label tc-form-label">Icon</label>
+                                <select class="form-select form-select-sm tc-select"
+                                        @bind="selected.Icon" @bind:after="TriggerStateChange">
+                                    <option value="bi-broadcast">Broadcast</option>
+                                    <option value="bi-power">Power</option>
+                                    <option value="bi-fan">Fan</option>
+                                    <option value="bi-lightbulb">Light</option>
+                                    <option value="bi-lightning-charge">Macro / Turbo</option>
+                                    <option value="bi-lock-fill">Lock</option>
+                                    <option value="bi-unlock-fill">Unlock</option>
+                                    <option value="bi-bell-fill">Bell / Alarm</option>
+                                    <option value="bi-arrow-up-circle">Up / Open</option>
+                                    <option value="bi-arrow-down-circle">Down / Close</option>
+                                    <option value="bi-gear">Settings</option>
+                                    <option value="bi-controller">Remote Control</option>
+                                </select>
+                            </div>
+
+                            <div class="tc-form-col">
+                                <label class="form-label tc-form-label">Color Accent</label>
+                                <div class="tc-color-swatches">
+                                    @foreach (var color in new[] { "#38bdf8", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899" })
+                                    {
+                                        <button type="button" class="tc-swatch @(selected.ColorAccent == color ? "active" : "")"
+                                                style="background: @color;"
+                                                @onclick="() => SetSelectedColor(color)">
+                                        </button>
+                                    }
+                                    <!-- Custom Browser Color Picker -->
+                                    <label class="tc-swatch tc-swatch-custom" title="Custom color picker" style="background: @selected.ColorAccent;">
+                                        <i class="bi bi-palette text-light"></i>
+                                        <input type="color" class="tc-custom-color-input"
+                                               value="@selected.ColorAccent"
+                                               @onchange="(e) => SetSelectedColor(e.Value?.ToString() ?? selected.ColorAccent)" />
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <hr class="tc-divider" />
+
+                        <!-- Action Sequence Pipeline (Draggable to Reorder) -->
+                        <div class="tc-sequence-section">
+                            <div class="d-flex align-items-center justify-content-between mb-2">
+                                <strong class="tc-sequence-title"><i class="bi bi-stack me-1 text-info"></i>Action Pipeline</strong>
+                                <span class="badge bg-secondary">@(selected.Actions.Count) Steps</span>
+                            </div>
+
+                            @if (selected.Actions.Count == 0)
+                            {
+                                <div class="tc-empty-submessage">
+                                    Drag signals or delays onto this button from the library to build its sequence.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="tc-actions-list">
+                                    @for (int i = 0; i < selected.Actions.Count; i++)
+                                    {
+                                        int actionIndex = i;
+                                        var action = selected.Actions[actionIndex];
+
+                                        <div class="tc-action-item"
+                                             draggable="true"
+                                             @ondragstart="@(() => HandleDragStartAction(actionIndex))"
+                                             @ondrop="@(() => HandleDropOnAction(selected, actionIndex))"
+                                             @ondrop:stopPropagation="true"
+                                             @ondragover="HandleDragOver"
+                                             @ondragover:preventDefault="true">
+
+                                            <div class="tc-action-header">
+                                                <i class="bi bi-grip-vertical text-muted tc-action-drag-handle" title="Drag to reorder step"></i>
+                                                <span class="tc-step-num">@(actionIndex + 1)</span>
+                                                @if (action.ActionType == RemoteActionType.DelayPause)
+                                                {
+                                                    <span class="tc-action-type-badge tc-badge-pause"><i class="bi bi-hourglass-split me-1"></i>Pause</span>
+                                                    <span class="tc-action-title text-truncate">@(action.DelayMs) ms</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="tc-action-type-badge tc-badge-signal"><i class="bi bi-broadcast me-1"></i>Burst</span>
+                                                    <span class="tc-action-title text-truncate">@action.Label</span>
+                                                }
+
+                                                <button class="btn btn-link btn-sm p-0 text-muted ms-auto tc-act-del"
+                                                        @onclick="() => selected.Actions.RemoveAt(actionIndex)"
+                                                        title="Remove this step">
+                                                    <i class="bi bi-x"></i>
+                                                </button>
+                                            </div>
+
+                                            <!-- Step Parameters -->
+                                            <div class="tc-action-body">
+                                                @if (action.ActionType == RemoteActionType.DelayPause)
+                                                {
+                                                    <div class="d-flex align-items-center gap-2">
+                                                        <label class="tc-mini-label">Delay (ms):</label>
+                                                        <input type="range" class="form-range" min="50" max="3000" step="50"
+                                                               @bind="action.DelayMs" @bind:event="oninput" />
+                                                        <span class="font-monospace text-info tc-mini-val">@(action.DelayMs)ms</span>
+                                                    </div>
+                                                }
+                                                else
+                                                {
+                                                    <div class="tc-burst-grid">
+                                                        <div class="tc-burst-control">
+                                                            <label class="tc-mini-label">Repeats:</label>
+                                                            <input type="number" min="1" max="50" class="form-control form-control-sm tc-input-mini"
+                                                                   @bind="action.RepeatCount" />
+                                                        </div>
+                                                        <div class="tc-burst-control">
+                                                            <label class="tc-mini-label">Gap (ms):</label>
+                                                            <input type="number" min="0" max="100" class="form-control form-control-sm tc-input-mini"
+                                                                   @bind="action.InterBurstGapMs" />
+                                                        </div>
+                                                    </div>
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+
+                            <!-- Manual Add Action Buttons -->
+                            <div class="tc-add-actions-bar mt-2">
+                                <button class="btn btn-sm btn-outline-info flex-fill" @onclick="() => AddDelayToSelected(500)">
+                                    <i class="bi bi-plus me-1"></i>Add 500ms Delay
+                                </button>
+                            </div>
+                        </div>
+
+                        <hr class="tc-divider" />
+
+                        <!-- Quick Test Burst for Selected Button -->
+                        <div class="tc-test-section">
+                            <button class="btn btn-info w-100" @onclick="() => TriggerButtonTransmit(selected)">
+                                <i class="bi bi-lightning-charge-fill me-1"></i>Test Selected Button
+                            </button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </aside>
+    </div>
+</div>
+
+@code {
+    private ElementReference _workbenchRef;
+    private ElementReference _workspaceBodyRef;
+    private ElementReference _splitterV1Ref;
+    private ElementReference _splitterV2Ref;
+    private ElementReference _splitterHRef;
+
+    private IJSObjectReference? _v1SplitterJs;
+    private IJSObjectReference? _v2SplitterJs;
+    private IJSObjectReference? _hSplitterJs;
+
+    private bool _isLogCollapsed = false;
+    private string _searchQuery = string.Empty;
+    private string _selectedTab = "all"; // "all", "captures", "protocols"
+    private string _fileSubFilter = "all"; // "all", "sub", "cs8"
+    private string _protocolSubFilter = "all"; // "all", or specific protocol name
+
+    private string? _transmittingButtonId;
+    private string _activeStepProgress = string.Empty;
+    private int _draggedActionIndex = -1;
+
+    private List<DragTransferPayload> _availableSignals = new();
+
+    private IEnumerable<string> _availableProtocolNames => _availableSignals
+        .Where(s => s.FileFormat == "proto" && !string.IsNullOrEmpty(s.ProtocolName))
+        .Select(s => s.ProtocolName!)
+        .Distinct()
+        .OrderBy(p => p);
+
+    private List<DragTransferPayload> _filteredSignals => _availableSignals
+        .Where(s =>
+        {
+            // Category & Branching Logic Filters
+            if (_selectedTab == "captures")
+            {
+                if (string.IsNullOrEmpty(s.FilePath)) return false;
+                if (_fileSubFilter == "sub" && s.FileFormat != "sub") return false;
+                if (_fileSubFilter == "cs8" && s.FileFormat != "cs8") return false;
+            }
+            else if (_selectedTab == "protocols")
+            {
+                if (!string.IsNullOrEmpty(s.FilePath)) return false;
+                if (_protocolSubFilter != "all" && !string.Equals(s.ProtocolName, _protocolSubFilter, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+
+            // Search query filter
+            if (string.IsNullOrWhiteSpace(_searchQuery)) return true;
+            string q = _searchQuery.Trim();
+            return (s.Title != null && s.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.SourceFileName != null && s.SourceFileName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.ProtocolName != null && s.ProtocolName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.PayloadCode.HasValue && s.PayloadCode.Value.ToString("X").Contains(q, StringComparison.OrdinalIgnoreCase));
+        })
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        StudioService.OnLogsChanged += HandleLogsChanged;
+        StudioService.OnActiveRemoteChanged += HandleRemoteChanged;
+
+        await LoadAvailableSignalsAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                _v1SplitterJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "telecommandStudio.initLeftSplitter",
+                    _splitterV1Ref,
+                    _workspaceBodyRef,
+                    280, 200, 500);
+
+                _v2SplitterJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "telecommandStudio.initRightSplitter",
+                    _splitterV2Ref,
+                    _workspaceBodyRef,
+                    340, 260, 550);
+
+                _hSplitterJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "telecommandStudio.initLogSplitter",
+                    _splitterHRef,
+                    _workspaceBodyRef,
+                    190, 80, 450);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[TelecommandStudio] Splitter initialization warning: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task LoadAvailableSignalsAsync()
+    {
+        _availableSignals.Clear();
+
+        // 1. Synthetic protocol presets
+        var presets = new (string Proto, string Code, bool isFsk, double Freq)[]
+        {
+            ("Princeton", "0xCC24C1", false, 433.92),
+            ("Princeton", "0xCC24C2", false, 433.92),
+            ("Princeton", "0xCC24C4", false, 433.92),
+            ("EV1527", "0xA5F01D", false, 433.92),
+            ("NiceFlo", "0xABC", false, 315.00),
+            ("NiceFlo", "0xABD", false, 315.00),
+            ("FSK_Manchester", "0xA5C30F", true, 433.92),
+            ("FSK_NRZ", "0xDEADBEEF", true, 433.92),
+            ("FSK_CAME", "0xBB8", true, 433.92)
+        };
+
+        foreach (var p in presets)
+        {
+            var sig = SignalGeneratorHelper.PrepareSignal(p.Proto, p.Code);
+            _availableSignals.Add(new DragTransferPayload
+            {
+                ItemType = DragItemType.LibrarySignal,
+                Title = sig.Label,
+                SourceFileName = $"{p.Proto} ({p.Code})",
+                ProtocolName = p.Proto,
+                PayloadCode = sig.Code,
+                TimingsUs = sig.Timings,
+                IsFsk = sig.IsFsk,
+                FileFormat = "proto",
+                FrequencyMHz = p.Freq,
+                DefaultRepeats = 10
+            });
+        }
+
+        // 2. Saved capture files (.sub, .cs8, .iq) from Captures directory
+        try
+        {
+            var savedFiles = await Task.Run(() => CaptureManager.ListSavedCapturesDetailed());
+            foreach (var file in savedFiles)
+            {
+                if (file.FileName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sub = CaptureManager.ImportFlipperSubFile(file.FilePath);
+                    _availableSignals.Add(new DragTransferPayload
+                    {
+                        ItemType = DragItemType.LibrarySignal,
+                        Title = file.FileName,
+                        SourceFileName = file.FileName,
+                        FilePath = file.FilePath,
+                        FileFormat = "sub",
+                        FrequencyMHz = sub.FrequencyMHz > 0 ? sub.FrequencyMHz : 433.92,
+                        ProtocolName = sub.IsFsk ? "Flipper (FSK)" : "Flipper (OOK)",
+                        TimingsUs = sub.AlternatingTimingsUs,
+                        IsFsk = sub.IsFsk,
+                        FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
+                        DefaultRepeats = 5
+                    });
+                }
+                else if (file.FileName.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||
+                         file.FileName.EndsWith(".iq", StringComparison.OrdinalIgnoreCase))
+                {
+                    var meta = CaptureManager.TryLoadMetadata(file.FilePath);
+                    double freq = meta?.CenterFrequencyMHz ?? file.Metadata?.CenterFrequencyMHz ?? 433.92;
+                    _availableSignals.Add(new DragTransferPayload
+                    {
+                        ItemType = DragItemType.LibrarySignal,
+                        Title = file.FileName,
+                        SourceFileName = file.FileName,
+                        FilePath = file.FilePath,
+                        FileFormat = "cs8",
+                        FrequencyMHz = freq,
+                        ProtocolName = "Raw I/Q Capture",
+                        IsFsk = false,
+                        DefaultRepeats = 1
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TelecommandStudio] Error loading saved captures: {ex.Message}");
+        }
+    }
+
+    private void SetMainTab(string tab)
+    {
+        _selectedTab = tab;
+        if (tab == "captures") _fileSubFilter = "all";
+        if (tab == "protocols") _protocolSubFilter = "all";
+    }
+
+    private void HandleLogsChanged() => InvokeAsync(StateHasChanged);
+    private void HandleRemoteChanged() => InvokeAsync(StateHasChanged);
+    private void TriggerStateChange() => StateHasChanged();
+
+    private void OnPresetChanged(ChangeEventArgs e)
+    {
+        string? val = e.Value?.ToString();
+        if (val == "fan")
+            StudioService.SetActiveRemote(StudioService.CreateCeilingFanPreset());
+        else if (val == "keyfob")
+            StudioService.SetActiveRemote(StudioService.CreateKeyfobPreset());
+        else if (val == "blank")
+            StudioService.SetActiveRemote(StudioService.CreateBlankRemote());
+    }
+
+    private void ToggleLogCollapsed()
+    {
+        _isLogCollapsed = !_isLogCollapsed;
+    }
+
+    private void SetSelectedColor(string color)
+    {
+        if (StudioService.SelectedButton != null)
+        {
+            StudioService.SelectedButton.ColorAccent = color;
+            StateHasChanged();
+        }
+    }
+
+    private void AddNewButtonManual()
+    {
+        var btn = new VirtualRemoteButton
+        {
+            Label = $"Button {StudioService.ActiveRemote.Buttons.Count + 1}",
+            ColorAccent = "#38bdf8"
+        };
+        StudioService.AddButtonToActiveRemote(btn);
+        ToastService.Show($"Added {btn.Label}.");
+    }
+
+    private void ClearRemoteButtons()
+    {
+        StudioService.ActiveRemote.Buttons.Clear();
+        StudioService.SelectButton(null);
+        StateHasChanged();
+        ToastService.Show("Cleared remote canvas.");
+    }
+
+    private void DeleteButton(VirtualRemoteButton btn)
+    {
+        StudioService.RemoveButtonFromActiveRemote(btn);
+        ToastService.Show($"Removed {btn.Label}.");
+    }
+
+    private void AddDelayToSelected(int ms)
+    {
+        if (StudioService.SelectedButton != null)
+        {
+            StudioService.AddActionToButton(StudioService.SelectedButton, new RemoteActionBlock
+            {
+                ActionType = RemoteActionType.DelayPause,
+                Label = $"Pause ({ms} ms)",
+                DelayMs = ms
+            });
+            ToastService.Show($"Added {ms}ms delay.");
+        }
+    }
+
+    private void HandleDragStartPrimitive(DragItemType itemType, string title)
+    {
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = itemType,
+            Title = title,
+            DefaultDelayMs = 500
+        };
+    }
+
+    private void HandleDragStartSignal(DragTransferPayload sig)
+    {
+        StudioService.ActiveDragPayload = sig;
+    }
+
+    private void HandleDragStartButton(VirtualRemoteButton btn, int index)
+    {
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = DragItemType.CanvasButton,
+            Title = btn.Label,
+            SourceIndex = index
+        };
+    }
+
+    private void HandleDragStartAction(int index)
+    {
+        _draggedActionIndex = index;
+    }
+
+    private void HandleDropOnAction(VirtualRemoteButton button, int targetIndex)
+    {
+        if (_draggedActionIndex >= 0 && _draggedActionIndex < button.Actions.Count && _draggedActionIndex != targetIndex)
+        {
+            var act = button.Actions[_draggedActionIndex];
+            button.Actions.RemoveAt(_draggedActionIndex);
+            button.Actions.Insert(targetIndex, act);
+            _draggedActionIndex = -1;
+            StateHasChanged();
+            ToastService.Show($"Moved step to position {targetIndex + 1}.");
+        }
+    }
+
+    private void HandleDragOver()
+    {
+        // Allowed drop target
+    }
+
+    private void HandleDropOnCanvas()
+    {
+        var payload = StudioService.ActiveDragPayload;
+        if (payload == null) return;
+
+        if (payload.ItemType == DragItemType.ButtonPrimitive)
+        {
+            var btn = new VirtualRemoteButton
+            {
+                Label = $"Button {StudioService.ActiveRemote.Buttons.Count + 1}",
+                ColorAccent = "#38bdf8"
+            };
+            StudioService.AddButtonToActiveRemote(btn);
+            ToastService.Show("Button added to canvas.");
+        }
+        else if (payload.ItemType == DragItemType.LibrarySignal)
+        {
+            // Dropping a signal directly onto the canvas creates a button with that signal pre-bound!
+            var btn = new VirtualRemoteButton
+            {
+                Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
+                ColorAccent = payload.IsFsk ? "#8b5cf6" : "#38bdf8",
+                Actions = new List<RemoteActionBlock>
+                {
+                    new RemoteActionBlock
+                    {
+                        Label = payload.Title,
+                        ProtocolName = payload.ProtocolName,
+                        PayloadCode = payload.PayloadCode,
+                        TimingsUs = payload.TimingsUs,
+                        IsFsk = payload.IsFsk,
+                        FskDeviationKHz = payload.FskDeviationKHz,
+                        RepeatCount = payload.DefaultRepeats,
+                        InterBurstGapMs = 25
+                    }
+                }
+            };
+            StudioService.AddButtonToActiveRemote(btn);
+            ToastService.Show($"Created button '{btn.Label}'.");
+        }
+
+        StudioService.ActiveDragPayload = null;
+    }
+
+    private void HandleDropOnButton(VirtualRemoteButton targetButton, int targetIndex)
+    {
+        var payload = StudioService.ActiveDragPayload;
+        if (payload == null) return;
+
+        // Button reordering on canvas
+        if (payload.ItemType == DragItemType.CanvasButton)
+        {
+            int sourceIndex = payload.SourceIndex;
+            if (sourceIndex >= 0 && sourceIndex < StudioService.ActiveRemote.Buttons.Count && sourceIndex != targetIndex)
+            {
+                var movedBtn = StudioService.ActiveRemote.Buttons[sourceIndex];
+                StudioService.ActiveRemote.Buttons.RemoveAt(sourceIndex);
+                StudioService.ActiveRemote.Buttons.Insert(targetIndex, movedBtn);
+                StudioService.SelectButton(movedBtn);
+                ToastService.Show($"Moved '{movedBtn.Label}' to position {targetIndex + 1}.");
+            }
+            StudioService.ActiveDragPayload = null;
+            StateHasChanged();
+            return;
+        }
+
+        // Action binding from toolbox / library
+        if (payload.ItemType == DragItemType.DelayPrimitive)
+        {
+            StudioService.AddActionToButton(targetButton, new RemoteActionBlock
+            {
+                ActionType = RemoteActionType.DelayPause,
+                Label = "Pause (500 ms)",
+                DelayMs = 500
+            });
+            ToastService.Show($"Added 500ms delay to '{targetButton.Label}'.");
+        }
+        else if (payload.ItemType == DragItemType.LibrarySignal)
+        {
+            StudioService.AddActionToButton(targetButton, new RemoteActionBlock
+            {
+                Label = payload.Title,
+                ProtocolName = payload.ProtocolName,
+                PayloadCode = payload.PayloadCode,
+                TimingsUs = payload.TimingsUs,
+                IsFsk = payload.IsFsk,
+                FskDeviationKHz = payload.FskDeviationKHz,
+                RepeatCount = payload.DefaultRepeats,
+                InterBurstGapMs = 25
+            });
+            ToastService.Show($"Bound '{payload.Title}' to '{targetButton.Label}'.");
+        }
+
+        StudioService.SelectButton(targetButton);
+        StudioService.ActiveDragPayload = null;
+        StateHasChanged();
+    }
+
+    private async Task TriggerButtonTransmit(VirtualRemoteButton button)
+    {
+        if (_transmittingButtonId != null) return;
+
+        _transmittingButtonId = button.Id;
+        _activeStepProgress = "Initiating...";
+        StateHasChanged();
+
+        try
+        {
+            await StudioService.ExecuteButtonSequenceAsync(
+                StudioService.ActiveRemote,
+                button,
+                progressText =>
+                {
+                    _activeStepProgress = progressText;
+                    InvokeAsync(StateHasChanged);
+                });
+        }
+        finally
+        {
+            _transmittingButtonId = null;
+            _activeStepProgress = string.Empty;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task QuickTestSignal(DragTransferPayload sig)
+    {
+        try
+        {
+            double freq = sig.FrequencyMHz ?? StudioService.ActiveRemote.DefaultFrequencyMHz;
+            await Radio.SetTXVGAGainDb(StudioService.ActiveRemote.DefaultTxPowerDb)
+                .TransmitCode(
+                    sig.TimingsUs,
+                    FrequencyMHz: freq,
+                    isFsk: sig.IsFsk,
+                    fskDeviationKHz: sig.FskDeviationKHz,
+                    repeats: 5,
+                    interBurstGapMs: 25);
+
+            StudioService.AddLogEntry(new TxLogEntry
+            {
+                ButtonName = "[Quick TX]",
+                ActionSummary = $"Fired single burst: {sig.Title}",
+                FrequencyMHz = freq,
+                TotalBursts = 5,
+                IsSimulated = Radio.IsHardwareConnected == false,
+                Status = "Success"
+            });
+            ToastService.Show($"Quick TX: {sig.Title}");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Quick TX error: {ex.Message}");
+        }
+    }
+
+    private async Task ExportRemoteJson()
+    {
+        string json = StudioService.ExportRemoteToJson(StudioService.ActiveRemote);
+        string filename = $"{StudioService.ActiveRemote.Name.Replace(" ", "_")}.remote.json";
+        await JS.InvokeVoidAsync("telecommandStudio.downloadTextFile", filename, json);
+        ToastService.Show($"Exported '{filename}'.");
+    }
+
+    private async Task ImportRemoteFileAsync(InputFileChangeEventArgs e)
+    {
+        try
+        {
+            using var stream = e.File.OpenReadStream(maxAllowedSize: 1024 * 1024);
+            using var reader = new StreamReader(stream);
+            string json = await reader.ReadToEndAsync();
+            var imported = StudioService.ImportRemoteFromJson(json);
+            if (imported != null)
+            {
+                ToastService.Show($"Loaded remote '{imported.Name}'.");
+            }
+            else
+            {
+                ToastService.Show("Failed to parse remote JSON.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Import error: {ex.Message}");
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        StudioService.OnLogsChanged -= HandleLogsChanged;
+        StudioService.OnActiveRemoteChanged -= HandleRemoteChanged;
+
+        if (_v1SplitterJs != null)
+        {
+            try { await _v1SplitterJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+        if (_v2SplitterJs != null)
+        {
+            try { await _v2SplitterJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+        if (_hSplitterJs != null)
+        {
+            try { await _hSplitterJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+    }
+}

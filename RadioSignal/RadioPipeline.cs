@@ -795,10 +795,10 @@ namespace RadioSignal
         #endregion
 
         #region Transmit
-        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0) =>
-            TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz);
+        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0) =>
+            TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, repeats, interBurstGapMs);
 
-        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0)
+        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0)
         {
             if (timings == null || timings.Length == 0)
                 return this;
@@ -810,11 +810,13 @@ namespace RadioSignal
                 if (FrequencyMHz.HasValue)
                     CenterFrequencyMHz = FrequencyMHz.Value;
 
+                int safeRepeats = Math.Clamp(repeats, 1, 500);
+
                 if (device == null && !TryConnectHardware())
                 {
                     // When no HackRF is attached, synthesize the transmitted code directly into the oscilloscope buffer so user can inspect it!
                     Console.WriteLine("HackRF not connected — routing transmitted signal into DSO capture buffer for inspection.");
-                    InjectSyntheticBurst(timings, isFsk ? "Loopback 2-FSK TX" : "Loopback TX", isFsk: isFsk, fskDeviationKHz: fskDeviationKHz);
+                    InjectSyntheticBurst(timings, isFsk ? "Loopback 2-FSK TX" : "Loopback TX", isFsk: isFsk, fskDeviationKHz: fskDeviationKHz, repeats: Math.Min(safeRepeats, 5));
                     return this;
                 }
 
@@ -827,11 +829,14 @@ namespace RadioSignal
                 long totalDurationUs = 0;
                 foreach (var p in timings) totalDurationUs += p;
 
+                long gapDurationUs = (long)Math.Max(0, interBurstGapMs) * 1000;
+                totalDurationUs += gapDurationUs;
+
                 int bufferSize = (int)(totalDurationUs / 1_000_000.0 * sampleRate) * 2;
                 if (bufferSize % 2 != 0) bufferSize++;
 
                 byte[] txBuffer = new byte[bufferSize];
-                Console.WriteLine($"Generating {totalDurationUs / 1000.0:F2} ms {(isFsk ? $"2-FSK (±{fskDeviationKHz:F1} kHz)" : "OOK")} signal buffer ({txBuffer.Length} bytes)...");
+                Console.WriteLine($"Generating {totalDurationUs / 1000.0:F2} ms {(isFsk ? $"2-FSK (±{fskDeviationKHz:F1} kHz)" : "OOK")} signal buffer ({txBuffer.Length} bytes, {safeRepeats} repeats, {interBurstGapMs}ms gap)...");
 
                 long currentSampleIndex = 0;
                 bool isTransmitting = false;
@@ -875,13 +880,15 @@ namespace RadioSignal
                     isTransmitting = !isTransmitting;
                 }
 
+                // Any remaining samples in txBuffer correspond to the trailing inter-burst silence gap (initialized to 0)
+
                 Console.WriteLine("Signal buffer generated. Starting transmission...");
                 try
                 {
                     await WaitFinishStreaming();
                     using var txStream = device!.StartTX();
 
-                    for (var i = 0; i < 50; i++)
+                    for (var i = 0; i < safeRepeats; i++)
                     {
                         txStream.Write(txBuffer, 0, txBuffer.Length);
                     }
