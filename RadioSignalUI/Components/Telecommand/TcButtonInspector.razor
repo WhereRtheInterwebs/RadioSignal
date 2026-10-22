@@ -81,6 +81,7 @@
                                 <i class="bi bi-palette text-light"></i>
                                 <input type="color" class="tc-custom-color-input"
                                        value="@selected.ColorAccent"
+                                       @oninput="(e) => SetSelectedColor(selected, e.Value?.ToString() ?? selected.ColorAccent)"
                                        @onchange="(e) => SetSelectedColor(selected, e.Value?.ToString() ?? selected.ColorAccent)" />
                             </label>
                         </div>
@@ -110,18 +111,44 @@
                                  tabindex="0"
                                  @ref="_recorderRef"
                                  @onkeydown="HandleRecorderKeyDown"
+                                 @onkeyup="HandleRecorderKeyUp"
                                  @onkeydown:preventDefault="true"
                                  @onkeydown:stopPropagation="true"
-                                 @onblur="CancelKeyRecording">
+                                 @onkeyup:preventDefault="true"
+                                 @onkeyup:stopPropagation="true"
+                                 @onblur="HandleRecorderBlur">
                                 <div class="tc-recording-indicator">
                                     <span class="spinner-grow spinner-grow-sm text-danger me-2" role="status"></span>
-                                    <span class="tc-rec-prompt">Press any key or combo...</span>
+                                    @if (_recordedTokens.Count == 0 && !_recordHasCtrl && !_recordHasAlt && !_recordHasShift)
+                                    {
+                                        <span class="tc-rec-prompt">Press key(s) together (e.g. W + D, ↑ + →)...</span>
+                                    }
+                                    else
+                                    {
+                                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                                            @foreach (var token in GetCurrentRecordingTokens())
+                                            {
+                                                <kbd class="tc-keybind-kbd tc-keybind-rec-kbd">@token</kbd>
+                                            }
+                                            <span class="tc-rec-release-hint ms-1">(Release to apply)</span>
+                                        </div>
+                                    }
                                 </div>
-                                <button type="button" class="btn btn-sm btn-outline-secondary tc-rec-cancel"
-                                        @onmousedown="CancelKeyRecording"
-                                        title="Cancel (Esc)">
-                                    Esc
-                                </button>
+                                <div class="d-flex align-items-center gap-1">
+                                    @if (_recordedTokens.Count > 0 || _recordHasCtrl || _recordHasAlt || _recordHasShift)
+                                    {
+                                        <button type="button" class="btn btn-sm btn-success tc-rec-save-btn"
+                                                @onmousedown="CommitRecordedChord"
+                                                title="Save this combination">
+                                            <i class="bi bi-check-lg"></i>
+                                        </button>
+                                    }
+                                    <button type="button" class="btn btn-sm btn-outline-secondary tc-rec-cancel"
+                                            @onmousedown="CancelKeyRecording"
+                                            title="Cancel (Esc)">
+                                        Esc
+                                    </button>
+                                </div>
                             </div>
                         }
                         else
@@ -136,7 +163,7 @@
                                 else
                                 {
                                     <div class="d-flex align-items-center gap-2">
-                                        <kbd class="tc-keybind-kbd">@selected.KeyBinding</kbd>
+                                        <kbd class="tc-keybind-kbd">@TelecommandStudioService.FormatKeyChordForDisplay(selected.KeyBinding)</kbd>
                                         <span class="tc-keybind-hint text-muted">Click to change</span>
                                     </div>
                                 }
@@ -165,7 +192,7 @@
                             <span class="tc-quick-label">Quick:</span>
                             @foreach (var keyItem in _commonKeyPresets)
                             {
-                                bool isMatch = string.Equals(selected.KeyBinding, keyItem.Key, StringComparison.OrdinalIgnoreCase);
+                                bool isMatch = TelecommandStudioService.AreKeyChordsEquivalent(selected.KeyBinding, keyItem.Key);
                                 <button type="button"
                                         class="tc-quick-key-pill @(isMatch ? "active" : "")"
                                         title="Bind to @keyItem.Label"
@@ -292,12 +319,13 @@
                                                        onpointerdown="event.stopPropagation();"
                                                        onfocus="this.closest('.tc-action-item')?.setAttribute('draggable', 'false');"
                                                        onblur="this.closest('.tc-action-item')?.setAttribute('draggable', 'true');"
-                                                       value="@(action.FrequencyMHz.HasValue ? action.FrequencyMHz.Value.ToString("F2", CultureInfo.InvariantCulture) : StudioService.ActiveRemote.DefaultFrequencyMHz.ToString("F2", CultureInfo.InvariantCulture))"
+                                                       value="@effFreq.ToString("F2", CultureInfo.InvariantCulture)"
                                                        @onchange="@(e => {
                                                            if (double.TryParse(e.Value?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var f) && f > 0)
                                                                action.FrequencyMHz = f;
                                                            else
                                                                action.FrequencyMHz = null;
+                                                           StudioService.NotifyRemoteChanged();
                                                        })" />
                                                 <span class="tc-action-freq-unit">MHz@(isOverride ? " [OVR]" : "")</span>
                                             </div>
@@ -391,20 +419,34 @@
     private int _draggedActionIndex = -1;
     private bool _isRecordingKey = false;
     private ElementReference _recorderRef;
+    private readonly List<string> _recordedTokens = new();
+    private readonly HashSet<string> _currentlyHeldKeys = new(StringComparer.OrdinalIgnoreCase);
+    private bool _recordHasCtrl = false;
+    private bool _recordHasAlt = false;
+    private bool _recordHasShift = false;
 
     private static readonly (string Key, string Display, string Label)[] _commonKeyPresets = new[]
     {
+        ("W", "W", "Key W (Forward)"),
+        ("S", "S", "Key S (Reverse)"),
+        ("A", "A", "Key A (Left)"),
+        ("D", "D", "Key D (Right)"),
+        ("W+D", "W+D", "W + D (Forward Right)"),
+        ("W+A", "W+A", "W + A (Forward Left)"),
+        ("S+D", "S+D", "S + D (Reverse Right)"),
+        ("S+A", "S+A", "S + A (Reverse Left)"),
+        ("ArrowUp", "↑", "Arrow Up"),
+        ("ArrowDown", "↓", "Arrow Down"),
+        ("ArrowLeft", "←", "Arrow Left"),
+        ("ArrowRight", "→", "Arrow Right"),
+        ("ArrowUp+ArrowRight", "↑+→", "Up + Right"),
+        ("ArrowUp+ArrowLeft", "↑+←", "Up + Left"),
+        ("Space", "Space", "Spacebar"),
         ("1", "1", "Key 1"),
         ("2", "2", "Key 2"),
         ("3", "3", "Key 3"),
-        ("4", "4", "Key 4"),
         ("0", "0", "Key 0"),
-        ("Space", "Space", "Spacebar"),
-        ("Enter", "Enter", "Enter"),
-        ("ArrowUp", "↑", "Arrow Up"),
-        ("ArrowDown", "↓", "Arrow Down"),
-        ("L", "L", "Key L"),
-        ("P", "P", "Key P")
+        ("Enter", "Enter", "Enter")
     };
 
     protected override void OnInitialized()
@@ -426,6 +468,11 @@
     private async Task StartKeyRecording()
     {
         _isRecordingKey = true;
+        _recordedTokens.Clear();
+        _currentlyHeldKeys.Clear();
+        _recordHasCtrl = false;
+        _recordHasAlt = false;
+        _recordHasShift = false;
         StateHasChanged();
         await Task.Yield();
         try
@@ -438,17 +485,33 @@
     private void CancelKeyRecording()
     {
         _isRecordingKey = false;
+        _recordedTokens.Clear();
+        _currentlyHeldKeys.Clear();
+    }
+
+    private void HandleRecorderBlur()
+    {
+        if (_currentlyHeldKeys.Count == 0 && (_recordedTokens.Count > 0 || _recordHasCtrl || _recordHasAlt || _recordHasShift))
+        {
+            CommitRecordedChord();
+        }
+        else
+        {
+            CancelKeyRecording();
+        }
     }
 
     private void ClearKeyBinding(VirtualRemoteButton button)
     {
         StudioService.SetButtonKeyBinding(button, null);
         _isRecordingKey = false;
+        _recordedTokens.Clear();
+        _currentlyHeldKeys.Clear();
     }
 
     private void ToggleKeyPreset(VirtualRemoteButton button, string key)
     {
-        if (string.Equals(button.KeyBinding, key, StringComparison.OrdinalIgnoreCase))
+        if (TelecommandStudioService.AreKeyChordsEquivalent(button.KeyBinding, key))
         {
             ClearKeyBinding(button);
         }
@@ -456,6 +519,8 @@
         {
             StudioService.SetButtonKeyBinding(button, key);
             _isRecordingKey = false;
+            _recordedTokens.Clear();
+            _currentlyHeldKeys.Clear();
         }
     }
 
@@ -466,58 +531,103 @@
             CancelKeyRecording();
             return;
         }
+
         if (e.Key is "Backspace" or "Delete")
         {
-            if (StudioService.SelectedButton != null)
+            if (_recordedTokens.Count == 0 && !_recordHasCtrl && !_recordHasAlt && !_recordHasShift)
             {
-                ClearKeyBinding(StudioService.SelectedButton);
+                if (StudioService.SelectedButton != null)
+                {
+                    ClearKeyBinding(StudioService.SelectedButton);
+                }
+                CancelKeyRecording();
+                return;
             }
-            CancelKeyRecording();
+            else
+            {
+                _recordedTokens.Clear();
+                _currentlyHeldKeys.Clear();
+                _recordHasCtrl = false;
+                _recordHasAlt = false;
+                _recordHasShift = false;
+                return;
+            }
+        }
+
+        if (e.CtrlKey) _recordHasCtrl = true;
+        if (e.AltKey) _recordHasAlt = true;
+        if (e.ShiftKey) _recordHasShift = true;
+
+        if (e.Key is "Control" or "Shift" or "Alt" or "Meta")
+        {
             return;
         }
 
-        var formatted = FormatKeyFromEventArgs(e);
-        if (!string.IsNullOrEmpty(formatted) && StudioService.SelectedButton != null)
+        var token = TelecommandStudioService.NormalizeKeyToken(e.Key);
+        if (!string.IsNullOrEmpty(token))
         {
-            StudioService.SetButtonKeyBinding(StudioService.SelectedButton, formatted);
-            _isRecordingKey = false;
+            _currentlyHeldKeys.Add(token);
+            if (!_recordedTokens.Contains(token, StringComparer.OrdinalIgnoreCase))
+            {
+                _recordedTokens.Add(token);
+            }
         }
     }
 
-    private string? FormatKeyFromEventArgs(KeyboardEventArgs e)
+    private void HandleRecorderKeyUp(KeyboardEventArgs e)
     {
-        if (e == null || string.IsNullOrWhiteSpace(e.Key)) return null;
-
-        if (e.Key is "Control" or "Shift" or "Alt" or "Meta")
-            return null;
-
-        var parts = new List<string>();
-        if (e.CtrlKey) parts.Add("Ctrl");
-        if (e.AltKey) parts.Add("Alt");
-
-        string key = e.Key;
-        if (key == " " || key == "Spacebar")
+        var token = TelecommandStudioService.NormalizeKeyToken(e.Key);
+        if (!string.IsNullOrEmpty(token))
         {
-            key = "Space";
+            _currentlyHeldKeys.Remove(token);
         }
-        else if (key.Length == 1)
+
+        // Auto-commit when all held keys have been released
+        if (_currentlyHeldKeys.Count == 0 && (_recordedTokens.Count > 0 || _recordHasCtrl || _recordHasAlt || _recordHasShift))
         {
-            if (e.ShiftKey && (e.CtrlKey || e.AltKey))
+            CommitRecordedChord();
+        }
+    }
+
+    private void CommitRecordedChord()
+    {
+        if (StudioService.SelectedButton != null)
+        {
+            var parts = new List<string>();
+            if (_recordHasCtrl) parts.Add("Ctrl");
+            if (_recordHasAlt) parts.Add("Alt");
+            if (_recordHasShift) parts.Add("Shift");
+            parts.AddRange(_recordedTokens);
+
+            if (parts.Count > 0)
             {
-                parts.Add("Shift");
-            }
-            key = key.ToUpperInvariant();
-        }
-        else
-        {
-            if (e.ShiftKey)
-            {
-                parts.Add("Shift");
+                var chord = string.Join("+", parts);
+                StudioService.SetButtonKeyBinding(StudioService.SelectedButton, chord);
             }
         }
+        _isRecordingKey = false;
+        _recordedTokens.Clear();
+        _currentlyHeldKeys.Clear();
+    }
 
-        parts.Add(key);
-        return string.Join("+", parts);
+    private IEnumerable<string> GetCurrentRecordingTokens()
+    {
+        var list = new List<string>();
+        if (_recordHasCtrl) list.Add("Ctrl");
+        if (_recordHasAlt) list.Add("Alt");
+        if (_recordHasShift) list.Add("Shift");
+        foreach (var tok in _recordedTokens)
+        {
+            list.Add(tok switch
+            {
+                "ArrowUp" => "↑",
+                "ArrowDown" => "↓",
+                "ArrowLeft" => "←",
+                "ArrowRight" => "→",
+                _ => tok
+            });
+        }
+        return list;
     }
 
     private VirtualRemoteButton? GetConflictingButton(VirtualRemoteButton selected)
@@ -526,7 +636,8 @@
 
         return StudioService.GetAllButtons()
             .FirstOrDefault(b => b.Id != selected.Id &&
-                string.Equals(b.KeyBinding, selected.KeyBinding, StringComparison.OrdinalIgnoreCase));
+                !string.IsNullOrWhiteSpace(b.KeyBinding) &&
+                TelecommandStudioService.AreKeyChordsEquivalent(b.KeyBinding, selected.KeyBinding));
     }
 
     private void ToggleIconDropdown() => _showIconDropdown = !_showIconDropdown;

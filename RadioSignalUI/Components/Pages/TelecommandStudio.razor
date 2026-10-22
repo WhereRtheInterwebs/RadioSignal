@@ -132,7 +132,8 @@
     {
         return StudioService.GetAllButtons()
             .Where(b => !string.IsNullOrWhiteSpace(b.KeyBinding))
-            .Select(b => b.KeyBinding!.Trim().ToUpperInvariant())
+            .Select(b => TelecommandStudioService.NormalizeKeyChord(b.KeyBinding))
+            .Where(s => !string.IsNullOrEmpty(s))
             .Distinct()
             .ToArray();
     }

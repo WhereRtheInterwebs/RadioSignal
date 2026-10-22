@@ -26,12 +26,14 @@
             </span>
             <div class="tc-input-box tc-canvas-freq-input-box">
                 <input type="number" step="0.01" class="tc-bare-input font-monospace"
-                       @bind="StudioService.ActiveRemote.DefaultFrequencyMHz"
+                       value="@StudioService.ActiveRemote.DefaultFrequencyMHz.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                       @oninput="HandleRemoteFrequencyInput"
+                       @onchange="HandleRemoteFrequencyChange"
                        title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override Frequency: Forces all buttons to transmit at this frequency" : "Fallback Frequency: Used when an action has no captured frequency")" />
                 <span class="tc-unit-tag font-monospace">MHz</span>
             </div>
             <button type="button" class="btn btn-sm @(StudioService.ActiveRemote.OverrideFrequency ? "btn-warning tc-btn-override" : "btn-outline-secondary tc-btn-fallback")"
-                    @onclick="() => StudioService.ActiveRemote.OverrideFrequency = !StudioService.ActiveRemote.OverrideFrequency"
+                    @onclick="ToggleFrequencyOverride"
                     title="@(StudioService.ActiveRemote.OverrideFrequency ? "Override active: All buttons will transmit at this frequency. Click to switch to Fallback mode." : "Fallback active: Buttons use their captured signal frequency. Click to switch to Override mode.")">
                 <i class="bi @(StudioService.ActiveRemote.OverrideFrequency ? "bi-lock-fill" : "bi-arrow-down-left-square") me-1"></i>
                 @(StudioService.ActiveRemote.OverrideFrequency ? "Override" : "Fallback")
@@ -151,6 +153,30 @@
     private void SetSelectedMode(VirtualRemoteButton btn, TelecommandButtonMode mode)
     {
         btn.Mode = mode;
+        StudioService.NotifyRemoteChanged();
+    }
+
+    private void ToggleFrequencyOverride()
+    {
+        StudioService.ActiveRemote.OverrideFrequency = !StudioService.ActiveRemote.OverrideFrequency;
+        StudioService.NotifyRemoteChanged();
+    }
+
+    private void HandleRemoteFrequencyInput(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var f) && f > 0)
+        {
+            StudioService.ActiveRemote.DefaultFrequencyMHz = f;
+            StudioService.NotifyRemoteChanged();
+        }
+    }
+
+    private void HandleRemoteFrequencyChange(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var f) && f > 0)
+        {
+            StudioService.ActiveRemote.DefaultFrequencyMHz = f;
+        }
         StudioService.NotifyRemoteChanged();
     }
 

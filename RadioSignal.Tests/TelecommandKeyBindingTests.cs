@@ -1,0 +1,197 @@
+using System.Linq;
+using RadioSignalUI.Models;
+using RadioSignalUI.Services;
+using Xunit;
+
+namespace RadioSignal.Tests;
+
+public class TelecommandKeyBindingTests
+{
+    [Theory]
+    [InlineData("w", "W")]
+    [InlineData("1", "1")]
+    [InlineData("Spacebar", "Space")]
+    [InlineData("space", "Space")]
+    [InlineData("Up", "ArrowUp")]
+    [InlineData("↑", "ArrowUp")]
+    [InlineData("down", "ArrowDown")]
+    [InlineData("↓", "ArrowDown")]
+    [InlineData("left", "ArrowLeft")]
+    [InlineData("←", "ArrowLeft")]
+    [InlineData("right", "ArrowRight")]
+    [InlineData("→", "ArrowRight")]
+    [InlineData("enter", "Enter")]
+    [InlineData("esc", "Escape")]
+    public void NormalizeKeyToken_StandardizesTokens(string input, string expected)
+    {
+        var result = TelecommandStudioService.NormalizeKeyToken(input);
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("W+D", "D+W")]
+    [InlineData("D+W", "D+W")]
+    [InlineData("w + d", "D+W")]
+    [InlineData("ArrowUp+ArrowRight", "ArrowRight+ArrowUp")]
+    [InlineData("ArrowRight+ArrowUp", "ArrowRight+ArrowUp")]
+    [InlineData("↑+→", "ArrowRight+ArrowUp")]
+    [InlineData("Ctrl+W+D", "Ctrl+D+W")]
+    [InlineData("D+Ctrl+W", "Ctrl+D+W")]
+    [InlineData("Shift+Ctrl+Enter", "Ctrl+Shift+Enter")]
+    public void NormalizeKeyChord_ProducesCanonicalRepresentation(string input, string expected)
+    {
+        var result = TelecommandStudioService.NormalizeKeyChord(input);
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("W+D", "D+W", true)]
+    [InlineData("w+d", "W+D", true)]
+    [InlineData("ArrowUp+ArrowRight", "ArrowRight+ArrowUp", true)]
+    [InlineData("↑+→", "ArrowRight+ArrowUp", true)]
+    [InlineData("Ctrl+Shift+Enter", "Shift+Ctrl+Enter", true)]
+    [InlineData("W", "W+D", false)]
+    [InlineData("W", "D", false)]
+    [InlineData("W", "w", true)]
+    public void AreKeyChordsEquivalent_CorrectlyComparesChords(string chord1, string chord2, bool expectedEquivalent)
+    {
+        var result = TelecommandStudioService.AreKeyChordsEquivalent(chord1, chord2);
+        Assert.Equal(expectedEquivalent, result);
+    }
+
+    [Theory]
+    [InlineData("W+D", "W + D")]
+    [InlineData("ArrowUp+ArrowRight", "↑ + →")]
+    [InlineData("Ctrl+Enter", "Ctrl + Enter")]
+    [InlineData("Space", "Space")]
+    public void FormatKeyChordForDisplay_FormatsVisualsNicely(string chord, string expectedDisplay)
+    {
+        var result = TelecommandStudioService.FormatKeyChordForDisplay(chord);
+        Assert.Equal(expectedDisplay, result);
+    }
+
+    [Fact]
+    public void MultiKeyBinding_AllowsIndependentForwardAndForwardRightButtons()
+    {
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        
+        var forwardBtn = new VirtualRemoteButton
+        {
+            Id = "btn-fwd",
+            Label = "Forward",
+            KeyBinding = "W"
+        };
+        var forwardRightBtn = new VirtualRemoteButton
+        {
+            Id = "btn-fwd-right",
+            Label = "Forward Right",
+            KeyBinding = "W+D"
+        };
+
+        service.AddButtonToActiveRemote(forwardBtn);
+        service.AddButtonToActiveRemote(forwardRightBtn);
+
+        // Verify both bindings are distinct and non-conflicting
+        Assert.False(TelecommandStudioService.AreKeyChordsEquivalent(forwardBtn.KeyBinding, forwardRightBtn.KeyBinding));
+
+        // Triggering with "W" selects Forward
+        bool triggeredFwd = service.TriggerButtonByKey("W");
+        Assert.True(triggeredFwd);
+        Assert.Equal("btn-fwd", service.SelectedButton?.Id);
+
+        // Triggering with "W+D" (or reversed "D+W") selects Forward Right
+        bool triggeredFwdRight = service.TriggerButtonByKey("D+W");
+        Assert.True(triggeredFwdRight);
+        Assert.Equal("btn-fwd-right", service.SelectedButton?.Id);
+    }
+
+    [Fact]
+    public void MultiKeyBinding_DirectionalArrowsWorkEqually()
+    {
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+
+        var upBtn = new VirtualRemoteButton
+        {
+            Id = "btn-up",
+            Label = "Drive Up",
+            KeyBinding = "ArrowUp"
+        };
+        var upRightBtn = new VirtualRemoteButton
+        {
+            Id = "btn-up-right",
+            Label = "Drive Up Right",
+            KeyBinding = "ArrowUp+ArrowRight"
+        };
+
+        service.AddButtonToActiveRemote(upBtn);
+        service.AddButtonToActiveRemote(upRightBtn);
+
+        // Trigger with symbol "↑"
+        bool triggeredUp = service.TriggerButtonByKey("↑");
+        Assert.True(triggeredUp);
+        Assert.Equal("btn-up", service.SelectedButton?.Id);
+
+        // Trigger with combination "→+↑"
+        bool triggeredUpRight = service.TriggerButtonByKey("→+↑");
+        Assert.True(triggeredUpRight);
+        Assert.Equal("btn-up-right", service.SelectedButton?.Id);
+    }
+
+    [Fact]
+    public void SetButtonKeyBinding_TakesKeyAwayFromPreviousButton()
+    {
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+
+        var buttonA = new VirtualRemoteButton
+        {
+            Id = "btn-a",
+            Label = "Button A",
+            KeyBinding = "W"
+        };
+        var buttonB = new VirtualRemoteButton
+        {
+            Id = "btn-b",
+            Label = "Button B",
+            KeyBinding = null
+        };
+
+        service.AddButtonToActiveRemote(buttonA);
+        service.AddButtonToActiveRemote(buttonB);
+
+        // Assign "W" to Button B
+        service.SetButtonKeyBinding(buttonB, "W");
+
+        // Button B should have "W", and Button A should have its binding taken away (null)
+        Assert.Equal("W", buttonB.KeyBinding);
+        Assert.Null(buttonA.KeyBinding);
+    }
+
+    [Fact]
+    public void SetButtonKeyBinding_TakesMultiKeyChordAwayFromPreviousButton_RegardlessOfOrder()
+    {
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+
+        var buttonA = new VirtualRemoteButton
+        {
+            Id = "btn-a",
+            Label = "Button A",
+            KeyBinding = "W+D"
+        };
+        var buttonB = new VirtualRemoteButton
+        {
+            Id = "btn-b",
+            Label = "Button B",
+            KeyBinding = null
+        };
+
+        service.AddButtonToActiveRemote(buttonA);
+        service.AddButtonToActiveRemote(buttonB);
+
+        // Assign "D+W" to Button B (equivalent to "W+D")
+        service.SetButtonKeyBinding(buttonB, "D+W");
+
+        // Button B should have the chord, Button A should be unassigned
+        Assert.True(TelecommandStudioService.AreKeyChordsEquivalent("W+D", buttonB.KeyBinding));
+        Assert.Null(buttonA.KeyBinding);
+    }
+}

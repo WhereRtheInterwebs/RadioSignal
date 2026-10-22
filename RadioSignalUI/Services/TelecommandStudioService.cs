@@ -770,17 +770,183 @@ public class TelecommandStudioService
 
     public void SetButtonKeyBinding(VirtualRemoteButton button, string? keyBinding)
     {
-        button.KeyBinding = string.IsNullOrWhiteSpace(keyBinding) ? null : keyBinding.Trim();
+        var normalized = string.IsNullOrWhiteSpace(keyBinding) ? null : NormalizeKeyChord(keyBinding);
+
+        if (!string.IsNullOrEmpty(normalized))
+        {
+            // If another button already has this key binding, take it away from what it is already assigned to
+            var existingButtons = GetAllButtons()
+                .Where(b => b.Id != button.Id && !string.IsNullOrWhiteSpace(b.KeyBinding) && AreKeyChordsEquivalent(b.KeyBinding, normalized))
+                .ToList();
+
+            foreach (var other in existingButtons)
+            {
+                other.KeyBinding = null;
+                ShowToast($"Reassigned [{FormatKeyChordForDisplay(normalized)}] from '{other.Label}' to '{button.Label}'.");
+            }
+        }
+
+        button.KeyBinding = normalized;
         OnActiveRemoteChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Normalizes a single key token (e.g., arrow aliases, space, single-letter casing).
+    /// </summary>
+    public static string NormalizeKeyToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return string.Empty;
+        token = token.Trim();
+
+        if (string.Equals(token, "Spacebar", StringComparison.OrdinalIgnoreCase) ||
+            token == " " ||
+            string.Equals(token, "Space", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Space";
+        }
+        if (string.Equals(token, "ArrowUp", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(token, "Up", StringComparison.OrdinalIgnoreCase) ||
+            token == "↑")
+        {
+            return "ArrowUp";
+        }
+        if (string.Equals(token, "ArrowDown", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(token, "Down", StringComparison.OrdinalIgnoreCase) ||
+            token == "↓")
+        {
+            return "ArrowDown";
+        }
+        if (string.Equals(token, "ArrowLeft", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(token, "Left", StringComparison.OrdinalIgnoreCase) ||
+            token == "←")
+        {
+            return "ArrowLeft";
+        }
+        if (string.Equals(token, "ArrowRight", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(token, "Right", StringComparison.OrdinalIgnoreCase) ||
+            token == "→")
+        {
+            return "ArrowRight";
+        }
+        if (string.Equals(token, "Enter", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(token, "Return", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Enter";
+        }
+        if (string.Equals(token, "Escape", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(token, "Esc", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Escape";
+        }
+        if (string.Equals(token, "Tab", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Tab";
+        }
+        if (token.Length == 1)
+        {
+            return token.ToUpperInvariant();
+        }
+
+        return char.ToUpperInvariant(token[0]) + token[1..];
+    }
+
+    /// <summary>
+    /// Normalizes a key chord string into a canonical representation so that
+    /// chords with different orderings (e.g. "W+D" vs "D+W") or casing match.
+    /// Modifiers (Ctrl, Alt, Shift) come first in fixed order, followed by alphabetically sorted keys.
+    /// </summary>
+    public static string NormalizeKeyChord(string? chord)
+    {
+        if (string.IsNullOrWhiteSpace(chord)) return string.Empty;
+
+        var tokens = chord.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        bool hasCtrl = false;
+        bool hasAlt = false;
+        bool hasShift = false;
+        var nonModifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawToken in tokens)
+        {
+            var token = rawToken.Trim();
+            if (string.Equals(token, "Ctrl", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "Control", StringComparison.OrdinalIgnoreCase))
+            {
+                hasCtrl = true;
+            }
+            else if (string.Equals(token, "Alt", StringComparison.OrdinalIgnoreCase))
+            {
+                hasAlt = true;
+            }
+            else if (string.Equals(token, "Shift", StringComparison.OrdinalIgnoreCase))
+            {
+                hasShift = true;
+            }
+            else
+            {
+                var norm = NormalizeKeyToken(token);
+                if (!string.IsNullOrEmpty(norm))
+                {
+                    nonModifiers.Add(norm);
+                }
+            }
+        }
+
+        var result = new List<string>(4);
+        if (hasCtrl) result.Add("Ctrl");
+        if (hasAlt) result.Add("Alt");
+        if (hasShift) result.Add("Shift");
+
+        var sortedKeys = nonModifiers.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+        result.AddRange(sortedKeys);
+
+        return string.Join("+", result);
+    }
+
+    /// <summary>
+    /// Checks whether two key chord strings represent the exact same combination of keys.
+    /// </summary>
+    public static bool AreKeyChordsEquivalent(string? chord1, string? chord2)
+    {
+        if (string.IsNullOrWhiteSpace(chord1) && string.IsNullOrWhiteSpace(chord2)) return true;
+        if (string.IsNullOrWhiteSpace(chord1) || string.IsNullOrWhiteSpace(chord2)) return false;
+
+        return string.Equals(NormalizeKeyChord(chord1), NormalizeKeyChord(chord2), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Formats a key chord for clear visual presentation (e.g. replaces ArrowUp with ↑, spaces out '+').
+    /// </summary>
+    public static string FormatKeyChordForDisplay(string? chord)
+    {
+        if (string.IsNullOrWhiteSpace(chord)) return string.Empty;
+
+        var tokens = chord.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var formattedTokens = tokens.Select(t =>
+        {
+            var norm = NormalizeKeyToken(t);
+            return norm switch
+            {
+                "ArrowUp" => "↑",
+                "ArrowDown" => "↓",
+                "ArrowLeft" => "←",
+                "ArrowRight" => "→",
+                _ => norm
+            };
+        });
+
+        return string.Join(" + ", formattedTokens);
     }
 
     public bool TriggerButtonByKey(string key)
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
 
-        var cleanKey = key.Trim();
+        var normalizedTarget = NormalizeKeyChord(key);
+        if (string.IsNullOrEmpty(normalizedTarget)) return false;
+
         var btn = GetAllButtons().FirstOrDefault(b =>
-            string.Equals(b.KeyBinding, cleanKey, StringComparison.OrdinalIgnoreCase));
+            !string.IsNullOrWhiteSpace(b.KeyBinding) &&
+            AreKeyChordsEquivalent(b.KeyBinding, normalizedTarget));
 
         if (btn != null)
         {
@@ -811,9 +977,9 @@ public class TelecommandStudioService
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
 
-        var cleanKey = key.Trim();
         var btn = GetAllButtons().FirstOrDefault(b =>
-            string.Equals(b.KeyBinding, cleanKey, StringComparison.OrdinalIgnoreCase));
+            !string.IsNullOrWhiteSpace(b.KeyBinding) &&
+            AreKeyChordsEquivalent(b.KeyBinding, key));
 
         if (btn != null)
         {

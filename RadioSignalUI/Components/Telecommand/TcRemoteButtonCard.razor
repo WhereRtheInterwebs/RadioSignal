@@ -26,12 +26,6 @@
         <i class="bi bi-grip-vertical text-muted tc-card-drag-handle" title="Drag to reorder button"></i>
         <i class="bi @Button.Icon tc-btn-icon" style="color: @Button.ColorAccent;"></i>
         <span class="tc-btn-label text-truncate" title="@Button.Label">@Button.Label</span>
-        @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
-        {
-            <span class="tc-card-keybind-badge" title="Keyboard shortcut: @Button.KeyBinding">
-                <kbd>@Button.KeyBinding</kbd>
-            </span>
-        }
         @if (Button.Mode == TelecommandButtonMode.ClickAndHold)
         {
             <span class="tc-card-mode-badge tc-mode-badge-hold" title="Mode: Click & Hold (Transmits while held down)">
@@ -107,7 +101,7 @@
                     style="border-color: @(isTransmitting ? "#ef4444" : Button.ColorAccent); color: @(isTransmitting ? "#ef4444" : Button.ColorAccent);"
                     @onclick:stopPropagation="true"
                     @onclick="HandleToggle"
-                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (isTransmitting ? "Click to stop continuous streaming" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Click to start continuous streaming" : $"Toggle Streaming [{Button.KeyBinding}]")))">
+                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (isTransmitting ? "Click to stop continuous streaming" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Click to start continuous streaming" : $"Toggle Streaming [{TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)}]")))">
                 @if (isTransmitting)
                 {
                     <span class="spinner-grow spinner-grow-sm me-1 text-danger" role="status" aria-hidden="true"></span>
@@ -115,11 +109,15 @@
                 }
                 else
                 {
-                    <i class="bi bi-toggle2-on me-1"></i>
-                    <span>Toggle Stream</span>
+                    <span class="tc-transmit-btn-main">
+                        <i class="bi bi-toggle2-on me-1"></i>
+                        <span>Toggle Stream</span>
+                    </span>
                     @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
                     {
-                        <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                        <kbd class="tc-transmit-kbd" title="Shortcut key: @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)">
+                            @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
+                        </kbd>
                     }
                 }
             </button>
@@ -134,7 +132,7 @@
                     @onpointerup="HandlePointerUp"
                     @onpointerleave="HandlePointerUp"
                     @onpointercancel="HandlePointerUp"
-                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Press and hold to stream continuously" : $"Hold to Stream [{Button.KeyBinding}]"))">
+                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Press and hold to stream continuously" : $"Hold to Stream [{TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)}]"))">
                 @if (isTransmitting)
                 {
                     <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
@@ -142,11 +140,15 @@
                 }
                 else
                 {
-                    <i class="bi bi-hand-index-thumb me-1"></i>
-                    <span>Hold to Stream</span>
+                    <span class="tc-transmit-btn-main">
+                        <i class="bi bi-hand-index-thumb me-1"></i>
+                        <span>Hold to Stream</span>
+                    </span>
                     @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
                     {
-                        <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                        <kbd class="tc-transmit-kbd" title="Shortcut key: @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)">
+                            @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
+                        </kbd>
                     }
                 }
             </button>
@@ -158,7 +160,7 @@
                     disabled="@isTransmitting"
                     @onclick:stopPropagation="true"
                     @onclick="HandleTransmit"
-                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Transmit Burst" : $"Transmit Burst [{Button.KeyBinding}]"))">
+                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Transmit Burst" : $"Transmit Burst [{TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)}]"))">
                 @if (isTransmitting)
                 {
                     <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
@@ -166,11 +168,15 @@
                 }
                 else
                 {
-                    <i class="bi bi-send-fill me-1"></i>
-                    <span>Transmit Burst</span>
+                    <span class="tc-transmit-btn-main">
+                        <i class="bi bi-send-fill me-1"></i>
+                        <span>Transmit Burst</span>
+                    </span>
                     @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
                     {
-                        <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                        <kbd class="tc-transmit-kbd" title="Shortcut key: @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)">
+                            @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
+                        </kbd>
                     }
                 }
             </button>
