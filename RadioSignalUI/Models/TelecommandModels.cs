@@ -9,6 +9,13 @@ public enum RemoteActionType
     DelayPause
 }
 
+public enum TelecommandButtonMode
+{
+    Click = 0,
+    ClickAndHold = 1,
+    ClickAndToggle = 2
+}
+
 public class RemoteActionBlock
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -41,7 +48,15 @@ public class VirtualRemoteButton
     public string Label { get; set; } = "New Button";
     public string Icon { get; set; } = "bi-broadcast";
     public string ColorAccent { get; set; } = "#38bdf8"; // Sky Blue
-    public bool HoldToStream { get; set; } = false;
+    public TelecommandButtonMode Mode { get; set; } = TelecommandButtonMode.Click;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HoldToStream
+    {
+        get => Mode == TelecommandButtonMode.ClickAndHold;
+        set => Mode = value ? TelecommandButtonMode.ClickAndHold : (Mode == TelecommandButtonMode.ClickAndHold ? TelecommandButtonMode.Click : Mode);
+    }
+
     public string? KeyBinding { get; set; } // Keyboard shortcut key or combo (e.g., "1", "Space", "Ctrl+Enter")
 
     public List<RemoteActionBlock> Actions { get; set; } = new();

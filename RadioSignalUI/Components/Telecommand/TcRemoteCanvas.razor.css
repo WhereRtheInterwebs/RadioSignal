@@ -122,6 +122,57 @@
     background: #1e293b;
 }
 
+.tc-canvas-btn-mode-box {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    background: rgba(15, 23, 42, 0.6);
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 2px 4px;
+    gap: 2px;
+}
+
+.tc-canvas-mode-label {
+    font-size: 0.75rem;
+    color: #94a3b8;
+    margin-right: 2px;
+}
+
+.tc-canvas-mode-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    background: #090d14;
+    border-radius: 4px;
+    padding: 1px;
+    gap: 1px;
+}
+
+.tc-c-mode-btn {
+    flex: 1 0 auto;
+    min-width: max-content;
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    padding: 0.15rem 0.4rem;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.tc-c-mode-btn:hover {
+    color: #f1f5f9;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.tc-c-mode-btn.active {
+    background: #0284c7;
+    color: #ffffff;
+    font-weight: 600;
+}
+
 .tc-canvas-stage {
     flex: 1 1 auto;
     overflow-y: auto;

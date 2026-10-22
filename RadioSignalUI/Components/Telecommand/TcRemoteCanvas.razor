@@ -38,6 +38,37 @@
             </button>
         </div>
 
+        <!-- Selected Button Quick Mode Toggle -->
+        @if (StudioService.SelectedButton != null)
+        {
+            var selBtn = StudioService.SelectedButton;
+            <div class="tc-canvas-btn-mode-box d-none d-md-flex" title="Button Mode for '@selBtn.Label'">
+                <span class="tc-canvas-mode-label text-truncate" style="max-width: 80px;">
+                    <i class="bi @selBtn.Icon me-1" style="color: @selBtn.ColorAccent;"></i>@selBtn.Label:
+                </span>
+                <div class="tc-canvas-mode-group">
+                    <button type="button"
+                            class="tc-c-mode-btn @(selBtn.Mode == TelecommandButtonMode.Click ? "active" : "")"
+                            @onclick="() => SetSelectedMode(selBtn, TelecommandButtonMode.Click)"
+                            title="Click: Single burst sequence">
+                        Click
+                    </button>
+                    <button type="button"
+                            class="tc-c-mode-btn @(selBtn.Mode == TelecommandButtonMode.ClickAndHold ? "active" : "")"
+                            @onclick="() => SetSelectedMode(selBtn, TelecommandButtonMode.ClickAndHold)"
+                            title="Hold: Transmit continuously while held down">
+                        Hold
+                    </button>
+                    <button type="button"
+                            class="tc-c-mode-btn @(selBtn.Mode == TelecommandButtonMode.ClickAndToggle ? "active" : "")"
+                            @onclick="() => SetSelectedMode(selBtn, TelecommandButtonMode.ClickAndToggle)"
+                            title="Toggle: Click once to stream, click again to stop">
+                        Toggle
+                    </button>
+                </div>
+            </div>
+        }
+
         <div class="d-flex align-items-center gap-2">
             <button class="btn btn-sm btn-outline-info" @onclick="AddNewGroupManual" title="Add a new button group">
                 <i class="bi bi-collection me-1"></i>Add Group
@@ -116,6 +147,12 @@
     }
 
     private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
+    private void SetSelectedMode(VirtualRemoteButton btn, TelecommandButtonMode mode)
+    {
+        btn.Mode = mode;
+        StudioService.NotifyRemoteChanged();
+    }
 
     private void HandleDragOver() { }
 

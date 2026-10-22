@@ -32,6 +32,18 @@
                 <kbd>@Button.KeyBinding</kbd>
             </span>
         }
+        @if (Button.Mode == TelecommandButtonMode.ClickAndHold)
+        {
+            <span class="tc-card-mode-badge tc-mode-badge-hold" title="Mode: Click & Hold (Transmits while held down)">
+                <i class="bi bi-hand-index-thumb"></i>Hold
+            </span>
+        }
+        else if (Button.Mode == TelecommandButtonMode.ClickAndToggle)
+        {
+            <span class="tc-card-mode-badge tc-mode-badge-toggle" title="Mode: Click & Toggle (Click to start/stop stream)">
+                <i class="bi bi-toggle2-on"></i>Toggle
+            </span>
+        }
         @if (hasMissingFile)
         {
             <span class="badge bg-danger tc-badge-missing ms-auto"
@@ -89,27 +101,80 @@
 
     <!-- Transmit Trigger Button -->
     <div class="tc-card-footer">
-        <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "") @(hasMissingFile ? "tc-transmit-btn-missing" : "")"
-                style="border-color: @Button.ColorAccent; color: @Button.ColorAccent;"
-                disabled="@isTransmitting"
-                @onclick:stopPropagation="true"
-                @onclick="HandleTransmit"
-                title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Transmit Burst" : $"Transmit Burst [{Button.KeyBinding}]"))">
-            @if (isTransmitting)
-            {
-                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
-                <span class="tc-tx-step-text">@StudioService.ActiveStepProgress</span>
-            }
-            else
-            {
-                <i class="bi bi-send-fill me-1"></i>
-                <span>Transmit Burst</span>
-                @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
+        @if (Button.Mode == TelecommandButtonMode.ClickAndToggle)
+        {
+            <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active tc-tx-toggled-on" : "") @(hasMissingFile ? "tc-transmit-btn-missing" : "")"
+                    style="border-color: @(isTransmitting ? "#ef4444" : Button.ColorAccent); color: @(isTransmitting ? "#ef4444" : Button.ColorAccent);"
+                    @onclick:stopPropagation="true"
+                    @onclick="HandleToggle"
+                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (isTransmitting ? "Click to stop continuous streaming" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Click to start continuous streaming" : $"Toggle Streaming [{Button.KeyBinding}]")))">
+                @if (isTransmitting)
                 {
-                    <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                    <span class="spinner-grow spinner-grow-sm me-1 text-danger" role="status" aria-hidden="true"></span>
+                    <span class="tc-tx-step-text">Stop Stream</span>
                 }
-            }
-        </button>
+                else
+                {
+                    <i class="bi bi-toggle2-on me-1"></i>
+                    <span>Toggle Stream</span>
+                    @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
+                    {
+                        <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                    }
+                }
+            </button>
+        }
+        else if (Button.Mode == TelecommandButtonMode.ClickAndHold)
+        {
+            <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active tc-tx-holding" : "") @(hasMissingFile ? "tc-transmit-btn-missing" : "")"
+                    style="border-color: @Button.ColorAccent; color: @Button.ColorAccent;"
+                    @onclick:stopPropagation="true"
+                    @onpointerdown="HandlePointerDown"
+                    @onpointerdown:stopPropagation="true"
+                    @onpointerup="HandlePointerUp"
+                    @onpointerleave="HandlePointerUp"
+                    @onpointercancel="HandlePointerUp"
+                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Press and hold to stream continuously" : $"Hold to Stream [{Button.KeyBinding}]"))">
+                @if (isTransmitting)
+                {
+                    <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                    <span class="tc-tx-step-text">Streaming...</span>
+                }
+                else
+                {
+                    <i class="bi bi-hand-index-thumb me-1"></i>
+                    <span>Hold to Stream</span>
+                    @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
+                    {
+                        <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                    }
+                }
+            </button>
+        }
+        else
+        {
+            <button class="btn tc-transmit-btn w-100 @(isTransmitting ? "active" : "") @(hasMissingFile ? "tc-transmit-btn-missing" : "")"
+                    style="border-color: @Button.ColorAccent; color: @Button.ColorAccent;"
+                    disabled="@isTransmitting"
+                    @onclick:stopPropagation="true"
+                    @onclick="HandleTransmit"
+                    title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (string.IsNullOrWhiteSpace(Button.KeyBinding) ? "Transmit Burst" : $"Transmit Burst [{Button.KeyBinding}]"))">
+                @if (isTransmitting)
+                {
+                    <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                    <span class="tc-tx-step-text">@StudioService.ActiveStepProgress</span>
+                }
+                else
+                {
+                    <i class="bi bi-send-fill me-1"></i>
+                    <span>Transmit Burst</span>
+                    @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
+                    {
+                        <span class="tc-transmit-key-hint">[@Button.KeyBinding]</span>
+                    }
+                }
+            </button>
+        }
     </div>
 </div>
 
@@ -167,7 +232,35 @@
         }
         else
         {
-            await StudioService.TriggerButtonTransmitAsync(Button);
+            await StudioService.TriggerButtonAsync(Button);
+        }
+    }
+
+    private async Task HandleToggle()
+    {
+        if (StudioService.ActiveContinuousButtonId == Button.Id)
+        {
+            StudioService.StopContinuousTransmission();
+        }
+        else
+        {
+            await StudioService.ToggleTransmissionAsync(Button);
+        }
+    }
+
+    private async Task HandlePointerDown(PointerEventArgs e)
+    {
+        if (Button.Mode == TelecommandButtonMode.ClickAndHold)
+        {
+            await StudioService.StartHoldTransmissionAsync(Button);
+        }
+    }
+
+    private void HandlePointerUp(PointerEventArgs e)
+    {
+        if (Button.Mode == TelecommandButtonMode.ClickAndHold && StudioService.ActiveContinuousButtonId == Button.Id)
+        {
+            StudioService.StopContinuousTransmission();
         }
     }
 

@@ -208,3 +208,49 @@
     font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-weight: 600;
 }
+
+.tc-card-mode-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    font-size: 0.65rem;
+    font-weight: 600;
+    padding: 0.1rem 0.35rem;
+    border-radius: 3px;
+    letter-spacing: 0.02em;
+    user-select: none;
+}
+
+.tc-mode-badge-hold {
+    background: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+}
+
+.tc-mode-badge-toggle {
+    background: rgba(14, 165, 233, 0.15);
+    border: 1px solid rgba(14, 165, 233, 0.4);
+    color: #38bdf8;
+}
+
+.tc-transmit-btn.tc-tx-toggled-on {
+    background: rgba(239, 68, 68, 0.2) !important;
+    border-color: #ef4444 !important;
+    color: #ef4444 !important;
+    animation: togglePulse 1.2s infinite alternate;
+}
+
+.tc-transmit-btn.tc-tx-holding {
+    background: rgba(245, 158, 11, 0.25) !important;
+    border-color: #f59e0b !important;
+    color: #fbbf24 !important;
+}
+
+@keyframes togglePulse {
+    from {
+        box-shadow: 0 0 4px rgba(239, 68, 68, 0.4);
+    }
+    to {
+        box-shadow: 0 0 14px rgba(239, 68, 68, 0.85);
+    }
+}

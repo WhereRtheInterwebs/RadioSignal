@@ -177,6 +177,48 @@
                     </div>
                 </div>
 
+                <!-- Button Mode Toggle -->
+                <div class="tc-form-section">
+                    <label class="form-label tc-form-label mb-1">
+                        <i class="bi bi-toggles me-1 text-info"></i>Button Mode
+                    </label>
+                    <div class="tc-mode-toggle-group" role="group" aria-label="Button Mode">
+                        <button type="button"
+                                class="tc-mode-btn @(selected.Mode == TelecommandButtonMode.Click ? "active" : "")"
+                                @onclick="() => SetButtonMode(selected, TelecommandButtonMode.Click)"
+                                title="Click: Transmit action sequence once per click or key press">
+                            <i class="bi bi-cursor me-1"></i>Click
+                        </button>
+                        <button type="button"
+                                class="tc-mode-btn @(selected.Mode == TelecommandButtonMode.ClickAndHold ? "active" : "")"
+                                @onclick="() => SetButtonMode(selected, TelecommandButtonMode.ClickAndHold)"
+                                title="Click & Hold: Transmit continuously while holding button or shortcut down">
+                            <i class="bi bi-hand-index-thumb me-1"></i>Click &amp; Hold
+                        </button>
+                        <button type="button"
+                                class="tc-mode-btn @(selected.Mode == TelecommandButtonMode.ClickAndToggle ? "active" : "")"
+                                @onclick="() => SetButtonMode(selected, TelecommandButtonMode.ClickAndToggle)"
+                                title="Click & Toggle: Click once to stream continuously, click again to stop">
+                            <i class="bi bi-toggle2-on me-1"></i>Click &amp; Toggle
+                        </button>
+                    </div>
+
+                    <div class="tc-mode-description">
+                        @if (selected.Mode == TelecommandButtonMode.Click)
+                        {
+                            <span class="text-muted"><i class="bi bi-info-circle me-1"></i>Standard single burst sequence execution per click.</span>
+                        }
+                        else if (selected.Mode == TelecommandButtonMode.ClickAndHold)
+                        {
+                            <span class="text-warning"><i class="bi bi-broadcast me-1"></i>Continuous transmission loops while pressed/held down.</span>
+                        }
+                        else
+                        {
+                            <span class="text-info"><i class="bi bi-repeat me-1"></i>Latched mode: click once to start streaming, click again to stop.</span>
+                        }
+                    </div>
+                </div>
+
                 <hr class="tc-divider" />
 
                 <!-- Action Sequence Pipeline (Draggable to Reorder) -->
@@ -321,8 +363,20 @@
 
                 <!-- Quick Test Burst for Selected Button -->
                 <div class="tc-test-section">
-                    <button class="btn btn-info w-100" @onclick="TriggerTransmit">
-                        <i class="bi bi-lightning-charge-fill me-1"></i>Test Selected Button
+                    @{
+                        bool isThisTransmitting = StudioService.TransmittingButtonId == selected.Id;
+                    }
+                    <button class="btn @(isThisTransmitting ? "btn-warning" : "btn-info") w-100" @onclick="TriggerTransmit">
+                        @if (isThisTransmitting)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                            <span>Stop / Transmitting...</span>
+                        }
+                        else
+                        {
+                            <i class="bi bi-lightning-charge-fill me-1"></i>
+                            <span>Test Selected Button</span>
+                        }
                     </button>
                 </div>
             </div>
@@ -523,16 +577,29 @@
         }
     }
 
+    private void SetButtonMode(VirtualRemoteButton button, TelecommandButtonMode mode)
+    {
+        button.Mode = mode;
+        StudioService.NotifyRemoteChanged();
+    }
+
     private async Task TriggerTransmit()
     {
         if (StudioService.SelectedButton == null) return;
+
+        if (StudioService.ActiveContinuousButtonId == StudioService.SelectedButton.Id)
+        {
+            StudioService.StopContinuousTransmission();
+            return;
+        }
+
         if (OnTransmit.HasDelegate)
         {
             await OnTransmit.InvokeAsync(StudioService.SelectedButton);
         }
         else
         {
-            await StudioService.TriggerButtonTransmitAsync(StudioService.SelectedButton);
+            await StudioService.TriggerButtonAsync(StudioService.SelectedButton);
         }
     }
 

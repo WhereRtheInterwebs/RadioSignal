@@ -342,7 +342,27 @@
                 }
             }
 
+            function onKeyUp(e) {
+                if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+                    return;
+                }
+
+                const formattedKey = window.telecommandStudio.formatKeyEvent(e);
+                if (!formattedKey) return;
+
+                const upperKey = formattedKey.toUpperCase();
+
+                if (boundKeysSet && boundKeysSet.has(upperKey)) {
+                    try {
+                        dotNetHelper.invokeMethodAsync('HandleBoundKeyReleased', formattedKey);
+                    } catch (err) {
+                        console.warn('[TelecommandStudio] Error in HandleBoundKeyReleased:', err);
+                    }
+                }
+            }
+
             window.addEventListener('keydown', onKeyDown, true);
+            window.addEventListener('keyup', onKeyUp, true);
 
             return {
                 setBoundKeys: function (keys) {
@@ -351,6 +371,7 @@
                 },
                 dispose: function () {
                     window.removeEventListener('keydown', onKeyDown, true);
+                    window.removeEventListener('keyup', onKeyUp, true);
                     if (window.telecommandStudio._dotNetHelper === dotNetHelper) {
                         window.telecommandStudio._dotNetHelper = null;
                         window.telecommandStudio._currentBoundKeysSet = null;

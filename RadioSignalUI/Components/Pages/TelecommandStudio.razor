@@ -121,6 +121,13 @@
         return Task.CompletedTask;
     }
 
+    [JSInvokable]
+    public Task HandleBoundKeyReleased(string key)
+    {
+        StudioService.ReleaseButtonByKey(key);
+        return Task.CompletedTask;
+    }
+
     private string[] GetBoundKeyList()
     {
         return StudioService.GetAllButtons()

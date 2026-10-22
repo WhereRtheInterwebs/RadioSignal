@@ -31,6 +31,11 @@ public class TelecommandStudioService
     public string? TransmittingButtonId { get; private set; }
     public string ActiveStepProgress { get; private set; } = string.Empty;
 
+    private CancellationTokenSource? _continuousTxCts;
+    public string? ActiveContinuousButtonId { get; private set; }
+    public bool IsContinuousTransmitting => _continuousTxCts != null;
+    public bool IsButtonToggledOn(VirtualRemoteButton button) => ActiveContinuousButtonId == button.Id && button.Mode == TelecommandButtonMode.ClickAndToggle;
+
     public List<DragTransferPayload> AvailableSignals { get; } = new();
 
     public int TotalButtonCount => ActiveRemote.Buttons.Count + ActiveRemote.Groups.Sum(g => g.Buttons.Count);
@@ -271,6 +276,160 @@ public class TelecommandStudioService
             ActiveStepProgress = string.Empty;
             OnTransmissionStateChanged?.Invoke();
         }
+    }
+
+    public async Task TriggerButtonAsync(VirtualRemoteButton button)
+    {
+        switch (button.Mode)
+        {
+            case TelecommandButtonMode.ClickAndToggle:
+                await ToggleTransmissionAsync(button);
+                break;
+            case TelecommandButtonMode.ClickAndHold:
+            case TelecommandButtonMode.Click:
+            default:
+                await TriggerButtonTransmitAsync(button);
+                break;
+        }
+    }
+
+    public void StopContinuousTransmission()
+    {
+        if (_continuousTxCts != null)
+        {
+            try
+            {
+                _continuousTxCts.Cancel();
+            }
+            catch { }
+        }
+    }
+
+    public Task StartHoldTransmissionAsync(VirtualRemoteButton button)
+    {
+        if (TransmittingButtonId != null)
+        {
+            if (ActiveContinuousButtonId == button.Id) return Task.CompletedTask;
+            StopContinuousTransmission();
+        }
+
+        var cts = new CancellationTokenSource();
+        _continuousTxCts = cts;
+        ActiveContinuousButtonId = button.Id;
+        TransmittingButtonId = button.Id;
+        ActiveStepProgress = "Streaming (Hold)...";
+        OnTransmissionStateChanged?.Invoke();
+
+        _ = Task.Run(async () =>
+        {
+            int pass = 1;
+            try
+            {
+                while (!cts.Token.IsCancellationRequested)
+                {
+                    await ExecuteButtonSequenceAsync(
+                        ActiveRemote,
+                        button,
+                        progressText =>
+                        {
+                            ActiveStepProgress = $"{progressText} (Hold, pass #{pass})";
+                            OnTransmissionStateChanged?.Invoke();
+                        },
+                        cts.Token);
+
+                    pass++;
+                    if (cts.Token.IsCancellationRequested) break;
+                    await Task.Delay(25, cts.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[TelecommandStudio] Hold stream error: {ex.Message}");
+            }
+            finally
+            {
+                if (_continuousTxCts == cts)
+                {
+                    _continuousTxCts = null;
+                    ActiveContinuousButtonId = null;
+                    TransmittingButtonId = null;
+                    ActiveStepProgress = string.Empty;
+                    OnTransmissionStateChanged?.Invoke();
+                }
+                cts.Dispose();
+            }
+        });
+
+        return Task.CompletedTask;
+    }
+
+    public Task ToggleTransmissionAsync(VirtualRemoteButton button)
+    {
+        if (ActiveContinuousButtonId == button.Id)
+        {
+            StopContinuousTransmission();
+            return Task.CompletedTask;
+        }
+
+        if (_continuousTxCts != null)
+        {
+            StopContinuousTransmission();
+        }
+        else if (TransmittingButtonId != null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var cts = new CancellationTokenSource();
+        _continuousTxCts = cts;
+        ActiveContinuousButtonId = button.Id;
+        TransmittingButtonId = button.Id;
+        ActiveStepProgress = "Streaming (Toggle ON)...";
+        OnTransmissionStateChanged?.Invoke();
+
+        _ = Task.Run(async () =>
+        {
+            int pass = 1;
+            try
+            {
+                while (!cts.Token.IsCancellationRequested)
+                {
+                    await ExecuteButtonSequenceAsync(
+                        ActiveRemote,
+                        button,
+                        progressText =>
+                        {
+                            ActiveStepProgress = $"{progressText} (Toggle ON, pass #{pass})";
+                            OnTransmissionStateChanged?.Invoke();
+                        },
+                        cts.Token);
+
+                    pass++;
+                    if (cts.Token.IsCancellationRequested) break;
+                    await Task.Delay(25, cts.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[TelecommandStudio] Toggle stream error: {ex.Message}");
+            }
+            finally
+            {
+                if (_continuousTxCts == cts)
+                {
+                    _continuousTxCts = null;
+                    ActiveContinuousButtonId = null;
+                    TransmittingButtonId = null;
+                    ActiveStepProgress = string.Empty;
+                    OnTransmissionStateChanged?.Invoke();
+                }
+                cts.Dispose();
+            }
+        });
+
+        return Task.CompletedTask;
     }
 
     public async Task QuickTestSignalAsync(DragTransferPayload sig)
@@ -580,6 +739,7 @@ public class TelecommandStudioService
 
     public void SetActiveRemote(VirtualRemote remote)
     {
+        StopContinuousTransmission();
         ActiveRemote = remote;
         ValidateRemoteCaptureFiles(ActiveRemote);
         SelectedButton = GetAllButtons().FirstOrDefault();
@@ -593,6 +753,7 @@ public class TelecommandStudioService
 
     public void ClearRemoteButtons()
     {
+        StopContinuousTransmission();
         ActiveRemote.Buttons.Clear();
         ActiveRemote.Groups.Clear();
         SelectedButton = null;
@@ -624,11 +785,43 @@ public class TelecommandStudioService
         if (btn != null)
         {
             SelectButton(btn);
-            if (TransmittingButtonId == null)
+
+            if (btn.Mode == TelecommandButtonMode.ClickAndToggle)
             {
-                _ = InvokeButtonTransmitSafeAsync(btn);
+                _ = ToggleTransmissionAsync(btn);
+            }
+            else if (btn.Mode == TelecommandButtonMode.ClickAndHold)
+            {
+                _ = StartHoldTransmissionAsync(btn);
+            }
+            else
+            {
+                if (TransmittingButtonId == null)
+                {
+                    _ = InvokeButtonTransmitSafeAsync(btn);
+                }
             }
             return true;
+        }
+
+        return false;
+    }
+
+    public bool ReleaseButtonByKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+
+        var cleanKey = key.Trim();
+        var btn = GetAllButtons().FirstOrDefault(b =>
+            string.Equals(b.KeyBinding, cleanKey, StringComparison.OrdinalIgnoreCase));
+
+        if (btn != null)
+        {
+            if (btn.Mode == TelecommandButtonMode.ClickAndHold && ActiveContinuousButtonId == btn.Id)
+            {
+                StopContinuousTransmission();
+                return true;
+            }
         }
 
         return false;
@@ -686,6 +879,11 @@ public class TelecommandStudioService
 
     public void RemoveButtonFromActiveRemote(VirtualRemoteButton button)
     {
+        if (ActiveContinuousButtonId == button.Id || TransmittingButtonId == button.Id)
+        {
+            StopContinuousTransmission();
+        }
+
         var targetBtn = ActiveRemote.Buttons.FirstOrDefault(b => b == button || b.Id == button.Id);
         if (targetBtn != null)
         {
