@@ -448,8 +448,9 @@ public class TelecommandStudioService
                     FrequencyMHz: freq,
                     isFsk: sig.IsFsk,
                     fskDeviationKHz: sig.FskDeviationKHz,
-                    repeats: 5,
-                    interBurstGapMs: 25);
+                    repeats: sig.DefaultRepeats > 0 ? sig.DefaultRepeats : 10,
+                    interBurstGapMs: 0,
+                    enableAmp: ActiveRemote.EnableAmp);
 
             AddLogEntry(new TxLogEntry
             {
@@ -1178,7 +1179,8 @@ public class TelecommandStudioService
                             isFsk: action.IsFsk,
                             fskDeviationKHz: action.FskDeviationKHz,
                             repeats: action.RepeatCount,
-                            interBurstGapMs: action.InterBurstGapMs);
+                            interBurstGapMs: action.InterBurstGapMs,
+                            enableAmp: remote.EnableAmp);
 
                     totalBurstsFired += action.RepeatCount;
                 }

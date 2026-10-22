@@ -228,13 +228,22 @@ namespace RadioSignal.Dsp
                 // Re-enforce carrier gate after glitch suppression so silence is always LOW
                 int firstHighIdx = -1;
                 int lastHighIdx = -1;
+                int firstCarrierIdx = -1;
+                int lastCarrierIdx = -1;
                 int highPulseCount = 0;
                 bool prevHigh = false;
 
                 for (int i = 0; i < n; i++)
                 {
-                    if (!carrierGate[i])
+                    if (carrierGate[i])
+                    {
+                        if (firstCarrierIdx < 0) firstCarrierIdx = i;
+                        lastCarrierIdx = i;
+                    }
+                    else
+                    {
                         digitalState[i] = false;
+                    }
 
                     bool isH = digitalState[i];
                     if (isH)
@@ -253,9 +262,23 @@ namespace RadioSignal.Dsp
                                              firstHighIdx >= 0 &&
                                              (lastHighIdx - firstHighIdx) >= minGlitchSamples * 3;
 
-                var pulses = (firstHighIdx >= 0 && highPulseCount >= 4)
-                    ? EnvelopeSlicer.ExtractPulses(digitalState.AsSpan(0, n), 0, n - 1, effectiveSampleRateHz)
+                int pulseStartIdx = (firstCarrierIdx >= 0) ? firstCarrierIdx : 0;
+                int pulseEndIdx = (lastCarrierIdx >= 0) ? lastCarrierIdx : n - 1;
+
+                var rawPulses = (firstHighIdx >= 0 && highPulseCount >= 4)
+                    ? EnvelopeSlicer.ExtractPulses(digitalState.AsSpan(0, n), pulseStartIdx, pulseEndIdx, effectiveSampleRateHz)
                     : Array.Empty<PulseSymbol>();
+
+                // Suppress leading/trailing edge squelch transients (< minPulseUs * 0.5)
+                double minValidPulseUs = Math.Max(20.0, minPulseUs * 0.5);
+                var pulses = (rawPulses.Length > 0 && rawPulses[0].DurationUs < minValidPulseUs && !rawPulses[0].IsHigh)
+                    ? rawPulses.Skip(1).ToArray()
+                    : rawPulses;
+
+                if (pulses.Length > 0 && pulses[^1].DurationUs < minValidPulseUs && !pulses[^1].IsHigh)
+                {
+                    pulses = pulses.Take(pulses.Length - 1).ToArray();
+                }
 
                 int triggerHighIdx = firstHighIdx;
                 if (pulses.Length >= 7)
@@ -317,7 +340,9 @@ namespace RadioSignal.Dsp
                     effectiveSampleRateHz,
                     lowLevelDb: slicerLowKHz,
                     highLevelDb: slicerHighKHz,
-                    maxPoints: chartPoints);
+                    maxPoints: chartPoints,
+                    carrierGate: carrierGate.AsSpan(0, n),
+                    idleLevelDb: 0.0);
 
                 return new SlicerResult
                 {

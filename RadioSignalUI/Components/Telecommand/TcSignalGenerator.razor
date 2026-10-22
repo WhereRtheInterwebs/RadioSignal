@@ -53,9 +53,9 @@
                 <div class="col-5">
                     <label class="tc-gen-label">Center Freq</label>
                     <div class="tc-input-box font-monospace">
-                        <input type="number" step="0.01" min="1" max="6000"
+                        <input type="number" step="0.001" min="1" max="6000"
                                class="tc-bare-input"
-                               value="@_frequencyMHz.ToString("F2", CultureInfo.InvariantCulture)"
+                               value="@_frequencyMHz.ToString("F3", CultureInfo.InvariantCulture)"
                                @onchange="OnFreqChanged" />
                         <span class="tc-unit-tag">MHz</span>
                     </div>
@@ -133,42 +133,10 @@
                         </div>
                     </div>
 
-                    <!-- Bit 0 vs Bit 1 (Mark / Space) -->
+                    <!-- Sync / Pilot -->
                     <div class="row g-1 mb-1">
                         <div class="col-6">
-                            <div class="tc-sub-label text-info">Bit '0' (Mark / Space µs)</div>
-                            <div class="input-group input-group-sm">
-                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
-                                       placeholder="Mark" title="Bit 0 Mark µs"
-                                       value="@_bit0MarkUs"
-                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit0MarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
-                                <span class="input-group-text tc-grid-divider">/</span>
-                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
-                                       placeholder="Space" title="Bit 0 Space µs"
-                                       value="@_bit0SpaceUs"
-                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit0SpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
-                            </div>
-                        </div>
-                        <div class="col-6">
-                            <div class="tc-sub-label text-success">Bit '1' (Mark / Space µs)</div>
-                            <div class="input-group input-group-sm">
-                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
-                                       placeholder="Mark" title="Bit 1 Mark µs"
-                                       value="@_bit1MarkUs"
-                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit1MarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
-                                <span class="input-group-text tc-grid-divider">/</span>
-                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
-                                       placeholder="Space" title="Bit 1 Space µs"
-                                       value="@_bit1SpaceUs"
-                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit1SpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Sync / Preamble & Guard Gap -->
-                    <div class="row g-1 mb-1">
-                        <div class="col-6">
-                            <div class="tc-sub-label text-muted" title="Sync pulse Mark (High) / Space (Low) µs">Sync (Mark / Space µs)</div>
+                            <div class="tc-sub-label text-info" title="Sync pulse Mark (High) / Space (Low) µs">Sync (Mark / Space µs)</div>
                             <div class="input-group input-group-sm">
                                 <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
                                        placeholder="Mark" title="Sync Mark µs"
@@ -197,15 +165,47 @@
                         </div>
                     </div>
 
+                    <!-- Bit 0 vs Bit 1 (Mark / Space) -->
+                    <div class="row g-1 mb-1">
+                        <div class="col-6">
+                            <div class="tc-sub-label text-success">Bit '0' (Mark / Space µs)</div>
+                            <div class="input-group input-group-sm">
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Mark" title="Bit 0 Mark µs"
+                                       value="@_bit0MarkUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit0MarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="input-group-text tc-grid-divider">/</span>
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Space" title="Bit 0 Space µs"
+                                       value="@_bit0SpaceUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit0SpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="tc-sub-label text-success">Bit '1' (Mark / Space µs)</div>
+                            <div class="input-group input-group-sm">
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Mark" title="Bit 1 Mark µs"
+                                       value="@_bit1MarkUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit1MarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="input-group-text tc-grid-divider">/</span>
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Space" title="Bit 1 Space µs"
+                                       value="@_bit1SpaceUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit1SpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Tail Guard Gap -->
                     <div class="row g-1">
                         <div class="col-12">
                             <div class="tc-sub-label text-muted">Tail Guard Gap</div>
                             <div class="tc-input-box font-monospace">
                                 <input type="number" class="tc-bare-input"
-                                       placeholder="8000" title="Postamble Inter-frame Gap µs"
+                                       placeholder="0" title="Postamble Inter-frame Gap µs"
                                        value="@_trailingGapUs"
-                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _trailingGapUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                       @onchange="@(e => { _trailingGapUs = (int.TryParse(e.Value?.ToString(), out var v) && v >= 0) ? v : 0; OnTimingFieldChanged(); })" />
                                 <span class="tc-unit-tag">µs</span>
                             </div>
                         </div>
@@ -426,7 +426,7 @@
     private int _bit0SpaceUs = 1050;
     private int _bit1MarkUs = 1050;
     private int _bit1SpaceUs = 350;
-    private int _trailingGapUs = 8000;
+    private int _trailingGapUs = 0;
     private int _pilotMarkUs = 0;
     private int _pilotSpaceUs = 0;
 
@@ -555,6 +555,11 @@
     private void OnCustomModulationChanged(ChangeEventArgs e)
     {
         _isFsk = e.Value?.ToString() == "FSK";
+        if (_isFsk && _syncMarkUs == 400 && _syncSpaceUs == 12000)
+        {
+            _syncMarkUs = 0;
+            _syncSpaceUs = 0;
+        }
         RefreshPreviewIfOpen();
     }
 
@@ -726,15 +731,18 @@
             var timings = BuildActiveTimings();
             double freq = _frequencyMHz;
             int burstRepeats = 5;
+            bool ampOn = StudioService.ActiveRemote.EnableAmp;
+            double txGain = StudioService.ActiveRemote.DefaultTxPowerDb;
 
-            await Radio.SetTXVGAGainDb(StudioService.ActiveRemote.DefaultTxPowerDb)
+            await Radio.SetTXVGAGainDb(txGain)
                        .TransmitCode(
                            timings,
                            FrequencyMHz: freq,
                            isFsk: _isFsk,
                            fskDeviationKHz: _fskDeviationKHz,
                            repeats: burstRepeats,
-                           interBurstGapMs: 25);
+                           interBurstGapMs: 0,
+                           enableAmp: ampOn);
 
             StudioService.AddLogEntry(new TxLogEntry
             {
@@ -746,7 +754,7 @@
                 Status = "Success"
             });
 
-            ToastService.Show($"Transmitted burst ({freq:F2} MHz @ {StudioService.ActiveRemote.DefaultTxPowerDb:F0} dB).");
+            ToastService.Show($"Transmitted burst ({freq:F3} MHz @ {txGain:F0} dB, Amp: {(ampOn ? "+14dB ON" : "Bypassed")}).");
         }
         catch (Exception ex)
         {
@@ -796,6 +804,14 @@
         {
             Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
             var timings = _lastInspectedTimings ?? BuildActiveTimings();
+            long totalUs = 0;
+            foreach (var t in timings) totalUs += t;
+            double packetDurationMs = totalUs / 1000.0;
+            if (packetDurationMs > 0)
+            {
+                Radio.DsoSettings.ZoomWindowMs = Math.Max(2.0, Math.Ceiling(packetDurationMs * 1.05));
+            }
+
             _previewFrame = Radio.InjectSyntheticBurst(
                 timings,
                 _inspectTitle,
@@ -803,7 +819,9 @@
                 noiseStdDev: 0.8,
                 repeats: 1,
                 isFsk: _slicerDemodMode == DemodulationMode.FmFsk || (_slicerDemodMode == DemodulationMode.Auto && _inspectIsFsk),
-                fskDeviationKHz: _inspectFskDevKHz);
+                fskDeviationKHz: _inspectFskDevKHz,
+                leadInMs: 0.0,
+                leadOutMs: 0.0);
         }
         catch (Exception ex)
         {
@@ -844,6 +862,14 @@
             _slicerDemodMode = isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
             Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
 
+            long totalUs = 0;
+            foreach (var t in timings) totalUs += t;
+            double packetDurationMs = totalUs / 1000.0;
+            if (packetDurationMs > 0)
+            {
+                Radio.DsoSettings.ZoomWindowMs = Math.Max(2.0, Math.Ceiling(packetDurationMs * 1.05));
+            }
+
             _previewFrame = Radio.InjectSyntheticBurst(
                 timings,
                 label,
@@ -851,7 +877,9 @@
                 noiseStdDev: 0.8,
                 repeats: 1,
                 isFsk: isFsk,
-                fskDeviationKHz: fskDev);
+                fskDeviationKHz: fskDev,
+                leadInMs: 0.0,
+                leadOutMs: 0.0);
 
             _isPreviewModalOpen = true;
             InvokeAsync(StateHasChanged);

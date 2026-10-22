@@ -84,6 +84,7 @@ public class VirtualRemote
     public string Name { get; set; } = "Custom Remote";
     public double DefaultFrequencyMHz { get; set; } = 433.92;
     public double DefaultTxPowerDb { get; set; } = 35.0;
+    public bool EnableAmp { get; set; } = false;
     public bool OverrideFrequency { get; set; } = false;
     public List<VirtualRemoteButton> Buttons { get; set; } = new();
     public List<VirtualRemoteGroup> Groups { get; set; } = new();

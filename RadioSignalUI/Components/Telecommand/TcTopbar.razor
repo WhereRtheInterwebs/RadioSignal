@@ -39,9 +39,23 @@
             <label><i class="bi bi-reception-4 me-1"></i>TX Gain:</label>
             <div class="tc-input-box tc-gain-input-box">
                 <input type="number" min="0" max="47" step="1" class="tc-bare-input font-monospace"
-                       @bind="StudioService.ActiveRemote.DefaultTxPowerDb" />
+                       @bind="StudioService.ActiveRemote.DefaultTxPowerDb"
+                       @bind:event="oninput"
+                       @bind:after="OnTxGainChanged" />
                 <span class="tc-unit-tag font-monospace">dB</span>
             </div>
+        </div>
+
+        <!-- RF Front-End Amp (+14 dB) Safety Toggle -->
+        <div class="tc-control-group">
+            <button type="button" 
+                    class="btn btn-sm @(StudioService.ActiveRemote.EnableAmp ? "btn-warning" : "btn-outline-secondary")"
+                    style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
+                    @onclick="ToggleRfAmp"
+                    title="@(StudioService.ActiveRemote.EnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX. Caution: Use with matched antenna to avoid reflected power / burnout." : "RF Front-End Amp (+14 dB) is OFF (Bypassed). Safer for hardware, especially with short or mismatched antennas.")">
+                <i class="bi @(StudioService.ActiveRemote.EnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
+                AMP (+14 dB): @(StudioService.ActiveRemote.EnableAmp ? "ON" : "OFF")
+            </button>
         </div>
 
         <!-- Hardware Status Pill -->
@@ -79,6 +93,25 @@
             StudioService.SetActiveRemote(StudioService.CreateKeyfobPreset());
         else if (val == "blank")
             StudioService.SetActiveRemote(StudioService.CreateBlankRemote());
+    }
+
+    private void OnTxGainChanged()
+    {
+        double gain = Math.Clamp(StudioService.ActiveRemote.DefaultTxPowerDb, 0, 47);
+        Radio.SetTXVGAGainDb(gain);
+    }
+
+    private void ToggleRfAmp()
+    {
+        StudioService.ActiveRemote.EnableAmp = !StudioService.ActiveRemote.EnableAmp;
+        if (StudioService.ActiveRemote.EnableAmp)
+        {
+            ToastService.Show("RF Front-End Amp (+14 dB) enabled. Caution: Use matched antenna to avoid reflected power.");
+        }
+        else
+        {
+            ToastService.Show("RF Front-End Amp bypassed (safe mode).");
+        }
     }
 
     private async Task ExportRemoteJson()

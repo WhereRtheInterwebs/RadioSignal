@@ -771,8 +771,8 @@ namespace RadioSignal.Capture
                     }
                     else if (alt.Count == 0 && isOn)
                     {
-                        // Starts with ON pulse -> insert leading 5000us silence first so index 0 is OFF
-                        alt.Add(5000);
+                        // Starts with ON pulse -> insert leading 0us silence first so index 0 is OFF
+                        alt.Add(0);
                         alt.Add(absDur);
                         expectingOn = false;
                     }
@@ -821,8 +821,8 @@ namespace RadioSignal.Capture
             double signalAmplitude = 95.0,
             double noiseStdDev = 2.5,
             int repeats = 3,
-            double leadInMs = 4.0,
-            double leadOutMs = 6.0)
+            double leadInMs = 0.0,
+            double leadOutMs = 0.0)
         {
             double sampleRateHz = sampleRateMHz * 1_000_000.0;
             long singleFrameUs = 0;
@@ -894,16 +894,15 @@ namespace RadioSignal.Capture
             double signalAmplitude = 95.0,
             double noiseStdDev = 2.5,
             int repeats = 3,
-            double leadInMs = 4.0,
-            double leadOutMs = 6.0)
+            double leadInMs = 0.0,
+            double leadOutMs = 0.0)
         {
             double sampleRateHz = sampleRateMHz * 1_000_000.0;
             long singleFrameUs = 0;
             for (int i = 0; i < alternatingTimingsUs.Count; i++)
                 singleFrameUs += Math.Max(0, alternatingTimingsUs[i]);
 
-            double trailingSpaceUs = 1200.0; // Trailing Space carrier hold after final Mark pulse so last bit's Space phase is inside carrier gate
-            double totalDurationSec = (leadInMs + leadOutMs) * 1e-3 + ((singleFrameUs * Math.Max(1, repeats)) + trailingSpaceUs) * 1e-6;
+            double totalDurationSec = (leadInMs + leadOutMs) * 1e-3 + (singleFrameUs * Math.Max(1, repeats)) * 1e-6;
             int totalSamples = (int)Math.Clamp(Math.Round(totalDurationSec * sampleRateHz), 16384, 1_500_000);
             var rawBytes = new byte[totalSamples * 2];
 
@@ -928,19 +927,10 @@ namespace RadioSignal.Capture
                 }
             }
 
-            int endBurstSample = Math.Min(totalSamples, currentSample + (int)Math.Round((trailingSpaceUs * 1e-6) * sampleRateHz));
+            int endBurstSample = Math.Min(totalSamples, currentSample);
 
-            // Keep carrier active from 1.5 ms before the first Mark transition through endBurstSample
-            int firstMarkSample = startBurstSample;
-            for (int s = startBurstSample; s < endBurstSample; s++)
-            {
-                if (markMask[s])
-                {
-                    firstMarkSample = s;
-                    break;
-                }
-            }
-            int carrierOnSample = Math.Max(startBurstSample, firstMarkSample - (int)Math.Round(2.0e-3 * sampleRateHz));
+            // Carrier is active for the duration of the packet timings (startBurstSample to endBurstSample)
+            int carrierOnSample = startBurstSample;
 
             double omegaMark = 2.0 * Math.PI * ((carrierOffsetKHz + fskDeviationKHz) * 1000.0) / sampleRateHz;
             double omegaSpace = 2.0 * Math.PI * ((carrierOffsetKHz - fskDeviationKHz) * 1000.0) / sampleRateHz;

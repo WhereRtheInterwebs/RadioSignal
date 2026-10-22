@@ -387,7 +387,9 @@ namespace RadioSignal
             double noiseStdDev = 2.5,
             int repeats = 3,
             bool isFsk = false,
-            double fskDeviationKHz = 30.0)
+            double fskDeviationKHz = 30.0,
+            double leadInMs = 0.0,
+            double leadOutMs = 0.0)
         {
             var timingsArr = alternatingTimingsUs.ToArray();
             var rawBytes = isFsk
@@ -398,14 +400,18 @@ namespace RadioSignal
                     fskDeviationKHz: fskDeviationKHz,
                     signalAmplitude: 95.0,
                     noiseStdDev: noiseStdDev,
-                    repeats: repeats)
+                    repeats: repeats,
+                    leadInMs: leadInMs,
+                    leadOutMs: leadOutMs)
                 : CaptureManager.SynthesizeRawIqBurst(
                     timingsArr,
                     sampleRateMHz: DsoSettings.SampleRateMHz,
                     carrierOffsetKHz: carrierOffsetKHz,
                     signalAmplitude: 95.0,
                     noiseStdDev: noiseStdDev,
-                    repeats: repeats);
+                    repeats: repeats,
+                    leadInMs: leadInMs,
+                    leadOutMs: leadOutMs);
 
             var syntheticSettings = new DsoSettings
             {
@@ -795,10 +801,10 @@ namespace RadioSignal
         #endregion
 
         #region Transmit
-        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0) =>
-            TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, repeats, interBurstGapMs);
+        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false) =>
+            TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, repeats, interBurstGapMs, enableAmp);
 
-        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0)
+        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false)
         {
             if (timings == null || timings.Length == 0)
                 return this;
@@ -822,7 +828,7 @@ namespace RadioSignal
 
                 SampleRateMHz = 8;
                 FilterBandwidthMHz = 1.75;
-                AMPEnable = true;
+                AMPEnable = enableAmp;
 
                 var sampleRate = SampleRateMHz * 1_000_000;
 
@@ -886,7 +892,32 @@ namespace RadioSignal
                 try
                 {
                     await WaitFinishStreaming();
+
+                    // Re-assert TX VGA gain and RF amp state directly on hardware prior to streaming
+                    try
+                    {
+                        device!.TXVGAGainDb = Math.Clamp(_TXVGAGainDb, 0, 47);
+                        device!.AMPEnable = enableAmp;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] Warning applying TX gain/amp prior to StartTX: {ex.Message}");
+                    }
+
                     using var txStream = device!.StartTX();
+
+                    // Re-assert while in TX stream mode to ensure transceiver registers latch
+                    try
+                    {
+                        device!.TXVGAGainDb = Math.Clamp(_TXVGAGainDb, 0, 47);
+                        device!.AMPEnable = enableAmp;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] Warning applying TX gain/amp during StartTX: {ex.Message}");
+                    }
+
+                    Console.WriteLine($"[TX Hardware] Frequency: {CenterFrequencyMHz:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")} | Repeats: {safeRepeats}");
 
                     for (var i = 0; i < safeRepeats; i++)
                     {
@@ -899,6 +930,16 @@ namespace RadioSignal
                 {
                     Console.WriteLine($"[RadioPipeline] Transmission error: {ex.Message}");
                     DisconnectHardware($"Transmit error: {ex.Message}");
+                }
+                finally
+                {
+                    // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
+                    // after transmission to protect the amplifier from reflected power/high VSWR and prevent thermal burnout.
+                    if (device != null)
+                    {
+                        try { device.AMPEnable = false; } catch { }
+                    }
+                    _AMPEnable = false;
                 }
             }
             finally

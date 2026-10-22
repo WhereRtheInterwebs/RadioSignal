@@ -574,7 +574,9 @@ namespace RadioSignal.Dsp
             double sampleRateHz,
             double lowLevelDb,
             double highLevelDb,
-            int maxPoints)
+            int maxPoints,
+            ReadOnlySpan<bool> carrierGate = default,
+            double idleLevelDb = 0.0)
         {
             int spanLen = endIdx - startIdx + 1;
             if (spanLen <= 0) return Array.Empty<ChartData>();
@@ -585,11 +587,35 @@ namespace RadioSignal.Dsp
 
             var chart = new ChartData[outCount];
             double msPerSample = 1000.0 / sampleRateHz;
+            bool hasGate = !carrierGate.IsEmpty;
 
             for (int i = 0; i < outCount; i++)
             {
                 int bStart = startIdx + i * bucketSize;
                 int bEnd = Math.Min(endIdx, bStart + bucketSize - 1);
+
+                if (hasGate)
+                {
+                    bool anyCarrier = false;
+                    for (int j = bStart; j <= bEnd; j++)
+                    {
+                        if (carrierGate[j])
+                        {
+                            anyCarrier = true;
+                            break;
+                        }
+                    }
+
+                    if (!anyCarrier)
+                    {
+                        chart[i] = new ChartData
+                        {
+                            x = Math.Round(bStart * msPerSample, 3),
+                            y = Math.Round(idleLevelDb, 2)
+                        };
+                        continue;
+                    }
+                }
 
                 // Use peak-preserving OR logic for small buckets so narrow sliced pulses are never hidden by bucket averaging
                 bool isHigh = false;

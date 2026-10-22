@@ -93,7 +93,7 @@ public static class SignalGeneratorHelper
             Bit0SpaceUs: 250,
             Bit1MarkUs: 250,
             Bit1SpaceUs: 250,
-            TrailingGapUs: 4000,
+            TrailingGapUs: 0,
             DefaultBitLength: 24,
             DefaultCodeHex: "0xA5C30F"
         ),
@@ -109,7 +109,7 @@ public static class SignalGeneratorHelper
             Bit0SpaceUs: 200,
             Bit1MarkUs: 200,
             Bit1SpaceUs: 200,
-            TrailingGapUs: 4000,
+            TrailingGapUs: 0,
             DefaultBitLength: 32,
             DefaultCodeHex: "0xDEADBEEF"
         ),
@@ -197,7 +197,7 @@ public static class SignalGeneratorHelper
             Bit0SpaceUs: 1050,
             Bit1MarkUs: 1050,
             Bit1SpaceUs: 350,
-            TrailingGapUs: 8000,
+            TrailingGapUs: 0,
             DefaultBitLength: 24,
             DefaultCodeHex: "0x123456",
             PilotMarkUs: 0,
