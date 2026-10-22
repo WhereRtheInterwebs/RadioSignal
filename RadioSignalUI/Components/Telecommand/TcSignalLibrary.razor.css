@@ -213,6 +213,16 @@
     color: #f1f5f9;
 }
 
+.tc-sig-inspect {
+    font-size: 0.82rem;
+    transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.tc-sig-inspect:hover {
+    transform: scale(1.2);
+    color: #38bdf8 !important;
+}
+
 .tc-sig-quicktx {
     font-size: 0.95rem;
     transition: transform 0.15s ease;

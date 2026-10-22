@@ -1,0 +1,894 @@
+@using System.Globalization
+@using System.IO
+@using System.Text
+@using RadioSignal
+@using RadioSignal.Capture
+@using RadioSignal.Dsp
+@using RadioSignal.Models
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject RadioPipeline Radio
+@inject TelecommandStudioService StudioService
+@inject ToastService ToastService
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<!-- Signal Generator Collapsible Card -->
+<div class="tc-gen-section @(IsCollapsed ? "tc-gen-collapsed" : "")">
+    <div class="tc-section-header tc-gen-header" @onclick="ToggleCollapsed">
+        <div class="d-flex align-items-center gap-2">
+            <span class="tc-section-title">
+                <i class="bi bi-broadcast me-1 text-info"></i>Signal Generator
+            </span>
+        </div>
+
+        <div class="d-flex align-items-center gap-2">
+            <button type="button"
+                    class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 px-2 tc-pane-chevron-btn"
+                    style="font-size: 0.74rem;"
+                    @onclick="ToggleCollapsed"
+                    @onclick:stopPropagation="true"
+                    title="@(IsCollapsed ? "Expand Signal Generator" : "Collapse Signal Generator")">
+                <span>@(IsCollapsed ? "▲" : "▼")</span>
+            </button>
+        </div>
+    </div>
+
+    @if (!IsCollapsed)
+    {
+        <div class="tc-gen-body">
+            <!-- Row 1: Protocol / Preset Selection & RF Frequency -->
+            <div class="row g-2 mb-2">
+                <div class="col-7">
+                    <label class="tc-gen-label">Protocol / Engine</label>
+                    <select class="form-select form-select-sm tc-gen-select"
+                            value="@_selectedPresetId"
+                            @onchange="OnPresetChanged">
+                        @foreach (var p in SignalGeneratorHelper.Presets)
+                        {
+                            <option value="@p.Id">@p.DisplayName</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-5">
+                    <label class="tc-gen-label">Center Freq</label>
+                    <div class="tc-input-box font-monospace">
+                        <input type="number" step="0.01" min="1" max="6000"
+                               class="tc-bare-input"
+                               value="@_frequencyMHz.ToString("F2", CultureInfo.InvariantCulture)"
+                               @onchange="OnFreqChanged" />
+                        <span class="tc-unit-tag">MHz</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Modulation & FSK Deviation Options (when Custom) -->
+            @if (_selectedPresetId == "Custom")
+            {
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="tc-gen-label">Modulation</label>
+                        <select class="form-select form-select-sm tc-gen-select"
+                                value="@(_isFsk ? "FSK" : "OOK")"
+                                @onchange="OnCustomModulationChanged">
+                            <option value="OOK">OOK / ASK</option>
+                            <option value="FSK">2-FSK</option>
+                        </select>
+                    </div>
+                    <div class="col-6">
+                        <label class="tc-gen-label">FSK Dev</label>
+                        <div class="tc-input-box font-monospace @(!_isFsk ? "tc-input-disabled" : "")">
+                            <input type="number" step="1" min="1" max="500"
+                                   class="tc-bare-input"
+                                   disabled="@(!_isFsk)"
+                                   value="@_fskDeviationKHz"
+                                   @onchange="OnCustomFskDevChanged" />
+                            <span class="tc-unit-tag">kHz</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Custom Pulse Widths Micro-Grid -->
+                <div class="tc-timings-grid mb-2">
+                    <div class="d-flex align-items-center justify-content-between mb-1">
+                        <span class="tc-gen-label mb-0">Custom Pulse Matrix</span>
+                        <select class="form-select form-select-sm tc-baseline-select"
+                                value=""
+                                @onchange="OnBaselineSelectChanged"
+                                title="Load known protocol timings into custom matrix">
+                            <option value="">Quick Baselines...</option>
+                            <option value="Princeton">Princeton / PT2262 (390/1170 µs)</option>
+                            <option value="EV1527">EV1527 (350/1050 µs)</option>
+                            <option value="Came">CAME (334/667 µs)</option>
+                            <option value="NiceFlo">Nice FLO (700/1400 µs)</option>
+                            <option value="FSK_Manchester">2-FSK Manchester (250 µs)</option>
+                            <option value="FSK_NRZ">2-FSK NRZ (200 µs)</option>
+                        </select>
+                    </div>
+
+                    <!-- Preamble Configuration (Repeats & Mark / Space) -->
+                    <div class="row g-1 mb-1">
+                        <div class="col-4">
+                            <div class="tc-sub-label text-warning" title="Preamble pulse cycle repetitions (0 for no preamble)">Preamble Reps</div>
+                            <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                   min="0" max="200" placeholder="0"
+                                   value="@_preambleRepeats"
+                                   @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _preambleRepeats = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                        </div>
+                        <div class="col-8">
+                            <div class="tc-sub-label text-warning" title="Preamble pulse Mark (High) / Space (Low) µs">Preamble (Mark / Space µs)</div>
+                            <div class="input-group input-group-sm">
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Mark" title="Preamble Mark µs"
+                                       disabled="@(_preambleRepeats <= 0)"
+                                       value="@_preambleMarkUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _preambleMarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="input-group-text tc-grid-divider">/</span>
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Space" title="Preamble Space µs"
+                                       disabled="@(_preambleRepeats <= 0)"
+                                       value="@_preambleSpaceUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _preambleSpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bit 0 vs Bit 1 (Mark / Space) -->
+                    <div class="row g-1 mb-1">
+                        <div class="col-6">
+                            <div class="tc-sub-label text-info">Bit '0' (Mark / Space µs)</div>
+                            <div class="input-group input-group-sm">
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Mark" title="Bit 0 Mark µs"
+                                       value="@_bit0MarkUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit0MarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="input-group-text tc-grid-divider">/</span>
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Space" title="Bit 0 Space µs"
+                                       value="@_bit0SpaceUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit0SpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="tc-sub-label text-success">Bit '1' (Mark / Space µs)</div>
+                            <div class="input-group input-group-sm">
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Mark" title="Bit 1 Mark µs"
+                                       value="@_bit1MarkUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit1MarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="input-group-text tc-grid-divider">/</span>
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Space" title="Bit 1 Space µs"
+                                       value="@_bit1SpaceUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _bit1SpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Sync / Preamble & Guard Gap -->
+                    <div class="row g-1 mb-1">
+                        <div class="col-6">
+                            <div class="tc-sub-label text-muted" title="Sync pulse Mark (High) / Space (Low) µs">Sync (Mark / Space µs)</div>
+                            <div class="input-group input-group-sm">
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Mark" title="Sync Mark µs"
+                                       value="@_syncMarkUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _syncMarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="input-group-text tc-grid-divider">/</span>
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Space" title="Sync Space µs"
+                                       value="@_syncSpaceUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _syncSpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="tc-sub-label text-info" title="Pilot pulse Mark (High) / Space (Low) µs">Pilot (Mark / Space µs)</div>
+                            <div class="input-group input-group-sm">
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Mark" title="Pilot Mark µs"
+                                       value="@_pilotMarkUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _pilotMarkUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="input-group-text tc-grid-divider">/</span>
+                                <input type="number" class="form-control form-control-sm font-monospace tc-grid-input"
+                                       placeholder="Space" title="Pilot Space µs"
+                                       value="@_pilotSpaceUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _pilotSpaceUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Tail Guard Gap -->
+                    <div class="row g-1">
+                        <div class="col-12">
+                            <div class="tc-sub-label text-muted">Tail Guard Gap</div>
+                            <div class="tc-input-box font-monospace">
+                                <input type="number" class="tc-bare-input"
+                                       placeholder="8000" title="Postamble Inter-frame Gap µs"
+                                       value="@_trailingGapUs"
+                                       @onchange="@(e => { if (int.TryParse(e.Value?.ToString(), out var v)) { _trailingGapUs = Math.Max(0, v); OnTimingFieldChanged(); } })" />
+                                <span class="tc-unit-tag">µs</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            <!-- Data Code / Payload Section -->
+            <div class="mb-2">
+                <div class="d-flex align-items-center justify-content-between mb-1">
+                    <label class="tc-gen-label mb-0">Payload Code</label>
+                    <div class="btn-group btn-group-sm tc-format-toggle" role="group">
+                        <button type="button"
+                                class="btn btn-sm @(_codeFormat == "HEX" ? "btn-info" : "btn-outline-secondary") py-0 px-2"
+                                style="font-size: 0.68rem;"
+                                @onclick='() => SetCodeFormat("HEX")'>
+                            HEX
+                        </button>
+                        <button type="button"
+                                class="btn btn-sm @(_codeFormat == "BIN" ? "btn-info" : "btn-outline-secondary") py-0 px-2"
+                                style="font-size: 0.68rem;"
+                                @onclick='() => SetCodeFormat("BIN")'>
+                            BIN
+                        </button>
+                    </div>
+                </div>
+
+                <div class="row g-2">
+                    <div class="col-8">
+                        <input type="text"
+                               class="form-control form-control-sm tc-gen-code-input font-monospace"
+                               placeholder="@CodePlaceholder"
+                               value="@_codeInput"
+                               @oninput="OnCodeInputChanged" />
+                    </div>
+                    <div class="col-4">
+                        <div class="tc-input-box font-monospace" title="Explicit Bit Length">
+                            <input type="number" min="1" max="128" step="1"
+                                   class="tc-bare-input"
+                                   value="@_bitLength"
+                                   @onchange="OnBitLengthChanged" />
+                            <span class="tc-unit-tag">bits</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Reciprocal Preview: If HEX show Bits, if BIN show HEX -->
+                @if (_codeFormat == "HEX")
+                {
+                    <div class="tc-bitstring-preview mt-1 font-monospace text-truncate" title="@ActiveBitString">
+                        <span class="text-muted me-1">Bits (@ActiveBitString.Length):</span>
+                        <span class="text-light">@ActiveBitString</span>
+                    </div>
+                }
+                else
+                {
+                    <div class="tc-bitstring-preview mt-1 font-monospace text-truncate" title="@ActiveHexCode">
+                        <span class="text-muted me-1">HEX (@ActiveBitString.Length bits):</span>
+                        <span class="text-info fw-bold">@ActiveHexCode</span>
+                    </div>
+                }
+            </div>
+
+            <!-- Custom File Name -->
+            <div class="mb-2">
+                <label class="tc-gen-label">Save Name (.sub)</label>
+                <div class="input-group input-group-sm">
+                    <input type="text" class="form-control form-control-sm font-monospace tc-gen-name-input"
+                           placeholder="@DefaultFileName"
+                           @bind="_customFileName" />
+                    <span class="input-group-text font-monospace text-info" style="font-size: 0.72rem; background: #0f172a; border-color: #334155;">.sub</span>
+                </div>
+            </div>
+
+            <!-- Action Buttons -->
+            <div class="d-flex align-items-center gap-2 mt-2 pt-1 border-top border-secondary border-opacity-25">
+                <button type="button" class="btn btn-sm btn-info flex-fill fw-bold"
+                        @onclick="HandleSaveSubClicked"
+                        title="Generate timings and save .sub file in Captures directory">
+                    <i class="bi bi-floppy me-1"></i>Save .sub
+                </button>
+
+                <button type="button" class="btn btn-sm btn-outline-info"
+                        @onclick="OpenInspectWindow"
+                        title="Inspect RF envelope and sliced digital waveform in floating analyzer">
+                    <i class="bi bi-search me-1"></i>Inspect
+                </button>
+
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        @onclick="QuickTransmitTestAsync"
+                        title="Transmit signal over RF">
+                    <i class="bi bi-broadcast"></i>
+                </button>
+            </div>
+        </div>
+    }
+</div>
+
+<!-- Floating, Draggable, Resizable Waveform Analyzer Window -->
+@if (_isPreviewModalOpen && _previewFrame != null)
+{
+    <div class="tc-floating-window" @ref="_floatingWindowRef">
+        <!-- Draggable Titlebar handled cleanly by JS pointer capture -->
+        <div class="tc-floating-header" @ref="_floatingHeaderRef">
+            <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-search text-info fs-6"></i>
+                <h6 class="mb-0 text-light fw-bold tc-floating-title">
+                    @_inspectTitle &ndash; Waveform Analyzer
+                </h6>
+            </div>
+
+            <div class="d-flex align-items-center">
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary tc-floating-close-btn"
+                        @onclick="ClosePreviewModal"
+                        title="Close Inspector Window">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            </div>
+        </div>
+
+        <!-- Scrollable / Resizable Body containing untouched DsoEnvelopeSection -->
+        <div class="tc-floating-body">
+            <DsoEnvelopeSection CurrentFrame="_previewFrame"
+                                CanSnapToFit="true"
+                                ShowBitAnnotations="true"
+                                OnDspParameterChanged="HandlePreviewDspParamChanged" />
+        </div>
+
+        <!-- Footer with consolidated metrics -->
+        <div class="tc-floating-footer">
+            @{
+                int footerRfPulses = _previewFrame.Slicer.Pulses.Count(p => p.IsHigh);
+                int footerIntervals = _previewFrame.Slicer.Pulses.Length;
+            }
+            <div class="d-flex align-items-center flex-wrap gap-2 w-100 font-monospace" style="font-size: 0.74rem;">
+                <span class="text-light" title="RF Carrier Frequency">
+                    <i class="bi bi-broadcast text-info me-1"></i>@_inspectFreqMHz.ToString("F2", CultureInfo.InvariantCulture) MHz
+                </span>
+                <span class="text-secondary">&bull;</span>
+                <span class="text-light" title="Total Frame Duration">
+                    <i class="bi bi-clock-history text-info me-1"></i>@(_previewFrame.CaptureDurationMs.ToString("F1", CultureInfo.InvariantCulture)) ms
+                </span>
+                <span class="text-secondary">&bull;</span>
+                <span class="text-light" title="RF Pulses and Total State Intervals">
+                    <strong class="text-info">@footerRfPulses RF pulses</strong> (@footerIntervals intervals)
+                </span>
+                @if (_lastInspectedTimings == null && !string.IsNullOrEmpty(ActiveBitString))
+                {
+                    <span class="text-secondary">&bull;</span>
+                    <span class="text-light">
+                        <strong class="text-info">@ActiveBitString.Length</strong> bits
+                    </span>
+                }
+                else if (_previewFrame.Analysis?.DecodedPackets?.Count > 0)
+                {
+                    <span class="text-secondary">&bull;</span>
+                    <span class="text-light">
+                        <strong class="text-info">@_previewFrame.Analysis.DecodedPackets[0].BitCount</strong> bits
+                        @if (!string.IsNullOrEmpty(_previewFrame.Analysis.DecodedPackets[0].ProtocolName) && _previewFrame.Analysis.DecodedPackets[0].ProtocolName != "Unknown")
+                        {
+                            <span class="text-muted ms-1">(@_previewFrame.Analysis.DecodedPackets[0].ProtocolName)</span>
+                        }
+                    </span>
+                }
+                <span class="text-secondary">&bull;</span>
+                <div class="d-flex align-items-center gap-1">
+                    <span class="text-muted" style="font-size: 0.7rem;">Slicer Demod:</span>
+                    <div class="btn-group btn-group-sm" role="group">
+                        <button type="button"
+                                class="btn btn-sm py-0 px-2 @(_slicerDemodMode == DemodulationMode.AmOok ? "btn-info fw-bold" : "btn-outline-secondary")"
+                                style="font-size: 0.68rem;"
+                                @onclick="() => SetSlicerDemodMode(DemodulationMode.AmOok)"
+                                title="Explicitly slice as AM / OOK">
+                            OOK
+                        </button>
+                        <button type="button"
+                                class="btn btn-sm py-0 px-2 @(_slicerDemodMode == DemodulationMode.FmFsk ? "btn-purple text-light fw-bold" : "btn-outline-secondary")"
+                                style="font-size: 0.68rem;"
+                                @onclick="() => SetSlicerDemodMode(DemodulationMode.FmFsk)"
+                                title="Explicitly slice as 2-FSK">
+                            2-FSK
+                        </button>
+                        <button type="button"
+                                class="btn btn-sm py-0 px-2 @(_slicerDemodMode == DemodulationMode.Auto ? "btn-secondary text-light fw-bold" : "btn-outline-secondary")"
+                                style="font-size: 0.68rem;"
+                                @onclick="() => SetSlicerDemodMode(DemodulationMode.Auto)"
+                                title="Auto demodulation detection">
+                            Auto
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsCollapsed { get; set; } = false;
+    [Parameter] public EventCallback<bool> IsCollapsedChanged { get; set; }
+
+    private ElementReference _floatingWindowRef;
+    private ElementReference _floatingHeaderRef;
+    private IJSObjectReference? _draggableJs;
+
+    private string _selectedPresetId = "Princeton";
+    private double _frequencyMHz = 433.92;
+    private bool _isFsk = false;
+    private double _fskDeviationKHz = 30.0;
+
+    // Timing parameters for Custom mode (in microseconds)
+    private int _preambleRepeats = 0;
+    private int _preambleMarkUs = 500;
+    private int _preambleSpaceUs = 500;
+    private int _syncMarkUs = 400;
+    private int _syncSpaceUs = 12000;
+    private int _bit0MarkUs = 350;
+    private int _bit0SpaceUs = 1050;
+    private int _bit1MarkUs = 1050;
+    private int _bit1SpaceUs = 350;
+    private int _trailingGapUs = 8000;
+    private int _pilotMarkUs = 0;
+    private int _pilotSpaceUs = 0;
+
+    // Data payload
+    private string _codeFormat = "HEX";
+    private string _codeInput = "0xCC24C1";
+    private int _bitLength = 24;
+    private string _customFileName = string.Empty;
+
+    // Floating window state
+    private bool _isPreviewModalOpen = false;
+    private DsoFrameResult? _previewFrame;
+    private string _inspectTitle = "Signal Inspector";
+    private double _inspectFreqMHz = 433.92;
+    private bool _inspectIsFsk = false;
+    private double _inspectFskDevKHz = 30.0;
+    private DemodulationMode _slicerDemodMode = DemodulationMode.AmOok;
+    private int[]? _lastInspectedTimings = null;
+
+    private string CodePlaceholder => _selectedPresetId switch
+    {
+        "Princeton" => "0xCC24C1",
+        "NiceFlo" => "0xABC",
+        "EV1527" => "0xA5F01D",
+        "FSK_Manchester" => "0xA5C30F",
+        "FSK_NRZ" => "0xDEADBEEF",
+        "Came" => "0xBB8",
+        _ => "0x123456"
+    };
+
+    private string DefaultFileName
+    {
+        get
+        {
+            string prefix = _selectedPresetId == "Custom" ? "custom" : _selectedPresetId.ToLowerInvariant();
+            string cleanCode = _codeInput.Trim().Replace("0x", "", StringComparison.OrdinalIgnoreCase);
+            return $"{prefix}_{cleanCode}_{_frequencyMHz:F2}MHz";
+        }
+    }
+
+    private string ActiveBitString =>
+        SignalGeneratorHelper.ConvertToBitString(_codeInput, _codeFormat, _bitLength);
+
+    private string ActiveHexCode
+    {
+        get
+        {
+            string bits = ActiveBitString;
+            if (string.IsNullOrEmpty(bits)) return "0x0";
+            try
+            {
+                ulong val = Convert.ToUInt64(bits, 2);
+                int hexNibbles = Math.Max(1, (int)Math.Ceiling(bits.Length / 4.0));
+                return "0x" + val.ToString($"X{hexNibbles}");
+            }
+            catch
+            {
+                var sb = new StringBuilder("0x");
+                int rem = bits.Length % 4;
+                int offset = 0;
+                if (rem > 0)
+                {
+                    sb.Append(Convert.ToByte(bits[..rem], 2).ToString("X"));
+                    offset = rem;
+                }
+                for (int i = offset; i < bits.Length; i += 4)
+                {
+                    sb.Append(Convert.ToByte(bits.Substring(i, 4), 2).ToString("X"));
+                }
+                return sb.ToString();
+            }
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        StudioService.OnInspectSignal += HandleInspectFromLibrary;
+
+        if (StudioService.ActiveRemote.DefaultFrequencyMHz > 0)
+        {
+            _frequencyMHz = StudioService.ActiveRemote.DefaultFrequencyMHz;
+        }
+
+        // Apply initial preset defaults (Princeton)
+        var initPreset = SignalGeneratorHelper.Presets.FirstOrDefault(p => p.Id == _selectedPresetId);
+        if (initPreset != null)
+        {
+            _bitLength = initPreset.DefaultBitLength;
+            _codeInput = initPreset.DefaultCodeHex;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_isPreviewModalOpen && _draggableJs == null)
+        {
+            try
+            {
+                _draggableJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "telecommandStudio.initDraggableWindow",
+                    _floatingWindowRef,
+                    _floatingHeaderRef);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[TcSignalGenerator] Draggable window init warning: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task ToggleCollapsed()
+    {
+        IsCollapsed = !IsCollapsed;
+        await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+    }
+
+    private void OnFreqChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var f) && f > 0)
+        {
+            _frequencyMHz = Math.Round(f, 3);
+            RefreshPreviewIfOpen();
+        }
+    }
+
+    private void OnCustomModulationChanged(ChangeEventArgs e)
+    {
+        _isFsk = e.Value?.ToString() == "FSK";
+        RefreshPreviewIfOpen();
+    }
+
+    private void OnCustomFskDevChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var dev) && dev > 0)
+        {
+            _fskDeviationKHz = dev;
+            RefreshPreviewIfOpen();
+        }
+    }
+
+    private void OnTimingFieldChanged()
+    {
+        RefreshPreviewIfOpen();
+    }
+
+    private void OnCodeInputChanged(ChangeEventArgs e)
+    {
+        _codeInput = e.Value?.ToString() ?? string.Empty;
+        RefreshPreviewIfOpen();
+    }
+
+    private void OnBitLengthChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var bl) && bl > 0)
+        {
+            _bitLength = bl;
+            RefreshPreviewIfOpen();
+        }
+    }
+
+    private void SetCodeFormat(string format)
+    {
+        if (_codeFormat == format) return;
+
+        if (format == "BIN")
+        {
+            _codeInput = ActiveBitString;
+        }
+        else if (format == "HEX")
+        {
+            _codeInput = ActiveHexCode;
+        }
+        _codeFormat = format;
+        RefreshPreviewIfOpen();
+    }
+
+    private void OnPresetChanged(ChangeEventArgs e)
+    {
+        string presetId = e.Value?.ToString() ?? "Custom";
+        _selectedPresetId = presetId;
+
+        var preset = SignalGeneratorHelper.Presets.FirstOrDefault(p => p.Id == presetId);
+        if (preset != null && preset.Id != "Custom")
+        {
+            _frequencyMHz = preset.DefaultFrequencyMHz;
+            _isFsk = preset.IsFsk;
+            _fskDeviationKHz = preset.FskDeviationKHz > 0 ? preset.FskDeviationKHz : 30.0;
+            _syncMarkUs = preset.SyncMarkUs;
+            _syncSpaceUs = preset.SyncSpaceUs;
+            _bit0MarkUs = preset.Bit0MarkUs;
+            _bit0SpaceUs = preset.Bit0SpaceUs;
+            _bit1MarkUs = preset.Bit1MarkUs;
+            _bit1SpaceUs = preset.Bit1SpaceUs;
+            _trailingGapUs = preset.TrailingGapUs;
+            _pilotMarkUs = preset.PilotMarkUs;
+            _pilotSpaceUs = preset.PilotSpaceUs;
+            _bitLength = preset.DefaultBitLength;
+            _codeInput = preset.DefaultCodeHex;
+            _codeFormat = "HEX";
+        }
+        RefreshPreviewIfOpen();
+    }
+
+    private void OnBaselineSelectChanged(ChangeEventArgs e)
+    {
+        string baselineId = e.Value?.ToString() ?? string.Empty;
+        if (string.IsNullOrEmpty(baselineId)) return;
+
+        var preset = SignalGeneratorHelper.Presets.FirstOrDefault(p => p.Id.Equals(baselineId, StringComparison.OrdinalIgnoreCase));
+        if (preset != null)
+        {
+            _syncMarkUs = preset.SyncMarkUs;
+            _syncSpaceUs = preset.SyncSpaceUs;
+            _bit0MarkUs = preset.Bit0MarkUs;
+            _bit0SpaceUs = preset.Bit0SpaceUs;
+            _bit1MarkUs = preset.Bit1MarkUs;
+            _bit1SpaceUs = preset.Bit1SpaceUs;
+            _trailingGapUs = preset.TrailingGapUs;
+            _pilotMarkUs = preset.PilotMarkUs;
+            _pilotSpaceUs = preset.PilotSpaceUs;
+            _bitLength = preset.DefaultBitLength;
+            _codeInput = preset.DefaultCodeHex;
+            _codeFormat = "HEX";
+            _isFsk = preset.IsFsk;
+            if (preset.FskDeviationKHz > 0) _fskDeviationKHz = preset.FskDeviationKHz;
+            ToastService.Show($"Applied '{preset.DisplayName}' baseline timings into custom matrix.");
+            RefreshPreviewIfOpen();
+        }
+    }
+
+    private int[] BuildActiveTimings()
+    {
+        if (_selectedPresetId == "Custom")
+        {
+            return SignalGeneratorHelper.GenerateCustomTimings(
+                ActiveBitString,
+                _syncMarkUs,
+                _syncSpaceUs,
+                _bit0MarkUs,
+                _bit0SpaceUs,
+                _bit1MarkUs,
+                _bit1SpaceUs,
+                _trailingGapUs,
+                _preambleRepeats,
+                _preambleMarkUs,
+                _preambleSpaceUs,
+                _pilotMarkUs,
+                _pilotSpaceUs);
+        }
+        else
+        {
+            var prep = SignalGeneratorHelper.PrepareSignal(_selectedPresetId, _codeInput);
+            return prep.Timings;
+        }
+    }
+
+    private async Task HandleSaveSubClicked()
+    {
+        await SaveSubFileAsync();
+    }
+
+    private async Task<string> SaveSubFileAsync()
+    {
+        try
+        {
+            var timings = BuildActiveTimings();
+            string saveName = !string.IsNullOrWhiteSpace(_customFileName)
+                ? _customFileName.Trim()
+                : DefaultFileName;
+
+            if (!saveName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                saveName += ".sub";
+
+            string path = CaptureManager.ExportFlipperSubFileFromAlternating(
+                timings,
+                _frequencyMHz,
+                repeats: 1, // Clean single frame
+                customName: saveName,
+                isFsk: _isFsk,
+                fskDeviationKHz: _fskDeviationKHz);
+
+            await StudioService.LoadAvailableSignalsAsync();
+            ToastService.Show($"Saved signal to Captures/{Path.GetFileName(path)} — ready in Signal Library!");
+            return path;
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Error saving .sub file: {ex.Message}");
+            return string.Empty;
+        }
+    }
+
+    private async Task QuickTransmitTestAsync()
+    {
+        try
+        {
+            var timings = BuildActiveTimings();
+            double freq = _frequencyMHz;
+            int burstRepeats = 5;
+
+            await Radio.SetTXVGAGainDb(StudioService.ActiveRemote.DefaultTxPowerDb)
+                       .TransmitCode(
+                           timings,
+                           FrequencyMHz: freq,
+                           isFsk: _isFsk,
+                           fskDeviationKHz: _fskDeviationKHz,
+                           repeats: burstRepeats,
+                           interBurstGapMs: 25);
+
+            StudioService.AddLogEntry(new TxLogEntry
+            {
+                ButtonName = "[Gen TX]",
+                ActionSummary = $"Signal Generator: {(_selectedPresetId == "Custom" ? "Custom Signal" : _selectedPresetId)} ({_codeInput})",
+                FrequencyMHz = freq,
+                TotalBursts = burstRepeats,
+                IsSimulated = !Radio.IsHardwareConnected,
+                Status = "Success"
+            });
+
+            ToastService.Show($"Transmitted burst ({freq:F2} MHz @ {StudioService.ActiveRemote.DefaultTxPowerDb:F0} dB).");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Transmission error: {ex.Message}");
+        }
+    }
+
+    private void OpenInspectWindow()
+    {
+        _lastInspectedTimings = null;
+        _inspectTitle = _selectedPresetId == "Custom" ? "Custom Signal" : _selectedPresetId;
+        _inspectFreqMHz = _frequencyMHz;
+        _inspectIsFsk = _isFsk;
+        _inspectFskDevKHz = _fskDeviationKHz;
+        _slicerDemodMode = _isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
+        Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
+        SynthesizePreviewFrame();
+        _isPreviewModalOpen = true;
+    }
+
+    private void SetSlicerDemodMode(DemodulationMode mode)
+    {
+        _slicerDemodMode = mode;
+        Radio.DsoSettings.DemodulationMode = mode;
+        SynthesizePreviewFrame();
+        StateHasChanged();
+    }
+
+    private void RefreshPreviewIfOpen()
+    {
+        if (_isPreviewModalOpen && _lastInspectedTimings == null)
+        {
+            _inspectTitle = _selectedPresetId == "Custom" ? "Custom Signal" : _selectedPresetId;
+            _inspectFreqMHz = _frequencyMHz;
+            _inspectIsFsk = _isFsk;
+            _inspectFskDevKHz = _fskDeviationKHz;
+            _slicerDemodMode = _isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
+            Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
+            SynthesizePreviewFrame();
+            StateHasChanged();
+        }
+    }
+
+    private void SynthesizePreviewFrame()
+    {
+        try
+        {
+            Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
+            var timings = _lastInspectedTimings ?? BuildActiveTimings();
+            _previewFrame = Radio.InjectSyntheticBurst(
+                timings,
+                _inspectTitle,
+                carrierOffsetKHz: 0.0,
+                noiseStdDev: 0.8,
+                repeats: 1,
+                isFsk: _slicerDemodMode == DemodulationMode.FmFsk || (_slicerDemodMode == DemodulationMode.Auto && _inspectIsFsk),
+                fskDeviationKHz: _inspectFskDevKHz);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TcSignalGenerator] Synthesis error: {ex.Message}");
+        }
+    }
+
+    private void HandleInspectFromLibrary(DragTransferPayload sig)
+    {
+        try
+        {
+            int[] timings;
+            if (sig.TimingsUs != null && sig.TimingsUs.Length > 0)
+            {
+                timings = sig.TimingsUs;
+            }
+            else if (!string.IsNullOrEmpty(sig.FilePath) && File.Exists(sig.FilePath) && sig.FilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+            {
+                var subData = CaptureManager.ImportFlipperSubFile(sig.FilePath);
+                timings = subData.AlternatingTimingsUs.ToArray();
+            }
+            else
+            {
+                var prep = SignalGeneratorHelper.PrepareSignal(sig.ProtocolName ?? "CAME", "0x0");
+                timings = prep.Timings;
+            }
+
+            double freq = sig.FrequencyMHz ?? _frequencyMHz;
+            bool isFsk = sig.IsFsk;
+            double fskDev = sig.FskDeviationKHz > 0 ? sig.FskDeviationKHz : 30.0;
+            string label = !string.IsNullOrEmpty(sig.SourceFileName) ? sig.SourceFileName : sig.Title;
+
+            _lastInspectedTimings = timings;
+            _inspectTitle = label;
+            _inspectFreqMHz = freq;
+            _inspectIsFsk = isFsk;
+            _inspectFskDevKHz = fskDev;
+            _slicerDemodMode = isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
+            Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
+
+            _previewFrame = Radio.InjectSyntheticBurst(
+                timings,
+                label,
+                carrierOffsetKHz: 0.0,
+                noiseStdDev: 0.8,
+                repeats: 1,
+                isFsk: isFsk,
+                fskDeviationKHz: fskDev);
+
+            _isPreviewModalOpen = true;
+            InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Could not inspect signal: {ex.Message}");
+        }
+    }
+
+    private async Task ClosePreviewModal()
+    {
+        _isPreviewModalOpen = false;
+        _lastInspectedTimings = null;
+        if (_draggableJs != null)
+        {
+            try { await _draggableJs.InvokeVoidAsync("dispose"); } catch { }
+            _draggableJs = null;
+        }
+    }
+
+    private void HandlePreviewDspParamChanged()
+    {
+        if (_isPreviewModalOpen)
+        {
+            SynthesizePreviewFrame();
+            StateHasChanged();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        StudioService.OnInspectSignal -= HandleInspectFromLibrary;
+        if (_draggableJs != null)
+        {
+            try { await _draggableJs.InvokeVoidAsync("dispose"); } catch { }
+            _draggableJs = null;
+        }
+    }
+}

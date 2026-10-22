@@ -14,7 +14,7 @@
 
 /* 3-Column Studio Grid Layout */
 .tc-workspace-body {
-    --tc-lib-width: 322px;
+    --tc-lib-width: 382px;
     --tc-inspector-width: 433px;
     --tc-log-height: 190px;
 
@@ -34,6 +34,7 @@
 }
 
 .tc-lib-column {
+    min-width: 382px;
     min-height: 0;
     max-height: calc(100vh - 100px);
     max-height: calc(100dvh - 100px);

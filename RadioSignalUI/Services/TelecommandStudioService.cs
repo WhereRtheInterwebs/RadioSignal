@@ -23,6 +23,9 @@ public class TelecommandStudioService
     public event Action? OnActiveRemoteChanged;
     public event Action? OnTransmissionStateChanged;
     public event Action? OnSelectedButtonChanged;
+    public event Action<DragTransferPayload>? OnInspectSignal;
+
+    public void InspectSignal(DragTransferPayload payload) => OnInspectSignal?.Invoke(payload);
 
     public VirtualRemote ActiveRemote { get; private set; }
     public VirtualRemoteButton? SelectedButton { get; private set; }

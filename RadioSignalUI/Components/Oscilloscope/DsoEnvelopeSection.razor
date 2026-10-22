@@ -53,7 +53,7 @@
                  NominalBitPeriodUs="@((CurrentFrame != null && CurrentFrame.Analysis.ShortPulseMeanUs > 0 && CurrentFrame.Analysis.LongPulseMeanUs > 0) ? (CurrentFrame.Analysis.ShortPulseMeanUs + CurrentFrame.Analysis.LongPulseMeanUs) : 0)"
                  OnTriggerLevelsChanged="HandleTriggerLevelsDragged"
                  Title="@ChartTitle"
-                 Subtitle="Drag trigger lines to re-slice, or use Cursors / Bit Ruler / Annotate tools in toolbar"
+                 Subtitle=""
                  FillParent="@(DockDecoderRight || CanSnapToFit)"
                  HeightPx="@(ShowBitAnnotations && !ShowFullCaptureOverview ? 270 : 220)"
                  MinY="@ChartMinY"
