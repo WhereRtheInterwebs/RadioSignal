@@ -267,6 +267,115 @@
             URL.revokeObjectURL(url);
         },
 
+        normalizeKeyToken: function (rawKey) {
+            if (!rawKey) return '';
+            const key = String(rawKey).trim();
+            if (['Control', 'Shift', 'Alt', 'Meta'].includes(key)) {
+                return '';
+            }
+            if (key === ' ' || key === 'Spacebar' || key.toLowerCase() === 'space') {
+                return 'Space';
+            }
+            if (key === 'ArrowUp' || key.toLowerCase() === 'up' || key === '↑') {
+                return 'ArrowUp';
+            }
+            if (key === 'ArrowDown' || key.toLowerCase() === 'down' || key === '↓') {
+                return 'ArrowDown';
+            }
+            if (key === 'ArrowLeft' || key.toLowerCase() === 'left' || key === '←') {
+                return 'ArrowLeft';
+            }
+            if (key === 'ArrowRight' || key.toLowerCase() === 'right' || key === '→') {
+                return 'ArrowRight';
+            }
+            if (key.toLowerCase() === 'enter' || key.toLowerCase() === 'return') {
+                return 'Enter';
+            }
+            if (key.toLowerCase() === 'escape' || key.toLowerCase() === 'esc') {
+                return 'Escape';
+            }
+            if (key.toLowerCase() === 'tab') {
+                return 'Tab';
+            }
+            if (key.length === 1) {
+                return key.toUpperCase();
+            }
+            return key.charAt(0).toUpperCase() + key.slice(1);
+        },
+
+        canonicalizeChord: function (chordStrOrTokens, ctrl, alt, shift) {
+            let tokens = [];
+            let hasCtrl = !!ctrl;
+            let hasAlt = !!alt;
+            let hasShift = !!shift;
+
+            if (typeof chordStrOrTokens === 'string') {
+                const parts = chordStrOrTokens.split('+');
+                for (const p of parts) {
+                    const trimmed = p.trim();
+                    if (/^(ctrl|control)$/i.test(trimmed)) hasCtrl = true;
+                    else if (/^alt$/i.test(trimmed)) hasAlt = true;
+                    else if (/^shift$/i.test(trimmed)) hasShift = true;
+                    else {
+                        const norm = window.telecommandStudio.normalizeKeyToken(trimmed);
+                        if (norm) tokens.push(norm);
+                    }
+                }
+            } else if (Array.isArray(chordStrOrTokens) || (chordStrOrTokens instanceof Set)) {
+                for (const t of chordStrOrTokens) {
+                    const norm = window.telecommandStudio.normalizeKeyToken(t);
+                    if (norm) tokens.push(norm);
+                }
+            }
+
+            const uniqueSortedKeys = Array.from(new Set(tokens.map(k => k.toUpperCase()))).sort();
+            const finalParts = [];
+            if (hasCtrl) finalParts.push('Ctrl');
+            if (hasAlt) finalParts.push('Alt');
+            if (hasShift) finalParts.push('Shift');
+            finalParts.push(...uniqueSortedKeys);
+
+            return finalParts.join('+').toUpperCase();
+        },
+
+        parseBoundChordList: function (chordList) {
+            const list = [];
+            if (!chordList || !Array.isArray(chordList)) return list;
+
+            for (const item of chordList) {
+                if (!item) continue;
+                const raw = String(item).trim();
+                if (!raw) continue;
+
+                const parts = raw.split('+');
+                let hasCtrl = false, hasAlt = false, hasShift = false;
+                const nonModifiers = new Set();
+
+                for (const p of parts) {
+                    const trimmed = p.trim();
+                    if (/^(ctrl|control)$/i.test(trimmed)) hasCtrl = true;
+                    else if (/^alt$/i.test(trimmed)) hasAlt = true;
+                    else if (/^shift$/i.test(trimmed)) hasShift = true;
+                    else {
+                        const norm = window.telecommandStudio.normalizeKeyToken(trimmed);
+                        if (norm) nonModifiers.add(norm.toUpperCase());
+                    }
+                }
+
+                const canonical = window.telecommandStudio.canonicalizeChord(Array.from(nonModifiers), hasCtrl, hasAlt, hasShift);
+                list.push({
+                    raw: raw,
+                    canonical: canonical,
+                    hasCtrl: hasCtrl,
+                    hasAlt: hasAlt,
+                    hasShift: hasShift,
+                    keySet: nonModifiers,
+                    totalCount: (hasCtrl ? 1 : 0) + (hasAlt ? 1 : 0) + (hasShift ? 1 : 0) + nonModifiers.size
+                });
+            }
+            return list;
+        },
+
         formatKeyEvent: function (e) {
             if (!e || !e.key) return null;
             if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
@@ -296,9 +405,42 @@
         },
 
         initKeyBindings: function (dotNetHelper, initialBoundKeys) {
-            let boundKeysSet = new Set((initialBoundKeys || []).map(k => String(k).toUpperCase()));
-            window.telecommandStudio._currentBoundKeysSet = boundKeysSet;
+            let parsedChords = window.telecommandStudio.parseBoundChordList(initialBoundKeys);
+            window.telecommandStudio._parsedChords = parsedChords;
             window.telecommandStudio._dotNetHelper = dotNetHelper;
+
+            // Track keys currently physically depressed
+            const activeHeldKeys = new Set();
+            let pendingChordTimer = null;
+            let pendingChordToFire = null;
+            let lastTriggeredCanonical = null;
+            const CHORD_GRACE_MS = 70; // 70ms grace window to disambiguate multi-key chords (e.g., W vs W+D)
+
+            function isPrefixOfAnyChord(currentKeys, ctrl, alt, shift) {
+                const currentCount = (ctrl ? 1 : 0) + (alt ? 1 : 0) + (shift ? 1 : 0) + currentKeys.size;
+                for (const chord of parsedChords) {
+                    if (chord.totalCount <= currentCount) continue;
+                    // If target chord requires modifier, current state must match
+                    if (chord.hasCtrl && !ctrl) continue;
+                    if (chord.hasAlt && !alt) continue;
+                    if (chord.hasShift && !shift) continue;
+
+                    let allPresent = true;
+                    for (const k of currentKeys) {
+                        if (!chord.keySet.has(k)) {
+                            allPresent = false;
+                            break;
+                        }
+                    }
+                    if (allPresent) return true;
+                }
+                return false;
+            }
+
+            function findExactMatch(currentKeys, ctrl, alt, shift) {
+                const canonical = window.telecommandStudio.canonicalizeChord(Array.from(currentKeys), ctrl, alt, shift);
+                return parsedChords.find(c => c.canonical === canonical);
+            }
 
             function onKeyDown(e) {
                 // If user is typing in a form input, textarea, select or contentEditable, do not trigger remote buttons
@@ -311,59 +453,145 @@
                     }
                 }
 
-                // If modifier alone, ignore
-                if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
-                    return;
-                }
-
                 // If recorder is active, let recorder's own handler deal with it
                 if (target && target.closest && target.closest('.tc-recording')) {
                     return;
                 }
 
-                // Ignore browser auto-repeat holding
-                if (e.repeat) return;
+                // If modifier alone, ignore
+                if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+                    return;
+                }
 
-                const formattedKey = window.telecommandStudio.formatKeyEvent(e);
-                if (!formattedKey) return;
+                const token = window.telecommandStudio.normalizeKeyToken(e.key);
+                if (!token) return;
 
-                const upperKey = formattedKey.toUpperCase();
+                const upperToken = token.toUpperCase();
+                // If browser repeating key, do not trigger again if already held
+                if (e.repeat && activeHeldKeys.has(upperToken)) {
+                    return;
+                }
 
-                if (boundKeysSet && boundKeysSet.has(upperKey)) {
-                    // Prevent default browser actions (like Space scrolling, Arrow keys scrolling)
+                activeHeldKeys.add(upperToken);
+
+                const ctrl = !!e.ctrlKey;
+                const alt = !!e.altKey;
+                const shift = !!e.shiftKey;
+
+                const match = findExactMatch(activeHeldKeys, ctrl, alt, shift);
+                const isPrefix = isPrefixOfAnyChord(activeHeldKeys, ctrl, alt, shift);
+
+                if (match) {
                     e.preventDefault();
                     e.stopPropagation();
 
-                    try {
-                        dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', formattedKey);
-                    } catch (err) {
-                        console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
+                    if (isPrefix) {
+                        // There exists a larger combination that includes this chord (e.g. W pressed, but W+D exists)
+                        if (pendingChordTimer) {
+                            clearTimeout(pendingChordTimer);
+                            pendingChordTimer = null;
+                        }
+                        pendingChordToFire = match;
+                        pendingChordTimer = setTimeout(() => {
+                            if (pendingChordToFire && lastTriggeredCanonical !== pendingChordToFire.canonical) {
+                                try {
+                                    dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', pendingChordToFire.raw);
+                                    lastTriggeredCanonical = pendingChordToFire.canonical;
+                                } catch (err) {
+                                    console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
+                                }
+                            }
+                            pendingChordTimer = null;
+                            pendingChordToFire = null;
+                        }, CHORD_GRACE_MS);
+                    } else {
+                        // Exact match and NOT a subset of any larger chord (e.g. W+D, or Space alone)
+                        if (pendingChordTimer) {
+                            clearTimeout(pendingChordTimer);
+                            pendingChordTimer = null;
+                            pendingChordToFire = null;
+                        }
+
+                        if (lastTriggeredCanonical !== match.canonical) {
+                            try {
+                                dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', match.raw);
+                                lastTriggeredCanonical = match.canonical;
+                            } catch (err) {
+                                console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
+                            }
+                        }
                     }
+                } else if (isPrefix) {
+                    // Not a match alone, but part of a larger chord being pressed (e.g. user pressed W on way to W+D)
+                    e.preventDefault();
+                    e.stopPropagation();
                 }
             }
 
+            function onKeyUp(e) {
+                const token = window.telecommandStudio.normalizeKeyToken(e.key);
+                if (token) {
+                    activeHeldKeys.delete(token.toUpperCase());
+                }
+
+                // If all non-modifier keys released:
+                if (activeHeldKeys.size === 0) {
+                    // If a chord was pending (quick tap of a prefix key), fire it immediately!
+                    if (pendingChordTimer && pendingChordToFire) {
+                        clearTimeout(pendingChordTimer);
+                        pendingChordTimer = null;
+                        if (lastTriggeredCanonical !== pendingChordToFire.canonical) {
+                            try {
+                                dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', pendingChordToFire.raw);
+                                lastTriggeredCanonical = pendingChordToFire.canonical;
+                            } catch (err) {
+                                console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
+                            }
+                        }
+                        pendingChordToFire = null;
+                    }
+                    lastTriggeredCanonical = null;
+                }
+            }
+
+            function onBlur() {
+                activeHeldKeys.clear();
+                if (pendingChordTimer) {
+                    clearTimeout(pendingChordTimer);
+                    pendingChordTimer = null;
+                }
+                pendingChordToFire = null;
+                lastTriggeredCanonical = null;
+            }
+
             window.addEventListener('keydown', onKeyDown, true);
+            window.addEventListener('keyup', onKeyUp, true);
+            window.addEventListener('blur', onBlur, true);
 
             return {
                 setBoundKeys: function (keys) {
-                    boundKeysSet = new Set((keys || []).map(k => String(k).toUpperCase()));
-                    window.telecommandStudio._currentBoundKeysSet = boundKeysSet;
+                    parsedChords = window.telecommandStudio.parseBoundChordList(keys);
+                    window.telecommandStudio._parsedChords = parsedChords;
                 },
                 dispose: function () {
                     window.removeEventListener('keydown', onKeyDown, true);
+                    window.removeEventListener('keyup', onKeyUp, true);
+                    window.removeEventListener('blur', onBlur, true);
+                    if (pendingChordTimer) {
+                        clearTimeout(pendingChordTimer);
+                        pendingChordTimer = null;
+                    }
+                    activeHeldKeys.clear();
                     if (window.telecommandStudio._dotNetHelper === dotNetHelper) {
                         window.telecommandStudio._dotNetHelper = null;
-                        window.telecommandStudio._currentBoundKeysSet = null;
+                        window.telecommandStudio._parsedChords = null;
                     }
                 }
             };
         },
 
         setBoundKeys: function (keys) {
-            if (window.telecommandStudio._currentBoundKeysSet) {
-                window.telecommandStudio._currentBoundKeysSet.clear();
-                (keys || []).forEach(k => window.telecommandStudio._currentBoundKeysSet.add(String(k).toUpperCase()));
-            }
+            window.telecommandStudio._parsedChords = window.telecommandStudio.parseBoundChordList(keys);
         }
     };
 })();

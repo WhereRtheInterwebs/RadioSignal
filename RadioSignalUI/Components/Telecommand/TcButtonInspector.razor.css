@@ -563,6 +563,9 @@
     font-weight: 700;
     padding: 0.15rem 0.5rem;
     letter-spacing: 0.05em;
+    white-space: nowrap;
+    word-break: keep-all;
+    display: inline-block;
 }
 
 .tc-keybind-empty {
@@ -619,6 +622,29 @@
 .tc-rec-cancel {
     font-size: 0.7rem;
     padding: 0.1rem 0.4rem;
+}
+
+.tc-keybind-rec-kbd {
+    font-size: 0.75rem;
+    padding: 0.12rem 0.4rem;
+    background: #312e81;
+    border-color: #818cf8;
+    color: #ffffff;
+    box-shadow: 0 1px 0 #4338ca;
+    white-space: nowrap;
+    word-break: keep-all;
+}
+
+.tc-rec-release-hint {
+    font-size: 0.7rem;
+    font-style: italic;
+    color: #c7d2fe !important;
+}
+
+.tc-rec-save-btn {
+    font-size: 0.7rem;
+    padding: 0.1rem 0.45rem;
+    border-radius: 4px;
 }
 
 .tc-quick-keys-bar {

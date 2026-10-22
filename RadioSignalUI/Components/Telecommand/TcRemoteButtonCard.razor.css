@@ -6,6 +6,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
+    min-width: 240px;
     cursor: pointer;
     transition: all 0.2s ease;
     position: relative;
@@ -149,6 +150,11 @@
 }
 
 .tc-transmit-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.35rem;
     background: transparent;
     border: 1px solid;
     font-weight: 600;
@@ -156,6 +162,37 @@
     padding: 0.35rem 0.5rem;
     border-radius: 6px;
     transition: all 0.15s ease;
+}
+
+.tc-transmit-btn-main {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+}
+
+.tc-transmit-kbd {
+    background: #1e293b;
+    border: 1px solid #475569;
+    border-radius: 3px;
+    box-shadow: 0 1px 0 #334155;
+    color: var(--btn-accent, #38bdf8);
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.1rem 0.35rem;
+    letter-spacing: 0.03em;
+    line-height: 1.25;
+    margin-left: 0.35rem;
+    transition: all 0.12s ease;
+    white-space: nowrap;
+    word-break: keep-all;
+    flex-shrink: 0;
+    display: inline-block;
+}
+
+.tc-transmit-btn:hover .tc-transmit-kbd {
+    border-color: #64748b;
+    box-shadow: 0 1px 0 #475569;
 }
 
 .tc-transmit-btn:hover {
