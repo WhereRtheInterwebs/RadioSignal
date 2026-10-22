@@ -76,11 +76,17 @@
                             </span>
                         }
 
+                        <button class="btn btn-link btn-sm p-0 text-info tc-sig-inspect me-1"
+                                @onclick:stopPropagation="true"
+                                @onclick="() => TriggerInspect(sig)"
+                                title="Inspect signal logic & envelope waveform">
+                            <i class="bi bi-search"></i>
+                        </button>
                         <button class="btn btn-link btn-sm p-0 text-info tc-sig-quicktx"
                                 @onclick:stopPropagation="true"
                                 @onclick="() => TriggerQuickTest(sig)"
-                                title="Quick test single transmission">
-                            <i class="bi bi-play-circle-fill"></i>
+                                title="Transmit signal">
+                            <i class="bi bi-broadcast"></i>
                         </button>
                     </div>
 
@@ -162,6 +168,11 @@
     private void HandleDragStartSignal(DragTransferPayload sig)
     {
         StudioService.ActiveDragPayload = sig;
+    }
+
+    private void TriggerInspect(DragTransferPayload sig)
+    {
+        StudioService.InspectSignal(sig);
     }
 
     private async Task TriggerQuickTest(DragTransferPayload sig)

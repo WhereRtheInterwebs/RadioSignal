@@ -17,9 +17,10 @@
     <!-- Main 3-Column Studio Body -->
     <div class="tc-workspace-body" @ref="_workspaceBodyRef">
 
-        <!-- Column 1: Toolbox & Signal Library Component -->
+        <!-- Column 1: Toolbox, Signal Generator & Signal Library Component -->
         <aside class="tc-column tc-lib-column">
             <TcToolboxPrimitives />
+            <TcSignalGenerator />
             <TcSignalLibrary />
         </aside>
 
@@ -87,7 +88,7 @@
                     "telecommandStudio.initLeftSplitter",
                     _splitterV1Ref,
                     _workspaceBodyRef,
-                    322, 200, 500);
+                    382, 382, 600);
 
                 _v2SplitterJs = await JS.InvokeAsync<IJSObjectReference>(
                     "telecommandStudio.initRightSplitter",

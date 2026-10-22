@@ -1,6 +1,6 @@
 (function () {
     window.telecommandStudio = {
-        initLeftSplitter: function (splitterEl, containerEl, defaultWidth = 322, minWidth = 200, maxWidth = 550) {
+        initLeftSplitter: function (splitterEl, containerEl, defaultWidth = 382, minWidth = 382, maxWidth = 600) {
             if (!splitterEl || !containerEl) return;
 
             let isDragging = false;
@@ -606,6 +606,69 @@
 
         setBoundKeys: function (keys) {
             window.telecommandStudio._parsedChords = window.telecommandStudio.parseBoundChordList(keys);
+        },
+
+        initDraggableWindow: function (windowEl, headerEl) {
+            if (!windowEl || !headerEl) return null;
+
+            let isDragging = false;
+            let startX = 0, startY = 0;
+            let initLeft = 0, initTop = 0;
+
+            function onPointerDown(e) {
+                if (e.button !== 0) return;
+                if (e.target && e.target.closest && e.target.closest('button')) return;
+
+                isDragging = true;
+                startX = e.clientX;
+                startY = e.clientY;
+                const rect = windowEl.getBoundingClientRect();
+                initLeft = rect.left;
+                initTop = rect.top;
+
+                try {
+                    headerEl.setPointerCapture(e.pointerId);
+                } catch (err) {}
+                e.preventDefault();
+            }
+
+            function onPointerMove(e) {
+                if (!isDragging) return;
+                const dx = e.clientX - startX;
+                const dy = e.clientY - startY;
+
+                const maxLeft = Math.max(10, window.innerWidth - 80);
+                const maxTop = Math.max(10, window.innerHeight - 60);
+
+                const newLeft = Math.min(Math.max(10, initLeft + dx), maxLeft);
+                const newTop = Math.min(Math.max(10, initTop + dy), maxTop);
+
+                windowEl.style.left = newLeft + 'px';
+                windowEl.style.top = newTop + 'px';
+            }
+
+            function onPointerUp(e) {
+                if (isDragging) {
+                    isDragging = false;
+                    try {
+                        headerEl.releasePointerCapture(e.pointerId);
+                    } catch (err) {}
+                }
+            }
+
+            headerEl.addEventListener('pointerdown', onPointerDown);
+            headerEl.addEventListener('pointermove', onPointerMove);
+            headerEl.addEventListener('pointerup', onPointerUp);
+            headerEl.addEventListener('pointercancel', onPointerUp);
+
+            return {
+                dispose: function () {
+                    headerEl.removeEventListener('pointerdown', onPointerDown);
+                    headerEl.removeEventListener('pointermove', onPointerMove);
+                    headerEl.removeEventListener('pointerup', onPointerUp);
+                    headerEl.removeEventListener('pointercancel', onPointerUp);
+                }
+            };
         }
     };
 })();

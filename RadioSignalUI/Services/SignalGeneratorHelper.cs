@@ -60,6 +60,258 @@ public static class SignalGeneratorHelper
         _ => "0xBB8"
     };
 
+    public record SignalTimingPreset(
+        string Id,
+        string DisplayName,
+        double DefaultFrequencyMHz,
+        bool IsFsk,
+        double FskDeviationKHz,
+        int SyncMarkUs,
+        int SyncSpaceUs,
+        int Bit0MarkUs,
+        int Bit0SpaceUs,
+        int Bit1MarkUs,
+        int Bit1SpaceUs,
+        int TrailingGapUs,
+        int DefaultBitLength,
+        string DefaultCodeHex,
+        int PilotMarkUs = 0,
+        int PilotSpaceUs = 0
+    );
+
+    public static readonly SignalTimingPreset[] Presets = new[]
+    {
+        new SignalTimingPreset(
+            Id: "FSK_Manchester",
+            DisplayName: "2-FSK Manchester (24-bit) [2-FSK]",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: true,
+            FskDeviationKHz: 30.0,
+            SyncMarkUs: 0,
+            SyncSpaceUs: 0,
+            Bit0MarkUs: 250,
+            Bit0SpaceUs: 250,
+            Bit1MarkUs: 250,
+            Bit1SpaceUs: 250,
+            TrailingGapUs: 4000,
+            DefaultBitLength: 24,
+            DefaultCodeHex: "0xA5C30F"
+        ),
+        new SignalTimingPreset(
+            Id: "FSK_NRZ",
+            DisplayName: "2-FSK NRZ (32-bit) [2-FSK]",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: true,
+            FskDeviationKHz: 30.0,
+            SyncMarkUs: 0,
+            SyncSpaceUs: 0,
+            Bit0MarkUs: 200,
+            Bit0SpaceUs: 200,
+            Bit1MarkUs: 200,
+            Bit1SpaceUs: 200,
+            TrailingGapUs: 4000,
+            DefaultBitLength: 32,
+            DefaultCodeHex: "0xDEADBEEF"
+        ),
+        new SignalTimingPreset(
+            Id: "Came",
+            DisplayName: "CAME (12-bit) [OOK]",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: false,
+            FskDeviationKHz: 0,
+            SyncMarkUs: 0,
+            SyncSpaceUs: 15000,
+            Bit0MarkUs: 334,
+            Bit0SpaceUs: 667,
+            Bit1MarkUs: 664,
+            Bit1SpaceUs: 343,
+            TrailingGapUs: 0,
+            DefaultBitLength: 12,
+            DefaultCodeHex: "0xBB8",
+            PilotMarkUs: 321,
+            PilotSpaceUs: 0
+        ),
+        new SignalTimingPreset(
+            Id: "EV1527",
+            DisplayName: "EV1527 (24-bit) [OOK]",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: false,
+            FskDeviationKHz: 0,
+            SyncMarkUs: 350,
+            SyncSpaceUs: 10850,
+            Bit0MarkUs: 350,
+            Bit0SpaceUs: 1050,
+            Bit1MarkUs: 1050,
+            Bit1SpaceUs: 350,
+            TrailingGapUs: 0,
+            DefaultBitLength: 24,
+            DefaultCodeHex: "0xA5F01D",
+            PilotMarkUs: 0,
+            PilotSpaceUs: 0
+        ),
+        new SignalTimingPreset(
+            Id: "NiceFlo",
+            DisplayName: "Nice FLO (12-bit) [OOK]",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: false,
+            FskDeviationKHz: 0,
+            SyncMarkUs: 0,
+            SyncSpaceUs: 25200,
+            Bit0MarkUs: 1400,
+            Bit0SpaceUs: 700,
+            Bit1MarkUs: 700,
+            Bit1SpaceUs: 1400,
+            TrailingGapUs: 0,
+            DefaultBitLength: 12,
+            DefaultCodeHex: "0xABC",
+            PilotMarkUs: 700,
+            PilotSpaceUs: 0
+        ),
+        new SignalTimingPreset(
+            Id: "Princeton",
+            DisplayName: "Princeton / PT2262 (24-bit) [OOK]",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: false,
+            FskDeviationKHz: 0,
+            SyncMarkUs: 400,
+            SyncSpaceUs: 12400,
+            Bit0MarkUs: 390,
+            Bit0SpaceUs: 1170,
+            Bit1MarkUs: 1170,
+            Bit1SpaceUs: 390,
+            TrailingGapUs: 0,
+            DefaultBitLength: 24,
+            DefaultCodeHex: "0xCC24C1",
+            PilotMarkUs: 0,
+            PilotSpaceUs: 0
+        ),
+        new SignalTimingPreset(
+            Id: "Custom",
+            DisplayName: "Custom (Raw Bit Timings / PWM)",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: false,
+            FskDeviationKHz: 30.0,
+            SyncMarkUs: 400,
+            SyncSpaceUs: 12000,
+            Bit0MarkUs: 350,
+            Bit0SpaceUs: 1050,
+            Bit1MarkUs: 1050,
+            Bit1SpaceUs: 350,
+            TrailingGapUs: 8000,
+            DefaultBitLength: 24,
+            DefaultCodeHex: "0x123456",
+            PilotMarkUs: 0,
+            PilotSpaceUs: 0
+        )
+    };
+
+    public static string ConvertToBitString(string codeInput, string format, int? bitLength = null)
+    {
+        if (string.IsNullOrWhiteSpace(codeInput))
+            return bitLength.HasValue ? new string('0', bitLength.Value) : "0";
+
+        string trimmed = codeInput.Trim();
+
+        // If explicitly in binary mode or matches 0s and 1s only without 0x prefix
+        if (format.Equals("BIN", StringComparison.OrdinalIgnoreCase) ||
+            (!trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && trimmed.All(c => c == '0' || c == '1')))
+        {
+            string pure = new string(trimmed.Where(c => c == '0' || c == '1').ToArray());
+            if (string.IsNullOrEmpty(pure)) pure = "0";
+            if (bitLength.HasValue && pure.Length < bitLength.Value)
+                pure = pure.PadLeft(bitLength.Value, '0');
+            return pure;
+        }
+
+        // Hex or integer
+        ulong val = ParseHexOrUlong(trimmed, 0);
+        int targetLen = bitLength ?? Math.Max(1, trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            ? (trimmed.Length - 2) * 4
+            : (int)Math.Ceiling(Math.Log2(val + 1)));
+
+        if (targetLen <= 0) targetLen = 1;
+        string bin = Convert.ToString((long)val, 2).PadLeft(targetLen, '0');
+        if (bin.Length > targetLen)
+            bin = bin[^targetLen..];
+        return bin;
+    }
+
+    public static int[] GenerateCustomTimings(
+        string bitString,
+        int syncMarkUs,
+        int syncSpaceUs,
+        int bit0MarkUs,
+        int bit0SpaceUs,
+        int bit1MarkUs,
+        int bit1SpaceUs,
+        int trailingGapUs,
+        int preambleRepeats = 0,
+        int preambleMarkUs = 0,
+        int preambleSpaceUs = 0,
+        int pilotMarkUs = 0,
+        int pilotSpaceUs = 0)
+    {
+        var timings = new List<int>();
+
+        // Alternating convention: [OFF, ON, OFF, ON...]
+        // If there's an initial pre-sync space without sync mark or preamble:
+        if (syncMarkUs <= 0 && syncSpaceUs > 0 && preambleRepeats <= 0)
+        {
+            timings.Add(syncSpaceUs);
+        }
+        else
+        {
+            timings.Add(0); // 0 µs initial OFF
+        }
+
+        // 1. Preamble alternating pulses (e.g. 500µs HIGH, 500µs LOW x N)
+        if (preambleRepeats > 0 && preambleMarkUs > 0)
+        {
+            for (int p = 0; p < preambleRepeats; p++)
+            {
+                timings.Add(preambleMarkUs);
+                timings.Add(Math.Max(0, preambleSpaceUs));
+            }
+        }
+
+        // 2. Sync pulse
+        if (syncMarkUs > 0)
+        {
+            timings.Add(syncMarkUs);
+            timings.Add(Math.Max(0, syncSpaceUs));
+        }
+        else if (syncSpaceUs > 0 && timings.Count > 1)
+        {
+            // Sync space after preamble
+            timings.Add(syncSpaceUs);
+        }
+
+        // 3. Pilot pulse
+        if (pilotMarkUs > 0)
+        {
+            timings.Add(pilotMarkUs);
+            timings.Add(Math.Max(0, pilotSpaceUs));
+        }
+
+        // 4. Bits
+        for (int i = 0; i < bitString.Length; i++)
+        {
+            char bit = bitString[i];
+            int mark = (bit == '1') ? bit1MarkUs : bit0MarkUs;
+            int space = (bit == '1') ? bit1SpaceUs : bit0SpaceUs;
+
+            if (i == bitString.Length - 1 && trailingGapUs > 0)
+            {
+                space += trailingGapUs;
+            }
+
+            timings.Add(mark);
+            timings.Add(space);
+        }
+
+        return timings.ToArray();
+    }
+
     public static (int[] Timings, string Label, ulong Code, bool IsFsk) PrepareSignal(string protocol, string codeInput)
     {
         ulong defaultCode = protocol switch
