@@ -2718,6 +2718,12 @@
             let isDragging = false;
             let isResizing = false;
             let isPanningLens = false;
+            let isSelecting = false;
+            let isResizingSelLeft = false;
+            let isResizingSelRight = false;
+            let selectionAnchorFraction = 0;
+            let pendingSelStartFraction = 0;
+            let pendingSelEndFraction = 0;
             let panGrabOffsetFraction = 0;
             let rafPending = false;
             let pendingFraction = 0;
@@ -2745,6 +2751,32 @@
                 return relX / rect.width;
             };
 
+            const updateSelectionDom = (startFrac, endFrac) => {
+                let selEl = trackEl.querySelector(isSelecting ? '.dso-timeline-selection-range[data-js-sel]' : '.dso-timeline-selection-range');
+                if (!selEl) {
+                    selEl = document.createElement('div');
+                    selEl.className = 'dso-timeline-selection-range';
+                    selEl.setAttribute('data-js-sel', '1');
+                    selEl.innerHTML = '<div class="dso-timeline-sel-handle dso-timeline-sel-handle-l" title="Drag to adjust selection start"></div><div class="dso-timeline-sel-badge">0.0 ms</div><div class="dso-timeline-sel-handle dso-timeline-sel-handle-r" title="Drag to adjust selection end"></div>';
+                    // Insert before playhead if present
+                    const playheadEl = trackEl.querySelector('.dso-timeline-playhead');
+                    if (playheadEl) {
+                        trackEl.insertBefore(selEl, playheadEl);
+                    } else {
+                        trackEl.appendChild(selEl);
+                    }
+                }
+                selEl.style.display = 'block';
+                selEl.style.left = `${(startFrac * 100).toFixed(2)}%`;
+                selEl.style.width = `${Math.max(0.2, (endFrac - startFrac) * 100).toFixed(2)}%`;
+
+                const badge = selEl.querySelector('.dso-timeline-sel-badge');
+                if (badge) {
+                    const durMs = Math.max(0, (endFrac - startFrac) * getTotalDurationMs());
+                    badge.textContent = durMs >= 1000 ? `${(durMs / 1000).toFixed(2)} s` : `${durMs.toFixed(1)} ms`;
+                }
+            };
+
             const flushScrub = () => {
                 rafPending = false;
                 if (dotNetHelper) {
@@ -2754,7 +2786,6 @@
 
             const scheduleScrub = (fraction) => {
                 pendingFraction = Math.max(0, Math.min(1, fraction));
-                // Optimistically move playhead & lens in DOM immediately for zero-latency visual feedback
                 const playheadEl = trackEl.querySelector('.dso-timeline-playhead');
                 if (playheadEl) {
                     playheadEl.style.left = `${(pendingFraction * 100).toFixed(2)}%`;
@@ -2770,6 +2801,28 @@
             };
 
             const onPointerMove = (e) => {
+                if (isSelecting) {
+                    const currentFrac = getFractionFromEvent(e);
+                    pendingSelStartFraction = Math.max(0, Math.min(selectionAnchorFraction, currentFrac));
+                    pendingSelEndFraction = Math.min(1, Math.max(selectionAnchorFraction, currentFrac));
+                    updateSelectionDom(pendingSelStartFraction, pendingSelEndFraction);
+                    return;
+                }
+
+                if (isResizingSelLeft) {
+                    const currentFrac = getFractionFromEvent(e);
+                    pendingSelStartFraction = Math.max(0, Math.min(currentFrac, pendingSelEndFraction - 0.001));
+                    updateSelectionDom(pendingSelStartFraction, pendingSelEndFraction);
+                    return;
+                }
+
+                if (isResizingSelRight) {
+                    const currentFrac = getFractionFromEvent(e);
+                    pendingSelEndFraction = Math.min(1, Math.max(currentFrac, pendingSelStartFraction + 0.001));
+                    updateSelectionDom(pendingSelStartFraction, pendingSelEndFraction);
+                    return;
+                }
+
                 if (isResizing) {
                     const rect = trackEl.getBoundingClientRect();
                     if (!rect || rect.width <= 0) return;
@@ -2808,6 +2861,42 @@
             };
 
             const onPointerUp = (e) => {
+                if (isSelecting) {
+                    isSelecting = false;
+                    document.body.style.removeProperty('user-select');
+                    document.body.style.removeProperty('cursor');
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+
+                    // The JS-created preview box is replaced by Blazor's rendered one once state updates
+                    const removeJsSel = () => {
+                        const j = trackEl.querySelector('.dso-timeline-selection-range[data-js-sel]');
+                        if (j) j.remove();
+                    };
+                    if (Math.abs(pendingSelEndFraction - pendingSelStartFraction) >= 0.002 && dotNetHelper) {
+                        dotNetHelper.invokeMethodAsync('OnRangeSelectedFromJs', pendingSelStartFraction, pendingSelEndFraction)
+                            .then(removeJsSel, removeJsSel);
+                    } else {
+                        // Plain click without drag leaves the selection cleared
+                        removeJsSel();
+                    }
+                    return;
+                }
+
+                if (isResizingSelLeft || isResizingSelRight) {
+                    isResizingSelLeft = false;
+                    isResizingSelRight = false;
+                    document.body.style.removeProperty('user-select');
+                    document.body.style.removeProperty('cursor');
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+
+                    if (dotNetHelper) {
+                        dotNetHelper.invokeMethodAsync('OnRangeSelectedFromJs', pendingSelStartFraction, pendingSelEndFraction);
+                    }
+                    return;
+                }
+
                 if (isResizing) {
                     isResizing = false;
                     document.body.style.removeProperty('user-select');
@@ -2835,6 +2924,59 @@
                 if (e.button !== 0) return;
                 // Ignore if clicking directly on a marker pill button that handles its own click
                 if (e.target && e.target.closest && e.target.closest('.dso-timeline-marker-pin')) {
+                    return;
+                }
+
+                const isSelHandleL = e.target && (e.target.classList.contains('dso-timeline-sel-handle-l') || e.target.closest('.dso-timeline-sel-handle-l'));
+                const isSelHandleR = e.target && (e.target.classList.contains('dso-timeline-sel-handle-r') || e.target.closest('.dso-timeline-sel-handle-r'));
+                const selRangeEl = trackEl.querySelector('.dso-timeline-selection-range');
+
+                if (isSelHandleL && selRangeEl) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    isResizingSelLeft = true;
+                    pendingSelStartFraction = parseFloat(selRangeEl.style.left) / 100.0 || 0;
+                    pendingSelEndFraction = pendingSelStartFraction + (parseFloat(selRangeEl.style.width) / 100.0 || 0);
+                    document.body.style.userSelect = 'none';
+                    document.body.style.cursor = 'ew-resize';
+                    window.addEventListener('pointermove', onPointerMove);
+                    window.addEventListener('pointerup', onPointerUp);
+                    return;
+                }
+
+                if (isSelHandleR && selRangeEl) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    isResizingSelRight = true;
+                    pendingSelStartFraction = parseFloat(selRangeEl.style.left) / 100.0 || 0;
+                    pendingSelEndFraction = pendingSelStartFraction + (parseFloat(selRangeEl.style.width) / 100.0 || 0);
+                    document.body.style.userSelect = 'none';
+                    document.body.style.cursor = 'ew-resize';
+                    window.addEventListener('pointermove', onPointerMove);
+                    window.addEventListener('pointerup', onPointerUp);
+                    return;
+                }
+
+                // Check if Shift is held or if Select Tool mode is enabled
+                const isSelectionMode = e.shiftKey || trackEl.dataset.selectionMode === 'true';
+                if (isSelectionMode) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    isSelecting = true;
+                    isDragging = false;
+                    isResizing = false;
+                    isPanningLens = false;
+                    // Starting a new selection: clear the previous one (DOM + .NET state)
+                    trackEl.querySelectorAll('.dso-timeline-selection-range').forEach(el => { el.style.display = 'none'; });
+                    if (dotNetHelper) dotNetHelper.invokeMethodAsync('OnRangeClearedFromJs');
+                    selectionAnchorFraction = getFractionFromEvent(e);
+                    pendingSelStartFraction = selectionAnchorFraction;
+                    pendingSelEndFraction = selectionAnchorFraction;
+                    updateSelectionDom(pendingSelStartFraction, pendingSelEndFraction);
+                    document.body.style.userSelect = 'none';
+                    document.body.style.cursor = 'crosshair';
+                    window.addEventListener('pointermove', onPointerMove);
+                    window.addEventListener('pointerup', onPointerUp);
                     return;
                 }
 

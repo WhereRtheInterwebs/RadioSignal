@@ -78,10 +78,13 @@
                                      IsRecording="@radio.Recorder.IsRecording"
                                      IsDvrTimeshifted="@_isDvrTimeshifted"
                                      ActiveTriggerDb="@(_currentFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk ? (_timelineOverview?.SuggestedTriggerDb ?? radio.DsoSettings.ManualTriggerDb) : (_currentFrame?.Slicer.HighThresholdDb ?? radio.DsoSettings.ManualTriggerDb))"
+                                     DefaultOutputName="@_captureFileName"
                                      OnSeekToMs="SeekCaptureToMsAsync"
                                      OnPlayFromCurrent="StartReplay"
                                      OnPauseReplay="StopReplay"
-                                     OnReturnToLive="ReturnToLiveFromDvr" />
+                                     OnReturnToLive="ReturnToLiveFromDvr"
+                                     OnCropSelection="HandleCropSelection"
+                                     OnDeleteSelection="HandleDeleteSelection" />
 
             <!-- Wideband & Channel FFT Spectrum Analysis Section Component -->
             <DsoSpectrumSection @bind-IsCollapsed="_isSpectrumCollapsed"
@@ -892,6 +895,75 @@
         _selectedCapturePath = savedPath;
         ToastService.Show($"Saved raw RF window for {pkt.ProtocolName} ({pkt.Hex}) to {Path.GetFileName(savedPath)} ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS).");
     }
+
+    private async Task HandleCropSelection((double StartMs, double EndMs, string CustomName) args)
+    {
+        string sourcePath = _timelineOverview?.FilePath ?? _selectedCapturePath;
+        if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+        {
+            ToastService.Show("No valid capture file loaded to crop.");
+            return;
+        }
+
+        if (_isReplaying)
+        {
+            StopReplay();
+        }
+
+        try
+        {
+            double durationMs = Math.Abs(args.EndMs - args.StartMs);
+            ToastService.Show($"Cropping {durationMs:F1} ms section from {Path.GetFileName(sourcePath)}...");
+            string newPath = await CaptureExportHelper.CropCaptureAsync(
+                sourcePath,
+                args.StartMs,
+                args.EndMs,
+                string.IsNullOrWhiteSpace(args.CustomName) ? _captureFileName : args.CustomName);
+
+            RefreshSavedCapturesList();
+            await LoadCaptureFromPathAsync(newPath);
+            ToastService.Show($"Cropped capture saved non-destructively to {Path.GetFileName(newPath)}. Original file preserved!");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Error cropping capture: {ex.Message}");
+        }
+    }
+
+    private async Task HandleDeleteSelection((double StartMs, double EndMs, string CustomName) args)
+    {
+        string sourcePath = _timelineOverview?.FilePath ?? _selectedCapturePath;
+        if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+        {
+            ToastService.Show("No valid capture file loaded to delete section from.");
+            return;
+        }
+
+        if (_isReplaying)
+        {
+            StopReplay();
+        }
+
+        try
+        {
+            double durationMs = Math.Abs(args.EndMs - args.StartMs);
+            ToastService.Show($"Deleting {durationMs:F1} ms section from {Path.GetFileName(sourcePath)}...");
+            string newPath = await CaptureExportHelper.DeleteCaptureSectionAsync(
+                sourcePath,
+                args.StartMs,
+                args.EndMs,
+                string.IsNullOrWhiteSpace(args.CustomName) ? _captureFileName : args.CustomName);
+
+            RefreshSavedCapturesList();
+            await LoadCaptureFromPathAsync(newPath);
+            ToastService.Show($"Cut section removed. Saved non-destructively to {Path.GetFileName(newPath)}. Original file preserved!");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Error deleting section: {ex.Message}");
+        }
+    }
+
 
     private async Task ViewDecodedPacket(DecodedPacket pkt)
     {

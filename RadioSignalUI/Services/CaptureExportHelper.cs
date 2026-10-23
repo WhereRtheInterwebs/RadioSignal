@@ -31,6 +31,40 @@ public static class CaptureExportHelper
             captureFileName);
     }
 
+    public static Task<string> CropCaptureAsync(
+        string sourceFilePath,
+        double startMs,
+        double endMs,
+        string? customName = null)
+    {
+        return Task.Run(() =>
+        {
+            string ext = Path.GetExtension(sourceFilePath).ToLowerInvariant();
+            if (ext == ".sub")
+            {
+                return CaptureManager.CropFlipperSub(sourceFilePath, startMs, endMs, customName);
+            }
+            return CaptureManager.CropRawIqCapture(sourceFilePath, startMs, endMs, customName);
+        });
+    }
+
+    public static Task<string> DeleteCaptureSectionAsync(
+        string sourceFilePath,
+        double deleteStartMs,
+        double deleteEndMs,
+        string? customName = null)
+    {
+        return Task.Run(() =>
+        {
+            string ext = Path.GetExtension(sourceFilePath).ToLowerInvariant();
+            if (ext == ".sub")
+            {
+                return CaptureManager.DeleteFlipperSubSection(sourceFilePath, deleteStartMs, deleteEndMs, customName);
+            }
+            return CaptureManager.DeleteRawIqCaptureSection(sourceFilePath, deleteStartMs, deleteEndMs, customName);
+        });
+    }
+
     public static (string SubPath, bool IsFsk) ExportCurrentFlipperSub(
         DsoFrameResult? frame,
         double centerFrequencyMHz,

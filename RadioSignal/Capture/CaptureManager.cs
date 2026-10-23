@@ -148,6 +148,352 @@ namespace RadioSignal.Capture
         }
 
         /// <summary>
+        /// Generates a unique target file path for an edited capture.
+        /// If customName is provided, it uses it (appending _v2, _v3 if it already exists).
+        /// If customName is empty, it derives from sourceFilePath by appending or incrementing _v2, _v3, etc.
+        /// </summary>
+        public static string GetNextVersionedFilePath(string sourceFilePath, string? customName = null, string? targetDirectory = null)
+        {
+            string targetDir = targetDirectory ?? (!string.IsNullOrEmpty(sourceFilePath) && File.Exists(sourceFilePath) ? Path.GetDirectoryName(sourceFilePath)! : DefaultCaptureDirectory);
+            if (string.IsNullOrEmpty(targetDir))
+                targetDir = DefaultCaptureDirectory;
+            Directory.CreateDirectory(targetDir);
+
+            string defaultExt = !string.IsNullOrEmpty(sourceFilePath) ? Path.GetExtension(sourceFilePath) : ".cs8";
+            if (string.IsNullOrEmpty(defaultExt))
+                defaultExt = ".cs8";
+
+            if (!string.IsNullOrWhiteSpace(customName))
+            {
+                string safeCustom = customName.Trim();
+                string ext = Path.GetExtension(safeCustom);
+                if (string.IsNullOrEmpty(ext))
+                {
+                    ext = defaultExt;
+                    safeCustom += ext;
+                }
+                string baseName = Path.GetFileNameWithoutExtension(safeCustom);
+                foreach (char c in Path.GetInvalidFileNameChars())
+                    baseName = baseName.Replace(c, '_');
+
+                string directCandidate = Path.Combine(targetDir, baseName + ext);
+                if (!File.Exists(directCandidate))
+                    return directCandidate;
+
+                var match = System.Text.RegularExpressions.Regex.Match(baseName, @"^(.*?)(_v(\d+))?$");
+                string root = match.Groups[1].Value;
+                int version = match.Groups[3].Success ? int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture) : 1;
+
+                while (true)
+                {
+                    version++;
+                    string candidate = Path.Combine(targetDir, $"{root}_v{version}{ext}");
+                    if (!File.Exists(candidate))
+                        return candidate;
+                }
+            }
+            else
+            {
+                string ext = defaultExt;
+                string sourceBase = !string.IsNullOrEmpty(sourceFilePath) ? Path.GetFileNameWithoutExtension(sourceFilePath) : $"capture_{DateTime.Now:yyyyMMdd_HHmmss}";
+
+                var match = System.Text.RegularExpressions.Regex.Match(sourceBase, @"^(.*?)(_v(\d+))?$");
+                string root = match.Groups[1].Value;
+                int version = match.Groups[3].Success ? int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture) : 1;
+
+                while (true)
+                {
+                    version++;
+                    string candidate = Path.Combine(targetDir, $"{root}_v{version}{ext}");
+                    if (!File.Exists(candidate))
+                        return candidate;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Crops a raw .cs8 capture to the specified time window [startTimeMs, endTimeMs]
+        /// and saves it non-destructively to a new versioned file.
+        /// </summary>
+        public static string CropRawIqCapture(
+            string sourceFilePath,
+            double startTimeMs,
+            double endTimeMs,
+            string? customName = null,
+            string? directory = null)
+        {
+            if (!File.Exists(sourceFilePath))
+                throw new FileNotFoundException("Source capture file not found", sourceFilePath);
+
+            if (startTimeMs > endTimeMs)
+                (startTimeMs, endTimeMs) = (endTimeMs, startTimeMs);
+
+            var meta = TryLoadMetadata(sourceFilePath);
+            double sampleRateMHz = meta?.SampleRateMHz > 0 ? meta.SampleRateMHz : 8.0;
+            double centerFreqMHz = meta?.CenterFrequencyMHz > 0 ? meta.CenterFrequencyMHz : 315.0;
+            double samplesPerMs = sampleRateMHz * 1000.0;
+
+            var fi = new FileInfo(sourceFilePath);
+            long fileLength = fi.Length & ~1L;
+            long totalSamples = fileLength / 2;
+
+            long startSample = (long)Math.Clamp(Math.Round(Math.Max(0.0, startTimeMs) * samplesPerMs), 0, totalSamples);
+            long endSample = (long)Math.Clamp(Math.Round(Math.Max(0.0, endTimeMs) * samplesPerMs), startSample, totalSamples);
+
+            long startByte = (startSample * 2) & ~1L;
+            long byteCount = ((endSample - startSample) * 2) & ~1L;
+
+            if (byteCount <= 0)
+                throw new InvalidOperationException("Crop range produces an empty capture.");
+
+            string newPath = GetNextVersionedFilePath(sourceFilePath, customName, directory);
+            string metaPath = newPath + ".json";
+
+            const int chunkSize = 64 * 1024;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
+            try
+            {
+                using var readStream = new FileStream(sourceFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var writeStream = new FileStream(newPath, FileMode.Create, FileAccess.Write, FileShare.None);
+
+                readStream.Seek(startByte, SeekOrigin.Begin);
+                long bytesRemaining = byteCount;
+
+                while (bytesRemaining > 0)
+                {
+                    int toRead = (int)Math.Min(chunkSize, bytesRemaining);
+                    int read = readStream.Read(buffer, 0, toRead);
+                    if (read <= 0) break;
+                    writeStream.Write(buffer, 0, read);
+                    bytesRemaining -= read;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            var newMeta = new CaptureMetadata
+            {
+                FileName = Path.GetFileName(newPath),
+                CenterFrequencyMHz = centerFreqMHz,
+                SampleRateMHz = sampleRateMHz,
+                SampleCount = (int)Math.Min(int.MaxValue, byteCount / 2),
+                CapturedAtUtc = DateTime.UtcNow,
+                Description = $"Cropped {startTimeMs:F1}ms..{endTimeMs:F1}ms from {Path.GetFileName(sourceFilePath)}"
+            };
+
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, new JsonSerializerOptions { WriteIndented = true }));
+            return newPath;
+        }
+
+        /// <summary>
+        /// Deletes the time section [deleteStartMs, deleteEndMs] from a raw .cs8 capture,
+        /// concatenating the parts before and after, and saves to a new versioned file.
+        /// </summary>
+        public static string DeleteRawIqCaptureSection(
+            string sourceFilePath,
+            double deleteStartMs,
+            double deleteEndMs,
+            string? customName = null,
+            string? directory = null)
+        {
+            if (!File.Exists(sourceFilePath))
+                throw new FileNotFoundException("Source capture file not found", sourceFilePath);
+
+            if (deleteStartMs > deleteEndMs)
+                (deleteStartMs, deleteEndMs) = (deleteEndMs, deleteStartMs);
+
+            var meta = TryLoadMetadata(sourceFilePath);
+            double sampleRateMHz = meta?.SampleRateMHz > 0 ? meta.SampleRateMHz : 8.0;
+            double centerFreqMHz = meta?.CenterFrequencyMHz > 0 ? meta.CenterFrequencyMHz : 315.0;
+            double samplesPerMs = sampleRateMHz * 1000.0;
+
+            var fi = new FileInfo(sourceFilePath);
+            long fileLength = fi.Length & ~1L;
+            long totalSamples = fileLength / 2;
+
+            long startCutSample = (long)Math.Clamp(Math.Round(Math.Max(0.0, deleteStartMs) * samplesPerMs), 0, totalSamples);
+            long endCutSample = (long)Math.Clamp(Math.Round(Math.Max(0.0, deleteEndMs) * samplesPerMs), startCutSample, totalSamples);
+
+            long cutStartByte = (startCutSample * 2) & ~1L;
+            long cutEndByte = (endCutSample * 2) & ~1L;
+
+            long part1Bytes = cutStartByte;
+            long part2Bytes = Math.Max(0, fileLength - cutEndByte);
+            long totalRemainingBytes = part1Bytes + part2Bytes;
+
+            if (totalRemainingBytes <= 0)
+                throw new InvalidOperationException("Deleting the selected section would leave an empty capture.");
+
+            string newPath = GetNextVersionedFilePath(sourceFilePath, customName, directory);
+            string metaPath = newPath + ".json";
+
+            const int chunkSize = 64 * 1024;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
+            try
+            {
+                using var readStream = new FileStream(sourceFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var writeStream = new FileStream(newPath, FileMode.Create, FileAccess.Write, FileShare.None);
+
+                // Part 1: [0 .. cutStartByte]
+                long bytesRemaining = part1Bytes;
+                while (bytesRemaining > 0)
+                {
+                    int toRead = (int)Math.Min(chunkSize, bytesRemaining);
+                    int read = readStream.Read(buffer, 0, toRead);
+                    if (read <= 0) break;
+                    writeStream.Write(buffer, 0, read);
+                    bytesRemaining -= read;
+                }
+
+                // Part 2: [cutEndByte .. fileLength]
+                readStream.Seek(cutEndByte, SeekOrigin.Begin);
+                bytesRemaining = part2Bytes;
+                while (bytesRemaining > 0)
+                {
+                    int toRead = (int)Math.Min(chunkSize, bytesRemaining);
+                    int read = readStream.Read(buffer, 0, toRead);
+                    if (read <= 0) break;
+                    writeStream.Write(buffer, 0, read);
+                    bytesRemaining -= read;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            var newMeta = new CaptureMetadata
+            {
+                FileName = Path.GetFileName(newPath),
+                CenterFrequencyMHz = centerFreqMHz,
+                SampleRateMHz = sampleRateMHz,
+                SampleCount = (int)Math.Min(int.MaxValue, totalRemainingBytes / 2),
+                CapturedAtUtc = DateTime.UtcNow,
+                Description = $"Cut {deleteStartMs:F1}ms..{deleteEndMs:F1}ms from {Path.GetFileName(sourceFilePath)}"
+            };
+
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, new JsonSerializerOptions { WriteIndented = true }));
+            return newPath;
+        }
+
+        /// <summary>
+        /// Crops a Flipper Zero .sub file to the specified time range [startTimeMs, endTimeMs].
+        /// </summary>
+        public static string CropFlipperSub(
+            string sourceFilePath,
+            double startTimeMs,
+            double endTimeMs,
+            string? customName = null,
+            string? directory = null)
+        {
+            var sub = ImportFlipperSubFile(sourceFilePath);
+            if (startTimeMs > endTimeMs)
+                (startTimeMs, endTimeMs) = (endTimeMs, startTimeMs);
+
+            double startUs = Math.Max(0.0, startTimeMs * 1000.0);
+            double endUs = Math.Max(startUs, endTimeMs * 1000.0);
+
+            var croppedAlternating = new List<int>();
+            double currentUs = 0;
+            for (int i = 0; i < sub.AlternatingTimingsUs.Length; i++)
+            {
+                int dur = sub.AlternatingTimingsUs[i];
+                double pulseStart = currentUs;
+                double pulseEnd = currentUs + dur;
+                currentUs = pulseEnd;
+
+                if (pulseEnd <= startUs || pulseStart >= endUs)
+                    continue;
+
+                double overlapStart = Math.Max(pulseStart, startUs);
+                double overlapEnd = Math.Min(pulseEnd, endUs);
+                int clampedDur = (int)Math.Round(overlapEnd - overlapStart);
+                if (clampedDur > 0)
+                {
+                    croppedAlternating.Add(clampedDur);
+                }
+            }
+
+            if (croppedAlternating.Count == 0)
+                throw new InvalidOperationException("Crop range produces no pulses.");
+
+            string newPath = GetNextVersionedFilePath(sourceFilePath, customName, directory);
+            string baseName = Path.GetFileNameWithoutExtension(newPath);
+
+            return ExportFlipperSubFileFromAlternating(
+                croppedAlternating,
+                sub.FrequencyMHz,
+                repeats: 1,
+                customName: baseName,
+                directory: Path.GetDirectoryName(newPath),
+                isFsk: sub.IsFsk,
+                fskDeviationKHz: sub.FskDeviationKHz);
+        }
+
+        /// <summary>
+        /// Deletes a time range [deleteStartMs, deleteEndMs] from a Flipper Zero .sub file.
+        /// </summary>
+        public static string DeleteFlipperSubSection(
+            string sourceFilePath,
+            double deleteStartMs,
+            double deleteEndMs,
+            string? customName = null,
+            string? directory = null)
+        {
+            var sub = ImportFlipperSubFile(sourceFilePath);
+            if (deleteStartMs > deleteEndMs)
+                (deleteStartMs, deleteEndMs) = (deleteEndMs, deleteStartMs);
+
+            double cutStartUs = Math.Max(0.0, deleteStartMs * 1000.0);
+            double cutEndUs = Math.Max(cutStartUs, deleteEndMs * 1000.0);
+
+            var remainingAlternating = new List<int>();
+            double currentUs = 0;
+            for (int i = 0; i < sub.AlternatingTimingsUs.Length; i++)
+            {
+                int dur = sub.AlternatingTimingsUs[i];
+                double pulseStart = currentUs;
+                double pulseEnd = currentUs + dur;
+                currentUs = pulseEnd;
+
+                if (pulseEnd <= cutStartUs || pulseStart >= cutEndUs)
+                {
+                    remainingAlternating.Add(dur);
+                }
+                else
+                {
+                    if (pulseStart < cutStartUs)
+                    {
+                        int beforeDur = (int)Math.Round(cutStartUs - pulseStart);
+                        if (beforeDur > 0) remainingAlternating.Add(beforeDur);
+                    }
+                    if (pulseEnd > cutEndUs)
+                    {
+                        int afterDur = (int)Math.Round(pulseEnd - cutEndUs);
+                        if (afterDur > 0) remainingAlternating.Add(afterDur);
+                    }
+                }
+            }
+
+            if (remainingAlternating.Count == 0)
+                throw new InvalidOperationException("Deleting this section leaves no pulses.");
+
+            string newPath = GetNextVersionedFilePath(sourceFilePath, customName, directory);
+            string baseName = Path.GetFileNameWithoutExtension(newPath);
+
+            return ExportFlipperSubFileFromAlternating(
+                remainingAlternating,
+                sub.FrequencyMHz,
+                repeats: 1,
+                customName: baseName,
+                directory: Path.GetDirectoryName(newPath),
+                isFsk: sub.IsFsk,
+                fskDeviationKHz: sub.FskDeviationKHz);
+        }
+
+        /// <summary>
         /// Saves raw interleaved signed 8-bit I/Q bytes (.cs8) and a JSON metadata sidecar.
         /// </summary>
         public static string SaveRawIqCapture(

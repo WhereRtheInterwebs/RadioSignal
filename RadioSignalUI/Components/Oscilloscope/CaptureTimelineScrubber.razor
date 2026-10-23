@@ -145,6 +145,22 @@
                             title="Jump to next RF burst spike or decoded packet">
                         Next Peak &#x23ED;
                     </button>
+
+                    <span class="dso-transport-sep"></span>
+
+                    <!-- Audacity Selection Mode & Quick Snapshots -->
+                    <button type="button"
+                            class="dso-transport-btn @(IsSelectionMode ? "dso-btn-active" : "")"
+                            @onclick="ToggleSelectionMode"
+                            title="Toggle Audacity Range Selection Tool (or hold Shift while dragging on the waveform)">
+                        ✂ Select Range
+                    </button>
+                    <button type="button"
+                            class="dso-transport-btn"
+                            @onclick="SelectCurrentLensWindow"
+                            title="Select the current lens window duration [Playhead .. Playhead + Slice]">
+                        ⛶ Select Lens
+                    </button>
                 </div>
 
                 <!-- Right Side: Speed, Window Size, Loop & Auto-Pause -->
@@ -192,13 +208,83 @@
                 </div>
             </div>
 
+            <!-- Audacity-Style Selection & Non-Destructive Edit Toolbar -->
+            @if (HasSelection || IsSelectionMode)
+            {
+                <div class="dso-timeline-selection-toolbar">
+                    <div class="d-flex align-items-center flex-wrap gap-2">
+                        <span class="dso-sel-tag">✂ SELECTION</span>
+                        @if (HasSelection)
+                        {
+                            <span class="dso-mono text-info fw-bold" style="font-size: 0.78rem;">
+                                @FormatTimecode(Math.Min(SelectionStartMs!.Value, SelectionEndMs!.Value)) &ndash; @FormatTimecode(Math.Max(SelectionStartMs!.Value, SelectionEndMs!.Value))
+                            </span>
+                            <span class="dso-mono text-light" style="font-size: 0.74rem;">
+                                (@(SelectionDurationMs >= 1000 ? $"{(SelectionDurationMs / 1000.0):F2} s" : $"{SelectionDurationMs:F1} ms"))
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="text-secondary fst-italic" style="font-size: 0.74rem;">
+                                Click and drag on the waveform below to select a range...
+                            </span>
+                        }
+
+                        <span class="dso-transport-sep"></span>
+
+                        <div class="d-inline-flex align-items-center gap-1">
+                            <span class="text-secondary" style="font-size: 0.72rem;">Save as:</span>
+                            <input type="text"
+                                   class="dso-mini-input"
+                                   placeholder="@GetSuggestedVersionedName()"
+                                   @bind="CustomOutputName"
+                                   @bind:event="oninput"
+                                   title="Target file name. Leave blank to automatically append version suffix (_v2, _v3, etc.)" />
+                        </div>
+
+                        <!-- Crop Action Button -->
+                        <button type="button"
+                                class="btn btn-sm btn-info py-0 px-2 fw-bold d-inline-flex align-items-center gap-1"
+                                style="height: 24px; font-size: 0.74rem;"
+                                disabled="@(!HasSelection || IsRecording)"
+                                @onclick="ExecuteCropSelection"
+                                title="Crop capture: keep ONLY this selected region and save to a new file (non-destructive, original is preserved)">
+                            <span>✂ Crop (Keep Sel)</span>
+                        </button>
+
+                        <!-- Delete Section Action Button -->
+                        <button type="button"
+                                class="btn btn-sm btn-outline-danger py-0 px-2 fw-bold d-inline-flex align-items-center gap-1"
+                                style="height: 24px; font-size: 0.74rem;"
+                                disabled="@(!HasSelection || IsRecording)"
+                                @onclick="ExecuteDeleteSelection"
+                                title="Delete section: cut out this selected region, stitch the remainder, and save to a new file (non-destructive, original is preserved)">
+                            <span>🗑 Delete Section</span>
+                        </button>
+
+                        @if (HasSelection)
+                        {
+                            <!-- Clear Selection -->
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                    style="height: 24px; font-size: 0.74rem;"
+                                    @onclick="ClearSelection"
+                                    title="Clear active selection range">
+                                <span>✕ Clear</span>
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+
             <!-- Audacity-Style Two-Tone RF Activity Waveform Track -->
             <div class="dso-timeline-track-container"
                  @ref="_trackRef"
                  data-total-duration-ms="@(Overview?.TotalDurationMs.ToString(CultureInfo.InvariantCulture) ?? "0")"
                  data-window-duration-ms="@WindowDurationMs.ToString(CultureInfo.InvariantCulture)"
+                 data-selection-mode="@(IsSelectionMode ? "true" : "false")"
                  style="height: var(--dso-timeline-track-height, 64px);"
-                 title="Click or drag anywhere to scrub. Drag right edge of highlighted lens to resize slice duration.">
+                 title="Click or drag anywhere to scrub (hold Shift or toggle '✂ Select Range' to select a range to crop or delete).">
                 <!-- Top Marker Pins Rail -->
                 @if (Overview?.Markers is { Count: > 0 })
                 {
@@ -255,6 +341,19 @@
                      style="left: @(PlayheadLeftPct.ToString("F2", CultureInfo.InvariantCulture))%; width: @(WindowWidthPct.ToString("F2", CultureInfo.InvariantCulture))%;">
                     <div class="dso-timeline-lens-handle dso-timeline-lens-handle-r" title="Drag to adjust window duration"></div>
                 </div>
+
+                <!-- Audacity Selection Range Overlay ([SelectionStartMs .. SelectionEndMs]) -->
+                @if (HasSelection)
+                {
+                    <div class="dso-timeline-selection-range"
+                         style="left: @(SelectionLeftPct.ToString("F2", CultureInfo.InvariantCulture))%; width: @(SelectionWidthPct.ToString("F2", CultureInfo.InvariantCulture))%;">
+                        <div class="dso-timeline-sel-handle dso-timeline-sel-handle-l" title="Drag to adjust selection start"></div>
+                        <div class="dso-timeline-sel-badge">
+                            @(SelectionDurationMs >= 1000 ? $"{(SelectionDurationMs / 1000.0):F2} s" : $"{SelectionDurationMs:F1} ms")
+                        </div>
+                        <div class="dso-timeline-sel-handle dso-timeline-sel-handle-r" title="Drag to adjust selection end"></div>
+                    </div>
+                }
 
                 <!-- Vertical Playhead Line & Handle -->
                 <div class="dso-timeline-playhead"
@@ -349,6 +448,120 @@
 
     [Parameter]
     public EventCallback OnToggleCollapse { get; set; }
+
+    [Parameter]
+    public EventCallback<(double StartMs, double EndMs, string CustomName)> OnCropSelection { get; set; }
+
+    [Parameter]
+    public EventCallback<(double StartMs, double EndMs, string CustomName)> OnDeleteSelection { get; set; }
+
+    [Parameter]
+    public string DefaultOutputName { get; set; } = string.Empty;
+
+    public double? SelectionStartMs { get; set; }
+    public double? SelectionEndMs { get; set; }
+    public bool IsSelectionMode { get; set; }
+    public string CustomOutputName { get; set; } = string.Empty;
+
+    public bool HasSelection => SelectionStartMs.HasValue && SelectionEndMs.HasValue && Math.Abs(SelectionEndMs.Value - SelectionStartMs.Value) > 0.1;
+    public double SelectionDurationMs => HasSelection ? Math.Abs(SelectionEndMs!.Value - SelectionStartMs!.Value) : 0;
+
+    private double SelectionLeftPct
+    {
+        get
+        {
+            if (Overview == null || Overview.TotalDurationMs <= 0 || !HasSelection) return 0;
+            double minMs = Math.Min(SelectionStartMs!.Value, SelectionEndMs!.Value);
+            return Math.Clamp((minMs / Overview.TotalDurationMs) * 100.0, 0.0, 100.0);
+        }
+    }
+
+    private double SelectionWidthPct
+    {
+        get
+        {
+            if (Overview == null || Overview.TotalDurationMs <= 0 || !HasSelection) return 0;
+            double pct = (SelectionDurationMs / Overview.TotalDurationMs) * 100.0;
+            return Math.Clamp(pct, 0.2, Math.Max(0.2, 100.0 - SelectionLeftPct));
+        }
+    }
+
+    public void ToggleSelectionMode()
+    {
+        IsSelectionMode = !IsSelectionMode;
+    }
+
+    public void SelectCurrentLensWindow()
+    {
+        if (Overview == null || Overview.TotalDurationMs <= 0) return;
+        SelectionStartMs = Math.Round(CurrentTimeMs, 1);
+        SelectionEndMs = Math.Round(Math.Min(Overview.TotalDurationMs, CurrentTimeMs + WindowDurationMs), 1);
+        IsSelectionMode = true;
+    }
+
+    public void ClearSelection()
+    {
+        SelectionStartMs = null;
+        SelectionEndMs = null;
+    }
+
+    private async Task ExecuteCropSelection()
+    {
+        if (!HasSelection || Overview == null) return;
+        double s = Math.Min(SelectionStartMs!.Value, SelectionEndMs!.Value);
+        double e = Math.Max(SelectionStartMs!.Value, SelectionEndMs!.Value);
+        if (OnCropSelection.HasDelegate)
+        {
+            await OnCropSelection.InvokeAsync((s, e, CustomOutputName));
+        }
+    }
+
+    private async Task ExecuteDeleteSelection()
+    {
+        if (!HasSelection || Overview == null) return;
+        double s = Math.Min(SelectionStartMs!.Value, SelectionEndMs!.Value);
+        double e = Math.Max(SelectionStartMs!.Value, SelectionEndMs!.Value);
+        if (OnDeleteSelection.HasDelegate)
+        {
+            await OnDeleteSelection.InvokeAsync((s, e, CustomOutputName));
+        }
+    }
+
+    public string GetSuggestedVersionedName()
+    {
+        if (!string.IsNullOrWhiteSpace(DefaultOutputName))
+            return DefaultOutputName;
+        if (Overview != null && !string.IsNullOrEmpty(Overview.FileName))
+        {
+            string ext = Path.GetExtension(Overview.FileName);
+            string baseName = Path.GetFileNameWithoutExtension(Overview.FileName);
+            var m = System.Text.RegularExpressions.Regex.Match(baseName, @"^(.*?)(_v(\d+))?$");
+            string root = m.Groups[1].Value;
+            int v = m.Groups[3].Success ? int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) + 1 : 2;
+            return $"{root}_v{v}{ext}";
+        }
+        return "auto _v2, _v3...";
+    }
+
+    [JSInvokable]
+    public async Task OnRangeSelectedFromJs(double startFraction, double endFraction)
+    {
+        if (Overview == null || Overview.TotalDurationMs <= 0) return;
+        double total = Overview.TotalDurationMs;
+        double s = Math.Clamp(Math.Min(startFraction, endFraction) * total, 0, total);
+        double e = Math.Clamp(Math.Max(startFraction, endFraction) * total, 0, total);
+        SelectionStartMs = Math.Round(s, 1);
+        SelectionEndMs = Math.Round(e, 1);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnRangeClearedFromJs()
+    {
+        SelectionStartMs = null;
+        SelectionEndMs = null;
+        await InvokeAsync(StateHasChanged);
+    }
 
     private ElementReference _trackRef;
     private ElementReference _splitterHRef;
