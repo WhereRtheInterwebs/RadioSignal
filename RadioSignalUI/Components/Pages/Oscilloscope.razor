@@ -190,7 +190,7 @@
     private bool _showFullCaptureOverview = false;
     private bool _showBitAnnotations = true;
 
-    private bool AreBitsShowing() => _showBitAnnotations && !_showFullCaptureOverview;
+    private bool AreBitsShowing() => _showBitAnnotations;
 
     private async Task OnShowBitAnnotationsChanged(bool showBits)
     {
@@ -224,7 +224,7 @@
     private CaptureTimelineOverview? _timelineOverview;
     private bool _isTimelineCollapsed = false;
     private double _scrubTimeMs = 0.0;
-    private double _scrubWindowMs = 70.0;
+    private double _scrubWindowMs = 200.0;
     private double _playbackSpeed = 1.0;
     private bool _loopReplay = true;
     private bool _pauseReplayOnDecode = false;
@@ -417,7 +417,6 @@
         }
 
         _scrubTimeMs = targetMs;
-        _showFullCaptureOverview = false;
 
         try
         {

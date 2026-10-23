@@ -2716,8 +2716,15 @@
             if (!trackEl) return null;
 
             let isDragging = false;
+            let isResizing = false;
             let rafPending = false;
             let pendingFraction = 0;
+            let pendingDurationMs = 0;
+
+            const getTotalDurationMs = () => {
+                const val = parseFloat(trackEl.dataset.totalDurationMs);
+                return isNaN(val) || val <= 0 ? 1000 : val;
+            };
 
             const getFractionFromEvent = (e) => {
                 const rect = trackEl.getBoundingClientRect();
@@ -2751,11 +2758,43 @@
             };
 
             const onPointerMove = (e) => {
+                if (isResizing) {
+                    const rect = trackEl.getBoundingClientRect();
+                    if (!rect || rect.width <= 0) return;
+                    const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                    const currentFraction = relX / rect.width;
+
+                    const playheadEl = trackEl.querySelector('.dso-timeline-playhead');
+                    const playheadFraction = playheadEl ? (parseFloat(playheadEl.style.left) / 100.0) : 0;
+                    const newWidthFraction = Math.max(0.005, currentFraction - playheadFraction);
+
+                    const totalMs = getTotalDurationMs();
+                    pendingDurationMs = Math.max(10, Math.min(1000, newWidthFraction * totalMs));
+
+                    const lensEl = trackEl.querySelector('.dso-timeline-window-lens');
+                    if (lensEl) {
+                        lensEl.style.width = `${(newWidthFraction * 100).toFixed(2)}%`;
+                    }
+                    return;
+                }
+
                 if (!isDragging) return;
                 scheduleScrub(getFractionFromEvent(e));
             };
 
             const onPointerUp = (e) => {
+                if (isResizing) {
+                    isResizing = false;
+                    document.body.style.removeProperty('user-select');
+                    document.body.style.removeProperty('cursor');
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+                    if (dotNetHelper && pendingDurationMs > 0) {
+                        dotNetHelper.invokeMethodAsync('OnWindowDurationChangedFromJs', Math.round(pendingDurationMs));
+                    }
+                    return;
+                }
+
                 if (!isDragging) return;
                 isDragging = false;
                 document.body.style.removeProperty('user-select');
@@ -2771,8 +2810,32 @@
                 if (e.target && e.target.closest && e.target.closest('.dso-timeline-marker-pin')) {
                     return;
                 }
+
+                const isHandle = e.target && (e.target.classList.contains('dso-timeline-lens-handle-r') || e.target.closest('.dso-timeline-lens-handle-r'));
+                const lensEl = trackEl.querySelector('.dso-timeline-window-lens');
+                let isNearRight = false;
+                if (lensEl) {
+                    const lRect = lensEl.getBoundingClientRect();
+                    if (Math.abs(e.clientX - lRect.right) <= 8 && e.clientY >= lRect.top && e.clientY <= lRect.bottom) {
+                        isNearRight = true;
+                    }
+                }
+
+                if (isHandle || isNearRight) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    isResizing = true;
+                    isDragging = false;
+                    document.body.style.userSelect = 'none';
+                    document.body.style.cursor = 'ew-resize';
+                    window.addEventListener('pointermove', onPointerMove);
+                    window.addEventListener('pointerup', onPointerUp);
+                    return;
+                }
+
                 e.preventDefault();
                 isDragging = true;
+                isResizing = false;
                 document.body.style.userSelect = 'none';
                 document.body.style.cursor = 'ew-resize';
                 window.addEventListener('pointermove', onPointerMove);
@@ -2780,11 +2843,28 @@
                 scheduleScrub(getFractionFromEvent(e));
             };
 
+            const onWheel = (e) => {
+                const lensEl = trackEl.querySelector('.dso-timeline-window-lens');
+                const isOverLens = lensEl && lensEl.contains(e.target);
+                if (e.shiftKey || e.altKey || isOverLens) {
+                    e.preventDefault();
+                    const delta = Math.sign(e.deltaY) * 20;
+                    const currentDur = parseFloat(trackEl.dataset.windowDurationMs) || 70;
+                    const totalMs = getTotalDurationMs();
+                    const newDur = Math.max(10, Math.min(1000, Math.min(totalMs, currentDur + delta)));
+                    if (dotNetHelper) {
+                        dotNetHelper.invokeMethodAsync('OnWindowDurationChangedFromJs', Math.round(newDur));
+                    }
+                }
+            };
+
             trackEl.addEventListener('pointerdown', onPointerDown);
+            trackEl.addEventListener('wheel', onWheel, { passive: false });
 
             return {
                 dispose: function () {
                     trackEl.removeEventListener('pointerdown', onPointerDown);
+                    trackEl.removeEventListener('wheel', onWheel);
                     window.removeEventListener('pointermove', onPointerMove);
                     window.removeEventListener('pointerup', onPointerUp);
                 }

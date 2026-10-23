@@ -221,6 +221,37 @@
     z-index: 4;
 }
 
+.dso-timeline-lens-handle-r {
+    position: absolute;
+    top: 0;
+    right: -5px;
+    width: 10px;
+    bottom: 0;
+    cursor: ew-resize;
+    pointer-events: auto;
+    z-index: 6;
+}
+
+.dso-timeline-lens-handle-r::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 18px;
+    background: #38bdf8;
+    border-radius: 2px;
+    opacity: 0.65;
+    transition: opacity 0.15s ease, height 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-timeline-lens-handle-r:hover::after {
+    opacity: 1;
+    height: 32px;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.95);
+}
+
 /* Playhead Line & Triangle Handle */
 .dso-timeline-playhead {
     position: absolute;

@@ -344,6 +344,17 @@ namespace RadioSignal.Dsp
                     carrierGate: carrierGate.AsSpan(0, n),
                     idleLevelDb: 0.0);
 
+                var fullDigitalTrace = EnvelopeSlicer.BuildDigitalTraceChart(
+                    digitalState.AsSpan(0, n),
+                    0,
+                    n - 1,
+                    effectiveSampleRateHz,
+                    lowLevelDb: slicerLowKHz,
+                    highLevelDb: slicerHighKHz,
+                    maxPoints: Math.Min(chartPoints, 800),
+                    carrierGate: carrierGate.AsSpan(0, n),
+                    idleLevelDb: 0.0);
+
                 return new SlicerResult
                 {
                     ActiveDemodulation = DemodulationMode.FmFsk,
@@ -361,6 +372,7 @@ namespace RadioSignal.Dsp
                     BurstEndMs = Math.Round(burstEndIdx * 1000.0 / effectiveSampleRateHz, 2),
                     EffectiveSampleRateHz = effectiveSampleRateHz,
                     FullCaptureEnvelope = fullChart,
+                    FullDigitalSlicerTrace = fullDigitalTrace,
                     BurstWindowEnvelope = burstChart,
                     DigitalSlicerTrace = digitalTrace,
                     Pulses = pulses

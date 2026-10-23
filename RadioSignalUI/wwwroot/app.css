@@ -383,3 +383,31 @@ body:has(.launcher-shell) article.content {
     width: 48px;
     box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
 }
+
+.dso-mini-select {
+    background: #090d14;
+    border: 1px solid #334155;
+    color: #f8fafc;
+    border-radius: 4px;
+    padding: 0.1rem 0.45rem;
+    height: 24px;
+    font-size: 0.74rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    cursor: pointer;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-mini-select:hover {
+    border-color: #475569;
+}
+
+.dso-mini-select:focus {
+    outline: none;
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px #38bdf8;
+}
+
+.dso-mini-select option {
+    background: #090d14;
+    color: #f8fafc;
+}

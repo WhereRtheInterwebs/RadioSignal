@@ -140,14 +140,15 @@ public class CaptureFileLoader
             {
                 result.InitialOffsetMs = displayFrame.CaptureOffsetMs;
                 // Re-load the exact slice at InitialOffsetMs so _radio.RawBuffer matches DisplayFrame for immediate DSP tweaking
-                var exactFrame = await Task.Run(() => _radio.ReadAndProcessFileSlice(path, result.InitialOffsetMs, 70.0));
+                double sliceDur = Math.Max(200.0, displayFrame.CaptureDurationMs);
+                var exactFrame = await Task.Run(() => _radio.ReadAndProcessFileSlice(path, result.InitialOffsetMs, sliceDur));
                 result.DisplayFrame = exactFrame ?? displayFrame;
             }
             else
             {
                 double firstMarkerMs = overview.Markers.FirstOrDefault()?.TimeMs ?? 0.0;
                 result.InitialOffsetMs = Math.Max(0.0, firstMarkerMs - 10.0);
-                var fallbackFrame = await Task.Run(() => _radio.ReadAndProcessFileSlice(path, result.InitialOffsetMs, 70.0));
+                var fallbackFrame = await Task.Run(() => _radio.ReadAndProcessFileSlice(path, result.InitialOffsetMs, 200.0));
                 if (fallbackFrame == null)
                 {
                     var (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path, maxSamples: 500_000));

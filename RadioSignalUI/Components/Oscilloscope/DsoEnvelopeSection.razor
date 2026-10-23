@@ -1,3 +1,4 @@
+@using System.Globalization
 @using Microsoft.AspNetCore.Components.Forms
 @using RadioSignal
 @using RadioSignal.Dsp
@@ -7,7 +8,7 @@
 @inject ToastService ToastService
 
 <!-- Row 2: Synchronized Oscilloscope Burst Window + Digital Slicer Overlay -->
-<div class="dso-panel dso-envelope-panel @(ShowBitAnnotations && !ShowFullCaptureOverview ? "dso-envelope-expanded" : "")">
+<div class="dso-panel dso-envelope-panel @(ShowBitAnnotations ? "dso-envelope-expanded" : "")">
     <div class="dso-section-header dso-envelope-header">
         <div class="d-flex align-items-center flex-wrap gap-2">
             <span class="dso-section-title">@(IsFm ? "FM Discriminator & FSK Slicer" : "RF Envelope & Logic Slicer")</span>
@@ -42,12 +43,12 @@
     </div>
 
     <SignalChart SignalData="@GetActiveTimeDomainEnvelope()"
-                 SecondaryData="@(_showDigitalOverlay && !ShowFullCaptureOverview ? CurrentFrame?.Slicer.DigitalSlicerTrace : null)"
+                 SecondaryData="@(_showDigitalOverlay ? (ShowFullCaptureOverview ? CurrentFrame?.Slicer.FullDigitalSlicerTrace : CurrentFrame?.Slicer.DigitalSlicerTrace) : null)"
                  SecondaryTitle="Sliced Digital Logic"
                  Pulses="@(CurrentFrame?.Slicer.Pulses)"
                  DecodedSymbols="@(CurrentFrame?.Analysis.AllSymbols)"
                  DecodedPacketSpans="@(CurrentFrame?.Analysis.PacketSpans)"
-                 ShowProtocolAnnotations="@(ShowBitAnnotations && !ShowFullCaptureOverview)"
+                 ShowProtocolAnnotations="@ShowBitAnnotations"
                  EnableDecoderTools="true"
                  NominalTeUs="@(CurrentFrame?.Analysis.ShortPulseMeanUs ?? 0)"
                  NominalBitPeriodUs="@((CurrentFrame != null && CurrentFrame.Analysis.ShortPulseMeanUs > 0 && CurrentFrame.Analysis.LongPulseMeanUs > 0) ? (CurrentFrame.Analysis.ShortPulseMeanUs + CurrentFrame.Analysis.LongPulseMeanUs) : 0)"
@@ -55,7 +56,7 @@
                  Title="@ChartTitle"
                  Subtitle=""
                  FillParent="@(DockDecoderRight || CanSnapToFit)"
-                 HeightPx="@(ShowBitAnnotations && !ShowFullCaptureOverview ? 270 : 220)"
+                 HeightPx="@(ShowBitAnnotations ? 270 : 220)"
                  MinY="@ChartMinY"
                  MaxY="@ChartMaxY"
                  YUnit="@YUnit"

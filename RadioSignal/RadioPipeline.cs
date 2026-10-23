@@ -309,7 +309,7 @@ namespace RadioSignal
         public DsoFrameResult? ReadAndProcessFileSlice(
             string filePath,
             double startTimeMs,
-            double windowDurationMs = 70.0)
+            double windowDurationMs = 200.0)
         {
             if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
                 return null;
@@ -705,7 +705,7 @@ namespace RadioSignal
             double playbackSpeed = 1.0,
             int samplesPerFrame = 1_000_000,
             double startOffsetMs = 0.0,
-            double windowDurationMs = 70.0)
+            double windowDurationMs = 200.0)
         {
             if (!File.Exists(filePath))
                 yield break;
@@ -715,7 +715,7 @@ namespace RadioSignal
             double fileCenterFreqMHz = meta?.CenterFrequencyMHz ?? CenterFrequencyMHz;
             double samplesPerMs = fileSampleRateMHz * 1000.0;
 
-            double targetWindowSec = Math.Clamp(windowDurationMs, 10.0, 250.0) / 1000.0;
+            double targetWindowSec = Math.Clamp(windowDurationMs, 10.0, 500.0) / 1000.0;
 
             // Target ~windowDurationMs of RF data per frame for smooth paced playback unless custom frame size requested
             int effectiveSamples = (samplesPerFrame <= 0 || samplesPerFrame == 1_000_000)

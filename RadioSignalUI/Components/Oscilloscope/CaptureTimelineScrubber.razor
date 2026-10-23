@@ -149,13 +149,24 @@
 
                 <!-- Right Side: Speed, Window Size, Loop & Auto-Pause -->
                 <div class="d-flex align-items-center flex-wrap gap-2 ms-auto" style="font-size: 0.74rem;">
-                    <div class="d-inline-flex align-items-center gap-1" title="Slice duration loaded into the oscilloscope per scrub step">
+                    <div class="d-inline-flex align-items-center gap-1" title="Slice duration loaded into the oscilloscope per scrub step (Drag highlight right-handle to resize directly on the track)">
                         <span class="text-secondary">Slice:</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size: 0.70rem; height: 22px; line-height: 1;" @onclick="() => AdjustWindowDuration(-20)" title="Decrease slice window by 20 ms">-</button>
                         <select class="dso-mini-select" value="@WindowDurationMs.ToString(CultureInfo.InvariantCulture)" @onchange="OnWindowSizeSelectChanged">
                             <option value="30">30 ms</option>
                             <option value="70">70 ms</option>
+                            <option value="100">100 ms</option>
                             <option value="125">125 ms</option>
+                            <option value="150">150 ms</option>
+                            <option value="200">200 ms</option>
+                            <option value="300">300 ms</option>
+                            <option value="500">500 ms</option>
+                            @if (WindowDurationMs is not (30 or 70 or 100 or 125 or 150 or 200 or 300 or 500))
+                            {
+                                <option value="@WindowDurationMs.ToString(CultureInfo.InvariantCulture)">@($"{WindowDurationMs:F0} ms (Custom)")</option>
+                            }
                         </select>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size: 0.70rem; height: 22px; line-height: 1;" @onclick="() => AdjustWindowDuration(20)" title="Increase slice window by 20 ms">+</button>
                     </div>
 
                     <div class="d-inline-flex align-items-center gap-1" title="Playback speed multiplier">
@@ -182,7 +193,12 @@
             </div>
 
             <!-- Audacity-Style Two-Tone RF Activity Waveform Track -->
-            <div class="dso-timeline-track-container" @ref="_trackRef" style="height: var(--dso-timeline-track-height, 64px);" title="Click or drag anywhere to scrub through the capture in time">
+            <div class="dso-timeline-track-container"
+                 @ref="_trackRef"
+                 data-total-duration-ms="@(Overview?.TotalDurationMs.ToString(CultureInfo.InvariantCulture) ?? "0")"
+                 data-window-duration-ms="@WindowDurationMs.ToString(CultureInfo.InvariantCulture)"
+                 style="height: var(--dso-timeline-track-height, 64px);"
+                 title="Click or drag anywhere to scrub. Drag right edge of highlighted lens to resize slice duration.">
                 <!-- Top Marker Pins Rail -->
                 @if (Overview.Markers.Count > 0)
                 {
@@ -237,6 +253,7 @@
                 <!-- Active Frame Window Lens ([CurrentTimeMs .. CurrentTimeMs + WindowDurationMs]) -->
                 <div class="dso-timeline-window-lens"
                      style="left: @(PlayheadLeftPct.ToString("F2", CultureInfo.InvariantCulture))%; width: @(WindowWidthPct.ToString("F2", CultureInfo.InvariantCulture))%;">
+                    <div class="dso-timeline-lens-handle dso-timeline-lens-handle-r" title="Drag to adjust window duration"></div>
                 </div>
 
                 <!-- Vertical Playhead Line & Handle -->
@@ -277,7 +294,7 @@
     public EventCallback<double> CurrentTimeMsChanged { get; set; }
 
     [Parameter]
-    public double WindowDurationMs { get; set; } = 70.0;
+    public double WindowDurationMs { get; set; } = 200.0;
 
     [Parameter]
     public EventCallback<double> WindowDurationMsChanged { get; set; }
@@ -508,6 +525,34 @@
             .FirstOrDefault() ?? Overview.Markers[0];
 
         return JumpToMarkerAsync(next);
+    }
+
+    private async Task AdjustWindowDuration(double deltaMs)
+    {
+        double maxMs = Overview != null && Overview.TotalDurationMs > 0 ? Overview.TotalDurationMs : 1000.0;
+        double newDur = Math.Clamp(Math.Round(WindowDurationMs + deltaMs), 10.0, Math.Min(1000.0, maxMs));
+        if (Math.Abs(newDur - WindowDurationMs) < 0.1) return;
+        WindowDurationMs = newDur;
+        if (WindowDurationMsChanged.HasDelegate)
+        {
+            await WindowDurationMsChanged.InvokeAsync(newDur);
+        }
+        await SeekToMsAsync(CurrentTimeMs);
+    }
+
+    [JSInvokable]
+    public async Task OnWindowDurationChangedFromJs(double newDurationMs)
+    {
+        if (newDurationMs <= 0 || Overview == null) return;
+        double clamped = Math.Clamp(Math.Round(newDurationMs, 1), 10.0, Math.Min(1000.0, Overview.TotalDurationMs));
+        if (Math.Abs(clamped - WindowDurationMs) < 0.5) return;
+        WindowDurationMs = clamped;
+        if (WindowDurationMsChanged.HasDelegate)
+        {
+            await WindowDurationMsChanged.InvokeAsync(clamped);
+        }
+        await SeekToMsAsync(CurrentTimeMs);
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task OnWindowSizeSelectChanged(ChangeEventArgs e)

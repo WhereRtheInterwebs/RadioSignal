@@ -269,7 +269,7 @@ namespace RadioSignal.Capture
                 return Array.Empty<byte>();
             }
 
-            long requestedWindowSamples = (long)Math.Clamp(Math.Round(Math.Max(1.0, durationMs) * samplesPerMs), 1024, 2_000_000);
+            long requestedWindowSamples = (long)Math.Clamp(Math.Round(Math.Max(1.0, durationMs) * samplesPerMs), 1024, 8_000_000);
             long actualWindowSamples = Math.Min(totalSamples, requestedWindowSamples);
 
             long maxStartSample = Math.Max(0, totalSamples - actualWindowSamples);

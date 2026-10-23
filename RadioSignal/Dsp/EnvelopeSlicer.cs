@@ -56,6 +56,11 @@ namespace RadioSignal.Dsp
         public ChartData[] FullCaptureEnvelope { get; init; } = Array.Empty<ChartData>();
 
         /// <summary>
+        /// Clean digital logic trace synchronized with FullCaptureEnvelope across the entire capture buffer.
+        /// </summary>
+        public ChartData[] FullDigitalSlicerTrace { get; init; } = Array.Empty<ChartData>();
+
+        /// <summary>
         /// High-resolution envelope of the isolated/triggered burst window (locked onto the code).
         /// </summary>
         public ChartData[] BurstWindowEnvelope { get; init; } = Array.Empty<ChartData>();
@@ -280,6 +285,15 @@ namespace RadioSignal.Dsp
                         highLevelDb: Math.Max(highThresholdDb + 2.0, peakPowerDb),
                         maxPoints: chartPoints);
 
+                    var fullDigitalTrace = BuildDigitalTraceChart(
+                        digitalState.AsSpan(0, n),
+                        0,
+                        n - 1,
+                        effectiveSampleRateHz,
+                        lowLevelDb: noiseFloorDb,
+                        highLevelDb: Math.Max(highThresholdDb + 2.0, peakPowerDb),
+                        maxPoints: Math.Min(chartPoints, 800));
+
                     return new SlicerResult
                     {
                         Triggered = triggered,
@@ -291,6 +305,7 @@ namespace RadioSignal.Dsp
                         BurstEndMs = Math.Round(burstEndIdx * 1000.0 / effectiveSampleRateHz, 2),
                         EffectiveSampleRateHz = effectiveSampleRateHz,
                         FullCaptureEnvelope = fullChart,
+                        FullDigitalSlicerTrace = fullDigitalTrace,
                         BurstWindowEnvelope = burstChart,
                         DigitalSlicerTrace = digitalTrace,
                         Pulses = pulses

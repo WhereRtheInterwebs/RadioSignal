@@ -10,20 +10,26 @@ namespace RadioSignalUI.Services;
 /// </summary>
 public static class PacketInspectionHelper
 {
+    private static readonly double[] StandardWindows = { 15.0, 30.0, 60.0, 100.0, 150.0, 200.0, 300.0, 500.0 };
+
     public static double CalculateTargetZoomMs(DecodedPacket pkt, double currentZoom)
     {
         double burstSpanMs = (pkt.BurstEndTimeMs > pkt.BurstStartTimeMs)
             ? (pkt.BurstEndTimeMs - pkt.BurstStartTimeMs + 4.0)
             : 20.0;
 
-        if (currentZoom >= burstSpanMs && (currentZoom == 15 || currentZoom == 30 || currentZoom == 60))
+        if (currentZoom >= burstSpanMs && Array.IndexOf(StandardWindows, currentZoom) >= 0)
         {
             return currentZoom;
         }
 
-        if (burstSpanMs <= 15.0) return 15.0;
-        if (burstSpanMs <= 30.0) return 30.0;
-        return 60.0;
+        foreach (double win in StandardWindows)
+        {
+            if (burstSpanMs <= win)
+                return win;
+        }
+
+        return 500.0;
     }
 
     public static double GetFskDevOrDefault(DecodedPacket pkt, double fallback = 30.0) =>
