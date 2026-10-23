@@ -246,5 +246,85 @@ namespace RadioSignal
 
             return timings;
         }
+
+        /// <summary>
+        /// Converts AcuRite 606TX / Technoline TX960 weather sensor telemetry into a 32-bit PPM pulse sequence.
+        /// Alternating [OFF_us, ON_us, OFF_us, ON_us...].
+        /// Default generates the initial AGC wakeup pulse (~800us ON, ~200us OFF, ~800us ON) followed by 5 packet repeats.
+        /// </summary>
+        public static IEnumerable<int> GenerateAcurite606Timings(byte sensorId, int channel, double tempC, bool batteryOk = true) =>
+            GenerateAcurite606Timings(sensorId, channel, tempC, batteryOk, 5, true);
+
+        /// <summary>
+        /// Converts AcuRite 606TX / Technoline TX960 weather sensor telemetry into a 32-bit PPM pulse sequence with custom repeat count and wakeup pulse option.
+        /// </summary>
+        public static IEnumerable<int> GenerateAcurite606Timings(
+            byte sensorId,
+            int channel,
+            double tempC,
+            bool batteryOk,
+            int repeats,
+            bool includeWakeup = true)
+        {
+            channel = Math.Clamp(channel, 0, 3);
+            int tempRaw = (int)Math.Round(tempC * 10.0 + 500.0);
+            tempRaw = Math.Clamp(tempRaw, -2048, 2047) & 0x0FFF;
+
+            byte b1 = (byte)(((batteryOk ? 1 : 0) << 7) | ((channel & 0x03) << 4) | ((tempRaw >> 8) & 0x0F));
+            byte b2 = (byte)(tempRaw & 0xFF);
+            byte b3 = Protocols.ProtocolDecoderEngine.ComputeLfsr8(new byte[] { sensorId, b1, b2 }, 0x98, 0xF1);
+
+            ulong code = ((ulong)sensorId << 24) | ((ulong)b1 << 16) | ((ulong)b2 << 8) | b3;
+            return GenerateAcurite606RawTimings(code, repeats, includeWakeup);
+        }
+
+        /// <summary>
+        /// Converts a raw 32-bit code into an AcuRite 606TX PPM pulse sequence.
+        /// Alternating [OFF_us, ON_us, OFF_us, ON_us...].
+        /// Default generates the initial AGC wakeup pulse (~800us ON, ~200us OFF, ~800us ON) followed by 5 packet repeats.
+        /// </summary>
+        public static IEnumerable<int> GenerateAcurite606RawTimings(ulong code32) =>
+            GenerateAcurite606RawTimings(code32, 5, true);
+
+        /// <summary>
+        /// Converts a raw 32-bit code into an AcuRite 606TX PPM pulse sequence with custom repeat count and wakeup pulse option.
+        /// </summary>
+        public static IEnumerable<int> GenerateAcurite606RawTimings(
+            ulong code32,
+            int repeats,
+            bool includeWakeup = true)
+        {
+            string binary = GetBinaryStringFromUInt64(code32, 32);
+
+            // Lead-in silence (OFF)
+            yield return 1000;
+
+            // Initial AGC Wakeup pulse: ~800us ON, ~200us OFF, ~800us ON
+            if (includeWakeup)
+            {
+                yield return 800; // Wakeup High
+                yield return 200; // Notch Low
+                yield return 800; // Wakeup High
+            }
+
+            // Sync gap before first frame (OFF)
+            yield return 8850;
+
+            for (int r = 0; r < Math.Max(1, repeats); r++)
+            {
+                // 32 bits (each: ON 800us, OFF 1770us for '0' or 3850us for '1')
+                foreach (char bit in binary)
+                {
+                    yield return 800; // HIGH mark
+                    yield return (bit == '1') ? 3850 : 1770; // LOW space
+                }
+
+                // Stop trailer HIGH mark
+                yield return 800;
+
+                // Sync gap after frame (OFF)
+                yield return 8850;
+            }
+        }
     }
 }

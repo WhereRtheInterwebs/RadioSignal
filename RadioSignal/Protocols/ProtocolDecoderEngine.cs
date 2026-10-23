@@ -245,6 +245,17 @@ namespace RadioSignal.Protocols
                         shortPkt.BurstEndTimeMs <= lp.BurstEndTimeMs + 2.0));
             }
 
+            // 2b. Try AcuRite 606TX / Technoline TX960 (32-bit PPM weather sensor with LFSR-8 CRC)
+            if (!isFsk && pulses.Length >= 65)
+            {
+                var acuritePackets = TryDecodeAcurite606(pulses);
+                foreach (var ap in acuritePackets)
+                {
+                    allMatchedInstances.Add(ap);
+                    AddOrIncrementPacket(discoveredPackets, ap);
+                }
+            }
+
             // 3. Try Manchester (Bi-Phase) Decoding if no Known PWM signature matched
             if (discoveredPackets.Count == 0 && tShort >= 80 && tLong >= tShort * 1.55 && tLong <= tShort * 2.55)
             {
@@ -1527,6 +1538,251 @@ namespace RadioSignal.Protocols
             }
 
             return timings.ToArray();
+        }
+
+        /// <summary>
+        /// Computes an 8-bit LFSR digest / CRC used by AcuRite 606TX / Technoline TX960 weather sensors.
+        /// Generator polynomial: 0x98, Initial Key: 0xF1.
+        /// </summary>
+        public static byte ComputeLfsr8(ReadOnlySpan<byte> message, byte gen = 0x98, byte key = 0xF1)
+        {
+            byte sum = 0;
+            for (int k = 0; k < message.Length; ++k)
+            {
+                byte data = message[k];
+                for (int i = 7; i >= 0; --i)
+                {
+                    if (((data >> i) & 1) != 0)
+                        sum ^= key;
+
+                    if ((key & 1) != 0)
+                        key = (byte)((key >> 1) ^ gen);
+                    else
+                        key = (byte)(key >> 1);
+                }
+            }
+            return sum;
+        }
+
+        /// <summary>
+        /// Decodes 32-bit Pulse Position Modulated (PPM) frames from AcuRite 606TX / Technoline TX960 weather sensors.
+        /// Frame structure:
+        /// - Leading Sync gap: >= 5000 µs LOW (nominal ~8850 µs)
+        /// - 32 bits: each bit is ~800 µs HIGH mark followed by LOW space (Bit 0: ~1770 µs, Bit 1: ~3850 µs)
+        /// - Stop mark: ~800 µs HIGH trailer pulse
+        /// - Checksum: 8-bit LFSR digest (gen: 0x98, key: 0xF1) over bytes 0..2 matching byte 3.
+        /// </summary>
+        private static List<DecodedPacket> TryDecodeAcurite606(ReadOnlySpan<PulseSymbol> pulses)
+        {
+            var results = new List<DecodedPacket>();
+            int n = pulses.Length;
+            if (n < 65)
+                return results;
+
+            Span<byte> bytes = stackalloc byte[4];
+
+            for (int i = 0; i <= n - 65; i++)
+            {
+                if (!pulses[i].IsHigh)
+                    continue;
+
+                // First HIGH pulse mark duration: nominal ~800 µs (allow 350 to 1350 µs)
+                if (pulses[i].DurationUs < 350 || pulses[i].DurationUs > 1350)
+                    continue;
+
+                // Must be preceded by sync gap or be at index 0
+                bool precededBySync = (i == 0) || (!pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= 5000);
+                if (!precededBySync)
+                    continue;
+
+                double syncUs = (i > 0 && !pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= 5000)
+                    ? pulses[i - 1].DurationUs
+                    : 8850.0;
+
+                bytes.Clear();
+                var sb = new StringBuilder(32);
+                double sumShort = 0; int countShort = 0;
+                double sumLong = 0; int countLong = 0;
+                bool validFrame = true;
+
+                for (int b = 0; b < 32; b++)
+                {
+                    int highIdx = i + b * 2;
+                    int lowIdx = highIdx + 1;
+
+                    ref readonly var highP = ref pulses[highIdx];
+                    ref readonly var lowP = ref pulses[lowIdx];
+
+                    if (!highP.IsHigh || highP.DurationUs < 350 || highP.DurationUs > 1350)
+                    {
+                        validFrame = false;
+                        break;
+                    }
+
+                    if (lowP.IsHigh)
+                    {
+                        validFrame = false;
+                        break;
+                    }
+
+                    double lowDur = lowP.DurationUs;
+                    if (lowDur >= 1100 && lowDur <= 2550)
+                    {
+                        // Bit 0 (~1770 µs)
+                        sb.Append('0');
+                        sumShort += lowDur;
+                        countShort++;
+                    }
+                    else if (lowDur >= 2700 && lowDur <= 5100)
+                    {
+                        // Bit 1 (~3850 µs)
+                        sb.Append('1');
+                        sumLong += lowDur;
+                        countLong++;
+                        int byteIdx = b >> 3;
+                        int bitOffset = 7 - (b & 7);
+                        bytes[byteIdx] |= (byte)(1 << bitOffset);
+                    }
+                    else
+                    {
+                        validFrame = false;
+                        break;
+                    }
+                }
+
+                if (!validFrame)
+                    continue;
+
+                // Stop mark pulse: 65th pulse (index i + 64) must be HIGH
+                int trailerIdx = i + 64;
+                ref readonly var trailerP = ref pulses[trailerIdx];
+                if (!trailerP.IsHigh || trailerP.DurationUs < 350 || trailerP.DurationUs > 1350)
+                    continue;
+
+                // Verify LFSR-8 Checksum
+                byte computedCrc = ComputeLfsr8(bytes[..3], 0x98, 0xF1);
+                if (computedCrc != bytes[3])
+                    continue;
+
+                // If trailing sync exists, capture its duration
+                if (trailerIdx + 1 < n && !pulses[trailerIdx + 1].IsHigh && pulses[trailerIdx + 1].DurationUs >= 5000)
+                {
+                    syncUs = pulses[trailerIdx + 1].DurationUs;
+                }
+
+                // Extract telemetry
+                byte sensorId = bytes[0];
+                bool batteryOk = (bytes[1] & 0x80) != 0;
+                bool buttonPressed = (bytes[1] & 0x40) != 0;
+                int channelNum = (bytes[1] & 0x30) >> 4;
+                char channelLetter = channelNum switch
+                {
+                    0 => 'A',
+                    1 => 'B',
+                    2 => 'C',
+                    _ => 'D'
+                };
+
+                int tempRaw = ((bytes[1] & 0x0F) << 8) | bytes[2];
+                if ((tempRaw & 0x0800) != 0)
+                    tempRaw -= 0x1000;
+                double tempC = Math.Round((tempRaw - 500) * 0.1, 1);
+                double tempF = Math.Round(tempC * 1.8 + 32.0, 1);
+
+                string bin = sb.ToString();
+                string hexStr = $"0x{bytes[0]:X2}{bytes[1]:X2}{bytes[2]:X2}{bytes[3]:X2}";
+                ulong rawVal = ((ulong)bytes[0] << 24) | ((ulong)bytes[1] << 16) | ((ulong)bytes[2] << 8) | bytes[3];
+                double avgShort = countShort > 0 ? sumShort / countShort : 1770.0;
+                double avgLong = countLong > 0 ? sumLong / countLong : 3850.0;
+                string battStr = batteryOk ? "OK" : "LOW";
+                string btnStr = buttonPressed ? ", TX Button" : "";
+                string modSummary = $"PPM (AcuRite 606TX, ID 0x{sensorId:X2}, Ch {channelLetter}, {tempC:F1}°C/{tempF:F1}°F, Batt {battStr}{btnStr})";
+
+                var symbols = new List<DecodedSymbolSpan>(36);
+                if (i > 0 && !pulses[i - 1].IsHigh)
+                {
+                    var syncPulse = pulses[i - 1];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Sync,
+                        Label: "SYNC",
+                        BitIndex: -1,
+                        StartTimeMs: syncPulse.StartTimeMs,
+                        EndTimeMs: syncPulse.EndTimeMs,
+                        FirstPhaseUs: Math.Round(syncPulse.DurationUs, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: "AcuRite 606TX",
+                        PacketHex: hexStr));
+                }
+
+                for (int b = 0; b < 32; b++)
+                {
+                    int highIdx = i + b * 2;
+                    int lowIdx = highIdx + 1;
+                    char bitChar = bin[b];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                        Label: bitChar.ToString(),
+                        BitIndex: b,
+                        StartTimeMs: pulses[highIdx].StartTimeMs,
+                        EndTimeMs: pulses[lowIdx].EndTimeMs,
+                        FirstPhaseUs: Math.Round(pulses[highIdx].DurationUs, 1),
+                        SecondPhaseUs: Math.Round(pulses[lowIdx].DurationUs, 1),
+                        ProtocolName: "AcuRite 606TX",
+                        PacketHex: hexStr));
+                }
+
+                // Stop mark pulse
+                symbols.Add(new DecodedSymbolSpan(
+                    Kind: DecodedSymbolKind.Stop,
+                    Label: "STOP",
+                    BitIndex: -1,
+                    StartTimeMs: trailerP.StartTimeMs,
+                    EndTimeMs: trailerP.EndTimeMs,
+                    FirstPhaseUs: Math.Round(trailerP.DurationUs, 1),
+                    SecondPhaseUs: 0,
+                    ProtocolName: "AcuRite 606TX",
+                    PacketHex: hexStr));
+
+                if (trailerIdx + 1 < n && !pulses[trailerIdx + 1].IsHigh && pulses[trailerIdx + 1].DurationUs >= 5000)
+                {
+                    var postSync = pulses[trailerIdx + 1];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Sync,
+                        Label: "SYNC",
+                        BitIndex: -1,
+                        StartTimeMs: postSync.StartTimeMs,
+                        EndTimeMs: postSync.EndTimeMs,
+                        FirstPhaseUs: Math.Round(postSync.DurationUs, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: "AcuRite 606TX",
+                        PacketHex: hexStr));
+                }
+
+                double confidence = Math.Clamp(1.0 - (Math.Abs(avgShort - 1770.0) / 1770.0 * 0.4), 0.88, 0.99);
+
+                results.Add(new DecodedPacket
+                {
+                    ProtocolName = "AcuRite 606TX",
+                    IsKnownSignature = true,
+                    Binary = bin,
+                    Hex = hexStr,
+                    RawValue = rawVal,
+                    BitCount = 32,
+                    MeasuredTeShortUs = Math.Round(avgShort, 1),
+                    MeasuredTeLongUs = Math.Round(avgLong, 1),
+                    MeasuredSyncUs = Math.Round(syncUs, 0),
+                    Confidence = Math.Round(confidence, 3),
+                    ModulationSummary = modSummary,
+                    ReplayTimingsUs = BuildReplayTimings(pulses, i, trailerIdx),
+                    Symbols = symbols.ToArray(),
+                    BurstStartTimeMs = pulses[i].StartTimeMs,
+                    BurstEndTimeMs = trailerP.EndTimeMs
+                });
+
+                i = trailerIdx;
+            }
+
+            return results;
         }
     }
 }

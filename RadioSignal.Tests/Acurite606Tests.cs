@@ -1,0 +1,170 @@
+using System;
+using System.IO;
+using System.Linq;
+using RadioSignal;
+using RadioSignal.Capture;
+using RadioSignal.Dsp;
+using RadioSignal.Protocols;
+using RadioSignalUI.Services;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace RadioSignal.Tests;
+
+public class Acurite606Tests
+{
+    private readonly ITestOutputHelper _output;
+
+    public Acurite606Tests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    [Fact]
+    public void TestComputeLfsr8_MatchesExpectedDigest()
+    {
+        // AcuRite 606TX LFSR-8 test vector:
+        // Byte 0: 0x3E (Sensor ID 62)
+        // Byte 1: 0x80 (Battery OK, Ch A, Temp MSB 0)
+        // Byte 2: 0x77 (Temp LSB 119 -> raw 119 -> -38.1°C)
+        // Expected Byte 3 Checksum: 0x1D
+        byte[] payload = new byte[] { 0x3E, 0x80, 0x77 };
+        byte crc = ProtocolDecoderEngine.ComputeLfsr8(payload, 0x98, 0xF1);
+
+        _output.WriteLine($"Computed LFSR-8: 0x{crc:X2} (Expected 0x1D)");
+        Assert.Equal(0x1D, crc);
+    }
+
+    [Fact]
+    public void TestGenerateAcurite606Timings_EncodesCorrectPayload()
+    {
+        // 1. Single frame without wakeup pulse
+        int[] singleTimings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true, repeats: 1, includeWakeup: false).ToArray();
+        // 1 lead-in + 1 sync gap + 32 bits (64 pulses) + 1 trailer mark + 1 trailing sync = 68 timings
+        Assert.Equal(68, singleTimings.Length);
+        Assert.Equal(1000, singleTimings[0]); // Lead-in space
+        Assert.Equal(8850, singleTimings[1]); // Sync space
+        Assert.Equal(800, singleTimings[2]);  // Bit 0 HIGH mark
+        Assert.Equal(1770, singleTimings[3]); // Bit 0 LOW space ('0')
+        Assert.Equal(800, singleTimings[4]);  // Bit 1 HIGH mark
+        Assert.Equal(1770, singleTimings[5]); // Bit 1 LOW space ('0')
+        Assert.Equal(800, singleTimings[6]);  // Bit 2 HIGH mark
+        Assert.Equal(3850, singleTimings[7]); // Bit 2 LOW space ('1')
+
+        // 2. Full transmission with AGC wakeup pulse and 5 repeats (default)
+        int[] burstTimings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true).ToArray();
+        _output.WriteLine($"Generated burst timings count: {burstTimings.Length}");
+
+        // 1 lead-in (1000) + 3 wakeup (800, 200, 800) + 1 sync (8850) + 5 * (64 + 1 + 1) = 335 timings
+        Assert.Equal(335, burstTimings.Length);
+        Assert.Equal(1000, burstTimings[0]); // Lead-in OFF
+        Assert.Equal(800, burstTimings[1]);  // Wakeup ON
+        Assert.Equal(200, burstTimings[2]);  // Wakeup notch OFF
+        Assert.Equal(800, burstTimings[3]);  // Wakeup ON
+        Assert.Equal(8850, burstTimings[4]); // Pre-packet sync gap OFF
+    }
+
+    [Fact]
+    public void TestDecodeSyntheticAcurite606Burst()
+    {
+        // Full burst with AGC wakeup pulse and 5 repeats
+        int[] timings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true).ToArray();
+
+        var pipeline = new RadioPipeline(315.0);
+        pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
+
+        var frame = pipeline.InjectSyntheticBurst(
+            timings,
+            "Synthetic AcuRite 606TX Burst (5x)",
+            carrierOffsetKHz: 0.0,
+            noiseStdDev: 0.5,
+            repeats: 1,
+            isFsk: false);
+
+        _output.WriteLine($"Decoded Packets: {frame.Analysis.DecodedPackets.Count}");
+        foreach (var p in frame.Analysis.DecodedPackets)
+        {
+            _output.WriteLine($"  Proto: {p.ProtocolName}, Hex: {p.Hex}, Repeats: {p.RepeatCount}, Summary: {p.ModulationSummary}, Conf: {p.Confidence}");
+        }
+
+        Assert.NotEmpty(frame.Analysis.DecodedPackets);
+        var pkt = frame.Analysis.DecodedPackets.First(p => p.ProtocolName == "AcuRite 606TX");
+
+        Assert.Equal("AcuRite 606TX", pkt.ProtocolName);
+        Assert.Equal("0x3E80771D", pkt.Hex);
+        Assert.Equal(0x3E80771DUL, pkt.RawValue);
+        Assert.Equal(32, pkt.BitCount);
+        Assert.Equal(5, pkt.RepeatCount); // All 5 repeats cleanly decoded!
+        Assert.True(pkt.Confidence >= 0.90);
+        Assert.Contains("ID 0x3E", pkt.ModulationSummary);
+        Assert.Contains("Ch A", pkt.ModulationSummary);
+        Assert.Contains("-38.1°C", pkt.ModulationSummary);
+        Assert.Contains("Batt OK", pkt.ModulationSummary);
+        Assert.True(pkt.Symbols.Length >= 33);
+    }
+
+    [Fact]
+    public void TestDecodeRealWeatherCroppedSubCapture()
+    {
+        const string rawSubContent =
+            "Filetype: Flipper SubGhz RAW File\n" +
+            "Version: 1\n" +
+            "Frequency: 315000000\n" +
+            "Preset: FuriHalSubGhzPresetOok650Async\n" +
+            "Protocol: RAW\n" +
+            "RAW_Data: -1000 812 -210 828 -8858 810 -1768 808 -1770 782 -3860 808 -3864 792 -3852 788 -3856 824 -3820 814 -1788 792 -3852 818 -1760 806 -1770 834 -1772 792 -1782 828 -1750 802 -1776 818 -1784 834 -1742 806 -3842 786 -3856 846 -3824 794 -1784 804 -3840 782 -3862 812 -3856 814 -1766 804 -1770 798 -1780 794 -3874 826 -3822 788 -3852 812 -1766 830 -3808 838 -8858\n";
+
+        var subData = CaptureManager.ParseFlipperSubContent(rawSubContent.Split('\n'));
+        Assert.NotEmpty(subData.AlternatingTimingsUs);
+
+        var pipeline = new RadioPipeline(315.0);
+        pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
+
+        var frame = pipeline.InjectSyntheticBurst(
+            subData.AlternatingTimingsUs,
+            "Real weather_cropped.sub",
+            carrierOffsetKHz: 0.0,
+            noiseStdDev: 0.5,
+            repeats: 1,
+            isFsk: false);
+
+        _output.WriteLine($"Decoded Packets: {frame.Analysis.DecodedPackets.Count}");
+        foreach (var p in frame.Analysis.DecodedPackets)
+        {
+            _output.WriteLine($"  Proto: {p.ProtocolName}, Hex: {p.Hex}, Summary: {p.ModulationSummary}, Conf: {p.Confidence}");
+        }
+
+        Assert.NotEmpty(frame.Analysis.DecodedPackets);
+        var pkt = frame.Analysis.DecodedPackets.First(p => p.ProtocolName == "AcuRite 606TX");
+
+        Assert.Equal("AcuRite 606TX", pkt.ProtocolName);
+        Assert.Equal("0x3E80771D", pkt.Hex);
+        Assert.Equal(0x3E80771DUL, pkt.RawValue);
+        Assert.Equal(32, pkt.BitCount);
+        Assert.Contains("ID 0x3E", pkt.ModulationSummary);
+        Assert.Contains("Ch A", pkt.ModulationSummary);
+        Assert.Contains("-38.1°C", pkt.ModulationSummary);
+        Assert.Contains("Batt OK", pkt.ModulationSummary);
+
+        // Verify decoded symbol annotations (Sync, Bits, Stop)
+        Assert.Contains(pkt.Symbols, s => s.Kind == DecodedSymbolKind.Sync && s.Label == "SYNC");
+        Assert.Contains(pkt.Symbols, s => s.Kind == DecodedSymbolKind.BitZero);
+        Assert.Contains(pkt.Symbols, s => s.Kind == DecodedSymbolKind.BitOne);
+        Assert.Contains(pkt.Symbols, s => s.Kind == DecodedSymbolKind.Stop && s.Label == "STOP");
+    }
+
+    [Fact]
+    public void TestRejectsCorruptedChecksum()
+    {
+        // 32-bit timing with corrupt 4th byte checksum
+        // Valid checksum is 0x1D; corrupt it to 0xEE
+        ulong corruptedCode = 0x3E8077EEUL;
+        int[] corruptedTimings = Timings.GenerateAcurite606RawTimings(corruptedCode).ToArray();
+
+        var pipeline = new RadioPipeline(315.0);
+        var frame = pipeline.InjectSyntheticBurst(corruptedTimings, "Corrupted AcuRite", repeats: 1);
+
+        // AcuRite decoder should reject packet with invalid LFSR-8 CRC
+        Assert.DoesNotContain(frame.Analysis.DecodedPackets, p => p.ProtocolName == "AcuRite 606TX");
+    }
+}

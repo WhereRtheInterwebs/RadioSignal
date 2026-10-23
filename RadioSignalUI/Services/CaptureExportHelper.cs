@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Components.Forms;
+using RadioSignal;
 using RadioSignal.Capture;
 using RadioSignal.Dsp;
 using RadioSignal.Models;
@@ -54,17 +55,27 @@ public static class CaptureExportHelper
         double centerFrequencyMHz,
         string captureFileName)
     {
-        if (pkt.ReplayTimingsUs.Length == 0)
+        if (pkt.ReplayTimingsUs.Length == 0 && pkt.ProtocolName != "AcuRite 606TX")
             return string.Empty;
 
         string name = string.IsNullOrWhiteSpace(captureFileName)
             ? $"{pkt.ProtocolName.Replace(' ', '_')}_{pkt.Hex}"
             : captureFileName;
 
+        IReadOnlyList<int> timingsToExport = pkt.ReplayTimingsUs;
+        int repeats = 5;
+
+        if (pkt.ProtocolName == "AcuRite 606TX")
+        {
+            // AcuRite 606TX weather sensor: embed the initial AGC wakeup pulse and 5 packet repeats
+            timingsToExport = Timings.GenerateAcurite606RawTimings(pkt.RawValue, repeats: 5, includeWakeup: true).ToArray();
+            repeats = 1; // repeats are already embedded
+        }
+
         return CaptureManager.ExportFlipperSubFileFromAlternating(
-            pkt.ReplayTimingsUs,
+            timingsToExport,
             centerFrequencyMHz,
-            repeats: 5,
+            repeats: repeats,
             customName: name,
             isFsk: pkt.IsFrequencyModulated,
             fskDeviationKHz: pkt.MeasuredFskDeviationKHz);

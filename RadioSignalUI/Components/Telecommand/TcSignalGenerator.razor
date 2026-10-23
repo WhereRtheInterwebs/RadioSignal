@@ -331,7 +331,10 @@
         <div class="tc-floating-body">
             <DsoEnvelopeSection CurrentFrame="_previewFrame"
                                 CanSnapToFit="true"
-                                ShowBitAnnotations="true"
+                                ShowBitAnnotations="@_showBitAnnotations"
+                                ShowBitAnnotationsChanged="@(v => _showBitAnnotations = v)"
+                                ShowFullCaptureOverview="@_showFullCaptureOverview"
+                                ShowFullCaptureOverviewChanged="@(v => _showFullCaptureOverview = v)"
                                 OnDspParameterChanged="HandlePreviewDspParamChanged" />
         </div>
 
@@ -445,6 +448,8 @@
     private double _inspectFskDevKHz = 30.0;
     private DemodulationMode _slicerDemodMode = DemodulationMode.AmOok;
     private int[]? _lastInspectedTimings = null;
+    private bool _showFullCaptureOverview = false;
+    private bool _showBitAnnotations = true;
 
     private string CodePlaceholder => _selectedPresetId switch
     {
@@ -771,6 +776,19 @@
         _inspectFskDevKHz = _fskDeviationKHz;
         _slicerDemodMode = _isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
         Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
+        _showFullCaptureOverview = false;
+
+        var timings = BuildActiveTimings();
+        long totalUs = 0;
+        foreach (var t in timings) totalUs += t;
+        double packetDurationMs = totalUs / 1000.0;
+        if (packetDurationMs <= 15.0)
+            Radio.DsoSettings.ZoomWindowMs = 15.0;
+        else if (packetDurationMs <= 30.0)
+            Radio.DsoSettings.ZoomWindowMs = 30.0;
+        else
+            Radio.DsoSettings.ZoomWindowMs = 60.0;
+
         SynthesizePreviewFrame();
         _isPreviewModalOpen = true;
     }
@@ -807,10 +825,7 @@
             long totalUs = 0;
             foreach (var t in timings) totalUs += t;
             double packetDurationMs = totalUs / 1000.0;
-            if (packetDurationMs > 0)
-            {
-                Radio.DsoSettings.ZoomWindowMs = Math.Max(2.0, Math.Ceiling(packetDurationMs * 1.05));
-            }
+            double leadOutMs = Math.Max(5.0, Math.Max(70.0, packetDurationMs * 1.1) - packetDurationMs);
 
             _previewFrame = Radio.InjectSyntheticBurst(
                 timings,
@@ -820,8 +835,8 @@
                 repeats: 1,
                 isFsk: _slicerDemodMode == DemodulationMode.FmFsk || (_slicerDemodMode == DemodulationMode.Auto && _inspectIsFsk),
                 fskDeviationKHz: _inspectFskDevKHz,
-                leadInMs: 0.0,
-                leadOutMs: 0.0);
+                leadInMs: 1.0,
+                leadOutMs: leadOutMs);
         }
         catch (Exception ex)
         {
@@ -861,26 +876,19 @@
             _inspectFskDevKHz = fskDev;
             _slicerDemodMode = isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
             Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
+            _showFullCaptureOverview = false;
 
             long totalUs = 0;
             foreach (var t in timings) totalUs += t;
             double packetDurationMs = totalUs / 1000.0;
-            if (packetDurationMs > 0)
-            {
-                Radio.DsoSettings.ZoomWindowMs = Math.Max(2.0, Math.Ceiling(packetDurationMs * 1.05));
-            }
+            if (packetDurationMs <= 15.0)
+                Radio.DsoSettings.ZoomWindowMs = 15.0;
+            else if (packetDurationMs <= 30.0)
+                Radio.DsoSettings.ZoomWindowMs = 30.0;
+            else
+                Radio.DsoSettings.ZoomWindowMs = 60.0;
 
-            _previewFrame = Radio.InjectSyntheticBurst(
-                timings,
-                label,
-                carrierOffsetKHz: 0.0,
-                noiseStdDev: 0.8,
-                repeats: 1,
-                isFsk: isFsk,
-                fskDeviationKHz: fskDev,
-                leadInMs: 0.0,
-                leadOutMs: 0.0);
-
+            SynthesizePreviewFrame();
             _isPreviewModalOpen = true;
             InvokeAsync(StateHasChanged);
         }
@@ -894,6 +902,7 @@
     {
         _isPreviewModalOpen = false;
         _lastInspectedTimings = null;
+        _showFullCaptureOverview = false;
         if (_draggableJs != null)
         {
             try { await _draggableJs.InvokeVoidAsync("dispose"); } catch { }

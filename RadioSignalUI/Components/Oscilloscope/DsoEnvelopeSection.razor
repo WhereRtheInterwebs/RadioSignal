@@ -33,16 +33,17 @@
             <label class="me-2" style="font-size: 0.78rem; color: #34d399; cursor: pointer;" title="Display decoded protocol bits (0/1), SYNC/PILOT framing, hex nibbles, and pulse durations on the chart">
                 <InputCheckbox Value="ShowBitAnnotations" ValueChanged="HandleBitAnnotationsChanged" ValueExpression="() => ShowBitAnnotations" /> Decoded Bits
             </label>
-            <button class="btn btn-sm @(!ShowFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 15 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(15)">15 ms</button>
-            <button class="btn btn-sm @(!ShowFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 30 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
-            <button class="btn btn-sm @(!ShowFullCaptureOverview && radio.DsoSettings.ZoomWindowMs == 60 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(60)">60 ms</button>
+            <button class="btn btn-sm @(!ShowFullCaptureOverview && Math.Abs(radio.DsoSettings.ZoomWindowMs - 15) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(15)">15 ms</button>
+            <button class="btn btn-sm @(!ShowFullCaptureOverview && Math.Abs(radio.DsoSettings.ZoomWindowMs - 30) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
+            <button class="btn btn-sm @(!ShowFullCaptureOverview && Math.Abs(radio.DsoSettings.ZoomWindowMs - 60) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(60)">60 ms</button>
             <button class="btn btn-sm @(ShowFullCaptureOverview ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="SetFullCapture">
                 Full (@(CurrentFrame?.CaptureDurationMs ?? 0) ms)
             </button>
         </div>
     </div>
 
-    <SignalChart SignalData="@GetActiveTimeDomainEnvelope()"
+    <SignalChart @ref="_chartRef"
+                 SignalData="@GetActiveTimeDomainEnvelope()"
                  SecondaryData="@(_showDigitalOverlay ? (ShowFullCaptureOverview ? CurrentFrame?.Slicer.FullDigitalSlicerTrace : CurrentFrame?.Slicer.DigitalSlicerTrace) : null)"
                  SecondaryTitle="Sliced Digital Logic"
                  Pulses="@(CurrentFrame?.Slicer.Pulses)"
@@ -93,6 +94,7 @@
     public EventCallback OnDspParameterChanged { get; set; }
 
     private bool _showDigitalOverlay = true;
+    private SignalChart? _chartRef;
 
     private bool IsFm => CurrentFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
     private string YUnit => IsFm ? "kHz" : "dB";
@@ -130,6 +132,7 @@
             await ShowFullCaptureOverviewChanged.InvokeAsync(false);
         }
         radio.DsoSettings.ZoomWindowMs = ms;
+        _chartRef?.ResetZoom();
         if (OnDspParameterChanged.HasDelegate)
         {
             await OnDspParameterChanged.InvokeAsync();
@@ -143,6 +146,7 @@
         {
             await ShowFullCaptureOverviewChanged.InvokeAsync(true);
         }
+        _chartRef?.ResetZoom();
     }
 
     private async Task HandleTriggerLevelsDragged((double HighTriggerDb, double HysteresisDb) levels)

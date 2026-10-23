@@ -835,8 +835,8 @@ namespace RadioSignal.Capture
                 singleFrameUs += Math.Max(0, alternatingTimingsUs[i]);
 
             double totalDurationSec = (leadInMs + leadOutMs) * 1e-3 + (singleFrameUs * Math.Max(1, repeats)) * 1e-6;
-            // Clamp synthetic buffer to reasonable size (e.g. max 1.5M samples)
-            int totalSamples = (int)Math.Clamp(Math.Round(totalDurationSec * sampleRateHz), 16384, 1_500_000);
+            // Clamp synthetic buffer to reasonable size (e.g. max 8M samples / 1 second at 8 MSPS)
+            int totalSamples = (int)Math.Clamp(Math.Round(totalDurationSec * sampleRateHz), 16384, 8_000_000);
             var rawBytes = new byte[totalSamples * 2];
 
             // Build boolean ON/OFF mask per sample
@@ -908,7 +908,7 @@ namespace RadioSignal.Capture
                 singleFrameUs += Math.Max(0, alternatingTimingsUs[i]);
 
             double totalDurationSec = (leadInMs + leadOutMs) * 1e-3 + (singleFrameUs * Math.Max(1, repeats)) * 1e-6;
-            int totalSamples = (int)Math.Clamp(Math.Round(totalDurationSec * sampleRateHz), 16384, 1_500_000);
+            int totalSamples = (int)Math.Clamp(Math.Round(totalDurationSec * sampleRateHz), 16384, 8_000_000);
             var rawBytes = new byte[totalSamples * 2];
 
             var markMask = new bool[totalSamples];

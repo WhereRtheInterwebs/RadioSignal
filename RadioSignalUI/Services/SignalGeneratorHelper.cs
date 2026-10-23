@@ -54,6 +54,7 @@ public static class SignalGeneratorHelper
         "Princeton" => "0xCC24C1",
         "NiceFlo" => "0xABC",
         "EV1527" => "0xA5F01D",
+        "Acurite606" => "0x3E80771D",
         "FSK_Manchester" => "0xA5C30F",
         "FSK_NRZ" => "0xDEADBEEF",
         "FSK_CAME" => "0xBB8",
@@ -129,6 +130,24 @@ public static class SignalGeneratorHelper
             DefaultBitLength: 12,
             DefaultCodeHex: "0xBB8",
             PilotMarkUs: 321,
+            PilotSpaceUs: 0
+        ),
+        new SignalTimingPreset(
+            Id: "Acurite606",
+            DisplayName: "AcuRite 606TX (32-bit PPM) [OOK]",
+            DefaultFrequencyMHz: 433.92,
+            IsFsk: false,
+            FskDeviationKHz: 0,
+            SyncMarkUs: 0,
+            SyncSpaceUs: 8850,
+            Bit0MarkUs: 800,
+            Bit0SpaceUs: 1770,
+            Bit1MarkUs: 800,
+            Bit1SpaceUs: 3850,
+            TrailingGapUs: 8850,
+            DefaultBitLength: 32,
+            DefaultCodeHex: "0x3E80771D",
+            PilotMarkUs: 0,
             PilotSpaceUs: 0
         ),
         new SignalTimingPreset(
@@ -319,6 +338,7 @@ public static class SignalGeneratorHelper
             "Princeton" => 0xCC24C1UL,
             "NiceFlo" => 0xABCUL,
             "EV1527" => 0xA5F01DUL,
+            "Acurite606" => 0x3E80771DUL,
             "FSK_Manchester" => 0xA5C30FUL,
             "FSK_NRZ" => 0xDEADBEEFUL,
             "FSK_CAME" => 0xBB8UL,
@@ -327,14 +347,14 @@ public static class SignalGeneratorHelper
 
         ulong maxVal = protocol switch
         {
-            "FSK_NRZ" => 0xFFFFFFFFUL,
+            "FSK_NRZ" or "Acurite606" => 0xFFFFFFFFUL,
             "Princeton" or "EV1527" or "FSK_Manchester" => 0xFFFFFFUL,
             _ => 0xFFFUL
         };
 
         int hexDigits = protocol switch
         {
-            "FSK_NRZ" => 8,
+            "FSK_NRZ" or "Acurite606" => 8,
             "Princeton" or "EV1527" or "FSK_Manchester" => 6,
             _ => 3
         };
@@ -349,6 +369,7 @@ public static class SignalGeneratorHelper
             "Princeton" => GeneratePrincetonTimings((int)code).ToArray(),
             "NiceFlo" => GenerateNiceFloTimings((int)code, 12).ToArray(),
             "EV1527" => GenerateEv1527Timings((int)code).ToArray(),
+            "Acurite606" => GenerateAcurite606RawTimings(code).ToArray(),
             "FSK_Manchester" => GenerateManchesterTimings(code, 24, 250).ToArray(),
             "FSK_NRZ" => GenerateFskNrzPacketTimings(code, 32, 200).ToArray(),
             "FSK_CAME" => GenerateCameTimings((int)code).ToArray(),
@@ -360,6 +381,7 @@ public static class SignalGeneratorHelper
             "Princeton" => "Princeton",
             "NiceFlo" => "Nice FLO",
             "EV1527" => "EV1527",
+            "Acurite606" => "AcuRite 606TX",
             "FSK_Manchester" => "2-FSK Manchester",
             "FSK_NRZ" => "2-FSK NRZ",
             "FSK_CAME" => "2-FSK CAME",
