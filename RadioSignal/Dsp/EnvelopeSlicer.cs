@@ -143,17 +143,18 @@ namespace RadioSignal.Dsp
                 }
                 else if (signalPresent)
                 {
-                    // Place Schmitt trigger symmetrically around 48% of SNR between noiseFloorDb and sustained pulsePeakDb.
-                    // This gives equal ~12-15 dB headroom against both pulse amplitude droop AND noise floor bounce,
-                    // while keeping rising and falling edge timing symmetric (zero duty-cycle stretch).
-                    double centerDb = noiseFloorDb + snrDb * 0.48;
+                    // Place Schmitt trigger at ~38% of SNR above noiseFloorDb (or noiseCeilingDb + margin),
+                    // giving robust headroom against transmitter battery droop across multi-burst repeats
+                    // while remaining safely above the noise grass ceiling.
+                    double headroomFactor = snrDb >= 14.0 ? 0.38 : 0.45;
+                    double centerDb = noiseFloorDb + snrDb * headroomFactor;
                     double halfHyst = Math.Clamp(snrDb * 0.08, 1.2, 2.5);
                     highThresholdDb = centerDb + halfHyst;
                     lowThresholdDb = centerDb - halfHyst;
 
                     // Ensure HighThreshold is always safely above the noise grass ceiling
-                    if (highThresholdDb < noiseCeilingDb + 1.5)
-                        highThresholdDb = noiseCeilingDb + 1.5;
+                    if (highThresholdDb < noiseCeilingDb + 1.8)
+                        highThresholdDb = noiseCeilingDb + 1.8;
                     if (lowThresholdDb < noiseFloorDb + 1.0)
                         lowThresholdDb = noiseFloorDb + 1.0;
                 }

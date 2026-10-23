@@ -200,7 +200,7 @@
                  style="height: var(--dso-timeline-track-height, 64px);"
                  title="Click or drag anywhere to scrub. Drag right edge of highlighted lens to resize slice duration.">
                 <!-- Top Marker Pins Rail -->
-                @if (Overview.Markers.Count > 0)
+                @if (Overview?.Markers is { Count: > 0 })
                 {
                     <div class="dso-timeline-markers-rail">
                         @foreach (var marker in GetVisibleMarkers())

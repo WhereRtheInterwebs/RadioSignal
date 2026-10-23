@@ -2717,6 +2717,8 @@
 
             let isDragging = false;
             let isResizing = false;
+            let isPanningLens = false;
+            let panGrabOffsetFraction = 0;
             let rafPending = false;
             let pendingFraction = 0;
             let pendingDurationMs = 0;
@@ -2724,6 +2726,16 @@
             const getTotalDurationMs = () => {
                 const val = parseFloat(trackEl.dataset.totalDurationMs);
                 return isNaN(val) || val <= 0 ? 1000 : val;
+            };
+
+            const getWindowWidthFraction = () => {
+                const lensEl = trackEl.querySelector('.dso-timeline-window-lens');
+                if (lensEl && lensEl.style.width) {
+                    const parsed = parseFloat(lensEl.style.width);
+                    if (!isNaN(parsed) && parsed > 0) return parsed / 100.0;
+                }
+                const currentDur = parseFloat(trackEl.dataset.windowDurationMs) || 70;
+                return currentDur / Math.max(1, getTotalDurationMs());
             };
 
             const getFractionFromEvent = (e) => {
@@ -2778,8 +2790,21 @@
                     return;
                 }
 
-                if (!isDragging) return;
-                scheduleScrub(getFractionFromEvent(e));
+                if (isPanningLens) {
+                    const currentFraction = getFractionFromEvent(e);
+                    const winFrac = getWindowWidthFraction();
+                    const maxFrac = Math.max(0, 1.0 - (winFrac * 0.25));
+                    const targetPlayheadFrac = Math.max(0, Math.min(maxFrac, currentFraction - panGrabOffsetFraction));
+                    scheduleScrub(targetPlayheadFrac);
+                    return;
+                }
+
+                if (isDragging) {
+                    const clickFrac = getFractionFromEvent(e);
+                    const winFrac = getWindowWidthFraction();
+                    const leadInFrac = Math.min(0.05, winFrac * 0.15);
+                    scheduleScrub(Math.max(0, clickFrac - leadInFrac));
+                }
             };
 
             const onPointerUp = (e) => {
@@ -2795,13 +2820,15 @@
                     return;
                 }
 
-                if (!isDragging) return;
-                isDragging = false;
-                document.body.style.removeProperty('user-select');
-                document.body.style.removeProperty('cursor');
-                window.removeEventListener('pointermove', onPointerMove);
-                window.removeEventListener('pointerup', onPointerUp);
-                scheduleScrub(getFractionFromEvent(e));
+                if (isPanningLens || isDragging) {
+                    isPanningLens = false;
+                    isDragging = false;
+                    document.body.style.removeProperty('user-select');
+                    document.body.style.removeProperty('cursor');
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+                    flushScrub();
+                }
             };
 
             const onPointerDown = (e) => {
@@ -2813,9 +2840,13 @@
 
                 const isHandle = e.target && (e.target.classList.contains('dso-timeline-lens-handle-r') || e.target.closest('.dso-timeline-lens-handle-r'));
                 const lensEl = trackEl.querySelector('.dso-timeline-window-lens');
+                let isInsideLens = false;
                 let isNearRight = false;
                 if (lensEl) {
                     const lRect = lensEl.getBoundingClientRect();
+                    if (e.clientX >= lRect.left && e.clientX <= lRect.right && e.clientY >= lRect.top && e.clientY <= lRect.bottom) {
+                        isInsideLens = true;
+                    }
                     if (Math.abs(e.clientX - lRect.right) <= 8 && e.clientY >= lRect.top && e.clientY <= lRect.bottom) {
                         isNearRight = true;
                     }
@@ -2826,8 +2857,26 @@
                     e.stopPropagation();
                     isResizing = true;
                     isDragging = false;
+                    isPanningLens = false;
                     document.body.style.userSelect = 'none';
                     document.body.style.cursor = 'ew-resize';
+                    window.addEventListener('pointermove', onPointerMove);
+                    window.addEventListener('pointerup', onPointerUp);
+                    return;
+                }
+
+                if (isInsideLens) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    isPanningLens = true;
+                    isDragging = false;
+                    isResizing = false;
+                    const clickFraction = getFractionFromEvent(e);
+                    const playheadEl = trackEl.querySelector('.dso-timeline-playhead');
+                    const playheadFraction = playheadEl ? (parseFloat(playheadEl.style.left) / 100.0) : 0;
+                    panGrabOffsetFraction = clickFraction - playheadFraction;
+                    document.body.style.userSelect = 'none';
+                    document.body.style.cursor = 'grabbing';
                     window.addEventListener('pointermove', onPointerMove);
                     window.addEventListener('pointerup', onPointerUp);
                     return;
@@ -2836,11 +2885,16 @@
                 e.preventDefault();
                 isDragging = true;
                 isResizing = false;
+                isPanningLens = false;
                 document.body.style.userSelect = 'none';
                 document.body.style.cursor = 'ew-resize';
                 window.addEventListener('pointermove', onPointerMove);
                 window.addEventListener('pointerup', onPointerUp);
-                scheduleScrub(getFractionFromEvent(e));
+
+                const clickFrac = getFractionFromEvent(e);
+                const winFrac = getWindowWidthFraction();
+                const leadInFrac = Math.min(0.05, winFrac * 0.15);
+                scheduleScrub(Math.max(0, clickFrac - leadInFrac));
             };
 
             const onWheel = (e) => {
