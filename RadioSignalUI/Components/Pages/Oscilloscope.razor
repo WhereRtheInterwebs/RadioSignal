@@ -45,6 +45,8 @@
                            @bind-TxPower="TxPower"
                            @bind-SimOffsetKHz="_simOffsetKHz"
                            @bind-SimNoiseStd="_simNoiseStd"
+                           @bind-EnableAmp="_enableAmp"
+                           OnToggleAmp="HandleAmpToggled"
                            OnDspParameterChanged="OnDspParameterChanged"
                            OnStartStreaming="StartStreaming"
                            OnStopStreaming="StopStreaming"
@@ -173,6 +175,7 @@
     private double TxPower = 15.0;
     private double _simOffsetKHz = 20.0;
     private double _simNoiseStd = 2.5;
+    private bool _enableAmp = false;
 
     private string _captureFileName = "";
     private string _selectedCapturePath = "";
@@ -257,6 +260,7 @@
     protected override void OnInitialized()
     {
         _layout = new WorkbenchLayoutManager(JS);
+        radio.AMPEnable = false;
         Freq = radio.CenterFrequencyMHz;
         SampRate = radio.SampleRateMHz;
         LnaGain = radio.LNAGainDb;
@@ -322,6 +326,7 @@
         {
             await StopStreaming();
         }
+        radio.AMPEnable = false;
         radio.TryConnectHardware();
         ToastService.Show(radio.HardwareStatusMessage);
         StateHasChanged();
@@ -433,6 +438,28 @@
         await InvokeAsync(StateHasChanged);
     }
 
+    private void HandleAmpToggled(bool enabled)
+    {
+        _enableAmp = enabled;
+        if (_enableAmp)
+        {
+            ToastService.Show("RF Front-End Amp (+14 dB) enabled. Caution: Use matched antenna to avoid reflected power.");
+            if (_isStreaming)
+            {
+                radio.AMPEnable = true;
+            }
+            else
+            {
+                radio.AMPEnable = false;
+            }
+        }
+        else
+        {
+            ToastService.Show("RF Front-End Amp bypassed (safe mode).");
+            radio.AMPEnable = false;
+        }
+    }
+
     private async Task StartStreaming()
     {
         if (_isStreaming) return;
@@ -451,9 +478,19 @@
             radio.DsoSettings.DecimationFactor = 16;
         }
 
+        // Engage RF hardware amplifier only if toggled on
+        if (_enableAmp)
+        {
+            radio.AMPEnable = true;
+        }
+        else
+        {
+            radio.AMPEnable = false;
+        }
+
         try
         {
-            await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 500_000))
+            await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 500_000, enableAmp: _enableAmp))
             {
                 if (radio.Recorder.IsRecording)
                 {
@@ -497,6 +534,8 @@
         finally
         {
             _isStreaming = false;
+            // CRITICAL HARDWARE SAFETY: Ensure front-end RF amplifier is always switched off when done streaming
+            radio.AMPEnable = false;
             await InvokeAsync(StateHasChanged);
         }
     }
@@ -508,6 +547,7 @@
             await StopRecording();
         }
         _cts?.Cancel();
+        radio.AMPEnable = false;
     }
 
     private async Task StartRecording()
@@ -903,12 +943,20 @@
         if (pkt.ReplayTimingsUs.Length == 0) return;
         _showFullCaptureOverview = false;
         double fskDev = PacketInspectionHelper.GetFskDevOrDefault(pkt);
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs, isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: fskDev);
+        try
+        {
+            await radio.SetTXVGAGainDb(TxPower).TransmitCode(pkt.ReplayTimingsUs, isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: fskDev, enableAmp: _enableAmp);
+        }
+        finally
+        {
+            // CRITICAL HARDWARE SAFETY: Always disable RF amp immediately when done transmitting
+            radio.AMPEnable = false;
+        }
         UpdateFrame(
             radio.InjectSyntheticBurst(pkt.ReplayTimingsUs, $"Replay {pkt.ProtocolName} {pkt.Hex}", _simOffsetKHz, _simNoiseStd, repeats: 3,
                 isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: fskDev),
             addToHistory: false);
-        ToastService.Show($"Replayed {pkt.ProtocolName} ({pkt.Hex}).");
+        ToastService.Show($"Replayed {pkt.ProtocolName} ({pkt.Hex}){( _enableAmp ? " (+14dB Amp)" : "" )}.");
         await InvokeAsync(StateHasChanged);
     }
 
@@ -953,6 +1001,8 @@
 
     public void Dispose()
     {
+        // CRITICAL HARDWARE SAFETY: Ensure RF amplifier is off upon disposal
+        radio.AMPEnable = false;
         radio.HardwareDisconnected -= HandleHardwareDisconnected;
         radio.HardwareConnected -= HandleHardwareConnected;
         _dotNetRef?.Dispose();

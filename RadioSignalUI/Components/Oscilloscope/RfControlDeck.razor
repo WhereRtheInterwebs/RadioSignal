@@ -145,6 +145,14 @@
                                 <span class="dso-unit-tag">dB</span>
                             </div>
                         </div>
+                        <button type="button" 
+                                class="btn btn-sm @(EnableAmp ? "btn-warning" : "btn-outline-secondary")"
+                                style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
+                                @onclick="ToggleRfAmp"
+                                title="@(EnableAmp ? "RF Front-End Amp (+14 dB) is ON during RX/TX. Caution: Use with matched antenna to avoid reflected power / burnout." : "RF Front-End Amp (+14 dB) is OFF (Bypassed). Safer for hardware, especially with short or mismatched antennas.")">
+                            <i class="bi @(EnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
+                            AMP (+14 dB)
+                        </button>
                         <div class="d-flex align-items-center gap-1 ms-1">
                             <span class="dso-cell-label" style="margin-bottom: 0;" title="Gaussian noise standard deviation added to simulated bursts">Noise:</span>
                             <div class="dso-input-box" style="width: 62px; height: 26px; padding: 0 0.4rem;">
@@ -634,6 +642,28 @@
     [Parameter]
     public EventCallback<double> SimNoiseStdChanged { get; set; }
 
+    [Parameter]
+    public bool EnableAmp { get; set; } = false;
+
+    [Parameter]
+    public EventCallback<bool> EnableAmpChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> OnToggleAmp { get; set; }
+
+    private async Task ToggleRfAmp()
+    {
+        EnableAmp = !EnableAmp;
+        if (EnableAmpChanged.HasDelegate)
+        {
+            await EnableAmpChanged.InvokeAsync(EnableAmp);
+        }
+        if (OnToggleAmp.HasDelegate)
+        {
+            await OnToggleAmp.InvokeAsync(EnableAmp);
+        }
+    }
+
     private string _selectedGeneratorProtocol = "CAME";
     private string _generatorCodeInput = "0xBB8";
     private double _simFskDevKHz = 30.0;
@@ -919,8 +949,16 @@
         }
 
         var (timings, label, code, isFsk) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
-        await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings, isFsk: isFsk, fskDeviationKHz: _simFskDevKHz);
-        ToastService.Show($"Transmitted {label} ({code}) over RF{(isFsk ? $" as 2-FSK ±{_simFskDevKHz:F0} kHz" : "")} ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain).");
+        try
+        {
+            await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings, isFsk: isFsk, fskDeviationKHz: _simFskDevKHz, enableAmp: EnableAmp);
+            ToastService.Show($"Transmitted {label} ({code}) over RF{(isFsk ? $" as 2-FSK ±{_simFskDevKHz:F0} kHz" : "")} ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain{(EnableAmp ? " +14dB Amp" : "")}).");
+        }
+        finally
+        {
+            // CRITICAL HARDWARE SAFETY: Ensure RF amplifier is switched off after transmission
+            radio.AMPEnable = false;
+        }
     }
 
     private async Task InjectSignalOnly()

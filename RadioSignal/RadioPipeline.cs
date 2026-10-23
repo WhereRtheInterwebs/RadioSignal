@@ -173,6 +173,8 @@ namespace RadioSignal
                 }
 
                 device = devices[0].OpenDevice();
+                try { device.AMPEnable = false; } catch { }
+                _AMPEnable = false;
                 CenterFrequencyMHz = _centerFrequencyMHz;
                 TXVGAGainDb = _TXVGAGainDb;
                 LNAGainDb = _LNAGainDb;
@@ -443,7 +445,8 @@ namespace RadioSignal
         /// </summary>
         public async IAsyncEnumerable<DsoFrameResult> StreamDsoFramesAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken,
-            int samplesPerFrame = 1_000_000)
+            int samplesPerFrame = 1_000_000,
+            bool enableAmp = false)
         {
             try
             {
@@ -459,7 +462,24 @@ namespace RadioSignal
                     try
                     {
                         await WaitFinishStreaming();
+                        if (enableAmp)
+                        {
+                            try { device.AMPEnable = true; } catch { }
+                            _AMPEnable = true;
+                        }
+                        else
+                        {
+                            try { device.AMPEnable = false; } catch { }
+                            _AMPEnable = false;
+                        }
+
                         rxStream = device.StartRX();
+
+                        if (enableAmp)
+                        {
+                            try { device.AMPEnable = true; } catch { }
+                            _AMPEnable = true;
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -637,6 +657,13 @@ namespace RadioSignal
             }
             finally
             {
+                // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
+                // after RX streaming stops to protect the amplifier and prevent thermal burnout.
+                if (device != null)
+                {
+                    try { device.AMPEnable = false; } catch { }
+                }
+                _AMPEnable = false;
                 TxRxLock.Release();
             }
         }
@@ -944,6 +971,13 @@ namespace RadioSignal
             }
             finally
             {
+                // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
+                // after RX streaming stops to protect the amplifier and prevent thermal burnout.
+                if (device != null)
+                {
+                    try { device.AMPEnable = false; } catch { }
+                }
+                _AMPEnable = false;
                 TxRxLock.Release();
             }
             return this;
@@ -990,6 +1024,13 @@ namespace RadioSignal
             }
             finally
             {
+                // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
+                // after RX streaming stops to protect the amplifier and prevent thermal burnout.
+                if (device != null)
+                {
+                    try { device.AMPEnable = false; } catch { }
+                }
+                _AMPEnable = false;
                 TxRxLock.Release();
             }
             return this;
@@ -1052,6 +1093,13 @@ namespace RadioSignal
             }
             finally
             {
+                // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
+                // after RX streaming stops to protect the amplifier and prevent thermal burnout.
+                if (device != null)
+                {
+                    try { device.AMPEnable = false; } catch { }
+                }
+                _AMPEnable = false;
                 TxRxLock.Release();
             }
         }
