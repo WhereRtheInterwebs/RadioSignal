@@ -179,6 +179,24 @@
     color: #7dd3fc;
 }
 
+.tc-hw-connect-btn {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #38bdf8 !important;
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 4px;
+    padding: 0.05rem 0.35rem;
+    line-height: 1.2;
+    transition: all 0.15s ease;
+}
+
+.tc-hw-connect-btn:hover {
+    background: rgba(56, 189, 248, 0.3);
+    color: #fff !important;
+    border-color: #38bdf8;
+}
+
 /* New Remote Modal Styles */
 .tc-modal-backdrop {
     position: fixed;

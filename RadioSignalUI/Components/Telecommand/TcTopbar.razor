@@ -87,10 +87,26 @@
 
         <!-- Hardware Status Pill -->
         <div class="tc-badge-status @(Radio.IsHardwareConnected ? "tc-badge-hw" : "tc-badge-sim")"
-             title="@(Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : "No HackRF detected — using DSO loopback synthesis")">
+             title="@(Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : Radio.HardwareStatusMessage)">
             <i class="bi @(Radio.IsHardwareConnected ? "bi-check-circle-fill" : "bi-cpu") me-1"></i>
-            @(Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")
+            <span>@(Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")</span>
+            @if (!Radio.IsHardwareConnected)
+            {
+                <button type="button" class="btn btn-sm btn-link p-0 ms-1 text-decoration-none tc-hw-connect-btn"
+                        @onclick="ReconnectHardware"
+                        @onclick:stopPropagation="true"
+                        title="Attempt to connect HackRF One via USB">
+                    Connect
+                </button>
+            }
         </div>
+
+        <!-- Launch Deck in New Tab -->
+        <a href="@GetDeckUrl()" target="_blank" class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1" title="Open Telecommand Deck in a new browser tab">
+            <i class="bi bi-controller"></i>
+            <span>Deck</span>
+            <i class="bi bi-box-arrow-up-right ms-1" style="font-size: 0.7rem;"></i>
+        </a>
 
         <!-- Actions -->
         <button class="btn btn-sm btn-outline-info" @onclick="ExportRemoteJson" title="Export current remote to JSON">
@@ -281,6 +297,28 @@
         {
             ToastService.Show($"Import error: {ex.Message}");
         }
+    }
+
+    private void ReconnectHardware()
+    {
+        Radio.TryConnectHardware();
+        if (Radio.IsHardwareConnected)
+        {
+            ToastService.Show("HackRF One connected successfully.");
+        }
+        else
+        {
+            ToastService.Show(Radio.HardwareStatusMessage ?? "HackRF One not detected.");
+        }
+        StateHasChanged();
+    }
+
+    private string GetDeckUrl()
+    {
+        string? name = StudioService.ActiveRemote?.Name;
+        if (string.IsNullOrWhiteSpace(name))
+            return "telecommand-deck";
+        return $"telecommand-deck/{Uri.EscapeDataString(RemoteFileManager.SanitizeFileName(name))}";
     }
 
     public void Dispose()

@@ -1541,6 +1541,17 @@ public class TelecommandStudioService
         return false;
     }
 
+    public bool LoadRemoteByName(string nameOrFileName)
+    {
+        var match = RemoteFileManager.FindSavedRemote(nameOrFileName);
+        if (match != null)
+        {
+            return LoadRemoteFromFile(match.FilePath);
+        }
+        ShowToast($"Remote '{nameOrFileName}' not found.");
+        return false;
+    }
+
     public void NotifyRemoteChanged()
     {
         OnActiveRemoteChanged?.Invoke();

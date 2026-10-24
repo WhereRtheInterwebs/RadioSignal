@@ -142,7 +142,7 @@
 .tool-card-glass {
     display: block;
     width: 100%;
-    max-width: 450px;
+    max-width: 375px;
     background: rgba(18, 25, 38, 0.78);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);

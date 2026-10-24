@@ -3,6 +3,84 @@
 @inject TelecommandStudioService StudioService
 @implements IDisposable
 
+@if (ReadOnly)
+{
+    <div class="tc-canvas-section tc-canvas-readonly">
+        @if (!HideToolbar)
+        {
+            <!-- Canvas Control Bar (Read-Only) -->
+            <div class="tc-canvas-toolbar tc-canvas-toolbar-readonly">
+                <div class="d-flex align-items-center gap-2">
+                    <i class="bi bi-controller text-info fs-5"></i>
+                    <span class="tc-remote-name-label tc-remote-name-readonly">
+                        @(string.IsNullOrWhiteSpace(StudioService.ActiveRemote.Name) ? "Virtual Remote" : StudioService.ActiveRemote.Name)
+                    </span>
+                    <span class="badge bg-secondary">@(StudioService.TotalButtonCount) Buttons</span>
+                </div>
+            </div>
+        }
+
+        <!-- Interactive Grid Canvas Stage (Read-Only) -->
+        <div class="tc-canvas-stage">
+            @{
+                int cols = Math.Clamp(StudioService.ActiveRemote.CanvasColumns, 1, 12);
+                int maxRow = 1;
+                foreach (var b in StudioService.ActiveRemote.Buttons) maxRow = Math.Max(maxRow, b.GridY + b.Height - 1);
+                foreach (var g in StudioService.ActiveRemote.Groups) maxRow = Math.Max(maxRow, g.GridY + g.Height - 1);
+                int totalRows = Math.Max(1, maxRow);
+            }
+
+            @if (StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0)
+            {
+                <div class="tc-canvas-dropzone tc-dropzone-readonly">
+                    <i class="bi bi-controller fs-1 text-muted"></i>
+                    <h5>Your Remote is Empty</h5>
+                    <p class="text-muted">No buttons or button groups have been configured for this remote yet.</p>
+                </div>
+            }
+            else
+            {
+                <div class="tc-canvas-grid"
+                     style="--canvas-cols: @cols; grid-template-columns: repeat(@cols, minmax(0, 1fr));">
+
+                    <!-- Render Button Groups Placed on Canvas Grid -->
+                    @for (int g = 0; g < StudioService.ActiveRemote.Groups.Count; g++)
+                    {
+                        int groupIndex = g;
+                        var group = StudioService.ActiveRemote.Groups[groupIndex];
+                        <div @key="group.Id" class="tc-grid-group-wrapper"
+                             style="grid-column: @group.GridX / span @group.Width; grid-row: @group.GridY / span @group.Height;">
+                            <TcButtonGroup @key="group.Id"
+                                           Group="@group"
+                                           GroupIndex="@groupIndex"
+                                           IsIntersectedByDrag="false"
+                                           OnTransmit="@OnTransmit"
+                                           ReadOnly="true" />
+                        </div>
+                    }
+
+                    <!-- Render Standalone Buttons Placed on Canvas Grid -->
+                    @for (int b = 0; b < StudioService.ActiveRemote.Buttons.Count; b++)
+                    {
+                        int btnIndex = b;
+                        var btn = StudioService.ActiveRemote.Buttons[btnIndex];
+                        <div @key="btn.Id" class="tc-grid-button-wrapper"
+                             style="grid-column: @btn.GridX / span @btn.Width; grid-row: @btn.GridY / span @btn.Height;">
+                            <TcRemoteButtonCard @key="btn.Id"
+                                                Button="@btn"
+                                                Index="@btnIndex"
+                                                GroupId="@((string?)null)"
+                                                OnTransmit="@OnTransmit"
+                                                ReadOnly="true" />
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+}
+else
+{
 <div class="tc-canvas-section"
      @ondrop="HandleDropOnCanvas"
      @ondragover="HandleDragOver"
@@ -186,7 +264,8 @@
                                        Group="@group"
                                        GroupIndex="@groupIndex"
                                        IsIntersectedByDrag="@isThisGroupIntersected"
-                                       OnTransmit="@OnTransmit" />
+                                       OnTransmit="@OnTransmit"
+                                       ReadOnly="false" />
                     </div>
                 }
 
@@ -203,7 +282,8 @@
                                             Button="@btn"
                                             Index="@btnIndex"
                                             GroupId="@((string?)null)"
-                                            OnTransmit="@OnTransmit" />
+                                            OnTransmit="@OnTransmit"
+                                            ReadOnly="false" />
                     </div>
                 }
             </div>
@@ -236,9 +316,12 @@
         </div>
     }
 </div>
+}
 
 @code {
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+    [Parameter] public bool ReadOnly { get; set; } = false;
+    [Parameter] public bool HideToolbar { get; set; } = false;
 
     private int? _dragOverSlotX;
     private int? _dragOverSlotY;

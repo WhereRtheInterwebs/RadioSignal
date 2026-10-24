@@ -1,0 +1,337 @@
+/* Telecommand Deck Workbench Shell */
+.tc-deck-workbench {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding-bottom: 0.5rem;
+    color: #e2e8f0;
+    height: calc(100vh - 1.15rem);
+    height: calc(100dvh - 1.15rem);
+    max-height: calc(100vh - 1.15rem);
+    max-height: calc(100dvh - 1.15rem);
+    box-sizing: border-box;
+}
+
+.tc-deck-workbench.tc-deck-embed {
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+    padding: 0;
+    margin: 0;
+    gap: 0;
+}
+
+.tc-deck-workbench.tc-deck-no-topbar {
+    gap: 0;
+}
+
+.tc-deck-workbench.tc-deck-no-topbar .tc-deck-topbar {
+    display: none !important;
+}
+
+/* Deck Topbar Header */
+.tc-deck-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 0.45rem 0.85rem;
+    gap: 0.75rem;
+    flex: 0 0 auto;
+}
+
+.tc-deck-topbar-left {
+    display: flex;
+    align-items: center;
+}
+
+.tc-deck-brand {
+    display: flex;
+    align-items: center;
+}
+
+.tc-deck-brand h4 {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: #f8fafc;
+    line-height: 1.15;
+}
+
+.tc-deck-subtitle {
+    font-size: 0.72rem;
+    display: block;
+}
+
+.tc-deck-topbar-center {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.tc-deck-topbar-center label {
+    white-space: nowrap !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
+}
+
+.tc-deck-select {
+    background: #090d14;
+    border: 1px solid #334155;
+    color: #f8fafc;
+    font-size: 0.82rem;
+    min-width: 200px;
+    max-width: 320px;
+}
+
+.tc-deck-select:focus {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px #38bdf8;
+    background: #090d14;
+    color: #fff;
+}
+
+/* Hardware Status Pill */
+.tc-badge-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.tc-badge-hw {
+    background: rgba(34, 197, 94, 0.12);
+    border-color: rgba(34, 197, 94, 0.3);
+    color: #4ade80;
+}
+
+.tc-badge-sim {
+    background: rgba(234, 179, 8, 0.12);
+    border-color: rgba(234, 179, 8, 0.3);
+    color: #facc15;
+}
+
+.tc-hw-connect-btn {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #38bdf8 !important;
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 4px;
+    padding: 0.05rem 0.35rem;
+    line-height: 1.2;
+    transition: all 0.15s ease;
+}
+
+.tc-hw-connect-btn:hover {
+    background: rgba(56, 189, 248, 0.3);
+    color: #fff !important;
+    border-color: #38bdf8;
+}
+
+/* Deck Main Body */
+.tc-deck-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* ==========================================================================
+   Front & Center Remote Chooser
+   ========================================================================== */
+.tc-deck-chooser-shell {
+    max-width: 1040px;
+    margin: 0 auto;
+    width: 100%;
+    padding: 2rem 1.5rem;
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+.tc-deck-chooser-header {
+    margin-bottom: 2rem;
+}
+
+.tc-deck-chooser-title-box {
+    text-align: center;
+}
+
+.tc-deck-chooser-icon {
+    font-size: 2.5rem;
+    color: #38bdf8;
+    margin-bottom: 0.5rem;
+    display: inline-block;
+    filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.4));
+}
+
+.tc-deck-chooser-title-box h2 {
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: #f8fafc;
+    margin-bottom: 0.5rem;
+}
+
+.tc-deck-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 1.35rem;
+}
+
+.tc-deck-card {
+    display: flex;
+    flex-direction: column;
+    background: rgba(18, 25, 38, 0.85);
+    border: 1px solid #293548;
+    border-radius: 14px;
+    padding: 1.35rem;
+    color: #f8fafc;
+    text-decoration: none !important;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.tc-deck-card:hover {
+    border-color: #38bdf8;
+    transform: translateY(-4px);
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5), 0 0 16px rgba(56, 189, 248, 0.2);
+    color: #f8fafc;
+}
+
+.tc-deck-card-new {
+    border: 2px dashed rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.04);
+}
+
+.tc-deck-card-new:hover {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.12);
+}
+
+.tc-deck-card-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.85rem;
+}
+
+.tc-deck-card-icon-box {
+    width: 46px;
+    height: 46px;
+    border-radius: 12px;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #38bdf8;
+    transition: transform 0.15s ease;
+}
+
+.tc-deck-card:hover .tc-deck-card-icon-box {
+    transform: scale(1.08);
+}
+
+.tc-icon-box-new {
+    background: rgba(59, 130, 246, 0.15);
+    border-color: rgba(59, 130, 246, 0.4);
+    color: #60a5fa;
+}
+
+.tc-deck-card-title {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: #f1f5f9;
+    margin-bottom: 0.35rem;
+}
+
+.tc-deck-card:hover .tc-deck-card-title {
+    color: #38bdf8;
+}
+
+.tc-deck-card-desc {
+    font-size: 0.84rem;
+    color: #94a3b8;
+    line-height: 1.45;
+    margin-bottom: 1.1rem;
+    flex: 1 1 auto;
+}
+
+.tc-deck-card-footer {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: auto;
+    padding-top: 0.75rem;
+    border-top: 1px solid rgba(41, 53, 72, 0.6);
+    font-size: 0.8rem;
+}
+
+.tc-deck-card-date {
+    font-size: 0.75rem;
+}
+
+.tc-deck-card-action-text {
+    font-weight: 600;
+    font-size: 0.85rem;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.tc-deck-chevron {
+    width: 20px;
+    height: 19px;
+    display: inline-block;
+    flex-shrink: 0;
+    position: relative;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tc-deck-card:hover .tc-deck-chevron {
+    transform: translateX(4px);
+}
+
+/* ==========================================================================
+   Empty / Not Found States
+   ========================================================================== */
+.tc-deck-empty-shell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    min-height: 420px;
+    padding: 2rem;
+    box-sizing: border-box;
+}
+
+.tc-deck-empty-card {
+    background: #161f2c;
+    border: 1px solid #293548;
+    border-radius: 16px;
+    padding: 3rem 2.5rem;
+    max-width: 520px;
+    width: 100%;
+    text-align: center;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+}
+
+.tc-deck-empty-card h3 {
+    font-weight: 700;
+    color: #f8fafc;
+    margin-bottom: 0.75rem;
+}

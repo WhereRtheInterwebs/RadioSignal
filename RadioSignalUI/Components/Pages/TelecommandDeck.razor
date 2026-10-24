@@ -1,0 +1,471 @@
+@page "/telecommand-deck"
+@page "/telecommand-deck/{RemoteName}"
+@using Microsoft.AspNetCore.Components.Routing
+@using RadioSignal
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@using RadioSignalUI.Components.Telecommand
+@inject RadioPipeline Radio
+@inject TelecommandStudioService StudioService
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>@GetPageTitle() - RadioSignal</PageTitle>
+
+<div class="tc-deck-workbench @(_isEmbedMode ? "tc-deck-embed" : "") @(!_showTopBar ? "tc-deck-no-topbar" : "")" @ref="_deckRef">
+    @if (_currentRemoteFound)
+    {
+        @if (_showTopBar)
+        {
+            <!-- Deck Header Bar (Hidden when embed=true or switcher=false) -->
+            <header class="tc-deck-topbar">
+                <div class="tc-deck-topbar-left">
+                    <a href="telecommand-deck" class="btn btn-sm btn-outline-secondary py-0 d-inline-flex align-items-center gap-1 me-2 text-decoration-none" title="Return to Remote Chooser">
+                        <i class="bi bi-grid-fill"></i>
+                        <span>Remotes</span>
+                    </a>
+                    <div class="tc-deck-brand">
+                        <i class="bi bi-controller text-info fs-5 me-2"></i>
+                        <div>
+                            <h4 class="mb-0">Telecommand Deck</h4>
+                            <span class="tc-deck-subtitle text-muted">Tactile Virtual Remote Control Surface</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Center Remote Switcher Dropdown -->
+                <div class="tc-deck-topbar-center">
+                    <div class="tc-control-group d-flex align-items-center gap-2 flex-nowrap">
+                        <label class="text-muted small mb-0 text-nowrap d-inline-flex align-items-center">
+                            <i class="bi bi-dpad me-1 flex-shrink-0"></i>
+                            <span>Remote:</span>
+                        </label>
+                        <select class="form-select form-select-sm tc-deck-select font-monospace flex-shrink-0" @onchange="OnRemoteSelected">
+                            @foreach (var r in _savedRemotes)
+                            {
+                                <option value="@r.Name" selected="@(IsMatchingCurrentRemote(r))">
+                                    @r.Name (@r.ButtonCount btn)
+                                </option>
+                            }
+                            <option value="__chooser__">◀ Choose Other Remote...</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Right Controls: Status, Studio Link & Fullscreen -->
+                <div class="tc-deck-topbar-right d-flex align-items-center gap-2">
+                    <!-- Hardware Status Pill -->
+                    <div class="tc-badge-status @(Radio.IsHardwareConnected ? "tc-badge-hw" : "tc-badge-sim")"
+                         title="@(Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : Radio.HardwareStatusMessage)">
+                        <i class="bi @(Radio.IsHardwareConnected ? "bi-check-circle-fill" : "bi-cpu") me-1"></i>
+                        <span>@(Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")</span>
+                        @if (!Radio.IsHardwareConnected)
+                        {
+                            <button type="button" class="btn btn-sm btn-link p-0 ms-1 text-decoration-none tc-hw-connect-btn"
+                                    @onclick="ReconnectHardware"
+                                    @onclick:stopPropagation="true"
+                                    title="Attempt to connect HackRF One via USB">
+                                Connect
+                            </button>
+                        }
+                    </div>
+
+                    <!-- Shortcut back to Telecommand Studio -->
+                    <a href="@GetStudioUrl()" class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" title="Open this remote in Telecommand Studio to edit">
+                        <i class="bi bi-pencil-square"></i>
+                        <span>Studio</span>
+                    </a>
+
+                    <!-- Fullscreen Toggle -->
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ToggleFullscreen" title="Toggle Fullscreen">
+                        <i class="bi @(_isFullscreen ? "bi-fullscreen-exit" : "bi-fullscreen")"></i>
+                    </button>
+                </div>
+            </header>
+        }
+
+        <!-- Deck Canvas Body (Just the canvas in Read-Only mode) -->
+        <main class="tc-deck-body">
+            <TcRemoteCanvas ReadOnly="true" HideToolbar="true" />
+        </main>
+    }
+    else if (!string.IsNullOrWhiteSpace(RemoteName))
+    {
+        <!-- Remote Not Found State -->
+        <div class="tc-deck-empty-shell">
+            <div class="tc-deck-empty-card">
+                <div class="tc-deck-empty-icon text-warning mb-2">
+                    <i class="bi bi-exclamation-triangle fs-1"></i>
+                </div>
+                <h3>Remote Not Found</h3>
+                <p class="text-muted mb-4">
+                    Could not find a virtual remote matching <strong>@RemoteName</strong>.
+                </p>
+                <div class="d-flex gap-2 justify-content-center">
+                    <a href="telecommand-deck" class="btn btn-outline-info d-inline-flex align-items-center gap-1">
+                        <i class="bi bi-grid"></i>
+                        <span>View Available Remotes</span>
+                    </a>
+                    <a href="telecommand" class="btn btn-primary d-inline-flex align-items-center gap-1">
+                        <i class="bi bi-pencil-square"></i>
+                        <span>Open Studio</span>
+                    </a>
+                </div>
+            </div>
+        </div>
+    }
+    else if (_savedRemotes.Count > 0)
+    {
+        <!-- Front and Center Remote Chooser -->
+        <div class="tc-deck-chooser-shell">
+            <header class="tc-deck-chooser-header">
+                <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 mb-3 text-decoration-none" title="Return to Tools Launcher">
+                    <i class="bi bi-arrow-left"></i>
+                    <span>Tools</span>
+                </a>
+                <div class="tc-deck-chooser-title-box">
+                    <div class="tc-deck-chooser-icon">
+                        <i class="bi bi-controller"></i>
+                    </div>
+                    <h2>Telecommand Deck</h2>
+                    <p class="text-muted">Select a virtual remote control surface to launch, or design a new one in the studio.</p>
+                </div>
+            </header>
+
+            <div class="tc-deck-cards-grid">
+                <!-- Create New Remote Card -->
+                <a href="telecommand" class="tc-deck-card tc-deck-card-new text-decoration-none" title="Create a new virtual remote in Telecommand Studio">
+                    <div class="tc-deck-card-header-row">
+                        <div class="tc-deck-card-icon-box tc-icon-box-new">
+                            <i class="bi bi-plus-lg fs-4"></i>
+                        </div>
+                        <span class="badge bg-primary">Studio</span>
+                    </div>
+                    <div class="tc-deck-card-content">
+                        <h5 class="tc-deck-card-title">Create New Remote</h5>
+                        <p class="tc-deck-card-desc">Design a new remote with buttons, frequencies and sequences in Telecommand Studio.</p>
+                    </div>
+                    <div class="tc-deck-card-footer">
+                        <span class="tc-deck-card-action-text text-primary ms-auto d-inline-flex align-items-center gap-1">
+                            <span>Open Studio</span>
+                            <svg xmlns="http://www.w3.org/2000/svg" class="tc-deck-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="9 18 15 12 9 6"></polyline>
+                            </svg>
+                        </span>
+                    </div>
+                </a>
+
+                <!-- Saved Remotes Cards -->
+                @foreach (var r in _savedRemotes)
+                {
+                    <a href="@GetDeckRemoteUrl(r)" class="tc-deck-card text-decoration-none" title="Launch @r.Name on Telecommand Deck">
+                        <div class="tc-deck-card-header-row">
+                            <div class="tc-deck-card-icon-box">
+                                <i class="bi bi-dpad fs-4"></i>
+                            </div>
+                            <span class="badge bg-secondary font-monospace">@r.ButtonCount btn</span>
+                        </div>
+                        <div class="tc-deck-card-content">
+                            <h5 class="tc-deck-card-title text-truncate" title="@r.Name">@r.Name</h5>
+                            <p class="tc-deck-card-desc">Virtual remote surface with @r.ButtonCount configured button@(r.ButtonCount == 1 ? "" : "s").</p>
+                        </div>
+                        <div class="tc-deck-card-footer">
+                            @if (r.LastModified != default)
+                            {
+                                <span class="tc-deck-card-date text-muted">@r.LastModified.ToString("MMM d, yyyy")</span>
+                            }
+                            <span class="tc-deck-card-action-text text-info ms-auto d-inline-flex align-items-center gap-1">
+                                <span>Launch Deck</span>
+                                <svg xmlns="http://www.w3.org/2000/svg" class="tc-deck-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                    <polyline points="9 18 15 12 9 6"></polyline>
+                                </svg>
+                            </span>
+                        </div>
+                    </a>
+                }
+            </div>
+        </div>
+    }
+    else
+    {
+        <!-- Zero Remotes Available: Prompt to go to Studio -->
+        <div class="tc-deck-empty-shell">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 mb-4 text-decoration-none" title="Return to Tools Launcher">
+                <i class="bi bi-arrow-left"></i>
+                <span>Tools</span>
+            </a>
+            <div class="tc-deck-empty-card">
+                <div class="tc-deck-empty-icon mb-3">
+                    <i class="bi bi-controller fs-1 text-info"></i>
+                </div>
+                <h3>No Remotes Available</h3>
+                <p class="text-muted mb-4">
+                    You haven't saved any virtual remotes yet. Head over to Telecommand Studio to design your first remote control.
+                </p>
+                <a href="telecommand" class="btn btn-primary d-inline-flex align-items-center gap-2 px-4 py-2">
+                    <i class="bi bi-plus-circle-fill"></i>
+                    <span>Open Telecommand Studio</span>
+                </a>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string? RemoteName { get; set; }
+    [SupplyParameterFromQuery(Name = "embed")] public bool? Embed { get; set; }
+    [SupplyParameterFromQuery(Name = "switcher")] public bool? Switcher { get; set; }
+
+    private ElementReference _deckRef;
+    private List<SavedRemoteInfo> _savedRemotes = new();
+    private string? _lastLoadedRemoteName;
+    private bool _currentRemoteFound = false;
+    private bool _isFullscreen = false;
+
+    private IJSObjectReference? _keyBindingsJs;
+    private DotNetObjectReference<TelecommandDeck>? _dotNetHelper;
+
+    private bool _isEmbedMode = false;
+    private bool _showTopBar = true;
+
+    private string GetPageTitle()
+    {
+        if (_currentRemoteFound && StudioService.ActiveRemote != null)
+            return $"{StudioService.ActiveRemote.Name} - Telecommand Deck";
+        return "Telecommand Deck";
+    }
+
+    public override Task SetParametersAsync(ParameterView parameters)
+    {
+        parameters.SetParameterProperties(this);
+
+        bool embedFromUri = CheckUriQueryFlag("embed", true);
+        bool noSwitcherFromUri = CheckUriQueryFlag("switcher", false);
+
+        _isEmbedMode = (Embed == true) || embedFromUri;
+        _showTopBar = !_isEmbedMode && (Switcher != false) && !noSwitcherFromUri;
+
+        _savedRemotes = RemoteFileManager.ListSavedRemotes();
+
+        if (!string.IsNullOrWhiteSpace(RemoteName))
+        {
+            var match = RemoteFileManager.FindSavedRemote(RemoteName);
+            if (match != null)
+            {
+                _currentRemoteFound = true;
+                _lastLoadedRemoteName = RemoteName;
+                StudioService.LoadRemoteFromFile(match.FilePath);
+                StudioService.ValidateRemoteCaptureFiles(StudioService.ActiveRemote);
+            }
+            else
+            {
+                _currentRemoteFound = false;
+            }
+        }
+        else
+        {
+            _currentRemoteFound = false;
+        }
+
+        return base.SetParametersAsync(ParameterView.Empty);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        StudioService.OnActiveRemoteChanged += HandleActiveRemoteChanged;
+        StudioService.OnTransmissionStateChanged += HandleStateChanged;
+
+        await StudioService.LoadAvailableSignalsAsync();
+
+        if (_currentRemoteFound)
+        {
+            ValidateAndNotifyMissingCaptureFiles();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && _currentRemoteFound)
+        {
+            await InitKeyBindingsJsAsync();
+        }
+    }
+
+    private async Task InitKeyBindingsJsAsync()
+    {
+        try
+        {
+            _dotNetHelper?.Dispose();
+            _dotNetHelper = DotNetObjectReference.Create(this);
+            _keyBindingsJs = await JS.InvokeAsync<IJSObjectReference>(
+                "telecommandStudio.initKeyBindings",
+                _dotNetHelper,
+                GetBoundKeyList());
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TelecommandDeck] Keyboard init warning: {ex.Message}");
+        }
+    }
+
+    private bool CheckUriQueryFlag(string key, bool targetValue)
+    {
+        try
+        {
+            var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+            if (query.TryGetValue(key, out var val))
+            {
+                if (bool.TryParse(val, out var bVal))
+                {
+                    return bVal == targetValue;
+                }
+                if (targetValue && (val == "1" || string.Equals(val, "yes", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+                if (!targetValue && (val == "0" || string.Equals(val, "no", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private string GetDeckRemoteUrl(SavedRemoteInfo r)
+    {
+        string slug = Uri.EscapeDataString(RemoteFileManager.SanitizeFileName(r.Name));
+        string url = $"telecommand-deck/{slug}";
+        if (_isEmbedMode) url += "?embed=true";
+        return url;
+    }
+
+    private bool IsMatchingCurrentRemote(SavedRemoteInfo info)
+    {
+        if (!string.IsNullOrEmpty(StudioService.ActiveRemoteFilePath))
+        {
+            return string.Equals(info.FilePath, StudioService.ActiveRemoteFilePath, StringComparison.OrdinalIgnoreCase);
+        }
+        return string.Equals(info.Name, StudioService.ActiveRemote?.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void OnRemoteSelected(ChangeEventArgs e)
+    {
+        string? selectedVal = e.Value?.ToString();
+        if (string.Equals(selectedVal, "__chooser__", StringComparison.OrdinalIgnoreCase))
+        {
+            string url = "telecommand-deck";
+            if (_isEmbedMode) url += "?embed=true";
+            Navigation.NavigateTo(url);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(selectedVal))
+        {
+            string slug = Uri.EscapeDataString(RemoteFileManager.SanitizeFileName(selectedVal));
+            string url = $"telecommand-deck/{slug}";
+            if (_isEmbedMode) url += "?embed=true";
+            Navigation.NavigateTo(url);
+        }
+    }
+
+    private void ReconnectHardware()
+    {
+        Radio.TryConnectHardware();
+        if (Radio.IsHardwareConnected)
+        {
+            StudioService.ShowToast("HackRF One connected successfully.");
+        }
+        else
+        {
+            StudioService.ShowToast(Radio.HardwareStatusMessage ?? "HackRF One not detected.");
+        }
+        StateHasChanged();
+    }
+
+    private string GetStudioUrl()
+    {
+        string? name = StudioService.ActiveRemote?.Name;
+        if (string.IsNullOrWhiteSpace(name))
+            return "telecommand";
+        return $"telecommand/{Uri.EscapeDataString(RemoteFileManager.SanitizeFileName(name))}";
+    }
+
+    private async Task ToggleFullscreen()
+    {
+        try
+        {
+            _isFullscreen = await JS.InvokeAsync<bool>("telecommandStudio.toggleFullscreen", _deckRef);
+        }
+        catch { }
+    }
+
+    [JSInvokable]
+    public Task HandleBoundKeyPressed(string key)
+    {
+        StudioService.TriggerButtonByKey(key);
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task HandleBoundKeyReleased(string key)
+    {
+        StudioService.ReleaseButtonByKey(key);
+        return Task.CompletedTask;
+    }
+
+    private string[] GetBoundKeyList()
+    {
+        return StudioService.GetAllButtons()
+            .Where(b => !string.IsNullOrWhiteSpace(b.KeyBinding))
+            .Select(b => TelecommandStudioService.NormalizeKeyChord(b.KeyBinding))
+            .Where(s => !string.IsNullOrEmpty(s))
+            .Distinct()
+            .ToArray();
+    }
+
+    private async void HandleActiveRemoteChanged()
+    {
+        ValidateAndNotifyMissingCaptureFiles();
+        await SyncBoundKeysToJsAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task SyncBoundKeysToJsAsync()
+    {
+        try
+        {
+            if (_keyBindingsJs != null)
+            {
+                await _keyBindingsJs.InvokeVoidAsync("setBoundKeys", (object)GetBoundKeyList());
+            }
+        }
+        catch { }
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
+    private void ValidateAndNotifyMissingCaptureFiles()
+    {
+        int missingCount = StudioService.ValidateRemoteCaptureFiles(StudioService.ActiveRemote);
+        if (missingCount > 0)
+        {
+            StudioService.ShowToast($"Warning: {missingCount} button(s) reference missing capture files and were marked red.");
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        StudioService.OnActiveRemoteChanged -= HandleActiveRemoteChanged;
+        StudioService.OnTransmissionStateChanged -= HandleStateChanged;
+
+        if (_keyBindingsJs != null)
+        {
+            try { await _keyBindingsJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+        _dotNetHelper?.Dispose();
+    }
+}

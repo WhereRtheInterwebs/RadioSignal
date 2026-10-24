@@ -341,3 +341,102 @@
     opacity: 1;
     background: linear-gradient(135deg, transparent 50%, #38bdf8 50%);
 }
+
+/* ==========================================================================
+   Read-Only Deck Mode Styles
+   ========================================================================== */
+.tc-remote-card-readonly {
+    cursor: pointer !important;
+    user-select: none;
+    -webkit-user-select: none;
+    border: 2px solid #293548;
+    background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    padding: 0.75rem 0.6rem;
+    transition: all 0.15s ease-out;
+}
+
+.tc-remote-card-readonly:hover {
+    border-color: var(--btn-accent, #38bdf8);
+    background: linear-gradient(180deg, #243248 0%, #131c31 100%);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.45), 0 0 14px rgba(56, 189, 248, 0.25);
+}
+
+.tc-remote-card-readonly:active {
+    transform: scale(0.96) translateY(0);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4), inset 0 2px 4px rgba(0, 0, 0, 0.3);
+}
+
+.tc-remote-card-readonly.tc-card-tx {
+    border-color: var(--btn-accent, #38bdf8);
+    box-shadow: 0 0 20px rgba(56, 189, 248, 0.6), inset 0 0 12px rgba(56, 189, 248, 0.3);
+}
+
+.tc-readonly-faceplate {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    width: 100%;
+    height: 100%;
+}
+
+.tc-readonly-icon-box {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+}
+
+.tc-readonly-icon {
+    font-size: 1.6rem;
+    line-height: 1;
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
+    transition: transform 0.15s ease;
+}
+
+.tc-remote-card-readonly:hover .tc-readonly-icon {
+    transform: scale(1.1);
+}
+
+.tc-readonly-label {
+    font-weight: 700;
+    font-size: 0.95rem;
+    color: #f8fafc;
+    line-height: 1.25;
+    max-width: 100%;
+    word-break: break-word;
+}
+
+.tc-readonly-meta {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+    margin-top: 0.15rem;
+}
+
+.tc-readonly-kbd {
+    background: #090d14;
+    border: 1px solid #334155;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    padding: 0.1rem 0.35rem;
+    border-radius: 4px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.tc-mode-toggle-active {
+    background: rgba(239, 68, 68, 0.2) !important;
+    border-color: #ef4444 !important;
+    color: #fca5a5 !important;
+}
