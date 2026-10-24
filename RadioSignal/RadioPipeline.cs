@@ -829,6 +829,16 @@ namespace RadioSignal
         #endregion
 
         #region Transmit
+        private static byte[]? _txSilenceBuffer;
+        private static byte[] GetTxSilenceBuffer(int requiredBytes)
+        {
+            if (_txSilenceBuffer == null || _txSilenceBuffer.Length < requiredBytes)
+            {
+                _txSilenceBuffer = new byte[requiredBytes];
+            }
+            return _txSilenceBuffer;
+        }
+
         public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false) =>
             TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, repeats, interBurstGapMs, enableAmp);
 
@@ -926,12 +936,32 @@ namespace RadioSignal
 
                     Console.WriteLine($"[TX Hardware] Frequency: {CenterFrequencyMHz:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")} | Repeats: {safeRepeats}");
 
+                    double burstDurationMs = totalDurationUs / 1000.0;
+                    double totalCodeAirTimeMs = burstDurationMs * safeRepeats;
+
+                    // 150 ms silence buffer (zeros) prevents HackRF circular buffer underflow (which triggers stop_tx_async and USB crashes)
+                    int silenceBytes = (int)(0.150 * sampleRate) * 2;
+                    if (silenceBytes % 2 != 0) silenceBytes++;
+                    byte[] silenceBuffer = GetTxSilenceBuffer(silenceBytes);
+
+                    var sw = Stopwatch.StartNew();
+
                     for (var i = 0; i < safeRepeats; i++)
                     {
                         txStream.Write(txBuffer, 0, txBuffer.Length);
                     }
 
-                    Console.WriteLine("Transmission stopped.");
+                    // Append silence cushion so HackRF is streaming zeros when stopped, preventing read_pos == write_pos
+                    txStream.Write(silenceBuffer, 0, silenceBytes);
+
+                    // Wait until all code repeats have physically radiated through the RF stage (+25 ms margin into the silence cushion)
+                    int waitMs = (int)Math.Ceiling(totalCodeAirTimeMs - sw.ElapsedMilliseconds) + 25;
+                    if (waitMs > 0)
+                    {
+                        await Task.Delay(waitMs);
+                    }
+
+                    Console.WriteLine($"Transmission complete ({safeRepeats} bursts radiated over {sw.ElapsedMilliseconds} ms).");
                 }
                 catch (Exception ex)
                 {
