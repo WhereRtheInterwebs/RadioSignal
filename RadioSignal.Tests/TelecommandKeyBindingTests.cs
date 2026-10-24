@@ -194,4 +194,88 @@ public class TelecommandKeyBindingTests
         Assert.True(TelecommandStudioService.AreKeyChordsEquivalent("W+D", buttonB.KeyBinding));
         Assert.Null(buttonA.KeyBinding);
     }
+
+    [Fact]
+    public async Task ClickAndHold_SwitchingFromSingleKeyToChordAndBack_SwitchesActiveContinuousButton()
+    {
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+
+        var buttonW = new VirtualRemoteButton
+        {
+            Id = "btn-w",
+            Label = "Forward",
+            KeyBinding = "W",
+            Mode = TelecommandButtonMode.ClickAndHold
+        };
+        var buttonWA = new VirtualRemoteButton
+        {
+            Id = "btn-wa",
+            Label = "Forward Left",
+            KeyBinding = "W+A",
+            Mode = TelecommandButtonMode.ClickAndHold
+        };
+
+        service.AddButtonToActiveRemote(buttonW);
+        service.AddButtonToActiveRemote(buttonWA);
+
+        // 1. Press W (Click & Hold)
+        service.TriggerButtonByKey("W");
+        Assert.Equal("btn-w", service.ActiveContinuousButtonId);
+        Assert.Equal("btn-w", service.SelectedButton?.Id);
+
+        // 2. Switch to W+A (release W, trigger W+A)
+        service.ReleaseButtonByKey("W");
+        service.TriggerButtonByKey("W+A");
+        Assert.Equal("btn-wa", service.ActiveContinuousButtonId);
+        Assert.Equal("btn-wa", service.SelectedButton?.Id);
+
+        // 3. Switch back from W+A to W (release W+A, trigger W)
+        service.ReleaseButtonByKey("W+A");
+        service.TriggerButtonByKey("W");
+        Assert.Equal("btn-w", service.ActiveContinuousButtonId);
+        Assert.Equal("btn-w", service.SelectedButton?.Id);
+
+        // 4. Release W
+        service.ReleaseButtonByKey("W");
+        await Task.Delay(100);
+        Assert.Null(service.ActiveContinuousButtonId);
+    }
+
+    [Fact]
+    public async Task ClickAndHold_DirectSwitchBetweenKeyChordAndSingleKey_ReplacesContinuousTransmission()
+    {
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+
+        var buttonW = new VirtualRemoteButton
+        {
+            Id = "btn-w",
+            Label = "Forward",
+            KeyBinding = "W",
+            Mode = TelecommandButtonMode.ClickAndHold
+        };
+        var buttonWA = new VirtualRemoteButton
+        {
+            Id = "btn-wa",
+            Label = "Forward Left",
+            KeyBinding = "W+A",
+            Mode = TelecommandButtonMode.ClickAndHold
+        };
+
+        service.AddButtonToActiveRemote(buttonW);
+        service.AddButtonToActiveRemote(buttonWA);
+
+        // Start with chord W+A
+        service.TriggerButtonByKey("A+W");
+        Assert.Equal("btn-wa", service.ActiveContinuousButtonId);
+
+        // Directly trigger single key W without prior release (service preempts previous hold)
+        service.TriggerButtonByKey("W");
+        Assert.Equal("btn-w", service.ActiveContinuousButtonId);
+        Assert.Equal("btn-w", service.SelectedButton?.Id);
+
+        // Release W
+        service.ReleaseButtonByKey("W");
+        await Task.Delay(100);
+        Assert.Null(service.ActiveContinuousButtonId);
+    }
 }
