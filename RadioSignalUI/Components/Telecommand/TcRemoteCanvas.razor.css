@@ -1,12 +1,13 @@
 .tc-canvas-section {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
     background: #161f2c;
     border: 1px solid #293548;
     border-radius: 8px;
     padding: 0.75rem;
     display: flex;
     flex-direction: column;
-    min-height: 160px;
 }
 
 .tc-canvas-toolbar {
@@ -16,6 +17,7 @@
     margin-bottom: 0.75rem;
     padding-bottom: 0.5rem;
     border-bottom: 1px solid #293548;
+    flex: 0 0 auto;
 }
 
 .tc-remote-name-label {
@@ -263,9 +265,9 @@
 }
 
 .tc-canvas-stage {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     overflow-y: auto;
-    min-height: 200px;
+    min-height: 0;
     padding: 8px 4px;
 }
 

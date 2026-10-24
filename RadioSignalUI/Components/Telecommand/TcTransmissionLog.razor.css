@@ -1,5 +1,8 @@
 .tc-log-section {
     height: var(--tc-log-height);
+    flex: 0 0 var(--tc-log-height);
+    min-height: var(--tc-log-height);
+    max-height: var(--tc-log-height);
     background: #161f2c;
     border: 1px solid #293548;
     border-radius: 8px;
@@ -12,7 +15,9 @@
 
 .tc-log-section.tc-log-collapsed {
     height: auto !important;
-    min-height: 0;
+    flex: 0 0 auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     padding: 0.45rem 0.85rem;
     cursor: pointer;
     margin-top: 0.5rem;

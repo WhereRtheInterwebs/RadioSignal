@@ -45,6 +45,20 @@
     flex-direction: column;
     gap: 0;
     min-height: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+.tc-center-column ::deep .tc-canvas-section {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.tc-center-column ::deep .tc-log-section:not(.tc-log-collapsed) {
+    flex: 0 0 var(--tc-log-height);
+    min-height: var(--tc-log-height);
+    max-height: var(--tc-log-height);
 }
 
 /* Vertical Splitters */
@@ -84,6 +98,7 @@
 /* Horizontal Splitter */
 .tc-splitter-h {
     height: 12px;
+    flex: 0 0 12px;
     cursor: row-resize;
     display: flex;
     align-items: center;
