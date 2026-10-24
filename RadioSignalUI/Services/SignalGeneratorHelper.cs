@@ -88,7 +88,8 @@ public static class SignalGeneratorHelper
         int PilotMarkUs = 0,
         int PilotSpaceUs = 0,
         string Category = "General",
-        bool IsLowFirst = false
+        bool IsLowFirst = false,
+        bool InvertFsk = false
     );
 
     public static IReadOnlyList<SignalTimingPreset> Presets => GetAllPresets();

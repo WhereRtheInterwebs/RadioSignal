@@ -170,6 +170,39 @@
     pointer-events: none;
 }
 
+.tc-invert-box {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #090d14;
+    border: 1px solid #293548;
+    border-radius: 4px;
+    height: 31px;
+    width: 100%;
+    box-sizing: border-box;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.tc-invert-box:hover:not(.tc-input-disabled) {
+    border-color: #38bdf8;
+}
+
+.tc-invert-box.tc-input-disabled {
+    opacity: 0.45;
+    background: #070a10;
+    pointer-events: none;
+    cursor: default;
+}
+
+.tc-invert-checkbox {
+    accent-color: #38bdf8;
+    cursor: pointer;
+    width: 14px;
+    height: 14px;
+    margin: 0;
+}
+
 .tc-bare-input {
     background: transparent;
     border: none;

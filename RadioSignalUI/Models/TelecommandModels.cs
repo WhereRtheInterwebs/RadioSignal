@@ -32,6 +32,7 @@ public class RemoteActionBlock
     public int[] TimingsUs { get; set; } = Array.Empty<int>();
     public bool IsFsk { get; set; }
     public double FskDeviationKHz { get; set; } = 30.0;
+    public bool InvertFsk { get; set; } = false;
 
     // Burst parameters
     private int _repeatCount = 10;
@@ -163,6 +164,7 @@ public class DragTransferPayload
     public int[] TimingsUs { get; set; } = Array.Empty<int>();
     public bool IsFsk { get; set; }
     public double FskDeviationKHz { get; set; } = 30.0;
+    public bool InvertFsk { get; set; } = false;
     public int DefaultRepeats { get; set; } = 10;
     public int DefaultDelayMs { get; set; } = 500;
     public int SourceIndex { get; set; } = -1;

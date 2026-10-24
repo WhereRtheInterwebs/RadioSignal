@@ -196,7 +196,8 @@ public class TelecommandStudioService
                     customName: subFileName,
                     directory: targetDir,
                     isFsk: payload.IsFsk,
-                    fskDeviationKHz: payload.FskDeviationKHz);
+                    fskDeviationKHz: payload.FskDeviationKHz,
+                    invertFsk: payload.InvertFsk);
             }
             payload.FilePath = fullPath;
             return fullPath;
@@ -251,10 +252,12 @@ public class TelecommandStudioService
                             if (resolvedPath!.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
                             {
                                 var sub = CaptureManager.ImportFlipperSubFile(resolvedPath);
+                                var subMeta = CaptureManager.TryLoadMetadata(resolvedPath);
                                 action.TimingsUs = sub.AlternatingTimingsUs;
                                 action.IsFsk = sub.IsFsk;
                                 if (sub.FskDeviationKHz > 0)
                                     action.FskDeviationKHz = sub.FskDeviationKHz;
+                                action.InvertFsk = sub.InvertFsk || (subMeta?.GeneratorOptions?.InvertFsk ?? false);
                                 if (!action.FrequencyMHz.HasValue && sub.FrequencyMHz > 0)
                                     action.FrequencyMHz = sub.FrequencyMHz;
                             }
@@ -383,6 +386,7 @@ public class TelecommandStudioService
                         TimingsUs = sub.AlternatingTimingsUs,
                         IsFsk = sub.IsFsk,
                         FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
+                        InvertFsk = sub.InvertFsk || (meta?.GeneratorOptions?.InvertFsk ?? false),
                         DefaultRepeats = 5,
                         GeneratorOptions = meta?.GeneratorOptions
                     });
@@ -609,6 +613,7 @@ public class TelecommandStudioService
                     FrequencyMHz: freq,
                     isFsk: sig.IsFsk,
                     fskDeviationKHz: sig.FskDeviationKHz,
+                    invertFsk: sig.InvertFsk,
                     repeats: sig.DefaultRepeats > 0 ? sig.DefaultRepeats : 10,
                     interBurstGapMs: 0,
                     enableAmp: ActiveRemote.EnableAmp);
@@ -832,6 +837,7 @@ public class TelecommandStudioService
                         TimingsUs = payload.TimingsUs,
                         IsFsk = payload.IsFsk,
                         FskDeviationKHz = payload.FskDeviationKHz,
+                        InvertFsk = payload.InvertFsk,
                         RepeatCount = payload.DefaultRepeats,
                         InterBurstGapMs = 0
                     }
@@ -1024,6 +1030,7 @@ public class TelecommandStudioService
                         TimingsUs = payload.TimingsUs,
                         IsFsk = payload.IsFsk,
                         FskDeviationKHz = payload.FskDeviationKHz,
+                        InvertFsk = payload.InvertFsk,
                         RepeatCount = payload.DefaultRepeats,
                         InterBurstGapMs = 0
                     }
@@ -1426,6 +1433,7 @@ public class TelecommandStudioService
                 TimingsUs = payload.TimingsUs,
                 IsFsk = payload.IsFsk,
                 FskDeviationKHz = payload.FskDeviationKHz,
+                InvertFsk = payload.InvertFsk,
                 RepeatCount = payload.DefaultRepeats,
                 InterBurstGapMs = 0
             });
@@ -1968,6 +1976,7 @@ public class TelecommandStudioService
                     TimingsUs = action.TimingsUs,
                     IsFsk = action.IsFsk,
                     FskDeviationKHz = action.FskDeviationKHz,
+                    InvertFsk = action.InvertFsk,
                     Repeats = action.RepeatCount,
                     InterBurstGapMs = action.InterBurstGapMs,
                     FrequencyMHz = freq,

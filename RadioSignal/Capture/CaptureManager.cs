@@ -18,6 +18,7 @@ namespace RadioSignal.Capture
         public double FrequencyMHz { get; set; } = 433.92;
         public bool IsFsk { get; set; }
         public double FskDeviationKHz { get; set; } = 30.0;
+        public bool InvertFsk { get; set; } = false;
 
         // Custom timing matrix parameters (µs)
         public int PreambleRepeats { get; set; }
@@ -66,6 +67,7 @@ namespace RadioSignal.Capture
         public ulong? KeyValue { get; set; }
         public bool IsFsk { get; set; }
         public double FskDeviationKHz { get; set; } = 25.0;
+        public bool InvertFsk { get; set; } = false;
         /// <summary>
         /// Alternating [OFF_us, ON_us, OFF_us, ON_us...] compatible with RadioPipeline.TransmitCode.
         /// </summary>
@@ -556,7 +558,8 @@ namespace RadioSignal.Capture
                 customName: baseName,
                 directory: Path.GetDirectoryName(newPath),
                 isFsk: sub.IsFsk,
-                fskDeviationKHz: sub.FskDeviationKHz);
+                fskDeviationKHz: sub.FskDeviationKHz,
+                invertFsk: sub.InvertFsk);
         }
 
         /// <summary>
@@ -617,7 +620,8 @@ namespace RadioSignal.Capture
                 customName: baseName,
                 directory: Path.GetDirectoryName(newPath),
                 isFsk: sub.IsFsk,
-                fskDeviationKHz: sub.FskDeviationKHz);
+                fskDeviationKHz: sub.FskDeviationKHz,
+                invertFsk: sub.InvertFsk);
         }
 
         /// <summary>
@@ -1181,6 +1185,7 @@ namespace RadioSignal.Capture
             string? directory = null,
             bool isFsk = false,
             double fskDeviationKHz = 0.0,
+            bool invertFsk = false,
             TcGeneratorMetadata? generatorOptions = null,
             string? description = null)
         {
@@ -1193,7 +1198,8 @@ namespace RadioSignal.Capture
                     int dur = alternatingTimingsUs[i];
                     if (dur > 0)
                     {
-                        signedTimings.Add(isOn ? dur : -dur);
+                        bool effectiveOn = isOn ^ (isFsk && invertFsk);
+                        signedTimings.Add(effectiveOn ? dur : -dur);
                     }
                     isOn = !isOn;
                 }
@@ -1202,6 +1208,7 @@ namespace RadioSignal.Capture
             string subPath = WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory, isFsk, fskDeviationKHz);
             if (generatorOptions != null)
             {
+                if (isFsk && invertFsk) generatorOptions.InvertFsk = true;
                 SaveSubMetadata(subPath, frequencyMHz, generatorOptions, alternatingTimingsUs, description);
             }
             return subPath;
@@ -1469,6 +1476,7 @@ namespace RadioSignal.Capture
             double sampleRateMHz = 8.0,
             double carrierOffsetKHz = 20.0,
             double fskDeviationKHz = 30.0,
+            bool invertFsk = false,
             double signalAmplitude = 95.0,
             double noiseStdDev = 2.5,
             int repeats = 3,
@@ -1510,8 +1518,9 @@ namespace RadioSignal.Capture
             // Carrier is active for the duration of the packet timings (startBurstSample to endBurstSample)
             int carrierOnSample = startBurstSample;
 
-            double omegaMark = 2.0 * Math.PI * ((carrierOffsetKHz + fskDeviationKHz) * 1000.0) / sampleRateHz;
-            double omegaSpace = 2.0 * Math.PI * ((carrierOffsetKHz - fskDeviationKHz) * 1000.0) / sampleRateHz;
+            double effDevKHz = invertFsk ? -fskDeviationKHz : fskDeviationKHz;
+            double omegaMark = 2.0 * Math.PI * ((carrierOffsetKHz + effDevKHz) * 1000.0) / sampleRateHz;
+            double omegaSpace = 2.0 * Math.PI * ((carrierOffsetKHz - effDevKHz) * 1000.0) / sampleRateHz;
             double phase = 0.0;
             var rng = new Random(42);
 

@@ -391,6 +391,7 @@ namespace RadioSignal
             int repeats = 3,
             bool isFsk = false,
             double fskDeviationKHz = 30.0,
+            bool invertFsk = false,
             double leadInMs = 0.0,
             double leadOutMs = 0.0)
         {
@@ -401,6 +402,7 @@ namespace RadioSignal
                     sampleRateMHz: DsoSettings.SampleRateMHz,
                     carrierOffsetKHz: carrierOffsetKHz,
                     fskDeviationKHz: fskDeviationKHz,
+                    invertFsk: invertFsk,
                     signalAmplitude: 95.0,
                     noiseStdDev: noiseStdDev,
                     repeats: repeats,
@@ -845,7 +847,8 @@ namespace RadioSignal
             bool isFsk,
             double fskDeviationKHz,
             int interBurstGapMs,
-            out long totalDurationUs)
+            out long totalDurationUs,
+            bool invertFsk = false)
         {
             totalDurationUs = 0;
             foreach (var p in timings) totalDurationUs += p;
@@ -861,7 +864,8 @@ namespace RadioSignal
             long currentSampleIndex = 0;
             bool isTransmitting = false;
             double phase = 0.0;
-            double devRadPerSample = 2.0 * Math.PI * (fskDeviationKHz * 1_000.0) / sampleRate;
+            double effectiveDevKHz = invertFsk ? -fskDeviationKHz : fskDeviationKHz;
+            double devRadPerSample = 2.0 * Math.PI * (effectiveDevKHz * 1_000.0) / sampleRate;
 
             for (int i = 0; i < timings.Length; i++)
             {
@@ -903,10 +907,10 @@ namespace RadioSignal
             return txBuffer;
         }
 
-        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false) =>
-            TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, repeats, interBurstGapMs, enableAmp);
+        public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, bool invertFsk = false, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false) =>
+            TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, invertFsk, repeats, interBurstGapMs, enableAmp);
 
-        public Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false)
+        public Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, bool invertFsk = false, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false)
         {
             var step = new TxSequenceStep
             {
@@ -914,6 +918,7 @@ namespace RadioSignal
                 TimingsUs = timings,
                 IsFsk = isFsk,
                 FskDeviationKHz = fskDeviationKHz,
+                InvertFsk = invertFsk,
                 Repeats = repeats,
                 InterBurstGapMs = interBurstGapMs,
                 FrequencyMHz = FrequencyMHz
@@ -963,9 +968,10 @@ namespace RadioSignal
                         string lbl = !string.IsNullOrWhiteSpace(step.Label) ? step.Label : $"Step {i + 1}";
                         InjectSyntheticBurst(
                             step.TimingsUs,
-                            step.IsFsk ? $"Loopback 2-FSK TX ({lbl})" : $"Loopback TX ({lbl})",
+                            step.IsFsk ? (step.InvertFsk ? $"Loopback 2-FSK TX (Inv - {lbl})" : $"Loopback 2-FSK TX ({lbl})") : $"Loopback TX ({lbl})",
                             isFsk: step.IsFsk,
                             fskDeviationKHz: step.FskDeviationKHz,
+                            invertFsk: step.InvertFsk,
                             repeats: Math.Min(safeRepeats, 5));
                     }
                     else if (step.StepType == TxSequenceStepType.Delay && step.DelayMs > 0)
@@ -1028,7 +1034,8 @@ namespace RadioSignal
                             step.IsFsk,
                             step.FskDeviationKHz,
                             step.InterBurstGapMs,
-                            out long totalDurationUs);
+                            out long totalDurationUs,
+                            invertFsk: step.InvertFsk);
 
                         double burstDurationMs = totalDurationUs / 1000.0;
                         stepAirTimeMs = burstDurationMs * safeRepeats;
