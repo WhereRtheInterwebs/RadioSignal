@@ -437,6 +437,30 @@
                 return false;
             }
 
+            function releaseCurrentChord() {
+                if (lastTriggeredCanonical) {
+                    try {
+                        dotNetHelper.invokeMethodAsync('HandleBoundKeyReleased', lastTriggeredCanonical);
+                    } catch (err) {
+                        console.warn('[TelecommandStudio] Error in HandleBoundKeyReleased:', err);
+                    }
+                    lastTriggeredCanonical = null;
+                }
+            }
+
+            function triggerChord(chord) {
+                if (!chord) return;
+                if (lastTriggeredCanonical !== chord.canonical) {
+                    releaseCurrentChord();
+                    try {
+                        dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', chord.raw);
+                        lastTriggeredCanonical = chord.canonical;
+                    } catch (err) {
+                        console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
+                    }
+                }
+            }
+
             function findExactMatch(currentKeys, ctrl, alt, shift) {
                 const canonical = window.telecommandStudio.canonicalizeChord(Array.from(currentKeys), ctrl, alt, shift);
                 return parsedChords.find(c => c.canonical === canonical);
@@ -458,21 +482,23 @@
                     return;
                 }
 
-                // If modifier alone, ignore
-                if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
-                    return;
+                const isModifier = ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key);
+                if (isModifier) {
+                    if (activeHeldKeys.size === 0) {
+                        return;
+                    }
+                } else {
+                    const token = window.telecommandStudio.normalizeKeyToken(e.key);
+                    if (!token) return;
+
+                    const upperToken = token.toUpperCase();
+                    // If browser repeating key, do not trigger again if already held
+                    if (e.repeat && activeHeldKeys.has(upperToken)) {
+                        return;
+                    }
+
+                    activeHeldKeys.add(upperToken);
                 }
-
-                const token = window.telecommandStudio.normalizeKeyToken(e.key);
-                if (!token) return;
-
-                const upperToken = token.toUpperCase();
-                // If browser repeating key, do not trigger again if already held
-                if (e.repeat && activeHeldKeys.has(upperToken)) {
-                    return;
-                }
-
-                activeHeldKeys.add(upperToken);
 
                 const ctrl = !!e.ctrlKey;
                 const alt = !!e.altKey;
@@ -493,13 +519,8 @@
                         }
                         pendingChordToFire = match;
                         pendingChordTimer = setTimeout(() => {
-                            if (pendingChordToFire && lastTriggeredCanonical !== pendingChordToFire.canonical) {
-                                try {
-                                    dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', pendingChordToFire.raw);
-                                    lastTriggeredCanonical = pendingChordToFire.canonical;
-                                } catch (err) {
-                                    console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
-                                }
+                            if (pendingChordToFire) {
+                                triggerChord(pendingChordToFire);
                             }
                             pendingChordTimer = null;
                             pendingChordToFire = null;
@@ -512,14 +533,7 @@
                             pendingChordToFire = null;
                         }
 
-                        if (lastTriggeredCanonical !== match.canonical) {
-                            try {
-                                dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', match.raw);
-                                lastTriggeredCanonical = match.canonical;
-                            } catch (err) {
-                                console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
-                            }
-                        }
+                        triggerChord(match);
                     }
                 } else if (isPrefix) {
                     // Not a match alone, but part of a larger chord being pressed (e.g. user pressed W on way to W+D)
@@ -529,9 +543,12 @@
             }
 
             function onKeyUp(e) {
-                const token = window.telecommandStudio.normalizeKeyToken(e.key);
-                if (token) {
-                    activeHeldKeys.delete(token.toUpperCase());
+                const isModifier = ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key);
+                if (!isModifier) {
+                    const token = window.telecommandStudio.normalizeKeyToken(e.key);
+                    if (token) {
+                        activeHeldKeys.delete(token.toUpperCase());
+                    }
                 }
 
                 // If all non-modifier keys released:
@@ -540,42 +557,43 @@
                     if (pendingChordTimer && pendingChordToFire) {
                         clearTimeout(pendingChordTimer);
                         pendingChordTimer = null;
-                        if (lastTriggeredCanonical !== pendingChordToFire.canonical) {
-                            try {
-                                dotNetHelper.invokeMethodAsync('HandleBoundKeyPressed', pendingChordToFire.raw);
-                                lastTriggeredCanonical = pendingChordToFire.canonical;
-                            } catch (err) {
-                                console.warn('[TelecommandStudio] Error in HandleBoundKeyPressed:', err);
-                            }
-                        }
+                        triggerChord(pendingChordToFire);
                         pendingChordToFire = null;
                     }
 
                     // If a hold-to-stream or chord was active, notify key release
-                    if (lastTriggeredCanonical) {
-                        try {
-                            dotNetHelper.invokeMethodAsync('HandleBoundKeyReleased', lastTriggeredCanonical);
-                        } catch (err) {
-                            console.warn('[TelecommandStudio] Error in HandleBoundKeyReleased:', err);
-                        }
+                    releaseCurrentChord();
+                } else {
+                    // Some keys are still physically held down (e.g. user released 'a' from 'w+a', still holding 'w')
+                    if (pendingChordTimer) {
+                        clearTimeout(pendingChordTimer);
+                        pendingChordTimer = null;
+                        pendingChordToFire = null;
                     }
-                    lastTriggeredCanonical = null;
+
+                    const ctrl = !!e.ctrlKey;
+                    const alt = !!e.altKey;
+                    const shift = !!e.shiftKey;
+
+                    const match = findExactMatch(activeHeldKeys, ctrl, alt, shift);
+                    if (match) {
+                        // Switch active button to remaining match (e.g. 'w')
+                        triggerChord(match);
+                    } else {
+                        // Remaining keys held do not form any bound chord/key; release active chord
+                        releaseCurrentChord();
+                    }
                 }
             }
 
             function onBlur() {
-                if (lastTriggeredCanonical) {
-                    try {
-                        dotNetHelper.invokeMethodAsync('HandleBoundKeyReleased', lastTriggeredCanonical);
-                    } catch (err) { }
-                }
+                releaseCurrentChord();
                 activeHeldKeys.clear();
                 if (pendingChordTimer) {
                     clearTimeout(pendingChordTimer);
                     pendingChordTimer = null;
                 }
                 pendingChordToFire = null;
-                lastTriggeredCanonical = null;
             }
 
             window.addEventListener('keydown', onKeyDown, true);
