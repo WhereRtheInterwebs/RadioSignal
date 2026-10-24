@@ -357,10 +357,10 @@
                     <div class="dso-rec-config-row mb-2">
                         <div class="dso-rec-name-box">
                             <label>Name:</label>
-                            <input type="text" @bind="CaptureFileName" class="dso-input dso-input-mono" placeholder="e.g. garage_315" disabled="@radio.Recorder.IsRecording" />
+                            <input type="text" @bind="CaptureFileNameInput" class="dso-input dso-input-mono" placeholder="e.g. garage_315" disabled="@radio.Recorder.IsRecording" />
                         </div>
                         <div class="dso-rec-mode-box">
-                            <select class="dso-input dso-input-mono" @bind="RecordingMode" disabled="@radio.Recorder.IsRecording">
+                            <select class="dso-input dso-input-mono" @bind="RecordingModeInput" disabled="@radio.Recorder.IsRecording">
                                 <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
                                 <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
                             </select>
@@ -902,6 +902,32 @@
         {
             SimNoiseStd = Math.Clamp(value, MinSimNoise, MaxSimNoise);
             if (SimNoiseStdChanged.HasDelegate) _ = SimNoiseStdChanged.InvokeAsync(SimNoiseStd);
+        }
+    }
+
+    private CaptureRecordingMode RecordingModeInput
+    {
+        get => RecordingMode;
+        set
+        {
+            if (RecordingMode != value)
+            {
+                RecordingMode = value;
+                if (RecordingModeChanged.HasDelegate) _ = RecordingModeChanged.InvokeAsync(RecordingMode);
+            }
+        }
+    }
+
+    private string CaptureFileNameInput
+    {
+        get => CaptureFileName;
+        set
+        {
+            if (CaptureFileName != value)
+            {
+                CaptureFileName = value;
+                if (CaptureFileNameChanged.HasDelegate) _ = CaptureFileNameChanged.InvokeAsync(CaptureFileName);
+            }
         }
     }
 
