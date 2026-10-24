@@ -67,20 +67,21 @@
                 </div>
             </div>
 
-            <!-- Modulation & FSK Deviation Options (when Custom) -->
-            @if (_selectedPresetId == "Custom")
+            <!-- Modulation & FSK Deviation Options (when Custom or FSK Preset) -->
+            @if (_selectedPresetId == "Custom" || _isFsk)
             {
                 <div class="row g-2 mb-2">
-                    <div class="col-6">
+                    <div class="col-4">
                         <label class="tc-gen-label">Modulation</label>
                         <select class="form-select form-select-sm tc-gen-select"
+                                disabled="@(_selectedPresetId != "Custom")"
                                 value="@(_isFsk ? "FSK" : "OOK")"
                                 @onchange="OnCustomModulationChanged">
                             <option value="OOK">OOK / ASK</option>
                             <option value="FSK">2-FSK</option>
                         </select>
                     </div>
-                    <div class="col-6">
+                    <div class="col-4">
                         <label class="tc-gen-label">FSK Dev</label>
                         <div class="tc-input-box font-monospace @(!_isFsk ? "tc-input-disabled" : "")">
                             <input type="number" step="1" min="1" max="500"
@@ -91,7 +92,26 @@
                             <span class="tc-unit-tag">kHz</span>
                         </div>
                     </div>
+                    <div class="col-4">
+                        <label class="tc-gen-label" title="Invert FSK frequency shift: unchecked = bits pull high frequency (+kHz), checked = bits pull low frequency (-kHz)">FSK Invert</label>
+                        <div class="tc-invert-box @(!_isFsk ? "tc-input-disabled" : "")"
+                             title="Invert FSK frequency shift: unchecked = bits pull high frequency (+kHz), checked = bits pull low frequency (-kHz)">
+                            <label class="d-flex align-items-center justify-content-center gap-1 mb-0 w-100 h-100 user-select-none"
+                                   style="cursor: @(_isFsk ? "pointer" : "default"); font-size: 0.74rem;">
+                                <input type="checkbox"
+                                       class="tc-invert-checkbox"
+                                       disabled="@(!_isFsk)"
+                                       checked="@_invertFsk"
+                                       @onchange="OnInvertFskChanged" />
+                                <span class="ms-1 @(_invertFsk ? "text-warning fw-bold" : "text-light")">@(_invertFsk ? "Low-Pull" : "Invert")</span>
+                            </label>
+                        </div>
+                    </div>
                 </div>
+            }
+
+            @if (_selectedPresetId == "Custom")
+            {
 
                 <!-- Custom Pulse Widths Micro-Grid -->
                 <div class="tc-timings-grid mb-2">
@@ -415,6 +435,16 @@
                             Auto
                         </button>
                     </div>
+                    @if (_slicerDemodMode == DemodulationMode.FmFsk || _inspectIsFsk)
+                    {
+                        <button type="button"
+                                class="btn btn-sm py-0 px-2 @(_inspectInvertFsk ? "btn-warning text-dark fw-bold" : "btn-outline-secondary")"
+                                style="font-size: 0.68rem;"
+                                @onclick="TogglePreviewInvertFsk"
+                                title="Toggle FSK frequency shift: Normal (bits pull high frequency +dev) vs Inverted (bits pull low frequency -dev)">
+                            @(_inspectInvertFsk ? "FSK Invert: Low-Pull" : "FSK: High-Pull")
+                        </button>
+                    }
                 </div>
             </div>
         </div>
@@ -434,6 +464,7 @@
     private int _burstRepeats = 30;
     private bool _isFsk = false;
     private double _fskDeviationKHz = 30.0;
+    private bool _invertFsk = false;
 
     // Timing parameters for Custom mode (in microseconds)
     private int _preambleRepeats = 0;
@@ -496,6 +527,7 @@
     private double _inspectFreqMHz = 433.92;
     private bool _inspectIsFsk = false;
     private double _inspectFskDevKHz = 30.0;
+    private bool _inspectInvertFsk = false;
     private DemodulationMode _slicerDemodMode = DemodulationMode.AmOok;
     private int[]? _lastInspectedTimings = null;
     private bool _showFullCaptureOverview = false;
@@ -622,6 +654,16 @@
         }
     }
 
+    private void OnInvertFskChanged(ChangeEventArgs e)
+    {
+        if (e.Value is bool b)
+            _invertFsk = b;
+        else if (bool.TryParse(e.Value?.ToString(), out var parsed))
+            _invertFsk = parsed;
+
+        RefreshPreviewIfOpen();
+    }
+
     private void OnTimingFieldChanged()
     {
         RefreshPreviewIfOpen();
@@ -669,6 +711,7 @@
             _frequencyMHz = preset.DefaultFrequencyMHz;
             _isFsk = preset.IsFsk;
             _fskDeviationKHz = preset.FskDeviationKHz > 0 ? preset.FskDeviationKHz : 30.0;
+            _invertFsk = preset.InvertFsk;
             _syncMarkUs = preset.SyncMarkUs;
             _syncSpaceUs = preset.SyncSpaceUs;
             _bit0MarkUs = preset.Bit0MarkUs;
@@ -707,6 +750,7 @@
             _codeFormat = "HEX";
             _isFsk = preset.IsFsk;
             if (preset.FskDeviationKHz > 0) _fskDeviationKHz = preset.FskDeviationKHz;
+            _invertFsk = preset.InvertFsk;
             ToastService.Show($"Applied '{preset.DisplayName}' baseline timings into custom matrix.");
             RefreshPreviewIfOpen();
         }
@@ -757,6 +801,7 @@
                 FrequencyMHz = _frequencyMHz,
                 IsFsk = _isFsk,
                 FskDeviationKHz = _fskDeviationKHz,
+                InvertFsk = _invertFsk,
                 PreambleRepeats = _preambleRepeats,
                 PreambleMarkUs = _preambleMarkUs,
                 PreambleSpaceUs = _preambleSpaceUs,
@@ -782,6 +827,7 @@
                 customName: saveName,
                 isFsk: _isFsk,
                 fskDeviationKHz: _fskDeviationKHz,
+                invertFsk: _invertFsk,
                 generatorOptions: generatorOptions);
 
             await StudioService.LoadAvailableSignalsAsync();
@@ -812,6 +858,7 @@
                            FrequencyMHz: freq,
                            isFsk: _isFsk,
                            fskDeviationKHz: _fskDeviationKHz,
+                           invertFsk: _invertFsk,
                            repeats: burstRepeats,
                            interBurstGapMs: 0,
                            enableAmp: ampOn);
@@ -841,6 +888,7 @@
         _inspectFreqMHz = _frequencyMHz;
         _inspectIsFsk = _isFsk;
         _inspectFskDevKHz = _fskDeviationKHz;
+        _inspectInvertFsk = _invertFsk;
         _slicerDemodMode = _isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
         Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
         _showFullCaptureOverview = false;
@@ -868,6 +916,14 @@
         StateHasChanged();
     }
 
+    private void TogglePreviewInvertFsk()
+    {
+        _inspectInvertFsk = !_inspectInvertFsk;
+        _invertFsk = _inspectInvertFsk;
+        SynthesizePreviewFrame();
+        StateHasChanged();
+    }
+
     private void RefreshPreviewIfOpen()
     {
         if (_isPreviewModalOpen && _lastInspectedTimings == null)
@@ -876,6 +932,7 @@
             _inspectFreqMHz = _frequencyMHz;
             _inspectIsFsk = _isFsk;
             _inspectFskDevKHz = _fskDeviationKHz;
+            _inspectInvertFsk = _invertFsk;
             _slicerDemodMode = _isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
             Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
             SynthesizePreviewFrame();
@@ -902,6 +959,7 @@
                 repeats: 1,
                 isFsk: _slicerDemodMode == DemodulationMode.FmFsk || (_slicerDemodMode == DemodulationMode.Auto && _inspectIsFsk),
                 fskDeviationKHz: _inspectFskDevKHz,
+                invertFsk: _inspectInvertFsk,
                 leadInMs: 1.0,
                 leadOutMs: leadOutMs);
         }
@@ -934,6 +992,7 @@
             double freq = sig.FrequencyMHz ?? _frequencyMHz;
             bool isFsk = sig.IsFsk;
             double fskDev = sig.FskDeviationKHz > 0 ? sig.FskDeviationKHz : 30.0;
+            bool invertFsk = sig.InvertFsk || (sig.GeneratorOptions?.InvertFsk ?? false);
             string label = !string.IsNullOrEmpty(sig.SourceFileName) ? sig.SourceFileName : sig.Title;
 
             _lastInspectedTimings = timings;
@@ -941,6 +1000,7 @@
             _inspectFreqMHz = freq;
             _inspectIsFsk = isFsk;
             _inspectFskDevKHz = fskDev;
+            _inspectInvertFsk = invertFsk;
             _slicerDemodMode = isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
             Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
             _showFullCaptureOverview = false;
@@ -1008,6 +1068,7 @@
         _frequencyMHz = opts.FrequencyMHz;
         _isFsk = opts.IsFsk;
         _fskDeviationKHz = opts.FskDeviationKHz > 0 ? opts.FskDeviationKHz : 30.0;
+        _invertFsk = opts.InvertFsk;
 
         _preambleRepeats = opts.PreambleRepeats;
         _preambleMarkUs = opts.PreambleMarkUs;

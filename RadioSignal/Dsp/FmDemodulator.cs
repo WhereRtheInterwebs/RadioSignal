@@ -280,21 +280,23 @@ namespace RadioSignal.Dsp
                     pulses = pulses.Take(pulses.Length - 1).ToArray();
                 }
 
-                int triggerHighIdx = firstHighIdx;
+                int triggerBurstIdx = (firstCarrierIdx >= 0)
+                    ? firstCarrierIdx
+                    : ((pulses.Length > 0) ? (int)Math.Round((pulses[0].StartTimeMs * 1e-3) * effectiveSampleRateHz) : firstHighIdx);
+
                 if (pulses.Length >= 7)
                 {
                     for (int pIdx = 0; pIdx < pulses.Length; pIdx++)
                     {
-                        if (!pulses[pIdx].IsHigh) continue;
                         double windowLimitMs = pulses[pIdx].StartTimeMs + 50.0;
-                        int nearbyHighCount = 1;
+                        int nearbyCount = 1;
                         for (int k = pIdx + 1; k < pulses.Length && pulses[k].StartTimeMs <= windowLimitMs; k++)
                         {
-                            if (pulses[k].IsHigh) nearbyHighCount++;
+                            nearbyCount++;
                         }
-                        if (nearbyHighCount >= 4)
+                        if (nearbyCount >= 4)
                         {
-                            triggerHighIdx = Math.Clamp((int)Math.Round((pulses[pIdx].StartTimeMs * 1e-3) * effectiveSampleRateHz), 0, n - 1);
+                            triggerBurstIdx = Math.Clamp((int)Math.Round((pulses[pIdx].StartTimeMs * 1e-3) * effectiveSampleRateHz), 0, n - 1);
                             break;
                         }
                     }
@@ -305,9 +307,9 @@ namespace RadioSignal.Dsp
 
                 int burstStartIdx;
                 int burstEndIdx;
-                if (triggerHighIdx >= 0)
+                if (triggerBurstIdx >= 0)
                 {
-                    burstStartIdx = Math.Max(0, triggerHighIdx - preTriggerSamples);
+                    burstStartIdx = Math.Max(0, triggerBurstIdx - preTriggerSamples);
                     burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
                 }
                 else

@@ -391,6 +391,7 @@ namespace RadioSignal
             int repeats = 3,
             bool isFsk = false,
             double fskDeviationKHz = 30.0,
+            bool invertFsk = false,
             double leadInMs = 0.0,
             double leadOutMs = 0.0)
         {
@@ -401,6 +402,7 @@ namespace RadioSignal
                     sampleRateMHz: DsoSettings.SampleRateMHz,
                     carrierOffsetKHz: carrierOffsetKHz,
                     fskDeviationKHz: fskDeviationKHz,
+                    invertFsk: invertFsk,
                     signalAmplitude: 95.0,
                     noiseStdDev: noiseStdDev,
                     repeats: repeats,
@@ -842,7 +844,7 @@ namespace RadioSignal
         public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false) =>
             TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, repeats, interBurstGapMs, enableAmp);
 
-        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false)
+        public async Task<RadioPipeline> TransmitCode(int[] timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, bool invertFsk = false, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false)
         {
             if (timings == null || timings.Length == 0)
                 return this;
@@ -860,7 +862,13 @@ namespace RadioSignal
                 {
                     // When no HackRF is attached, synthesize the transmitted code directly into the oscilloscope buffer so user can inspect it!
                     Console.WriteLine("HackRF not connected — routing transmitted signal into DSO capture buffer for inspection.");
-                    InjectSyntheticBurst(timings, isFsk ? "Loopback 2-FSK TX" : "Loopback TX", isFsk: isFsk, fskDeviationKHz: fskDeviationKHz, repeats: Math.Min(safeRepeats, 5));
+                    InjectSyntheticBurst(
+                        timings,
+                        isFsk ? (invertFsk ? "Loopback 2-FSK TX (Inv)" : "Loopback 2-FSK TX") : "Loopback TX",
+                        isFsk: isFsk,
+                        fskDeviationKHz: fskDeviationKHz,
+                        invertFsk: invertFsk,
+                        repeats: Math.Min(safeRepeats, 5));
                     return this;
                 }
 
@@ -880,12 +888,13 @@ namespace RadioSignal
                 if (bufferSize % 2 != 0) bufferSize++;
 
                 byte[] txBuffer = new byte[bufferSize];
-                Console.WriteLine($"Generating {totalDurationUs / 1000.0:F2} ms {(isFsk ? $"2-FSK (±{fskDeviationKHz:F1} kHz)" : "OOK")} signal buffer ({txBuffer.Length} bytes, {safeRepeats} repeats, {interBurstGapMs}ms gap)...");
+                Console.WriteLine($"Generating {totalDurationUs / 1000.0:F2} ms {(isFsk ? $"2-FSK (±{fskDeviationKHz:F1} kHz{(invertFsk ? ", Inverted" : "")})" : "OOK")} signal buffer ({txBuffer.Length} bytes, {safeRepeats} repeats, {interBurstGapMs}ms gap)...");
 
                 long currentSampleIndex = 0;
                 bool isTransmitting = false;
                 double phase = 0.0;
-                double devRadPerSample = 2.0 * Math.PI * (fskDeviationKHz * 1_000.0) / sampleRate;
+                double effectiveDevKHz = invertFsk ? -fskDeviationKHz : fskDeviationKHz;
+                double devRadPerSample = 2.0 * Math.PI * (effectiveDevKHz * 1_000.0) / sampleRate;
 
                 for (int i = 0; i < timings.Length; i++)
                 {
