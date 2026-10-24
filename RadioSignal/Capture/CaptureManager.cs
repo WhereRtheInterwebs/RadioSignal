@@ -54,7 +54,8 @@ namespace RadioSignal.Capture
         double TimeMs,
         float PeakDb,
         float NoiseFloorDb,
-        bool Triggered);
+        bool Triggered,
+        float FreqDevKHz = 0f);
 
     public sealed class CaptureTimelineMarker
     {
@@ -77,6 +78,8 @@ namespace RadioSignal.Capture
         public double BaselineNoiseFloorDb { get; set; } = 15.0;
         public double MaxPeakDb { get; set; } = 60.0;
         public double SuggestedTriggerDb { get; set; } = 35.0;
+        public double MaxFreqDevKHz { get; set; } = 0.0;
+        public bool HasFskActivity { get; set; } = false;
         public CaptureTimelineBucket[] Buckets { get; set; } = Array.Empty<CaptureTimelineBucket>();
         public List<CaptureTimelineMarker> Markers { get; set; } = new();
     }
@@ -776,11 +779,14 @@ namespace RadioSignal.Capture
                 var minWinDb = new float[actualBuckets];
                 var sumWinDb = new float[actualBuckets];
                 var winCount = new int[actualBuckets];
+                var bucketFreqs = new List<float>[actualBuckets];
+                var rawFreqDevKHz = new float[actualBuckets];
 
                 for (int i = 0; i < actualBuckets; i++)
                 {
                     rawPeakDb[i] = -20f;
                     minWinDb[i] = 120f;
+                    bucketFreqs[i] = new List<float>(16);
                 }
 
                 const int chunkSize = 256 * 1024;
@@ -830,12 +836,24 @@ namespace RadioSignal.Capture
                             int b = (int)Math.Clamp((globalSample * actualBuckets) / totalSamples, 0, actualBuckets - 1);
 
                             float sumPower = 0f;
-                            for (int j = 0; j < microWin; j++)
+                            float sumRe = 0f;
+                            float sumIm = 0f;
+                            float prevDi = (sbyte)rentedBytes[2 * s] - meanI;
+                            float prevDq = (sbyte)rentedBytes[2 * s + 1] - meanQ;
+                            sumPower += (prevDi * prevDi) + (prevDq * prevDq);
+
+                            for (int j = 1; j < microWin; j++)
                             {
                                 int idx = s + j;
                                 float di = (sbyte)rentedBytes[2 * idx] - meanI;
                                 float dq = (sbyte)rentedBytes[2 * idx + 1] - meanQ;
                                 sumPower += (di * di) + (dq * dq);
+
+                                sumRe += (di * prevDi) + (dq * prevDq);
+                                sumIm += (dq * prevDi) - (di * prevDq);
+
+                                prevDi = di;
+                                prevDq = dq;
                             }
                             float meanPower = sumPower / microWin;
                             float db = 10f * MathF.Log10(meanPower + 1e-6f) + 20f;
@@ -844,6 +862,19 @@ namespace RadioSignal.Capture
                             if (db < minWinDb[b]) minWinDb[b] = db;
                             sumWinDb[b] += db;
                             winCount[b]++;
+
+                            // Instantaneous frequency discriminator for coherent RF carrier windows
+                            float dotMag = MathF.Sqrt((sumRe * sumRe) + (sumIm * sumIm));
+                            float coherence = dotMag / (sumPower + 1e-6f);
+                            if (coherence >= 0.70f && db >= 12.0f)
+                            {
+                                float phaseDiff = MathF.Atan2(sumIm, sumRe);
+                                float instFreqKHz = (phaseDiff / (2.0f * MathF.PI)) * (float)(sampleRateMHz * 1000.0);
+                                if (MathF.Abs(instFreqKHz) <= (float)(sampleRateMHz * 250.0))
+                                {
+                                    bucketFreqs[b].Add(instFreqKHz);
+                                }
+                            }
                         }
 
                         totalSamplesRead += samplesInChunk;
@@ -857,6 +888,19 @@ namespace RadioSignal.Capture
                             float estNoiseDb = (minWinDb[b] * 0.45f) + (avgDb * 0.55f);
                             rawPeakDb[b] = MathF.Round(Math.Clamp(rawPeakDb[b], 0f, 95f), 1);
                             rawNoiseDb[b] = MathF.Round(Math.Clamp(estNoiseDb, 0f, rawPeakDb[b]), 1);
+
+                            if (bucketFreqs[b].Count >= 4)
+                            {
+                                var freqs = bucketFreqs[b];
+                                freqs.Sort();
+                                float fLow = freqs[(int)(freqs.Count * 0.20)];
+                                float fHigh = freqs[(int)(freqs.Count * 0.80)];
+                                float dev = (fHigh - fLow) * 0.5f;
+                                if (dev >= 8.0f && dev <= (float)(sampleRateMHz * 150.0))
+                                {
+                                    rawFreqDevKHz[b] = MathF.Round(dev, 1);
+                                }
+                            }
                         }
                         else
                         {
@@ -870,30 +914,38 @@ namespace RadioSignal.Capture
                     ArrayPool<byte>.Shared.Return(rentedBytes);
                 }
 
-                // Compute global baseline noise floor (median of bucket noise floors) and peak
+                // Compute global baseline noise floor (20th percentile to prevent long bursts from elevating baseline) and peak
                 var sortedNoise = (float[])rawNoiseDb.Clone();
                 Array.Sort(sortedNoise);
-                double baselineNoiseDb = Math.Round(sortedNoise[sortedNoise.Length / 2], 1);
+                int noiseIdx = Math.Clamp(sortedNoise.Length / 5, 0, sortedNoise.Length - 1);
+                double baselineNoiseDb = Math.Round(sortedNoise[noiseIdx], 1);
                 double maxPeakDb = Math.Round(rawPeakDb.Max(), 1);
 
                 double dynamicRange = Math.Max(0, maxPeakDb - baselineNoiseDb);
                 double autoTriggerDb = dynamicRange >= 8.0
                     ? Math.Round(baselineNoiseDb + Math.Max(7.5, dynamicRange * 0.42), 1)
-                    : Math.Round(baselineNoiseDb + 8.0, 1);
+                    : Math.Round(baselineNoiseDb + Math.Max(1.6, dynamicRange * 0.45), 1);
 
                 double effectiveTriggerDb = triggerThresholdDb ?? autoTriggerDb;
 
+                float maxDevFound = rawFreqDevKHz.Length > 0 ? rawFreqDevKHz.Max() : 0f;
+                bool hasFskActivity = maxDevFound >= 16.0f;
+
                 overview.BaselineNoiseFloorDb = baselineNoiseDb;
-                overview.MaxPeakDb = Math.Max(baselineNoiseDb + 10.0, maxPeakDb);
+                overview.MaxPeakDb = Math.Max(baselineNoiseDb + (dynamicRange > 3.0 ? dynamicRange : 10.0), maxPeakDb);
                 overview.SuggestedTriggerDb = effectiveTriggerDb;
+                overview.MaxFreqDevKHz = Math.Round(maxDevFound, 1);
+                overview.HasFskActivity = hasFskActivity;
 
                 double bucketDurationMs = actualBuckets > 0 ? totalDurationMs / actualBuckets : 1.0;
 
                 for (int b = 0; b < actualBuckets; b++)
                 {
                     double tMs = Math.Round(b * bucketDurationMs, 2);
-                    bool trig = rawPeakDb[b] >= effectiveTriggerDb && (rawPeakDb[b] - baselineNoiseDb) >= 6.5;
-                    buckets[b] = new CaptureTimelineBucket(tMs, rawPeakDb[b], rawNoiseDb[b], trig);
+                    bool trigPower = rawPeakDb[b] >= effectiveTriggerDb && (rawPeakDb[b] - baselineNoiseDb) >= Math.Min(6.5, Math.Max(1.6, dynamicRange * 0.40));
+                    bool trigFsk = rawFreqDevKHz[b] >= 8.0f && (rawPeakDb[b] - baselineNoiseDb) >= 0.8;
+                    bool trig = trigPower || trigFsk;
+                    buckets[b] = new CaptureTimelineBucket(tMs, rawPeakDb[b], rawNoiseDb[b], trig, rawFreqDevKHz[b]);
                 }
 
                 overview.Buckets = buckets;
@@ -916,18 +968,24 @@ namespace RadioSignal.Capture
                         if (buckets[b].PeakDb > activeMarker.PeakDb)
                         {
                             activeMarker.PeakDb = buckets[b].PeakDb;
-                            activeMarker.Label = $"RF Activity ({activeMarker.PeakDb:F0} dB)";
+                        }
+                        if (buckets[b].FreqDevKHz >= 8.0f && !activeMarker.Label.Contains("FSK", StringComparison.OrdinalIgnoreCase))
+                        {
+                            activeMarker.Label = $"FSK Activity (±{buckets[b].FreqDevKHz:F0} kHz)";
                         }
                     }
                     else
                     {
+                        bool isFskBurst = buckets[b].FreqDevKHz >= 8.0f;
                         activeMarker = new CaptureTimelineMarker
                         {
                             TimeMs = Math.Round(bStartMs, 1),
                             DurationMs = Math.Round(bucketDurationMs, 1),
                             PeakDb = buckets[b].PeakDb,
                             IsDecoded = false,
-                            Label = $"RF Activity ({buckets[b].PeakDb:F0} dB)"
+                            Label = isFskBurst
+                                ? $"FSK Activity (±{buckets[b].FreqDevKHz:F0} kHz)"
+                                : $"RF Activity ({buckets[b].PeakDb:F0} dB)"
                         };
                         overview.Markers.Add(activeMarker);
                     }

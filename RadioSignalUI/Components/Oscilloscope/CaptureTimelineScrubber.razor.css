@@ -101,6 +101,25 @@
     color: #ecfdf5;
 }
 
+.dso-transport-btn-fsk {
+    border-color: rgba(139, 92, 246, 0.4);
+    color: #c084fc;
+    background: rgba(76, 29, 149, 0.25);
+}
+
+.dso-transport-btn-fsk:hover:not(:disabled) {
+    background: rgba(139, 92, 246, 0.35);
+    border-color: #c084fc;
+    color: #f5f3ff;
+}
+
+.dso-fsk-active {
+    background: rgba(124, 58, 237, 0.45) !important;
+    border-color: #a78bfa !important;
+    color: #ffffff !important;
+    box-shadow: 0 0 8px rgba(139, 92, 246, 0.4);
+}
+
 .dso-transport-sep {
     width: 1px;
     height: 18px;
@@ -192,6 +211,13 @@
     border: 1px solid #fbbf24;
     color: #fef3c7;
     box-shadow: 0 1px 5px rgba(245, 158, 11, 0.3);
+}
+
+.dso-timeline-marker-pin.marker-fsk {
+    background: rgba(76, 29, 149, 0.92);
+    border: 1px solid #a78bfa;
+    color: #f5f3ff;
+    box-shadow: 0 1px 6px rgba(139, 92, 246, 0.4);
 }
 
 .dso-marker-dot {

@@ -127,9 +127,25 @@ public class CaptureFileLoader
                         }
                     }
                 }
-                else if (frame.Slicer.Triggered && firstTriggeredFrame == null)
+                else if (frame.Slicer.Triggered)
                 {
-                    firstTriggeredFrame = frame;
+                    firstTriggeredFrame ??= frame;
+                    double absStartMs = Math.Round(frame.CaptureOffsetMs + frame.Slicer.BurstStartMs, 1);
+                    double pktDurMs = Math.Max(4.0, Math.Round(frame.Slicer.BurstEndMs - frame.Slicer.BurstStartMs, 1));
+                    if (!overview.Markers.Any(m => Math.Abs(m.TimeMs - absStartMs) <= 30.0))
+                    {
+                        bool isFsk = frame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
+                        overview.Markers.Add(new CaptureTimelineMarker
+                        {
+                            TimeMs = absStartMs,
+                            DurationMs = pktDurMs,
+                            Label = isFsk && frame.Slicer.FskDeviationKHz > 0
+                                ? $"FSK Burst (±{frame.Slicer.FskDeviationKHz:F0} kHz)"
+                                : $"RF Activity ({frame.Slicer.PeakPowerDb:F0} dB)",
+                            IsDecoded = false,
+                            PeakDb = Math.Round(frame.Slicer.PeakPowerDb, 1)
+                        });
+                    }
                 }
             }
 

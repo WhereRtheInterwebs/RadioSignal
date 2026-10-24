@@ -78,6 +78,7 @@
                                      IsReplaying="@_isReplaying"
                                      IsRecording="@radio.Recorder.IsRecording"
                                      IsDvrTimeshifted="@_isDvrTimeshifted"
+                                     DemodulationMode="@radio.DsoSettings.DemodulationMode"
                                      ActiveTriggerDb="@(_currentFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk ? (_timelineOverview?.SuggestedTriggerDb ?? radio.DsoSettings.ManualTriggerDb) : (_currentFrame?.Slicer.HighThresholdDb ?? radio.DsoSettings.ManualTriggerDb))"
                                      DefaultOutputName="@_captureFileName"
                                      OnSeekToMs="SeekCaptureToMsAsync"
@@ -466,6 +467,23 @@
     private async Task StartStreaming()
     {
         if (_isStreaming) return;
+
+        if (_isReplaying)
+        {
+            _replayCts?.Cancel();
+            await Task.Delay(30);
+        }
+
+        if (!radio.Recorder.IsRecording)
+        {
+            _timelineOverview = null;
+            _timelineAggregator.Reset();
+            _isDvrTimeshifted = false;
+            _scrubTimeMs = 0.0;
+            _ = RecheckSnapFitAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+
         _isStreaming = true;
         _cts = new CancellationTokenSource();
 

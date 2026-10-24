@@ -3,6 +3,7 @@
 @using Microsoft.AspNetCore.Components.Forms
 @using Microsoft.JSInterop
 @using RadioSignal.Capture
+@using RadioSignal.Dsp
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
@@ -34,6 +35,12 @@
 
                 <span class="dso-mono d-none d-sm-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
                     @Overview.CenterFrequencyMHz.ToString("F2") MHz &bull; @Overview.SampleRateMHz.ToString("0.##") MSPS &bull; @(Overview.Markers.Count) activity marker(s)
+                    @if (Overview.HasFskActivity)
+                    {
+                        <span class="badge ms-1" style="background: rgba(139, 92, 246, 0.25); border: 1px solid #a78bfa; color: #e9d5ff; font-size: 0.68rem;" title="FSK modulation detected with ±@(Overview.MaxFreqDevKHz.ToString("F0")) kHz frequency deviation">
+                            ⚡ FSK (±@(Overview.MaxFreqDevKHz.ToString("F0")) kHz)
+                        </span>
+                    }
                 </span>
             </div>
 
@@ -160,6 +167,24 @@
                             @onclick="SelectCurrentLensWindow"
                             title="Select the current lens window duration [Playhead .. Playhead + Slice]">
                         ⛶ Select Lens
+                    </button>
+
+                    <span class="dso-transport-sep"></span>
+
+                    <!-- FSK Frequency Deviation Track Toggle -->
+                    <button type="button"
+                            class="dso-transport-btn dso-transport-btn-fsk @(EffectiveFskView ? "dso-btn-active dso-fsk-active" : "")"
+                            @onclick="ToggleScrubberMode"
+                            title="Toggle between RF Power Envelope (dB) and FSK Frequency Deviation (kHz). FSK deviation highlights sharp peaks for FSK transmissions where RF power is flat.">
+                        @(EffectiveFskView ? "⚡ FSK Dev" : "⚡ FSK View")
+                    </button>
+
+                    <!-- Auto-Contrast / Dynamic Range Boost for Low-Power Bursts -->
+                    <button type="button"
+                            class="dso-transport-btn @(FskBoost ? "dso-btn-active" : "")"
+                            @onclick="ToggleFskBoost"
+                            title="Toggle High-Contrast Auto-Scale. Automatically expands narrow dynamic range (typical of FSK captures) so low-power bursts fill the track vertically.">
+                        @(FskBoost ? "🔍 Boost: ON" : "🔍 Boost: OFF")
                     </button>
                 </div>
 
@@ -292,8 +317,9 @@
                         @foreach (var marker in GetVisibleMarkers())
                         {
                             double leftPct = Math.Clamp((marker.TimeMs / Math.Max(1.0, Overview.TotalDurationMs)) * 100.0, 0.5, 99.0);
+                            bool isFskMarker = marker.Label.Contains("FSK", StringComparison.OrdinalIgnoreCase);
                             <button type="button"
-                                    class="dso-timeline-marker-pin @(marker.IsDecoded ? "marker-decoded" : "marker-burst")"
+                                    class="dso-timeline-marker-pin @(marker.IsDecoded ? "marker-decoded" : (isFskMarker ? "marker-fsk" : "marker-burst"))"
                                     style="left: @(leftPct.ToString("F2", CultureInfo.InvariantCulture))%;"
                                     @onclick="() => JumpToMarkerAsync(marker)"
                                     @onclick:stopPropagation="true"
@@ -316,24 +342,43 @@
                             <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32" />
                             <stop offset="100%" stop-color="#1e293b" stop-opacity="0.45" />
                         </linearGradient>
+                        <linearGradient id="dso-tl-fsk-grad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.75" />
+                            <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.12" />
+                        </linearGradient>
                     </defs>
 
-                    <!-- Outer Peak Envelope Silhouette -->
-                    @if (!string.IsNullOrEmpty(_cachedPeakAreaPath))
+                    @if (EffectiveFskView && !string.IsNullOrEmpty(_cachedFskAreaPath))
                     {
-                        <path d="@_cachedPeakAreaPath" fill="url(#dso-tl-peak-grad)" />
-                        <path d="@_cachedPeakLinePath" fill="none" stroke="#38bdf8" stroke-width="1.3" />
+                        <!-- Primary FSK Frequency Deviation Envelope -->
+                        <path d="@_cachedFskAreaPath" fill="url(#dso-tl-fsk-grad)" />
+                        <path d="@_cachedFskLinePath" fill="none" stroke="#a78bfa" stroke-width="1.4" />
                     }
-
-                    <!-- Inner Noise Floor / RMS Band -->
-                    @if (!string.IsNullOrEmpty(_cachedNoiseAreaPath))
+                    else
                     {
-                        <path d="@_cachedNoiseAreaPath" fill="url(#dso-tl-noise-grad)" />
-                    }
+                        <!-- Outer Peak Envelope Silhouette (RF Power in dB with Dynamic Contrast) -->
+                        @if (!string.IsNullOrEmpty(_cachedPeakAreaPath))
+                        {
+                            <path d="@_cachedPeakAreaPath" fill="url(#dso-tl-peak-grad)" />
+                            <path d="@_cachedPeakLinePath" fill="none" stroke="#38bdf8" stroke-width="1.3" />
+                        }
 
-                    <!-- Trigger Threshold Reference Line -->
-                    <line x1="0" y1="@TriggerSvgY" x2="1000" y2="@TriggerSvgY"
-                          stroke="#ff4d4f" stroke-width="1.1" stroke-dasharray="5,4" opacity="0.75" />
+                        <!-- FSK Frequency Deviation Activity Overlay Band -->
+                        @if (!string.IsNullOrEmpty(_cachedFskAreaPath))
+                        {
+                            <path d="@_cachedFskAreaPath" fill="url(#dso-tl-fsk-grad)" opacity="0.45" />
+                        }
+
+                        <!-- Inner Noise Floor / RMS Band -->
+                        @if (!string.IsNullOrEmpty(_cachedNoiseAreaPath))
+                        {
+                            <path d="@_cachedNoiseAreaPath" fill="url(#dso-tl-noise-grad)" />
+                        }
+
+                        <!-- Trigger Threshold Reference Line -->
+                        <line x1="0" y1="@TriggerSvgY" x2="1000" y2="@TriggerSvgY"
+                              stroke="#ff4d4f" stroke-width="1.1" stroke-dasharray="5,4" opacity="0.75" />
+                    }
                 </svg>
 
                 <!-- Active Frame Window Lens ([CurrentTimeMs .. CurrentTimeMs + WindowDurationMs]) -->
@@ -383,6 +428,22 @@
 }
 
 @code {
+    public enum ScrubberDisplayMode
+    {
+        Auto,
+        RfPower,
+        FskDeviation
+    }
+
+    [Parameter]
+    public DemodulationMode DemodulationMode { get; set; } = DemodulationMode.Auto;
+
+    [Parameter]
+    public ScrubberDisplayMode ViewMode { get; set; } = ScrubberDisplayMode.Auto;
+
+    [Parameter]
+    public bool FskBoost { get; set; } = true;
+
     [Parameter]
     public CaptureTimelineOverview? Overview { get; set; }
 
@@ -573,18 +634,68 @@
     private string _cachedPeakAreaPath = string.Empty;
     private string _cachedPeakLinePath = string.Empty;
     private string _cachedNoiseAreaPath = string.Empty;
+    private string _cachedFskAreaPath = string.Empty;
+    private string _cachedFskLinePath = string.Empty;
 
-    private double MinDisplayDb => Overview != null ? Math.Max(0.0, Overview.BaselineNoiseFloorDb - 5.0) : 0.0;
-    private double MaxDisplayDb => Overview != null ? Math.Max(MinDisplayDb + 18.0, Overview.MaxPeakDb + 6.0) : 70.0;
+    public bool EffectiveFskView => ViewMode == ScrubberDisplayMode.FskDeviation
+        || (ViewMode == ScrubberDisplayMode.Auto && (DemodulationMode == DemodulationMode.FmFsk || (Overview?.HasFskActivity == true)));
+
+    private double DynamicSpanDb => Overview != null ? Math.Max(0.0, Overview.MaxPeakDb - Overview.BaselineNoiseFloorDb) : 0.0;
+    private bool IsLowDynamicRange => DynamicSpanDb < 14.0;
+
+    private double MinDisplayDb
+    {
+        get
+        {
+            if (Overview == null) return 0.0;
+            if (FskBoost || IsLowDynamicRange)
+            {
+                return Math.Max(0.0, Overview.BaselineNoiseFloorDb - Math.Max(1.0, DynamicSpanDb * 0.15));
+            }
+            return Math.Max(0.0, Overview.BaselineNoiseFloorDb - 5.0);
+        }
+    }
+
+    private double MaxDisplayDb
+    {
+        get
+        {
+            if (Overview == null) return 70.0;
+            if (FskBoost || IsLowDynamicRange)
+            {
+                return Math.Max(MinDisplayDb + 4.0, Overview.MaxPeakDb + Math.Max(1.0, DynamicSpanDb * 0.20));
+            }
+            return Math.Max(MinDisplayDb + 18.0, Overview.MaxPeakDb + 6.0);
+        }
+    }
+
+    private void ToggleScrubberMode()
+    {
+        ViewMode = EffectiveFskView ? ScrubberDisplayMode.RfPower : ScrubberDisplayMode.FskDeviation;
+        BuildSvgWaveformPaths();
+    }
+
+    private void ToggleFskBoost()
+    {
+        FskBoost = !FskBoost;
+        BuildSvgWaveformPaths();
+    }
 
     private string TriggerSvgY
     {
         get
         {
+            if (EffectiveFskView && Overview != null)
+            {
+                double maxDevKHz = Math.Max(25.0, (Overview.MaxFreqDevKHz > 0 ? Overview.MaxFreqDevKHz : 30.0) * 1.25);
+                double refDev = Math.Clamp(12.0 / maxDevKHz, 0.0, 1.0);
+                double y = 60.0 - (refDev * 54.0);
+                return y.ToString("F1", CultureInfo.InvariantCulture);
+            }
             double trig = ActiveTriggerDb > 0 ? ActiveTriggerDb : (Overview?.SuggestedTriggerDb ?? 35.0);
             double norm = Math.Clamp((trig - MinDisplayDb) / Math.Max(1.0, MaxDisplayDb - MinDisplayDb), 0.0, 1.0);
-            double y = 60.0 - (norm * 54.0);
-            return y.ToString("F1", CultureInfo.InvariantCulture);
+            double yVal = 60.0 - (norm * 54.0);
+            return yVal.ToString("F1", CultureInfo.InvariantCulture);
         }
     }
 
@@ -614,11 +725,13 @@
             _cachedPeakAreaPath = string.Empty;
             _cachedPeakLinePath = string.Empty;
             _cachedNoiseAreaPath = string.Empty;
+            _cachedFskAreaPath = string.Empty;
+            _cachedFskLinePath = string.Empty;
             _lastOverviewKey = null;
             return;
         }
 
-        string key = $"{Overview.FilePath}:{Overview.TotalDurationMs:F1}:{Overview.Buckets.Length}:{Overview.MaxPeakDb:F1}:{Overview.BaselineNoiseFloorDb:F1}";
+        string key = $"{Overview.FilePath}:{Overview.TotalDurationMs:F1}:{Overview.Buckets.Length}:{Overview.MaxPeakDb:F1}:{Overview.BaselineNoiseFloorDb:F1}:{ViewMode}:{FskBoost}:{DemodulationMode}:{Overview.MaxFreqDevKHz:F1}";
         if (key != _lastOverviewKey)
         {
             _lastOverviewKey = key;
@@ -846,9 +959,15 @@
         var peakLine = new StringBuilder(len * 18);
         var peakArea = new StringBuilder(len * 18 + 32);
         var noiseArea = new StringBuilder(len * 18 + 32);
+        var fskLine = new StringBuilder(len * 18);
+        var fskArea = new StringBuilder(len * 18 + 32);
 
         peakArea.Append("M 0,62 ");
         noiseArea.Append("M 0,62 ");
+        fskArea.Append("M 0,62 ");
+
+        double maxDevKHz = Math.Max(25.0, (Overview.MaxFreqDevKHz > 0 ? Overview.MaxFreqDevKHz : 30.0) * 1.25);
+        bool anyFsk = false;
 
         for (int i = 0; i < len; i++)
         {
@@ -860,21 +979,37 @@
             double nNorm = Math.Clamp((buckets[i].NoiseFloorDb - minDb) / spanDb, 0.0, 1.0);
             double ny = Math.Clamp(60.0 - (nNorm * 54.0), 6.0, 61.5);
 
+            double devNorm = Math.Clamp(buckets[i].FreqDevKHz / maxDevKHz, 0.0, 1.0);
+            double devY = Math.Clamp(60.0 - (devNorm * 54.0), 3.0, 61.0);
+
+            if (buckets[i].FreqDevKHz >= 3.0f)
+                anyFsk = true;
+
             if (i == 0)
+            {
                 peakLine.AppendFormat(CultureInfo.InvariantCulture, "M {0:F1},{1:F1} ", x, py);
+                fskLine.AppendFormat(CultureInfo.InvariantCulture, "M {0:F1},{1:F1} ", x, devY);
+            }
             else
+            {
                 peakLine.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, py);
+                fskLine.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, devY);
+            }
 
             peakArea.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, py);
             noiseArea.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, ny);
+            fskArea.AppendFormat(CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", x, devY);
         }
 
         peakArea.Append("L 1000,62 Z");
         noiseArea.Append("L 1000,62 Z");
+        fskArea.Append("L 1000,62 Z");
 
         _cachedPeakLinePath = peakLine.ToString();
         _cachedPeakAreaPath = peakArea.ToString();
         _cachedNoiseAreaPath = noiseArea.ToString();
+        _cachedFskLinePath = anyFsk ? fskLine.ToString() : string.Empty;
+        _cachedFskAreaPath = anyFsk ? fskArea.ToString() : string.Empty;
     }
 
     private IEnumerable<CaptureTimelineMarker> GetVisibleMarkers()

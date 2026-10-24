@@ -96,9 +96,10 @@ public class LiveTimelineAggregator
 
                     float estPeakDb = inBurst ? peakDb : MathF.Max(noiseDb, noiseDb + 1.0f);
                     float estNoiseDb = noiseDb;
-                    bool trig = inBurst && ((estPeakDb >= rfTriggerDb) || (estPeakDb - noiseDb >= 6.5f));
+                    float devKHz = inBurst ? (float)Math.Max(0.0, frame.Slicer.FskDeviationKHz) : 0f;
+                    bool trig = inBurst || (estPeakDb >= rfTriggerDb) || ((estPeakDb - noiseDb) >= 6.5f);
 
-                    _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig));
+                    _liveRecordBuckets.Add(new CaptureTimelineBucket(bucketTimeMs, estPeakDb, estNoiseDb, trig, devKHz));
                 }
             }
             else if (fullEnv != null && fullEnv.Length >= 8)
@@ -159,7 +160,8 @@ public class LiveTimelineAggregator
                         a.TimeMs,
                         Math.Max(a.PeakDb, b.PeakDb),
                         MathF.Round((a.NoiseFloorDb + b.NoiseFloorDb) * 0.5f, 1),
-                        a.Triggered || b.Triggered));
+                        a.Triggered || b.Triggered,
+                        Math.Max(a.FreqDevKHz, b.FreqDevKHz)));
                 }
                 if ((_liveRecordBuckets.Count & 1) != 0)
                 {
