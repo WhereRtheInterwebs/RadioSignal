@@ -1912,76 +1912,106 @@ public class TelecommandStudioService
             return;
         }
 
-        var sw = Stopwatch.StartNew();
+        var steps = new List<TxSequenceStep>();
         int totalBurstsFired = 0;
-        int stepIdx = 1;
-        int totalSteps = button.Actions.Count;
         var freqsUsed = new List<double>();
+        double txGain = remote.DefaultTxPowerDb;
+        double defaultFreq = remote.DefaultFrequencyMHz;
+
+        for (int i = 0; i < button.Actions.Count; i++)
+        {
+            var action = button.Actions[i];
+            if (action.ActionType == RemoteActionType.DelayPause)
+            {
+                if (action.DelayMs > 0)
+                {
+                    steps.Add(new TxSequenceStep
+                    {
+                        StepType = TxSequenceStepType.Delay,
+                        DelayMs = action.DelayMs,
+                        Label = string.IsNullOrWhiteSpace(action.Label) ? $"Pause {action.DelayMs}ms" : action.Label
+                    });
+                }
+            }
+            else if (action.ActionType == RemoteActionType.TransmitSignal)
+            {
+                if (action.IsMissingFile || (!string.IsNullOrWhiteSpace(action.SourceFilePath) && !CheckCaptureFileExists(action.SourceFilePath)))
+                {
+                    string? missName = Path.GetFileName(action.SourceFilePath);
+                    string displayName = !string.IsNullOrEmpty(missName) ? missName : (action.SourceFilePath ?? "Unknown file");
+                    AddLogEntry(new TxLogEntry
+                    {
+                        ButtonName = button.Label,
+                        ActionSummary = $"Capture file missing: '{displayName}'",
+                        FrequencyMHz = action.FrequencyMHz ?? remote.DefaultFrequencyMHz,
+                        Status = "Error",
+                        IsSimulated = _radio.IsHardwareConnected == false
+                    });
+                    continue;
+                }
+
+                if (action.TimingsUs == null || action.TimingsUs.Length == 0)
+                    continue;
+
+                double freq = remote.OverrideFrequency
+                    ? remote.DefaultFrequencyMHz
+                    : (action.FrequencyMHz ?? remote.DefaultFrequencyMHz);
+
+                if (!freqsUsed.Contains(freq))
+                {
+                    freqsUsed.Add(freq);
+                }
+
+                steps.Add(new TxSequenceStep
+                {
+                    StepType = TxSequenceStepType.Signal,
+                    TimingsUs = action.TimingsUs,
+                    IsFsk = action.IsFsk,
+                    FskDeviationKHz = action.FskDeviationKHz,
+                    Repeats = action.RepeatCount,
+                    InterBurstGapMs = action.InterBurstGapMs,
+                    FrequencyMHz = freq,
+                    Label = action.Label
+                });
+
+                totalBurstsFired += action.RepeatCount;
+            }
+        }
+
+        if (steps.Count == 0)
+        {
+            return;
+        }
+
+        int totalSteps = steps.Count;
+        double primaryFreq = freqsUsed.Count > 0 ? freqsUsed[0] : remote.DefaultFrequencyMHz;
+        var sw = Stopwatch.StartNew();
 
         try
         {
-            foreach (var action in button.Actions)
-            {
-                ct.ThrowIfCancellationRequested();
-
-                if (action.ActionType == RemoteActionType.DelayPause)
-                {
-                    onStepProgress?.Invoke($"Pausing ({action.DelayMs} ms) [{stepIdx}/{totalSteps}]");
-                    await Task.Delay(action.DelayMs, ct);
-                }
-                else if (action.ActionType == RemoteActionType.TransmitSignal)
-                {
-                    if (action.IsMissingFile || (!string.IsNullOrWhiteSpace(action.SourceFilePath) && !CheckCaptureFileExists(action.SourceFilePath)))
+            await _radio.SetTXVGAGainDb(txGain)
+                .TransmitSequence(
+                    steps,
+                    defaultFrequencyMHz: primaryFreq,
+                    enableAmp: remote.EnableAmp,
+                    onStepStarting: (idx, step) =>
                     {
-                        string? missName = Path.GetFileName(action.SourceFilePath);
-                        string displayName = !string.IsNullOrEmpty(missName) ? missName : (action.SourceFilePath ?? "Unknown file");
-                        AddLogEntry(new TxLogEntry
+                        int stepNum = idx + 1;
+                        if (step.StepType == TxSequenceStepType.Delay)
                         {
-                            ButtonName = button.Label,
-                            ActionSummary = $"Capture file missing: '{displayName}'",
-                            FrequencyMHz = action.FrequencyMHz ?? remote.DefaultFrequencyMHz,
-                            Status = "Error",
-                            IsSimulated = _radio.IsHardwareConnected == false
-                        });
-                        continue;
-                    }
-
-                    if (action.TimingsUs == null || action.TimingsUs.Length == 0)
-                        continue;
-
-                    double txGain = remote.DefaultTxPowerDb;
-                    double freq = remote.OverrideFrequency
-                        ? remote.DefaultFrequencyMHz
-                        : (action.FrequencyMHz ?? remote.DefaultFrequencyMHz);
-
-                    if (!freqsUsed.Contains(freq))
-                    {
-                        freqsUsed.Add(freq);
-                    }
-
-                    string overrideTag = remote.OverrideFrequency ? " [OVERRIDE]" : "";
-                    onStepProgress?.Invoke($"Transmitting {action.Label} @ {freq:F2} MHz{overrideTag} ({action.RepeatCount}x) [{stepIdx}/{totalSteps}]");
-
-                    await _radio.SetTXVGAGainDb(txGain)
-                        .TransmitCode(
-                            action.TimingsUs,
-                            FrequencyMHz: freq,
-                            isFsk: action.IsFsk,
-                            fskDeviationKHz: action.FskDeviationKHz,
-                            repeats: action.RepeatCount,
-                            interBurstGapMs: action.InterBurstGapMs,
-                            enableAmp: remote.EnableAmp);
-
-                    totalBurstsFired += action.RepeatCount;
-                }
-
-                stepIdx++;
-            }
+                            onStepProgress?.Invoke($"Pausing ({step.DelayMs} ms) [{stepNum}/{totalSteps}]");
+                        }
+                        else
+                        {
+                            string overrideTag = remote.OverrideFrequency ? " [OVERRIDE]" : "";
+                            onStepProgress?.Invoke($"Transmitting {step.Label} @ {step.FrequencyMHz:F2} MHz{overrideTag} ({step.Repeats}x) [{stepNum}/{totalSteps}]");
+                        }
+                    },
+                    cancellationToken: ct);
 
             sw.Stop();
             onStepProgress?.Invoke(string.Empty);
 
-            double primaryFreq = freqsUsed.Count > 0 ? freqsUsed[0] : remote.DefaultFrequencyMHz;
             string overrideLog = remote.OverrideFrequency ? " [Override]" : "";
             string freqDetail = freqsUsed.Count > 1
                 ? $" [{string.Join(", ", freqsUsed.Select(f => $"{f:F2} MHz"))}]"
@@ -2002,7 +2032,6 @@ public class TelecommandStudioService
         {
             sw.Stop();
             onStepProgress?.Invoke(string.Empty);
-            double primaryFreq = freqsUsed.Count > 0 ? freqsUsed[0] : remote.DefaultFrequencyMHz;
             AddLogEntry(new TxLogEntry
             {
                 ButtonName = button.Label,
@@ -2017,7 +2046,6 @@ public class TelecommandStudioService
         {
             sw.Stop();
             onStepProgress?.Invoke(string.Empty);
-            double primaryFreq = freqsUsed.Count > 0 ? freqsUsed[0] : remote.DefaultFrequencyMHz;
             AddLogEntry(new TxLogEntry
             {
                 ButtonName = button.Label,
