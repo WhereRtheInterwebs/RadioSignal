@@ -898,6 +898,31 @@
         }
     }
 
+    public sealed class VisibleXRangeDto
+    {
+        public double MinX { get; set; }
+        public double MaxX { get; set; }
+    }
+
+    public async ValueTask<(double MinX, double MaxX)> GetVisibleXRangeAsync()
+    {
+        try
+        {
+            var jsResult = await JS.InvokeAsync<VisibleXRangeDto?>("signalChartZoom.getVisibleXRange", chartCardRef);
+            if (jsResult != null && jsResult.MaxX > jsResult.MinX)
+            {
+                return (jsResult.MinX, jsResult.MaxX);
+            }
+        }
+        catch
+        {
+            // Fallback to C# state
+        }
+        return (EffectiveMinX, EffectiveMaxX);
+    }
+
+    public (double MinX, double MaxX) GetVisibleXRange() => (EffectiveMinX, EffectiveMaxX);
+
     public async ValueTask DisposeAsync()
     {
         if (dotNetRef != null)

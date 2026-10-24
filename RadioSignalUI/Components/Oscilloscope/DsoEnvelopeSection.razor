@@ -162,4 +162,46 @@
         }
         ToastService.Show($"Updated Schmitt trigger from chart: High = {radio.DsoSettings.ManualTriggerDb:F1} {YUnit}, Low = {(radio.DsoSettings.ManualTriggerDb - radio.DsoSettings.HysteresisDb):F1} {YUnit} (Hysteresis {radio.DsoSettings.HysteresisDb:F1} {YUnit}).");
     }
+
+    public async ValueTask<(double StartMs, double EndMs)> GetVisibleTimeRangeMsAsync()
+    {
+        if (_chartRef != null)
+        {
+            var range = await _chartRef.GetVisibleXRangeAsync();
+            if (range.MaxX > range.MinX)
+            {
+                return (range.MinX, range.MaxX);
+            }
+        }
+
+        if (CurrentFrame != null)
+        {
+            return ShowFullCaptureOverview
+                ? (0.0, CurrentFrame.CaptureDurationMs)
+                : (CurrentFrame.Slicer.BurstStartMs, CurrentFrame.Slicer.BurstEndMs);
+        }
+
+        return (0.0, 0.0);
+    }
+
+    public (double StartMs, double EndMs) GetVisibleTimeRangeMs()
+    {
+        if (_chartRef != null)
+        {
+            var range = _chartRef.GetVisibleXRange();
+            if (range.MaxX > range.MinX)
+            {
+                return (range.MinX, range.MaxX);
+            }
+        }
+
+        if (CurrentFrame != null)
+        {
+            return ShowFullCaptureOverview
+                ? (0.0, CurrentFrame.CaptureDurationMs)
+                : (CurrentFrame.Slicer.BurstStartMs, CurrentFrame.Slicer.BurstEndMs);
+        }
+
+        return (0.0, 0.0);
+    }
 }
