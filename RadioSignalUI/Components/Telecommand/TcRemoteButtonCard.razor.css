@@ -305,11 +305,12 @@
     }
 }
 
-.tc-remote-card.tc-card-resizing {
+.tc-remote-card.tc-card-resizing,
+.tc-remote-card.tc-card-moving {
     pointer-events: none !important;
     border-style: dashed !important;
     border-color: #38bdf8 !important;
-    opacity: 0.7;
+    opacity: 0.6;
 }
 
 .tc-card-resize-handle {

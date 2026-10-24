@@ -30,11 +30,16 @@
     cursor: not-allowed !important;
 }
 
-.tc-button-group.tc-group-resizing {
+.tc-button-group.tc-group-resizing,
+.tc-button-group.tc-group-moving {
     pointer-events: none !important;
     border-style: dashed !important;
     border-color: #38bdf8 !important;
-    opacity: 0.7;
+    opacity: 0.65;
+}
+
+.tc-grid-button-wrapper.tc-button-resizing {
+    pointer-events: none !important;
 }
 
 .tc-group-forbidden-overlay {
@@ -63,11 +68,17 @@
     align-items: center;
     gap: 0.45rem;
     padding: 0.45rem 0.65rem;
-    background: rgba(22, 31, 44, 0.85);
-    border-bottom: 1px solid #293548;
+    background: #090d14;
+    border-bottom: 1px solid #1e293b;
     border-top-left-radius: 7px;
     border-top-right-radius: 7px;
     flex-wrap: wrap;
+    cursor: grab;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.tc-group-header:active {
+    cursor: grabbing;
 }
 
 .tc-group-drag-handle {
@@ -84,9 +95,32 @@
     font-size: 1.05rem;
 }
 
-.tc-group-title-input {
-    background: transparent;
+.tc-group-title-label {
+    color: #f8fafc;
+    font-weight: 600;
+    font-size: 0.9rem;
+    padding: 0.12rem 0.35rem;
+    border-radius: 4px;
     border: 1px solid transparent;
+    cursor: text;
+    transition: all 0.15s ease;
+    flex: 1 1 110px;
+    min-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: none;
+}
+
+.tc-group-title-label:hover {
+    border-color: #334155;
+    background: rgba(9, 13, 20, 0.4);
+    color: #38bdf8;
+}
+
+.tc-group-title-input {
+    background: #090d14;
+    border: 1px solid #38bdf8;
     color: #f8fafc;
     font-weight: 600;
     font-size: 0.9rem;
@@ -97,19 +131,8 @@
     transition: all 0.15s ease;
     user-select: text;
     -webkit-user-select: text;
-}
-
-.tc-group-title-input:hover {
-    border-color: #334155;
-    background: rgba(9, 13, 20, 0.4);
-}
-
-.tc-group-title-input:focus {
-    background: #090d14 !important;
-    border-color: #38bdf8 !important;
-    box-shadow: 0 0 0 1px #38bdf8 !important;
-    color: #f8fafc !important;
     outline: none !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
 }
 
 .tc-group-badge {
@@ -121,37 +144,6 @@
     border-radius: 12px;
     padding: 0.12rem 0.45rem;
     white-space: nowrap;
-}
-
-.tc-group-size-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    background: rgba(9, 13, 20, 0.6);
-    border: 1px solid #293548;
-    border-radius: 4px;
-    padding: 1px 4px;
-}
-
-.tc-size-label {
-    font-size: 0.68rem;
-    color: #94a3b8;
-}
-
-.tc-group-cols-select {
-    background: transparent;
-    border: none;
-    color: #38bdf8;
-    font-size: 0.72rem;
-    font-weight: 600;
-    padding: 0 2px;
-    cursor: pointer;
-    outline: none;
-}
-
-.tc-group-cols-select option {
-    background: #0f172a;
-    color: #f8fafc;
 }
 
 .tc-group-actions {
@@ -182,19 +174,21 @@
 }
 
 .tc-group-body {
-    padding: 0.65rem;
-    min-height: 80px;
+    padding: 0.5rem;
     flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
     transition: all 0.15s ease;
 }
 
 .tc-group-grid {
     display: grid;
     grid-template-columns: repeat(var(--group-cols, 4), minmax(0, 1fr));
-    grid-auto-rows: minmax(110px, auto);
+    grid-auto-rows: minmax(110px, 1fr);
     gap: 10px;
     position: relative;
-    min-height: 100px;
+    height: 100%;
+    flex: 1 1 auto;
 }
 
 /* When guides are OFF, the slot boxes are visually transparent so the background is solid,

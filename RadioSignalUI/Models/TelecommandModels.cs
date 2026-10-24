@@ -96,7 +96,7 @@ public class VirtualRemoteGroup
     public int GridX { get; set; } = 1;
     public int GridY { get; set; } = 1;
     public int Width { get; set; } = 4;
-    public int Height { get; set; } = 2;
+    public int Height { get; set; } = 1;
     public int Columns { get; set; } = 4;
 
     public List<VirtualRemoteButton> Buttons { get; set; } = new();

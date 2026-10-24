@@ -9,13 +9,15 @@
     bool isTransmitting = StudioService.TransmittingButtonId == Button.Id;
     bool hasMissingFile = Button.HasMissingCapture;
     bool isBeingResized = StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeButton && StudioService.ActiveDragPayload?.SourceButton?.Id == Button.Id;
+    bool isBeingMoved = StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasButton && StudioService.ActiveDragPayload?.SourceButton?.Id == Button.Id;
 }
 
-<div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "") @(hasMissingFile ? "tc-card-missing-file" : "") @(isBeingResized ? "tc-card-resizing" : "")"
+<div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "") @(hasMissingFile ? "tc-card-missing-file" : "") @(isBeingResized ? "tc-card-resizing" : "") @(isBeingMoved ? "tc-card-moving" : "")"
      style="--btn-accent: @Button.ColorAccent;"
      draggable="@(!isTransmitting ? "true" : "false")"
      @ondragstart="HandleDragStart"
      @ondragstart:stopPropagation="true"
+     @ondragend="HandleDragEnd"
      @onclick="() => StudioService.SelectButton(Button)"
      @ondrop="HandleDrop"
      @ondrop:stopPropagation="true"
@@ -186,13 +188,11 @@
 
     <!-- Resize corner handle -->
     <div class="tc-card-resize-handle"
-         title="Drag corner to fit grid, or click to cycle size"
+         title="Drag corner to fit grid"
          draggable="true"
          @ondragstart="HandleResizeDragStart"
          @ondragstart:stopPropagation="true"
-         @ondragend="HandleResizeDragEnd"
-         @onclick="CycleButtonSize"
-         @onclick:stopPropagation="true">
+         @ondragend="HandleResizeDragEnd">
     </div>
 </div>
 
@@ -220,6 +220,7 @@
             SourceGroupId = GroupId,
             SourceButton = Button
         };
+        StudioService.NotifyRemoteChanged();
     }
 
     private void HandleResizeDragEnd()
@@ -227,31 +228,8 @@
         if (StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeButton)
         {
             StudioService.ActiveDragPayload = null;
+            StudioService.NotifyRemoteChanged();
         }
-    }
-
-    private void CycleButtonSize()
-    {
-        int maxCols = !string.IsNullOrEmpty(GroupId)
-            ? (StudioService.ActiveRemote.Groups.FirstOrDefault(g => g.Id == GroupId)?.Columns ?? 4)
-            : StudioService.ActiveRemote.CanvasColumns;
-
-        int availWidth = Math.Max(1, maxCols - Button.GridX + 1);
-
-        (int nextW, int nextH) = (Button.Width, Button.Height) switch
-        {
-            (1, 1) when availWidth >= 2 => (2, 1),
-            (1, 1) => (1, 2),
-            (2, 1) => (1, 2),
-            (1, 2) when availWidth >= 2 => (2, 2),
-            (1, 2) => (1, 1),
-            (2, 2) => (1, 1),
-            _ => (1, 1)
-        };
-
-        StudioService.ResizeButton(Button, nextW, nextH, maxCols);
-        StudioService.ShowToast($"Resized '{Button.Label}' to {nextW}x{nextH}.");
-        InvokeAsync(StateHasChanged);
     }
 
     private void HandleDragStart()
@@ -271,6 +249,15 @@
             SourceButton = Button,
             SourceGroup = srcGrp
         };
+    }
+
+    private void HandleDragEnd()
+    {
+        if (StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasButton)
+        {
+            StudioService.ActiveDragPayload = null;
+            StudioService.NotifyRemoteChanged();
+        }
     }
 
     private void HandleDragOver() { }
