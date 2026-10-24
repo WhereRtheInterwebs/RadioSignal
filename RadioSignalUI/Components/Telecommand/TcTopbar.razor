@@ -54,7 +54,7 @@
                     @onclick="ToggleRfAmp"
                     title="@(StudioService.ActiveRemote.EnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX. Caution: Use with matched antenna to avoid reflected power / burnout." : "RF Front-End Amp (+14 dB) is OFF (Bypassed). Safer for hardware, especially with short or mismatched antennas.")">
                 <i class="bi @(StudioService.ActiveRemote.EnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
-                AMP (+14 dB): @(StudioService.ActiveRemote.EnableAmp ? "ON" : "OFF")
+                AMP (+14 dB)
             </button>
         </div>
 

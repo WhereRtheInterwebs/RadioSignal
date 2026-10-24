@@ -63,6 +63,7 @@
                              PrimaryColor="#38bdf8"
                              PrimaryFill="rgba(56, 189, 248, 0.16)"
                              EnablePeakHold="true"
+                             CenterMarkerX="@Freq"
                              @bind-IsPeakHoldActive="_widebandPeakHold"
                              XUnit="MHz" />
             </div>
@@ -83,6 +84,7 @@
                              PrimaryColor="#a855f7"
                              PrimaryFill="rgba(168, 85, 247, 0.16)"
                              EnablePeakHold="true"
+                             CenterMarkerX="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
                              @bind-IsPeakHoldActive="_channelPeakHold"
                              XUnit="MHz" />
             </div>

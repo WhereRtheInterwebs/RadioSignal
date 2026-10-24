@@ -61,6 +61,7 @@
                            OnStopReplay="StopReplay"
                            OnDownloadCapture="DownloadCaptureByPath"
                            OnDeleteCapture="DeleteCaptureByPath"
+                           OnRenameCapture="RenameCaptureByPath"
                            OnFileUploaded="OnFileUploaded"
                            OnInjectBurst="HandleInjectBurst" />
 
@@ -827,6 +828,27 @@
         RefreshSavedCapturesList();
         ToastService.Show($"Deleted capture {filename}.");
         _ = RecheckSnapFitAsync();
+    }
+
+    private void RenameCaptureByPath((string FilePath, string NewName) args)
+    {
+        if (string.IsNullOrEmpty(args.FilePath)) return;
+        if (!CaptureManager.TryRenameCapture(args.FilePath, args.NewName, out string newPath, out string error))
+        {
+            ToastService.Show($"Rename failed: {error}");
+            return;
+        }
+        if (string.Equals(newPath, args.FilePath, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (string.Equals(_selectedCapturePath, args.FilePath, StringComparison.OrdinalIgnoreCase))
+            _selectedCapturePath = newPath;
+        if (_timelineOverview != null && string.Equals(_timelineOverview.FilePath, args.FilePath, StringComparison.OrdinalIgnoreCase))
+        {
+            _timelineOverview.FilePath = newPath;
+            _timelineOverview.FileName = Path.GetFileName(newPath);
+        }
+        RefreshSavedCapturesList();
+        ToastService.Show($"Renamed to {Path.GetFileName(newPath)}.");
     }
 
     private void RefreshSavedCapturesList()

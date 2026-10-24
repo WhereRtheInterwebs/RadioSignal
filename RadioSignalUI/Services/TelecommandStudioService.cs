@@ -518,7 +518,7 @@ public class TelecommandStudioService
                         IsFsk = payload.IsFsk,
                         FskDeviationKHz = payload.FskDeviationKHz,
                         RepeatCount = payload.DefaultRepeats,
-                        InterBurstGapMs = 25
+                        InterBurstGapMs = 0
                     }
                 }
             };
@@ -604,7 +604,7 @@ public class TelecommandStudioService
                         IsFsk = payload.IsFsk,
                         FskDeviationKHz = payload.FskDeviationKHz,
                         RepeatCount = payload.DefaultRepeats,
-                        InterBurstGapMs = 25
+                        InterBurstGapMs = 0
                     }
                 }
             };
@@ -718,7 +718,7 @@ public class TelecommandStudioService
                 IsFsk = payload.IsFsk,
                 FskDeviationKHz = payload.FskDeviationKHz,
                 RepeatCount = payload.DefaultRepeats,
-                InterBurstGapMs = 25
+                InterBurstGapMs = 0
             });
             string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
             ShowToast($"Bound '{payload.Title}' to '{targetButton.Label}'{freqInfo}.");

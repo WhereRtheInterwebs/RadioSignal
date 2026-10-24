@@ -93,24 +93,6 @@
                 </button>
             }
 
-            <div class="dso-font-scale-control" title="Scale chart overlay & decoder font size (Click 'Aa' to reset to 100%)">
-                <button type="button"
-                        class="dso-font-scale-reset"
-                        @onclick="ResetFontScale"
-                        title="Reset font size to 100%">
-                    Aa
-                </button>
-                <input type="range"
-                       class="dso-font-scale-slider"
-                       min="0.7"
-                       max="2.0"
-                       step="0.05"
-                       @bind="FontScale"
-                       @bind:event="oninput"
-                       @bind:culture="System.Globalization.CultureInfo.InvariantCulture" />
-                <span class="dso-font-scale-val">@($"{Math.Round(FontScale * 100):F0}%")</span>
-            </div>
-
             @if (IsZoomed)
             {
                 <button type="button" class="dso-chart-btn" @onclick="ResetZoom" title="Reset Zoom to 100% full view">
@@ -163,6 +145,23 @@
             <label>X Min <InputNumber @bind-Value="UserMinX" min="@DynamicMinXBound" max="@DynamicMaxXForMinInput" step="@DynamicXStep" class="dso-mini-input" placeholder="Auto" /></label>
             <label>X Max <InputNumber @bind-Value="UserMaxX" min="@DynamicMinXForMaxInput" max="@DynamicMaxXBound" step="@DynamicXStep" class="dso-mini-input" placeholder="Auto" /></label>
             <button type="button" class="dso-chart-btn" @onclick="ResetZoom">Reset All</button>
+            <div class="dso-font-scale-control" title="Scale chart overlay & decoder font size (Click 'Aa' to reset to 100%)">
+                <button type="button"
+                        class="dso-font-scale-reset"
+                        @onclick="ResetFontScale"
+                        title="Reset font size to 100%">
+                    Aa
+                </button>
+                <input type="range"
+                       class="dso-font-scale-slider"
+                       min="0.7"
+                       max="2.0"
+                       step="0.05"
+                       @bind="FontScale"
+                       @bind:event="oninput"
+                       @bind:culture="System.Globalization.CultureInfo.InvariantCulture" />
+                <span class="dso-font-scale-val">@($"{Math.Round(FontScale * 100):F0}%")</span>
+            </div>
         </div>
     }
 
@@ -314,6 +313,12 @@
 
     [Parameter]
     public string YUnit { get; set; } = "dB";
+
+    /// <summary>
+    /// Optional X value (in data units) at which a faint dashed vertical center marker is drawn.
+    /// </summary>
+    [Parameter]
+    public double? CenterMarkerX { get; set; }
 
     public string PeakHoldMode { get; set; } = "max";
 
@@ -802,6 +807,7 @@
         peakHoldMode = PeakHoldMode,
         xUnit = XUnit,
         yUnit = YUnit,
+        centerMarkerX = CenterMarkerX,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,

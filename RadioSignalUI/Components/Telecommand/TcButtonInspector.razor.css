@@ -482,26 +482,79 @@
     gap: 0.35rem;
 }
 
-.tc-input-mini {
-    background: #090d14;
-    border: 1px solid #334155;
-    border-radius: 4px;
-    color: #f8fafc;
-    font-size: 0.78rem;
-    font-family: 'Cascadia Mono', 'Consolas', monospace;
-    padding: 0.15rem 0.35rem;
-    width: 60px;
-    height: 26px;
+::deep .tc-input-mini {
+    background: #090d14 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 4px !important;
+    color: #f8fafc !important;
+    font-size: 0.78rem !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace !important;
+    padding: 0.15rem 0.35rem !important;
+    width: 60px !important;
+    height: 26px !important;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.tc-input-mini:focus,
-.form-control.tc-input-mini:focus {
+::deep .tc-input-mini:focus {
     background-color: #090d14 !important;
     border-color: #38bdf8 !important;
     box-shadow: 0 0 0 1px #38bdf8 !important;
     color: #f8fafc !important;
     outline: none !important;
+}
+
+/* Styled input box matching TcSignalGenerator */
+.tc-input-box {
+    display: flex;
+    align-items: center;
+    background: #090d14;
+    border: 1px solid #293548;
+    border-radius: 4px;
+    padding: 0.15rem 0.45rem;
+    height: 26px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.tc-input-box:focus-within {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px #38bdf8;
+}
+
+::deep .tc-bare-input {
+    background: transparent !important;
+    border: none !important;
+    color: #f8fafc !important;
+    font-size: 0.78rem !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace !important;
+    font-weight: 500 !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    outline: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+}
+
+::deep .tc-bare-input:focus {
+    color: #ffffff !important;
+    outline: none !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+::deep .tc-bare-input::-webkit-inner-spin-button,
+::deep .tc-bare-input::-webkit-outer-spin-button {
+    opacity: 0.6;
+}
+
+.tc-unit-tag {
+    font-size: 0.68rem;
+    color: #94a3b8;
+    margin-left: 0.25rem;
+    font-weight: 600;
+    user-select: none;
+    flex-shrink: 0;
 }
 
 .tc-add-actions-bar {

@@ -7,18 +7,18 @@
 <div class="dso-drawer-backdrop @(IsOpen ? "dso-drawer-backdrop-open" : "")" @onclick="CloseDrawer"></div>
 <aside class="dso-library-drawer @(IsOpen ? "dso-drawer-open" : "")" aria-hidden="@(!IsOpen)">
     <div class="dso-drawer-header">
-        <div class="d-flex align-items-center gap-2">
+        <div class="d-flex align-items-start gap-2">
             <span style="font-size: 1.15rem;">&#x1F4C1;</span>
             <div>
                 <h5 class="mb-0 text-light" style="font-size: 0.95rem; font-weight: 700;">
                     All Saved Captures
-                    <span class="dso-mono ms-1" style="font-size: 0.74rem; color: #38bdf8; font-weight: 400;">(@(Captures?.Count ?? 0))</span>
+                    <span class="badge rounded-pill bg-info text-dark ms-1" style="font-size: 0.7rem; font-weight: 600;" title="Total saved captures">@(Captures?.Count ?? 0)</span>
                 </h5>
                 <span class="text-secondary" style="font-size: 0.72rem;">Search, inspect parameters, replay, or delete captures</span>
             </div>
         </div>
         <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="CloseDrawer" title="Close drawer">
-            &#x2715; Close
+            &#x2715;
         </button>
     </div>
 
@@ -89,27 +89,11 @@
                                 {
                                     <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
                                 }
-                                <span>Inspect</span>
                             </button>
-                            @if (isCs8)
-                            {
-                                @if (IsReplaying && SelectedCapturePath == cap.FilePath)
-                                {
-                                    <button class="btn btn-sm btn-warning py-0" @onclick="() => OnStopReplay.InvokeAsync()" title="Stop replay">
-                                        &#9632; Stop
-                                    </button>
-                                }
-                                else
-                                {
-                                    <button class="btn btn-sm btn-success py-0" @onclick="() => HandleReplay(cap.FilePath)" disabled="@(IsRecording || IsLoadingCapture)" title="Play this capture in real time through the DSO">
-                                        &#9654; Replay
-                                    </button>
-                                }
-                            }
                             <button class="btn btn-sm btn-outline-info dso-btn-download py-0" @onclick="() => OnDownloadCapture.InvokeAsync(cap.FilePath)" disabled="@(IsRecording)" title="Download @cap.FileName from browser">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5"/><path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708z"/></svg>
                             </button>
-                            <button class="btn btn-sm btn-outline-danger dso-btn-delete py-0" @onclick="() => OnDeleteCapture.InvokeAsync(cap.FilePath)" disabled="@(IsReplaying || IsRecording || IsLoadingCapture)" title="Delete capture">
+                            <button class="btn btn-sm btn-outline-danger dso-btn-delete py-0" @onclick="() => _pendingDeletePath = cap.FilePath" disabled="@(IsReplaying || IsRecording || IsLoadingCapture)" title="Delete capture">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
                             </button>
                         </div>
@@ -127,7 +111,37 @@
     </div>
 </aside>
 
+@if (_pendingDeletePath != null)
+{
+    <div style="position: fixed; inset: 0; z-index: 2000; background: rgba(2, 6, 23, 0.7); display: flex; align-items: center; justify-content: center;" @onclick="CancelDelete">
+        <div style="background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 1.1rem 1.25rem; width: min(420px, 92vw); box-shadow: 0 10px 40px rgba(0,0,0,0.6);" @onclick:stopPropagation="true" role="dialog" aria-modal="true">
+            <h6 class="text-light mb-2">Delete capture?</h6>
+            <p class="text-secondary mb-3" style="font-size: 0.82rem; word-break: break-all;">
+                <strong class="text-light">@Path.GetFileName(_pendingDeletePath)</strong> will be permanently deleted. This cannot be undone.
+            </p>
+            <div class="d-flex justify-content-end gap-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelDelete">Cancel</button>
+                <button type="button" class="btn btn-sm btn-danger" @onclick="ConfirmDeleteAsync">Delete</button>
+            </div>
+        </div>
+    </div>
+}
+
 @code {
+    private string? _pendingDeletePath;
+
+    private void CancelDelete() => _pendingDeletePath = null;
+
+    private async Task ConfirmDeleteAsync()
+    {
+        string? path = _pendingDeletePath;
+        _pendingDeletePath = null;
+        if (path != null && OnDeleteCapture.HasDelegate)
+        {
+            await OnDeleteCapture.InvokeAsync(path);
+        }
+    }
+
     [Parameter]
     public bool IsOpen { get; set; }
 

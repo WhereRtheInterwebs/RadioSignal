@@ -32,8 +32,19 @@ public class RemoteActionBlock
     public double FskDeviationKHz { get; set; } = 30.0;
 
     // Burst parameters
-    public int RepeatCount { get; set; } = 10;
-    public int InterBurstGapMs { get; set; } = 25;
+    private int _repeatCount = 10;
+    public int RepeatCount
+    {
+        get => _repeatCount;
+        set => _repeatCount = value < 1 ? 1 : value;
+    }
+
+    private int _interBurstGapMs = 0;
+    public int InterBurstGapMs
+    {
+        get => _interBurstGapMs;
+        set => _interBurstGapMs = value < 0 ? 0 : value;
+    }
 
     // Delay parameters (if DelayPause)
     public int DelayMs { get; set; } = 500;

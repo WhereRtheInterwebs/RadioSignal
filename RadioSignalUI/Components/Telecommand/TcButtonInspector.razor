@@ -363,13 +363,16 @@
                                             <div class="tc-burst-grid">
                                                 <div class="tc-burst-control">
                                                     <label class="tc-mini-label">Repeats:</label>
-                                                    <input type="number" min="1" max="50" class="form-control form-control-sm tc-input-mini"
-                                                           @bind="action.RepeatCount" />
+                                                    <InputNumber TValue="int" min="1" max="50" class="tc-input-mini"
+                                                                 @bind-Value="action.RepeatCount" />
                                                 </div>
                                                 <div class="tc-burst-control">
                                                     <label class="tc-mini-label">Gap:</label>
-                                                    <input type="number" min="0" max="100" class="form-control form-control-sm tc-input-mini"
-                                                           @bind="action.InterBurstGapMs" />
+                                                    <div class="tc-input-box font-monospace">
+                                                        <InputNumber TValue="int" min="0" max="1000" class="tc-bare-input"
+                                                                     @bind-Value="action.InterBurstGapMs" />
+                                                        <span class="tc-unit-tag">ms</span>
+                                                    </div>
                                                 </div>
                                             </div>
                                         }

@@ -133,6 +133,80 @@ namespace RadioSignal.Capture
             return deleted;
         }
 
+        /// <summary>
+        /// Renames a capture file (and its .json metadata sidecar) within its current directory.
+        /// The original extension is preserved if the new name omits one.
+        /// </summary>
+        public static bool TryRenameCapture(string filePath, string newName, out string newPath, out string error)
+        {
+            newPath = filePath;
+            error = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(newName))
+            {
+                error = "Name cannot be empty.";
+                return false;
+            }
+            if (!File.Exists(filePath))
+            {
+                error = "File no longer exists.";
+                return false;
+            }
+
+            string trimmed = newName.Trim();
+            string oldExt = Path.GetExtension(filePath);
+            string newExt = Path.GetExtension(trimmed);
+            if (!string.Equals(newExt, oldExt, StringComparison.OrdinalIgnoreCase))
+                trimmed += oldExt;
+
+            if (trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                error = "Name contains invalid characters.";
+                return false;
+            }
+
+            string dir = Path.GetDirectoryName(filePath) ?? DefaultCaptureDirectory;
+            string target = Path.Combine(dir, trimmed);
+            if (string.Equals(target, filePath, StringComparison.OrdinalIgnoreCase))
+            {
+                newPath = filePath;
+                return true;
+            }
+            if (File.Exists(target))
+            {
+                error = $"A file named '{trimmed}' already exists.";
+                return false;
+            }
+
+            try
+            {
+                File.Move(filePath, target);
+                string oldMeta = filePath + ".json";
+                if (File.Exists(oldMeta))
+                {
+                    string newMeta = target + ".json";
+                    File.Move(oldMeta, newMeta);
+                    try
+                    {
+                        var meta = JsonSerializer.Deserialize<CaptureMetadata>(File.ReadAllText(newMeta));
+                        if (meta != null)
+                        {
+                            meta.FileName = trimmed;
+                            File.WriteAllText(newMeta, JsonSerializer.Serialize(meta));
+                        }
+                    }
+                    catch { }
+                }
+                newPath = target;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
         public static CaptureMetadata? TryLoadMetadata(string filePath)
         {
             string metaPath = filePath + ".json";

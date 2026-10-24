@@ -448,6 +448,22 @@
                 ctx.fillText(formatNumber(tick, 3), cx, plotBottom + 5);
             }
 
+            // 3b. Faint dashed center-frequency marker (data-space X, so it follows pan/zoom)
+            if (this.config.centerMarkerX !== null && this.config.centerMarkerX !== undefined &&
+                Number.isFinite(this.config.centerMarkerX) &&
+                this.config.centerMarkerX >= minX && this.config.centerMarkerX <= maxX) {
+                const cmx = Math.round(xToCanvas(this.config.centerMarkerX)) + 0.5;
+                ctx.save();
+                ctx.beginPath();
+                ctx.strokeStyle = 'rgba(226, 232, 240, 0.28)';
+                ctx.lineWidth = 1;
+                ctx.setLineDash([6, 4]);
+                ctx.moveTo(cmx, plotTop);
+                ctx.lineTo(cmx, plotBottom);
+                ctx.stroke();
+                ctx.restore();
+            }
+
             // 4. Trigger & Hysteresis Lines (with interactive drag handles when enabled)
             if (this.config.showTriggerLines) {
                 const canDrag = !!this.config.canDragTriggerLines;
