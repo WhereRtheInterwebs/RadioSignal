@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -919,30 +920,9 @@ namespace RadioSignal
                 try
                 {
                     await WaitFinishStreaming();
-
-                    // Re-assert TX VGA gain and RF amp state directly on hardware prior to streaming
-                    try
-                    {
-                        device!.TXVGAGainDb = Math.Clamp(_TXVGAGainDb, 0, 47);
-                        device!.AMPEnable = enableAmp;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[RadioPipeline] Warning applying TX gain/amp prior to StartTX: {ex.Message}");
-                    }
+                    await Task.Delay(30);
 
                     using var txStream = device!.StartTX();
-
-                    // Re-assert while in TX stream mode to ensure transceiver registers latch
-                    try
-                    {
-                        device!.TXVGAGainDb = Math.Clamp(_TXVGAGainDb, 0, 47);
-                        device!.AMPEnable = enableAmp;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[RadioPipeline] Warning applying TX gain/amp during StartTX: {ex.Message}");
-                    }
 
                     Console.WriteLine($"[TX Hardware] Frequency: {CenterFrequencyMHz:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")} | Repeats: {safeRepeats}");
 
@@ -956,15 +936,18 @@ namespace RadioSignal
                 catch (Exception ex)
                 {
                     Console.WriteLine($"[RadioPipeline] Transmission error: {ex.Message}");
-                    DisconnectHardware($"Transmit error: {ex.Message}");
                 }
                 finally
                 {
-                    // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
-                    // after transmission to protect the amplifier from reflected power/high VSWR and prevent thermal burnout.
-                    if (device != null)
+                    // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier after transmission
+                    if (device != null && enableAmp)
                     {
-                        try { device.AMPEnable = false; } catch { }
+                        try
+                        {
+                            Thread.Sleep(20);
+                            device.AMPEnable = false;
+                        }
+                        catch { }
                     }
                     _AMPEnable = false;
                 }

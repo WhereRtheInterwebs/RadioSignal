@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using RadioSignal.Dsp;
 
 namespace RadioSignal.Protocols
@@ -109,27 +113,461 @@ namespace RadioSignal.Protocols
     }
 
     /// <summary>
-    /// Signature definition for known Sub-GHz OOK/PWM protocols (Flipper Zero / rtl_433 style).
+    /// Signature definition for known Sub-GHz OOK/PWM protocols (Flipper Zero / rtl_433 / rc-switch style).
     /// </summary>
-    public sealed record ProtocolSignature(
-        string Name,
-        double TeShortUs,
-        double TeLongUs,
-        double SyncMinUs,
-        double SyncMaxUs,
-        int[] ValidBitLengths,
-        bool HasPilotPulseAfterSync,
-        bool LongHighIsOne,
-        double ToleranceRatio = 0.35);
+    public sealed record ProtocolSignature
+    {
+        public string Name { get; init; } = string.Empty;
+        public double TeShortUs { get; init; }
+        public double TeLongUs { get; init; }
+        public double SyncMinUs { get; init; }
+        public double SyncMaxUs { get; init; }
+        public int[] ValidBitLengths { get; init; } = Array.Empty<int>();
+        public bool HasPilotPulseAfterSync { get; init; }
+        public bool LongHighIsOne { get; init; } = true;
+        public double ToleranceRatio { get; init; } = 0.35;
+
+        public ProtocolSignature()
+        {
+        }
+
+        public ProtocolSignature(
+            string Name,
+            double TeShortUs,
+            double TeLongUs,
+            double SyncMinUs,
+            double SyncMaxUs,
+            int[] ValidBitLengths,
+            bool HasPilotPulseAfterSync,
+            bool LongHighIsOne,
+            double ToleranceRatio = 0.35)
+        {
+            this.Name = Name;
+            this.TeShortUs = TeShortUs;
+            this.TeLongUs = TeLongUs;
+            this.SyncMinUs = SyncMinUs;
+            this.SyncMaxUs = SyncMaxUs;
+            this.ValidBitLengths = ValidBitLengths;
+            this.HasPilotPulseAfterSync = HasPilotPulseAfterSync;
+            this.LongHighIsOne = LongHighIsOne;
+            this.ToleranceRatio = ToleranceRatio;
+        }
+
+        /// <summary>
+        /// Parses an rtl_433 flex decoder command or definition string.
+        /// Example: "-X 'n=Intertechno,m=OOK_PWM,s=380,l=1140,r=9000,g=1000,bits=24'"
+        /// or: "n=Kerui,s=330,l=990,r=10000,bits=20,24"
+        /// </summary>
+        public static ProtocolSignature FromRtl433Flex(string flexStr, int[]? defaultBitLengths = null)
+        {
+            if (string.IsNullOrWhiteSpace(flexStr))
+                throw new ArgumentException("Flex decoder string cannot be empty.", nameof(flexStr));
+
+            string clean = flexStr.Trim();
+            if (clean.StartsWith("-X", StringComparison.OrdinalIgnoreCase))
+            {
+                clean = clean.Substring(2).Trim();
+            }
+            clean = clean.Trim('\'', '\"', ' ');
+
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var parts = clean.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            string lastKey = "";
+            foreach (var rawPart in parts)
+            {
+                var part = rawPart.Trim();
+                int eq = part.IndexOf('=');
+                if (eq > 0)
+                {
+                    lastKey = part.Substring(0, eq).Trim();
+                    dict[lastKey] = part.Substring(eq + 1).Trim();
+                }
+                else if (!string.IsNullOrEmpty(lastKey))
+                {
+                    dict[lastKey] += "," + part;
+                }
+            }
+
+            string name = dict.TryGetValue("n", out var nVal) ? nVal : dict.GetValueOrDefault("name", "rtl_433 Flex");
+
+            double shortUs = 0;
+            if (dict.TryGetValue("s", out var sVal) || dict.TryGetValue("short", out sVal))
+                double.TryParse(sVal, NumberStyles.Float, CultureInfo.InvariantCulture, out shortUs);
+            if (shortUs <= 0) shortUs = 350;
+
+            double longUs = 0;
+            if (dict.TryGetValue("l", out var lVal) || dict.TryGetValue("long", out lVal))
+                double.TryParse(lVal, NumberStyles.Float, CultureInfo.InvariantCulture, out longUs);
+            if (longUs <= 0) longUs = shortUs * 3.0;
+
+            double resetUs = 0;
+            if (dict.TryGetValue("r", out var rVal) || dict.TryGetValue("reset", out rVal))
+                double.TryParse(rVal, NumberStyles.Float, CultureInfo.InvariantCulture, out resetUs);
+            if (resetUs <= 0) resetUs = shortUs * 28.0;
+
+            double syncMin = resetUs * 0.70;
+            double syncMax = resetUs * 2.2;
+
+            List<int> bitLengths = new();
+            if (dict.TryGetValue("bits", out var bVal) || dict.TryGetValue("len", out bVal))
+            {
+                var bitParts = bVal.Split(new[] { ',', ' ', '/', '|' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (var bp in bitParts)
+                {
+                    if (int.TryParse(bp.Trim(), out int b))
+                        bitLengths.Add(b);
+                }
+            }
+
+            if (bitLengths.Count == 0)
+            {
+                bitLengths = defaultBitLengths != null && defaultBitLengths.Length > 0
+                    ? new List<int>(defaultBitLengths)
+                    : new List<int> { 24 };
+            }
+
+            bool hasPilot = false;
+            if (dict.TryGetValue("pilot", out var pVal) || dict.TryGetValue("has_pilot", out pVal))
+            {
+                hasPilot = pVal == "1" || pVal.Equals("true", StringComparison.OrdinalIgnoreCase);
+            }
+
+            bool longHighIsOne = true;
+            if (dict.TryGetValue("inv", out var invVal) || dict.TryGetValue("invert", out invVal) || dict.TryGetValue("inverted", out invVal))
+            {
+                if (invVal == "1" || invVal.Equals("true", StringComparison.OrdinalIgnoreCase))
+                    longHighIsOne = false;
+            }
+
+            double tolerance = 0.35;
+            if (dict.TryGetValue("tol", out var tolVal) || dict.TryGetValue("tolerance", out tolVal))
+            {
+                if (double.TryParse(tolVal, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedTol))
+                    tolerance = Math.Clamp(parsedTol, 0.10, 0.60);
+            }
+
+            return new ProtocolSignature(
+                Name: name,
+                TeShortUs: Math.Round(shortUs, 1),
+                TeLongUs: Math.Round(longUs, 1),
+                SyncMinUs: Math.Round(syncMin, 0),
+                SyncMaxUs: Math.Round(syncMax, 0),
+                ValidBitLengths: bitLengths.Distinct().OrderBy(x => x).ToArray(),
+                HasPilotPulseAfterSync: hasPilot,
+                LongHighIsOne: longHighIsOne,
+                ToleranceRatio: tolerance);
+        }
+
+        /// <summary>
+        /// Converts an Arduino rc-switch Protocol definition into a ProtocolSignature.
+        /// Example Protocol 1: { 350, { 1, 31 }, { 1, 3 }, { 3, 1 }, false }
+        /// </summary>
+        public static ProtocolSignature FromRcSwitch(
+            string name,
+            int pulseLengthUs,
+            (int high, int low) sync,
+            (int high, int low) zero,
+            (int high, int low) one,
+            bool inverted = false,
+            int[]? validBitLengths = null,
+            double toleranceRatio = 0.38)
+        {
+            return FromRcSwitch(
+                name,
+                pulseLengthUs,
+                sync.high,
+                sync.low,
+                zero.high,
+                zero.low,
+                one.high,
+                one.low,
+                inverted,
+                validBitLengths,
+                toleranceRatio);
+        }
+
+        /// <summary>
+        /// Converts pulse multipliers from an rc-switch Protocol definition into a ProtocolSignature.
+        /// </summary>
+        public static ProtocolSignature FromRcSwitch(
+            string name,
+            int pulseLengthUs,
+            int syncHighMultiplier,
+            int syncLowMultiplier,
+            int zeroHighMultiplier,
+            int zeroLowMultiplier,
+            int oneHighMultiplier,
+            int oneLowMultiplier,
+            bool inverted = false,
+            int[]? validBitLengths = null,
+            double toleranceRatio = 0.38)
+        {
+            if (pulseLengthUs <= 0)
+                throw new ArgumentOutOfRangeException(nameof(pulseLengthUs), "Pulse length must be positive.");
+
+            double teShort = pulseLengthUs * Math.Min(zeroHighMultiplier, oneHighMultiplier);
+            if (teShort <= 0) teShort = pulseLengthUs;
+            double teLong = pulseLengthUs * Math.Max(zeroHighMultiplier, oneHighMultiplier);
+            if (teLong <= teShort) teLong = pulseLengthUs * 2.0;
+
+            double syncUs = pulseLengthUs * syncLowMultiplier;
+            double syncMin = syncUs * 0.70;
+            double syncMax = syncUs * 1.50;
+
+            bool longHighIsOne = !inverted;
+            if (zeroHighMultiplier > oneHighMultiplier)
+            {
+                longHighIsOne = inverted;
+            }
+
+            return new ProtocolSignature(
+                Name: name,
+                TeShortUs: Math.Round(teShort, 1),
+                TeLongUs: Math.Round(teLong, 1),
+                SyncMinUs: Math.Round(syncMin, 0),
+                SyncMaxUs: Math.Round(syncMax, 0),
+                ValidBitLengths: validBitLengths ?? new[] { 24 },
+                HasPilotPulseAfterSync: syncHighMultiplier > syncLowMultiplier,
+                LongHighIsOne: longHighIsOne,
+                ToleranceRatio: toleranceRatio);
+        }
+
+        /// <summary>
+        /// Convenience helper for standard Flipper Zero Sub-GHz PWM keys (nominal 1:3 duty cycle).
+        /// Example: "Princeton", 375µs, 24-bit.
+        /// </summary>
+        public static ProtocolSignature FromFlipper(string name, int teUs, int bitCount = 24, double toleranceRatio = 0.40)
+        {
+            return new ProtocolSignature(
+                Name: name,
+                TeShortUs: teUs,
+                TeLongUs: teUs * 3.0,
+                SyncMinUs: teUs * 20.0,
+                SyncMaxUs: teUs * 40.0,
+                ValidBitLengths: new[] { bitCount },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: toleranceRatio);
+        }
+    }
 
     /// <summary>
     /// Multi-stage Protocol Decoder Engine:
-    /// 1. Matches pulse streams against known Sub-GHz protocol signatures (CAME, Princeton/PT2262, Nice FLO, EV1527, Chamberlain/Linear).
+    /// 1. Matches pulse streams against known Sub-GHz protocol signatures (CAME, Princeton/PT2262, Nice FLO, EV1527, Chamberlain/Linear, rc-switch).
     /// 2. Runs a 1D K-Means / Histogram clustering analyzer to automatically identify unknown signals and decode their packets.
     /// </summary>
     public sealed class ProtocolDecoderEngine
     {
-        public static readonly IReadOnlyList<ProtocolSignature> KnownSignatures = new List<ProtocolSignature>
+        private static readonly object _signaturesLock = new();
+        private static readonly List<ProtocolSignature> _knownSignatures = new();
+
+        static ProtocolDecoderEngine()
+        {
+            ResetSignaturesToDefault();
+            TryLoadDefaultJsonFile();
+        }
+
+        /// <summary>
+        /// Gets all currently registered Sub-GHz protocol signatures.
+        /// </summary>
+        public static IReadOnlyList<ProtocolSignature> KnownSignatures
+        {
+            get
+            {
+                lock (_signaturesLock)
+                {
+                    return _knownSignatures.ToArray();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Registers or updates a protocol signature in the engine.
+        /// </summary>
+        public static void RegisterSignature(ProtocolSignature signature)
+        {
+            if (signature == null)
+                throw new ArgumentNullException(nameof(signature));
+
+            lock (_signaturesLock)
+            {
+                int existingIdx = _knownSignatures.FindIndex(s => string.Equals(s.Name, signature.Name, StringComparison.OrdinalIgnoreCase));
+                if (existingIdx >= 0)
+                {
+                    _knownSignatures[existingIdx] = signature;
+                }
+                else
+                {
+                    _knownSignatures.Add(signature);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Registers a collection of protocol signatures in the engine.
+        /// </summary>
+        public static void RegisterSignatures(IEnumerable<ProtocolSignature> signatures)
+        {
+            if (signatures == null)
+                throw new ArgumentNullException(nameof(signatures));
+
+            foreach (var sig in signatures)
+            {
+                RegisterSignature(sig);
+            }
+        }
+
+        /// <summary>
+        /// Removes a registered protocol signature by name.
+        /// </summary>
+        public static bool RemoveSignature(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return false;
+
+            lock (_signaturesLock)
+            {
+                return _knownSignatures.RemoveAll(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)) > 0;
+            }
+        }
+
+        /// <summary>
+        /// Parses and registers an rtl_433 flex decoder string.
+        /// Example: "-X 'n=Intertechno,m=OOK_PWM,s=380,l=1140,r=9000,g=1000,bits=24'"
+        /// </summary>
+        public static ProtocolSignature RegisterRtl433Flex(string flexStr, int[]? defaultBitLengths = null)
+        {
+            var sig = ProtocolSignature.FromRtl433Flex(flexStr, defaultBitLengths);
+            RegisterSignature(sig);
+            return sig;
+        }
+
+        /// <summary>
+        /// Converts and registers an Arduino rc-switch Protocol definition.
+        /// </summary>
+        public static ProtocolSignature RegisterRcSwitch(
+            string name,
+            int pulseLengthUs,
+            (int high, int low) sync,
+            (int high, int low) zero,
+            (int high, int low) one,
+            bool inverted = false,
+            int[]? validBitLengths = null,
+            double toleranceRatio = 0.38)
+        {
+            var sig = ProtocolSignature.FromRcSwitch(name, pulseLengthUs, sync, zero, one, inverted, validBitLengths, toleranceRatio);
+            RegisterSignature(sig);
+            return sig;
+        }
+
+        /// <summary>
+        /// Ingests protocol signatures from a JSON file path or direct JSON string.
+        /// Returns the count of signatures successfully loaded and registered.
+        /// </summary>
+        public static int LoadSignaturesFromJson(string jsonOrFilePath)
+        {
+            if (string.IsNullOrWhiteSpace(jsonOrFilePath))
+                return 0;
+
+            string jsonContent;
+            if (File.Exists(jsonOrFilePath))
+            {
+                jsonContent = File.ReadAllText(jsonOrFilePath);
+            }
+            else
+            {
+                jsonContent = jsonOrFilePath;
+            }
+
+            var options = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                AllowTrailingCommas = true,
+                ReadCommentHandling = JsonCommentHandling.Skip
+            };
+
+            List<ProtocolSignature>? loaded = null;
+            try
+            {
+                loaded = JsonSerializer.Deserialize<List<ProtocolSignature>>(jsonContent, options);
+            }
+            catch
+            {
+                try
+                {
+                    var single = JsonSerializer.Deserialize<ProtocolSignature>(jsonContent, options);
+                    if (single != null)
+                        loaded = new List<ProtocolSignature> { single };
+                }
+                catch
+                {
+                    return 0;
+                }
+            }
+
+            if (loaded == null || loaded.Count == 0)
+                return 0;
+
+            RegisterSignatures(loaded);
+            return loaded.Count;
+        }
+
+        /// <summary>
+        /// Exports all currently registered protocol signatures to formatted JSON.
+        /// </summary>
+        public static string ExportSignaturesToJson(bool indented = true)
+        {
+            var options = new JsonSerializerOptions
+            {
+                WriteIndented = indented
+            };
+
+            lock (_signaturesLock)
+            {
+                return JsonSerializer.Serialize(_knownSignatures, options);
+            }
+        }
+
+        /// <summary>
+        /// Resets all registered signatures to the standard built-in defaults.
+        /// </summary>
+        public static void ResetSignaturesToDefault()
+        {
+            lock (_signaturesLock)
+            {
+                _knownSignatures.Clear();
+                _knownSignatures.AddRange(GetDefaultSignatures());
+            }
+        }
+
+        private static void TryLoadDefaultJsonFile()
+        {
+            try
+            {
+                string[] candidatePaths = new[]
+                {
+                    Path.Combine(AppContext.BaseDirectory, "protocols.json"),
+                    Path.Combine(AppContext.BaseDirectory, "Protocols", "protocols.json"),
+                    "protocols.json",
+                    Path.Combine("Protocols", "protocols.json")
+                };
+
+                foreach (var path in candidatePaths)
+                {
+                    if (File.Exists(path))
+                    {
+                        LoadSignaturesFromJson(path);
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+                // Fallback to built-in defaults
+            }
+        }
+
+        private static List<ProtocolSignature> GetDefaultSignatures() => new()
         {
             // CAME 12/24-bit: Sync (~11-18ms LOW) + Pilot (1x Te HIGH ~320us), then (LOW, HIGH) pairs where Bit 0 = (1T Low, 2T High), Bit 1 = (2T Low, 1T High)
             new(
@@ -190,7 +628,151 @@ namespace RadioSignal.Protocols
                 ValidBitLengths: new[] { 10, 12 },
                 HasPilotPulseAfterSync: false,
                 LongHighIsOne: true,
-                ToleranceRatio: 0.32)
+                ToleranceRatio: 0.32),
+
+            // rc-switch Protocol 1 / SC2260 (350µs base)
+            new(
+                Name: "rc-switch 1 (SC2260)",
+                TeShortUs: 350,
+                TeLongUs: 1050,
+                SyncMinUs: 7_500,
+                SyncMaxUs: 15_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 2 (650µs base, 1:2 duty)
+            new(
+                Name: "rc-switch 2",
+                TeShortUs: 650,
+                TeLongUs: 1300,
+                SyncMinUs: 4_500,
+                SyncMaxUs: 10_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 3 (100µs base)
+            new(
+                Name: "rc-switch 3",
+                TeShortUs: 400,
+                TeLongUs: 900,
+                SyncMinUs: 5_000,
+                SyncMaxUs: 11_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 4 / Intertechno (380µs base)
+            new(
+                Name: "rc-switch 4 (Intertechno)",
+                TeShortUs: 380,
+                TeLongUs: 1140,
+                SyncMinUs: 1_800,
+                SyncMaxUs: 4_500,
+                ValidBitLengths: new[] { 24, 32 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 5 (500µs base, 1:2 duty)
+            new(
+                Name: "rc-switch 5",
+                TeShortUs: 500,
+                TeLongUs: 1000,
+                SyncMinUs: 5_000,
+                SyncMaxUs: 10_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 6 / HT6P20B (450µs base, inverted)
+            new(
+                Name: "HT6P20B (rc-switch 6)",
+                TeShortUs: 450,
+                TeLongUs: 900,
+                SyncMinUs: 7_000,
+                SyncMaxUs: 15_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: false,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 7 (150µs base, 1:6 duty)
+            new(
+                Name: "rc-switch 7",
+                TeShortUs: 150,
+                TeLongUs: 900,
+                SyncMinUs: 6_000,
+                SyncMaxUs: 14_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 8 (200µs base, 1:6 duty)
+            new(
+                Name: "rc-switch 8",
+                TeShortUs: 200,
+                TeLongUs: 1200,
+                SyncMinUs: 1_800,
+                SyncMaxUs: 4_500,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // rc-switch Protocol 10 (400µs base, 1:2 duty)
+            new(
+                Name: "rc-switch 10",
+                TeShortUs: 400,
+                TeLongUs: 800,
+                SyncMinUs: 8_000,
+                SyncMaxUs: 16_000,
+                ValidBitLengths: new[] { 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // Kerui Alarm Sensor (EV1527 330µs, 20/24 bit)
+            new(
+                Name: "Kerui D026 / Alarm",
+                TeShortUs: 330,
+                TeLongUs: 990,
+                SyncMinUs: 7_500,
+                SyncMaxUs: 16_000,
+                ValidBitLengths: new[] { 20, 24 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.35),
+
+            // Nexa / HomeEasy (250µs / 1250µs, 32/64 bit)
+            new(
+                Name: "Nexa / HomeEasy",
+                TeShortUs: 250,
+                TeLongUs: 1250,
+                SyncMinUs: 7_500,
+                SyncMaxUs: 14_000,
+                ValidBitLengths: new[] { 32, 64 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.38),
+
+            // Dooya Blind (360µs / 720µs, 40 bit)
+            new(
+                Name: "Dooya Blind",
+                TeShortUs: 360,
+                TeLongUs: 720,
+                SyncMinUs: 4_000,
+                SyncMaxUs: 9_000,
+                ValidBitLengths: new[] { 40 },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true,
+                ToleranceRatio: 0.35)
         };
 
         /// <summary>
