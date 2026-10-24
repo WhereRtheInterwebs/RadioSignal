@@ -302,17 +302,17 @@
                     <i class="bi bi-search me-1"></i>Inspect
                 </button>
 
-                <div class="input-group input-group-sm" style="width: auto;" title="Number of repeat bursts to transmit">
-                    <span class="input-group-text bg-dark border-secondary text-secondary py-0 px-1 font-monospace" style="font-size: 0.72rem;">x</span>
-                    <input type="number" class="form-control form-control-sm bg-dark text-light border-secondary py-0 px-1 font-monospace text-center"
-                           style="width: 44px; font-size: 0.75rem;" min="1" max="100" @bind="_burstRepeats" />
-                </div>
-
                 <button type="button" class="btn btn-sm btn-outline-warning"
                         @onclick="QuickTransmitTestAsync"
                         title="Transmit burst over RF via HackRF">
                     <i class="bi bi-broadcast me-1"></i>TX
                 </button>
+
+                <div class="input-group input-group-sm" style="width: auto;" title="Number of repeat bursts to transmit">
+                    <span class="input-group-text bg-dark border-secondary text-secondary py-0 px-1 font-monospace" style="font-size: 0.72rem;">x</span>
+                    <input type="number" class="form-control form-control-sm bg-dark text-light border-secondary py-0 px-1 font-monospace text-center"
+                           style="width: 44px; font-size: 0.75rem;" min="1" max="100" @bind="_burstRepeats" />
+                </div>
             </div>
         </div>
     }
