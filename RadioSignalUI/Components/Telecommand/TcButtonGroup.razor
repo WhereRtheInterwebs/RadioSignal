@@ -3,28 +3,69 @@
 @inject TelecommandStudioService StudioService
 @implements IDisposable
 
-<div class="tc-button-group @(_isDragOver ? "tc-group-dragover" : "")"
+@{
+    bool isDraggingGroup = StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasGroup;
+    bool isForbiddenDrop = _isDragOver && isDraggingGroup;
+    bool isBeingResized = StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeGroup && StudioService.ActiveDragPayload?.SourceGroup?.Id == Group.Id;
+}
+
+<div class="tc-button-group @(_isDragOver ? (isForbiddenDrop ? "tc-group-forbidden-dragover" : "tc-group-dragover") : "") @(isBeingResized ? "tc-group-resizing" : "")"
      draggable="true"
      @ondragstart="HandleDragStart"
      @ondragover="HandleDragOver"
      @ondragover:preventDefault="true"
-     @ondragenter="() => _isDragOver = true"
-     @ondragleave="() => _isDragOver = false"
+     @ondragenter="HandleDragEnter"
+     @ondragleave="HandleDragLeave"
      @ondrop="HandleDrop"
      @ondrop:stopPropagation="true">
 
+    <!-- Forbidden Group-in-Group Drop Indicator Overlay (Shown across entire group) -->
+    @if (isForbiddenDrop)
+    {
+        <div class="tc-group-forbidden-overlay">
+            <i class="bi bi-slash-circle fs-3 me-2"></i>
+            <span>Cannot place group inside group</span>
+        </div>
+    }
+
     <!-- Group Header -->
-    <div class="tc-group-header">
-        <i class="bi bi-grip-vertical text-muted tc-group-drag-handle" title="Drag to reorder group"></i>
-        <i class="bi bi-collection tc-group-icon"></i>
+    <div class="tc-group-header"
+         @ondragover="HandleDragOver"
+         @ondragover:preventDefault="true"
+         @ondragenter="HandleDragEnter"
+         @ondragleave="HandleDragLeave">
+        <i class="bi bi-grip-vertical text-muted tc-group-drag-handle" title="Drag to place group on canvas grid"></i>
+        <i class="bi bi-collection tc-group-icon" style="color: @Group.ColorAccent;"></i>
         <input type="text" class="tc-group-title-input"
                @bind="Group.Name"
                placeholder="Group Name..."
                draggable="false"
-               @ondragstart:stopPropagation="true" />
+               @ondragstart:stopPropagation="true"
+               @onpointerdown:stopPropagation="true"
+               @onmousedown:stopPropagation="true" />
         <span class="tc-group-badge">@(Group.Buttons.Count) buttons</span>
 
-        <div class="tc-group-actions" draggable="false" @ondragstart:stopPropagation="true">
+        <!-- Group Columns Config Selector -->
+        <div class="tc-group-size-controls" draggable="false"
+             @ondragstart:stopPropagation="true"
+             @onpointerdown:stopPropagation="true"
+             @onmousedown:stopPropagation="true">
+            <span class="tc-size-label" title="Internal Grid Columns">Cols:</span>
+            <select class="tc-group-cols-select"
+                    value="@Group.Columns"
+                    @onchange="HandleGroupColumnsChanged"
+                    title="Number of internal columns for buttons">
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="6">6</option>
+            </select>
+        </div>
+
+        <div class="tc-group-actions" draggable="false"
+             @ondragstart:stopPropagation="true"
+             @onpointerdown:stopPropagation="true"
+             @onmousedown:stopPropagation="true">
             <button class="tc-group-btn" title="Add button to group"
                     @onclick="AddButtonManual"
                     @onclick:stopPropagation="true">
@@ -38,11 +79,6 @@
                     <i class="bi bi-distribute-vertical"></i>
                 </button>
             }
-            <button class="tc-group-btn" title="@(Group.IsCollapsed ? "Expand Group" : "Collapse Group")"
-                    @onclick="() => Group.IsCollapsed = !Group.IsCollapsed"
-                    @onclick:stopPropagation="true">
-                <i class="bi @(Group.IsCollapsed ? "bi-chevron-down" : "bi-chevron-up")"></i>
-            </button>
             <button class="tc-group-btn tc-group-btn-delete" title="Delete Group"
                     @onclick="DeleteGroup"
                     @onclick:stopPropagation="true">
@@ -51,34 +87,73 @@
         </div>
     </div>
 
-    <!-- Group Body / Buttons -->
-    @if (!Group.IsCollapsed)
-    {
-        <div class="tc-group-body">
-            @if (Group.Buttons.Count == 0)
+    <!-- Group Body / Internal Button Grid -->
+    @{
+        int maxBtnRow = 1;
+        foreach (var b in Group.Buttons) maxBtnRow = Math.Max(maxBtnRow, b.GridY + b.Height - 1);
+        int totalRows = Math.Max(1, maxBtnRow + 1);
+    }
+
+    <div class="tc-group-body"
+         @ondragover="HandleDragOver"
+         @ondragover:preventDefault="true"
+         @ondragenter="HandleDragEnter"
+         @ondragleave="HandleDragLeave">
+        <div class="tc-group-grid @(StudioService.ActiveRemote.ShowGridGuides ? "tc-grid-show-guides" : "")"
+             style="--group-cols: @Group.Columns; grid-template-columns: repeat(@Group.Columns, minmax(0, 1fr));">
+
+            <!-- Render Empty Slots Inside Group -->
+            @for (int r = 1; r <= totalRows; r++)
             {
-                <div class="tc-group-empty-dropzone"
-                     @onclick="AddButtonManual">
-                    <i class="bi bi-plus-square-dotted fs-4 d-block mb-1"></i>
-                    <div><strong>Empty Button Group</strong></div>
-                    <small class="text-muted">Drag buttons or library signals here, or click to add a button</small>
-                </div>
-            }
-            else
-            {
-                <div class="tc-buttons-grid">
-                    @for (int b = 0; b < Group.Buttons.Count; b++)
+                for (int c = 1; c <= Group.Columns; c++)
+                {
+                    int slotX = c;
+                    int slotY = r;
+                    if (!IsGroupCellOccupied(slotX, slotY))
                     {
-                        var btn = Group.Buttons[b];
-                        <TcRemoteButtonCard Button="@btn"
-                                            Index="@b"
-                                            GroupId="@Group.Id"
-                                            OnTransmit="@OnTransmit" />
+                        bool isHovered = IsGroupSlotHighlighted(slotX, slotY);
+                        <div class="tc-group-slot @(isHovered ? "tc-slot-hover" : "")"
+                             style="grid-column: @slotX; grid-row: @slotY;"
+                             @ondragover="() => HandleSlotDragOver(slotX, slotY)"
+                             @ondragover:preventDefault="true"
+                             @ondragleave="() => HandleSlotDragLeave(slotX, slotY)"
+                             @ondrop="() => HandleDropOnSlot(slotX, slotY)"
+                             @ondrop:stopPropagation="true"
+                             title="Drop button here in @Group.Name">
+                            <div class="tc-slot-inner">
+                                <i class="bi bi-plus-lg tc-slot-plus"></i>
+                            </div>
+                        </div>
                     }
+                }
+            }
+
+            <!-- Render Child Buttons Placed Inside Group Grid -->
+            @for (int b = 0; b < Group.Buttons.Count; b++)
+            {
+                var btn = Group.Buttons[b];
+                <div @key="btn.Id" class="tc-grid-button-wrapper"
+                     style="grid-column: @btn.GridX / span @btn.Width; grid-row: @btn.GridY / span @btn.Height;">
+                    <TcRemoteButtonCard @key="btn.Id"
+                                        Button="@btn"
+                                        Index="@b"
+                                        GroupId="@Group.Id"
+                                        OnTransmit="@OnTransmit" />
                 </div>
             }
         </div>
-    }
+    </div>
+
+    <!-- Interactive Resize Corner Handle for Group Container -->
+    <div class="tc-group-resize-handle"
+         title="Drag corner to fit grid, or click to cycle size"
+         draggable="true"
+         @ondragstart="HandleGroupResizeDragStart"
+         @ondragstart:stopPropagation="true"
+         @ondragend="HandleGroupResizeDragEnd"
+         @onclick="CycleGroupSize"
+         @onclick:stopPropagation="true">
+    </div>
 </div>
 
 @code {
@@ -87,6 +162,9 @@
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
 
     private bool _isDragOver = false;
+    private int _dragEnterCount = 0;
+    private int? _dragOverSlotX;
+    private int? _dragOverSlotY;
 
     protected override void OnInitialized()
     {
@@ -95,6 +173,25 @@
     }
 
     private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
+    private void HandleGroupResizeDragStart()
+    {
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = DragItemType.ResizeGroup,
+            Title = Group.Name,
+            SourceIndex = GroupIndex,
+            SourceGroup = Group
+        };
+    }
+
+    private void HandleGroupResizeDragEnd()
+    {
+        if (StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeGroup)
+        {
+            StudioService.ActiveDragPayload = null;
+        }
+    }
 
     private void HandleDragStart()
     {
@@ -108,23 +205,176 @@
         };
     }
 
-    private void HandleDragOver() { }
+    private void HandleDragEnter()
+    {
+        _dragEnterCount++;
+        _isDragOver = true;
+    }
+
+    private void HandleDragLeave()
+    {
+        _dragEnterCount--;
+        if (_dragEnterCount <= 0)
+        {
+            _dragEnterCount = 0;
+            _isDragOver = false;
+            _dragOverSlotX = null;
+            _dragOverSlotY = null;
+        }
+    }
+
+    private void HandleDragOver()
+    {
+        _isDragOver = true;
+    }
 
     private void HandleDrop()
     {
         _isDragOver = false;
+        _dragEnterCount = 0;
+        _dragOverSlotX = null;
+        _dragOverSlotY = null;
+
+        if (StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasGroup)
+        {
+            StudioService.ShowToast("Cannot place a button group inside another group.");
+            return;
+        }
+
         StudioService.DropOnGroup(Group, GroupIndex);
+    }
+
+    private void HandleSlotDragOver(int x, int y)
+    {
+        _isDragOver = true;
+        if (StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasGroup)
+        {
+            return;
+        }
+        _dragOverSlotX = x;
+        _dragOverSlotY = y;
+    }
+
+    private void HandleSlotDragLeave(int x, int y)
+    {
+        if (_dragOverSlotX == x && _dragOverSlotY == y)
+        {
+            _dragOverSlotX = null;
+            _dragOverSlotY = null;
+        }
+    }
+
+    private (int Width, int Height) GetActiveDragDimensionsInGroup()
+    {
+        var payload = StudioService.ActiveDragPayload;
+        if (payload == null) return (1, 1);
+        if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+        {
+            return (Math.Max(1, payload.SourceButton.Width), Math.Max(1, payload.SourceButton.Height));
+        }
+        return (1, 1);
+    }
+
+    private bool IsGroupSlotHighlighted(int c, int r)
+    {
+        if (!_dragOverSlotX.HasValue || !_dragOverSlotY.HasValue) return false;
+        var payload = StudioService.ActiveDragPayload;
+
+        if (payload?.ItemType == DragItemType.ResizeButton && payload.SourceButton != null && payload.SourceGroupId == Group.Id)
+        {
+            int startX = payload.SourceButton.GridX;
+            int startY = payload.SourceButton.GridY;
+            int endX = Math.Max(startX, _dragOverSlotX.Value);
+            int endY = Math.Max(startY, _dragOverSlotY.Value);
+            return c >= startX && c <= endX && r >= startY && r <= endY;
+        }
+
+        var (w, h) = GetActiveDragDimensionsInGroup();
+        int originX = _dragOverSlotX.Value;
+        int originY = _dragOverSlotY.Value;
+        return c >= originX && c < originX + w && r >= originY && r < originY + h;
+    }
+
+    private void HandleDropOnSlot(int x, int y)
+    {
+        _isDragOver = false;
+        _dragEnterCount = 0;
+        _dragOverSlotX = null;
+        _dragOverSlotY = null;
+
+        if (StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasGroup)
+        {
+            StudioService.ShowToast("Cannot place a button group inside another group.");
+            return;
+        }
+
+        StudioService.DropOnGroupSlot(Group, x, y);
+    }
+
+    private bool IsGroupCellOccupied(int x, int y)
+    {
+        var payload = StudioService.ActiveDragPayload;
+        foreach (var b in Group.Buttons)
+        {
+            if (payload?.ItemType == DragItemType.ResizeButton && payload.SourceButton?.Id == b.Id)
+                continue;
+
+            if (x >= b.GridX && x < b.GridX + b.Width && y >= b.GridY && y < b.GridY + b.Height)
+                return true;
+        }
+        return false;
+    }
+
+    private void HandleGroupColumnsChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int cols))
+        {
+            Group.Columns = Math.Clamp(cols, 2, 8);
+            foreach (var b in Group.Buttons)
+            {
+                if (b.GridX + b.Width - 1 > Group.Columns)
+                {
+                    if (b.GridX > Group.Columns) b.GridX = 1;
+                    b.Width = Math.Min(b.Width, Group.Columns - b.GridX + 1);
+                }
+            }
+            StudioService.NotifyRemoteChanged();
+        }
+    }
+
+    private void CycleGroupSize()
+    {
+        int maxCols = StudioService.ActiveRemote.CanvasColumns;
+        int availWidth = Math.Max(2, maxCols - Group.GridX + 1);
+
+        int nextWidth = Group.Width switch
+        {
+            <= 2 when availWidth >= 4 => 4,
+            <= 2 => availWidth,
+            < 6 when availWidth >= 6 => 6,
+            < 6 => availWidth > Group.Width ? availWidth : 2,
+            _ => 2
+        };
+
+        StudioService.ResizeGroup(Group, nextWidth, Group.Height, maxCols);
+        StudioService.ShowToast($"Resized '{Group.Name}' to {Group.Width} cols.");
+        InvokeAsync(StateHasChanged);
     }
 
     private void AddButtonManual()
     {
+        var (x, y) = StudioService.FindNextAvailableGroupSlot(Group);
         var btn = new VirtualRemoteButton
         {
             Label = $"Button {StudioService.TotalButtonCount + 1}",
-            ColorAccent = Group.ColorAccent
+            ColorAccent = Group.ColorAccent,
+            GridX = x,
+            GridY = y,
+            Width = 1,
+            Height = 1
         };
         StudioService.AddButtonToGroup(Group, btn);
-        StudioService.ShowToast($"Added {btn.Label} to {Group.Name}.");
+        StudioService.ShowToast($"Added {btn.Label} to {Group.Name} at ({x}, {y}).");
     }
 
     private void HandleUngroup()

@@ -2,11 +2,15 @@
     background: rgba(15, 23, 42, 0.65);
     border: 1px solid #293548;
     border-radius: 8px;
-    margin-bottom: 0.85rem;
+    margin-bottom: 0.25rem;
     display: flex;
     flex-direction: column;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    position: relative;
+    height: 100%;
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 .tc-button-group:hover {
@@ -19,15 +23,51 @@
     box-shadow: 0 0 16px rgba(56, 189, 248, 0.3);
 }
 
+.tc-button-group.tc-group-forbidden-dragover {
+    border-color: #ef4444 !important;
+    background: rgba(239, 68, 68, 0.15) !important;
+    box-shadow: 0 0 16px rgba(239, 68, 68, 0.4) !important;
+    cursor: not-allowed !important;
+}
+
+.tc-button-group.tc-group-resizing {
+    pointer-events: none !important;
+    border-style: dashed !important;
+    border-color: #38bdf8 !important;
+    opacity: 0.7;
+}
+
+.tc-group-forbidden-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(15, 23, 42, 0.92);
+    border: 2px dashed #ef4444;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    color: #f87171;
+    font-weight: 600;
+    font-size: 0.95rem;
+    z-index: 50;
+    pointer-events: none;
+    backdrop-filter: blur(2px);
+}
+
 .tc-group-header {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.5rem 0.75rem;
+    gap: 0.45rem;
+    padding: 0.45rem 0.65rem;
     background: rgba(22, 31, 44, 0.85);
     border-bottom: 1px solid #293548;
     border-top-left-radius: 7px;
     border-top-right-radius: 7px;
+    flex-wrap: wrap;
 }
 
 .tc-group-drag-handle {
@@ -41,8 +81,7 @@
 }
 
 .tc-group-icon {
-    font-size: 1.1rem;
-    color: #38bdf8;
+    font-size: 1.05rem;
 }
 
 .tc-group-title-input {
@@ -50,12 +89,14 @@
     border: 1px solid transparent;
     color: #f8fafc;
     font-weight: 600;
-    font-size: 0.92rem;
-    padding: 0.15rem 0.45rem;
+    font-size: 0.9rem;
+    padding: 0.12rem 0.35rem;
     border-radius: 4px;
-    flex: 1 1 auto;
-    min-width: 120px;
+    flex: 1 1 110px;
+    min-width: 90px;
     transition: all 0.15s ease;
+    user-select: text;
+    -webkit-user-select: text;
 }
 
 .tc-group-title-input:hover {
@@ -72,19 +113,51 @@
 }
 
 .tc-group-badge {
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     font-weight: 500;
     background: #1e293b;
     color: #94a3b8;
     border: 1px solid #334155;
     border-radius: 12px;
-    padding: 0.15rem 0.5rem;
+    padding: 0.12rem 0.45rem;
+    white-space: nowrap;
+}
+
+.tc-group-size-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    background: rgba(9, 13, 20, 0.6);
+    border: 1px solid #293548;
+    border-radius: 4px;
+    padding: 1px 4px;
+}
+
+.tc-size-label {
+    font-size: 0.68rem;
+    color: #94a3b8;
+}
+
+.tc-group-cols-select {
+    background: transparent;
+    border: none;
+    color: #38bdf8;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0 2px;
+    cursor: pointer;
+    outline: none;
+}
+
+.tc-group-cols-select option {
+    background: #0f172a;
+    color: #f8fafc;
 }
 
 .tc-group-actions {
     display: flex;
     align-items: center;
-    gap: 0.25rem;
+    gap: 0.2rem;
     margin-left: auto;
 }
 
@@ -92,9 +165,9 @@
     background: transparent;
     border: none;
     color: #94a3b8;
-    padding: 0.2rem 0.4rem;
+    padding: 0.2rem 0.35rem;
     border-radius: 4px;
-    font-size: 0.85rem;
+    font-size: 0.82rem;
     cursor: pointer;
     transition: all 0.15s ease;
 }
@@ -109,33 +182,110 @@
 }
 
 .tc-group-body {
-    padding: 0.75rem;
+    padding: 0.65rem;
     min-height: 80px;
+    flex: 1 1 auto;
     transition: all 0.15s ease;
 }
 
-.tc-group-empty-dropzone {
-    border: 2px dashed #334155;
+.tc-group-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--group-cols, 4), minmax(0, 1fr));
+    grid-auto-rows: minmax(110px, auto);
+    gap: 10px;
+    position: relative;
+    min-height: 100px;
+}
+
+/* When guides are OFF, the slot boxes are visually transparent so the background is solid,
+   but they remain in the CSS grid layout and actively accept drag & drop! */
+.tc-group-grid:not(.tc-grid-show-guides) .tc-group-slot {
+    border-color: transparent !important;
+    background: transparent !important;
+}
+
+.tc-group-grid:not(.tc-grid-show-guides) .tc-group-slot:not(.tc-slot-hover) .tc-slot-inner {
+    opacity: 0 !important;
+}
+
+.tc-group-grid:not(.tc-grid-show-guides) .tc-group-slot.tc-slot-hover {
+    border: 2px dashed #38bdf8 !important;
+    background: rgba(56, 189, 248, 0.12) !important;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.25) !important;
+}
+
+.tc-group-grid:not(.tc-grid-show-guides) .tc-group-slot.tc-slot-hover .tc-slot-inner {
+    opacity: 1 !important;
+}
+
+.tc-group-slot {
+    min-height: 95px;
     border-radius: 6px;
-    padding: 1.5rem;
-    text-align: center;
-    color: #64748b;
-    font-size: 0.82rem;
-    background: rgba(15, 23, 42, 0.3);
+    border: 1px dashed rgba(56, 189, 248, 0.3);
+    background: rgba(15, 23, 42, 0.25);
+    display: flex;
+    align-items: center;
+    justify-content: center;
     transition: all 0.15s ease;
+    user-select: none;
     cursor: pointer;
 }
 
-.tc-group-empty-dropzone:hover,
-.tc-button-group.tc-group-dragover .tc-group-empty-dropzone {
-    border-color: #38bdf8;
-    color: #38bdf8;
-    background: rgba(56, 189, 248, 0.05);
+.tc-group-slot:hover,
+.tc-group-slot.tc-slot-hover {
+    border: 2px dashed #38bdf8 !important;
+    background: rgba(56, 189, 248, 0.12) !important;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
 }
 
-.tc-buttons-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-    gap: 0.85rem;
-    padding: 4px 2px;
+.tc-slot-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    color: #64748b;
+    transition: color 0.15s ease;
+}
+
+.tc-group-slot:hover .tc-slot-inner,
+.tc-group-slot.tc-slot-hover .tc-slot-inner {
+    color: #38bdf8;
+}
+
+.tc-slot-plus {
+    font-size: 1rem;
+    opacity: 0.6;
+}
+
+.tc-group-slot:hover .tc-slot-plus,
+.tc-group-slot.tc-slot-hover .tc-slot-plus {
+    opacity: 1;
+    transform: scale(1.2);
+}
+
+.tc-group-resize-handle {
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    width: 18px;
+    height: 18px;
+    border: none;
+    outline: none;
+    padding: 0;
+    margin: 0;
+    cursor: se-resize;
+    background: linear-gradient(135deg, transparent 50%, #475569 50%);
+    border-bottom-right-radius: 6px;
+    opacity: 0.6;
+    transition: opacity 0.15s ease, background 0.15s ease;
+    z-index: 15;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+}
+
+.tc-group-resize-handle:hover,
+.tc-group-resize-handle:active {
+    opacity: 1;
+    background: linear-gradient(135deg, transparent 50%, #38bdf8 50%);
 }

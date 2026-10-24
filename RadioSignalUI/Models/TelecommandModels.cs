@@ -70,6 +70,12 @@ public class VirtualRemoteButton
 
     public string? KeyBinding { get; set; } // Keyboard shortcut key or combo (e.g., "1", "Space", "Ctrl+Enter")
 
+    // Grid Layout Coordinates & Span
+    public int GridX { get; set; } = 1;
+    public int GridY { get; set; } = 1;
+    public int Width { get; set; } = 1;
+    public int Height { get; set; } = 1;
+
     public List<RemoteActionBlock> Actions { get; set; } = new();
 
     [System.Text.Json.Serialization.JsonIgnore]
@@ -86,6 +92,13 @@ public class VirtualRemoteGroup
     public string ColorAccent { get; set; } = "#38bdf8";
     public bool IsCollapsed { get; set; } = false;
 
+    // Grid Layout Coordinates on Canvas & Internal Column Count
+    public int GridX { get; set; } = 1;
+    public int GridY { get; set; } = 1;
+    public int Width { get; set; } = 4;
+    public int Height { get; set; } = 2;
+    public int Columns { get; set; } = 4;
+
     public List<VirtualRemoteButton> Buttons { get; set; } = new();
 }
 
@@ -97,6 +110,11 @@ public class VirtualRemote
     public double DefaultTxPowerDb { get; set; } = 35.0;
     public bool EnableAmp { get; set; } = false;
     public bool OverrideFrequency { get; set; } = false;
+
+    // Canvas Grid Settings
+    public int CanvasColumns { get; set; } = 6;
+    public bool ShowGridGuides { get; set; } = true;
+
     public List<VirtualRemoteButton> Buttons { get; set; } = new();
     public List<VirtualRemoteGroup> Groups { get; set; } = new();
 }
@@ -120,7 +138,9 @@ public enum DragItemType
     DelayPrimitive,
     LibrarySignal,
     CanvasButton,
-    CanvasGroup
+    CanvasGroup,
+    ResizeButton,
+    ResizeGroup
 }
 
 public class DragTransferPayload
@@ -143,6 +163,8 @@ public class DragTransferPayload
     public string? SourceGroupId { get; set; } // null if standalone
     public VirtualRemoteButton? SourceButton { get; set; }
     public VirtualRemoteGroup? SourceGroup { get; set; }
+    public int? TargetSlotX { get; set; }
+    public int? TargetSlotY { get; set; }
 }
 
 public static class TelecommandIcons
