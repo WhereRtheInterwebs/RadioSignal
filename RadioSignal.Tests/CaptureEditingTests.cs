@@ -195,4 +195,110 @@ public class CaptureEditingTests : IDisposable
         Assert.Equal(315.0, data.FrequencyMHz);
         Assert.True(data.AlternatingTimingsUs.Length > 0);
     }
+
+    [Fact]
+    public void ExportFlipperSubFileWithMetadata_SavesSubAndSidecarJson()
+    {
+        int[] timings = new[] { 350, 1050, 1050, 350 };
+        var generatorOptions = new TcGeneratorMetadata
+        {
+            PresetId = "Princeton",
+            FrequencyMHz = 433.92,
+            IsFsk = false,
+            CodeFormat = "HEX",
+            CodeInput = "0xCC24C1",
+            BitLength = 24,
+            CustomFileName = "princeton_key1"
+        };
+
+        string subPath = CaptureManager.ExportFlipperSubFileFromAlternating(
+            timings,
+            frequencyMHz: 433.92,
+            repeats: 1,
+            customName: "princeton_key1",
+            directory: _testDir,
+            generatorOptions: generatorOptions);
+
+        Assert.True(File.Exists(subPath));
+        string metaPath = subPath + ".json";
+        Assert.True(File.Exists(metaPath));
+
+        var meta = CaptureManager.TryLoadMetadata(subPath);
+        Assert.NotNull(meta);
+        Assert.Equal(433.92, meta.CenterFrequencyMHz);
+        Assert.NotNull(meta.GeneratorOptions);
+        Assert.Equal("Princeton", meta.GeneratorOptions.PresetId);
+        Assert.Equal("0xCC24C1", meta.GeneratorOptions.CodeInput);
+        Assert.Equal(24, meta.GeneratorOptions.BitLength);
+        Assert.Equal("princeton_key1", meta.GeneratorOptions.CustomFileName);
+        Assert.True(meta.DurationMs > 0);
+    }
+
+    [Fact]
+    public void RenameFlipperSub_PreservesMetadataAndUpdatesFileName()
+    {
+        int[] timings = new[] { 500, 500 };
+        var generatorOptions = new TcGeneratorMetadata
+        {
+            PresetId = "Custom",
+            FrequencyMHz = 315.0,
+            CodeInput = "0x123",
+            CustomFileName = "custom_signal"
+        };
+
+        string subPath = CaptureManager.ExportFlipperSubFileFromAlternating(
+            timings,
+            frequencyMHz: 315.0,
+            repeats: 1,
+            customName: "custom_signal",
+            directory: _testDir,
+            generatorOptions: generatorOptions);
+
+        Assert.True(File.Exists(subPath));
+        Assert.True(File.Exists(subPath + ".json"));
+
+        bool renamed = CaptureManager.TryRenameCapture(subPath, "custom_signal_renamed", out string newPath, out string error);
+        Assert.True(renamed, $"Rename failed: {error}");
+        Assert.False(File.Exists(subPath));
+        Assert.False(File.Exists(subPath + ".json"));
+        Assert.True(File.Exists(newPath));
+        Assert.True(File.Exists(newPath + ".json"));
+
+        var meta = CaptureManager.TryLoadMetadata(newPath);
+        Assert.NotNull(meta);
+        Assert.Equal("custom_signal_renamed.sub", meta.FileName);
+        Assert.NotNull(meta.GeneratorOptions);
+        Assert.Equal("0x123", meta.GeneratorOptions.CodeInput);
+        Assert.Equal("custom_signal_renamed", meta.GeneratorOptions.CustomFileName);
+    }
+
+    [Fact]
+    public void DeleteFlipperSub_CleansUpBothSubAndJsonSidecar()
+    {
+        int[] timings = new[] { 250, 250 };
+        var generatorOptions = new TcGeneratorMetadata
+        {
+            PresetId = "FSK_Manchester",
+            FrequencyMHz = 433.92,
+            IsFsk = true,
+            CodeInput = "0xA5C30F"
+        };
+
+        string subPath = CaptureManager.ExportFlipperSubFileFromAlternating(
+            timings,
+            frequencyMHz: 433.92,
+            repeats: 1,
+            customName: "fsk_to_delete",
+            directory: _testDir,
+            generatorOptions: generatorOptions);
+
+        string metaPath = subPath + ".json";
+        Assert.True(File.Exists(subPath));
+        Assert.True(File.Exists(metaPath));
+
+        bool deleted = CaptureManager.DeleteCapture(subPath);
+        Assert.True(deleted);
+        Assert.False(File.Exists(subPath));
+        Assert.False(File.Exists(metaPath));
+    }
 }

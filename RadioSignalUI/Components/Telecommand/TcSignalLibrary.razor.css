@@ -213,6 +213,54 @@
     color: #f1f5f9;
 }
 
+.tc-sig-name-clickable {
+    cursor: text;
+    transition: color 0.15s ease;
+}
+
+.tc-sig-name-clickable:hover {
+    color: #38bdf8;
+    text-decoration: underline dotted;
+}
+
+.tc-rename-input {
+    height: 22px;
+    font-size: 0.78rem;
+    padding: 0 0.4rem;
+    background: #090d14;
+    border: 1px solid #38bdf8;
+    color: #f8fafc;
+    border-radius: 4px;
+    width: 100%;
+}
+
+.tc-rename-input:focus {
+    background-color: #090d14 !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
+    color: #f8fafc !important;
+    outline: none !important;
+}
+
+.tc-input-error,
+.tc-rename-input.tc-input-error,
+.tc-rename-input.tc-input-error:focus {
+    border-color: #ef4444 !important;
+    box-shadow: 0 0 0 1px #ef4444 !important;
+    color: #fca5a5 !important;
+    background-color: rgba(239, 68, 68, 0.15) !important;
+}
+
+.tc-sig-edit {
+    font-size: 0.82rem;
+    transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.tc-sig-edit:hover {
+    transform: scale(1.2);
+    color: #facc15 !important;
+}
+
 .tc-sig-inspect {
     font-size: 0.82rem;
     transition: transform 0.15s ease, color 0.15s ease;

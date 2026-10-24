@@ -275,17 +275,18 @@
                 <div class="input-group input-group-sm">
                     <input type="text" class="form-control form-control-sm font-monospace tc-gen-name-input"
                            placeholder="@DefaultFileName"
-                           @bind="_customFileName" />
+                           value="@_customFileName"
+                           @oninput="OnCustomFileNameInput" />
                     <span class="input-group-text font-monospace text-info" style="font-size: 0.72rem; background: #0f172a; border-color: #334155;">.sub</span>
                 </div>
             </div>
 
             <!-- Action Buttons -->
             <div class="d-flex align-items-center gap-2 mt-2 pt-1 border-top border-secondary border-opacity-25">
-                <button type="button" class="btn btn-sm btn-info flex-fill fw-bold"
+                <button type="button" class="btn btn-sm @(TargetFileExists ? "btn-warning" : "btn-info") flex-fill fw-bold"
                         @onclick="HandleSaveSubClicked"
-                        title="Generate timings and save .sub file in Captures directory">
-                    <i class="bi bi-floppy me-1"></i>Save .sub
+                        title="@(TargetFileExists ? $"Overwrite existing file {EffectiveSaveFileName} in Captures" : $"Save signal {EffectiveSaveFileName} to Captures directory")">
+                    <i class="bi bi-floppy me-1"></i>@(TargetFileExists ? "Overwrite" : "Save")
                 </button>
 
                 <button type="button" class="btn btn-sm btn-outline-info"
@@ -439,6 +440,40 @@
     private int _bitLength = 24;
     private string _customFileName = string.Empty;
 
+    private string EffectiveSaveFileName
+    {
+        get
+        {
+            string name = !string.IsNullOrWhiteSpace(_customFileName)
+                ? _customFileName.Trim()
+                : DefaultFileName;
+            if (!name.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                name += ".sub";
+            return name;
+        }
+    }
+
+    private bool TargetFileExists
+    {
+        get
+        {
+            try
+            {
+                string path = Path.Combine(CaptureManager.DefaultCaptureDirectory, EffectiveSaveFileName);
+                return File.Exists(path);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private void OnCustomFileNameInput(ChangeEventArgs e)
+    {
+        _customFileName = e.Value?.ToString() ?? string.Empty;
+    }
+
     // Floating window state
     private bool _isPreviewModalOpen = false;
     private DsoFrameResult? _previewFrame;
@@ -509,6 +544,7 @@
     protected override void OnInitialized()
     {
         StudioService.OnInspectSignal += HandleInspectFromLibrary;
+        StudioService.OnEditSignal += HandleEditFromLibrary;
 
         if (StudioService.ActiveRemote.DefaultFrequencyMHz > 0)
         {
@@ -703,12 +739,32 @@
         try
         {
             var timings = BuildActiveTimings();
-            string saveName = !string.IsNullOrWhiteSpace(_customFileName)
-                ? _customFileName.Trim()
-                : DefaultFileName;
+            string saveName = EffectiveSaveFileName;
+            bool wasExisting = TargetFileExists;
 
-            if (!saveName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
-                saveName += ".sub";
+            var generatorOptions = new TcGeneratorMetadata
+            {
+                PresetId = _selectedPresetId,
+                FrequencyMHz = _frequencyMHz,
+                IsFsk = _isFsk,
+                FskDeviationKHz = _fskDeviationKHz,
+                PreambleRepeats = _preambleRepeats,
+                PreambleMarkUs = _preambleMarkUs,
+                PreambleSpaceUs = _preambleSpaceUs,
+                SyncMarkUs = _syncMarkUs,
+                SyncSpaceUs = _syncSpaceUs,
+                Bit0MarkUs = _bit0MarkUs,
+                Bit0SpaceUs = _bit0SpaceUs,
+                Bit1MarkUs = _bit1MarkUs,
+                Bit1SpaceUs = _bit1SpaceUs,
+                TrailingGapUs = _trailingGapUs,
+                PilotMarkUs = _pilotMarkUs,
+                PilotSpaceUs = _pilotSpaceUs,
+                CodeFormat = _codeFormat,
+                CodeInput = _codeInput,
+                BitLength = _bitLength,
+                CustomFileName = Path.GetFileNameWithoutExtension(saveName)
+            };
 
             string path = CaptureManager.ExportFlipperSubFileFromAlternating(
                 timings,
@@ -716,10 +772,12 @@
                 repeats: 1, // Clean single frame
                 customName: saveName,
                 isFsk: _isFsk,
-                fskDeviationKHz: _fskDeviationKHz);
+                fskDeviationKHz: _fskDeviationKHz,
+                generatorOptions: generatorOptions);
 
             await StudioService.LoadAvailableSignalsAsync();
-            ToastService.Show($"Saved signal to Captures/{Path.GetFileName(path)} — ready in Signal Library!");
+            string actionWord = wasExisting ? "Overwrote" : "Saved";
+            ToastService.Show($"{actionWord} signal Captures/{Path.GetFileName(path)} — ready in Signal Library!");
             return path;
         }
         catch (Exception ex)
@@ -919,9 +977,59 @@
         }
     }
 
+    private void HandleEditFromLibrary(DragTransferPayload sig)
+    {
+        var opts = sig.GeneratorOptions;
+        if (opts == null && !string.IsNullOrEmpty(sig.FilePath) && File.Exists(sig.FilePath))
+        {
+            opts = CaptureManager.TryLoadMetadata(sig.FilePath)?.GeneratorOptions;
+        }
+
+        if (opts == null) return;
+
+        if (IsCollapsed)
+        {
+            IsCollapsed = false;
+            _ = IsCollapsedChanged.InvokeAsync(false);
+        }
+
+        string fileName = !string.IsNullOrEmpty(sig.SourceFileName) ? sig.SourceFileName : (!string.IsNullOrEmpty(sig.FilePath) ? Path.GetFileName(sig.FilePath) : sig.Title);
+
+        _selectedPresetId = opts.PresetId;
+        _frequencyMHz = opts.FrequencyMHz;
+        _isFsk = opts.IsFsk;
+        _fskDeviationKHz = opts.FskDeviationKHz > 0 ? opts.FskDeviationKHz : 30.0;
+
+        _preambleRepeats = opts.PreambleRepeats;
+        _preambleMarkUs = opts.PreambleMarkUs;
+        _preambleSpaceUs = opts.PreambleSpaceUs;
+        _syncMarkUs = opts.SyncMarkUs;
+        _syncSpaceUs = opts.SyncSpaceUs;
+        _bit0MarkUs = opts.Bit0MarkUs;
+        _bit0SpaceUs = opts.Bit0SpaceUs;
+        _bit1MarkUs = opts.Bit1MarkUs;
+        _bit1SpaceUs = opts.Bit1SpaceUs;
+        _trailingGapUs = opts.TrailingGapUs;
+        _pilotMarkUs = opts.PilotMarkUs;
+        _pilotSpaceUs = opts.PilotSpaceUs;
+
+        _codeFormat = !string.IsNullOrEmpty(opts.CodeFormat) ? opts.CodeFormat : "HEX";
+        _codeInput = opts.CodeInput;
+        _bitLength = opts.BitLength > 0 ? opts.BitLength : 24;
+
+        _customFileName = !string.IsNullOrWhiteSpace(opts.CustomFileName)
+            ? opts.CustomFileName
+            : Path.GetFileNameWithoutExtension(fileName);
+
+        RefreshPreviewIfOpen();
+        InvokeAsync(StateHasChanged);
+        ToastService.Show($"Loaded '{fileName}' into Signal Generator.");
+    }
+
     public async ValueTask DisposeAsync()
     {
         StudioService.OnInspectSignal -= HandleInspectFromLibrary;
+        StudioService.OnEditSignal -= HandleEditFromLibrary;
         if (_draggableJs != null)
         {
             try { await _draggableJs.InvokeVoidAsync("dispose"); } catch { }

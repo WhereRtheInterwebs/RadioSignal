@@ -68,10 +68,13 @@
                             {
                                 <span>&bull;</span>
                                 <span>Duration: <strong class="text-light">@(cap.Metadata.DurationMs) ms</strong></span>
-                                <span>&bull;</span>
-                                <span>Rate: <strong class="text-light">@(cap.Metadata.SampleRateMHz) MSPS</strong></span>
-                                <span>&bull;</span>
-                                <span>Samples: <strong class="text-light">@(cap.Metadata.SampleCount.ToString("N0"))</strong></span>
+                                @if (cap.Metadata.SampleRateMHz > 0)
+                                {
+                                    <span>&bull;</span>
+                                    <span>Rate: <strong class="text-light">@(cap.Metadata.SampleRateMHz) MSPS</strong></span>
+                                    <span>&bull;</span>
+                                    <span>Samples: <strong class="text-light">@(cap.Metadata.SampleCount.ToString("N0"))</strong></span>
+                                }
                             }
                             @if (!string.IsNullOrEmpty(cap.DisplayCreatedAt))
                             {

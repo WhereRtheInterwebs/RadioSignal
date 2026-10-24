@@ -24,8 +24,10 @@ public class TelecommandStudioService
     public event Action? OnTransmissionStateChanged;
     public event Action? OnSelectedButtonChanged;
     public event Action<DragTransferPayload>? OnInspectSignal;
+    public event Action<DragTransferPayload>? OnEditSignal;
 
     public void InspectSignal(DragTransferPayload payload) => OnInspectSignal?.Invoke(payload);
+    public void EditSignal(DragTransferPayload payload) => OnEditSignal?.Invoke(payload);
 
     public VirtualRemote ActiveRemote { get; private set; }
     public VirtualRemoteButton? SelectedButton { get; private set; }
@@ -149,6 +151,23 @@ public class TelecommandStudioService
         return missingButtonsCount;
     }
 
+    public void NotifyFileRenamed(string oldPath, string newPath)
+    {
+        foreach (var btn in GetAllButtons())
+        {
+            foreach (var act in btn.Actions)
+            {
+                if (string.Equals(act.SourceFilePath, oldPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    act.SourceFilePath = newPath;
+                    act.Label = Path.GetFileName(newPath);
+                }
+            }
+        }
+        ValidateRemoteCaptureFiles(ActiveRemote);
+        OnActiveRemoteChanged?.Invoke();
+    }
+
     public DragTransferPayload? ActiveDragPayload
     {
         get => _activeDragPayload;
@@ -211,6 +230,7 @@ public class TelecommandStudioService
                 if (file.FileName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
                 {
                     var sub = CaptureManager.ImportFlipperSubFile(file.FilePath);
+                    var meta = file.Metadata ?? CaptureManager.TryLoadMetadata(file.FilePath);
                     AvailableSignals.Add(new DragTransferPayload
                     {
                         ItemType = DragItemType.LibrarySignal,
@@ -218,12 +238,13 @@ public class TelecommandStudioService
                         SourceFileName = file.FileName,
                         FilePath = file.FilePath,
                         FileFormat = "sub",
-                        FrequencyMHz = sub.FrequencyMHz > 0 ? sub.FrequencyMHz : 433.92,
+                        FrequencyMHz = sub.FrequencyMHz > 0 ? sub.FrequencyMHz : (meta?.CenterFrequencyMHz ?? 433.92),
                         ProtocolName = sub.IsFsk ? "Flipper (FSK)" : "Flipper (OOK)",
                         TimingsUs = sub.AlternatingTimingsUs,
                         IsFsk = sub.IsFsk,
                         FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
-                        DefaultRepeats = 5
+                        DefaultRepeats = 5,
+                        GeneratorOptions = meta?.GeneratorOptions
                     });
                 }
                 else if (file.FileName.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||

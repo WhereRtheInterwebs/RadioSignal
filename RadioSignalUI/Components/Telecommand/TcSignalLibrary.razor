@@ -1,7 +1,9 @@
 @using System.Globalization
+@using RadioSignal.Capture
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@inject ToastService ToastService
 @implements IDisposable
 
 <div class="tc-panel-box tc-library-section">
@@ -76,6 +78,16 @@
                             </span>
                         }
 
+                        @if (sig.GeneratorOptions != null)
+                        {
+                            <button class="btn btn-link btn-sm p-0 text-warning tc-sig-edit me-1"
+                                    @onclick:stopPropagation="true"
+                                    @onclick="() => TriggerEdit(sig)"
+                                    title="Edit in Signal Generator">
+                                <i class="bi bi-pencil"></i>
+                            </button>
+                        }
+
                         <button class="btn btn-link btn-sm p-0 text-info tc-sig-inspect me-1"
                                 @onclick:stopPropagation="true"
                                 @onclick="() => TriggerInspect(sig)"
@@ -91,10 +103,34 @@
                     </div>
 
                     <!-- Filename as Main Header -->
-                    <div class="tc-signal-main-row">
-                        <strong class="tc-sig-name text-truncate">
-                            @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)
-                        </strong>
+                    <div class="tc-signal-main-row" @onclick:stopPropagation="true">
+                        @if (_renamingPath == sig.FilePath && !string.IsNullOrEmpty(sig.FilePath))
+                        {
+                            bool isCollision = IsRenameCollision(sig.FilePath, _renameValue);
+                            <input type="text"
+                                   class="form-control form-control-sm font-monospace tc-rename-input @(isCollision ? "tc-input-error" : "")"
+                                   @bind="_renameValue"
+                                   @bind:event="oninput"
+                                   @onkeydown="OnRenameKeyDown"
+                                   @onblur="CommitRenameAsync"
+                                   @ref="_renameInput"
+                                   title="@(isCollision ? "A file with this name already exists" : "")" />
+                        }
+                        else if (!string.IsNullOrEmpty(sig.FilePath))
+                        {
+                            <strong class="tc-sig-name text-truncate tc-sig-name-clickable"
+                                    style="cursor: text;"
+                                    title="Click to rename: @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)"
+                                    @onclick="() => BeginRename(sig)">
+                                @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)
+                            </strong>
+                        }
+                        else
+                        {
+                            <strong class="tc-sig-name text-truncate">
+                                @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)
+                            </strong>
+                        }
                     </div>
 
                     <!-- Code or Description as Subtitle -->
@@ -158,6 +194,92 @@
         })
         .ToList();
 
+    private string? _renamingPath;
+    private string _renameValue = string.Empty;
+    private ElementReference _renameInput;
+    private bool _focusRenameInput;
+
+    private bool IsRenameCollision(string? filePath, string? newName)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(newName))
+            return false;
+
+        string trimmed = newName.Trim();
+        if (trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return true;
+
+        string oldExt = Path.GetExtension(filePath);
+        string newExt = Path.GetExtension(trimmed);
+        if (!string.Equals(newExt, oldExt, StringComparison.OrdinalIgnoreCase))
+            trimmed += oldExt;
+
+        string dir = Path.GetDirectoryName(filePath) ?? CaptureManager.DefaultCaptureDirectory;
+        string target = Path.Combine(dir, trimmed);
+
+        if (string.Equals(target, filePath, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return File.Exists(target);
+    }
+
+    private void BeginRename(DragTransferPayload sig)
+    {
+        if (string.IsNullOrEmpty(sig.FilePath)) return;
+        _renamingPath = sig.FilePath;
+        string name = !string.IsNullOrEmpty(sig.SourceFileName) ? sig.SourceFileName : sig.Title;
+        _renameValue = Path.GetFileNameWithoutExtension(name);
+        _focusRenameInput = true;
+    }
+
+    private async Task OnRenameKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await CommitRenameAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            _renamingPath = null;
+        }
+    }
+
+    private async Task CommitRenameAsync()
+    {
+        string? path = _renamingPath;
+        if (path == null) return;
+        _renamingPath = null;
+
+        string newName = _renameValue?.Trim() ?? string.Empty;
+        string oldBase = Path.GetFileNameWithoutExtension(path);
+        if (newName.Length == 0 || string.Equals(newName, oldBase, StringComparison.Ordinal) || string.Equals(newName, Path.GetFileName(path), StringComparison.Ordinal))
+            return;
+
+        if (IsRenameCollision(path, newName))
+        {
+            ToastService.Show($"A file named '{newName}' already exists.");
+            return;
+        }
+
+        if (!CaptureManager.TryRenameCapture(path, newName, out string newPath, out string error))
+        {
+            ToastService.Show($"Rename failed: {error}");
+            return;
+        }
+
+        StudioService.NotifyFileRenamed(path, newPath);
+        await StudioService.LoadAvailableSignalsAsync();
+        ToastService.Show($"Renamed to {Path.GetFileName(newPath)}");
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusRenameInput && _renamingPath != null)
+        {
+            _focusRenameInput = false;
+            try { await _renameInput.FocusAsync(); } catch { }
+        }
+    }
+
     private void SetMainTab(string tab)
     {
         _selectedTab = tab;
@@ -168,6 +290,11 @@
     private void HandleDragStartSignal(DragTransferPayload sig)
     {
         StudioService.ActiveDragPayload = sig;
+    }
+
+    private void TriggerEdit(DragTransferPayload sig)
+    {
+        StudioService.EditSignal(sig);
     }
 
     private void TriggerInspect(DragTransferPayload sig)

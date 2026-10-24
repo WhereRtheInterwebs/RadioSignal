@@ -427,14 +427,16 @@
                                     </span>
                                     @if (_renamingPath == cap.FilePath)
                                     {
+                                        bool isCollision = IsRenameCollision(cap.FilePath, _renameValue);
                                         <input type="text"
-                                               class="dso-input dso-input-mono flex-fill"
+                                               class="dso-input dso-input-mono flex-fill @(isCollision ? "dso-input-error" : "")"
                                                style="min-width: 0; height: 24px; padding: 0 0.4rem; font-size: 0.8rem;"
                                                @bind="_renameValue"
                                                @bind:event="oninput"
                                                @onkeydown="OnRenameKeyDown"
                                                @onblur="CommitRenameAsync"
-                                               @ref="_renameInput" />
+                                               @ref="_renameInput"
+                                               title="@(isCollision ? "A file with this name already exists" : "")" />
                                     }
                                     else
                                     {
@@ -451,8 +453,11 @@
                                     {
                                         <span>&bull;</span>
                                         <span>@(cap.Metadata.DurationMs) ms</span>
-                                        <span>&bull;</span>
-                                        <span>@(cap.Metadata.SampleRateMHz) MSPS</span>
+                                        @if (cap.Metadata.SampleRateMHz > 0)
+                                        {
+                                            <span>&bull;</span>
+                                            <span>@(cap.Metadata.SampleRateMHz) MSPS</span>
+                                        }
                                     }
                                     @if (!string.IsNullOrEmpty(cap.DisplayCreatedAt))
                                     {
@@ -544,6 +549,29 @@
         }
     }
 
+    private bool IsRenameCollision(string? filePath, string? newName)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(newName))
+            return false;
+
+        string trimmed = newName.Trim();
+        if (trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return true;
+
+        string oldExt = Path.GetExtension(filePath);
+        string newExt = Path.GetExtension(trimmed);
+        if (!string.Equals(newExt, oldExt, StringComparison.OrdinalIgnoreCase))
+            trimmed += oldExt;
+
+        string dir = Path.GetDirectoryName(filePath) ?? CaptureManager.DefaultCaptureDirectory;
+        string target = Path.Combine(dir, trimmed);
+
+        if (string.Equals(target, filePath, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return File.Exists(target);
+    }
+
     private void BeginRename(SavedCaptureInfo cap)
     {
         _renamingPath = cap.FilePath;
@@ -573,6 +601,12 @@
         string oldBase = Path.GetFileNameWithoutExtension(path);
         if (newName.Length == 0 || string.Equals(newName, oldBase, StringComparison.Ordinal) || string.Equals(newName, Path.GetFileName(path), StringComparison.Ordinal))
             return;
+
+        if (IsRenameCollision(path, newName))
+        {
+            ToastService.Show($"A file named '{newName}' already exists.");
+            return;
+        }
 
         if (OnRenameCapture.HasDelegate)
         {

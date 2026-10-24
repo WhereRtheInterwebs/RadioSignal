@@ -12,15 +12,49 @@ using RadioSignal.Dsp;
 
 namespace RadioSignal.Capture
 {
+    public sealed class TcGeneratorMetadata
+    {
+        public string PresetId { get; set; } = "Princeton";
+        public double FrequencyMHz { get; set; } = 433.92;
+        public bool IsFsk { get; set; }
+        public double FskDeviationKHz { get; set; } = 30.0;
+
+        // Custom timing matrix parameters (µs)
+        public int PreambleRepeats { get; set; }
+        public int PreambleMarkUs { get; set; } = 500;
+        public int PreambleSpaceUs { get; set; } = 500;
+        public int SyncMarkUs { get; set; } = 400;
+        public int SyncSpaceUs { get; set; } = 12000;
+        public int Bit0MarkUs { get; set; } = 350;
+        public int Bit0SpaceUs { get; set; } = 1050;
+        public int Bit1MarkUs { get; set; } = 1050;
+        public int Bit1SpaceUs { get; set; } = 350;
+        public int TrailingGapUs { get; set; }
+        public int PilotMarkUs { get; set; }
+        public int PilotSpaceUs { get; set; }
+
+        // Payload configuration
+        public string CodeFormat { get; set; } = "HEX";
+        public string CodeInput { get; set; } = "0xCC24C1";
+        public int BitLength { get; set; } = 24;
+        public string CustomFileName { get; set; } = string.Empty;
+    }
+
     public sealed class CaptureMetadata
     {
         public string FileName { get; set; } = string.Empty;
         public double CenterFrequencyMHz { get; set; } = 315.0;
         public double SampleRateMHz { get; set; } = 8.0;
         public int SampleCount { get; set; }
-        public double DurationMs => SampleRateMHz > 0 ? Math.Round(SampleCount / (SampleRateMHz * 1000.0), 2) : 0;
+        private double? _durationMs;
+        public double DurationMs
+        {
+            get => _durationMs ?? (SampleRateMHz > 0 ? Math.Round(SampleCount / (SampleRateMHz * 1000.0), 2) : 0);
+            set => _durationMs = value;
+        }
         public DateTime CapturedAtUtc { get; set; } = DateTime.UtcNow;
         public string Description { get; set; } = string.Empty;
+        public TcGeneratorMetadata? GeneratorOptions { get; set; }
     }
 
     public sealed class FlipperSubData
@@ -130,6 +164,11 @@ namespace RadioSignal.Capture
             {
                 try { File.Delete(metaPath); } catch { }
             }
+            string altMeta = Path.ChangeExtension(filePath, ".json");
+            if (!string.Equals(metaPath, altMeta, StringComparison.OrdinalIgnoreCase) && File.Exists(altMeta))
+            {
+                try { File.Delete(altMeta); } catch { }
+            }
             return deleted;
         }
 
@@ -192,11 +231,22 @@ namespace RadioSignal.Capture
                         if (meta != null)
                         {
                             meta.FileName = trimmed;
-                            File.WriteAllText(newMeta, JsonSerializer.Serialize(meta));
+                            if (meta.GeneratorOptions != null)
+                            {
+                                meta.GeneratorOptions.CustomFileName = Path.GetFileNameWithoutExtension(trimmed);
+                            }
+                            File.WriteAllText(newMeta, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
                         }
                     }
                     catch { }
                 }
+                string altOldMeta = Path.ChangeExtension(filePath, ".json");
+                if (!string.Equals(oldMeta, altOldMeta, StringComparison.OrdinalIgnoreCase) && File.Exists(altOldMeta))
+                {
+                    string altNewMeta = Path.ChangeExtension(target, ".json");
+                    try { File.Move(altOldMeta, altNewMeta); } catch { }
+                }
+
                 newPath = target;
                 return true;
             }
@@ -1025,7 +1075,45 @@ namespace RadioSignal.Capture
         }
 
         /// <summary>
+        /// Saves or updates a JSON metadata sidecar for a Flipper Zero .sub file.
+        /// </summary>
+        public static string SaveSubMetadata(
+            string subFilePath,
+            double frequencyMHz,
+            TcGeneratorMetadata generatorOptions,
+            IReadOnlyList<int>? alternatingTimingsUs = null,
+            string? description = null)
+        {
+            string metaPath = subFilePath + ".json";
+            double durationMs = 0;
+            int count = 0;
+            if (alternatingTimingsUs != null)
+            {
+                long totalUs = 0;
+                foreach (var t in alternatingTimingsUs) totalUs += t;
+                durationMs = Math.Round(totalUs / 1000.0, 2);
+                count = alternatingTimingsUs.Count;
+            }
+
+            var meta = new CaptureMetadata
+            {
+                FileName = Path.GetFileName(subFilePath),
+                CenterFrequencyMHz = frequencyMHz,
+                SampleRateMHz = 0,
+                SampleCount = count,
+                DurationMs = durationMs,
+                CapturedAtUtc = DateTime.UtcNow,
+                Description = description ?? (!string.IsNullOrEmpty(generatorOptions.PresetId) ? $"Generated {generatorOptions.PresetId} signal ({generatorOptions.CodeInput})" : "Exported sub signal"),
+                GeneratorOptions = generatorOptions
+            };
+
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+            return metaPath;
+        }
+
+        /// <summary>
         /// Exports alternating [OFF_us, ON_us, OFF_us, ON_us...] timings (from Timings.cs or DecodedPacket.ReplayTimingsUs) to a Flipper Zero .sub file.
+        /// Optionally writes a JSON metadata sidecar when generatorOptions is provided.
         /// </summary>
         public static string ExportFlipperSubFileFromAlternating(
             IReadOnlyList<int> alternatingTimingsUs,
@@ -1034,7 +1122,9 @@ namespace RadioSignal.Capture
             string? customName = null,
             string? directory = null,
             bool isFsk = false,
-            double fskDeviationKHz = 0.0)
+            double fskDeviationKHz = 0.0,
+            TcGeneratorMetadata? generatorOptions = null,
+            string? description = null)
         {
             var signedTimings = new List<int>(alternatingTimingsUs.Count * repeats);
             for (int r = 0; r < Math.Max(1, repeats); r++)
@@ -1051,7 +1141,12 @@ namespace RadioSignal.Capture
                 }
             }
 
-            return WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory, isFsk, fskDeviationKHz);
+            string subPath = WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory, isFsk, fskDeviationKHz);
+            if (generatorOptions != null)
+            {
+                SaveSubMetadata(subPath, frequencyMHz, generatorOptions, alternatingTimingsUs, description);
+            }
+            return subPath;
         }
 
         private static string WriteFlipperSubFile(
