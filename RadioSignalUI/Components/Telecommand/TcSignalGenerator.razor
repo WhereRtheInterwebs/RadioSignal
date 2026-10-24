@@ -44,9 +44,14 @@
                     <select class="form-select form-select-sm tc-gen-select"
                             value="@_selectedPresetId"
                             @onchange="OnPresetChanged">
-                        @foreach (var p in SignalGeneratorHelper.Presets)
+                        @foreach (var group in SignalGeneratorHelper.Presets.GroupBy(p => p.Category))
                         {
-                            <option value="@p.Id">@p.DisplayName</option>
+                            <optgroup label="@group.Key">
+                                @foreach (var p in group)
+                                {
+                                    <option value="@p.Id">@p.DisplayName</option>
+                                }
+                            </optgroup>
                         }
                     </select>
                 </div>
@@ -97,12 +102,15 @@
                                 @onchange="OnBaselineSelectChanged"
                                 title="Load known protocol timings into custom matrix">
                             <option value="">Quick Baselines...</option>
-                            <option value="Princeton">Princeton / PT2262 (390/1170 µs)</option>
-                            <option value="EV1527">EV1527 (350/1050 µs)</option>
-                            <option value="Came">CAME (334/667 µs)</option>
-                            <option value="NiceFlo">Nice FLO (700/1400 µs)</option>
-                            <option value="FSK_Manchester">2-FSK Manchester (250 µs)</option>
-                            <option value="FSK_NRZ">2-FSK NRZ (200 µs)</option>
+                            @foreach (var group in SignalGeneratorHelper.Presets.Where(p => p.Id != "Custom").GroupBy(p => p.Category))
+                            {
+                                <optgroup label="@group.Key">
+                                    @foreach (var p in group)
+                                    {
+                                        <option value="@p.Id">@p.DisplayName</option>
+                                    }
+                                </optgroup>
+                            }
                         </select>
                     </div>
 
@@ -294,11 +302,17 @@
                     <i class="bi bi-search me-1"></i>Inspect
                 </button>
 
-                <button type="button" class="btn btn-sm btn-outline-secondary"
+                <button type="button" class="btn btn-sm btn-outline-warning"
                         @onclick="QuickTransmitTestAsync"
-                        title="Transmit signal over RF">
-                    <i class="bi bi-broadcast"></i>
+                        title="Transmit burst over RF via HackRF">
+                    <i class="bi bi-broadcast me-1"></i>TX
                 </button>
+
+                <div class="input-group input-group-sm" style="width: auto;" title="Number of repeat bursts to transmit">
+                    <span class="input-group-text bg-dark border-secondary text-secondary py-0 px-1 font-monospace" style="font-size: 0.72rem;">x</span>
+                    <input type="number" class="form-control form-control-sm bg-dark text-light border-secondary py-0 px-1 font-monospace text-center"
+                           style="width: 44px; font-size: 0.75rem;" min="1" max="100" @bind="_burstRepeats" />
+                </div>
             </div>
         </div>
     }
@@ -416,6 +430,7 @@
 
     private string _selectedPresetId = "Princeton";
     private double _frequencyMHz = 433.92;
+    private int _burstRepeats = 30;
     private bool _isFsk = false;
     private double _fskDeviationKHz = 30.0;
 
@@ -451,16 +466,8 @@
     private bool _showFullCaptureOverview = false;
     private bool _showBitAnnotations = true;
 
-    private string CodePlaceholder => _selectedPresetId switch
-    {
-        "Princeton" => "0xCC24C1",
-        "NiceFlo" => "0xABC",
-        "EV1527" => "0xA5F01D",
-        "FSK_Manchester" => "0xA5C30F",
-        "FSK_NRZ" => "0xDEADBEEF",
-        "Came" => "0xBB8",
-        _ => "0x123456"
-    };
+    private string CodePlaceholder =>
+        SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedPresetId);
 
     private string DefaultFileName
     {
@@ -516,9 +523,11 @@
         }
 
         // Apply initial preset defaults (Princeton)
-        var initPreset = SignalGeneratorHelper.Presets.FirstOrDefault(p => p.Id == _selectedPresetId);
+        var initPreset = SignalGeneratorHelper.FindPreset(_selectedPresetId)
+            ?? SignalGeneratorHelper.FindPreset("Princeton");
         if (initPreset != null)
         {
+            _selectedPresetId = initPreset.Id;
             _bitLength = initPreset.DefaultBitLength;
             _codeInput = initPreset.DefaultCodeHex;
         }
@@ -618,7 +627,7 @@
         string presetId = e.Value?.ToString() ?? "Custom";
         _selectedPresetId = presetId;
 
-        var preset = SignalGeneratorHelper.Presets.FirstOrDefault(p => p.Id == presetId);
+        var preset = SignalGeneratorHelper.FindPreset(presetId);
         if (preset != null && preset.Id != "Custom")
         {
             _frequencyMHz = preset.DefaultFrequencyMHz;
@@ -645,7 +654,7 @@
         string baselineId = e.Value?.ToString() ?? string.Empty;
         if (string.IsNullOrEmpty(baselineId)) return;
 
-        var preset = SignalGeneratorHelper.Presets.FirstOrDefault(p => p.Id.Equals(baselineId, StringComparison.OrdinalIgnoreCase));
+        var preset = SignalGeneratorHelper.FindPreset(baselineId);
         if (preset != null)
         {
             _syncMarkUs = preset.SyncMarkUs;
@@ -735,7 +744,7 @@
         {
             var timings = BuildActiveTimings();
             double freq = _frequencyMHz;
-            int burstRepeats = 5;
+            int burstRepeats = Math.Clamp(_burstRepeats, 1, 100);
             bool ampOn = StudioService.ActiveRemote.EnableAmp;
             double txGain = StudioService.ActiveRemote.DefaultTxPowerDb;
 

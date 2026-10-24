@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using RadioSignal.Protocols;
 using static RadioSignal.Timings;
 
 namespace RadioSignalUI.Services;
@@ -49,17 +51,24 @@ public static class SignalGeneratorHelper
         return fallback;
     }
 
-    public static string GetGeneratorPlaceholder(string protocol) => protocol switch
+    public static string GetGeneratorPlaceholder(string protocol)
     {
-        "Princeton" => "0xCC24C1",
-        "NiceFlo" => "0xABC",
-        "EV1527" => "0xA5F01D",
-        "Acurite606" => "0x3E80771D",
-        "FSK_Manchester" => "0xA5C30F",
-        "FSK_NRZ" => "0xDEADBEEF",
-        "FSK_CAME" => "0xBB8",
-        _ => "0xBB8"
-    };
+        var preset = FindPreset(protocol);
+        if (preset != null)
+            return preset.DefaultCodeHex;
+
+        return protocol switch
+        {
+            "Princeton" => "0xCC24C1",
+            "NiceFlo" => "0xABC",
+            "EV1527" => "0xA5F01D",
+            "Acurite606" => "0x3E80771D",
+            "FSK_Manchester" => "0xA5C30F",
+            "FSK_NRZ" => "0xDEADBEEF",
+            "FSK_CAME" => "0xBB8",
+            _ => "0x123456"
+        };
+    }
 
     public record SignalTimingPreset(
         string Id,
@@ -77,12 +86,144 @@ public static class SignalGeneratorHelper
         int DefaultBitLength,
         string DefaultCodeHex,
         int PilotMarkUs = 0,
-        int PilotSpaceUs = 0
+        int PilotSpaceUs = 0,
+        string Category = "General",
+        bool IsLowFirst = false
     );
 
-    public static readonly SignalTimingPreset[] Presets = new[]
+    public static IReadOnlyList<SignalTimingPreset> Presets => GetAllPresets();
+
+    public static SignalTimingPreset FromProtocolSignature(ProtocolSignature sig)
     {
-        new SignalTimingPreset(
+        int shortUs = Math.Max(50, (int)Math.Round(sig.TeShortUs));
+        int longUs = Math.Max(50, (int)Math.Round(sig.TeLongUs));
+        int syncSpaceUs = sig.Name.Contains("CAME", StringComparison.OrdinalIgnoreCase)
+            ? 15000
+            : (int)Math.Round(shortUs * 31.0);
+        if (syncSpaceUs <= 0) syncSpaceUs = shortUs * 28;
+
+        string category = "Sensors & Home Automation";
+        if (sig.Name.Contains("rc-switch", StringComparison.OrdinalIgnoreCase) ||
+            sig.Name.Contains("HT6P20B", StringComparison.OrdinalIgnoreCase))
+        {
+            category = "rc-switch Relays & Sockets";
+        }
+        else if (sig.Name.Contains("CAME", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Nice", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Princeton", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Linear", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Chamberlain", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Holtek", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("SMC5326", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("PT2240", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("An-Motors", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Alutech", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Marantec", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Hormann", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("FAAC", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("BFT", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("Somfy", StringComparison.OrdinalIgnoreCase) ||
+                 sig.Name.Contains("KeeLoq", StringComparison.OrdinalIgnoreCase))
+        {
+            category = "Gates & Garage Remotes";
+        }
+
+        double defaultFreq = (sig.Name.Contains("Linear", StringComparison.OrdinalIgnoreCase) ||
+                              sig.Name.Contains("Chamberlain", StringComparison.OrdinalIgnoreCase))
+            ? 315.0
+            : 433.92;
+
+        int syncMarkUs;
+        int pilotMarkUs;
+        int pilotSpaceUs = 0;
+        bool isLowFirst;
+        int bit0Mark, bit0Space, bit1Mark, bit1Space;
+
+        if (sig.HasPilotPulseAfterSync)
+        {
+            syncMarkUs = 0;
+            pilotMarkUs = shortUs;
+            isLowFirst = true;
+            syncSpaceUs = sig.Name.Contains("CAME", StringComparison.OrdinalIgnoreCase)
+                ? 15000
+                : Math.Max(12000, (int)sig.SyncMinUs);
+
+            if (sig.LongHighIsOne)
+            {
+                bit0Space = longUs; bit0Mark = shortUs;
+                bit1Space = shortUs; bit1Mark = longUs;
+            }
+            else
+            {
+                bit0Space = shortUs; bit0Mark = longUs;
+                bit1Space = longUs; bit1Mark = shortUs;
+            }
+        }
+        else
+        {
+            syncMarkUs = shortUs;
+            pilotMarkUs = 0;
+            isLowFirst = false;
+
+            if (sig.LongHighIsOne)
+            {
+                bit0Mark = shortUs; bit0Space = longUs;
+                bit1Mark = longUs; bit1Space = shortUs;
+            }
+            else
+            {
+                bit0Mark = longUs; bit0Space = shortUs;
+                bit1Mark = shortUs; bit1Space = longUs;
+            }
+        }
+
+        int defaultBits = sig.ValidBitLengths.Length > 0 ? sig.ValidBitLengths[0] : 24;
+
+        string defaultHex = defaultBits switch
+        {
+            <= 10 => "0x2A1",
+            12 => "0xABC",
+            20 => "0xA5F01",
+            24 => (sig.Name.Contains("Princeton") ? "0xCC24C1" : (sig.Name.Contains("EV1527") ? "0xA5F01D" : "0x123456")),
+            32 => "0xDEADBEEF",
+            36 => "0x123456789",
+            39 => "0x123456789A",
+            40 => "0x123456789A",
+            52 => "0x123456789ABCD",
+            56 => "0x123456789ABCDE",
+            64 => "0x123456789ABCDEF0",
+            66 => "0x123456789ABCDEF01",
+            _ => "0x123456"
+        };
+
+        return new SignalTimingPreset(
+            Id: sig.Name,
+            DisplayName: $"{sig.Name} ({defaultBits}b) [OOK]",
+            DefaultFrequencyMHz: defaultFreq,
+            IsFsk: false,
+            FskDeviationKHz: 0,
+            SyncMarkUs: syncMarkUs,
+            SyncSpaceUs: syncSpaceUs,
+            Bit0MarkUs: bit0Mark,
+            Bit0SpaceUs: bit0Space,
+            Bit1MarkUs: bit1Mark,
+            Bit1SpaceUs: bit1Space,
+            TrailingGapUs: 0,
+            DefaultBitLength: defaultBits,
+            DefaultCodeHex: defaultHex,
+            PilotMarkUs: pilotMarkUs,
+            PilotSpaceUs: pilotSpaceUs,
+            Category: category,
+            IsLowFirst: isLowFirst
+        );
+    }
+
+    public static IReadOnlyList<SignalTimingPreset> GetAllPresets()
+    {
+        var list = new List<SignalTimingPreset>();
+
+        // 1. Digital FSK & Weather
+        list.Add(new SignalTimingPreset(
             Id: "FSK_Manchester",
             DisplayName: "2-FSK Manchester (24-bit) [2-FSK]",
             DefaultFrequencyMHz: 433.92,
@@ -96,9 +237,11 @@ public static class SignalGeneratorHelper
             Bit1SpaceUs: 250,
             TrailingGapUs: 0,
             DefaultBitLength: 24,
-            DefaultCodeHex: "0xA5C30F"
-        ),
-        new SignalTimingPreset(
+            DefaultCodeHex: "0xA5C30F",
+            Category: "Digital FSK & Weather"
+        ));
+
+        list.Add(new SignalTimingPreset(
             Id: "FSK_NRZ",
             DisplayName: "2-FSK NRZ (32-bit) [2-FSK]",
             DefaultFrequencyMHz: 433.92,
@@ -112,27 +255,11 @@ public static class SignalGeneratorHelper
             Bit1SpaceUs: 200,
             TrailingGapUs: 0,
             DefaultBitLength: 32,
-            DefaultCodeHex: "0xDEADBEEF"
-        ),
-        new SignalTimingPreset(
-            Id: "Came",
-            DisplayName: "CAME (12-bit) [OOK]",
-            DefaultFrequencyMHz: 433.92,
-            IsFsk: false,
-            FskDeviationKHz: 0,
-            SyncMarkUs: 0,
-            SyncSpaceUs: 15000,
-            Bit0MarkUs: 334,
-            Bit0SpaceUs: 667,
-            Bit1MarkUs: 664,
-            Bit1SpaceUs: 343,
-            TrailingGapUs: 0,
-            DefaultBitLength: 12,
-            DefaultCodeHex: "0xBB8",
-            PilotMarkUs: 321,
-            PilotSpaceUs: 0
-        ),
-        new SignalTimingPreset(
+            DefaultCodeHex: "0xDEADBEEF",
+            Category: "Digital FSK & Weather"
+        ));
+
+        list.Add(new SignalTimingPreset(
             Id: "Acurite606",
             DisplayName: "AcuRite 606TX (32-bit PPM) [OOK]",
             DefaultFrequencyMHz: 433.92,
@@ -147,64 +274,17 @@ public static class SignalGeneratorHelper
             TrailingGapUs: 8850,
             DefaultBitLength: 32,
             DefaultCodeHex: "0x3E80771D",
-            PilotMarkUs: 0,
-            PilotSpaceUs: 0
-        ),
-        new SignalTimingPreset(
-            Id: "EV1527",
-            DisplayName: "EV1527 (24-bit) [OOK]",
-            DefaultFrequencyMHz: 433.92,
-            IsFsk: false,
-            FskDeviationKHz: 0,
-            SyncMarkUs: 350,
-            SyncSpaceUs: 10850,
-            Bit0MarkUs: 350,
-            Bit0SpaceUs: 1050,
-            Bit1MarkUs: 1050,
-            Bit1SpaceUs: 350,
-            TrailingGapUs: 0,
-            DefaultBitLength: 24,
-            DefaultCodeHex: "0xA5F01D",
-            PilotMarkUs: 0,
-            PilotSpaceUs: 0
-        ),
-        new SignalTimingPreset(
-            Id: "NiceFlo",
-            DisplayName: "Nice FLO (12-bit) [OOK]",
-            DefaultFrequencyMHz: 433.92,
-            IsFsk: false,
-            FskDeviationKHz: 0,
-            SyncMarkUs: 0,
-            SyncSpaceUs: 25200,
-            Bit0MarkUs: 1400,
-            Bit0SpaceUs: 700,
-            Bit1MarkUs: 700,
-            Bit1SpaceUs: 1400,
-            TrailingGapUs: 0,
-            DefaultBitLength: 12,
-            DefaultCodeHex: "0xABC",
-            PilotMarkUs: 700,
-            PilotSpaceUs: 0
-        ),
-        new SignalTimingPreset(
-            Id: "Princeton",
-            DisplayName: "Princeton / PT2262 (24-bit) [OOK]",
-            DefaultFrequencyMHz: 433.92,
-            IsFsk: false,
-            FskDeviationKHz: 0,
-            SyncMarkUs: 400,
-            SyncSpaceUs: 12400,
-            Bit0MarkUs: 390,
-            Bit0SpaceUs: 1170,
-            Bit1MarkUs: 1170,
-            Bit1SpaceUs: 390,
-            TrailingGapUs: 0,
-            DefaultBitLength: 24,
-            DefaultCodeHex: "0xCC24C1",
-            PilotMarkUs: 0,
-            PilotSpaceUs: 0
-        ),
-        new SignalTimingPreset(
+            Category: "Digital FSK & Weather"
+        ));
+
+        // 2. Dynamic Presets from Ingested Signatures
+        foreach (var sig in ProtocolDecoderEngine.KnownSignatures)
+        {
+            list.Add(FromProtocolSignature(sig));
+        }
+
+        // 3. Custom Raw PWM Matrix
+        list.Add(new SignalTimingPreset(
             Id: "Custom",
             DisplayName: "Custom (Raw Bit Timings / PWM)",
             DefaultFrequencyMHz: 433.92,
@@ -219,10 +299,38 @@ public static class SignalGeneratorHelper
             TrailingGapUs: 0,
             DefaultBitLength: 24,
             DefaultCodeHex: "0x123456",
-            PilotMarkUs: 0,
-            PilotSpaceUs: 0
-        )
-    };
+            Category: "Custom"
+        ));
+
+        return list;
+    }
+
+    public static SignalTimingPreset? FindPreset(string protocol)
+    {
+        if (string.IsNullOrWhiteSpace(protocol))
+            return null;
+
+        var all = Presets;
+
+        // Exact ID or DisplayName match
+        var match = all.FirstOrDefault(p =>
+            string.Equals(p.Id, protocol, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.DisplayName, protocol, StringComparison.OrdinalIgnoreCase));
+        if (match != null) return match;
+
+        // Common shorthand/legacy aliases
+        if (protocol.Equals("Princeton", StringComparison.OrdinalIgnoreCase))
+            return all.FirstOrDefault(p => p.Id.StartsWith("Princeton", StringComparison.OrdinalIgnoreCase));
+        if (protocol.Equals("NiceFlo", StringComparison.OrdinalIgnoreCase))
+            return all.FirstOrDefault(p => p.Id.StartsWith("Nice FLO", StringComparison.OrdinalIgnoreCase));
+        if (protocol.Equals("Came", StringComparison.OrdinalIgnoreCase))
+            return all.FirstOrDefault(p => p.Id.Equals("CAME", StringComparison.OrdinalIgnoreCase));
+        if (protocol.Equals("EV1527", StringComparison.OrdinalIgnoreCase))
+            return all.FirstOrDefault(p => p.Id.Equals("EV1527", StringComparison.OrdinalIgnoreCase));
+
+        // Prefix match
+        return all.FirstOrDefault(p => p.Id.StartsWith(protocol, StringComparison.OrdinalIgnoreCase));
+    }
 
     public static string ConvertToBitString(string codeInput, string format, int? bitLength = null)
     {
@@ -268,12 +376,44 @@ public static class SignalGeneratorHelper
         int preambleMarkUs = 0,
         int preambleSpaceUs = 0,
         int pilotMarkUs = 0,
-        int pilotSpaceUs = 0)
+        int pilotSpaceUs = 0,
+        bool isLowFirst = false)
     {
         var timings = new List<int>();
 
         // Alternating convention: [OFF, ON, OFF, ON...]
-        // If there's an initial pre-sync space without sync mark or preamble:
+        if (isLowFirst)
+        {
+            // Framing style for pilot pulse after sync (CAME, Nice FLO, Holtek):
+            // 1. Initial Sync LOW gap
+            timings.Add(Math.Max(5000, syncSpaceUs));
+            // 2. Pilot HIGH pulse
+            timings.Add(Math.Max(50, pilotMarkUs));
+
+            // 3. Bits: (LOW, HIGH) pairs
+            for (int i = 0; i < bitString.Length; i++)
+            {
+                char bit = bitString[i];
+                int space = (bit == '1') ? bit1SpaceUs : bit0SpaceUs;
+                int mark = (bit == '1') ? bit1MarkUs : bit0MarkUs;
+
+                if (i == bitString.Length - 1 && trailingGapUs > 0)
+                {
+                    timings.Add(space);
+                    timings.Add(mark);
+                    timings.Add(trailingGapUs);
+                    return timings.ToArray();
+                }
+
+                timings.Add(space);
+                timings.Add(mark);
+            }
+
+            return timings.ToArray();
+        }
+
+        // Standard high-first PWM framing:
+        // Initial OFF
         if (syncMarkUs <= 0 && syncSpaceUs > 0 && preambleRepeats <= 0)
         {
             timings.Add(syncSpaceUs);
@@ -301,7 +441,6 @@ public static class SignalGeneratorHelper
         }
         else if (syncSpaceUs > 0 && timings.Count > 1)
         {
-            // Sync space after preamble
             timings.Add(syncSpaceUs);
         }
 
@@ -312,7 +451,7 @@ public static class SignalGeneratorHelper
             timings.Add(Math.Max(0, pilotSpaceUs));
         }
 
-        // 4. Bits
+        // 4. Bits: (HIGH, LOW) pairs
         for (int i = 0; i < bitString.Length; i++)
         {
             char bit = bitString[i];
@@ -333,62 +472,75 @@ public static class SignalGeneratorHelper
 
     public static (int[] Timings, string Label, ulong Code, bool IsFsk) PrepareSignal(string protocol, string codeInput)
     {
-        ulong defaultCode = protocol switch
+        // 1. Specialized protocols
+        if (string.Equals(protocol, "Acurite606", StringComparison.OrdinalIgnoreCase))
         {
-            "Princeton" => 0xCC24C1UL,
-            "NiceFlo" => 0xABCUL,
-            "EV1527" => 0xA5F01DUL,
-            "Acurite606" => 0x3E80771DUL,
-            "FSK_Manchester" => 0xA5C30FUL,
-            "FSK_NRZ" => 0xDEADBEEFUL,
-            "FSK_CAME" => 0xBB8UL,
-            _ => 0xBB8UL
-        };
-
-        ulong maxVal = protocol switch
+            ulong code = ParseHexOrUlong(codeInput, 0x3E80771DUL);
+            return (GenerateAcurite606RawTimings(code).ToArray(), $"AcuRite 606TX 0x{code:X8}", code, false);
+        }
+        if (string.Equals(protocol, "FSK_Manchester", StringComparison.OrdinalIgnoreCase))
         {
-            "FSK_NRZ" or "Acurite606" => 0xFFFFFFFFUL,
-            "Princeton" or "EV1527" or "FSK_Manchester" => 0xFFFFFFUL,
-            _ => 0xFFFUL
-        };
-
-        int hexDigits = protocol switch
+            ulong code = ParseHexOrUlong(codeInput, 0xA5C30FUL);
+            return (GenerateManchesterTimings(code, 24, 250).ToArray(), $"2-FSK Manchester 0x{code:X6}", code, true);
+        }
+        if (string.Equals(protocol, "FSK_NRZ", StringComparison.OrdinalIgnoreCase))
         {
-            "FSK_NRZ" or "Acurite606" => 8,
-            "Princeton" or "EV1527" or "FSK_Manchester" => 6,
-            _ => 3
-        };
-
-        ulong code = ParseHexOrUlong(codeInput, defaultCode);
-        if (code > maxVal) code = maxVal;
-
-        bool isFsk = protocol.StartsWith("FSK_", StringComparison.OrdinalIgnoreCase);
-
-        int[] timings = protocol switch
+            ulong code = ParseHexOrUlong(codeInput, 0xDEADBEEFUL);
+            return (GenerateFskNrzPacketTimings(code, 32, 200).ToArray(), $"2-FSK NRZ 0x{code:X8}", code, true);
+        }
+        if (string.Equals(protocol, "FSK_CAME", StringComparison.OrdinalIgnoreCase))
         {
-            "Princeton" => GeneratePrincetonTimings((int)code).ToArray(),
-            "NiceFlo" => GenerateNiceFloTimings((int)code, 12).ToArray(),
-            "EV1527" => GenerateEv1527Timings((int)code).ToArray(),
-            "Acurite606" => GenerateAcurite606RawTimings(code).ToArray(),
-            "FSK_Manchester" => GenerateManchesterTimings(code, 24, 250).ToArray(),
-            "FSK_NRZ" => GenerateFskNrzPacketTimings(code, 32, 200).ToArray(),
-            "FSK_CAME" => GenerateCameTimings((int)code).ToArray(),
-            _ => GenerateCameTimings((int)code).ToArray()
-        };
+            ulong code = ParseHexOrUlong(codeInput, 0xBB8UL);
+            return (GenerateCameTimings((int)code).ToArray(), $"2-FSK CAME 0x{code:X3}", code, true);
+        }
 
-        string protoName = protocol switch
+        // Direct Level1 proven timings for core remotes
+        if (string.Equals(protocol, "CAME", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(protocol, "CAME (12b) [OOK]", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(protocol, "CAME 12bit", StringComparison.OrdinalIgnoreCase))
         {
-            "Princeton" => "Princeton",
-            "NiceFlo" => "Nice FLO",
-            "EV1527" => "EV1527",
-            "Acurite606" => "AcuRite 606TX",
-            "FSK_Manchester" => "2-FSK Manchester",
-            "FSK_NRZ" => "2-FSK NRZ",
-            "FSK_CAME" => "2-FSK CAME",
-            _ => "CAME"
-        };
+            ulong code = ParseHexOrUlong(codeInput, 0xBB8UL);
+            return (GenerateCameTimings((int)code).ToArray(), $"CAME 0x{code:X3}", code, false);
+        }
+        if (string.Equals(protocol, "Princeton", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(protocol, "Princeton (24b) [OOK]", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(protocol, "Princeton (PT2262)", StringComparison.OrdinalIgnoreCase))
+        {
+            ulong code = ParseHexOrUlong(codeInput, 0xCC24C1UL);
+            return (GeneratePrincetonTimings((int)code).ToArray(), $"Princeton 0x{code:X6}", code, false);
+        }
 
-        string protocolLabel = $"{protoName} 0x{code.ToString($"X{hexDigits}")}";
-        return (timings, protocolLabel, code, isFsk);
+        // 2. Ingested & Preset Protocols
+        var preset = FindPreset(protocol);
+        if (preset != null && preset.Id != "Custom")
+        {
+            int bitLength = preset.DefaultBitLength;
+            string bitStr = ConvertToBitString(codeInput, "HEX", bitLength);
+            ulong code = 0;
+            try { code = Convert.ToUInt64(bitStr, 2); } catch { }
+
+            int[] timings = GenerateCustomTimings(
+                bitStr,
+                preset.SyncMarkUs,
+                preset.SyncSpaceUs,
+                preset.Bit0MarkUs,
+                preset.Bit0SpaceUs,
+                preset.Bit1MarkUs,
+                preset.Bit1SpaceUs,
+                preset.TrailingGapUs,
+                pilotMarkUs: preset.PilotMarkUs,
+                pilotSpaceUs: preset.PilotSpaceUs,
+                isLowFirst: preset.IsLowFirst);
+
+            int hexDigits = Math.Max(1, (bitLength + 3) / 4);
+            string hexVal = (code > 0 || bitStr.Length <= 64) ? code.ToString($"X{hexDigits}") : codeInput.Replace("0x", "");
+            string label = $"{preset.Id} 0x{hexVal}";
+            return (timings, label, code, preset.IsFsk);
+        }
+
+        // 3. Fallback to CAME
+        ulong fallbackCode = ParseHexOrUlong(codeInput, 0xBB8UL);
+        return (GenerateCameTimings((int)fallbackCode).ToArray(), $"CAME 0x{fallbackCode:X3}", fallbackCode, false);
     }
 }
+
