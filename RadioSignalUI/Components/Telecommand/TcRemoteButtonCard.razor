@@ -8,13 +8,16 @@
     bool isSelected = StudioService.SelectedButton == Button;
     bool isTransmitting = StudioService.TransmittingButtonId == Button.Id;
     bool hasMissingFile = Button.HasMissingCapture;
+    bool isBeingResized = StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeButton && StudioService.ActiveDragPayload?.SourceButton?.Id == Button.Id;
+    bool isBeingMoved = StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasButton && StudioService.ActiveDragPayload?.SourceButton?.Id == Button.Id;
 }
 
-<div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "") @(hasMissingFile ? "tc-card-missing-file" : "")"
+<div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "") @(hasMissingFile ? "tc-card-missing-file" : "") @(isBeingResized ? "tc-card-resizing" : "") @(isBeingMoved ? "tc-card-moving" : "")"
      style="--btn-accent: @Button.ColorAccent;"
-     draggable="true"
+     draggable="@(!isTransmitting ? "true" : "false")"
      @ondragstart="HandleDragStart"
      @ondragstart:stopPropagation="true"
+     @ondragend="HandleDragEnd"
      @onclick="() => StudioService.SelectButton(Button)"
      @ondrop="HandleDrop"
      @ondrop:stopPropagation="true"
@@ -182,6 +185,15 @@
             </button>
         }
     </div>
+
+    <!-- Resize corner handle -->
+    <div class="tc-card-resize-handle"
+         title="Drag corner to fit grid"
+         draggable="true"
+         @ondragstart="HandleResizeDragStart"
+         @ondragstart:stopPropagation="true"
+         @ondragend="HandleResizeDragEnd">
+    </div>
 </div>
 
 @code {
@@ -197,6 +209,28 @@
     }
 
     private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
+    private void HandleResizeDragStart()
+    {
+        StudioService.ActiveDragPayload = new DragTransferPayload
+        {
+            ItemType = DragItemType.ResizeButton,
+            Title = Button.Label,
+            SourceIndex = Index,
+            SourceGroupId = GroupId,
+            SourceButton = Button
+        };
+        StudioService.NotifyRemoteChanged();
+    }
+
+    private void HandleResizeDragEnd()
+    {
+        if (StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeButton)
+        {
+            StudioService.ActiveDragPayload = null;
+            StudioService.NotifyRemoteChanged();
+        }
+    }
 
     private void HandleDragStart()
     {
@@ -215,6 +249,15 @@
             SourceButton = Button,
             SourceGroup = srcGrp
         };
+    }
+
+    private void HandleDragEnd()
+    {
+        if (StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasButton)
+        {
+            StudioService.ActiveDragPayload = null;
+            StudioService.NotifyRemoteChanged();
+        }
     }
 
     private void HandleDragOver() { }

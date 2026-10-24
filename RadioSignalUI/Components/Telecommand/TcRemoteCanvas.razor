@@ -10,15 +10,32 @@
 
     <!-- Canvas Control Bar -->
     <div class="tc-canvas-toolbar">
+        <!-- Left: Remote Name and Button Count -->
         <div class="d-flex align-items-center gap-2">
             <i class="bi bi-controller text-info fs-5"></i>
-            <input type="text" class="form-control form-control-sm tc-remote-name-input"
-                   @bind="StudioService.ActiveRemote.Name"
-                   placeholder="Remote Name..." />
+            @if (_isEditingRemoteName)
+            {
+                <input @ref="_remoteNameInputRef"
+                       type="text"
+                       class="form-control form-control-sm tc-remote-name-input tc-title-editing"
+                       @bind="StudioService.ActiveRemote.Name"
+                       @bind:event="oninput"
+                       placeholder="Remote Name..."
+                       @onblur="StopEditingRemoteName"
+                       @onkeydown="HandleRemoteNameKeyDown" />
+            }
+            else
+            {
+                <span class="tc-remote-name-label"
+                      title="Click to edit remote name"
+                      @onclick="StartEditingRemoteName">
+                    @(string.IsNullOrWhiteSpace(StudioService.ActiveRemote.Name) ? "Remote Name..." : StudioService.ActiveRemote.Name)
+                </span>
+            }
             <span class="badge bg-secondary">@(StudioService.TotalButtonCount) Buttons</span>
         </div>
 
-        <!-- Remote Frequency & Fallback/Override Mode Toggle -->
+        <!-- Center: Remote Frequency & Fallback/Override Mode Toggle -->
         <div class="d-flex align-items-center gap-2 tc-canvas-freq-box">
             <span class="tc-freq-label"
                   title="@(StudioService.ActiveRemote.OverrideFrequency ? "Remote Override Frequency: Forces all buttons to transmit at this frequency" : "Remote Fallback Frequency: Used when an action has no captured frequency")">
@@ -40,22 +57,61 @@
             </button>
         </div>
 
+        <!-- Right: Columns config, Guides toggle, and Clear button -->
+        <div class="d-flex align-items-center gap-2 tc-canvas-toolbar-right">
+            <div class="d-flex align-items-center gap-1">
+                <span class="tc-freq-label" title="Canvas grid column density">
+                    <i class="bi bi-grid-3x3 text-info me-1"></i>Cols:
+                </span>
+                <div class="tc-stepper-box" title="Canvas columns (1 to 12)">
+                    <button type="button"
+                            class="tc-stepper-btn"
+                            @onclick="DecrementCanvasColumns"
+                            disabled="@(StudioService.ActiveRemote.CanvasColumns <= 1)"
+                            title="Decrease columns">
+                        <i class="bi bi-dash"></i>
+                    </button>
+                    <span class="tc-stepper-text">
+                        @(StudioService.ActiveRemote.CanvasColumns)
+                    </span>
+                    <button type="button"
+                            class="tc-stepper-btn"
+                            @onclick="IncrementCanvasColumns"
+                            disabled="@(StudioService.ActiveRemote.CanvasColumns >= 12)"
+                            title="Increase columns">
+                        <i class="bi bi-plus"></i>
+                    </button>
+                </div>
+            </div>
 
-        <div class="d-flex align-items-center gap-2">
-            <button class="btn btn-sm btn-outline-secondary" @onclick="ClearRemoteButtons" title="Clear all buttons on canvas">
+            <button type="button" class="btn btn-sm @(StudioService.ActiveRemote.ShowGridGuides ? "btn-info text-dark fw-bold" : "btn-outline-secondary") tc-toolbar-btn"
+                    @onclick="ToggleGridGuides"
+                    title="@(StudioService.ActiveRemote.ShowGridGuides ? "Grid Guides ON: Empty slots visible" : "Grid Guides OFF: Solid canvas background")">
+                <i class="bi @(StudioService.ActiveRemote.ShowGridGuides ? "bi-grid-fill" : "bi-grid") me-1"></i>Guides
+            </button>
+
+            <button class="btn btn-sm btn-outline-secondary" @onclick="PromptClearConfirmation" title="Clear all buttons on canvas">
                 <i class="bi bi-trash me-1"></i>Clear
             </button>
         </div>
     </div>
 
-    <!-- Interactive Buttons & Groups Stage -->
+    <!-- Interactive Grid Canvas Stage -->
     <div class="tc-canvas-stage">
-        @if (StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0)
+        @{
+            int cols = Math.Clamp(StudioService.ActiveRemote.CanvasColumns, 1, 12);
+            int maxRow = 1;
+            foreach (var b in StudioService.ActiveRemote.Buttons) maxRow = Math.Max(maxRow, b.GridY + b.Height - 1);
+            foreach (var g in StudioService.ActiveRemote.Groups) maxRow = Math.Max(maxRow, g.GridY + g.Height - 1);
+            int totalRows = Math.Max(3, maxRow + 2);
+        }
+
+        @if (StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0 && !StudioService.ActiveRemote.ShowGridGuides)
         {
             <div class="tc-canvas-dropzone">
-                <i class="bi bi-cloud-arrow-down fs-1 text-muted"></i>
+                <i class="bi bi-grid-3x3 fs-1 text-muted"></i>
                 <h5>Your Remote Canvas is Empty</h5>
-                <p class="text-muted">Drag a <strong>Button Group</strong> or <strong>Standard Button</strong> from the toolbox on the left, or pick a preset above.</p>
+                <p class="text-muted">Drag a <strong>Button Group</strong> or <strong>Standard Button</strong> from the toolbox on the left to any slot, or enable Grid Guides above.</p>
                 <div class="d-flex gap-2 mt-2">
                     <button class="btn btn-sm btn-outline-info" @onclick="AddNewGroupManual">
                         <i class="bi bi-collection me-1"></i>Create Button Group
@@ -63,48 +119,119 @@
                     <button class="btn btn-sm btn-outline-info" @onclick="AddNewButtonManual">
                         <i class="bi bi-plus-circle me-1"></i>Create First Button
                     </button>
+                    <button class="btn btn-sm btn-info text-dark fw-bold" @onclick="ToggleGridGuides">
+                        <i class="bi bi-grid-3x3 me-1"></i>Show Grid Slots
+                    </button>
                 </div>
             </div>
         }
         else
         {
-            <!-- Render Button Groups -->
-            @for (int g = 0; g < StudioService.ActiveRemote.Groups.Count; g++)
-            {
-                int groupIndex = g;
-                var group = StudioService.ActiveRemote.Groups[groupIndex];
-                <TcButtonGroup Group="@group"
-                               GroupIndex="@groupIndex"
-                               OnTransmit="@OnTransmit" />
-            }
+            <div class="tc-canvas-grid @(StudioService.ActiveRemote.ShowGridGuides ? "tc-grid-show-guides" : "")"
+                 style="--canvas-cols: @cols; grid-template-columns: repeat(@cols, minmax(0, 1fr));">
 
-            <!-- Render Standalone Buttons (if any) -->
-            @if (StudioService.ActiveRemote.Buttons.Count > 0)
-            {
-                @if (StudioService.ActiveRemote.Groups.Count > 0)
+                <!-- Render Unoccupied Grid Slots (Only visible when guides are enabled) -->
+                @{
+                    bool isDragForbidden = IsCanvasDragForbidden();
+                }
+                @for (int r = 1; r <= totalRows; r++)
                 {
-                    <div class="tc-standalone-header">
-                        <h6><i class="bi bi-grid me-1 text-info"></i>Standalone Buttons</h6>
-                        <span class="badge bg-dark border border-secondary text-muted">@(StudioService.ActiveRemote.Buttons.Count)</span>
+                    for (int c = 1; c <= cols; c++)
+                    {
+                        int slotX = c;
+                        int slotY = r;
+                        if (!IsCanvasCellOccupied(slotX, slotY))
+                        {
+                            bool isHovered = IsCanvasSlotHighlighted(slotX, slotY);
+                            bool isSlotForbidden = isHovered && isDragForbidden;
+                            <div class="tc-grid-slot @(isHovered ? (isSlotForbidden ? "tc-slot-forbidden" : "tc-slot-hover") : "")"
+                                 style="grid-column: @slotX; grid-row: @slotY;"
+                                 @ondragover="() => HandleSlotDragOver(slotX, slotY)"
+                                 @ondragover:preventDefault="true"
+                                 @ondragleave="() => HandleSlotDragLeave(slotX, slotY)"
+                                 @ondrop="() => HandleDropOnSlot(slotX, slotY)"
+                                 @ondrop:stopPropagation="true"
+                                 title="@(isSlotForbidden ? "Cannot place group over another group" : "Drop button or group here")">
+                                <div class="tc-slot-inner">
+                                    <i class="bi @(isSlotForbidden ? "bi-slash-circle text-danger" : "bi-plus-lg") tc-slot-plus"></i>
+                                </div>
+                            </div>
+                        }
+                    }
+                }
+
+                <!-- Render Button Groups Placed on Canvas Grid -->
+                @for (int g = 0; g < StudioService.ActiveRemote.Groups.Count; g++)
+                {
+                    int groupIndex = g;
+                    var group = StudioService.ActiveRemote.Groups[groupIndex];
+                    bool isThisGroupResizing = StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeGroup && StudioService.ActiveDragPayload?.SourceGroup?.Id == group.Id;
+                    bool isThisGroupMoving = StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasGroup && StudioService.ActiveDragPayload?.SourceGroup?.Id == group.Id;
+                    bool isThisGroupIntersected = _dragOverSlotX.HasValue && _dragOverSlotY.HasValue
+                                                  && StudioService.IsGroupIntersectedByProposedDrag(group, _dragOverSlotX.Value, _dragOverSlotY.Value);
+                    <div @key="group.Id" class="tc-grid-group-wrapper @(isThisGroupResizing ? "tc-group-resizing" : "") @(isThisGroupMoving ? "tc-group-moving" : "")"
+                         style="grid-column: @group.GridX / span @group.Width; grid-row: @group.GridY / span @group.Height;">
+                        <TcButtonGroup @key="group.Id"
+                                       Group="@group"
+                                       GroupIndex="@groupIndex"
+                                       IsIntersectedByDrag="@isThisGroupIntersected"
+                                       OnTransmit="@OnTransmit" />
                     </div>
                 }
-                <div class="tc-buttons-grid">
-                    @for (int b = 0; b < StudioService.ActiveRemote.Buttons.Count; b++)
-                    {
-                        var btn = StudioService.ActiveRemote.Buttons[b];
-                        <TcRemoteButtonCard Button="@btn"
-                                            Index="@b"
+
+                <!-- Render Standalone Buttons Placed on Canvas Grid -->
+                @for (int b = 0; b < StudioService.ActiveRemote.Buttons.Count; b++)
+                {
+                    int btnIndex = b;
+                    var btn = StudioService.ActiveRemote.Buttons[btnIndex];
+                    bool isThisBtnResizing = StudioService.ActiveDragPayload?.ItemType == DragItemType.ResizeButton && StudioService.ActiveDragPayload?.SourceButton?.Id == btn.Id;
+                    bool isThisBtnMoving = StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasButton && StudioService.ActiveDragPayload?.SourceButton?.Id == btn.Id;
+                    <div @key="btn.Id" class="tc-grid-button-wrapper @(isThisBtnResizing ? "tc-button-resizing" : "") @(isThisBtnMoving ? "tc-button-moving" : "")"
+                         style="grid-column: @btn.GridX / span @btn.Width; grid-row: @btn.GridY / span @btn.Height;">
+                        <TcRemoteButtonCard @key="btn.Id"
+                                            Button="@btn"
+                                            Index="@btnIndex"
                                             GroupId="@((string?)null)"
                                             OnTransmit="@OnTransmit" />
-                    }
-                </div>
-            }
+                    </div>
+                }
+            </div>
         }
     </div>
+
+    <!-- Clear Remote Confirmation Modal -->
+    @if (_showClearModal)
+    {
+        <div class="tc-modal-backdrop" @onclick="CancelClear"></div>
+        <div class="tc-confirm-modal" role="dialog" aria-modal="true">
+            <div class="tc-confirm-modal-header">
+                <h6 class="tc-confirm-modal-title mb-0">
+                    <i class="bi bi-exclamation-triangle-fill text-danger me-2"></i>Clear Remote Canvas?
+                </h6>
+                <button type="button" class="btn btn-link btn-sm p-0 text-muted" @onclick="CancelClear">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            </div>
+            <div class="tc-confirm-modal-body">
+                <p class="mb-1 text-light">Are you sure you want to clear all buttons and button groups from <strong>@StudioService.ActiveRemote.Name</strong>?</p>
+                <small class="text-muted">This action will remove all @(StudioService.TotalButtonCount) buttons and cannot be undone.</small>
+            </div>
+            <div class="tc-confirm-modal-footer">
+                <button type="button" class="btn btn-sm btn-outline-secondary px-3" @onclick="CancelClear">Cancel</button>
+                <button type="button" class="btn btn-sm btn-danger px-3" @onclick="ConfirmClear">
+                    <i class="bi bi-trash me-1"></i>Clear Canvas
+                </button>
+            </div>
+        </div>
+    }
 </div>
 
 @code {
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+
+    private int? _dragOverSlotX;
+    private int? _dragOverSlotY;
+    private bool _showClearModal = false;
 
     protected override void OnInitialized()
     {
@@ -118,6 +245,61 @@
     {
         StudioService.ActiveRemote.OverrideFrequency = !StudioService.ActiveRemote.OverrideFrequency;
         StudioService.NotifyRemoteChanged();
+    }
+
+    private void ToggleGridGuides()
+    {
+        StudioService.ToggleGridGuides();
+    }
+
+    private bool _isEditingRemoteName = false;
+    private ElementReference _remoteNameInputRef;
+
+    private async Task StartEditingRemoteName()
+    {
+        _isEditingRemoteName = true;
+        await Task.Yield();
+        try
+        {
+            await _remoteNameInputRef.FocusAsync();
+        }
+        catch { }
+    }
+
+    private void StopEditingRemoteName()
+    {
+        _isEditingRemoteName = false;
+        if (string.IsNullOrWhiteSpace(StudioService.ActiveRemote.Name))
+        {
+            StudioService.ActiveRemote.Name = "Virtual Remote";
+        }
+        StudioService.NotifyRemoteChanged();
+    }
+
+    private void HandleRemoteNameKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" || e.Key == "Escape")
+        {
+            StopEditingRemoteName();
+        }
+    }
+
+    private void DecrementCanvasColumns()
+    {
+        StudioService.SetCanvasColumns(StudioService.ActiveRemote.CanvasColumns - 1);
+    }
+
+    private void IncrementCanvasColumns()
+    {
+        StudioService.SetCanvasColumns(StudioService.ActiveRemote.CanvasColumns + 1);
+    }
+
+    private void HandleCanvasColumnsChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int cols))
+        {
+            StudioService.SetCanvasColumns(cols);
+        }
     }
 
     private void HandleRemoteFrequencyInput(ChangeEventArgs e)
@@ -142,33 +324,166 @@
 
     private void HandleDropOnCanvas()
     {
+        _dragOverSlotX = null;
+        _dragOverSlotY = null;
         StudioService.DropOnCanvas();
+    }
+
+    private void HandleSlotDragOver(int x, int y)
+    {
+        _dragOverSlotX = x;
+        _dragOverSlotY = y;
+    }
+
+    private void HandleSlotDragLeave(int x, int y)
+    {
+        if (_dragOverSlotX == x && _dragOverSlotY == y)
+        {
+            _dragOverSlotX = null;
+            _dragOverSlotY = null;
+        }
+    }
+
+    private void HandleDropOnSlot(int x, int y)
+    {
+        _dragOverSlotX = null;
+        _dragOverSlotY = null;
+
+        if (StudioService.IsActiveDragIntersectingGroup(x, y))
+        {
+            StudioService.ShowToast("Cannot place button group over another group.");
+            StudioService.ActiveDragPayload = null;
+            StudioService.NotifyRemoteChanged();
+            return;
+        }
+
+        StudioService.DropOnCanvasSlot(x, y);
+    }
+
+    private bool IsCanvasDragForbidden()
+    {
+        if (!_dragOverSlotX.HasValue || !_dragOverSlotY.HasValue) return false;
+        return StudioService.IsActiveDragIntersectingGroup(_dragOverSlotX.Value, _dragOverSlotY.Value);
+    }
+
+    private (int Width, int Height) GetActiveDragDimensions()
+    {
+        var payload = StudioService.ActiveDragPayload;
+        if (payload == null) return (1, 1);
+        if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+            return (Math.Max(1, payload.SourceButton.Width), Math.Max(1, payload.SourceButton.Height));
+        if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
+            return (Math.Max(1, payload.SourceGroup.Width), Math.Max(1, payload.SourceGroup.Height));
+        if (payload.ItemType == DragItemType.ButtonGroupPrimitive)
+            return (Math.Min(4, StudioService.ActiveRemote.CanvasColumns), 1);
+        return (1, 1);
+    }
+
+    private bool IsCanvasSlotHighlighted(int c, int r)
+    {
+        if (!_dragOverSlotX.HasValue || !_dragOverSlotY.HasValue) return false;
+        var payload = StudioService.ActiveDragPayload;
+
+        if (payload?.ItemType == DragItemType.ResizeButton && payload.SourceButton != null && string.IsNullOrEmpty(payload.SourceGroupId))
+        {
+            int startX = payload.SourceButton.GridX;
+            int startY = payload.SourceButton.GridY;
+            int endX = Math.Max(startX, _dragOverSlotX.Value);
+            int endY = Math.Max(startY, _dragOverSlotY.Value);
+            return c >= startX && c <= endX && r >= startY && r <= endY;
+        }
+
+        if (payload?.ItemType == DragItemType.ResizeGroup && payload.SourceGroup != null)
+        {
+            int startX = payload.SourceGroup.GridX;
+            int startY = payload.SourceGroup.GridY;
+            int endX = Math.Max(startX, _dragOverSlotX.Value);
+            int endY = Math.Max(startY, _dragOverSlotY.Value);
+            return c >= startX && c <= endX && r >= startY && r <= endY;
+        }
+
+        var (w, h) = GetActiveDragDimensions();
+        int originX = _dragOverSlotX.Value;
+        if (payload?.ItemType == DragItemType.CanvasGroup || payload?.ItemType == DragItemType.ButtonGroupPrimitive)
+        {
+            originX = Math.Min(originX, Math.Max(1, StudioService.ActiveRemote.CanvasColumns - w + 1));
+        }
+        int originY = _dragOverSlotY.Value;
+        return c >= originX && c < originX + w && r >= originY && r < originY + h;
+    }
+
+    private bool IsCanvasCellOccupied(int x, int y)
+    {
+        var payload = StudioService.ActiveDragPayload;
+        foreach (var g in StudioService.ActiveRemote.Groups)
+        {
+            if (payload?.ItemType == DragItemType.ResizeGroup && payload.SourceGroup?.Id == g.Id)
+                continue;
+            if (payload?.ItemType == DragItemType.CanvasGroup && payload.SourceGroup?.Id == g.Id)
+                continue;
+
+            if (x >= g.GridX && x < g.GridX + g.Width && y >= g.GridY && y < g.GridY + g.Height)
+                return true;
+        }
+        foreach (var b in StudioService.ActiveRemote.Buttons)
+        {
+            if (payload?.ItemType == DragItemType.ResizeButton && payload.SourceButton?.Id == b.Id)
+                continue;
+            if (payload?.ItemType == DragItemType.CanvasButton && payload.SourceButton?.Id == b.Id)
+                continue;
+
+            if (x >= b.GridX && x < b.GridX + b.Width && y >= b.GridY && y < b.GridY + b.Height)
+                return true;
+        }
+        return false;
     }
 
     private void AddNewButtonManual()
     {
+        var (x, y) = StudioService.FindNextAvailableCanvasSlot();
         var btn = new VirtualRemoteButton
         {
             Label = $"Button {StudioService.TotalButtonCount + 1}",
-            ColorAccent = "#38bdf8"
+            ColorAccent = "#38bdf8",
+            GridX = x,
+            GridY = y,
+            Width = 1,
+            Height = 1
         };
         StudioService.AddButtonToActiveRemote(btn);
-        StudioService.ShowToast($"Added {btn.Label}.");
+        StudioService.ShowToast($"Added {btn.Label} at ({x}, {y}).");
     }
 
     private void AddNewGroupManual()
     {
+        var (x, y) = StudioService.FindNextAvailableCanvasSlot(4, 1);
         var group = new VirtualRemoteGroup
         {
             Name = $"Button Group {StudioService.ActiveRemote.Groups.Count + 1}",
-            ColorAccent = "#38bdf8"
+            ColorAccent = "#38bdf8",
+            GridX = x,
+            GridY = y,
+            Width = Math.Min(4, StudioService.ActiveRemote.CanvasColumns),
+            Height = 1,
+            Columns = 4
         };
         StudioService.AddGroupToActiveRemote(group);
-        StudioService.ShowToast($"Added {group.Name}.");
+        StudioService.ShowToast($"Added {group.Name} at ({x}, {y}).");
     }
 
-    private void ClearRemoteButtons()
+    private void PromptClearConfirmation()
     {
+        _showClearModal = true;
+    }
+
+    private void CancelClear()
+    {
+        _showClearModal = false;
+    }
+
+    private void ConfirmClear()
+    {
+        _showClearModal = false;
         StudioService.ClearRemoteButtons();
     }
 

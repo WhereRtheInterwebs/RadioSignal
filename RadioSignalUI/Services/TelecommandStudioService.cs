@@ -179,6 +179,7 @@ public class TelecommandStudioService
         _radio = radio;
         _toast = toast;
         ActiveRemote = CreateCeilingFanPreset();
+        EnsureGridLayout(ActiveRemote);
         ValidateRemoteCaptureFiles(ActiveRemote);
         SelectedButton = GetAllButtons().FirstOrDefault();
     }
@@ -493,27 +494,167 @@ public class TelecommandStudioService
     public void DropOnCanvas()
     {
         var payload = ActiveDragPayload;
-        if (payload == null) return;
+        if (payload?.ItemType == DragItemType.ResizeButton || payload?.ItemType == DragItemType.ResizeGroup)
+        {
+            ActiveDragPayload = null;
+            NotifyRemoteChanged();
+            return;
+        }
+
+        var (nextX, nextY) = FindNextAvailableCanvasSlot();
+        DropOnCanvasSlot(nextX, nextY);
+    }
+
+    public (int X, int Y, int Width, int Height)? GetProposedFootprint(int slotX, int slotY)
+    {
+        var payload = ActiveDragPayload;
+        if (payload == null) return null;
+
+        if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
+        {
+            int w = Math.Max(1, payload.SourceGroup.Width);
+            int h = Math.Max(1, payload.SourceGroup.Height);
+            int clampedX = Math.Min(slotX, Math.Max(1, ActiveRemote.CanvasColumns - w + 1));
+            int clampedY = Math.Max(1, slotY);
+            return (clampedX, clampedY, w, h);
+        }
 
         if (payload.ItemType == DragItemType.ButtonGroupPrimitive)
         {
+            int w = Math.Min(4, ActiveRemote.CanvasColumns);
+            int h = 1;
+            int clampedX = Math.Min(slotX, Math.Max(1, ActiveRemote.CanvasColumns - w + 1));
+            int clampedY = Math.Max(1, slotY);
+            return (clampedX, clampedY, w, h);
+        }
+
+        if (payload.ItemType == DragItemType.ResizeGroup && payload.SourceGroup != null)
+        {
+            int startX = payload.SourceGroup.GridX;
+            int startY = payload.SourceGroup.GridY;
+            int targetW = Math.Max(1, slotX - startX + 1);
+            int targetH = Math.Max(1, slotY - startY + 1);
+            return (startX, startY, targetW, targetH);
+        }
+
+        return null;
+    }
+
+    public bool DoesFootprintIntersectOtherGroup(int targetX, int targetY, int width, int height, string? excludeGroupId)
+    {
+        int targetX2 = targetX + width - 1;
+        int targetY2 = targetY + height - 1;
+
+        foreach (var g in ActiveRemote.Groups)
+        {
+            if (!string.IsNullOrEmpty(excludeGroupId) && g.Id == excludeGroupId)
+                continue;
+
+            int gX1 = g.GridX;
+            int gY1 = g.GridY;
+            int gX2 = g.GridX + g.Width - 1;
+            int gY2 = g.GridY + g.Height - 1;
+
+            bool overlapX = Math.Max(targetX, gX1) <= Math.Min(targetX2, gX2);
+            bool overlapY = Math.Max(targetY, gY1) <= Math.Min(targetY2, gY2);
+
+            if (overlapX && overlapY)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public bool IsActiveDragIntersectingGroup(int slotX, int slotY)
+    {
+        var footprint = GetProposedFootprint(slotX, slotY);
+        if (!footprint.HasValue) return false;
+
+        var (x, y, w, h) = footprint.Value;
+        string? excludeId = ActiveDragPayload?.SourceGroup?.Id;
+        return DoesFootprintIntersectOtherGroup(x, y, w, h, excludeId);
+    }
+
+    public bool IsGroupIntersectedByProposedDrag(VirtualRemoteGroup targetGroup, int slotX, int slotY)
+    {
+        if (ActiveDragPayload == null) return false;
+        if (targetGroup.Id == ActiveDragPayload.SourceGroup?.Id) return false;
+
+        var footprint = GetProposedFootprint(slotX, slotY);
+        if (!footprint.HasValue) return false;
+
+        var (fx, fy, fw, fh) = footprint.Value;
+        int fx2 = fx + fw - 1;
+        int fy2 = fy + fh - 1;
+
+        int gx1 = targetGroup.GridX;
+        int gy1 = targetGroup.GridY;
+        int gx2 = targetGroup.GridX + targetGroup.Width - 1;
+        int gy2 = targetGroup.GridY + targetGroup.Height - 1;
+
+        bool overlapX = Math.Max(fx, gx1) <= Math.Min(fx2, gx2);
+        bool overlapY = Math.Max(fy, gy1) <= Math.Min(fy2, gy2);
+
+        return overlapX && overlapY;
+    }
+
+    public void DropOnCanvasSlot(int slotX, int slotY)
+    {
+        var payload = ActiveDragPayload;
+        if (payload == null) return;
+
+        slotX = Math.Clamp(slotX, 1, ActiveRemote.CanvasColumns);
+        slotY = Math.Max(1, slotY);
+
+        if (payload.ItemType == DragItemType.ButtonGroupPrimitive)
+        {
+            int w = Math.Min(4, ActiveRemote.CanvasColumns);
+            int clampedX = Math.Min(slotX, Math.Max(1, ActiveRemote.CanvasColumns - w + 1));
+
+            if (DoesFootprintIntersectOtherGroup(clampedX, slotY, w, 1, null))
+            {
+                ShowToast("Cannot place button group over another group.");
+                ActiveDragPayload = null;
+                OnActiveRemoteChanged?.Invoke();
+                return;
+            }
+
             var group = new VirtualRemoteGroup
             {
                 Name = $"Button Group {ActiveRemote.Groups.Count + 1}",
-                ColorAccent = "#38bdf8"
+                ColorAccent = "#38bdf8",
+                GridX = clampedX,
+                GridY = slotY,
+                Width = w,
+                Height = 1,
+                Columns = w
             };
             AddGroupToActiveRemote(group);
-            ShowToast($"Created {group.Name} on canvas.");
+            ShowToast($"Created {group.Name} on canvas at ({clampedX}, {slotY}).");
         }
         else if (payload.ItemType == DragItemType.ButtonPrimitive)
         {
+            var occupant = ActiveRemote.Buttons.FirstOrDefault(b => b.GridX == slotX && b.GridY == slotY);
+            if (occupant != null)
+            {
+                var (freeX, freeY) = FindNextAvailableCanvasSlot();
+                occupant.GridX = freeX;
+                occupant.GridY = freeY;
+            }
+
             var btn = new VirtualRemoteButton
             {
                 Label = $"Button {TotalButtonCount + 1}",
-                ColorAccent = "#38bdf8"
+                ColorAccent = "#38bdf8",
+                GridX = slotX,
+                GridY = slotY,
+                Width = 1,
+                Height = 1
             };
             AddButtonToActiveRemote(btn);
-            ShowToast("Button added to canvas.");
+            ShowToast($"Button added to canvas at ({slotX}, {slotY}).");
         }
         else if (payload.ItemType == DragItemType.LibrarySignal)
         {
@@ -522,10 +663,22 @@ public class TelecommandStudioService
                 ActiveRemote.DefaultFrequencyMHz = payload.FrequencyMHz.Value;
             }
 
+            var occupant = ActiveRemote.Buttons.FirstOrDefault(b => b.GridX == slotX && b.GridY == slotY);
+            if (occupant != null)
+            {
+                var (freeX, freeY) = FindNextAvailableCanvasSlot();
+                occupant.GridX = freeX;
+                occupant.GridY = freeY;
+            }
+
             var btn = new VirtualRemoteButton
             {
                 Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
                 ColorAccent = payload.IsFsk ? "#8b5cf6" : "#38bdf8",
+                GridX = slotX,
+                GridY = slotY,
+                Width = 1,
+                Height = 1,
                 Actions = new List<RemoteActionBlock>
                 {
                     new RemoteActionBlock
@@ -545,28 +698,84 @@ public class TelecommandStudioService
             };
             AddButtonToActiveRemote(btn);
             string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
-            ShowToast($"Created button '{btn.Label}' on canvas{freqInfo}.");
+            ShowToast($"Created button '{btn.Label}' at ({slotX}, {slotY}){freqInfo}.");
         }
         else if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
         {
-            if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
+            var movedBtn = payload.SourceButton;
+            bool wasInGroup = !string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null;
+            var occupant = ActiveRemote.Buttons.FirstOrDefault(b => b.Id != movedBtn.Id && b.GridX == slotX && b.GridY == slotY);
+
+            if (wasInGroup)
             {
-                payload.SourceGroup.Buttons.Remove(payload.SourceButton);
-                ActiveRemote.Buttons.Add(payload.SourceButton);
-                SelectButton(payload.SourceButton);
-                ShowToast($"Moved '{payload.SourceButton.Label}' to standalone canvas.");
+                payload.SourceGroup!.Buttons.Remove(movedBtn);
+                if (occupant != null)
+                {
+                    var (freeX, freeY) = FindNextAvailableCanvasSlot();
+                    occupant.GridX = freeX;
+                    occupant.GridY = freeY;
+                }
+                movedBtn.GridX = slotX;
+                movedBtn.GridY = slotY;
+                ActiveRemote.Buttons.Add(movedBtn);
+                ShowToast($"Moved '{movedBtn.Label}' to canvas at ({slotX}, {slotY}).");
             }
+            else
+            {
+                if (occupant != null)
+                {
+                    int oldX = movedBtn.GridX;
+                    int oldY = movedBtn.GridY;
+                    occupant.GridX = oldX;
+                    occupant.GridY = oldY;
+                }
+                movedBtn.GridX = slotX;
+                movedBtn.GridY = slotY;
+                ShowToast($"Moved '{movedBtn.Label}' to ({slotX}, {slotY}).");
+            }
+            SelectButton(movedBtn);
         }
         else if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
         {
-            int sourceIndex = payload.SourceIndex;
-            if (sourceIndex >= 0 && sourceIndex < ActiveRemote.Groups.Count)
+            var movedGroup = payload.SourceGroup;
+            int clampedX = Math.Min(slotX, Math.Max(1, ActiveRemote.CanvasColumns - movedGroup.Width + 1));
+
+            if (DoesFootprintIntersectOtherGroup(clampedX, slotY, movedGroup.Width, movedGroup.Height, movedGroup.Id))
             {
-                var movedGroup = ActiveRemote.Groups[sourceIndex];
-                ActiveRemote.Groups.RemoveAt(sourceIndex);
-                ActiveRemote.Groups.Add(movedGroup);
-                ShowToast($"Moved '{movedGroup.Name}' to end.");
+                ShowToast("Cannot place button group over another group.");
+                ActiveDragPayload = null;
+                OnActiveRemoteChanged?.Invoke();
+                return;
             }
+
+            movedGroup.GridX = clampedX;
+            movedGroup.GridY = slotY;
+            ShowToast($"Moved '{movedGroup.Name}' to ({clampedX}, {slotY}).");
+        }
+        else if (payload.ItemType == DragItemType.ResizeButton && payload.SourceButton != null)
+        {
+            var btn = payload.SourceButton;
+            int targetW = Math.Max(1, slotX - btn.GridX + 1);
+            int targetH = Math.Max(1, slotY - btn.GridY + 1);
+            ResizeButton(btn, targetW, targetH, ActiveRemote.CanvasColumns);
+            ShowToast($"Resized '{btn.Label}' to {btn.Width}x{btn.Height}.");
+        }
+        else if (payload.ItemType == DragItemType.ResizeGroup && payload.SourceGroup != null)
+        {
+            var grp = payload.SourceGroup;
+            int targetW = Math.Max(1, slotX - grp.GridX + 1);
+            int targetH = Math.Max(1, slotY - grp.GridY + 1);
+
+            if (DoesFootprintIntersectOtherGroup(grp.GridX, grp.GridY, targetW, targetH, grp.Id))
+            {
+                ShowToast("Cannot expand group over another group.");
+                ActiveDragPayload = null;
+                OnActiveRemoteChanged?.Invoke();
+                return;
+            }
+
+            ResizeGroup(grp, targetW, targetH, ActiveRemote.CanvasColumns);
+            ShowToast($"Resized '{grp.Name}' to {grp.Width}x{grp.Height}.");
         }
 
         ActiveDragPayload = null;
@@ -578,40 +787,88 @@ public class TelecommandStudioService
         var payload = ActiveDragPayload;
         if (payload == null) return;
 
-        if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup != null)
+        if (payload.ItemType == DragItemType.CanvasGroup || payload.ItemType == DragItemType.ButtonGroupPrimitive)
         {
-            int sourceIndex = payload.SourceIndex;
-            if (sourceIndex >= 0 && sourceIndex < ActiveRemote.Groups.Count && sourceIndex != targetGroupIndex)
+            if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup?.Id == targetGroup.Id)
             {
-                var movedGroup = ActiveRemote.Groups[sourceIndex];
-                ActiveRemote.Groups.RemoveAt(sourceIndex);
-                if (targetGroupIndex >= ActiveRemote.Groups.Count)
-                    ActiveRemote.Groups.Add(movedGroup);
-                else
-                    ActiveRemote.Groups.Insert(targetGroupIndex, movedGroup);
-                ShowToast($"Moved '{movedGroup.Name}' to position {targetGroupIndex + 1}.");
+                DropOnCanvasSlot(targetGroup.GridX, targetGroup.GridY);
+                return;
             }
+            ShowToast("Cannot place a button group inside another group.");
             ActiveDragPayload = null;
-            OnActiveRemoteChanged?.Invoke();
             return;
         }
 
+        var (nextX, nextY) = FindNextAvailableGroupSlot(targetGroup);
+        DropOnGroupSlot(targetGroup, nextX, nextY);
+    }
+
+    public void DropOnGroupSlot(VirtualRemoteGroup targetGroup, int slotX, int slotY)
+    {
+        var payload = ActiveDragPayload;
+        if (payload == null) return;
+
+        if (payload.ItemType == DragItemType.CanvasGroup || payload.ItemType == DragItemType.ButtonGroupPrimitive)
+        {
+            if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup?.Id == targetGroup.Id)
+            {
+                int targetX = targetGroup.GridX + slotX - 1;
+                int targetY = targetGroup.GridY + slotY - 1;
+                DropOnCanvasSlot(targetX, targetY);
+                return;
+            }
+            ShowToast("Cannot place a button group inside another group.");
+            ActiveDragPayload = null;
+            return;
+        }
+
+        slotX = Math.Clamp(slotX, 1, targetGroup.Width);
+        if (slotY > targetGroup.Height)
+        {
+            ResizeGroup(targetGroup, targetGroup.Width, slotY, ActiveRemote.CanvasColumns);
+        }
+        slotY = Math.Max(1, slotY);
+
         if (payload.ItemType == DragItemType.ButtonPrimitive)
         {
+            var occupant = targetGroup.Buttons.FirstOrDefault(b => b.GridX == slotX && b.GridY == slotY);
+            if (occupant != null)
+            {
+                var (freeX, freeY) = FindNextAvailableGroupSlot(targetGroup);
+                occupant.GridX = freeX;
+                occupant.GridY = freeY;
+            }
+
             var btn = new VirtualRemoteButton
             {
                 Label = $"Button {TotalButtonCount + 1}",
-                ColorAccent = targetGroup.ColorAccent
+                ColorAccent = targetGroup.ColorAccent,
+                GridX = slotX,
+                GridY = slotY,
+                Width = 1,
+                Height = 1
             };
             AddButtonToGroup(targetGroup, btn);
-            ShowToast($"Added '{btn.Label}' to '{targetGroup.Name}'.");
+            ShowToast($"Added '{btn.Label}' to '{targetGroup.Name}' at ({slotX}, {slotY}).");
         }
         else if (payload.ItemType == DragItemType.LibrarySignal)
         {
+            var occupant = targetGroup.Buttons.FirstOrDefault(b => b.GridX == slotX && b.GridY == slotY);
+            if (occupant != null)
+            {
+                var (freeX, freeY) = FindNextAvailableGroupSlot(targetGroup);
+                occupant.GridX = freeX;
+                occupant.GridY = freeY;
+            }
+
             var btn = new VirtualRemoteButton
             {
                 Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
                 ColorAccent = payload.IsFsk ? "#8b5cf6" : targetGroup.ColorAccent,
+                GridX = slotX,
+                GridY = slotY,
+                Width = 1,
+                Height = 1,
                 Actions = new List<RemoteActionBlock>
                 {
                     new RemoteActionBlock
@@ -630,15 +887,26 @@ public class TelecommandStudioService
                 }
             };
             AddButtonToGroup(targetGroup, btn);
-            ShowToast($"Created '{btn.Label}' in '{targetGroup.Name}'.");
+            ShowToast($"Created '{btn.Label}' in '{targetGroup.Name}' at ({slotX}, {slotY}).");
         }
         else if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
         {
             var movedBtn = payload.SourceButton;
-            if (payload.SourceGroupId == targetGroup.Id)
+            bool isSameGroup = payload.SourceGroupId == targetGroup.Id;
+            var occupant = targetGroup.Buttons.FirstOrDefault(b => b.Id != movedBtn.Id && b.GridX == slotX && b.GridY == slotY);
+
+            if (isSameGroup)
             {
-                targetGroup.Buttons.Remove(movedBtn);
-                targetGroup.Buttons.Add(movedBtn);
+                if (occupant != null)
+                {
+                    int oldX = movedBtn.GridX;
+                    int oldY = movedBtn.GridY;
+                    occupant.GridX = oldX;
+                    occupant.GridY = oldY;
+                }
+                movedBtn.GridX = slotX;
+                movedBtn.GridY = slotY;
+                ShowToast($"Moved '{movedBtn.Label}' to ({slotX}, {slotY}) in '{targetGroup.Name}'.");
             }
             else
             {
@@ -651,14 +919,284 @@ public class TelecommandStudioService
                     ActiveRemote.Buttons.Remove(movedBtn);
                 }
 
+                if (occupant != null)
+                {
+                    var (freeX, freeY) = FindNextAvailableGroupSlot(targetGroup);
+                    occupant.GridX = freeX;
+                    occupant.GridY = freeY;
+                }
+
+                movedBtn.GridX = slotX;
+                movedBtn.GridY = slotY;
                 targetGroup.Buttons.Add(movedBtn);
-                ShowToast($"Moved '{movedBtn.Label}' into '{targetGroup.Name}'.");
+                ShowToast($"Moved '{movedBtn.Label}' into '{targetGroup.Name}' at ({slotX}, {slotY}).");
             }
             SelectButton(movedBtn);
+        }
+        else if (payload.ItemType == DragItemType.ResizeButton && payload.SourceButton != null)
+        {
+            var btn = payload.SourceButton;
+            int targetW = Math.Max(1, slotX - btn.GridX + 1);
+            int targetH = Math.Max(1, slotY - btn.GridY + 1);
+            ResizeButton(btn, targetW, targetH, targetGroup.Width);
+            ShowToast($"Resized '{btn.Label}' to {btn.Width}x{btn.Height}.");
+        }
+        else if (payload.ItemType == DragItemType.ResizeGroup && payload.SourceGroup != null)
+        {
+            var grp = payload.SourceGroup;
+            if (grp.Id == targetGroup.Id)
+            {
+                int targetW = Math.Max(1, slotX);
+                int targetH = Math.Max(1, slotY);
+                ResizeGroup(grp, targetW, targetH, ActiveRemote.CanvasColumns);
+                ShowToast($"Resized '{grp.Name}' to {grp.Width}x{grp.Height}.");
+            }
         }
 
         ActiveDragPayload = null;
         OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void DropGroupOnCanvasSlot(VirtualRemoteGroup group, int slotX, int slotY)
+    {
+        if (group == null) return;
+        int clampedX = Math.Min(slotX, Math.Max(1, ActiveRemote.CanvasColumns - group.Width + 1));
+        group.GridX = clampedX;
+        group.GridY = Math.Max(1, slotY);
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    public void ResizeButton(VirtualRemoteButton button, int width, int height, int maxCols = 6)
+    {
+        if (button == null) return;
+        button.Width = Math.Clamp(width, 1, Math.Max(1, maxCols - button.GridX + 1));
+        button.Height = Math.Clamp(height, 1, 6);
+        NotifyRemoteChanged();
+    }
+
+    public void ResizeGroup(VirtualRemoteGroup group, int width, int height, int maxCols = 6)
+    {
+        if (group == null) return;
+        group.Width = Math.Clamp(width, 1, Math.Max(1, maxCols - group.GridX + 1));
+        group.Height = Math.Clamp(height, 1, 10);
+        group.Columns = group.Width; // 1:1 sync: internal columns matches group width
+
+        // Clamp child buttons so they stay within group boundaries (1..group.Width, 1..group.Height)
+        foreach (var b in group.Buttons)
+        {
+            if (b.GridX + b.Width - 1 > group.Width)
+            {
+                if (b.GridX > group.Width) b.GridX = Math.Max(1, group.Width - b.Width + 1);
+                b.Width = Math.Min(b.Width, group.Width - b.GridX + 1);
+            }
+            if (b.GridY + b.Height - 1 > group.Height)
+            {
+                if (b.GridY > group.Height) b.GridY = Math.Max(1, group.Height - b.Height + 1);
+                b.Height = Math.Min(b.Height, group.Height - b.GridY + 1);
+            }
+        }
+
+        NotifyRemoteChanged();
+    }
+
+    public void SetCanvasColumns(int cols)
+    {
+        ActiveRemote.CanvasColumns = Math.Clamp(cols, 1, 12);
+        foreach (var b in ActiveRemote.Buttons)
+        {
+            if (b.GridX + b.Width - 1 > ActiveRemote.CanvasColumns)
+            {
+                if (b.GridX > ActiveRemote.CanvasColumns) b.GridX = 1;
+                b.Width = Math.Min(b.Width, ActiveRemote.CanvasColumns - b.GridX + 1);
+            }
+        }
+        foreach (var g in ActiveRemote.Groups)
+        {
+            if (g.GridX + g.Width - 1 > ActiveRemote.CanvasColumns)
+            {
+                if (g.GridX > ActiveRemote.CanvasColumns) g.GridX = 1;
+                g.Width = Math.Min(g.Width, ActiveRemote.CanvasColumns - g.GridX + 1);
+            }
+        }
+        NotifyRemoteChanged();
+    }
+
+    public void ToggleGridGuides()
+    {
+        ActiveRemote.ShowGridGuides = !ActiveRemote.ShowGridGuides;
+        NotifyRemoteChanged();
+    }
+
+    public void CompactCanvasGrid()
+    {
+        int maxRow = 1;
+        foreach (var b in ActiveRemote.Buttons) maxRow = Math.Max(maxRow, b.GridY + b.Height - 1);
+        foreach (var g in ActiveRemote.Groups) maxRow = Math.Max(maxRow, g.GridY + g.Height - 1);
+
+        for (int y = 1; y <= maxRow; y++)
+        {
+            bool hasItem = ActiveRemote.Buttons.Any(b => b.GridY <= y && b.GridY + b.Height - 1 >= y) ||
+                           ActiveRemote.Groups.Any(g => g.GridY <= y && g.GridY + g.Height - 1 >= y);
+
+            if (!hasItem)
+            {
+                foreach (var b in ActiveRemote.Buttons.Where(b => b.GridY > y)) b.GridY--;
+                foreach (var g in ActiveRemote.Groups.Where(g => g.GridY > y)) g.GridY--;
+                maxRow--;
+                y--;
+            }
+        }
+        NotifyRemoteChanged();
+        ShowToast("Compacted canvas layout.");
+    }
+
+    public void CompactGroupGrid(VirtualRemoteGroup group)
+    {
+        if (group == null || group.Buttons.Count == 0) return;
+
+        int maxRow = 1;
+        foreach (var b in group.Buttons) maxRow = Math.Max(maxRow, b.GridY + b.Height - 1);
+
+        for (int y = 1; y <= maxRow; y++)
+        {
+            bool hasItem = group.Buttons.Any(b => b.GridY <= y && b.GridY + b.Height - 1 >= y);
+            if (!hasItem)
+            {
+                foreach (var b in group.Buttons.Where(b => b.GridY > y)) b.GridY--;
+                maxRow--;
+                y--;
+            }
+        }
+        group.Height = Math.Max(1, maxRow);
+        NotifyRemoteChanged();
+        ShowToast($"Compacted '{group.Name}' layout.");
+    }
+
+    public (int X, int Y) FindNextAvailableCanvasSlot(int width = 1, int height = 1)
+    {
+        var occupied = new HashSet<(int X, int Y)>();
+        foreach (var g in ActiveRemote.Groups)
+        {
+            for (int dx = 0; dx < g.Width; dx++)
+                for (int dy = 0; dy < g.Height; dy++)
+                    occupied.Add((g.GridX + dx, g.GridY + dy));
+        }
+        foreach (var b in ActiveRemote.Buttons)
+        {
+            for (int dx = 0; dx < b.Width; dx++)
+                for (int dy = 0; dy < b.Height; dy++)
+                    occupied.Add((b.GridX + dx, b.GridY + dy));
+        }
+        return FindNextSlotInOccupied(occupied, width, height, ActiveRemote.CanvasColumns);
+    }
+
+    public (int X, int Y) FindNextAvailableGroupSlot(VirtualRemoteGroup group, int width = 1, int height = 1)
+    {
+        var occupied = new HashSet<(int X, int Y)>();
+        foreach (var b in group.Buttons)
+        {
+            for (int dx = 0; dx < b.Width; dx++)
+                for (int dy = 0; dy < b.Height; dy++)
+                    occupied.Add((b.GridX + dx, b.GridY + dy));
+        }
+        var slot = FindNextSlotInOccupied(occupied, width, height, group.Width);
+        if (slot.Y + height - 1 > group.Height)
+        {
+            ResizeGroup(group, group.Width, slot.Y + height - 1, ActiveRemote.CanvasColumns);
+        }
+        return slot;
+    }
+
+    public void EnsureGridLayout(VirtualRemote? target = null)
+    {
+        var remote = target ?? ActiveRemote;
+        if (remote == null) return;
+
+        if (remote.CanvasColumns < 1) remote.CanvasColumns = 6;
+
+        var occupiedCanvas = new HashSet<(int X, int Y)>();
+
+        foreach (var g in remote.Groups)
+        {
+            if (g.Width < 1) g.Width = Math.Min(4, remote.CanvasColumns);
+            if (g.Height < 1) g.Height = 1;
+            g.Columns = g.Width;
+
+            if (g.GridX <= 0 || g.GridY <= 0)
+            {
+                var (gx, gy) = FindNextSlotInOccupied(occupiedCanvas, g.Width, g.Height, remote.CanvasColumns);
+                g.GridX = gx;
+                g.GridY = gy;
+            }
+
+            for (int dx = 0; dx < g.Width; dx++)
+                for (int dy = 0; dy < g.Height; dy++)
+                    occupiedCanvas.Add((g.GridX + dx, g.GridY + dy));
+
+            var occupiedGroup = new HashSet<(int X, int Y)>();
+            foreach (var b in g.Buttons)
+            {
+                if (b.Width < 1) b.Width = 1;
+                if (b.Height < 1) b.Height = 1;
+
+                if (b.GridX <= 0 || b.GridY <= 0)
+                {
+                    var (bx, by) = FindNextSlotInOccupied(occupiedGroup, b.Width, b.Height, g.Columns);
+                    b.GridX = bx;
+                    b.GridY = by;
+                }
+
+                for (int dx = 0; dx < b.Width; dx++)
+                    for (int dy = 0; dy < b.Height; dy++)
+                        occupiedGroup.Add((b.GridX + dx, b.GridY + dy));
+            }
+        }
+
+        foreach (var b in remote.Buttons)
+        {
+            if (b.Width < 1) b.Width = 1;
+            if (b.Height < 1) b.Height = 1;
+
+            if (b.GridX <= 0 || b.GridY <= 0)
+            {
+                var (bx, by) = FindNextSlotInOccupied(occupiedCanvas, b.Width, b.Height, remote.CanvasColumns);
+                b.GridX = bx;
+                b.GridY = by;
+            }
+
+            for (int dx = 0; dx < b.Width; dx++)
+                for (int dy = 0; dy < b.Height; dy++)
+                    occupiedCanvas.Add((b.GridX + dx, b.GridY + dy));
+        }
+    }
+
+    private static (int X, int Y) FindNextSlotInOccupied(HashSet<(int X, int Y)> occupied, int width, int height, int maxCols)
+    {
+        int y = 1;
+        while (true)
+        {
+            for (int x = 1; x <= Math.Max(1, maxCols - width + 1); x++)
+            {
+                bool fits = true;
+                for (int dx = 0; dx < width; dx++)
+                {
+                    for (int dy = 0; dy < height; dy++)
+                    {
+                        if (occupied.Contains((x + dx, y + dy)))
+                        {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if (!fits) break;
+                }
+                if (fits)
+                {
+                    return (x, y);
+                }
+            }
+            y++;
+        }
     }
 
     public void DropOnButton(VirtualRemoteButton targetButton, int targetIndex, string? targetGroupId)
@@ -666,53 +1204,58 @@ public class TelecommandStudioService
         var payload = ActiveDragPayload;
         if (payload == null) return;
 
-        var targetGroup = !string.IsNullOrEmpty(targetGroupId)
-            ? ActiveRemote.Groups.FirstOrDefault(g => g.Id == targetGroupId)
-            : null;
-
-        var targetList = targetGroup != null ? targetGroup.Buttons : ActiveRemote.Buttons;
-
-        if (payload.ItemType == DragItemType.CanvasButton && payload.SourceButton != null)
+        if (payload.ItemType == DragItemType.ResizeButton || payload.ItemType == DragItemType.ResizeGroup)
         {
-            var movedBtn = payload.SourceButton;
-            bool isSameList = (payload.SourceGroupId == targetGroupId);
-
-            if (isSameList)
+            int targetX = targetButton.GridX + targetButton.Width - 1;
+            int targetY = targetButton.GridY + targetButton.Height - 1;
+            if (!string.IsNullOrEmpty(targetGroupId))
             {
-                int sourceIndex = payload.SourceIndex;
-                if (sourceIndex >= 0 && sourceIndex < targetList.Count && sourceIndex != targetIndex)
+                var targetGroup = ActiveRemote.Groups.FirstOrDefault(g => g.Id == targetGroupId);
+                if (targetGroup != null)
                 {
-                    targetList.RemoveAt(sourceIndex);
-                    if (targetIndex >= targetList.Count)
-                        targetList.Add(movedBtn);
-                    else
-                        targetList.Insert(targetIndex, movedBtn);
-                    ShowToast($"Moved '{movedBtn.Label}' to position {targetIndex + 1}.");
+                    DropOnGroupSlot(targetGroup, targetX, targetY);
+                    return;
                 }
             }
-            else
+            DropOnCanvasSlot(targetX, targetY);
+            return;
+        }
+
+        if (payload.ItemType == DragItemType.CanvasGroup || payload.ItemType == DragItemType.ButtonGroupPrimitive)
+        {
+            if (string.IsNullOrEmpty(targetGroupId))
             {
-                if (!string.IsNullOrEmpty(payload.SourceGroupId) && payload.SourceGroup != null)
-                {
-                    payload.SourceGroup.Buttons.Remove(movedBtn);
-                }
-                else
-                {
-                    ActiveRemote.Buttons.Remove(movedBtn);
-                }
-
-                if (targetIndex >= targetList.Count)
-                    targetList.Add(movedBtn);
-                else
-                    targetList.Insert(targetIndex, movedBtn);
-
-                string targetName = targetGroup != null ? targetGroup.Name : "Canvas";
-                ShowToast($"Moved '{movedBtn.Label}' to '{targetName}'.");
+                DropOnCanvasSlot(targetButton.GridX, targetButton.GridY);
+                return;
             }
-
-            SelectButton(movedBtn);
+            if (payload.ItemType == DragItemType.CanvasGroup && payload.SourceGroup?.Id == targetGroupId)
+            {
+                var targetGroup = ActiveRemote.Groups.FirstOrDefault(g => g.Id == targetGroupId);
+                if (targetGroup != null)
+                {
+                    int canvasX = targetGroup.GridX + targetButton.GridX - 1;
+                    int canvasY = targetGroup.GridY + targetButton.GridY - 1;
+                    DropOnCanvasSlot(canvasX, canvasY);
+                    return;
+                }
+            }
+            ShowToast("Cannot place a button group inside another group.");
             ActiveDragPayload = null;
-            OnActiveRemoteChanged?.Invoke();
+            return;
+        }
+
+        if (payload.ItemType == DragItemType.CanvasButton)
+        {
+            if (!string.IsNullOrEmpty(targetGroupId))
+            {
+                var targetGroup = ActiveRemote.Groups.FirstOrDefault(g => g.Id == targetGroupId);
+                if (targetGroup != null)
+                {
+                    DropOnGroupSlot(targetGroup, targetButton.GridX, targetButton.GridY);
+                    return;
+                }
+            }
+            DropOnCanvasSlot(targetButton.GridX, targetButton.GridY);
             return;
         }
 
@@ -766,6 +1309,7 @@ public class TelecommandStudioService
     {
         StopContinuousTransmission();
         ActiveRemote = remote;
+        EnsureGridLayout(ActiveRemote);
         ValidateRemoteCaptureFiles(ActiveRemote);
         SelectedButton = GetAllButtons().FirstOrDefault();
         OnActiveRemoteChanged?.Invoke();
@@ -1057,6 +1601,13 @@ public class TelecommandStudioService
 
         if (keepButtons)
         {
+            foreach (var b in target.Buttons)
+            {
+                int newX = target.GridX + b.GridX - 1;
+                int newY = target.GridY + b.GridY - 1;
+                b.GridX = Math.Clamp(newX, 1, Math.Max(1, ActiveRemote.CanvasColumns - b.Width + 1));
+                b.GridY = Math.Max(1, newY);
+            }
             ActiveRemote.Buttons.AddRange(target.Buttons);
         }
         else if (SelectedButton != null && target.Buttons.Any(b => b.Id == SelectedButton.Id))
@@ -1274,6 +1825,7 @@ public class TelecommandStudioService
             var remote = JsonSerializer.Deserialize<VirtualRemote>(json);
             if (remote != null)
             {
+                EnsureGridLayout(remote);
                 SetActiveRemote(remote);
                 return remote;
             }
@@ -1288,7 +1840,9 @@ public class TelecommandStudioService
         {
             Name = "Living Room Ceiling Fan",
             DefaultFrequencyMHz = 433.92,
-            DefaultTxPowerDb = 35.0
+            DefaultTxPowerDb = 35.0,
+            CanvasColumns = 6,
+            ShowGridGuides = true
         };
 
         var powerSig = SignalGeneratorHelper.PrepareSignal("Princeton", "0xCC24C1");
@@ -1304,6 +1858,10 @@ public class TelecommandStudioService
             Icon = "bi-power",
             ColorAccent = "#ef4444", // Red
             KeyBinding = "0",
+            GridX = 1,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -1326,6 +1884,10 @@ public class TelecommandStudioService
             Icon = "bi-lightning-charge",
             ColorAccent = "#38bdf8", // Sky Blue
             KeyBinding = "M",
+            GridX = 2,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -1364,6 +1926,10 @@ public class TelecommandStudioService
             Icon = "bi-lightbulb",
             ColorAccent = "#facc15", // Amber Yellow
             KeyBinding = "L",
+            GridX = 1,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -1386,6 +1952,10 @@ public class TelecommandStudioService
             Icon = "bi-fan",
             ColorAccent = "#10b981", // Emerald
             KeyBinding = "1",
+            GridX = 2,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -1408,6 +1978,10 @@ public class TelecommandStudioService
             Icon = "bi-fan",
             ColorAccent = "#06b6d4", // Cyan
             KeyBinding = "2",
+            GridX = 3,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -1430,6 +2004,10 @@ public class TelecommandStudioService
             Icon = "bi-fan",
             ColorAccent = "#8b5cf6", // Purple
             KeyBinding = "3",
+            GridX = 4,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock
@@ -1449,6 +2027,11 @@ public class TelecommandStudioService
         {
             Name = "Fan Speeds & Power",
             ColorAccent = "#38bdf8",
+            GridX = 1,
+            GridY = 1,
+            Width = 4,
+            Height = 2,
+            Columns = 4,
             Buttons = new List<VirtualRemoteButton> { btnOff, btnSpd1, btnSpd2, btnSpd3 }
         };
 
@@ -1456,6 +2039,11 @@ public class TelecommandStudioService
         {
             Name = "Light & Automation",
             ColorAccent = "#facc15",
+            GridX = 5,
+            GridY = 1,
+            Width = 2,
+            Height = 2,
+            Columns = 2,
             Buttons = new List<VirtualRemoteButton> { btnLight, btnMacro }
         };
 
@@ -1470,7 +2058,9 @@ public class TelecommandStudioService
         {
             Name = "4-Button Vehicle Keyfob",
             DefaultFrequencyMHz = 315.0,
-            DefaultTxPowerDb = 40.0
+            DefaultTxPowerDb = 40.0,
+            CanvasColumns = 4,
+            ShowGridGuides = true
         };
 
         var lockSig = SignalGeneratorHelper.PrepareSignal("NiceFlo", "0xABC");
@@ -1484,6 +2074,10 @@ public class TelecommandStudioService
             Icon = "bi-lock-fill",
             ColorAccent = "#38bdf8",
             KeyBinding = "1",
+            GridX = 1,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Lock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = lockSig.Code, TimingsUs = lockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
@@ -1496,6 +2090,10 @@ public class TelecommandStudioService
             Icon = "bi-unlock-fill",
             ColorAccent = "#10b981",
             KeyBinding = "2",
+            GridX = 2,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Unlock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = unlockSig.Code, TimingsUs = unlockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
@@ -1508,6 +2106,10 @@ public class TelecommandStudioService
             Icon = "bi-box-arrow-up",
             ColorAccent = "#f59e0b",
             KeyBinding = "3",
+            GridX = 3,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Trunk", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = trunkSig.Code, TimingsUs = trunkSig.Timings, RepeatCount = 15, InterBurstGapMs = 30 }
@@ -1520,6 +2122,10 @@ public class TelecommandStudioService
             Icon = "bi-bell-fill",
             ColorAccent = "#ef4444",
             KeyBinding = "4",
+            GridX = 4,
+            GridY = 1,
+            Width = 1,
+            Height = 1,
             Actions = new List<RemoteActionBlock>
             {
                 new RemoteActionBlock { Label = "NiceFlo Panic", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = panicSig.Code, TimingsUs = panicSig.Timings, RepeatCount = 20, InterBurstGapMs = 25 }
@@ -1536,6 +2142,8 @@ public class TelecommandStudioService
             Name = "New Virtual Remote",
             DefaultFrequencyMHz = 433.92,
             DefaultTxPowerDb = 35.0,
+            CanvasColumns = 6,
+            ShowGridGuides = true,
             Buttons = new List<VirtualRemoteButton>(),
             Groups = new List<VirtualRemoteGroup>()
         };
