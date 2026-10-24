@@ -96,7 +96,8 @@
                                 OnToggleCollapse="RecheckSnapFitAsync" />
 
             <!-- RF Envelope & Logic Slicer Oscilloscope Section Component -->
-            <DsoEnvelopeSection CurrentFrame="@_currentFrame"
+            <DsoEnvelopeSection @ref="_envelopeSectionRef"
+                                CurrentFrame="@_currentFrame"
                                 DockDecoderRight="@_dockDecoderRight"
                                 CanSnapToFit="@_canSnapToFit"
                                 ShowBitAnnotations="@_showBitAnnotations"
@@ -167,6 +168,7 @@
     private bool _isControlDeckCollapsed = false;
     private bool _canSnapToFit = false;
 
+    private DsoEnvelopeSection? _envelopeSectionRef;
     private ElementReference _workbenchRef;
     private ElementReference _splitterH2Ref;
     private ElementReference _splitterV2Ref;
@@ -878,14 +880,30 @@
         }
     }
 
-    private async Task SaveRawCs8Capture()
+    private async Task SaveRawCs8Capture(string? customName = null)
     {
         if (radio.RawBuffer.Length == 0) return;
+
+        string nameToUse = !string.IsNullOrWhiteSpace(customName) ? customName : _captureFileName;
+        if (!string.IsNullOrWhiteSpace(nameToUse))
+        {
+            _captureFileName = nameToUse;
+        }
+
+        (double startMs, double endMs) = _envelopeSectionRef != null
+            ? await _envelopeSectionRef.GetVisibleTimeRangeMsAsync()
+            : (0.0, 0.0);
+
+        bool hasRange = endMs > startMs;
         string savedPath = CaptureExportHelper.SaveRawCs8Capture(
             radio.RawBuffer,
             radio.CenterFrequencyMHz,
             radio.SampleRateMHz,
-            _captureFileName);
+            nameToUse,
+            hasRange ? startMs : null,
+            hasRange ? endMs : null);
+
+        if (string.IsNullOrEmpty(savedPath)) return;
 
         RefreshSavedCapturesList();
         _selectedCapturePath = savedPath;
@@ -895,22 +913,46 @@
             fallbackCenterFreqMHz: radio.CenterFrequencyMHz,
             fallbackSampleRateMHz: radio.SampleRateMHz);
         _scrubTimeMs = 0.0;
-        ToastService.Show($"Saved raw I/Q capture to {Path.GetFileName(savedPath)} ({radio.RawBuffer.Length / 2:N0} samples).");
+
+        var fi = new FileInfo(savedPath);
+        int sampleCount = (int)(fi.Length / 2);
+        double durMs = radio.SampleRateMHz > 0 ? (sampleCount / (radio.SampleRateMHz * 1000.0)) : 0.0;
+        ToastService.Show($"Saved visible raw I/Q capture ({durMs:F1} ms, {sampleCount:N0} samples) to {Path.GetFileName(savedPath)}.");
         await InvokeAsync(StateHasChanged);
         _ = RecheckSnapFitAsync();
     }
 
-    private void ExportCurrentFlipperSub()
+    private async Task ExportCurrentFlipperSub(string? customName = null)
     {
-        var (subPath, isFsk) = CaptureExportHelper.ExportCurrentFlipperSub(
+        if (_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0) return;
+
+        string nameToUse = !string.IsNullOrWhiteSpace(customName) ? customName : _captureFileName;
+        if (!string.IsNullOrWhiteSpace(nameToUse))
+        {
+            _captureFileName = nameToUse;
+        }
+
+        (double startMs, double endMs) = _envelopeSectionRef != null
+            ? await _envelopeSectionRef.GetVisibleTimeRangeMsAsync()
+            : (0.0, 0.0);
+
+        bool hasRange = endMs > startMs;
+        var (subPath, isFsk, pulseCount, durMs) = CaptureExportHelper.ExportCurrentFlipperSubDetailed(
             _currentFrame,
             radio.CenterFrequencyMHz,
-            _captureFileName);
-        if (string.IsNullOrEmpty(subPath)) return;
+            nameToUse,
+            hasRange ? startMs : null,
+            hasRange ? endMs : null);
+
+        if (string.IsNullOrEmpty(subPath))
+        {
+            ToastService.Show("No pulses visible in current RF envelope window to export.");
+            return;
+        }
 
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
-        ToastService.Show($"Exported Flipper Zero RAW file{(isFsk ? " (2-FSK preset)" : "")}: {Path.GetFileName(subPath)}");
+        ToastService.Show($"Exported visible Flipper Zero RAW file ({pulseCount} pulses, {durMs:F1} ms){(isFsk ? " (2-FSK preset)" : "")}: {Path.GetFileName(subPath)}");
     }
 
     private void ExportDecodedPacketSub(DecodedPacket pkt)

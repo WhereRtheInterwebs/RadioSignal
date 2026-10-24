@@ -357,10 +357,18 @@
                     <div class="dso-rec-config-row mb-2">
                         <div class="dso-rec-name-box">
                             <label>Name:</label>
-                            <input type="text" @bind="CaptureFileName" class="dso-input dso-input-mono" placeholder="e.g. garage_315" disabled="@radio.Recorder.IsRecording" />
+                            <input type="text"
+                                   value="@CaptureFileName"
+                                   @oninput="OnCaptureFileNameInput"
+                                   class="dso-input dso-input-mono"
+                                   placeholder="e.g. garage_315"
+                                   disabled="@radio.Recorder.IsRecording" />
                         </div>
                         <div class="dso-rec-mode-box">
-                            <select class="dso-input dso-input-mono" @bind="RecordingMode" disabled="@radio.Recorder.IsRecording">
+                            <select class="dso-input dso-input-mono"
+                                    value="@RecordingMode"
+                                    @onchange="OnRecordingModeChanged"
+                                    disabled="@radio.Recorder.IsRecording">
                                 <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
                                 <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
                             </select>
@@ -373,11 +381,11 @@
                             <span class="dso-rec-dot-mini me-1"></span>
                             <span>Record Disk</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnSaveRawCs8.InvokeAsync()" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Saves only the current ~125ms frozen window">
+                        <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnSaveRawCs8.InvokeAsync(CaptureFileName)" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Saves current visible RF envelope window to raw I/Q (.cs8)">
                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
                             <span>Save .cs8</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnExportCurrentFlipperSub.InvokeAsync()" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Save to Flipper Zero .sub file">
+                        <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnExportCurrentFlipperSub.InvokeAsync(CaptureFileName)" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Saves current visible RF envelope window to Flipper Zero .sub file">
                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
                             <span>Save .sub</span>
                         </button>
@@ -656,10 +664,10 @@
     public EventCallback OnDiscardRecording { get; set; }
 
     [Parameter]
-    public EventCallback OnSaveRawCs8 { get; set; }
+    public EventCallback<string> OnSaveRawCs8 { get; set; }
 
     [Parameter]
-    public EventCallback OnExportCurrentFlipperSub { get; set; }
+    public EventCallback<string> OnExportCurrentFlipperSub { get; set; }
 
     [Parameter]
     public EventCallback<string> OnLoadCapture { get; set; }
@@ -1058,6 +1066,27 @@
         if (OnFileUploaded.HasDelegate)
         {
             await OnFileUploaded.InvokeAsync(e);
+        }
+    }
+
+    private async Task OnCaptureFileNameInput(ChangeEventArgs e)
+    {
+        CaptureFileName = e.Value?.ToString() ?? string.Empty;
+        if (CaptureFileNameChanged.HasDelegate)
+        {
+            await CaptureFileNameChanged.InvokeAsync(CaptureFileName);
+        }
+    }
+
+    private async Task OnRecordingModeChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<CaptureRecordingMode>(e.Value?.ToString(), out var mode))
+        {
+            RecordingMode = mode;
+            if (RecordingModeChanged.HasDelegate)
+            {
+                await RecordingModeChanged.InvokeAsync(mode);
+            }
         }
     }
 }

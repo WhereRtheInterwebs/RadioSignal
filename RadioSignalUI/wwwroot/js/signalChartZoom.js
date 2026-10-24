@@ -2351,6 +2351,18 @@
             }
         },
 
+        getVisibleXRange: function (containerEl) {
+            if (!containerEl) return null;
+            const handler = instances.get(containerEl);
+            if (handler && handler.config) {
+                return {
+                    minX: Number(handler.config.currentMinX ?? handler.config.dataMinX ?? 0),
+                    maxX: Number(handler.config.currentMaxX ?? handler.config.dataMaxX ?? 0)
+                };
+            }
+            return null;
+        },
+
         clearDrawings: function (containerEl) {
             if (!containerEl) return;
             const handler = instances.get(containerEl);

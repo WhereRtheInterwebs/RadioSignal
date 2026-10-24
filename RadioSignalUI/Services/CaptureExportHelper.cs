@@ -19,16 +19,38 @@ public static class CaptureExportHelper
         byte[] rawBuffer,
         double centerFrequencyMHz,
         double sampleRateMHz,
-        string captureFileName)
+        string captureFileName,
+        double? startMs = null,
+        double? endMs = null,
+        string? directory = null)
     {
         if (rawBuffer == null || rawBuffer.Length == 0)
             return string.Empty;
 
+        ReadOnlySpan<byte> bytesToSave = rawBuffer;
+        if (startMs.HasValue && endMs.HasValue && sampleRateMHz > 0)
+        {
+            double sMs = Math.Min(startMs.Value, endMs.Value);
+            double eMs = Math.Max(startMs.Value, endMs.Value);
+            double totalSamples = rawBuffer.Length / 2.0;
+            double samplesPerMs = sampleRateMHz * 1000.0;
+            int startSample = (int)Math.Clamp(Math.Round(sMs * samplesPerMs), 0, totalSamples);
+            int endSample = (int)Math.Clamp(Math.Round(eMs * samplesPerMs), startSample, totalSamples);
+            int startByte = (startSample * 2) & ~1;
+            int byteCount = ((endSample - startSample) * 2) & ~1;
+
+            if (byteCount > 0 && (startByte > 0 || byteCount < rawBuffer.Length))
+            {
+                bytesToSave = rawBuffer.AsSpan(startByte, byteCount);
+            }
+        }
+
         return CaptureManager.SaveRawIqCapture(
-            rawBuffer,
+            bytesToSave,
             centerFrequencyMHz,
             sampleRateMHz,
-            captureFileName);
+            captureFileName,
+            directory: directory);
     }
 
     public static Task<string> CropCaptureAsync(
@@ -68,20 +90,76 @@ public static class CaptureExportHelper
     public static (string SubPath, bool IsFsk) ExportCurrentFlipperSub(
         DsoFrameResult? frame,
         double centerFrequencyMHz,
-        string captureFileName)
+        string captureFileName,
+        double? startMs = null,
+        double? endMs = null,
+        string? directory = null)
+    {
+        var result = ExportCurrentFlipperSubDetailed(frame, centerFrequencyMHz, captureFileName, startMs, endMs, directory);
+        return (result.SubPath, result.IsFsk);
+    }
+
+    public static (string SubPath, bool IsFsk, int PulseCount, double DurationMs) ExportCurrentFlipperSubDetailed(
+        DsoFrameResult? frame,
+        double centerFrequencyMHz,
+        string captureFileName,
+        double? startMs = null,
+        double? endMs = null,
+        string? directory = null)
     {
         if (frame == null || frame.Slicer.Pulses.Length == 0)
-            return (string.Empty, false);
+            return (string.Empty, false, 0, 0.0);
+
+        ReadOnlySpan<PulseSymbol> pulsesToExport = frame.Slicer.Pulses;
+        if (startMs.HasValue && endMs.HasValue)
+        {
+            double sMs = Math.Min(startMs.Value, endMs.Value);
+            double eMs = Math.Max(startMs.Value, endMs.Value);
+
+            var visibleList = new System.Collections.Generic.List<PulseSymbol>();
+            foreach (var p in frame.Slicer.Pulses)
+            {
+                if (p.EndTimeMs <= sMs || p.StartTimeMs >= eMs)
+                    continue;
+
+                double overlapStartMs = Math.Max(p.StartTimeMs, sMs);
+                double overlapEndMs = Math.Min(p.EndTimeMs, eMs);
+                double overlapDurUs = (overlapEndMs - overlapStartMs) * 1000.0;
+                if (overlapDurUs >= 1.0)
+                {
+                    visibleList.Add(new PulseSymbol(
+                        IsHigh: p.IsHigh,
+                        DurationUs: overlapDurUs,
+                        StartTimeMs: overlapStartMs,
+                        EndTimeMs: overlapEndMs,
+                        SampleCount: Math.Max(1, (int)Math.Round(p.SampleCount * (overlapDurUs / Math.Max(1e-6, p.DurationUs))))));
+                }
+            }
+
+            if (visibleList.Count == 0)
+            {
+                return (string.Empty, false, 0, 0.0);
+            }
+
+            pulsesToExport = visibleList.ToArray();
+        }
 
         bool isFsk = frame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
         string subPath = CaptureManager.ExportFlipperSubFile(
-            frame.Slicer.Pulses,
+            pulsesToExport,
             centerFrequencyMHz,
             captureFileName,
+            directory: directory,
             isFsk: isFsk,
             fskDeviationKHz: isFsk ? frame.Slicer.FskDeviationKHz : 0.0);
 
-        return (subPath, isFsk);
+        double totalDurationMs = 0.0;
+        for (int i = 0; i < pulsesToExport.Length; i++)
+        {
+            totalDurationMs += pulsesToExport[i].DurationUs * 0.001;
+        }
+
+        return (subPath, isFsk, pulsesToExport.Length, totalDurationMs);
     }
 
     public static string ExportDecodedPacketSub(
