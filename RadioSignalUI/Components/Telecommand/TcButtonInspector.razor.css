@@ -311,8 +311,9 @@
 }
 
 .tc-action-item.tc-action-missing-file {
-    border-color: rgba(239, 68, 68, 0.6) !important;
-    background: rgba(239, 68, 68, 0.08) !important;
+    border-color: #ef4444 !important;
+    background: rgba(239, 68, 68, 0.16) !important;
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.3) !important;
 }
 
 @container (max-width: 344px) {

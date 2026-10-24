@@ -1,4 +1,5 @@
 @page "/telecommand"
+@using Microsoft.AspNetCore.Components.Routing
 @using RadioSignal
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
@@ -9,6 +10,9 @@
 @implements IAsyncDisposable
 
 <PageTitle>Telecommand Studio - RadioSignal</PageTitle>
+
+<NavigationLock ConfirmExternalNavigation="@StudioService.HasUnsavedChanges"
+                OnBeforeInternalNavigation="HandleBeforeInternalNavigation" />
 
 <div class="tc-workbench" @ref="_workbenchRef">
     <!-- Topbar Component -->
@@ -143,7 +147,32 @@
     {
         ValidateAndNotifyMissingCaptureFiles();
         await SyncBoundKeysToJsAsync();
+        try
+        {
+            await JS.InvokeVoidAsync("telecommandStudio.setUnsavedChanges", StudioService.HasUnsavedChanges);
+        }
+        catch { }
         await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task HandleBeforeInternalNavigation(LocationChangingContext context)
+    {
+        if (StudioService.HasUnsavedChanges)
+        {
+            bool discard = await JS.InvokeAsync<bool>("confirm", "You have unsaved changes to your remote. Are you sure you want to discard them and leave this page?");
+            if (!discard)
+            {
+                context.PreventNavigation();
+            }
+            else
+            {
+                try
+                {
+                    await JS.InvokeVoidAsync("telecommandStudio.setUnsavedChanges", false);
+                }
+                catch { }
+            }
+        }
     }
 
     private async Task SyncBoundKeysToJsAsync()
@@ -180,6 +209,12 @@
 
     public async ValueTask DisposeAsync()
     {
+        try
+        {
+            await JS.InvokeVoidAsync("telecommandStudio.setUnsavedChanges", false);
+        }
+        catch { }
+
         StudioService.OnLogsChanged -= HandleStateChanged;
         StudioService.OnActiveRemoteChanged -= HandleActiveRemoteChanged;
         StudioService.OnTransmissionStateChanged -= HandleStateChanged;

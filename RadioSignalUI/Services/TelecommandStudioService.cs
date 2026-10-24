@@ -59,50 +59,158 @@ public class TelecommandStudioService
         }
     }
 
+    public string? ActiveRemoteFilePath { get; set; }
+    private string? _lastSavedSnapshot;
+
     /// <summary>
-    /// Checks whether a capture file referenced by path or filename exists on disk.
+    /// Indicates whether the active remote has modifications that have not been written to disk.
     /// </summary>
-    public static bool CheckCaptureFileExists(string? filePath)
+    public bool HasUnsavedChanges
+    {
+        get
+        {
+            if (_lastSavedSnapshot == null)
+                return true;
+            return !string.Equals(_lastSavedSnapshot, ExportRemoteToJson(ActiveRemote), StringComparison.Ordinal);
+        }
+    }
+
+    public void MarkChangesSaved()
+    {
+        _lastSavedSnapshot = ExportRemoteToJson(ActiveRemote);
+    }
+
+    public void MarkAsUnsaved()
+    {
+        _lastSavedSnapshot = null;
+    }
+
+    /// <summary>
+    /// Resolves a capture file path from either an absolute path, relative path, or filename in the default captures directory.
+    /// Returns the existing full path or null if not found.
+    /// </summary>
+    public static string? ResolveCaptureFilePath(string? filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath))
-            return false;
+            return null;
 
         try
         {
             if (File.Exists(filePath))
-                return true;
-        }
-        catch { }
+                return filePath;
 
-        try
-        {
             string fileName = Path.GetFileName(filePath);
             if (!string.IsNullOrEmpty(fileName))
             {
                 string defaultDirFile = Path.Combine(CaptureManager.DefaultCaptureDirectory, fileName);
                 if (File.Exists(defaultDirFile))
-                    return true;
+                    return defaultDirFile;
 
                 string appCaptures = Path.Combine(AppContext.BaseDirectory, "Captures", fileName);
                 if (File.Exists(appCaptures))
-                    return true;
+                    return appCaptures;
             }
 
             if (!Path.IsPathRooted(filePath))
             {
                 string relApp = Path.Combine(AppContext.BaseDirectory, filePath);
                 if (File.Exists(relApp))
-                    return true;
+                    return relApp;
             }
         }
         catch { }
 
-        return false;
+        return null;
+    }
+
+    /// <summary>
+    /// Checks whether a capture file referenced by path or filename exists on disk.
+    /// </summary>
+    public static bool CheckCaptureFileExists(string? filePath) => ResolveCaptureFilePath(filePath) != null;
+
+    /// <summary>
+    /// Seeds default Flipper Zero (.sub) files for the built-in presets (Ceiling Fan & Keyfob) into Captures/ if missing.
+    /// </summary>
+    public static void EnsureBuiltInPresetCaptures()
+    {
+        var targetDir = CaptureManager.DefaultCaptureDirectory;
+
+        var items = new (string FileName, string Proto, string Code, double Freq, string Description)[]
+        {
+            ("CeilingFan_Off.sub", "Princeton", "0xCC24C1", 433.92, "Living Room Ceiling Fan - Power / Fan Off"),
+            ("CeilingFan_Speed1.sub", "Princeton", "0xCC24C2", 433.92, "Living Room Ceiling Fan - Speed 1 (Low)"),
+            ("CeilingFan_Speed2.sub", "Princeton", "0xCC24C4", 433.92, "Living Room Ceiling Fan - Speed 2 (Med)"),
+            ("CeilingFan_Speed3.sub", "Princeton", "0xCC24C8", 433.92, "Living Room Ceiling Fan - Speed 3 (High)"),
+            ("CeilingFan_Light.sub", "EV1527", "0xA5F01D", 433.92, "Living Room Ceiling Fan - Light Toggle"),
+            ("Keyfob_Lock.sub", "NiceFlo", "0xABC", 315.0, "4-Button Vehicle Keyfob - Lock"),
+            ("Keyfob_Unlock.sub", "NiceFlo", "0xABD", 315.0, "4-Button Vehicle Keyfob - Unlock"),
+            ("Keyfob_Trunk.sub", "NiceFlo", "0xABE", 315.0, "4-Button Vehicle Keyfob - Trunk"),
+            ("Keyfob_Panic.sub", "NiceFlo", "0xABF", 315.0, "4-Button Vehicle Keyfob - Panic")
+        };
+
+        foreach (var item in items)
+        {
+            string fullPath = Path.Combine(targetDir, item.FileName);
+            if (!File.Exists(fullPath))
+            {
+                try
+                {
+                    var sig = SignalGeneratorHelper.PrepareSignal(item.Proto, item.Code);
+                    CaptureManager.ExportFlipperSubFileFromAlternating(
+                        sig.Timings,
+                        item.Freq,
+                        description: item.Description,
+                        customName: item.FileName,
+                        directory: targetDir,
+                        isFsk: sig.IsFsk);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[TelecommandStudio] Error seeding preset capture {item.FileName}: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ensures that a dragged payload has a backing file in the capture library.
+    /// If it is a synthetic protocol preset without a saved file, exports it as a .sub file in Captures/.
+    /// </summary>
+    public static string EnsurePayloadHasBackingFile(DragTransferPayload payload)
+    {
+        if (!string.IsNullOrEmpty(payload.FilePath))
+            return payload.FilePath;
+
+        try
+        {
+            string safeName = RemoteFileManager.SanitizeFileName(payload.Title.Replace(" ", "_"));
+            string subFileName = $"{safeName}.sub";
+            string targetDir = CaptureManager.DefaultCaptureDirectory;
+            string fullPath = Path.Combine(targetDir, subFileName);
+            if (!File.Exists(fullPath) && payload.TimingsUs != null && payload.TimingsUs.Length > 0)
+            {
+                CaptureManager.ExportFlipperSubFileFromAlternating(
+                    payload.TimingsUs,
+                    payload.FrequencyMHz ?? 433.92,
+                    description: $"Generated preset signal {payload.Title}",
+                    customName: subFileName,
+                    directory: targetDir,
+                    isFsk: payload.IsFsk,
+                    fskDeviationKHz: payload.FskDeviationKHz);
+            }
+            payload.FilePath = fullPath;
+            return fullPath;
+        }
+        catch
+        {
+            return payload.SourceFileName ?? payload.Title;
+        }
     }
 
     /// <summary>
     /// Validates the existence of any capture files referenced by buttons in the given remote.
     /// When missing, marks the button with HasMissingCapture = true and changes its color accent to red (#ef4444).
+    /// When found, dynamically loads the alternating timings and modulation info from the capture file.
     /// </summary>
     /// <returns>The total number of buttons with missing capture files.</returns>
     public int ValidateRemoteCaptureFiles(VirtualRemote? remote = null)
@@ -118,19 +226,49 @@ public class TelecommandStudioService
 
             foreach (var action in btn.Actions)
             {
-                if (action.ActionType == RemoteActionType.TransmitSignal &&
-                    !string.IsNullOrWhiteSpace(action.SourceFilePath))
+                if (action.ActionType == RemoteActionType.TransmitSignal)
                 {
-                    bool exists = CheckCaptureFileExists(action.SourceFilePath);
+                    string? resolvedPath = ResolveCaptureFilePath(action.SourceFilePath);
+                    bool exists = resolvedPath != null;
                     action.IsMissingFile = !exists;
+
                     if (!exists)
                     {
+                        action.TimingsUs = Array.Empty<int>();
                         buttonHasMissing = true;
-                        string fileName = Path.GetFileName(action.SourceFilePath);
-                        if (string.IsNullOrEmpty(fileName)) fileName = action.SourceFilePath;
+                        string fileName = !string.IsNullOrWhiteSpace(action.SourceFilePath)
+                            ? Path.GetFileName(action.SourceFilePath)
+                            : "Missing capture reference";
                         if (!btn.MissingCaptureFiles.Contains(fileName))
                         {
                             btn.MissingCaptureFiles.Add(fileName);
+                        }
+                    }
+                    else
+                    {
+                        try
+                        {
+                            if (resolvedPath!.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var sub = CaptureManager.ImportFlipperSubFile(resolvedPath);
+                                action.TimingsUs = sub.AlternatingTimingsUs;
+                                action.IsFsk = sub.IsFsk;
+                                if (sub.FskDeviationKHz > 0)
+                                    action.FskDeviationKHz = sub.FskDeviationKHz;
+                                if (!action.FrequencyMHz.HasValue && sub.FrequencyMHz > 0)
+                                    action.FrequencyMHz = sub.FrequencyMHz;
+                            }
+                            else if (resolvedPath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||
+                                     resolvedPath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var meta = CaptureManager.TryLoadMetadata(resolvedPath);
+                                if (!action.FrequencyMHz.HasValue && meta != null && meta.CenterFrequencyMHz > 0)
+                                    action.FrequencyMHz = meta.CenterFrequencyMHz;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[TelecommandStudio] Error reading timings from {resolvedPath}: {ex.Message}");
                         }
                     }
                 }
@@ -182,6 +320,7 @@ public class TelecommandStudioService
         EnsureGridLayout(ActiveRemote);
         ValidateRemoteCaptureFiles(ActiveRemote);
         SelectedButton = GetAllButtons().FirstOrDefault();
+        _lastSavedSnapshot = ExportRemoteToJson(ActiveRemote);
     }
 
     public void ShowToast(string message) => _toast?.Show(message);
@@ -671,6 +810,8 @@ public class TelecommandStudioService
                 occupant.GridY = freeY;
             }
 
+            string backingPath = EnsurePayloadHasBackingFile(payload);
+
             var btn = new VirtualRemoteButton
             {
                 Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
@@ -684,7 +825,7 @@ public class TelecommandStudioService
                     new RemoteActionBlock
                     {
                         Label = payload.Title,
-                        SourceFilePath = payload.FilePath,
+                        SourceFilePath = Path.GetFileName(backingPath),
                         FrequencyMHz = payload.FrequencyMHz,
                         ProtocolName = payload.ProtocolName,
                         PayloadCode = payload.PayloadCode,
@@ -861,6 +1002,8 @@ public class TelecommandStudioService
                 occupant.GridY = freeY;
             }
 
+            string backingPath = EnsurePayloadHasBackingFile(payload);
+
             var btn = new VirtualRemoteButton
             {
                 Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
@@ -874,7 +1017,7 @@ public class TelecommandStudioService
                     new RemoteActionBlock
                     {
                         Label = payload.Title,
-                        SourceFilePath = payload.FilePath,
+                        SourceFilePath = Path.GetFileName(backingPath),
                         FrequencyMHz = payload.FrequencyMHz,
                         ProtocolName = payload.ProtocolName,
                         PayloadCode = payload.PayloadCode,
@@ -1271,10 +1414,12 @@ public class TelecommandStudioService
         }
         else if (payload.ItemType == DragItemType.LibrarySignal)
         {
+            string backingPath = EnsurePayloadHasBackingFile(payload);
+
             AddActionToButton(targetButton, new RemoteActionBlock
             {
                 Label = payload.Title,
-                SourceFilePath = payload.FilePath,
+                SourceFilePath = Path.GetFileName(backingPath),
                 FrequencyMHz = payload.FrequencyMHz,
                 ProtocolName = payload.ProtocolName,
                 PayloadCode = payload.PayloadCode,
@@ -1305,14 +1450,87 @@ public class TelecommandStudioService
         }
     }
 
-    public void SetActiveRemote(VirtualRemote remote)
+    public void SetActiveRemote(VirtualRemote remote, string? filePath = null)
     {
         StopContinuousTransmission();
         ActiveRemote = remote;
+        ActiveRemoteFilePath = filePath ?? remote.FilePath;
+        ActiveRemote.FilePath = ActiveRemoteFilePath;
         EnsureGridLayout(ActiveRemote);
         ValidateRemoteCaptureFiles(ActiveRemote);
         SelectedButton = GetAllButtons().FirstOrDefault();
         OnActiveRemoteChanged?.Invoke();
+    }
+
+    public Task<string> SaveActiveRemoteAsync(string? customPath = null)
+    {
+        string path = RemoteFileManager.SaveRemote(ActiveRemote, customPath ?? ActiveRemoteFilePath);
+        ActiveRemoteFilePath = path;
+        ActiveRemote.FilePath = path;
+        _lastSavedSnapshot = ExportRemoteToJson(ActiveRemote);
+        ShowToast($"Saved remote '{ActiveRemote.Name}'.");
+        OnActiveRemoteChanged?.Invoke();
+        return Task.FromResult(path);
+    }
+
+    public bool DeleteActiveRemoteFile()
+    {
+        if (!string.IsNullOrEmpty(ActiveRemoteFilePath))
+        {
+            RemoteFileManager.DeleteRemote(ActiveRemoteFilePath);
+        }
+        string deletedName = ActiveRemote.Name;
+        ActiveRemoteFilePath = null;
+        var blank = CreateBlankRemote();
+        SetActiveRemote(blank);
+        _lastSavedSnapshot = ExportRemoteToJson(ActiveRemote);
+        ShowToast($"Deleted remote '{deletedName}'.");
+        return true;
+    }
+
+    public bool RenameActiveRemoteFile(string newName)
+    {
+        string trimmed = newName?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+            return false;
+
+        ActiveRemote.Name = trimmed;
+
+        if (string.IsNullOrWhiteSpace(ActiveRemoteFilePath) || !File.Exists(ActiveRemoteFilePath))
+        {
+            OnActiveRemoteChanged?.Invoke();
+            return true;
+        }
+
+        if (RemoteFileManager.TryRenameRemote(ActiveRemoteFilePath, trimmed, out string newPath, out string error))
+        {
+            ActiveRemoteFilePath = newPath;
+            ActiveRemote.FilePath = newPath;
+            _lastSavedSnapshot = ExportRemoteToJson(ActiveRemote);
+            ShowToast($"Renamed remote file to '{Path.GetFileName(newPath)}'.");
+            OnActiveRemoteChanged?.Invoke();
+            return true;
+        }
+        else
+        {
+            ShowToast($"Could not rename file: {error}");
+            return false;
+        }
+    }
+
+    public bool LoadRemoteFromFile(string filePath)
+    {
+        var remote = RemoteFileManager.LoadRemote(filePath);
+        if (remote != null)
+        {
+            SetActiveRemote(remote, filePath);
+            _lastSavedSnapshot = ExportRemoteToJson(ActiveRemote);
+            ShowToast($"Loaded remote '{remote.Name}'.");
+            OnActiveRemoteChanged?.Invoke();
+            return true;
+        }
+        ShowToast($"Failed to load remote from '{Path.GetFileName(filePath)}'.");
+        return false;
     }
 
     public void NotifyRemoteChanged()
@@ -1836,6 +2054,8 @@ public class TelecommandStudioService
 
     public VirtualRemote CreateCeilingFanPreset()
     {
+        EnsureBuiltInPresetCaptures();
+
         var remote = new VirtualRemote
         {
             Name = "Living Room Ceiling Fan",
@@ -1844,12 +2064,6 @@ public class TelecommandStudioService
             CanvasColumns = 6,
             ShowGridGuides = true
         };
-
-        var powerSig = SignalGeneratorHelper.PrepareSignal("Princeton", "0xCC24C1");
-        var speed1Sig = SignalGeneratorHelper.PrepareSignal("Princeton", "0xCC24C2");
-        var speed2Sig = SignalGeneratorHelper.PrepareSignal("Princeton", "0xCC24C4");
-        var speed3Sig = SignalGeneratorHelper.PrepareSignal("Princeton", "0xCC24C8");
-        var lightSig = SignalGeneratorHelper.PrepareSignal("EV1527", "0xA5F01D");
 
         // Button 1: Fan Off / Power
         var btnOff = new VirtualRemoteButton
@@ -1866,11 +2080,10 @@ public class TelecommandStudioService
             {
                 new RemoteActionBlock
                 {
-                    Label = "Princeton 0xCC24C1 (Power)",
+                    Label = "Fan Off Burst",
+                    SourceFilePath = "CeilingFan_Off.sub",
                     ProtocolName = "Princeton",
                     FrequencyMHz = 433.92,
-                    PayloadCode = powerSig.Code,
-                    TimingsUs = powerSig.Timings,
                     RepeatCount = 10,
                     InterBurstGapMs = 25
                 }
@@ -1893,10 +2106,9 @@ public class TelecommandStudioService
                 new RemoteActionBlock
                 {
                     Label = "Fan Speed 1 Burst",
+                    SourceFilePath = "CeilingFan_Speed1.sub",
                     ProtocolName = "Princeton",
                     FrequencyMHz = 433.92,
-                    PayloadCode = speed1Sig.Code,
-                    TimingsUs = speed1Sig.Timings,
                     RepeatCount = 8,
                     InterBurstGapMs = 20
                 },
@@ -1909,10 +2121,9 @@ public class TelecommandStudioService
                 new RemoteActionBlock
                 {
                     Label = "EV1527 Light Toggle",
+                    SourceFilePath = "CeilingFan_Light.sub",
                     ProtocolName = "EV1527",
                     FrequencyMHz = 433.92,
-                    PayloadCode = lightSig.Code,
-                    TimingsUs = lightSig.Timings,
                     RepeatCount = 8,
                     InterBurstGapMs = 20
                 }
@@ -1935,10 +2146,9 @@ public class TelecommandStudioService
                 new RemoteActionBlock
                 {
                     Label = "EV1527 Light Toggle",
+                    SourceFilePath = "CeilingFan_Light.sub",
                     ProtocolName = "EV1527",
                     FrequencyMHz = 433.92,
-                    PayloadCode = lightSig.Code,
-                    TimingsUs = lightSig.Timings,
                     RepeatCount = 10,
                     InterBurstGapMs = 25
                 }
@@ -1961,10 +2171,9 @@ public class TelecommandStudioService
                 new RemoteActionBlock
                 {
                     Label = "Speed 1",
+                    SourceFilePath = "CeilingFan_Speed1.sub",
                     ProtocolName = "Princeton",
                     FrequencyMHz = 433.92,
-                    PayloadCode = speed1Sig.Code,
-                    TimingsUs = speed1Sig.Timings,
                     RepeatCount = 10,
                     InterBurstGapMs = 25
                 }
@@ -1987,10 +2196,9 @@ public class TelecommandStudioService
                 new RemoteActionBlock
                 {
                     Label = "Speed 2",
+                    SourceFilePath = "CeilingFan_Speed2.sub",
                     ProtocolName = "Princeton",
                     FrequencyMHz = 433.92,
-                    PayloadCode = speed2Sig.Code,
-                    TimingsUs = speed2Sig.Timings,
                     RepeatCount = 10,
                     InterBurstGapMs = 25
                 }
@@ -2013,10 +2221,9 @@ public class TelecommandStudioService
                 new RemoteActionBlock
                 {
                     Label = "Speed 3",
+                    SourceFilePath = "CeilingFan_Speed3.sub",
                     ProtocolName = "Princeton",
                     FrequencyMHz = 433.92,
-                    PayloadCode = speed3Sig.Code,
-                    TimingsUs = speed3Sig.Timings,
                     RepeatCount = 10,
                     InterBurstGapMs = 25
                 }
@@ -2054,6 +2261,8 @@ public class TelecommandStudioService
 
     public VirtualRemote CreateKeyfobPreset()
     {
+        EnsureBuiltInPresetCaptures();
+
         var remote = new VirtualRemote
         {
             Name = "4-Button Vehicle Keyfob",
@@ -2062,11 +2271,6 @@ public class TelecommandStudioService
             CanvasColumns = 4,
             ShowGridGuides = true
         };
-
-        var lockSig = SignalGeneratorHelper.PrepareSignal("NiceFlo", "0xABC");
-        var unlockSig = SignalGeneratorHelper.PrepareSignal("NiceFlo", "0xABD");
-        var trunkSig = SignalGeneratorHelper.PrepareSignal("NiceFlo", "0xABE");
-        var panicSig = SignalGeneratorHelper.PrepareSignal("NiceFlo", "0xABF");
 
         remote.Buttons.Add(new VirtualRemoteButton
         {
@@ -2080,7 +2284,7 @@ public class TelecommandStudioService
             Height = 1,
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Lock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = lockSig.Code, TimingsUs = lockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
+                new RemoteActionBlock { Label = "NiceFlo Lock", SourceFilePath = "Keyfob_Lock.sub", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, RepeatCount = 12, InterBurstGapMs = 30 }
             }
         });
 
@@ -2096,7 +2300,7 @@ public class TelecommandStudioService
             Height = 1,
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Unlock", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = unlockSig.Code, TimingsUs = unlockSig.Timings, RepeatCount = 12, InterBurstGapMs = 30 }
+                new RemoteActionBlock { Label = "NiceFlo Unlock", SourceFilePath = "Keyfob_Unlock.sub", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, RepeatCount = 12, InterBurstGapMs = 30 }
             }
         });
 
@@ -2112,7 +2316,7 @@ public class TelecommandStudioService
             Height = 1,
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Trunk", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = trunkSig.Code, TimingsUs = trunkSig.Timings, RepeatCount = 15, InterBurstGapMs = 30 }
+                new RemoteActionBlock { Label = "NiceFlo Trunk", SourceFilePath = "Keyfob_Trunk.sub", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, RepeatCount = 15, InterBurstGapMs = 30 }
             }
         });
 
@@ -2128,7 +2332,7 @@ public class TelecommandStudioService
             Height = 1,
             Actions = new List<RemoteActionBlock>
             {
-                new RemoteActionBlock { Label = "NiceFlo Panic", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, PayloadCode = panicSig.Code, TimingsUs = panicSig.Timings, RepeatCount = 20, InterBurstGapMs = 25 }
+                new RemoteActionBlock { Label = "NiceFlo Panic", SourceFilePath = "Keyfob_Panic.sub", ProtocolName = "NiceFlo", FrequencyMHz = 315.0, RepeatCount = 20, InterBurstGapMs = 25 }
             }
         });
 

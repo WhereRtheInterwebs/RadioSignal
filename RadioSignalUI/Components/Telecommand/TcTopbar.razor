@@ -9,37 +9,64 @@
 @implements IDisposable
 
 <header class="tc-topbar">
-    <div class="tc-brand">
-        <a href="/" class="btn btn-sm btn-outline-secondary py-0 d-inline-flex align-items-center gap-1 me-1 text-decoration-none" title="Return to Tools Launcher">
-            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16">
-                <path d="M8.707 1.5a1 1 0 0 0-1.414 0L.646 8.146a.5.5 0 0 0 .708.708L2 8.207V13.5A1.5 1.5 0 0 0 3.5 15h9a1.5 1.5 0 0 0 1.5-1.5V8.207l.646.647a.5.5 0 0 0 .708-.708L13 5.793V2.5a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1.293zM13 7.207V13.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V7.207l5-5z"/>
-            </svg>
-            <span>Tools</span>
-        </a>
-        <span class="tc-brand-icon bi bi-broadcast-pin"></span>
-        <div>
-            <h4>Telecommand Studio</h4>
-            <span class="tc-subtitle">Visual Remote Builder &amp; Burst Orchestration</span>
+    <div class="tc-topbar-left">
+        <div class="tc-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary py-0 d-inline-flex align-items-center gap-1 me-1 text-decoration-none" title="Return to Tools Launcher">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16">
+                    <path d="M8.707 1.5a1 1 0 0 0-1.414 0L.646 8.146a.5.5 0 0 0 .708.708L2 8.207V13.5A1.5 1.5 0 0 0 3.5 15h9a1.5 1.5 0 0 0 1.5-1.5V8.207l.646.647a.5.5 0 0 0 .708-.708L13 5.793V2.5a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1.293zM13 7.207V13.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V7.207l5-5z"/>
+                </svg>
+                <span>Tools</span>
+            </a>
+            <span class="tc-brand-icon bi bi-broadcast-pin"></span>
+            <div>
+                <h4>Telecommand Studio</h4>
+                <span class="tc-subtitle">Visual Remote Builder &amp; Burst Orchestration</span>
+            </div>
         </div>
     </div>
 
-    <div class="tc-topbar-controls">
-        <!-- Preset Selector -->
+    <!-- Centered Controls: New Remote Button & Remote Selector -->
+    <div class="tc-topbar-center">
+        <!-- New Remote Button -->
+        <button type="button" class="btn btn-sm btn-primary d-inline-flex align-items-center gap-1"
+                @onclick="OpenNewRemoteModal"
+                title="Create a new virtual remote from preset or blank canvas">
+            <i class="bi bi-plus-lg"></i>
+            <span>New Remote</span>
+        </button>
+
+        <!-- Saved Remote Selector -->
         <div class="tc-control-group">
-            <label><i class="bi bi-collection-play me-1"></i>Preset:</label>
-            <select class="form-select form-select-sm tc-select" @onchange="OnPresetChanged">
-                <option value="fan" selected="@(StudioService.ActiveRemote.Name.Contains("Fan"))">Ceiling Fan &amp; Light</option>
-                <option value="keyfob" selected="@(StudioService.ActiveRemote.Name.Contains("Keyfob"))">4-Button Vehicle Keyfob</option>
-                <option value="blank" selected="@(StudioService.TotalButtonCount == 0 && StudioService.ActiveRemote.Groups.Count == 0)">Blank Canvas</option>
+            <label><i class="bi bi-controller me-1"></i>Remote:</label>
+            <select class="form-select form-select-sm tc-select font-monospace" @onchange="OnRemoteSelected">
+                @if (_savedRemotes.Count == 0 && string.IsNullOrEmpty(StudioService.ActiveRemoteFilePath))
+                {
+                    <option value="" selected>@(StudioService.ActiveRemote?.Name ?? "Unsaved Remote")</option>
+                }
+                else
+                {
+                    @if (string.IsNullOrEmpty(StudioService.ActiveRemoteFilePath))
+                    {
+                        <option value="" selected>@(StudioService.ActiveRemote?.Name ?? "New Virtual Remote")</option>
+                    }
+                    @foreach (var r in _savedRemotes)
+                    {
+                        <option value="@r.FilePath" selected="@(r.FilePath == StudioService.ActiveRemoteFilePath)">
+                            @r.Name
+                        </option>
+                    }
+                }
             </select>
         </div>
+    </div>
 
+    <div class="tc-topbar-right">
         <!-- Global TX Power -->
         <div class="tc-control-group">
             <label><i class="bi bi-reception-4 me-1"></i>TX Gain:</label>
             <div class="tc-input-box tc-gain-input-box">
                 <input type="number" min="0" max="47" step="1" class="tc-bare-input font-monospace"
-                       @bind="StudioService.ActiveRemote.DefaultTxPowerDb"
+                       @bind="StudioService.ActiveRemote!.DefaultTxPowerDb"
                        @bind:event="oninput"
                        @bind:after="OnTxGainChanged" />
                 <span class="tc-unit-tag font-monospace">dB</span>
@@ -49,11 +76,11 @@
         <!-- RF Front-End Amp (+14 dB) Safety Toggle -->
         <div class="tc-control-group">
             <button type="button" 
-                    class="btn btn-sm @(StudioService.ActiveRemote.EnableAmp ? "btn-warning" : "btn-outline-secondary")"
+                    class="btn btn-sm @(StudioService.ActiveRemote?.EnableAmp == true ? "btn-warning" : "btn-outline-secondary")"
                     style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
                     @onclick="ToggleRfAmp"
-                    title="@(StudioService.ActiveRemote.EnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX. Caution: Use with matched antenna to avoid reflected power / burnout." : "RF Front-End Amp (+14 dB) is OFF (Bypassed). Safer for hardware, especially with short or mismatched antennas.")">
-                <i class="bi @(StudioService.ActiveRemote.EnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
+                    title="@(StudioService.ActiveRemote?.EnableAmp == true ? "RF Front-End Amp (+14 dB) is ON during TX. Caution: Use with matched antenna to avoid reflected power / burnout." : "RF Front-End Amp (+14 dB) is OFF (Bypassed). Safer for hardware, especially with short or mismatched antennas.")">
+                <i class="bi @(StudioService.ActiveRemote?.EnableAmp == true ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
                 AMP (+14 dB)
             </button>
         </div>
@@ -76,23 +103,134 @@
     </div>
 </header>
 
+@if (_showNewRemoteModal)
+{
+    <div class="tc-modal-backdrop" @onclick="CancelNewRemoteModal"></div>
+    <div class="tc-confirm-modal tc-new-remote-modal" role="dialog" aria-modal="true">
+        <div class="tc-confirm-modal-header">
+            <h6 class="tc-confirm-modal-title mb-0">
+                <i class="bi bi-plus-circle text-primary me-2"></i>Create New Virtual Remote
+            </h6>
+            <button type="button" class="btn btn-link btn-sm p-0 text-muted" @onclick="CancelNewRemoteModal">
+                <i class="bi bi-x-lg"></i>
+            </button>
+        </div>
+        <div class="tc-confirm-modal-body">
+            <label class="form-label text-secondary mb-2" style="font-size: 0.82rem; font-weight: 600;">Choose Template or Preset:</label>
+            <div class="tc-preset-cards mb-3">
+                <div class="tc-preset-card @(_selectedPreset == "blank" ? "active" : "")" @onclick='() => SelectPreset("blank")'>
+                    <div class="tc-preset-card-header">
+                        <i class="bi bi-grid-3x3 text-info fs-5"></i>
+                        <strong class="text-light ms-2">Blank Canvas</strong>
+                    </div>
+                    <small class="text-muted d-block mt-1">Start fresh with an empty remote layout</small>
+                </div>
+                <div class="tc-preset-card @(_selectedPreset == "fan" ? "active" : "")" @onclick='() => SelectPreset("fan")'>
+                    <div class="tc-preset-card-header">
+                        <i class="bi bi-fan text-warning fs-5"></i>
+                        <strong class="text-light ms-2">Ceiling Fan &amp; Light</strong>
+                    </div>
+                    <small class="text-muted d-block mt-1">Pre-configured fan speeds, light toggle, and macro burst</small>
+                </div>
+                <div class="tc-preset-card @(_selectedPreset == "keyfob" ? "active" : "")" @onclick='() => SelectPreset("keyfob")'>
+                    <div class="tc-preset-card-header">
+                        <i class="bi bi-key-fill text-success fs-5"></i>
+                        <strong class="text-light ms-2">4-Button Vehicle Keyfob</strong>
+                    </div>
+                    <small class="text-muted d-block mt-1">Lock, Unlock, Trunk, Panic (315 MHz NiceFlo)</small>
+                </div>
+            </div>
+
+            <div class="mb-1">
+                <label class="form-label text-secondary mb-1" style="font-size: 0.8rem; font-weight: 600;">Remote Name:</label>
+                <input type="text" class="form-control form-control-sm tc-modal-input" @bind="_newRemoteName" @bind:event="oninput" placeholder="Remote Name..." />
+            </div>
+        </div>
+        <div class="tc-confirm-modal-footer">
+            <button type="button" class="btn btn-sm btn-outline-secondary px-3" @onclick="CancelNewRemoteModal">Cancel</button>
+            <button type="button" class="btn btn-sm btn-primary px-3" @onclick="ConfirmCreateRemote" disabled="@string.IsNullOrWhiteSpace(_newRemoteName)">
+                <i class="bi bi-plus-circle me-1"></i>Create Remote
+            </button>
+        </div>
+    </div>
+}
+
 @code {
+    private List<SavedRemoteInfo> _savedRemotes = new();
+    private bool _showNewRemoteModal = false;
+    private string _selectedPreset = "blank";
+    private string _newRemoteName = "New Virtual Remote";
+
     protected override void OnInitialized()
     {
         StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        RefreshSavedRemotes();
     }
 
-    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
-
-    private void OnPresetChanged(ChangeEventArgs e)
+    private void HandleStateChanged()
     {
-        string? val = e.Value?.ToString();
-        if (val == "fan")
-            StudioService.SetActiveRemote(StudioService.CreateCeilingFanPreset());
-        else if (val == "keyfob")
-            StudioService.SetActiveRemote(StudioService.CreateKeyfobPreset());
-        else if (val == "blank")
-            StudioService.SetActiveRemote(StudioService.CreateBlankRemote());
+        RefreshSavedRemotes();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void RefreshSavedRemotes()
+    {
+        _savedRemotes = RemoteFileManager.ListSavedRemotes();
+    }
+
+    private void OnRemoteSelected(ChangeEventArgs e)
+    {
+        string? path = e.Value?.ToString();
+        if (!string.IsNullOrEmpty(path))
+        {
+            StudioService.LoadRemoteFromFile(path);
+            RefreshSavedRemotes();
+        }
+    }
+
+    private void OpenNewRemoteModal()
+    {
+        _selectedPreset = "blank";
+        _newRemoteName = RemoteFileManager.GetNextAvailableRemoteName("New Virtual Remote");
+        _showNewRemoteModal = true;
+    }
+
+    private void SelectPreset(string preset)
+    {
+        _selectedPreset = preset;
+        string baseName = preset switch
+        {
+            "fan" => "Living Room Ceiling Fan",
+            "keyfob" => "4-Button Vehicle Keyfob",
+            _ => "New Virtual Remote"
+        };
+        _newRemoteName = RemoteFileManager.GetNextAvailableRemoteName(baseName);
+    }
+
+    private void CancelNewRemoteModal()
+    {
+        _showNewRemoteModal = false;
+    }
+
+    private void ConfirmCreateRemote()
+    {
+        VirtualRemote newRemote = _selectedPreset switch
+        {
+            "fan" => StudioService.CreateCeilingFanPreset(),
+            "keyfob" => StudioService.CreateKeyfobPreset(),
+            _ => StudioService.CreateBlankRemote()
+        };
+
+        if (!string.IsNullOrWhiteSpace(_newRemoteName))
+        {
+            newRemote.Name = _newRemoteName.Trim();
+        }
+
+        StudioService.SetActiveRemote(newRemote, filePath: null);
+        StudioService.MarkAsUnsaved();
+        _showNewRemoteModal = false;
+        RefreshSavedRemotes();
+        ToastService.Show($"Created '{newRemote.Name}'. Click Save to save to disk.");
     }
 
     private void OnTxGainChanged()

@@ -4,15 +4,39 @@
     z-index: 30;
     flex: 0 0 auto;
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.65rem;
+    gap: 0.75rem;
     background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
     border: 1px solid #334155;
     border-radius: 8px;
     padding: 0.55rem 0.85rem;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.tc-topbar-left {
+    display: flex;
+    align-items: center;
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.tc-topbar-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    flex: 0 0 auto;
+}
+
+.tc-topbar-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.65rem;
+    flex: 1 1 0;
+    min-width: 0;
 }
 
 .tc-brand {
@@ -153,4 +177,107 @@
     background: rgba(56, 189, 248, 0.15);
     border: 1px solid #38bdf8;
     color: #7dd3fc;
+}
+
+/* New Remote Modal Styles */
+.tc-modal-backdrop {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.75);
+    backdrop-filter: blur(2px);
+    z-index: 1050;
+}
+
+.tc-confirm-modal {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 480px;
+    max-width: 92vw;
+    background: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+    z-index: 1051;
+    display: flex;
+    flex-direction: column;
+}
+
+.tc-confirm-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.85rem 1.15rem;
+    border-bottom: 1px solid #1e293b;
+}
+
+.tc-confirm-modal-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f1f5f9;
+}
+
+.tc-confirm-modal-body {
+    padding: 1.15rem;
+    font-size: 0.85rem;
+}
+
+.tc-confirm-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.85rem 1.15rem;
+    border-top: 1px solid #1e293b;
+    background: rgba(15, 23, 42, 0.5);
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
+}
+
+.tc-preset-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.tc-preset-card {
+    background: #1e293b;
+    border: 2px solid #334155;
+    border-radius: 6px;
+    padding: 0.65rem 0.85rem;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.tc-preset-card:hover {
+    border-color: #38bdf8;
+    background: #243247;
+}
+
+.tc-preset-card.active {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.12);
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
+}
+
+.tc-preset-card-header {
+    display: flex;
+    align-items: center;
+}
+
+.tc-modal-input {
+    background: #090d14 !important;
+    border: 1px solid #334155 !important;
+    color: #f8fafc !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-size: 0.85rem;
+}
+
+.tc-modal-input:focus {
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
 }

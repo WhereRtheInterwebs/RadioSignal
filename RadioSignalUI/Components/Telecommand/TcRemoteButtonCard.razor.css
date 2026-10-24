@@ -39,13 +39,14 @@
 
 .tc-remote-card.tc-card-missing-file {
     border-color: #ef4444 !important;
-    background: linear-gradient(180deg, rgba(239, 68, 68, 0.15) 0%, #0f172a 100%);
-    box-shadow: 0 0 10px rgba(239, 68, 68, 0.35);
+    background: #450a0a !important;
+    box-shadow: 0 0 12px rgba(239, 68, 68, 0.5) !important;
 }
 
 .tc-remote-card.tc-card-missing-file:hover {
     border-color: #f87171 !important;
-    box-shadow: 0 0 14px rgba(239, 68, 68, 0.55);
+    background: #581010 !important;
+    box-shadow: 0 0 16px rgba(239, 68, 68, 0.7) !important;
 }
 
 @keyframes pulseGlow {
@@ -142,9 +143,10 @@
 }
 
 .tc-mini-pill.tc-pill-missing-file {
-    background: rgba(239, 68, 68, 0.25);
-    color: #ef4444 !important;
-    border: 1px solid rgba(239, 68, 68, 0.6);
+    background: #7f1d1d !important;
+    color: #fee2e2 !important;
+    border: 1px solid #ef4444 !important;
+    font-weight: 700;
 }
 
 .tc-pill-overridden {

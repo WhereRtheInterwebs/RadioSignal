@@ -669,6 +669,19 @@
                     headerEl.removeEventListener('pointercancel', onPointerUp);
                 }
             };
+        },
+        setUnsavedChanges: function (hasUnsaved) {
+            window._tcHasUnsavedChanges = !!hasUnsaved;
+            if (!window._tcBeforeUnloadRegistered) {
+                window._tcBeforeUnloadRegistered = true;
+                window.addEventListener('beforeunload', function (e) {
+                    if (window._tcHasUnsavedChanges) {
+                        e.preventDefault();
+                        e.returnValue = '';
+                        return '';
+                    }
+                });
+            }
         }
     };
 })();

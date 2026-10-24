@@ -28,6 +28,7 @@ public class RemoteActionBlock
     public double? FrequencyMHz { get; set; }
     public string? ProtocolName { get; set; }
     public ulong? PayloadCode { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
     public int[] TimingsUs { get; set; } = Array.Empty<int>();
     public bool IsFsk { get; set; }
     public double FskDeviationKHz { get; set; } = 30.0;
@@ -107,6 +108,10 @@ public class VirtualRemote
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Custom Remote";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? FilePath { get; set; }
+
     public double DefaultFrequencyMHz { get; set; } = 433.92;
     public double DefaultTxPowerDb { get; set; } = 35.0;
     public bool EnableAmp { get; set; } = false;

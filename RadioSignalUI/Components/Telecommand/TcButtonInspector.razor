@@ -257,9 +257,17 @@
 
                     @if (selected.HasMissingCapture)
                     {
-                        <div class="alert alert-danger py-1 px-2 mb-2 d-flex align-items-center gap-2" style="font-size: 0.78rem;">
-                            <i class="bi bi-exclamation-triangle-fill fs-6 flex-shrink-0"></i>
-                            <span>This button references capture file(s) that are missing from disk.</span>
+                        <div class="alert alert-danger py-1 px-2 mb-2 d-flex flex-column gap-1" style="font-size: 0.78rem;">
+                            <div class="d-flex align-items-center gap-2">
+                                <i class="bi bi-exclamation-triangle-fill fs-6 flex-shrink-0 text-danger"></i>
+                                <span>This button references capture file(s) missing from disk:</span>
+                            </div>
+                            @if (selected.MissingCaptureFiles.Count > 0)
+                            {
+                                <div class="text-danger ps-4 font-monospace fw-bold" style="font-size: 0.74rem;">
+                                    @string.Join(", ", selected.MissingCaptureFiles)
+                                </div>
+                            }
                         </div>
                     }
 
@@ -332,7 +340,7 @@
                                         }
 
                                         <button class="btn btn-link btn-sm p-0 text-muted @(action.ActionType == RemoteActionType.DelayPause ? "ms-auto" : "") tc-act-del"
-                                                @onclick="() => selected.Actions.RemoveAt(actionIndex)"
+                                                @onclick="() => StudioService.RemoveActionFromButton(selected, action)"
                                                 title="Remove this step">
                                             <i class="bi bi-x"></i>
                                         </button>
@@ -342,6 +350,15 @@
                                     <div class="tc-action-body"
                                          onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'false')"
                                          onmouseleave="this.closest('.tc-action-item').setAttribute('draggable', 'true')">
+                                        @if (action.IsMissingFile)
+                                        {
+                                            <div class="tc-action-missing-file-alert mb-2 text-danger d-flex align-items-center gap-1 font-monospace"
+                                                 style="font-size: 0.75rem; background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.5); padding: 0.25rem 0.5rem; border-radius: 4px;"
+                                                 title="Capture file missing from disk">
+                                                <i class="bi bi-file-earmark-x-fill text-danger flex-shrink-0"></i>
+                                                <span class="text-truncate">Problem File: <strong class="text-danger">@(Path.GetFileName(action.SourceFilePath) ?? action.SourceFilePath ?? "Unassigned")</strong></span>
+                                            </div>
+                                        }
                                         @if (action.ActionType == RemoteActionType.DelayPause)
                                         {
                                             <div class="d-flex align-items-center gap-2">
@@ -354,7 +371,7 @@
                                                        onpointerup="this.closest('.tc-action-item').setAttribute('draggable', 'true')"
                                                        onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'false')"
                                                        onmouseleave="this.closest('.tc-action-item').setAttribute('draggable', 'true')"
-                                                       @bind="action.DelayMs" @bind:event="oninput" />
+                                                       @bind="action.DelayMs" @bind:event="oninput" @bind:after="TriggerStateChange" />
                                                 <span class="font-monospace text-info tc-mini-val">@(action.DelayMs)ms</span>
                                             </div>
                                         }
@@ -364,13 +381,15 @@
                                                 <div class="tc-burst-control">
                                                     <label class="tc-mini-label">Repeats:</label>
                                                     <InputNumber TValue="int" min="1" max="50" class="tc-input-mini"
-                                                                 @bind-Value="action.RepeatCount" />
+                                                                 @bind-Value="action.RepeatCount"
+                                                                 @bind-Value:after="TriggerStateChange" />
                                                 </div>
                                                 <div class="tc-burst-control">
                                                     <label class="tc-mini-label">Gap:</label>
                                                     <div class="tc-input-box font-monospace">
                                                         <InputNumber TValue="int" min="0" max="1000" class="tc-bare-input"
-                                                                     @bind-Value="action.InterBurstGapMs" />
+                                                                     @bind-Value="action.InterBurstGapMs"
+                                                                     @bind-Value:after="TriggerStateChange" />
                                                         <span class="tc-unit-tag">ms</span>
                                                     </div>
                                                 </div>

@@ -90,8 +90,19 @@
                 <i class="bi @(StudioService.ActiveRemote.ShowGridGuides ? "bi-grid-fill" : "bi-grid") me-1"></i>Guides
             </button>
 
-            <button class="btn btn-sm btn-outline-secondary" @onclick="PromptClearConfirmation" title="Clear all buttons on canvas">
-                <i class="bi bi-trash me-1"></i>Clear
+            <!-- Save Remote Button -->
+            <button type="button" class="btn btn-sm @(StudioService.HasUnsavedChanges ? "btn-success text-white fw-bold shadow-sm" : "btn-outline-secondary") tc-toolbar-btn"
+                    @onclick="SaveRemoteAsync"
+                    disabled="@(!StudioService.HasUnsavedChanges)"
+                    title="@(StudioService.HasUnsavedChanges ? "Save current remote to disk" : "No unsaved changes")">
+                <i class="bi bi-floppy me-1"></i>Save
+            </button>
+
+            <!-- Delete Remote Button -->
+            <button class="btn btn-sm btn-outline-danger tc-toolbar-btn"
+                    @onclick="PromptDeleteConfirmation"
+                    title="Delete remote file from disk">
+                <i class="bi bi-trash me-1"></i>Delete
             </button>
         </div>
     </div>
@@ -199,27 +210,27 @@
         }
     </div>
 
-    <!-- Clear Remote Confirmation Modal -->
-    @if (_showClearModal)
+    <!-- Delete Remote Confirmation Modal -->
+    @if (_showDeleteModal)
     {
-        <div class="tc-modal-backdrop" @onclick="CancelClear"></div>
+        <div class="tc-modal-backdrop" @onclick="CancelDelete"></div>
         <div class="tc-confirm-modal" role="dialog" aria-modal="true">
             <div class="tc-confirm-modal-header">
                 <h6 class="tc-confirm-modal-title mb-0">
-                    <i class="bi bi-exclamation-triangle-fill text-danger me-2"></i>Clear Remote Canvas?
+                    <i class="bi bi-exclamation-triangle-fill text-danger me-2"></i>Delete Virtual Remote?
                 </h6>
-                <button type="button" class="btn btn-link btn-sm p-0 text-muted" @onclick="CancelClear">
+                <button type="button" class="btn btn-link btn-sm p-0 text-muted" @onclick="CancelDelete">
                     <i class="bi bi-x-lg"></i>
                 </button>
             </div>
             <div class="tc-confirm-modal-body">
-                <p class="mb-1 text-light">Are you sure you want to clear all buttons and button groups from <strong>@StudioService.ActiveRemote.Name</strong>?</p>
-                <small class="text-muted">This action will remove all @(StudioService.TotalButtonCount) buttons and cannot be undone.</small>
+                <p class="mb-1 text-light">Are you sure you want to delete remote <strong>@StudioService.ActiveRemote.Name</strong>?</p>
+                <small class="text-muted d-block mb-1">If saved on disk, the remote file will be permanently deleted. (No capture files will be deleted).</small>
             </div>
             <div class="tc-confirm-modal-footer">
-                <button type="button" class="btn btn-sm btn-outline-secondary px-3" @onclick="CancelClear">Cancel</button>
-                <button type="button" class="btn btn-sm btn-danger px-3" @onclick="ConfirmClear">
-                    <i class="bi bi-trash me-1"></i>Clear Canvas
+                <button type="button" class="btn btn-sm btn-outline-secondary px-3" @onclick="CancelDelete">Cancel</button>
+                <button type="button" class="btn btn-sm btn-danger px-3" @onclick="ConfirmDelete">
+                    <i class="bi bi-trash me-1"></i>Delete Remote
                 </button>
             </div>
         </div>
@@ -231,7 +242,7 @@
 
     private int? _dragOverSlotX;
     private int? _dragOverSlotY;
-    private bool _showClearModal = false;
+    private bool _showDeleteModal = false;
 
     protected override void OnInitialized()
     {
@@ -273,7 +284,7 @@
         {
             StudioService.ActiveRemote.Name = "Virtual Remote";
         }
-        StudioService.NotifyRemoteChanged();
+        StudioService.RenameActiveRemoteFile(StudioService.ActiveRemote.Name);
     }
 
     private void HandleRemoteNameKeyDown(KeyboardEventArgs e)
@@ -471,20 +482,25 @@
         StudioService.ShowToast($"Added {group.Name} at ({x}, {y}).");
     }
 
-    private void PromptClearConfirmation()
+    private async Task SaveRemoteAsync()
     {
-        _showClearModal = true;
+        await StudioService.SaveActiveRemoteAsync();
     }
 
-    private void CancelClear()
+    private void PromptDeleteConfirmation()
     {
-        _showClearModal = false;
+        _showDeleteModal = true;
     }
 
-    private void ConfirmClear()
+    private void CancelDelete()
     {
-        _showClearModal = false;
-        StudioService.ClearRemoteButtons();
+        _showDeleteModal = false;
+    }
+
+    private void ConfirmDelete()
+    {
+        _showDeleteModal = false;
+        StudioService.DeleteActiveRemoteFile();
     }
 
     public void Dispose()
