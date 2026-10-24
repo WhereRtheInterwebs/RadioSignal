@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RadioSignal.Capture;
 
 namespace RadioSignalUI.Models;
 
@@ -143,6 +144,7 @@ public class DragTransferPayload
     public string? SourceGroupId { get; set; } // null if standalone
     public VirtualRemoteButton? SourceButton { get; set; }
     public VirtualRemoteGroup? SourceGroup { get; set; }
+    public TcGeneratorMetadata? GeneratorOptions { get; set; }
 }
 
 public static class TelecommandIcons

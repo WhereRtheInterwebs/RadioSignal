@@ -14,6 +14,7 @@
 @inject ToastService ToastService
 @inject CaptureFileLoader CaptureLoader
 @inject PacketHistoryManager PacketHistory
+@inject TelecommandStudioService StudioService
 @implements IDisposable
 
 <PageTitle>RF Digital Storage Oscilloscope & Protocol Analyzer</PageTitle>
@@ -846,6 +847,7 @@
         }
         CaptureManager.DeleteCapture(filePath);
         RefreshSavedCapturesList();
+        _ = StudioService.LoadAvailableSignalsAsync();
         ToastService.Show($"Deleted capture {filename}.");
         _ = RecheckSnapFitAsync();
     }
@@ -868,6 +870,7 @@
             _timelineOverview.FileName = Path.GetFileName(newPath);
         }
         RefreshSavedCapturesList();
+        _ = StudioService.LoadAvailableSignalsAsync();
         ToastService.Show($"Renamed to {Path.GetFileName(newPath)}.");
     }
 
