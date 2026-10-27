@@ -69,6 +69,7 @@
                              FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
                              IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
                              BaseFrequencyMHz="@Freq"
+                             SampleRateMHz="@SampRate"
                              OnFilterBandChanged="HandleFilterBandChanged"
                              @bind-IsPeakHoldActive="_widebandPeakHold"
                              XUnit="MHz" />
@@ -96,6 +97,7 @@
                              FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
                              IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
                              BaseFrequencyMHz="@Freq"
+                             SampleRateMHz="@(radio.DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
                              OnFilterBandChanged="HandleFilterBandChanged"
                              @bind-IsPeakHoldActive="_channelPeakHold"
                              XUnit="MHz" />

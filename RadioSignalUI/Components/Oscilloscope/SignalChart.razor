@@ -339,6 +339,9 @@
     public double BaseFrequencyMHz { get; set; } = 0;
 
     [Parameter]
+    public double? SampleRateMHz { get; set; }
+
+    [Parameter]
     public EventCallback<(double OffsetKHz, double BandwidthKHz)> OnFilterBandChanged { get; set; }
 
     public string PeakHoldMode { get; set; } = "max";
@@ -835,6 +838,7 @@
         filterBandWidth = FilterBandWidth,
         isFilterBandActive = IsFilterBandActive,
         baseFrequencyMHz = BaseFrequencyMHz,
+        sampleRateMHz = SampleRateMHz,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,

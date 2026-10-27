@@ -90,7 +90,19 @@ namespace RadioSignal.Dsp
             _taps = DesignLowpassTaps(sampleRateHz, cutoffHz, numTaps);
             _ComplexTaps = new ComplexF[numTaps];
 
-            // Pre-modulate taps if a frequency offset is requested, or keep real taps
+            bool hasFreqShift = Math.Abs(freqOffsetHz) > 1.0;
+            if (hasFreqShift)
+            {
+                int halfTaps = numTaps / 2;
+                double omega = -2.0 * Math.PI * freqOffsetHz / sampleRateHz;
+                for (int k = 0; k < numTaps; k++)
+                {
+                    float tapPhase = (float)(omega * (k - halfTaps));
+                    var (s, c) = MathF.SinCos(tapPhase);
+                    _ComplexTaps[k] = new ComplexF(_taps[k] * c, _taps[k] * s);
+                }
+            }
+
             _cachedSampleRateHz = sampleRateHz;
             _cachedCutoffHz = cutoffHz;
             _cachedFreqOffsetHz = freqOffsetHz;
@@ -164,7 +176,11 @@ namespace RadioSignal.Dsp
 
             if (numTaps <= 0)
             {
-                numTaps = Math.Clamp(decimationFactor * 3 + 1, 31, 255);
+                // Dynamic tap sizing: ensure sharp filter skirts for narrow channels at high sample rates
+                // Target transition width is ~35% of channel bandwidth (minimum 15 kHz)
+                double targetTransitionHz = Math.Max(15_000.0, channelBandwidthHz * 0.35);
+                int requiredTaps = (int)Math.Ceiling(3.3 * inputSampleRateHz / targetTransitionHz);
+                numTaps = Math.Clamp(requiredTaps, Math.Max(31, decimationFactor * 3 + 1), 511);
             }
             if (numTaps % 2 == 0) numTaps++;
 
@@ -174,6 +190,7 @@ namespace RadioSignal.Dsp
             if (outCount == 0) return 0;
 
             float[] taps = _taps;
+            ComplexF[] cTaps = _ComplexTaps;
             int tapLen = taps.Length;
             int halfTaps = tapLen / 2;
             double omegaPerSample = -2.0 * Math.PI * frequencyOffsetHz / inputSampleRateHz;
@@ -202,24 +219,22 @@ namespace RadioSignal.Dsp
                         accR += s.Real * h;
                         accI += s.Imag * h;
                     }
+                    outputArray[outIdx] = new ComplexF(accR, accI);
                 }
                 else
                 {
                     for (int k = startTap; k <= endTap; k++)
                     {
                         int inIdx = centerSampleIdx - halfTaps + k;
-                        float h = taps[k];
-                        float phase = (float)(omegaPerSample * inIdx);
-                        var (sin, cos) = MathF.SinCos(phase);
                         var s = inputArray[inIdx];
-                        float mixedR = s.Real * cos - s.Imag * sin;
-                        float mixedI = s.Real * sin + s.Imag * cos;
-                        accR += mixedR * h;
-                        accI += mixedI * h;
+                        var h = cTaps[k];
+                        accR += s.Real * h.Real - s.Imag * h.Imag;
+                        accI += s.Real * h.Imag + s.Imag * h.Real;
                     }
+                    float outPhase = (float)(omegaPerSample * centerSampleIdx);
+                    var (outSin, outCos) = MathF.SinCos(outPhase);
+                    outputArray[outIdx] = new ComplexF(accR * outCos - accI * outSin, accR * outSin + accI * outCos);
                 }
-
-                outputArray[outIdx] = new ComplexF(accR, accI);
             });
 
             return outCount;

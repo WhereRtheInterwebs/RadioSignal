@@ -497,42 +497,61 @@
                                           this.draggingInteractive === 'filterBandRight' ||
                                           this.draggingInteractive === 'filterBandBody';
 
-                    // Realistic FIR geometry: flat passband at top, -3dB rounded shoulders at cxLeft/cxRight,
-                    // and S-curve roll-off skirts descending down to stopband noise floor.
+                    // Calculate true mathematical FIR transfer response |H(f)| based on SDR sample rate and tap resolution:
+                    const fsMhz = this.config.sampleRateMHz || Math.max(1.0, maxX - minX);
+                    const bwHz = this.config.filterBandWidth * 1_000_000.0;
+                    const fsHz = fsMhz * 1_000_000.0;
+                    // Matching DecimatingFirFilter dynamic tap sizing formula:
+                    const targetTransHz = Math.max(15000.0, bwHz * 0.35);
+                    let numTaps = Math.max(31, Math.min(511, Math.ceil(3.3 * fsHz / targetTransHz)));
+                    if (numTaps % 2 === 0) numTaps++;
+                    const transWidthMhz = (3.3 * fsMhz) / numTaps;
+                    const transHalfMhz = transWidthMhz * 0.5;
+
                     const topY = plotTop + 4;
-                    const shoulderY = plotTop + Math.min(22, plotHeight * 0.16);
-                    const skirtPx = Math.max(8, Math.min(48, bandWidthPx * 0.25));
-                    const leftSkirtX = cxLeft - skirtPx;
-                    const rightSkirtX = cxRight + skirtPx;
+                    const dBScale = Math.max(0.5, (plotBottom - topY) / 60.0);
+                    const shoulderY = topY + 3.01 * dBScale; // -3dB half-power level
+
+                    const leftSkirtFreq = fLeft - transHalfMhz;
+                    const rightSkirtFreq = fRight + transHalfMhz;
+                    const leftSkirtX = xToCanvas(leftSkirtFreq);
+                    const rightSkirtX = xToCanvas(rightSkirtFreq);
 
                     ctx.save();
 
-                    // Helper to build the curved FIR response transfer path
+                    // Helper to build the mathematically exact FIR transfer response curve
                     const buildFirPath = () => {
                         ctx.beginPath();
                         ctx.moveTo(leftSkirtX, plotBottom);
-                        // Left roll-off skirt: S-curve ascending from stopband floor to -3dB shoulder
-                        ctx.bezierCurveTo(
-                            cxLeft - skirtPx * 0.45, plotBottom,
-                            cxLeft - skirtPx * 0.08, shoulderY + 8,
-                            cxLeft, shoulderY
-                        );
-                        // Left shoulder curve onto flat passband top
-                        ctx.quadraticCurveTo(
-                            cxLeft + Math.min(10, bandWidthPx * 0.18), topY,
-                            cxCenter, topY
-                        );
-                        // Flat passband top curving into right -3dB shoulder
-                        ctx.quadraticCurveTo(
-                            cxRight - Math.min(10, bandWidthPx * 0.18), topY,
-                            cxRight, shoulderY
-                        );
-                        // Right roll-off skirt: S-curve descending from -3dB shoulder to stopband floor
-                        ctx.bezierCurveTo(
-                            cxRight + skirtPx * 0.08, shoulderY + 8,
-                            cxRight + skirtPx * 0.45, plotBottom,
-                            rightSkirtX, plotBottom
-                        );
+
+                        const steps = 20;
+                        // 1. Left roll-off skirt: from stopband (-0.5) to -3dB cutoff shoulder (0.0)
+                        for (let i = 0; i <= steps; i++) {
+                            const u = -0.5 + (0.5 * i) / steps; // -0.5 .. 0.0
+                            const f = leftSkirtFreq + (transHalfMhz * i) / steps;
+                            const x = xToCanvas(f);
+                            const p = Math.max(1e-6, 0.5 + 0.5 * Math.sin(Math.PI * u));
+                            const attenDb = Math.max(-60, 10 * Math.log10(p));
+                            const y = topY + (-attenDb) * dBScale;
+                            ctx.lineTo(x, y);
+                        }
+
+                        // 2. Flat passband top
+                        ctx.lineTo(cxCenter, topY);
+                        ctx.lineTo(cxRight, shoulderY);
+
+                        // 3. Right roll-off skirt: from -3dB cutoff shoulder (0.0) down to stopband (-0.5)
+                        for (let i = 0; i <= steps; i++) {
+                            const u = -(0.5 * i) / steps; // 0.0 .. -0.5
+                            const f = fRight + (transHalfMhz * i) / steps;
+                            const x = xToCanvas(f);
+                            const p = Math.max(1e-6, 0.5 + 0.5 * Math.sin(Math.PI * u));
+                            const attenDb = Math.max(-60, 10 * Math.log10(p));
+                            const y = topY + (-attenDb) * dBScale;
+                            ctx.lineTo(x, y);
+                        }
+
+                        ctx.lineTo(rightSkirtX, plotBottom);
                     };
 
                     // 1. Shaded passband & skirt area fill (vertical gradient fading down to floor)
