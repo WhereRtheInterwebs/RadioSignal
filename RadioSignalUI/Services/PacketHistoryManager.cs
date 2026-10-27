@@ -71,7 +71,9 @@ public class PacketHistoryManager
                     IsFrequencyModulated = pkt.IsFrequencyModulated,
                     MeasuredFskDeviationKHz = pkt.MeasuredFskDeviationKHz,
                     BurstStartTimeMs = pkt.BurstStartTimeMs,
-                    BurstEndTimeMs = pkt.BurstEndTimeMs
+                    BurstEndTimeMs = pkt.BurstEndTimeMs,
+                    IsCs8Saved = pkt.IsCs8Saved,
+                    IsSubSaved = pkt.IsSubSaved
                 });
             }
         }

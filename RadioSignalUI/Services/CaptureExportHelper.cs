@@ -184,13 +184,20 @@ public static class CaptureExportHelper
             repeats = 1; // repeats are already embedded
         }
 
-        return CaptureManager.ExportFlipperSubFileFromAlternating(
+        string result = CaptureManager.ExportFlipperSubFileFromAlternating(
             timingsToExport,
             centerFrequencyMHz,
             repeats: repeats,
             customName: name,
             isFsk: pkt.IsFrequencyModulated,
             fskDeviationKHz: pkt.MeasuredFskDeviationKHz);
+
+        if (!string.IsNullOrEmpty(result))
+        {
+            pkt.IsSubSaved = true;
+        }
+
+        return result;
     }
 
     public static string SaveDecodedPacketCs8(
@@ -204,11 +211,18 @@ public static class CaptureExportHelper
             ? $"{pkt.ProtocolName.Replace(' ', '_')}_{pkt.Hex}_{pkt.Timestamp:HHmmss}"
             : captureFileName;
 
-        return CaptureManager.SaveRawIqCapture(
+        string result = CaptureManager.SaveRawIqCapture(
             pkt.RawIqWindowBytes,
             pkt.CaptureCenterFrequencyMHz,
             pkt.CaptureSampleRateMHz,
             name);
+
+        if (!string.IsNullOrEmpty(result))
+        {
+            pkt.IsCs8Saved = true;
+        }
+
+        return result;
     }
 
     public static async Task<string> SaveUploadedFileAsync(IBrowserFile file, long maxAllowedSize = 64 * 1024 * 1024)

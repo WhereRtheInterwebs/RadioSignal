@@ -91,6 +91,8 @@ namespace RadioSignal.Protocols
         public double BurstStartTimeMs { get; init; }
         public double BurstEndTimeMs { get; init; }
         public bool HasRawCapture => RawIqWindowBytes is { Length: > 0 };
+        public bool IsCs8Saved { get; set; }
+        public bool IsSubSaved { get; set; }
     }
 
     /// <summary>

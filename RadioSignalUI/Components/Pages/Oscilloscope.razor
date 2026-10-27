@@ -1065,6 +1065,7 @@
             _captureFileName);
         if (string.IsNullOrEmpty(subPath)) return;
 
+        pkt.IsSubSaved = true;
         _captureFileName = string.Empty;
 
         RefreshSavedCapturesList();
@@ -1078,6 +1079,7 @@
         string savedPath = CaptureExportHelper.SaveDecodedPacketCs8(pkt, _captureFileName);
         if (string.IsNullOrEmpty(savedPath)) return;
 
+        pkt.IsCs8Saved = true;
         _captureFileName = string.Empty;
 
         RefreshSavedCapturesList();
