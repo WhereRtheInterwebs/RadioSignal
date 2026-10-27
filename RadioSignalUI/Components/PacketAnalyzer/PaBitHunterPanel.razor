@@ -129,8 +129,11 @@
                             var pkt = Packets[rowIndex];
                             var prevPkt = rowIndex > 0 ? Packets[rowIndex - 1] : null;
                             bool isDragTarget = _dragOverIndex == rowIndex && _draggedIndex >= 0 && _draggedIndex != rowIndex;
+                            string dropTargetClass = isDragTarget
+                                ? (_draggedIndex > rowIndex ? "pa-bh-row-drop-above" : "pa-bh-row-drop-below")
+                                : "";
 
-                            <tr class="pa-bh-row @(isDragTarget ? "pa-bh-row-drop-target" : "")"
+                            <tr class="pa-bh-row @dropTargetClass"
                                 draggable="true"
                                 @ondragstart="() => HandleDragStart(rowIndex)"
                                 @ondragover="() => HandleDragOver(rowIndex)"
@@ -319,8 +322,12 @@
         cursor: grabbing;
     }
 
-    .pa-bh-row-drop-target td {
+    .pa-bh-row-drop-above td {
         border-top: 2px solid #c084fc !important;
+    }
+
+    .pa-bh-row-drop-below td {
+        border-bottom: 2px solid #c084fc !important;
     }
 
     .pa-bh-grip {
