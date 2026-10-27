@@ -11,6 +11,41 @@
     bool isBeingMoved = StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasGroup && StudioService.ActiveDragPayload?.SourceGroup?.Id == Group.Id;
 }
 
+@if (ReadOnly)
+{
+    <div class="tc-button-group tc-button-group-readonly">
+        <!-- Read-Only Group Header -->
+        <div class="tc-group-header tc-group-header-readonly">
+            <i class="bi bi-collection tc-group-icon" style="color: @Group.ColorAccent;"></i>
+            <span class="tc-group-title-label tc-group-title-readonly">
+                @(string.IsNullOrWhiteSpace(Group.Name) ? "Button Group" : Group.Name)
+            </span>
+            <span class="tc-group-badge ms-auto">@(Group.Buttons.Count) buttons</span>
+        </div>
+
+        <!-- Read-Only Group Body -->
+        <div class="tc-group-body">
+            <div class="tc-group-grid"
+                 style="--group-cols: @Group.Width; grid-template-columns: repeat(@Group.Width, minmax(0, 1fr)); grid-template-rows: repeat(@Group.Height, minmax(0, 1fr));">
+                @for (int b = 0; b < Group.Buttons.Count; b++)
+                {
+                    var btn = Group.Buttons[b];
+                    <div @key="btn.Id" class="tc-grid-button-wrapper"
+                         style="grid-column: @btn.GridX / span @btn.Width; grid-row: @btn.GridY / span @btn.Height;">
+                        <TcRemoteButtonCard @key="btn.Id"
+                                            Button="@btn"
+                                            Index="@b"
+                                            GroupId="@Group.Id"
+                                            OnTransmit="@OnTransmit"
+                                            ReadOnly="true" />
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+else
+{
 <div class="tc-button-group @(_isDragOver ? (isForbiddenDrop ? "tc-group-forbidden-dragover" : "tc-group-dragover") : "") @(isBeingResized ? "tc-group-resizing" : "") @(isBeingMoved ? "tc-group-moving" : "")"
      draggable="@(!_isEditingTitle ? "true" : "false")"
      @ondragstart="HandleDragStart"
@@ -136,7 +171,8 @@
                                         Button="@btn"
                                         Index="@b"
                                         GroupId="@Group.Id"
-                                        OnTransmit="@OnTransmit" />
+                                        OnTransmit="@OnTransmit"
+                                        ReadOnly="false" />
                 </div>
             }
         </div>
@@ -151,12 +187,14 @@
          @ondragend="HandleGroupResizeDragEnd">
     </div>
 </div>
+}
 
 @code {
     [Parameter, EditorRequired] public VirtualRemoteGroup Group { get; set; } = default!;
     [Parameter] public int GroupIndex { get; set; }
     [Parameter] public bool IsIntersectedByDrag { get; set; }
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+    [Parameter] public bool ReadOnly { get; set; } = false;
 
     private bool _isDragOver = false;
     private int _dragEnterCount = 0;

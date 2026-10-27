@@ -493,3 +493,33 @@
     gap: 0.85rem;
     padding: 4px 2px;
 }
+
+/* ==========================================================================
+   Read-Only Deck Mode Styles
+   ========================================================================== */
+.tc-canvas-readonly {
+    background: transparent;
+    border: none;
+    padding: 0;
+}
+
+.tc-canvas-toolbar-readonly {
+    margin-bottom: 0.5rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid #1e293b;
+}
+
+.tc-remote-name-readonly {
+    cursor: default !important;
+}
+
+.tc-remote-name-readonly:hover {
+    border-color: transparent !important;
+    background: transparent !important;
+    color: #f8fafc !important;
+}
+
+.tc-dropzone-readonly {
+    border-style: solid;
+    border-color: #1e293b;
+}

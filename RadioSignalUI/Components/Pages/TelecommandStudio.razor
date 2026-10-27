@@ -1,4 +1,5 @@
 @page "/telecommand"
+@page "/telecommand/{RemoteName}"
 @using Microsoft.AspNetCore.Components.Routing
 @using RadioSignal
 @using RadioSignalUI.Models
@@ -70,6 +71,20 @@
     private DotNetObjectReference<TelecommandStudio>? _dotNetHelper;
 
     private bool _isLogCollapsed = false;
+
+    [Parameter] public string? RemoteName { get; set; }
+    private string? _lastLoadedRemoteName;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(RemoteName) && !string.Equals(RemoteName, _lastLoadedRemoteName, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastLoadedRemoteName = RemoteName;
+            StudioService.LoadRemoteByName(RemoteName);
+            ValidateAndNotifyMissingCaptureFiles();
+            await SyncBoundKeysToJsAsync();
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {

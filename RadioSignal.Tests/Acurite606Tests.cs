@@ -167,4 +167,46 @@ public class Acurite606Tests
         // AcuRite decoder should reject packet with invalid LFSR-8 CRC
         Assert.DoesNotContain(frame.Analysis.DecodedPackets, p => p.ProtocolName == "AcuRite 606TX");
     }
+
+    [Fact]
+    public void TestDecodeSavedAcuriteSubCapturesWithNotchedMarks()
+    {
+        // Exact pulse pattern from Acurite 1.sub / Acurite 2.sub where each ~800us HIGH mark was split into ~190us HIGH, ~335us LOW, ~200us HIGH
+        const string notchedSubContent =
+            "Filetype: Flipper SubGhz RAW File\n" +
+            "Version: 1\n" +
+            "Frequency: 433920000\n" +
+            "Preset: FuriHalSubGhzPresetOok650Async\n" +
+            "Protocol: RAW\n" +
+            "RAW_Data: -13752 200 -316 188 -336 166 -346 234 -9054 182 -342 196 -1888 198 -324 188 -1902 164 -354 222 -3962 156 -364 216 -3994 172 -346 210 -3974 156 -362 218 -3966 168 -352 214 -3968 190 -332 180 -1934 164 -356 212 -3970 164 -356 212 -1876 174 -348 194 -1894 184 -338 200 -1914 182 -340 186 -1902 206 -316 180 -1906 186 -336 206 -1882 200 -322 182 -1934 174 -344 208 -3974 176 -346 192 -3990 158 -362 220 -3960 194 -330 186 -1926 188 -334 194 -3988 168 -352 222 -1866 174 -346 204 -1886 196 -326 182 -1932 192 -330 178 -4002 188 -334 184 -3996 180 -340 208 -1882 188 -332 190 -1926 184 -338 178 -4002 196 -326 190 -1896 184 -338 198 -1892 180 -338 200 -3976 180 -332 204 -9094\n";
+
+        var subData = CaptureManager.ParseFlipperSubContent(notchedSubContent.Split('\n'));
+        Assert.NotEmpty(subData.AlternatingTimingsUs);
+
+        var pipeline = new RadioPipeline(433.92);
+        pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
+
+        var frame = pipeline.InjectSyntheticBurst(
+            subData.AlternatingTimingsUs,
+            "Acurite 1.sub Notched Capture",
+            carrierOffsetKHz: 0.0,
+            noiseStdDev: 0.5,
+            repeats: 1,
+            isFsk: false);
+
+        _output.WriteLine($"Decoded Packets: {frame.Analysis.DecodedPackets.Count}");
+        foreach (var p in frame.Analysis.DecodedPackets)
+        {
+            _output.WriteLine($"  Proto: {p.ProtocolName}, Hex: {p.Hex}, Summary: {p.ModulationSummary}, Conf: {p.Confidence}");
+        }
+
+        Assert.NotEmpty(frame.Analysis.DecodedPackets);
+        var pkt = frame.Analysis.DecodedPackets.First(p => p.ProtocolName == "AcuRite 606TX");
+
+        Assert.Equal("AcuRite 606TX", pkt.ProtocolName);
+        Assert.Equal("0x3E80E8C9", pkt.Hex);
+        Assert.Equal(32, pkt.BitCount);
+        Assert.Contains("ID 0x3E", pkt.ModulationSummary);
+        Assert.Contains("-26.8°C", pkt.ModulationSummary);
+    }
 }

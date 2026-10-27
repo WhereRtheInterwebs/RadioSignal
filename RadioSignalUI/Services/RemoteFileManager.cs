@@ -115,6 +115,34 @@ public static class RemoteFileManager
         return results.OrderByDescending(r => r.LastModified).ToList();
     }
 
+    public static SavedRemoteInfo? FindSavedRemote(string nameOrFileName, string? directory = null)
+    {
+        if (string.IsNullOrWhiteSpace(nameOrFileName))
+            return null;
+
+        var remotes = ListSavedRemotes(directory);
+        string unescaped = Uri.UnescapeDataString(nameOrFileName).Trim();
+        string cleanQuery = unescaped;
+        if (cleanQuery.EndsWith(".remote.json", StringComparison.OrdinalIgnoreCase))
+            cleanQuery = cleanQuery[..^12];
+        else if (cleanQuery.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            cleanQuery = cleanQuery[..^5];
+
+        string normalizedQuery = cleanQuery.Replace('_', ' ');
+
+        return remotes.FirstOrDefault(r =>
+        {
+            string cleanFileBase = Path.GetFileNameWithoutExtension(r.FileName).Replace(".remote", "");
+            return string.Equals(r.Name, unescaped, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(r.FileName, unescaped, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(r.FileName.Replace('_', ' '), unescaped.Replace('_', ' '), StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(r.Name, cleanQuery, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(r.Name.Replace('_', ' '), normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cleanFileBase, cleanQuery, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cleanFileBase.Replace('_', ' '), normalizedQuery, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
     public static string SaveRemote(VirtualRemote remote, string? customFilePath = null, string? directory = null)
     {
         ArgumentNullException.ThrowIfNull(remote);

@@ -12,6 +12,75 @@
     bool isBeingMoved = StudioService.ActiveDragPayload?.ItemType == DragItemType.CanvasButton && StudioService.ActiveDragPayload?.SourceButton?.Id == Button.Id;
 }
 
+@if (ReadOnly)
+{
+    <div class="tc-remote-card tc-remote-card-readonly @(isTransmitting ? "tc-card-tx active" : "") @(hasMissingFile ? "tc-card-missing-file" : "")"
+         style="--btn-accent: @Button.ColorAccent;"
+         role="button"
+         tabindex="0"
+         title="@(hasMissingFile ? $"Warning: Contains missing capture file(s): {string.Join(", ", Button.MissingCaptureFiles)}" : (!string.IsNullOrWhiteSpace(Button.KeyBinding) ? $"{Button.Label} [{TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)}]" : Button.Label))"
+         @onclick="HandleReadOnlyClick"
+         @onpointerdown="HandleReadOnlyPointerDown"
+         @onpointerup="HandleReadOnlyPointerUp"
+         @onpointerleave="HandleReadOnlyPointerLeave"
+         @onpointercancel="HandleReadOnlyPointerUp">
+
+        <!-- Button Faceplate in Read-Only Mode -->
+        <div class="tc-readonly-faceplate">
+            <!-- Icon -->
+            <div class="tc-readonly-icon-box">
+                @if (isTransmitting)
+                {
+                    @if (Button.Mode == TelecommandButtonMode.ClickAndToggle)
+                    {
+                        <span class="spinner-grow spinner-grow-sm text-danger" role="status" aria-hidden="true"></span>
+                    }
+                    else
+                    {
+                        <span class="spinner-border spinner-border-sm" style="color: @Button.ColorAccent;" role="status" aria-hidden="true"></span>
+                    }
+                }
+                else
+                {
+                    <i class="bi @Button.Icon tc-readonly-icon" style="color: @Button.ColorAccent;"></i>
+                }
+            </div>
+
+            <!-- Label -->
+            <span class="tc-readonly-label text-truncate" title="@Button.Label">@Button.Label</span>
+
+            <!-- Keybinding and Mode Badges -->
+            <div class="tc-readonly-meta">
+                @if (!string.IsNullOrWhiteSpace(Button.KeyBinding))
+                {
+                    <kbd class="tc-readonly-kbd" title="Shortcut: @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)">
+                        @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
+                    </kbd>
+                }
+                @if (Button.Mode == TelecommandButtonMode.ClickAndHold)
+                {
+                    <span class="tc-card-mode-badge tc-mode-badge-hold" title="Mode: Hold to stream">
+                        <i class="bi bi-hand-index-thumb"></i>Hold
+                    </span>
+                }
+                else if (Button.Mode == TelecommandButtonMode.ClickAndToggle)
+                {
+                    <span class="tc-card-mode-badge tc-mode-badge-toggle @(isTransmitting ? "tc-mode-toggle-active" : "")" title="Mode: Click to toggle stream">
+                        <i class="bi bi-toggle2-on"></i>Toggle
+                    </span>
+                }
+                @if (hasMissingFile)
+                {
+                    <span class="badge bg-danger tc-badge-missing" title="Missing capture file(s)">
+                        <i class="bi bi-exclamation-triangle-fill"></i>
+                    </span>
+                }
+            </div>
+        </div>
+    </div>
+}
+else
+{
 <div class="tc-remote-card @(isSelected ? "tc-card-selected" : "") @(isTransmitting ? "tc-card-tx" : "") @(hasMissingFile ? "tc-card-missing-file" : "") @(isBeingResized ? "tc-card-resizing" : "") @(isBeingMoved ? "tc-card-moving" : "")"
      style="--btn-accent: @Button.ColorAccent;"
      draggable="@(!isTransmitting ? "true" : "false")"
@@ -195,12 +264,50 @@
          @ondragend="HandleResizeDragEnd">
     </div>
 </div>
+}
 
 @code {
     [Parameter, EditorRequired] public VirtualRemoteButton Button { get; set; } = default!;
     [Parameter] public int Index { get; set; }
     [Parameter] public string? GroupId { get; set; }
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
+    [Parameter] public bool ReadOnly { get; set; } = false;
+
+    private async Task HandleReadOnlyClick()
+    {
+        if (Button.Mode == TelecommandButtonMode.ClickAndToggle)
+        {
+            await HandleToggle();
+        }
+        else if (Button.Mode != TelecommandButtonMode.ClickAndHold)
+        {
+            await HandleTransmit();
+        }
+    }
+
+    private async Task HandleReadOnlyPointerDown(PointerEventArgs e)
+    {
+        if (Button.Mode == TelecommandButtonMode.ClickAndHold)
+        {
+            await HandlePointerDown(e);
+        }
+    }
+
+    private void HandleReadOnlyPointerUp(PointerEventArgs e)
+    {
+        if (Button.Mode == TelecommandButtonMode.ClickAndHold)
+        {
+            HandlePointerUp(e);
+        }
+    }
+
+    private void HandleReadOnlyPointerLeave(PointerEventArgs e)
+    {
+        if (Button.Mode == TelecommandButtonMode.ClickAndHold)
+        {
+            HandlePointerUp(e);
+        }
+    }
 
     protected override void OnInitialized()
     {

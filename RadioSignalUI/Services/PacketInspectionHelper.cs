@@ -48,7 +48,7 @@ public static class PacketInspectionHelper
             ChannelBandwidthKHz = baseSettings.ChannelBandwidthKHz,
             FrequencyOffsetKHz = baseSettings.FrequencyOffsetKHz,
             TriggerMode = baseSettings.TriggerMode,
-            UseManualTrigger = baseSettings.UseManualTrigger,
+            UseManualTrigger = false,
             ManualTriggerDb = baseSettings.ManualTriggerDb,
             HysteresisDb = baseSettings.HysteresisDb,
             MinPulseWidthUs = baseSettings.MinPulseWidthUs,

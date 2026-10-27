@@ -32,7 +32,10 @@
             <RfControlDeck @bind-IsCollapsed="_isControlDeckCollapsed"
                            IsStreaming="@_isStreaming"
                            IsReplaying="@_isReplaying"
+                           @bind-AccumulateBurst="_accumulateBurst"
                            @bind-AutoFreezeOnDecode="_autoFreezeOnDecode"
+                           @bind-AutoFreezeOnPulse="_autoFreezeOnPulse"
+                           @bind-UnknownCaptureWindowMs="_unknownCaptureWindowMs"
                            CurrentFrame="@_currentFrame"
                            SavedCaptures="@_savedCaptures"
                            SelectedCapturePath="@_selectedCapturePath"
@@ -194,7 +197,11 @@
     private int _frameCounter = 0;
     private CancellationTokenSource? _cts;
     private bool _isStreaming = false;
-    private bool _autoFreezeOnDecode = true;
+    private bool _autoFreezeOnDecode = false;
+    private bool _autoFreezeOnPulse = false;
+    private bool _accumulateBurst = false;
+    private double _unknownCaptureWindowMs = 200.0;
+    private readonly UnknownBurstAccumulator _unknownAccumulator = new();
     private bool _showFullCaptureOverview = false;
     private bool _showBitAnnotations = true;
 
@@ -512,6 +519,7 @@
             radio.AMPEnable = false;
         }
 
+        _unknownAccumulator.Reset();
         try
         {
             await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 500_000, enableAmp: _enableAmp))
@@ -519,6 +527,45 @@
                 if (radio.Recorder.IsRecording)
                 {
                     AppendLiveRecordingTimelineFrame(frame);
+                }
+
+                // Accumulate and capture RF bursts or trigger auto-freeze
+                // Process on EVERY frame before any rendering throttle or frame skip
+                if (!radio.Recorder.IsRecording && (_accumulateBurst || _autoFreezeOnPulse))
+                {
+                    var burstResult = _unknownAccumulator.ProcessFrame(
+                        frame,
+                        radio.RawBuffer,
+                        radio.FrameProcessor,
+                        radio.DsoSettings,
+                        _unknownCaptureWindowMs,
+                        allowKnownProtocols: _accumulateBurst);
+
+                    if (burstResult != null)
+                    {
+                        if (_accumulateBurst)
+                        {
+                            PacketHistory.AddOrUpdatePackets(new[] { burstResult.Packet }, forceUpdateRawCapture: true);
+                            ToastService.Show($"Captured {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex}, {burstResult.Packet.BitCount} pulses, {_unknownCaptureWindowMs:F0} ms window).");
+                            await InvokeAsync(StateHasChanged);
+                        }
+
+                        if (_autoFreezeOnDecode && burstResult.Packet.IsKnownSignature)
+                        {
+                            UpdateFrame(burstResult.StitchedFrame, addToHistory: !_accumulateBurst);
+                            ToastService.Show($"Auto-froze on decoded packet: {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex})");
+                            await InvokeAsync(StateHasChanged);
+                            break;
+                        }
+
+                        if (_autoFreezeOnPulse)
+                        {
+                            UpdateFrame(burstResult.StitchedFrame, addToHistory: !_accumulateBurst);
+                            ToastService.Show($"Auto-froze on RF burst ({burstResult.Packet.BitCount} pulses, peak {burstResult.StitchedFrame.Slicer.PeakPowerDb:F1} {burstResult.StitchedFrame.Slicer.YUnit}).");
+                            await InvokeAsync(StateHasChanged);
+                            break;
+                        }
+                    }
                 }
 
                 if (_isRendering) continue;
@@ -566,6 +613,7 @@
 
     private async Task StopStreaming()
     {
+        _unknownAccumulator.Reset();
         if (radio.Recorder.IsRecording)
         {
             await StopRecording();

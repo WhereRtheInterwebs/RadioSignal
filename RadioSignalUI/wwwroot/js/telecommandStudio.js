@@ -700,6 +700,21 @@
                     }
                 });
             }
+        },
+        toggleFullscreen: function (element) {
+            const target = element || document.documentElement;
+            if (!document.fullscreenElement) {
+                if (target.requestFullscreen) {
+                    target.requestFullscreen().catch(function () {});
+                    return true;
+                }
+            } else {
+                if (document.exitFullscreen) {
+                    document.exitFullscreen().catch(function () {});
+                    return false;
+                }
+            }
+            return false;
         }
     };
 })();

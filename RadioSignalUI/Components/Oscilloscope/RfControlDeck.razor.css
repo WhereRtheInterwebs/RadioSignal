@@ -50,7 +50,7 @@
 
 .dso-grid-3 {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.65rem;
 }
 
@@ -62,6 +62,7 @@
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
+    min-width: 0;
 }
 
 .dso-panel .dso-panel-title {
@@ -253,6 +254,213 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* Header Micro-Badges for Option 4 */
+.dso-header-toggle {
+    cursor: pointer;
+    user-select: none;
+    transition: color 0.15s ease;
+}
+
+.dso-header-toggle:hover {
+    color: #f8fafc;
+}
+
+.dso-header-badge {
+    font-size: 0.62rem;
+    font-weight: 700;
+    padding: 0.05rem 0.35rem;
+    border-radius: 3px;
+    border: 1px solid #334155;
+    background: #090d14;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.1;
+    display: inline-block;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+}
+
+.dso-header-badge.active-cyan {
+    border-color: #38bdf8;
+    color: #38bdf8;
+    background: rgba(56, 189, 248, 0.16);
+    box-shadow: 0 0 6px rgba(56, 189, 248, 0.2);
+}
+
+.dso-header-badge.active-emerald {
+    border-color: #34d399;
+    color: #34d399;
+    background: rgba(52, 211, 153, 0.16);
+    box-shadow: 0 0 6px rgba(52, 211, 153, 0.2);
+}
+
+.text-cyan-active {
+    color: #38bdf8 !important;
+    font-weight: 600;
+}
+
+.text-emerald-active {
+    color: #34d399 !important;
+    font-weight: 600;
+}
+
+/* Button Toggle - Purple Accent for Inv FSK with frequency wave icon */
+.dso-btn-toggle-purple {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 28px;
+    padding: 0 0.55rem;
+    border-radius: 4px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid #293548;
+    background: #090d14;
+    color: #94a3b8;
+    transition: all 0.15s ease;
+    user-select: none;
+    box-sizing: border-box;
+    width: fit-content;
+    white-space: nowrap;
+}
+
+.dso-btn-toggle-purple:hover {
+    border-color: #c084fc;
+    color: #f8fafc;
+}
+
+.dso-btn-toggle-purple.active-purple {
+    background: rgba(168, 85, 247, 0.18);
+    border-color: #a855f7;
+    color: #c084fc;
+    box-shadow: 0 0 8px rgba(168, 85, 247, 0.25);
+}
+
+.dso-btn-toggle-purple .dso-freq-icon {
+    flex-shrink: 0;
+    transition: color 0.15s ease;
+}
+
+.dso-btn-toggle-purple.active-purple .dso-freq-icon {
+    color: #c084fc;
+}
+
+/* Checkbox pill matching TcSignalGenerator invert-box style */
+.dso-check-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #090d14;
+    border: 1px solid #293548;
+    border-radius: 4px;
+    height: 28px;
+    padding: 0 0.55rem;
+    box-sizing: border-box;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    width: fit-content !important;
+    max-width: fit-content !important;
+    flex: 0 0 auto !important;
+}
+
+.dso-check-box:hover:not(.is-disabled) {
+    border-color: #38bdf8;
+}
+
+.dso-check-box.is-disabled {
+    opacity: 0.45;
+    background: #070a10;
+    pointer-events: none;
+    cursor: default;
+}
+
+.dso-check-box label {
+    cursor: pointer;
+    margin-bottom: 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+    user-select: none;
+    font-size: 0.74rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    white-space: nowrap;
+}
+
+.dso-checkbox-input {
+    accent-color: #38bdf8;
+    cursor: pointer;
+    width: 13px;
+    height: 13px;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+/* Ensure all checkboxes in label controls also share the clean accent color */
+.dso-cell-label input[type="checkbox"] {
+    accent-color: #38bdf8;
+    cursor: pointer;
+}
+
+/* Freeze Mode Segmented Button Group */
+.dso-freeze-btn-group {
+    display: inline-flex;
+    border-radius: 4px;
+}
+
+.dso-freeze-btn-group .btn {
+    border-color: #293548;
+    background: #090d14;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    height: 28px;
+    padding: 0 0.55rem;
+    line-height: 26px;
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+.dso-freeze-btn-group .btn:hover {
+    border-color: #38bdf8;
+    color: #f8fafc;
+    z-index: 1;
+}
+
+.dso-freeze-btn-group .btn.dso-freeze-active-off {
+    background: #334155;
+    border-color: #475569;
+    color: #f8fafc;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+}
+
+.dso-freeze-btn-group .btn.dso-freeze-active-decode {
+    background: rgba(14, 165, 233, 0.22);
+    border-color: #0ea5e9;
+    color: #38bdf8;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+}
+
+.dso-freeze-btn-group .btn.dso-freeze-active-pulse {
+    background: rgba(168, 85, 247, 0.22);
+    border-color: #a855f7;
+    color: #c084fc;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+}
+
+.dso-freeze-btn-group .btn.dso-freeze-active-off:hover,
+.dso-freeze-btn-group .btn.dso-freeze-active-decode:hover,
+.dso-freeze-btn-group .btn.dso-freeze-active-pulse:hover {
+    z-index: 3;
 }
 
 .dso-btn-stream {
@@ -467,6 +675,8 @@
     justify-content: space-between;
     gap: 0.5rem;
     transition: border-color 0.15s ease, background 0.15s ease;
+    min-width: 0;
+    max-width: 100%;
 }
 
 .dso-rich-card:hover {
@@ -486,8 +696,9 @@
 }
 
 .dso-card-main {
-    flex: 1;
+    flex: 1 1 0;
     min-width: 0;
+    overflow: hidden;
 }
 
 .dso-card-title {
@@ -495,10 +706,11 @@
     font-weight: 600;
     color: #f1f5f9;
     min-width: 0;
-    flex: 0 1 auto;
+    flex: 1 1 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    display: block;
 }
 
 .dso-format-badge {

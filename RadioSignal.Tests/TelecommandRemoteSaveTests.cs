@@ -263,4 +263,63 @@ public class TelecommandRemoteSaveTests : IDisposable
         _service.RemoveActionFromButton(testBtn, testAction);
         Assert.True(_service.HasUnsavedChanges);
     }
+
+    [Fact]
+    public void RemoteFileManager_FindSavedRemote_MatchesVariousFormats()
+    {
+        var remote = new VirtualRemote
+        {
+            Name = "Ceiling Fan Remote"
+        };
+        remote.Buttons.Add(new VirtualRemoteButton { Label = "Fan High" });
+        string savedPath = RemoteFileManager.SaveRemote(remote, directory: _tempRemoteDir);
+
+        // Exact match
+        var match1 = RemoteFileManager.FindSavedRemote("Ceiling Fan Remote", _tempRemoteDir);
+        Assert.NotNull(match1);
+        Assert.Equal(savedPath, match1.FilePath);
+
+        // Sanitized name match (Ceiling_Fan_Remote)
+        var match2 = RemoteFileManager.FindSavedRemote("Ceiling_Fan_Remote", _tempRemoteDir);
+        Assert.NotNull(match2);
+        Assert.Equal(savedPath, match2.FilePath);
+
+        // URL encoded match (Ceiling%20Fan%20Remote)
+        var match3 = RemoteFileManager.FindSavedRemote("Ceiling%20Fan%20Remote", _tempRemoteDir);
+        Assert.NotNull(match3);
+        Assert.Equal(savedPath, match3.FilePath);
+
+        // File name with extension
+        var match4 = RemoteFileManager.FindSavedRemote("Ceiling_Fan_Remote.remote.json", _tempRemoteDir);
+        Assert.NotNull(match4);
+        Assert.Equal(savedPath, match4.FilePath);
+
+        // Non-existent name
+        var matchNone = RemoteFileManager.FindSavedRemote("NonExistentRemote", _tempRemoteDir);
+        Assert.Null(matchNone);
+    }
+
+    [Fact]
+    public void ValidateRemoteCaptureFiles_DetectsMissingFiles()
+    {
+        var remote = new VirtualRemote { Name = "Missing Capture Check" };
+        var btnValid = new VirtualRemoteButton { Label = "Valid Button" };
+        var btnMissing = new VirtualRemoteButton { Label = "Missing Button" };
+
+        // Point to a non-existent file
+        btnMissing.Actions.Add(new RemoteActionBlock
+        {
+            Label = "Test Action",
+            SourceFilePath = Path.Combine(_tempCaptureDir, "does_not_exist.sub"),
+            ActionType = RemoteActionType.TransmitSignal
+        });
+
+        remote.Buttons.Add(btnValid);
+        remote.Buttons.Add(btnMissing);
+
+        int missingCount = _service.ValidateRemoteCaptureFiles(remote);
+        Assert.Equal(1, missingCount);
+        Assert.True(btnMissing.HasMissingCapture);
+        Assert.False(btnValid.HasMissingCapture);
+    }
 }

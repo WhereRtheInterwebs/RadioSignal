@@ -283,3 +283,31 @@
     opacity: 1;
     background: linear-gradient(135deg, transparent 50%, #38bdf8 50%);
 }
+
+/* ==========================================================================
+   Read-Only Deck Mode Styles
+   ========================================================================== */
+.tc-button-group-readonly {
+    border-color: #293548;
+    background: rgba(15, 23, 42, 0.45);
+    padding: 0.25rem;
+}
+
+.tc-group-header-readonly {
+    cursor: default;
+    padding: 0.35rem 0.65rem;
+    border-bottom: 1px solid rgba(41, 53, 72, 0.6);
+}
+
+.tc-group-title-readonly {
+    cursor: default !important;
+    font-weight: 700;
+    font-size: 0.95rem;
+    color: #e2e8f0;
+}
+
+.tc-group-title-readonly:hover {
+    border-color: transparent !important;
+    background: transparent !important;
+    color: #e2e8f0 !important;
+}
