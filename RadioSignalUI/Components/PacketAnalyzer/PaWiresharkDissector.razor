@@ -1,0 +1,853 @@
+@using System.Globalization
+@using RadioSignal.Protocols
+@using RadioSignalUI.Services
+@inject PacketAnalyzerService Analyzer
+@inject ToastService ToastService
+@implements IDisposable
+
+@if (Dissection == null || Packet == null)
+{
+    <div class="dso-panel p-3 text-secondary" style="font-size: 0.85rem;">
+        Select or load a signal from the Signal Library to inspect its protocol dissection tree and bit matrix.
+    </div>
+}
+else
+{
+    <div class="dso-panel pa-dissector-card">
+        <!-- Unified Header: Protocol Dissector & Bit Matrix -->
+        <div class="dso-section-header pa-dissector-header">
+            <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0; flex: 1 1 auto; text-transform: none;">
+                <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
+                    PROTOCOL DISSECTOR
+                </span>
+                <span class="dso-section-title text-light flex-shrink-0" style="text-transform: none; font-size: 0.88rem;">
+                    Dissector Tree &amp; Bit Matrix
+                </span>
+                <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
+                      title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
+                    @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
+                </span>
+                @if (Dissection.HasChecksum)
+                {
+                    <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
+                          title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
+                        @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
+                    </span>
+                }
+            </div>
+
+            <div class="d-flex align-items-center gap-2 flex-shrink-0" style="text-transform: none;">
+                <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.73rem;"
+                        @onclick="() => OnOpenProtocolStudio.InvokeAsync(Dissection.ProtocolName)"
+                        title="Open GUI Protocol & Dissector Editor for this protocol">
+                    ✎ Edit Schema / Protocol
+                </button>
+                <button type="button" class="btn btn-sm btn-success py-0" style="font-size: 0.73rem;"
+                        @onclick="SynthesizeEditedPacket"
+                        title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
+                    ⚡ Synthesize &amp; Compare
+                </button>
+                <button type="button"
+                        class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                        @onclick="CloseDissector"
+                        title="Close Packet Dissector & Bit Matrix">
+                    ✕
+                </button>
+            </div>
+        </div>
+
+        <!-- Grouped Grid with Tree on the Left and Matrix on the Right -->
+        <div class="pa-dissector-grid">
+            <!-- LEFT / CENTER PANE: Wireshark Protocol Dissector Tree + Inline Field Synthesizer -->
+            <div class="pa-dissector-subpane pa-tree-panel">
+                <div class="pa-subpane-header">
+                    <div class="d-flex align-items-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" class="text-info">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+                        </svg>
+                        <span class="pa-subpane-title font-monospace">Protocol Dissector Tree</span>
+                    </div>
+                </div>
+
+            <div class="pa-tree-body">
+                <!-- Node 1: Frame Summary -->
+                <div class="pa-tree-node">
+                    <div class="pa-tree-row pa-tree-branch" @onclick="() => _expandFrame = !_expandFrame">
+                        <span class="pa-tree-chevron">@(_expandFrame ? "▾" : "▸")</span>
+                        <span class="pa-tree-layer-title">Frame:</span>
+                        <span class="pa-tree-summary">@Packet.BitCount bits (@Packet.Hex) on @Packet.CaptureCenterFrequencyMHz.ToString("F2") MHz, SNR @Packet.CaptureSnrDb.ToString("F1") dB</span>
+                    </div>
+                    @if (_expandFrame)
+                    {
+                        <div class="pa-tree-children">
+                            <div class="pa-tree-leaf">Captured Timestamp: <strong>@Packet.Timestamp.ToString("yyyy-MM-dd HH:mm:ss.fff")</strong></div>
+                            <div class="pa-tree-leaf">Burst Span: <strong>@Packet.BurstStartTimeMs.ToString("F2") ms &ndash; @Packet.BurstEndTimeMs.ToString("F2") ms</strong> (Duration: @((Packet.BurstEndTimeMs - Packet.BurstStartTimeMs).ToString("F2")) ms)</div>
+                            <div class="pa-tree-leaf">Repeat Count: <strong>@Packet.RepeatCount&times;</strong> | Confidence: <strong>@((Packet.Confidence * 100).ToString("F0"))%</strong></div>
+                        </div>
+                    }
+                </div>
+
+                <!-- Node 2: Physical & Link Layer -->
+                <div class="pa-tree-node">
+                    <div class="pa-tree-row pa-tree-branch" @onclick="() => _expandPhysical = !_expandPhysical">
+                        <span class="pa-tree-chevron">@(_expandPhysical ? "▾" : "▸")</span>
+                        <span class="pa-tree-layer-title">Physical &amp; Framing Layer:</span>
+                        <span class="pa-tree-summary">@Dissection.FramingSummary</span>
+                    </div>
+                    @if (_expandPhysical)
+                    {
+                        <div class="pa-tree-children">
+                            <div class="pa-tree-leaf">Modulation: <strong>@Dissection.PhysicalSummary</strong></div>
+                            <div class="pa-tree-leaf">Measured T0 (Short): <strong>@Packet.MeasuredTeShortUs µs</strong> | Measured T1 (Long): <strong>@Packet.MeasuredTeLongUs µs</strong> | Duty Ratio: <strong>@Packet.DutyRatio:1</strong></div>
+                            <div class="pa-tree-leaf">Measured Sync Gap: <strong>@Packet.MeasuredSyncUs µs</strong> | Estimated Symbol Rate: <strong>@Packet.EstimatedBaudRate bps</strong></div>
+                        </div>
+                    }
+                </div>
+
+                <!-- Node 3: Decoded Protocol Payload Fields -->
+                <div class="pa-tree-node">
+                    <div class="pa-tree-row pa-tree-branch" @onclick="() => _expandPayload = !_expandPayload">
+                        <span class="pa-tree-chevron">@(_expandPayload ? "▾" : "▸")</span>
+                        <span class="pa-tree-layer-title pa-tree-title-truncate" title="@Dissection.ProtocolName Payload:">@Dissection.ProtocolName Payload:</span>
+                        <span class="pa-tree-summary" style="color: #34d399;" title="@Dissection.PayloadSummary">@Dissection.PayloadSummary</span>
+                    </div>
+                    @if (_expandPayload)
+                    {
+                        <div class="pa-tree-children pa-field-table-wrap">
+                            <table class="pa-field-table">
+                                <thead>
+                                    <tr>
+                                        <th>Bit Mask</th>
+                                        <th>Field</th>
+                                        <th>Bits</th>
+                                        <th>Decoded Value</th>
+                                        <th>Raw</th>
+                                        <th title="Edit value and click 'Synthesize & Compare' to generate modified packet in Slicer B">Modify for Synthesis</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var field in Dissection.Fields)
+                                    {
+                                        bool isSelected = Analyzer.SelectedField == field;
+                                        <tr class="pa-field-row @(isSelected ? "pa-field-row-selected" : "")"
+                                            style="--field-color: @field.Definition.ColorHex;"
+                                            @onclick="() => SelectField(field)">
+                                            <td class="dso-mono pa-bitmask-cell">@field.BitMaskGraphic</td>
+                                            <td>
+                                                <div class="d-flex align-items-center gap-1">
+                                                    <span class="pa-color-dot" style="background: @field.Definition.ColorHex;"></span>
+                                                    <strong style="color: #f8fafc;">@field.Name</strong>
+                                                </div>
+                                                @if (!string.IsNullOrEmpty(field.Definition.Description))
+                                                {
+                                                    <div class="pa-field-desc">@field.Definition.Description</div>
+                                                }
+                                            </td>
+                                            <td class="dso-mono text-secondary" style="white-space: nowrap;">
+                                                @if (field.BitLength == 1)
+                                                {
+                                                    <span>[@field.StartBit]</span>
+                                                }
+                                                else
+                                                {
+                                                    <span>[@field.StartBit..@field.EndBit] (@(field.BitLength)b)</span>
+                                                }
+                                            </td>
+                                            <td>
+                                                <span class="pa-decoded-val" style="color: @field.Definition.ColorHex;">
+                                                    @field.FormattedValue
+                                                </span>
+                                            </td>
+                                            <td class="dso-mono text-secondary" style="font-size: 0.74rem;">
+                                                @field.RawHex
+                                            </td>
+                                            <td @onclick:stopPropagation="true">
+                                                @if (field.IsChecksumField)
+                                                {
+                                                    <span class="badge bg-secondary" style="font-size: 0.68rem;" title="Automatically recalculated during synthesis">Auto-CRC</span>
+                                                }
+                                                else if (field.Definition.FieldType == PacketFieldType.Boolean)
+                                                {
+                                                    <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
+                                                        <option value="1">@field.Definition.TrueLabel (1)</option>
+                                                        <option value="0">@field.Definition.FalseLabel (0)</option>
+                                                    </select>
+                                                }
+                                                else if (field.Definition.FieldType == PacketFieldType.Enum && field.Definition.EnumMap is { Count: > 0 })
+                                                {
+                                                    <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
+                                                        @foreach (var kvp in field.Definition.EnumMap)
+                                                        {
+                                                            <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
+                                                        }
+                                                    </select>
+                                                }
+                                                else
+                                                {
+                                                    <div class="dso-input-box" style="height: 26px;">
+                                                        <input type="text" class="dso-bare-input"
+                                                               value="@GetEditValue(field)"
+                                                               @onchange="e => SetEditValue(field.Name, e.Value?.ToString())" />
+                                                        @if (!string.IsNullOrEmpty(field.Definition.Unit))
+                                                        {
+                                                            <span class="dso-unit-tag">@field.Definition.Unit</span>
+                                                        }
+                                                    </div>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT PANE: Interactive Cross-Highlighted Bit & Hex Matrix -->
+        <div class="pa-dissector-subpane pa-matrix-panel">
+            <div class="pa-subpane-header">
+                <div class="d-flex align-items-center gap-2">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" class="text-info">
+                        <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3A1.5 1.5 0 0 1 7 2.5v3A1.5 1.5 0 0 1 5.5 7h-3A1.5 1.5 0 0 1 1 5.5v-3zM2.5 2a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zm6.5.5A1.5 1.5 0 0 1 10.5 1h3A1.5 1.5 0 0 1 15 2.5v3A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zM1 10.5A1.5 1.5 0 0 1 2.5 9h3A1.5 1.5 0 0 1 7 10.5v3A1.5 1.5 0 0 1 5.5 15h-3A1.5 1.5 0 0 1 1 13.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zm6.5.5A1.5 1.5 0 0 1 10.5 9h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 13.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3z"/>
+                    </svg>
+                    <span class="pa-subpane-title font-monospace">Bit &amp; Hex Matrix</span>
+                </div>
+                <div class="d-flex align-items-center gap-2" style="text-transform: none; font-size: 0.74rem;">
+                    @if (Analyzer.SelectedField != null)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size: 0.7rem;" @onclick="ClearSelection">
+                            Clear Selection
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <div class="pa-matrix-body">
+                <!-- Field Legend Pills -->
+                <div class="pa-field-legend">
+                    @foreach (var f in Dissection.Fields)
+                    {
+                        bool active = Analyzer.SelectedField == f;
+                        <button type="button"
+                                class="pa-legend-chip @(active ? "active" : "")"
+                                style="--chip-color: @f.Definition.ColorHex;"
+                                @onclick="() => SelectField(f)">
+                            <span class="pa-color-dot" style="background: @f.Definition.ColorHex;"></span>
+                            <span>@f.Name</span>
+                        </button>
+                    }
+                </div>
+
+                <!-- Interactive Bit Cells (8 bits per row with byte offset & hex digest) -->
+                <div class="pa-bit-rows">
+                    @{
+                        string bin = Packet.Binary ?? string.Empty;
+                        int rowCount = (bin.Length + 7) / 8;
+                    }
+                    @for (int r = 0; r < rowCount; r++)
+                    {
+                        int byteStart = r * 8;
+                        int byteLen = Math.Min(8, bin.Length - byteStart);
+                        string byteBin = bin.Substring(byteStart, byteLen);
+                        ulong byteVal = Convert.ToUInt64(byteBin.PadRight(8, '0'), 2);
+                        <div class="pa-bit-row">
+                            <span class="dso-mono pa-byte-offset" title="Bit offset @(byteStart)..@(byteStart + byteLen - 1)">
+                                +@byteStart.ToString("D2")
+                            </span>
+
+                            <div class="pa-bit-cells">
+                                @for (int b = 0; b < byteLen; b++)
+                                {
+                                    int bitIdx = byteStart + b;
+                                    char bitChar = bin[bitIdx];
+                                    var ownerField = FindFieldForBit(bitIdx);
+                                    bool isFieldSelected = ownerField != null && Analyzer.SelectedField == ownerField;
+                                    bool isBitSelected = Analyzer.SelectedBitIndex == bitIdx;
+                                    bool isDiff = Analyzer.ComparisonResult?.MismatchedBitIndices.Contains(bitIdx) == true;
+                                    string cellColor = ownerField?.Definition.ColorHex ?? "#64748b";
+
+                                    <button type="button"
+                                            class="pa-bit-cell @(isFieldSelected ? "pa-bit-highlighted" : "") @(isBitSelected ? "pa-bit-focused" : "") @(isDiff ? "pa-bit-diff" : "")"
+                                            style="--bit-color: @cellColor;"
+                                            title="Bit #@bitIdx = '@bitChar' (@(ownerField?.Name ?? "Unmapped"))@(isDiff ? " — MISMATCH vs Slicer B!" : "")"
+                                            @onclick="() => HandleBitClicked(bitIdx, ownerField)">
+                                        <span class="pa-bit-idx">@bitIdx</span>
+                                        <span class="dso-mono pa-bit-val">@bitChar</span>
+                                    </button>
+                                }
+                            </div>
+
+                            <span class="dso-mono pa-byte-hex" title="Byte @r Hex">
+                                0x@(byteVal.ToString("X2"))
+                            </span>
+                        </div>
+                    }
+                </div>
+
+                @if (Analyzer.SelectedField != null)
+                {
+                    var sf = Analyzer.SelectedField;
+                    <div class="pa-selected-field-inspector" style="border-left-color: @sf.Definition.ColorHex;">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <strong style="color: @sf.Definition.ColorHex;">@sf.Name [Bits @sf.StartBit..@sf.EndBit]</strong>
+                            @if (sf.EndTimeMs > sf.StartTimeMs)
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="font-size: 0.7rem;"
+                                        @onclick="() => OnZoomToTimeRange.InvokeAsync((sf.StartTimeMs, sf.EndTimeMs))">
+                                    🔍 Zoom Pulses (@sf.StartTimeMs.ToString("F2")&ndash;@sf.EndTimeMs.ToString("F2") ms)
+                                </button>
+                            }
+                        </div>
+                        <div class="dso-mono mt-1" style="font-size: 0.76rem; color: #cbd5e1;">
+                            Bits: <strong>@sf.RawBitString</strong> | Hex: <strong>@sf.RawHex</strong> | Unsigned: <strong>@sf.RawUnsignedValue</strong> | Signed: <strong>@sf.RawSignedValue</strong>
+                        </div>
+                        <div class="mt-1" style="font-size: 0.8rem; color: #f8fafc;">
+                            Engineering Value: <strong style="color: #34d399;">@sf.FormattedValue</strong>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+}
+
+<style>
+    /* Inputs & Selects styled like RfControlDeck */
+    .dso-select-box {
+        width: 100%;
+        height: 26px;
+        box-sizing: border-box;
+        background: #090d14;
+        border: 1px solid #334155;
+        border-radius: 4px;
+        color: #f8fafc;
+        padding: 0.15rem 0.4rem;
+        font-size: 0.75rem;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .dso-select-box:focus {
+        outline: none;
+        border-color: #38bdf8;
+        box-shadow: 0 0 0 1px #38bdf8;
+    }
+
+    .dso-input-box {
+        display: flex;
+        align-items: center;
+        background: #090d14;
+        border: 1px solid #334155;
+        border-radius: 4px;
+        height: 26px;
+        padding: 0 0.45rem;
+        box-sizing: border-box;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        width: 100%;
+    }
+
+    .dso-input-box:focus-within {
+        border-color: #38bdf8;
+        box-shadow: 0 0 0 1px #38bdf8;
+    }
+
+    .dso-bare-input {
+        width: 100% !important;
+        min-width: 0 !important;
+        background: transparent !important;
+        border: none !important;
+        outline: none !important;
+        box-shadow: none !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        color: #f8fafc !important;
+        font-size: 0.75rem !important;
+        font-family: 'Cascadia Mono', 'Consolas', monospace !important;
+    }
+
+    .dso-bare-input:focus {
+        outline: none !important;
+        border: none !important;
+        box-shadow: none !important;
+    }
+
+    .dso-unit-tag {
+        font-size: 0.72rem;
+        color: #64748b;
+        margin-left: 0.25rem;
+        white-space: nowrap;
+        user-select: none;
+        pointer-events: none;
+    }
+
+    .pa-dissector-card {
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
+    }
+
+    .pa-dissector-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+        gap: 0.65rem;
+        align-items: start;
+    }
+
+    @@media (max-width: 1200px) {
+        .pa-dissector-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    .pa-dissector-subpane {
+        background: #0f172a;
+        border: 1px solid #293548;
+        border-radius: 6px;
+        padding: 0.65rem 0.75rem;
+        min-width: 0;
+        box-sizing: border-box;
+    }
+
+    .pa-subpane-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 0.35rem;
+        margin-bottom: 0.55rem;
+        border-bottom: 1px solid #1e293b;
+    }
+
+    .pa-subpane-title {
+        font-size: 0.78rem;
+        font-weight: 700;
+        color: #cbd5e1;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+    }
+
+    .pa-crc-badge {
+        font-size: 0.7rem;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        font-weight: 700;
+        padding: 0.14rem 0.5rem;
+        border-radius: 999px;
+        text-transform: none;
+    }
+
+    .pa-crc-ok {
+        background: rgba(16, 185, 129, 0.18);
+        color: #34d399;
+        border: 1px solid rgba(16, 185, 129, 0.45);
+    }
+
+    .pa-crc-bad {
+        background: rgba(239, 68, 68, 0.2);
+        color: #f87171;
+        border: 1px solid rgba(239, 68, 68, 0.5);
+    }
+
+    .pa-tree-body {
+        display: flex;
+        flex-direction: column;
+        gap: 0.45rem;
+    }
+
+    .pa-tree-node {
+        background: #090e17;
+        border: 1px solid #222e40;
+        border-radius: 6px;
+        overflow: hidden;
+    }
+
+    .pa-tree-row.pa-tree-branch {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.42rem 0.65rem;
+        cursor: pointer;
+        user-select: none;
+        background: rgba(30, 41, 59, 0.55);
+        transition: background 0.12s ease;
+        font-size: 0.8rem;
+        min-width: 0;
+    }
+
+    .pa-tree-row.pa-tree-branch:hover {
+        background: rgba(51, 65, 85, 0.75);
+    }
+
+    .pa-tree-chevron {
+        color: #38bdf8;
+        font-size: 0.85rem;
+        width: 14px;
+        display: inline-block;
+        text-align: center;
+        flex-shrink: 0;
+    }
+
+    .pa-tree-layer-title {
+        font-weight: 700;
+        color: #f8fafc;
+        white-space: nowrap;
+        flex-shrink: 0;
+    }
+
+    .pa-tree-title-truncate {
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        display: inline-block;
+        vertical-align: middle;
+    }
+
+    .pa-tree-summary {
+        color: #cbd5e1;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        font-size: 0.76rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+        flex: 1 1 auto;
+    }
+
+    .pa-tree-badge {
+        max-width: 260px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        display: inline-block;
+        vertical-align: middle;
+    }
+
+    /* Indented tree children under each collapsed/expanded branch */
+    .pa-tree-children {
+        margin: 0.35rem 0.65rem 0.5rem 1.75rem;
+        padding-left: 0.85rem;
+        border-left: 2px solid #334155;
+        display: flex;
+        flex-direction: column;
+        gap: 0.28rem;
+    }
+
+    .pa-tree-leaf {
+        font-size: 0.76rem;
+        color: #94a3b8;
+        padding: 0.14rem 0.35rem;
+        border-radius: 4px;
+        background: rgba(9, 13, 20, 0.55);
+    }
+
+    .pa-tree-leaf strong {
+        color: #e2e8f0;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+    }
+
+    .pa-field-table-wrap {
+        overflow-x: auto;
+        padding-top: 0.15rem;
+    }
+
+    .pa-field-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.76rem;
+    }
+
+    .pa-field-table th {
+        text-align: left;
+        padding: 0.3rem 0.45rem;
+        color: #94a3b8;
+        font-size: 0.68rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        border-bottom: 1px solid #293548;
+    }
+
+    .pa-field-table td {
+        padding: 0.35rem 0.45rem;
+        border-bottom: 1px solid rgba(41, 53, 72, 0.55);
+        vertical-align: middle;
+    }
+
+    .pa-field-row {
+        cursor: pointer;
+        transition: background 0.12s ease;
+    }
+
+    .pa-field-row:hover {
+        background: rgba(56, 189, 248, 0.08);
+    }
+
+    .pa-field-row-selected {
+        background: rgba(56, 189, 248, 0.15) !important;
+        box-shadow: inset 3px 0 0 var(--field-color, #38bdf8);
+    }
+
+    .pa-bitmask-cell {
+        font-size: 0.68rem;
+        color: #64748b;
+        letter-spacing: 0.04em;
+        white-space: nowrap;
+    }
+
+    .pa-color-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        display: inline-block;
+        flex-shrink: 0;
+    }
+
+    .pa-field-desc {
+        font-size: 0.68rem;
+        color: #64748b;
+    }
+
+    .pa-decoded-val {
+        font-weight: 700;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+    }
+
+    /* Right Bit & Hex Matrix */
+    .pa-matrix-body {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+    }
+
+    .pa-field-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+    }
+
+    .pa-legend-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 0.16rem 0.5rem;
+        border-radius: 999px;
+        border: 1px solid #334155;
+        background: #0f172a;
+        color: #cbd5e1;
+        font-size: 0.72rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.12s ease;
+    }
+
+    .pa-legend-chip:hover,
+    .pa-legend-chip.active {
+        border-color: var(--chip-color, #38bdf8);
+        background: rgba(56, 189, 248, 0.14);
+        color: #ffffff;
+    }
+
+    .pa-bit-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+    }
+
+    .pa-bit-row {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+    }
+
+    .pa-byte-offset {
+        font-size: 0.7rem;
+        color: #64748b;
+        width: 28px;
+        text-align: right;
+        flex-shrink: 0;
+    }
+
+    .pa-bit-cells {
+        display: grid;
+        grid-template-columns: repeat(8, minmax(28px, 1fr));
+        gap: 0.25rem;
+        flex: 1;
+    }
+
+    .pa-bit-cell {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 0.18rem 0.1rem;
+        border-radius: 4px;
+        background: #090d14;
+        border: 1px solid color-mix(in srgb, var(--bit-color, #475569) 55%, #1e293b);
+        border-top: 3px solid var(--bit-color, #475569);
+        color: #f8fafc;
+        cursor: pointer;
+        transition: all 0.12s ease;
+    }
+
+    .pa-bit-cell:hover {
+        transform: translateY(-1px);
+        border-color: var(--bit-color, #38bdf8);
+    }
+
+    .pa-bit-cell.pa-bit-highlighted {
+        background: color-mix(in srgb, var(--bit-color, #38bdf8) 25%, #090d14);
+        box-shadow: 0 0 8px color-mix(in srgb, var(--bit-color, #38bdf8) 40%, transparent);
+    }
+
+    .pa-bit-cell.pa-bit-focused {
+        outline: 2px solid #ffffff;
+        outline-offset: -1px;
+    }
+
+    .pa-bit-cell.pa-bit-diff {
+        box-shadow: inset 0 0 0 1px #f43f5e;
+    }
+
+    .pa-bit-idx {
+        font-size: 0.58rem;
+        color: #94a3b8;
+        line-height: 1;
+    }
+
+    .pa-bit-val {
+        font-size: 0.82rem;
+        font-weight: 700;
+        line-height: 1.15;
+    }
+
+    .pa-byte-hex {
+        font-size: 0.74rem;
+        color: #facc15;
+        width: 38px;
+        text-align: left;
+        flex-shrink: 0;
+    }
+
+    .pa-selected-field-inspector {
+        background: #090d14;
+        border: 1px solid #293548;
+        border-left: 4px solid #38bdf8;
+        border-radius: 6px;
+        padding: 0.55rem 0.75rem;
+    }
+</style>
+
+@code {
+    [Parameter]
+    public EventCallback<(double StartMs, double EndMs)> OnZoomToTimeRange { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnOpenProtocolStudio { get; set; }
+
+    [Parameter]
+    public EventCallback OnSynthesizedToBottom { get; set; }
+
+    // Tree nodes collapsed by default per user request
+    private bool _expandFrame = false;
+    private bool _expandPhysical = false;
+    private bool _expandPayload = false;
+
+    protected override void OnInitialized()
+    {
+        Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
+    }
+
+    private void HandleAnalyzerStateChanged()
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        Analyzer.OnStateChanged -= HandleAnalyzerStateChanged;
+    }
+
+    private DecodedPacket? Packet => Analyzer.ActiveTopPacket;
+    private DissectedPacketResult? Dissection => Analyzer.ActiveDissection;
+
+    private DissectedFieldValue? FindFieldForBit(int bitIndex)
+    {
+        if (Dissection == null) return null;
+        return Dissection.Fields.FirstOrDefault(f => bitIndex >= f.StartBit && bitIndex <= f.EndBit);
+    }
+
+    private async Task SelectField(DissectedFieldValue field)
+    {
+        if (Analyzer.SelectedField == field)
+        {
+            Analyzer.SelectedField = null;
+            Analyzer.SelectedBitIndex = null;
+            Analyzer.NotifyStateChanged();
+            return;
+        }
+
+        Analyzer.SelectedField = field;
+        Analyzer.SelectedBitIndex = field.StartBit;
+        Analyzer.NotifyStateChanged();
+        if (field.EndTimeMs > field.StartTimeMs && OnZoomToTimeRange.HasDelegate)
+        {
+            await OnZoomToTimeRange.InvokeAsync((field.StartTimeMs, field.EndTimeMs));
+        }
+    }
+
+    private async Task HandleBitClicked(int bitIdx, DissectedFieldValue? ownerField)
+    {
+        Analyzer.SelectedBitIndex = bitIdx;
+        Analyzer.SelectedField = ownerField;
+        Analyzer.NotifyStateChanged();
+
+        if (Packet?.Symbols != null)
+        {
+            var sym = Packet.Symbols.FirstOrDefault(s => s.BitIndex == bitIdx);
+            if (sym.EndTimeMs > sym.StartTimeMs && OnZoomToTimeRange.HasDelegate)
+            {
+                await OnZoomToTimeRange.InvokeAsync((sym.StartTimeMs, sym.EndTimeMs));
+                return;
+            }
+        }
+
+        if (ownerField != null && ownerField.EndTimeMs > ownerField.StartTimeMs && OnZoomToTimeRange.HasDelegate)
+        {
+            await OnZoomToTimeRange.InvokeAsync((ownerField.StartTimeMs, ownerField.EndTimeMs));
+        }
+    }
+
+    private void ClearSelection()
+    {
+        Analyzer.SelectedField = null;
+        Analyzer.SelectedBitIndex = null;
+        Analyzer.NotifyStateChanged();
+    }
+
+    private string GetEditValue(DissectedFieldValue field)
+    {
+        if (Analyzer.FieldEditValues.TryGetValue(field.Name, out var val))
+            return val;
+        return field.EditableValue;
+    }
+
+    private void SetEditValue(string fieldName, string? newValue)
+    {
+        Analyzer.FieldEditValues[fieldName] = newValue ?? string.Empty;
+    }
+
+    private async Task SynthesizeEditedPacket()
+    {
+        var (_, _, msg) = Analyzer.SynthesizeEditsToBottomSlicer();
+        ToastService.Show(msg);
+        if (OnSynthesizedToBottom.HasDelegate)
+            await OnSynthesizedToBottom.InvokeAsync();
+    }
+
+    private void CloseDissector()
+    {
+        Analyzer.CloseDissector();
+    }
+}

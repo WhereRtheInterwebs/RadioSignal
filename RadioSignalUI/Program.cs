@@ -8,10 +8,12 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddSingleton(x => new RadioPipeline(315));
+builder.Services.AddSingleton<RadioSignal.Protocols.ProtocolRepository>();
+builder.Services.AddSingleton<PacketHistoryManager>();
 builder.Services.AddScoped<ToastService>();
 builder.Services.AddScoped<CaptureFileLoader>();
-builder.Services.AddScoped<PacketHistoryManager>();
 builder.Services.AddScoped<TelecommandStudioService>();
+builder.Services.AddScoped<PacketAnalyzerService>();
 
 var app = builder.Build();
 

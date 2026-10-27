@@ -174,6 +174,24 @@ public class DragTransferPayload
     public TcGeneratorMetadata? GeneratorOptions { get; set; }
     public int? TargetSlotX { get; set; }
     public int? TargetSlotY { get; set; }
+    public DateTime? CreatedAt { get; set; }
+    public string? DisplayCreatedAt => CreatedAt.HasValue && CreatedAt.Value != default ? CreatedAt.Value.ToString("yyyy-MM-dd HH:mm:ss") : null;
+
+    public string GetSignalId()
+    {
+        if (!string.IsNullOrWhiteSpace(FilePath))
+        {
+            try { return Path.GetFullPath(FilePath).ToLowerInvariant(); }
+            catch { return FilePath.ToLowerInvariant(); }
+        }
+        if (PayloadCode.HasValue)
+            return $"proto:{ProtocolName?.ToLowerInvariant()}:{PayloadCode.Value:x}";
+        if (FileFormat == "proto" || string.IsNullOrWhiteSpace(FilePath))
+            return $"proto:{ProtocolName?.ToLowerInvariant()}:{Title.ToLowerInvariant()}";
+        if (!string.IsNullOrWhiteSpace(SourceFileName))
+            return $"file:{SourceFileName.ToLowerInvariant()}";
+        return Title.ToLowerInvariant();
+    }
 }
 
 public static class TelecommandIcons
