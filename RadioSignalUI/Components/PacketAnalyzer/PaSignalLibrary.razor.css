@@ -260,6 +260,19 @@
     border-color: #38bdf8;
 }
 
+.pa-btn-dissect.pa-btn-active {
+    background: #0284c7 !important;
+    color: #ffffff !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.6) !important;
+}
+
+.pa-btn-dissect.pa-btn-active:hover:not(:disabled) {
+    background: #0369a1 !important;
+    color: #ffffff !important;
+    border-color: #7dd3fc !important;
+}
+
 .pa-btn-slicer-a {
     color: #38bdf8;
     border-color: rgba(56, 189, 248, 0.4);
@@ -269,6 +282,19 @@
     background: rgba(56, 189, 248, 0.22);
     color: #f8fafc;
     border-color: #38bdf8;
+}
+
+.pa-btn-slicer-a.pa-btn-active {
+    background: #0284c7 !important;
+    color: #ffffff !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.6) !important;
+}
+
+.pa-btn-slicer-a.pa-btn-active:hover:not(:disabled) {
+    background: #0369a1 !important;
+    color: #ffffff !important;
+    border-color: #7dd3fc !important;
 }
 
 .pa-btn-slicer-b {
@@ -282,6 +308,19 @@
     border-color: #34d399;
 }
 
+.pa-btn-slicer-b.pa-btn-active {
+    background: #059669 !important;
+    color: #ffffff !important;
+    border-color: #34d399 !important;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.6) !important;
+}
+
+.pa-btn-slicer-b.pa-btn-active:hover:not(:disabled) {
+    background: #047857 !important;
+    color: #ffffff !important;
+    border-color: #6ee7b7 !important;
+}
+
 .pa-btn-bithunter {
     color: #c084fc;
     border-color: rgba(192, 132, 252, 0.4);
@@ -292,6 +331,19 @@
     background: rgba(168, 85, 247, 0.28);
     color: #ffffff;
     border-color: #c084fc;
+}
+
+.pa-btn-bithunter.pa-btn-active {
+    background: #7e22ce !important;
+    color: #ffffff !important;
+    border-color: #c084fc !important;
+    box-shadow: 0 0 8px rgba(192, 132, 252, 0.6) !important;
+}
+
+.pa-btn-bithunter.pa-btn-active:hover:not(:disabled) {
+    background: #6b21a8 !important;
+    color: #ffffff !important;
+    border-color: #e9d5ff !important;
 }
 
 .pa-signal-main-row {

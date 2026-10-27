@@ -89,9 +89,23 @@
             }
 
             <!-- Wireshark Protocol Dissector Tree + Bit/Hex Matrix -->
-            <PaWiresharkDissector OnZoomToTimeRange="HandleZoomToTimeRange"
-                                  OnOpenProtocolStudio="OpenProtocolStudioFor"
-                                  OnSynthesizedToBottom="StateHasChanged" />
+            @if (PaService.ShowDissector)
+            {
+                <PaWiresharkDissector OnZoomToTimeRange="HandleZoomToTimeRange"
+                                      OnOpenProtocolStudio="OpenProtocolStudioFor"
+                                      OnSynthesizedToBottom="StateHasChanged" />
+            }
+
+            @if (!PaService.ShowSlicerA && !PaService.ShowSlicerB && !PaService.ShowBitHunter && !PaService.ShowDissector)
+            {
+                <div class="pa-all-closed-banner dso-panel p-4 text-center text-secondary">
+                    <div style="font-size: 1.8rem; margin-bottom: 0.5rem; opacity: 0.6;">📡</div>
+                    <h5 class="text-light mb-2">No Active Analyzer Panes</h5>
+                    <p class="mb-0" style="font-size: 0.85rem;">
+                        Click <strong>Dissect</strong>, <strong>Slicer A</strong>, or <strong>Bit Hunter</strong> on any signal in the Signal Library on the left to open that section.
+                    </p>
+                </div>
+            }
         </div>
     </div>
 
