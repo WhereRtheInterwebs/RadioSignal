@@ -38,7 +38,9 @@
 
             @if (PaService.ActiveTopPacket != null)
             {
-                <span class="dso-badge dso-badge-trig" style="font-family:monospace;">
+                <span class="dso-badge dso-badge-trig pa-topbar-pill text-truncate"
+                      style="font-family: monospace;"
+                      title="@PaService.ActiveTopPacket.ProtocolName · @PaService.ActiveTopPacket.Hex (@(PaService.ActiveTopPacket.BitCount)b)">
                     @PaService.ActiveTopPacket.ProtocolName · @PaService.ActiveTopPacket.Hex (@(PaService.ActiveTopPacket.BitCount)b)
                 </span>
             }

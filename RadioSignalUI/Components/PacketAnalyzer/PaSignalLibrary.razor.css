@@ -46,6 +46,18 @@
     padding-left: 1.8rem !important;
     height: 28px;
     font-size: 0.78rem;
+    background: #090d14 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 4px;
+    color: #f8fafc !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pa-search-input:focus {
+    outline: none !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
 }
 
 .pa-category-tabs {
@@ -305,10 +317,22 @@
 }
 
 .pa-rename-input {
-    height: 22px;
+    height: 24px;
     font-size: 0.76rem;
     padding: 0 0.4rem;
     width: 100% !important;
+    background: #090d14 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 4px;
+    color: #f8fafc !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pa-rename-input:focus {
+    outline: none !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
 }
 
 .pa-input-error {
@@ -324,6 +348,14 @@
     gap: 0.5rem;
     font-size: 0.71rem;
     color: #94a3b8;
+}
+
+.pa-sig-time {
+    color: #64748b;
+    font-size: 0.67rem;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
 }
 
 .pa-sig-code {

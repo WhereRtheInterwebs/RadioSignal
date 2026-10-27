@@ -134,7 +134,8 @@ public class PacketAnalyzerService
                         FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
                         InvertFsk = sub.InvertFsk || (meta?.GeneratorOptions?.InvertFsk ?? false),
                         DefaultRepeats = 5,
-                        GeneratorOptions = meta?.GeneratorOptions
+                        GeneratorOptions = meta?.GeneratorOptions,
+                        CreatedAt = file.CreatedAt
                     });
                 }
                 else if (file.FileName.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||
@@ -152,7 +153,8 @@ public class PacketAnalyzerService
                         FrequencyMHz = freq,
                         ProtocolName = "Raw I/Q Capture",
                         IsFsk = false,
-                        DefaultRepeats = 1
+                        DefaultRepeats = 1,
+                        CreatedAt = file.CreatedAt
                     });
                 }
             }

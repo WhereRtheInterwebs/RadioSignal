@@ -174,6 +174,8 @@ public class DragTransferPayload
     public TcGeneratorMetadata? GeneratorOptions { get; set; }
     public int? TargetSlotX { get; set; }
     public int? TargetSlotY { get; set; }
+    public DateTime? CreatedAt { get; set; }
+    public string? DisplayCreatedAt => CreatedAt.HasValue && CreatedAt.Value != default ? CreatedAt.Value.ToString("yyyy-MM-dd HH:mm:ss") : null;
 }
 
 public static class TelecommandIcons
