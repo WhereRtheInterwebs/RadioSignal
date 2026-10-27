@@ -2,9 +2,9 @@
 .launcher-shell {
     position: relative;
     width: 100%;
-    height: 100vh;
-    max-height: 100vh;
-    overflow: hidden;
+    min-height: 100vh;
+    overflow-x: hidden;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
@@ -32,15 +32,13 @@
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    height: 100vh;
-    max-height: 100vh;
+    min-height: 100vh;
     width: 100%;
     max-width: 1280px;
     margin: 0 auto;
     padding: 1.25rem 2rem;
     pointer-events: none;
     box-sizing: border-box;
-    overflow: hidden;
 }
 
 /* Topbar */
@@ -128,27 +126,27 @@
 
 /* Main Area & Minimal Card */
 .launcher-main {
-    margin: auto 0;
-    display: flex;
+    margin: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 480px));
     justify-content: center;
-    align-items: center;
-    gap: 1.75rem;
-    flex-wrap: wrap;
+    gap: 1.5rem;
     width: 100%;
+    max-width: 1020px;
     pointer-events: auto;
     padding: 1.5rem 0;
 }
 
 .tool-card-glass {
-    display: block;
+    display: flex;
+    flex-direction: column;
     width: 100%;
-    max-width: 375px;
     background: rgba(18, 25, 38, 0.78);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border: 1px solid rgba(56, 189, 248, 0.2);
     border-radius: 16px;
-    padding: 1.6rem 1.85rem;
+    padding: 1.5rem 1.75rem;
     text-decoration: none;
     color: inherit;
     box-shadow: 0 16px 44px 0 rgba(0, 0, 0, 0.55);
@@ -250,4 +248,17 @@
 /* Footer Spacer */
 .launcher-footer {
     height: 1.5rem;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 768px) {
+    .launcher-overlay {
+        padding: 1rem 1.25rem;
+    }
+
+    .launcher-main {
+        grid-template-columns: minmax(0, 480px);
+        gap: 1rem;
+        padding: 1rem 0;
+    }
 }
