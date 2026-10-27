@@ -221,15 +221,23 @@
                         </select>
                     </div>
 
-                    <label class="d-inline-flex align-items-center gap-1 text-light mb-0" style="cursor: pointer;" title="Loop playback continuously when reaching the end of the file">
-                        <InputCheckbox Value="@LoopPlayback" ValueChanged="OnLoopChanged" ValueExpression="() => LoopPlayback" />
-                        <span>Loop</span>
-                    </label>
+                    <div class="dso-header-toggle d-inline-flex align-items-center gap-1"
+                         @onclick="ToggleLoopPlayback"
+                         title="Loop playback continuously when reaching the end of the file">
+                        <span class="dso-header-badge @(LoopPlayback ? "active-emerald" : "")">
+                            @(LoopPlayback ? "ON" : "OFF")
+                        </span>
+                        <span class="@(LoopPlayback ? "text-emerald-active" : "")">Loop</span>
+                    </div>
 
-                    <label class="d-inline-flex align-items-center gap-1 mb-0" style="color: #34d399; cursor: pointer;" title="Automatically pause replay when a protocol packet is decoded">
-                        <InputCheckbox Value="@PauseReplayOnDecode" ValueChanged="OnPauseOnDecodeChanged" ValueExpression="() => PauseReplayOnDecode" />
-                        <span>Pause on Decode</span>
-                    </label>
+                    <div class="dso-header-toggle d-inline-flex align-items-center gap-1"
+                         @onclick="TogglePauseOnDecode"
+                         title="Automatically pause replay when a protocol packet is decoded">
+                        <span class="dso-header-badge @(PauseReplayOnDecode ? "active-emerald" : "")">
+                            @(PauseReplayOnDecode ? "ON" : "OFF")
+                        </span>
+                        <span class="@(PauseReplayOnDecode ? "text-emerald-active" : "")">Pause on Decode</span>
+                    </div>
                 </div>
             </div>
 
@@ -906,6 +914,11 @@
         }
     }
 
+    private async Task ToggleLoopPlayback()
+    {
+        await OnLoopChanged(!LoopPlayback);
+    }
+
     private async Task OnLoopChanged(bool val)
     {
         LoopPlayback = val;
@@ -913,6 +926,11 @@
         {
             await LoopPlaybackChanged.InvokeAsync(val);
         }
+    }
+
+    private async Task TogglePauseOnDecode()
+    {
+        await OnPauseOnDecodeChanged(!PauseReplayOnDecode);
     }
 
     private async Task OnPauseOnDecodeChanged(bool val)
