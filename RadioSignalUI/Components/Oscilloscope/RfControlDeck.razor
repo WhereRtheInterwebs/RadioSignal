@@ -196,22 +196,22 @@
                 <!-- Row 1: Channel Filter & Decimation in 4 columns -->
                 <div class="dso-grid-4">
                     <div class="dso-col-cell">
-                        <div class="dso-cell-label dso-header-toggle" @onclick="ToggleNarrowFir" title="Enable narrowband FIR bandpass channel filter">
+                        <div class="dso-cell-label dso-header-toggle" @onclick="ToggleNarrowFir" title="Toggle FIR channel filter envelope. When ON, envelope slicer measures power strictly inside the FIR channel at the offset (rejects adjacent signals by ~92 dB). When OFF, measures wideband RF power across the full span.">
                             <span class="dso-header-badge @(radio.DsoSettings.EnableNarrowbandFirFilter ? "active-cyan" : "")">
                                 @(radio.DsoSettings.EnableNarrowbandFirFilter ? "ON" : "OFF")
                             </span>
-                            <span class="@(radio.DsoSettings.EnableNarrowbandFirFilter ? "text-cyan-active" : "")">Narrow FIR</span>
+                            <span class="@(radio.DsoSettings.EnableNarrowbandFirFilter ? "text-cyan-active" : "")">Filter Envelope</span>
                         </div>
-                        <div class="dso-input-box @(!radio.DsoSettings.EnableNarrowbandFirFilter ? "is-disabled" : "")">
-                            <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="HandleDspParamChange" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-bare-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                        <div class="dso-input-box" title="FIR channel filter passband bandwidth (adjustable directly by dragging edges on spectrum)">
+                            <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="HandleDspParamChange" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-bare-input" />
                             <span class="dso-unit-tag">kHz</span>
                         </div>
                     </div>
 
                     <div class="dso-col-cell">
-                        <span class="dso-cell-label" title="Frequency offset from center frequency">FIR Offset</span>
-                        <div class="dso-input-box @(!radio.DsoSettings.EnableNarrowbandFirFilter ? "is-disabled" : "")">
-                            <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="HandleDspParamChange" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-bare-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
+                        <span class="dso-cell-label" title="Frequency offset from RF Center frequency for Channel Filter & Decimator (adjustable directly by dragging filter band on spectrum)">Channel Offset</span>
+                        <div class="dso-input-box" title="Channel tuning offset (kHz) from RF Center">
+                            <InputNumber @bind-Value="FrequencyOffsetInput" @bind-Value:after="HandleDspParamChange" min="@MinNyquistKHz" max="@MaxNyquistKHz" step="5" class="dso-bare-input" />
                             <span class="dso-unit-tag">kHz</span>
                         </div>
                     </div>

@@ -320,6 +320,27 @@
     [Parameter]
     public double? CenterMarkerX { get; set; }
 
+    /// <summary>
+    /// When true, renders an interactive or visual FIR channel filter passband overlay on the chart.
+    /// </summary>
+    [Parameter]
+    public bool ShowFilterBand { get; set; } = false;
+
+    [Parameter]
+    public double? FilterBandCenter { get; set; }
+
+    [Parameter]
+    public double? FilterBandWidth { get; set; }
+
+    [Parameter]
+    public bool IsFilterBandActive { get; set; } = false;
+
+    [Parameter]
+    public double BaseFrequencyMHz { get; set; } = 0;
+
+    [Parameter]
+    public EventCallback<(double OffsetKHz, double BandwidthKHz)> OnFilterBandChanged { get; set; }
+
     public string PeakHoldMode { get; set; } = "max";
 
     public async Task TogglePeakHold()
@@ -808,6 +829,12 @@
         xUnit = XUnit,
         yUnit = YUnit,
         centerMarkerX = CenterMarkerX,
+        showFilterBand = ShowFilterBand,
+        canDragFilterBand = ShowFilterBand && OnFilterBandChanged.HasDelegate,
+        filterBandCenter = FilterBandCenter,
+        filterBandWidth = FilterBandWidth,
+        isFilterBandActive = IsFilterBandActive,
+        baseFrequencyMHz = BaseFrequencyMHz,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,
@@ -884,6 +911,15 @@
         if (OnTriggerLevelsChanged.HasDelegate)
         {
             await OnTriggerLevelsChanged.InvokeAsync((Math.Round(highTriggerDb, 1), Math.Round(hysteresisDb, 1)));
+        }
+    }
+
+    [JSInvokable]
+    public async Task ApplyFilterBand(double offsetKHz, double bandwidthKHz)
+    {
+        if (OnFilterBandChanged.HasDelegate)
+        {
+            await OnFilterBandChanged.InvokeAsync((Math.Round(offsetKHz, 1), Math.Round(bandwidthKHz, 1)));
         }
     }
 

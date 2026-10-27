@@ -90,7 +90,17 @@
         update(newConfig, signalData, secondaryData) {
             const prevMinX = this.config.dataMinX;
             const prevMaxX = this.config.dataMaxX;
-            this.config = Object.assign(this.config, newConfig);
+            if (this.draggingInteractive === 'filterBandLeft' ||
+                this.draggingInteractive === 'filterBandRight' ||
+                this.draggingInteractive === 'filterBandBody') {
+                const curCenter = this.config.filterBandCenter;
+                const curWidth = this.config.filterBandWidth;
+                this.config = Object.assign(this.config, newConfig);
+                this.config.filterBandCenter = curCenter;
+                this.config.filterBandWidth = curWidth;
+            } else {
+                this.config = Object.assign(this.config, newConfig);
+            }
             const isNewSignalData = signalData !== undefined && signalData !== null && signalData !== this.lastProcessedSignalData;
             if (signalData !== undefined && signalData !== null) {
                 this.signalData = signalData;
@@ -462,6 +472,168 @@
                 ctx.lineTo(cmx, plotBottom);
                 ctx.stroke();
                 ctx.restore();
+            }
+
+            // 3c. Interactive Channel FIR Filter Passband overlay (realistic windowed-sinc curve)
+            if (this.config.showFilterBand &&
+                this.config.filterBandCenter !== null && this.config.filterBandCenter !== undefined &&
+                Number.isFinite(this.config.filterBandCenter) &&
+                this.config.filterBandWidth !== null && this.config.filterBandWidth !== undefined &&
+                Number.isFinite(this.config.filterBandWidth) &&
+                this.config.filterBandWidth > 0) {
+                
+                const fCenter = this.config.filterBandCenter;
+                const fHalfBw = this.config.filterBandWidth / 2.0;
+                const fLeft = fCenter - fHalfBw;
+                const fRight = fCenter + fHalfBw;
+
+                if (fRight >= minX && fLeft <= maxX) {
+                    const cxLeft = xToCanvas(fLeft);
+                    const cxRight = xToCanvas(fRight);
+                    const cxCenter = xToCanvas(fCenter);
+                    const bandWidthPx = Math.abs(cxRight - cxLeft);
+                    const isActive = !!this.config.isFilterBandActive;
+                    const isDraggingThis = this.draggingInteractive === 'filterBandLeft' ||
+                                          this.draggingInteractive === 'filterBandRight' ||
+                                          this.draggingInteractive === 'filterBandBody';
+
+                    // Realistic FIR geometry: flat passband at top, -3dB rounded shoulders at cxLeft/cxRight,
+                    // and S-curve roll-off skirts descending down to stopband noise floor.
+                    const topY = plotTop + 4;
+                    const shoulderY = plotTop + Math.min(22, plotHeight * 0.16);
+                    const skirtPx = Math.max(8, Math.min(48, bandWidthPx * 0.25));
+                    const leftSkirtX = cxLeft - skirtPx;
+                    const rightSkirtX = cxRight + skirtPx;
+
+                    ctx.save();
+
+                    // Helper to build the curved FIR response transfer path
+                    const buildFirPath = () => {
+                        ctx.beginPath();
+                        ctx.moveTo(leftSkirtX, plotBottom);
+                        // Left roll-off skirt: S-curve ascending from stopband floor to -3dB shoulder
+                        ctx.bezierCurveTo(
+                            cxLeft - skirtPx * 0.45, plotBottom,
+                            cxLeft - skirtPx * 0.08, shoulderY + 8,
+                            cxLeft, shoulderY
+                        );
+                        // Left shoulder curve onto flat passband top
+                        ctx.quadraticCurveTo(
+                            cxLeft + Math.min(10, bandWidthPx * 0.18), topY,
+                            cxCenter, topY
+                        );
+                        // Flat passband top curving into right -3dB shoulder
+                        ctx.quadraticCurveTo(
+                            cxRight - Math.min(10, bandWidthPx * 0.18), topY,
+                            cxRight, shoulderY
+                        );
+                        // Right roll-off skirt: S-curve descending from -3dB shoulder to stopband floor
+                        ctx.bezierCurveTo(
+                            cxRight + skirtPx * 0.08, shoulderY + 8,
+                            cxRight + skirtPx * 0.45, plotBottom,
+                            rightSkirtX, plotBottom
+                        );
+                    };
+
+                    // 1. Shaded passband & skirt area fill (vertical gradient fading down to floor)
+                    buildFirPath();
+                    ctx.lineTo(leftSkirtX, plotBottom);
+                    ctx.closePath();
+
+                    const grad = ctx.createLinearGradient(0, topY, 0, plotBottom);
+                    if (isActive) {
+                        const alphaTop = isDraggingThis ? 0.30 : 0.20;
+                        const alphaMid = isDraggingThis ? 0.14 : 0.09;
+                        grad.addColorStop(0, `rgba(6, 182, 212, ${alphaTop})`);
+                        grad.addColorStop(0.35, `rgba(6, 182, 212, ${alphaMid})`);
+                        grad.addColorStop(1, 'rgba(6, 182, 212, 0.01)');
+                    } else {
+                        const alphaTop = isDraggingThis ? 0.16 : 0.08;
+                        grad.addColorStop(0, `rgba(148, 163, 184, ${alphaTop})`);
+                        grad.addColorStop(1, 'rgba(148, 163, 184, 0.01)');
+                    }
+                    ctx.fillStyle = grad;
+                    ctx.fill();
+
+                    // 2. Stroke the FIR filter transfer response curve
+                    buildFirPath();
+                    ctx.lineWidth = isActive ? 2.0 : 1.2;
+                    ctx.strokeStyle = isActive ? '#06b6d4' : 'rgba(148, 163, 184, 0.55)';
+                    if (!isActive) {
+                        ctx.setLineDash([4, 3]);
+                    }
+                    ctx.stroke();
+
+                    // 3. Cutoff shoulder drag handles (without vertical drop lines)
+                    if (this.config.canDragFilterBand) {
+                        ctx.fillStyle = isActive ? '#06b6d4' : '#94a3b8';
+
+                        // Left cutoff shoulder handle
+                        if (cxLeft >= plotLeft && cxLeft <= plotRight) {
+                            const hx = Math.round(cxLeft) - 2;
+                            const hy = Math.round(shoulderY) - 8;
+                            if (ctx.roundRect) {
+                                ctx.beginPath();
+                                ctx.roundRect(hx, hy, 4, 16, 2);
+                                ctx.fill();
+                            } else {
+                                ctx.fillRect(hx, hy, 4, 16);
+                            }
+                        }
+
+                        // Right cutoff shoulder handle
+                        if (cxRight >= plotLeft && cxRight <= plotRight) {
+                            const hx = Math.round(cxRight) - 2;
+                            const hy = Math.round(shoulderY) - 8;
+                            if (ctx.roundRect) {
+                                ctx.beginPath();
+                                ctx.roundRect(hx, hy, 4, 16, 2);
+                                ctx.fill();
+                            } else {
+                                ctx.fillRect(hx, hy, 4, 16);
+                            }
+                        }
+                    }
+
+                    // 4. Center tuning frequency dashed line
+                    if (cxCenter >= plotLeft && cxCenter <= plotRight) {
+                        ctx.beginPath();
+                        ctx.strokeStyle = isActive ? 'rgba(6, 182, 212, 0.55)' : 'rgba(148, 163, 184, 0.3)';
+                        ctx.setLineDash([3, 3]);
+                        ctx.moveTo(Math.round(cxCenter) + 0.5, topY + 16);
+                        ctx.lineTo(Math.round(cxCenter) + 0.5, plotBottom);
+                        ctx.stroke();
+                    }
+
+                    // 5. Passband title badge at top of the curve
+                    if (bandWidthPx >= 28) {
+                        ctx.setLineDash([]);
+                        const bwKHz = Math.round(this.config.filterBandWidth * 1000);
+                        const tagText = isActive ? `FIR: ${bwKHz} kHz` : `Wideband (${bwKHz}k)`;
+                        ctx.font = `600 ${Math.max(9, Math.round(10 * fs))}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace`;
+                        const textMetrics = ctx.measureText(tagText);
+                        const badgeW = textMetrics.width + 10;
+                        const badgeH = 16 * fs;
+                        const badgeX = Math.max(plotLeft + 2, Math.min(plotRight - badgeW - 2, cxCenter - badgeW / 2));
+                        const badgeY = topY + 2;
+
+                        ctx.fillStyle = isActive ? 'rgba(8, 145, 178, 0.92)' : 'rgba(51, 65, 85, 0.88)';
+                        ctx.beginPath();
+                        if (ctx.roundRect) {
+                            ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 3);
+                        } else {
+                            ctx.rect(badgeX, badgeY, badgeW, badgeH);
+                        }
+                        ctx.fill();
+
+                        ctx.fillStyle = '#ffffff';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(tagText, badgeX + badgeW / 2, badgeY + badgeH / 2);
+                    }
+
+                    ctx.restore();
+                }
             }
 
             // 4. Trigger & Hysteresis Lines (with interactive drag handles when enabled)
@@ -1585,6 +1757,25 @@
                     }
                 }
 
+                // 3. Check Channel Filter Band (left/right edges for resize, body for shift)
+                if (this.config.showFilterBand && this.config.canDragFilterBand &&
+                    this.config.filterBandCenter !== null && this.config.filterBandCenter !== undefined &&
+                    Number.isFinite(this.config.filterBandCenter) &&
+                    this.config.filterBandWidth !== null && this.config.filterBandWidth !== undefined &&
+                    Number.isFinite(this.config.filterBandWidth) &&
+                    this.config.filterBandWidth > 0) {
+                    const fCenter = this.config.filterBandCenter;
+                    const fHalfBw = this.config.filterBandWidth / 2.0;
+                    const cxLeft = xToCanvas(fCenter - fHalfBw);
+                    const cxRight = xToCanvas(fCenter + fHalfBw);
+
+                    if (cy >= b.top && cy <= b.bottom) {
+                        if (Math.abs(cx - cxLeft) <= 7) return 'filterBandLeft';
+                        if (Math.abs(cx - cxRight) <= 7) return 'filterBandRight';
+                        if (cx > cxLeft + 7 && cx < cxRight - 7) return 'filterBandBody';
+                    }
+                }
+
                 return null;
             };
 
@@ -1658,6 +1849,13 @@
                 if (hit && !e.shiftKey && !this.config.isBoxZoomActive) {
                     e.preventDefault();
                     this.draggingInteractive = hit;
+                    if (hit === 'filterBandLeft' || hit === 'filterBandRight' || hit === 'filterBandBody') {
+                        this.dragStartFilter = {
+                            center: this.config.filterBandCenter,
+                            width: this.config.filterBandWidth,
+                            startX: canvasToDataX(clientRelX)
+                        };
+                    }
                     try { this.canvas.setPointerCapture(e.pointerId); } catch { }
                     this.renderCanvas();
                     return;
@@ -1754,6 +1952,21 @@
                         const highDb = this.config.trigger ?? 35;
                         const rawLow = Math.max(highDb - 20.0, Math.min(highDb - 0.5, canvasToDataY(curCanvasY)));
                         this.config.lowTrigger = Number(rawLow.toFixed(1));
+                    } else if (mode === 'filterBandLeft' || mode === 'filterBandRight') {
+                        if (this.dragStartFilter) {
+                            const curX = canvasToDataX(curCanvasX);
+                            const center = this.config.filterBandCenter ?? this.dragStartFilter.center;
+                            const newHalfBw = Math.abs(curX - center);
+                            const minBw = 0.010; // 10 kHz
+                            const maxBw = 20.0;  // 20 MHz
+                            this.config.filterBandWidth = Math.max(minBw, Math.min(maxBw, Number((newHalfBw * 2.0).toFixed(4))));
+                        }
+                    } else if (mode === 'filterBandBody') {
+                        if (this.dragStartFilter) {
+                            const curX = canvasToDataX(curCanvasX);
+                            const deltaX = curX - this.dragStartFilter.startX;
+                            this.config.filterBandCenter = Number((this.dragStartFilter.center + deltaX).toFixed(4));
+                        }
                     }
                     this.renderCanvas();
                     return;
@@ -1836,8 +2049,10 @@
                     const hit = hitTestInteractive(curCanvasX, curCanvasY);
                     this.hoveredInteractive = hit;
                     if (this.canvas) {
-                        if (hit === 't1' || hit === 't2') {
+                        if (hit === 't1' || hit === 't2' || hit === 'filterBandLeft' || hit === 'filterBandRight') {
                             this.canvas.style.cursor = 'ew-resize';
+                        } else if (hit === 'filterBandBody') {
+                            this.canvas.style.cursor = 'move';
                         } else if (hit === 'y1' || hit === 'y2' || hit === 'trigHigh' || hit === 'trigLow') {
                             this.canvas.style.cursor = 'ns-resize';
                         } else if (this.config.activeTool === 'ruler' || this.config.activeTool === 'annotate' || this.config.isBoxZoomActive) {
@@ -1862,6 +2077,12 @@
                         const lowDb = Number((this.config.lowTrigger ?? (highDb - 3)).toFixed(1));
                         const hystDb = Math.max(0.5, Number((highDb - lowDb).toFixed(1)));
                         this.dotNet.invokeMethodAsync('ApplyTriggerLevels', highDb, hystDb);
+                    } else if ((dragged === 'filterBandLeft' || dragged === 'filterBandRight' || dragged === 'filterBandBody') && this.dotNet) {
+                        const baseFreq = this.config.baseFrequencyMHz ?? 0;
+                        const center = this.config.filterBandCenter ?? baseFreq;
+                        const offsetKHz = Number(((center - baseFreq) * 1000.0).toFixed(1));
+                        const widthKHz = Number(((this.config.filterBandWidth ?? 0.5) * 1000.0).toFixed(1));
+                        this.dotNet.invokeMethodAsync('ApplyFilterBand', offsetKHz, widthKHz);
                     }
                     return;
                 }
