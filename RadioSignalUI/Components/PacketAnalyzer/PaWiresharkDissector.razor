@@ -13,44 +13,61 @@
 }
 else
 {
-    <div class="pa-dissector-grid">
-        <!-- LEFT / CENTER PANE: Wireshark Protocol Dissector Tree + Inline Field Synthesizer -->
-        <div class="dso-panel pa-tree-panel">
-            <div class="dso-section-header d-flex align-items-center justify-content-between flex-wrap gap-2">
-                <div class="d-flex align-items-center gap-2" style="min-width: 0; flex: 1 1 auto;">
-                    <span class="dso-section-title flex-shrink-0">Packet Dissector Tree</span>
-                    <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
-                          title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
-                        @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
+    <div class="dso-panel pa-dissector-card">
+        <!-- Unified Header: Protocol Dissector & Bit Matrix -->
+        <div class="dso-section-header pa-dissector-header">
+            <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0; flex: 1 1 auto; text-transform: none;">
+                <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
+                    PROTOCOL DISSECTOR
+                </span>
+                <span class="dso-section-title text-light flex-shrink-0" style="text-transform: none; font-size: 0.88rem;">
+                    Dissector Tree &amp; Bit Matrix
+                </span>
+                <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
+                      title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
+                    @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
+                </span>
+                @if (Dissection.HasChecksum)
+                {
+                    <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
+                          title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
+                        @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
                     </span>
-                    @if (Dissection.HasChecksum)
-                    {
-                        <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
-                              title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
-                            @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
-                        </span>
-                    }
-                </div>
-
-                <div class="d-flex align-items-center gap-2" style="text-transform: none;">
-                    <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.73rem;"
-                            @onclick="() => OnOpenProtocolStudio.InvokeAsync(Dissection.ProtocolName)"
-                            title="Open GUI Protocol & Dissector Editor for this protocol">
-                        ✎ Edit Schema / Protocol
-                    </button>
-                    <button type="button" class="btn btn-sm btn-success py-0" style="font-size: 0.73rem;"
-                            @onclick="SynthesizeEditedPacket"
-                            title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
-                        ⚡ Synthesize &amp; Compare
-                    </button>
-                    <button type="button"
-                            class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
-                            @onclick="CloseDissector"
-                            title="Close Packet Dissector">
-                        ✕
-                    </button>
-                </div>
+                }
             </div>
+
+            <div class="d-flex align-items-center gap-2 flex-shrink-0" style="text-transform: none;">
+                <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.73rem;"
+                        @onclick="() => OnOpenProtocolStudio.InvokeAsync(Dissection.ProtocolName)"
+                        title="Open GUI Protocol & Dissector Editor for this protocol">
+                    ✎ Edit Schema / Protocol
+                </button>
+                <button type="button" class="btn btn-sm btn-success py-0" style="font-size: 0.73rem;"
+                        @onclick="SynthesizeEditedPacket"
+                        title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
+                    ⚡ Synthesize &amp; Compare
+                </button>
+                <button type="button"
+                        class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                        @onclick="CloseDissector"
+                        title="Close Packet Dissector & Bit Matrix">
+                    ✕
+                </button>
+            </div>
+        </div>
+
+        <!-- Grouped Grid with Tree on the Left and Matrix on the Right -->
+        <div class="pa-dissector-grid">
+            <!-- LEFT / CENTER PANE: Wireshark Protocol Dissector Tree + Inline Field Synthesizer -->
+            <div class="pa-dissector-subpane pa-tree-panel">
+                <div class="pa-subpane-header">
+                    <div class="d-flex align-items-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" class="text-info">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+                        </svg>
+                        <span class="pa-subpane-title font-monospace">Protocol Dissector Tree</span>
+                    </div>
+                </div>
 
             <div class="pa-tree-body">
                 <!-- Node 1: Frame Summary -->
@@ -189,9 +206,14 @@ else
         </div>
 
         <!-- RIGHT PANE: Interactive Cross-Highlighted Bit & Hex Matrix -->
-        <div class="dso-panel pa-matrix-panel">
-            <div class="dso-section-header d-flex align-items-center justify-content-between">
-                <span class="dso-section-title">Bit &amp; Hex Matrix</span>
+        <div class="pa-dissector-subpane pa-matrix-panel">
+            <div class="pa-subpane-header">
+                <div class="d-flex align-items-center gap-2">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" class="text-info">
+                        <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3A1.5 1.5 0 0 1 7 2.5v3A1.5 1.5 0 0 1 5.5 7h-3A1.5 1.5 0 0 1 1 5.5v-3zM2.5 2a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zm6.5.5A1.5 1.5 0 0 1 10.5 1h3A1.5 1.5 0 0 1 15 2.5v3A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zM1 10.5A1.5 1.5 0 0 1 2.5 9h3A1.5 1.5 0 0 1 7 10.5v3A1.5 1.5 0 0 1 5.5 15h-3A1.5 1.5 0 0 1 1 13.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zm6.5.5A1.5 1.5 0 0 1 10.5 9h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 13.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3z"/>
+                    </svg>
+                    <span class="pa-subpane-title font-monospace">Bit &amp; Hex Matrix</span>
+                </div>
                 <div class="d-flex align-items-center gap-2" style="text-transform: none; font-size: 0.74rem;">
                     @if (Analyzer.SelectedField != null)
                     {
@@ -289,6 +311,7 @@ else
             </div>
         </div>
     </div>
+</div>
 }
 
 <style>
@@ -360,6 +383,13 @@ else
         pointer-events: none;
     }
 
+    .pa-dissector-card {
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
+    }
+
     .pa-dissector-grid {
         display: grid;
         grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
@@ -371,6 +401,32 @@ else
         .pa-dissector-grid {
             grid-template-columns: 1fr;
         }
+    }
+
+    .pa-dissector-subpane {
+        background: #0f172a;
+        border: 1px solid #293548;
+        border-radius: 6px;
+        padding: 0.65rem 0.75rem;
+        min-width: 0;
+        box-sizing: border-box;
+    }
+
+    .pa-subpane-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 0.35rem;
+        margin-bottom: 0.55rem;
+        border-bottom: 1px solid #1e293b;
+    }
+
+    .pa-subpane-title {
+        font-size: 0.78rem;
+        font-weight: 700;
+        color: #cbd5e1;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
     }
 
     .pa-crc-badge {
@@ -401,8 +457,8 @@ else
     }
 
     .pa-tree-node {
-        background: #0f172a;
-        border: 1px solid #293548;
+        background: #090e17;
+        border: 1px solid #222e40;
         border-radius: 6px;
         overflow: hidden;
     }

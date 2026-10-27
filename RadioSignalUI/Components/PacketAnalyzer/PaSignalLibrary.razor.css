@@ -346,6 +346,14 @@
     border-color: #e9d5ff !important;
 }
 
+.pa-bh-order-num {
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1;
+    margin-left: 0.12rem;
+    letter-spacing: -0.02em;
+}
+
 .pa-signal-main-row {
     margin-bottom: 0.18rem;
     display: flex;

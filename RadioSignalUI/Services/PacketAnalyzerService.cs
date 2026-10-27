@@ -639,18 +639,28 @@ public class PacketAnalyzerService
         return false;
     }
 
-    public bool IsSignalActiveInBitHunter(DragTransferPayload sig)
+    /// <summary>
+    /// Returns the 1-based order index of the specified signal within Bit Hunter, or 0 if not present.
+    /// </summary>
+    public int GetBitHunterOrder(DragTransferPayload sig)
     {
-        if (!ShowBitHunter || BitHunterPackets.Count == 0) return false;
+        if (BitHunterPackets.Count == 0) return 0;
         string id = sig.GetSignalId();
         string? name = sig.SourceFileName ?? sig.Title;
 
-        return BitHunterPackets.Any(p =>
+        int idx = BitHunterPackets.FindIndex(p =>
             string.Equals(p.SourceIdentifier, id, StringComparison.OrdinalIgnoreCase) ||
             (!string.IsNullOrEmpty(sig.FilePath) && string.Equals(p.SourceFilePath, sig.FilePath, StringComparison.OrdinalIgnoreCase)) ||
             (!string.IsNullOrEmpty(name) && string.Equals(p.ProtocolName, name, StringComparison.OrdinalIgnoreCase)) ||
             (!string.IsNullOrEmpty(name) && p.ProtocolName != null && p.ProtocolName.StartsWith(Path.GetFileNameWithoutExtension(name), StringComparison.OrdinalIgnoreCase)) ||
             (sig.PayloadCode.HasValue && p.Hex.Equals($"0x{sig.PayloadCode.Value:X}", StringComparison.OrdinalIgnoreCase)));
+
+        return idx >= 0 ? idx + 1 : 0;
+    }
+
+    public bool IsSignalActiveInBitHunter(DragTransferPayload sig)
+    {
+        return ShowBitHunter && GetBitHunterOrder(sig) > 0;
     }
 
     public void LoadPacketIntoTopSlicer(DecodedPacket pkt)

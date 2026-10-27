@@ -267,9 +267,9 @@
                     </div>
 
                     <div class="dso-col-cell">
-                        <span class="dso-cell-label" title="Logic slicer hysteresis margin to prevent noise chatter">Hysteresis</span>
-                        <div class="dso-input-box">
-                            <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="HandleDspParamChange" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-bare-input" />
+                        <span class="dso-cell-label" title="Logic slicer hysteresis margin to prevent noise chatter (active when Manual Trig is ON)">Hysteresis</span>
+                        <div class="dso-input-box @(!radio.DsoSettings.UseManualTrigger ? "is-disabled" : "")">
+                            <InputNumber @bind-Value="HysteresisInput" @bind-Value:after="HandleDspParamChange" min="@MinHysteresisDb" max="@MaxHysteresisDb" step="0.5" class="dso-bare-input" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
                             <span class="dso-unit-tag">@(IsFmMode ? "kHz" : "dB")</span>
                         </div>
                     </div>
