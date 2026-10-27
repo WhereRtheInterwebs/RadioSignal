@@ -20,6 +20,7 @@ namespace RadioSignal.Capture
         private double _targetWindowMs = 200.0;
         private byte[]? _preTriggerChunk;
         private bool _waitingForBurstSilence = false;
+        private double _burstStartOffsetMs = 0.0;
 
         public bool IsAccumulating { get; private set; }
 
@@ -30,6 +31,7 @@ namespace RadioSignal.Capture
             _accumulatedChunks.Clear();
             _accumulatedMs = 0.0;
             _preTriggerChunk = null;
+            _burstStartOffsetMs = 0.0;
         }
 
         /// <summary>
@@ -101,6 +103,7 @@ namespace RadioSignal.Capture
                 IsAccumulating = true;
                 _accumulatedChunks.Clear();
                 _accumulatedMs = 0.0;
+                _burstStartOffsetMs = frame.CaptureOffsetMs;
 
                 // If the burst started near the beginning of this frame (< 15 ms), prepend a 15 ms lead-in
                 // from the previous frame (_preTriggerChunk) so any 1-3 initial pulses that landed at the end
@@ -116,6 +119,7 @@ namespace RadioSignal.Capture
                     byte[] leadInChunk = new byte[leadInBytes];
                     Buffer.BlockCopy(_preTriggerChunk, _preTriggerChunk.Length - leadInBytes, leadInChunk, 0, leadInBytes);
                     _accumulatedChunks.Add(leadInChunk);
+                    _burstStartOffsetMs = Math.Max(0.0, frame.CaptureOffsetMs - 15.0);
                 }
 
                 // Add current frame
@@ -193,7 +197,8 @@ namespace RadioSignal.Capture
                 stitchedBytes,
                 reprocessSettings,
                 sourceLabel: $"Burst Capture ({_accumulatedMs:F0} ms)",
-                captureDecimatedIq: false);
+                captureDecimatedIq: false,
+                captureOffsetMs: _burstStartOffsetMs);
 
             DecodedPacket packet;
             if (stitchedFrame.Analysis?.DecodedPackets != null && stitchedFrame.Analysis.DecodedPackets.Count > 0)

@@ -756,6 +756,13 @@ namespace RadioSignal
                 ReplayPlaybackSpeed = playbackSpeed;
             }
 
+            DsoSettings.CenterFrequencyMHz = fileCenterFreqMHz;
+            DsoSettings.SampleRateMHz = fileSampleRateMHz;
+            if (fileSampleRateMHz <= 1.0 && DsoSettings.DecimationFactor > 4)
+            {
+                DsoSettings.DecimationFactor = 1;
+            }
+
             long currentSampleOffset = startSample;
             int frameNumber = 0;
             string baseName = Path.GetFileName(filePath);
@@ -800,7 +807,10 @@ namespace RadioSignal
                     ChartPointCount = DsoSettings.ChartPointCount,
                     CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow,
                     DemodulationMode = DsoSettings.DemodulationMode,
-                    InvertFskPolarity = DsoSettings.InvertFskPolarity
+                    InvertFskPolarity = DsoSettings.InvertFskPolarity,
+                    AccumulateBurst = DsoSettings.AccumulateBurst,
+                    AutoFreezeOnPulse = DsoSettings.AutoFreezeOnPulse,
+                    UnknownCaptureWindowMs = DsoSettings.UnknownCaptureWindowMs
                 };
 
                 var frame = FrameProcessor.ProcessFrame(

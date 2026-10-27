@@ -268,5 +268,63 @@ namespace RadioSignal.Tests
             Assert.Equal(500, pkt.ReplayTimingsUs[2]);
             Assert.Equal(750, pkt.ReplayTimingsUs[3]);
         }
+
+        [Fact]
+        public void Accumulator_TracksCaptureOffsetMs_InStitchedFrame()
+        {
+            var accumulator = new UnknownBurstAccumulator();
+            var processor = new DsoFrameProcessor();
+            var settings = new DsoSettings { UseManualTrigger = false, SampleRateMHz = 2.0 };
+
+            var frame1 = new DsoFrameResult
+            {
+                CaptureOffsetMs = 1200.0,
+                CaptureDurationMs = 100.0,
+                Slicer = new SlicerResult
+                {
+                    Triggered = true,
+                    ActiveDemodulation = DemodulationMode.AmOok,
+                    PeakPowerDb = 40.0,
+                    NoiseFloorDb = 10.0,
+                    Pulses = new[]
+                    {
+                        new PulseSymbol(IsHigh: true, DurationUs: 400.0, StartTimeMs: 20.0, EndTimeMs: 20.4, SampleCount: 800),
+                        new PulseSymbol(IsHigh: false, DurationUs: 400.0, StartTimeMs: 20.4, EndTimeMs: 20.8, SampleCount: 800),
+                        new PulseSymbol(IsHigh: true, DurationUs: 400.0, StartTimeMs: 20.8, EndTimeMs: 21.2, SampleCount: 800),
+                        new PulseSymbol(IsHigh: false, DurationUs: 400.0, StartTimeMs: 21.2, EndTimeMs: 21.6, SampleCount: 800),
+                    }
+                },
+                Analysis = new BurstAnalysisSummary { TotalPulses = 4 }
+            };
+
+            var frame2 = new DsoFrameResult
+            {
+                CaptureOffsetMs = 1300.0,
+                CaptureDurationMs = 150.0,
+                Slicer = new SlicerResult
+                {
+                    Triggered = true,
+                    ActiveDemodulation = DemodulationMode.AmOok,
+                    PeakPowerDb = 40.0,
+                    NoiseFloorDb = 10.0,
+                    Pulses = new[]
+                    {
+                        new PulseSymbol(IsHigh: true, DurationUs: 400.0, StartTimeMs: 5.0, EndTimeMs: 5.4, SampleCount: 800),
+                    }
+                },
+                Analysis = new BurstAnalysisSummary { TotalPulses = 1 }
+            };
+
+            byte[] rawBytes = new byte[4000];
+
+            var r1 = accumulator.ProcessFrame(frame1, rawBytes, processor, settings, targetWindowMs: 200.0, allowKnownProtocols: true);
+            Assert.Null(r1);
+            Assert.True(accumulator.IsAccumulating);
+
+            var r2 = accumulator.ProcessFrame(frame2, rawBytes, processor, settings, targetWindowMs: 200.0, allowKnownProtocols: true);
+            Assert.NotNull(r2);
+            Assert.False(accumulator.IsAccumulating);
+            Assert.Equal(1200.0, r2.StitchedFrame.CaptureOffsetMs);
+        }
     }
 }

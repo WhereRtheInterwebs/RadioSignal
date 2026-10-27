@@ -425,6 +425,7 @@
             _replayCts?.Cancel();
             await Task.Delay(25);
         }
+        _unknownAccumulator.Reset();
 
         if (radio.Recorder.IsRecording && !_isDvrTimeshifted)
         {
@@ -734,6 +735,7 @@
         string filename = Path.GetFileName(_selectedCapturePath);
         ToastService.Show($"Replaying {filename} from {_scrubTimeMs:F0} ms ({_playbackSpeed:0.##}x)...");
         _ = RecheckSnapFitAsync();
+        _unknownAccumulator.Reset();
 
         try
         {
@@ -751,11 +753,60 @@
                     _scrubTimeMs = frame.CaptureOffsetMs;
                     LiveTimelineAggregator.MergeDecodedPacketMarkers(_timelineOverview, frame);
 
+                    // Accumulate and capture RF bursts or trigger auto-freeze
+                    BurstAccumulationResult? burstResult = null;
+                    if (_accumulateBurst || _autoFreezeOnPulse)
+                    {
+                        burstResult = _unknownAccumulator.ProcessFrame(
+                            frame,
+                            radio.RawBuffer,
+                            radio.FrameProcessor,
+                            radio.DsoSettings,
+                            _unknownCaptureWindowMs,
+                            allowKnownProtocols: _accumulateBurst);
+
+                        if (burstResult != null)
+                        {
+                            if (_accumulateBurst)
+                            {
+                                PacketHistory.AddOrUpdatePackets(new[] { burstResult.Packet }, forceUpdateRawCapture: true);
+                                LiveTimelineAggregator.MergeDecodedPacketMarkers(_timelineOverview, burstResult.StitchedFrame);
+                                ToastService.Show($"Captured {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex}, {burstResult.Packet.BitCount} pulses, {_unknownCaptureWindowMs:F0} ms window).");
+                                await InvokeAsync(StateHasChanged);
+                            }
+
+                            if ((_autoFreezeOnDecode || _pauseReplayOnDecode) && burstResult.Packet.IsKnownSignature)
+                            {
+                                UpdateFrame(burstResult.StitchedFrame, addToHistory: !_accumulateBurst);
+                                ToastService.Show($"Paused replay on decoded packet: {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex}) @ {_scrubTimeMs:F0} ms");
+                                pausedOnDecode = true;
+                                await InvokeAsync(StateHasChanged);
+                                break;
+                            }
+
+                            if (_autoFreezeOnPulse)
+                            {
+                                UpdateFrame(burstResult.StitchedFrame, addToHistory: !_accumulateBurst);
+                                ToastService.Show($"Auto-froze on RF burst ({burstResult.Packet.BitCount} pulses, peak {burstResult.StitchedFrame.Slicer.PeakPowerDb:F1} {burstResult.StitchedFrame.Slicer.YUnit}).");
+                                pausedOnDecode = true;
+                                await InvokeAsync(StateHasChanged);
+                                break;
+                            }
+                        }
+                    }
+
                     if (_isRendering) continue;
                     _isRendering = true;
                     try
                     {
-                        UpdateFrame(frame);
+                        if (burstResult != null)
+                        {
+                            UpdateFrame(burstResult.StitchedFrame, addToHistory: !_accumulateBurst);
+                        }
+                        else
+                        {
+                            UpdateFrame(frame);
+                        }
                         await InvokeAsync(StateHasChanged);
                     }
                     finally
@@ -763,7 +814,7 @@
                         _isRendering = false;
                     }
 
-                    if (_pauseReplayOnDecode && frame.Analysis.DecodedPackets.Count > 0)
+                    if ((_pauseReplayOnDecode || _autoFreezeOnDecode) && frame.Analysis.DecodedPackets.Count > 0)
                     {
                         var pkt = frame.Analysis.DecodedPackets[0];
                         ToastService.Show($"Paused replay on decoded packet: {pkt.ProtocolName} ({pkt.Hex}) @ {_scrubTimeMs:F0} ms");
@@ -778,6 +829,7 @@
                 if (_loopReplay)
                 {
                     _scrubTimeMs = 0.0;
+                    _unknownAccumulator.Reset();
                 }
             }
             while (_loopReplay && !_replayCts.Token.IsCancellationRequested);
@@ -797,6 +849,7 @@
         }
         finally
         {
+            _unknownAccumulator.Reset();
             _isReplaying = false;
             await InvokeAsync(StateHasChanged);
         }
@@ -805,6 +858,7 @@
     private void StopReplay()
     {
         _replayCts?.Cancel();
+        _unknownAccumulator.Reset();
     }
 
     private async Task LoadCaptureFromPathAsync(string filePath)

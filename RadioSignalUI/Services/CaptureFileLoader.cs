@@ -98,32 +98,77 @@ public class CaptureFileLoader
             DsoFrameResult? firstDecodedFrame = null;
             DsoFrameResult? firstTriggeredFrame = null;
             int totalDecoded = 0;
+            var accumulator = new UnknownBurstAccumulator();
 
             await foreach (var frame in _radio.StreamFileReplayAsync(path, CancellationToken.None, playbackSpeed: 0, samplesPerFrame: 0))
             {
+                BurstAccumulationResult? burstResult = null;
+                if (_radio.DsoSettings.AccumulateBurst)
+                {
+                    burstResult = accumulator.ProcessFrame(
+                        frame,
+                        _radio.RawBuffer,
+                        _radio.FrameProcessor,
+                        _radio.DsoSettings,
+                        _radio.DsoSettings.UnknownCaptureWindowMs,
+                        allowKnownProtocols: true);
+
+                    if (burstResult != null && (burstResult.Packet.IsKnownSignature || burstResult.StitchedFrame.Analysis.DecodedPackets.Count > 0))
+                    {
+                        totalDecoded++;
+                        firstDecodedFrame ??= burstResult.StitchedFrame;
+                        result.DecodedFrames.Add(burstResult.StitchedFrame);
+
+                        foreach (var pkt in burstResult.StitchedFrame.Analysis.DecodedPackets)
+                        {
+                            double absStartMs = Math.Round(burstResult.StitchedFrame.CaptureOffsetMs + pkt.BurstStartTimeMs, 1);
+                            double pktDurMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1));
+                            // Replace or upgrade any overlapping generic activity marker within 35 ms
+                            overview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - absStartMs) <= 35.0);
+                            if (!overview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - absStartMs) <= 10.0 && m.ProtocolHex == pkt.Hex))
+                            {
+                                overview.Markers.Add(new CaptureTimelineMarker
+                                {
+                                    TimeMs = absStartMs,
+                                    DurationMs = pktDurMs,
+                                    Label = $"{pkt.ProtocolName} {pkt.Hex}",
+                                    ProtocolHex = pkt.Hex,
+                                    IsDecoded = true,
+                                    PeakDb = Math.Round(burstResult.StitchedFrame.Slicer.PeakPowerDb, 1)
+                                });
+                            }
+                        }
+                    }
+                }
+
                 if (frame.Analysis.DecodedPackets.Count > 0)
                 {
-                    totalDecoded += frame.Analysis.DecodedPackets.Count;
-                    firstDecodedFrame ??= frame;
-                    result.DecodedFrames.Add(frame);
-
-                    foreach (var pkt in frame.Analysis.DecodedPackets)
+                    bool alreadyAccumulated = burstResult != null &&
+                        burstResult.StitchedFrame.Analysis.DecodedPackets.Any(sp => frame.Analysis.DecodedPackets.Any(fp => fp.Hex == sp.Hex));
+                    if (!alreadyAccumulated)
                     {
-                        double absStartMs = Math.Round(frame.CaptureOffsetMs + pkt.BurstStartTimeMs, 1);
-                        double pktDurMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1));
-                        // Replace or upgrade any overlapping generic activity marker within 30 ms
-                        overview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - absStartMs) <= 35.0);
-                        if (!overview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - absStartMs) <= 10.0 && m.ProtocolHex == pkt.Hex))
+                        totalDecoded += frame.Analysis.DecodedPackets.Count;
+                        firstDecodedFrame ??= frame;
+                        result.DecodedFrames.Add(frame);
+
+                        foreach (var pkt in frame.Analysis.DecodedPackets)
                         {
-                            overview.Markers.Add(new CaptureTimelineMarker
+                            double absStartMs = Math.Round(frame.CaptureOffsetMs + pkt.BurstStartTimeMs, 1);
+                            double pktDurMs = Math.Max(4.0, Math.Round(pkt.BurstEndTimeMs - pkt.BurstStartTimeMs, 1));
+                            // Replace or upgrade any overlapping generic activity marker within 30 ms
+                            overview.Markers.RemoveAll(m => !m.IsDecoded && Math.Abs(m.TimeMs - absStartMs) <= 35.0);
+                            if (!overview.Markers.Any(m => m.IsDecoded && Math.Abs(m.TimeMs - absStartMs) <= 10.0 && m.ProtocolHex == pkt.Hex))
                             {
-                                TimeMs = absStartMs,
-                                DurationMs = pktDurMs,
-                                Label = $"{pkt.ProtocolName} {pkt.Hex}",
-                                ProtocolHex = pkt.Hex,
-                                IsDecoded = true,
-                                PeakDb = Math.Round(frame.Slicer.PeakPowerDb, 1)
-                            });
+                                overview.Markers.Add(new CaptureTimelineMarker
+                                {
+                                    TimeMs = absStartMs,
+                                    DurationMs = pktDurMs,
+                                    Label = $"{pkt.ProtocolName} {pkt.Hex}",
+                                    ProtocolHex = pkt.Hex,
+                                    IsDecoded = true,
+                                    PeakDb = Math.Round(frame.Slicer.PeakPowerDb, 1)
+                                });
+                            }
                         }
                     }
                 }
