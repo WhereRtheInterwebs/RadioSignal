@@ -64,6 +64,13 @@
                              PrimaryFill="rgba(56, 189, 248, 0.16)"
                              EnablePeakHold="true"
                              CenterMarkerX="@Freq"
+                             ShowFilterBand="true"
+                             FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
+                             FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
+                             IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
+                             BaseFrequencyMHz="@Freq"
+                             SampleRateMHz="@SampRate"
+                             OnFilterBandChanged="HandleFilterBandChanged"
                              @bind-IsPeakHoldActive="_widebandPeakHold"
                              XUnit="MHz" />
             </div>
@@ -85,6 +92,13 @@
                              PrimaryFill="rgba(168, 85, 247, 0.16)"
                              EnablePeakHold="true"
                              CenterMarkerX="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
+                             ShowFilterBand="true"
+                             FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
+                             FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
+                             IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
+                             BaseFrequencyMHz="@Freq"
+                             SampleRateMHz="@(radio.DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
+                             OnFilterBandChanged="HandleFilterBandChanged"
                              @bind-IsPeakHoldActive="_channelPeakHold"
                              XUnit="MHz" />
             </div>
@@ -117,6 +131,9 @@
 
     [Parameter]
     public EventCallback OnToggleCollapse { get; set; }
+
+    [Parameter]
+    public EventCallback OnDspParameterChanged { get; set; }
 
     private double _spectrumSplitPercent = 50.0;
     private SignalChart? _widebandChartRef;
@@ -248,6 +265,23 @@
                     _dotNetRef);
             }
             catch { }
+        }
+    }
+
+    private async Task HandleFilterBandChanged((double OffsetKHz, double BandwidthKHz) band)
+    {
+        double activeSampRate = Math.Clamp(SampRate, 0.01, 20.0);
+        double maxNyquistKHz = (activeSampRate * 1000.0) / 2.0;
+        double minNyquistKHz = -maxNyquistKHz;
+        double minChannelBwKHz = 10.0;
+        double maxChannelBwKHz = activeSampRate * 1000.0;
+
+        radio.DsoSettings.FrequencyOffsetKHz = Math.Clamp(band.OffsetKHz, minNyquistKHz, maxNyquistKHz);
+        radio.DsoSettings.ChannelBandwidthKHz = Math.Clamp(band.BandwidthKHz, minChannelBwKHz, maxChannelBwKHz);
+
+        if (OnDspParameterChanged.HasDelegate)
+        {
+            await OnDspParameterChanged.InvokeAsync();
         }
     }
 

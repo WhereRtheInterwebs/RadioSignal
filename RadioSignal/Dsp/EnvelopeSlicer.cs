@@ -149,12 +149,11 @@ namespace RadioSignal.Dsp
                 }
                 else if (signalPresent)
                 {
-                    // Place Schmitt trigger at ~38% of SNR above noiseFloorDb (or noiseCeilingDb + margin),
-                    // giving robust headroom against transmitter battery droop across multi-burst repeats
-                    // while remaining safely above the noise grass ceiling.
-                    double headroomFactor = snrDb >= 14.0 ? 0.38 : 0.45;
-                    double centerDb = noiseFloorDb + snrDb * headroomFactor;
-                    double halfHyst = Math.Clamp(snrDb * 0.08, 1.2, 2.5);
+                    // Place Schmitt trigger at ~45% of SNR above noise floor,
+                    // but clamp to at most 5.5 dB below the sustained peak power to avoid measuring filter ringing tails when SNR is high.
+                    double headroomFactor = snrDb >= 14.0 ? 0.45 : 0.48;
+                    double centerDb = Math.Max(noiseFloorDb + snrDb * headroomFactor, peakPowerDb - 5.5);
+                    double halfHyst = Math.Clamp(snrDb * 0.08, 1.0, 2.2);
                     highThresholdDb = centerDb + halfHyst;
                     lowThresholdDb = centerDb - halfHyst;
 
