@@ -991,10 +991,6 @@
         if (radio.RawBuffer.Length == 0) return;
 
         string nameToUse = !string.IsNullOrWhiteSpace(customName) ? customName : _captureFileName;
-        if (!string.IsNullOrWhiteSpace(nameToUse))
-        {
-            _captureFileName = nameToUse;
-        }
 
         (double startMs, double endMs) = _envelopeSectionRef != null
             ? await _envelopeSectionRef.GetVisibleTimeRangeMsAsync()
@@ -1010,6 +1006,8 @@
             hasRange ? endMs : null);
 
         if (string.IsNullOrEmpty(savedPath)) return;
+
+        _captureFileName = string.Empty;
 
         RefreshSavedCapturesList();
         _selectedCapturePath = savedPath;
@@ -1033,10 +1031,6 @@
         if (_currentFrame == null || _currentFrame.Slicer.Pulses.Length == 0) return;
 
         string nameToUse = !string.IsNullOrWhiteSpace(customName) ? customName : _captureFileName;
-        if (!string.IsNullOrWhiteSpace(nameToUse))
-        {
-            _captureFileName = nameToUse;
-        }
 
         (double startMs, double endMs) = _envelopeSectionRef != null
             ? await _envelopeSectionRef.GetVisibleTimeRangeMsAsync()
@@ -1056,6 +1050,8 @@
             return;
         }
 
+        _captureFileName = string.Empty;
+
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
         ToastService.Show($"Exported visible Flipper Zero RAW file ({pulseCount} pulses, {durMs:F1} ms){(isFsk ? " (2-FSK preset)" : "")}: {Path.GetFileName(subPath)}");
@@ -1069,9 +1065,12 @@
             _captureFileName);
         if (string.IsNullOrEmpty(subPath)) return;
 
+        _captureFileName = string.Empty;
+
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
         ToastService.Show($"Exported clean {pkt.ProtocolName} ({pkt.Hex}) to Flipper file: {Path.GetFileName(subPath)}");
+        StateHasChanged();
     }
 
     private void SaveDecodedPacketCs8(DecodedPacket pkt)
@@ -1079,9 +1078,12 @@
         string savedPath = CaptureExportHelper.SaveDecodedPacketCs8(pkt, _captureFileName);
         if (string.IsNullOrEmpty(savedPath)) return;
 
+        _captureFileName = string.Empty;
+
         RefreshSavedCapturesList();
         _selectedCapturePath = savedPath;
         ToastService.Show($"Saved raw RF window for {pkt.ProtocolName} ({pkt.Hex}) to {Path.GetFileName(savedPath)} ({pkt.RawIqWindowBytes.Length / 2:N0} samples @ {pkt.CaptureSampleRateMHz:F2} MSPS).");
+        StateHasChanged();
     }
 
     private async Task HandleCropSelection((double StartMs, double EndMs, string CustomName) args)

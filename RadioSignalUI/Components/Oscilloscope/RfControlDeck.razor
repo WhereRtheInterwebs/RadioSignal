@@ -429,11 +429,11 @@
                             <span class="dso-rec-dot-mini me-1"></span>
                             <span>Record Disk</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnSaveRawCs8.InvokeAsync(CaptureFileName)" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Saves current visible RF envelope window to raw I/Q (.cs8)">
+                        <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="SaveRawCs8Async" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Saves current visible RF envelope window to raw I/Q (.cs8)">
                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
                             <span>Save .cs8</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="() => OnExportCurrentFlipperSub.InvokeAsync(CaptureFileName)" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Saves current visible RF envelope window to Flipper Zero .sub file">
+                        <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="ExportCurrentFlipperSubAsync" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Saves current visible RF envelope window to Flipper Zero .sub file">
                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
                             <span>Save .sub</span>
                         </button>
@@ -558,10 +558,10 @@
                     <button class="btn btn-sm btn-danger px-2" @onclick="() => OnStartRecording.InvokeAsync()" disabled="@IsReplaying" title="Record to disk">
                         &#9679; Record
                     </button>
-                    <button class="btn btn-sm btn-outline-success py-0 px-2" @onclick="() => OnSaveRawCs8.InvokeAsync()" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Save frozen .cs8">
+                    <button class="btn btn-sm btn-outline-success py-0 px-2" @onclick="SaveRawCs8Async" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Save frozen .cs8">
                         Save .cs8
                     </button>
-                    <button class="btn btn-sm btn-outline-info py-0 px-2" @onclick="() => OnExportCurrentFlipperSub.InvokeAsync()" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Save .sub">
+                    <button class="btn btn-sm btn-outline-info py-0 px-2" @onclick="ExportCurrentFlipperSubAsync" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Save .sub">
                         Save .sub
                     </button>
                 </div>
@@ -1268,6 +1268,36 @@
             if (RecordingModeChanged.HasDelegate)
             {
                 await RecordingModeChanged.InvokeAsync(mode);
+            }
+        }
+    }
+
+    private async Task SaveRawCs8Async()
+    {
+        if (OnSaveRawCs8.HasDelegate)
+        {
+            await OnSaveRawCs8.InvokeAsync(CaptureFileName);
+        }
+        await ClearCustomFileNameAsync();
+    }
+
+    private async Task ExportCurrentFlipperSubAsync()
+    {
+        if (OnExportCurrentFlipperSub.HasDelegate)
+        {
+            await OnExportCurrentFlipperSub.InvokeAsync(CaptureFileName);
+        }
+        await ClearCustomFileNameAsync();
+    }
+
+    private async Task ClearCustomFileNameAsync()
+    {
+        if (!string.IsNullOrEmpty(CaptureFileName))
+        {
+            CaptureFileName = string.Empty;
+            if (CaptureFileNameChanged.HasDelegate)
+            {
+                await CaptureFileNameChanged.InvokeAsync(CaptureFileName);
             }
         }
     }
