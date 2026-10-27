@@ -274,7 +274,7 @@
 
             <!-- Combined Row: Glitch, Inv FSK, Freeze on Decode (Left) & Stream / Stop Button (Right) -->
             <div class="dso-form-row @(IsCollapsed ? "mb-0" : "mt-2 mb-0") justify-content-between align-items-center flex-wrap gap-2">
-                <div class="d-flex align-items-center gap-3">
+                <div class="d-flex align-items-center flex-wrap gap-2">
                     @if (!IsCollapsed)
                     {
                         <div class="d-flex align-items-center gap-1">
@@ -293,6 +293,29 @@
                         <InputCheckbox @bind-Value="AutoFreezeOnDecode" @bind-Value:after="OnAutoFreezeChanged" />
                         <span style="color: #93c5fd;">Freeze on Decode</span>
                     </label>
+
+                    <label class="d-flex align-items-center gap-1" 
+                           style="font-size: 0.76rem; color: #cbd5e1; cursor: pointer; margin-bottom: 0;" 
+                           title="Accumulate full burst window for all signals (both recognized and unknown) across multi-frame transmissions">
+                        <InputCheckbox @bind-Value="AccumulateBurst" @bind-Value:after="OnAccumulateBurstChanged" />
+                        <span style="color: #34d399;">Accumulate Burst</span>
+                    </label>
+
+                    <label class="d-flex align-items-center gap-1" 
+                           style="font-size: 0.76rem; color: #cbd5e1; cursor: pointer; margin-bottom: 0;" 
+                           title="Freeze oscilloscope on a complete pulse burst">
+                        <InputCheckbox @bind-Value="AutoFreezeOnPulse" @bind-Value:after="OnAutoFreezeOnPulseChanged" />
+                        <span style="color: #38bdf8;">Freeze on Pulse</span>
+                    </label>
+
+                    <div class="d-flex align-items-center gap-1" 
+                         title="Capture window duration for accumulated bursts (50 to 3000 ms)">
+                        <span class="dso-cell-label" style="margin-bottom: 0; font-size: 0.74rem;">Win:</span>
+                        <div class="dso-input-box" style="width: 58px; height: 26px; padding: 0 0.3rem;">
+                            <InputNumber @bind-Value="UnknownCaptureWindowInput" @bind-Value:after="OnCaptureWindowChanged" min="50" max="3000" step="50" class="dso-bare-input" />
+                            <span class="dso-unit-tag">ms</span>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="d-flex align-items-center ms-auto">
@@ -651,6 +674,30 @@
 
     [Parameter]
     public EventCallback<bool> AutoFreezeOnDecodeChanged { get; set; }
+
+    [Parameter]
+    public bool AccumulateBurst { get; set; } = false;
+
+    [Parameter]
+    public EventCallback<bool> AccumulateBurstChanged { get; set; }
+
+    [Parameter]
+    public bool AutoFreezeOnPulse { get; set; } = false;
+
+    [Parameter]
+    public EventCallback<bool> AutoFreezeOnPulseChanged { get; set; }
+
+    [Parameter]
+    public double UnknownCaptureWindowMs { get; set; } = 200.0;
+
+    [Parameter]
+    public EventCallback<double> UnknownCaptureWindowMsChanged { get; set; }
+
+    private double UnknownCaptureWindowInput
+    {
+        get => UnknownCaptureWindowMs;
+        set => UnknownCaptureWindowMs = Math.Clamp(value, 50.0, 3000.0);
+    }
 
     [Parameter]
     public DsoFrameResult? CurrentFrame { get; set; }
@@ -1017,6 +1064,33 @@
         if (AutoFreezeOnDecodeChanged.HasDelegate)
         {
             await AutoFreezeOnDecodeChanged.InvokeAsync(AutoFreezeOnDecode);
+        }
+    }
+
+    private async Task OnAccumulateBurstChanged()
+    {
+        radio.DsoSettings.AccumulateBurst = AccumulateBurst;
+        if (AccumulateBurstChanged.HasDelegate)
+        {
+            await AccumulateBurstChanged.InvokeAsync(AccumulateBurst);
+        }
+    }
+
+    private async Task OnAutoFreezeOnPulseChanged()
+    {
+        if (AutoFreezeOnPulseChanged.HasDelegate)
+        {
+            await AutoFreezeOnPulseChanged.InvokeAsync(AutoFreezeOnPulse);
+        }
+    }
+
+    private async Task OnCaptureWindowChanged()
+    {
+        UnknownCaptureWindowMs = Math.Clamp(UnknownCaptureWindowMs, 50.0, 3000.0);
+        radio.DsoSettings.UnknownCaptureWindowMs = UnknownCaptureWindowMs;
+        if (UnknownCaptureWindowMsChanged.HasDelegate)
+        {
+            await UnknownCaptureWindowMsChanged.InvokeAsync(UnknownCaptureWindowMs);
         }
     }
 

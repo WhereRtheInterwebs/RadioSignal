@@ -2150,14 +2150,47 @@ namespace RadioSignal.Protocols
         /// Decodes 32-bit Pulse Position Modulated (PPM) frames from AcuRite 606TX / Technoline TX960 weather sensors.
         /// Frame structure:
         /// - Leading Sync gap: >= 5000 µs LOW (nominal ~8850 µs)
-        /// - 32 bits: each bit is ~800 µs HIGH mark followed by LOW space (Bit 0: ~1770 µs, Bit 1: ~3850 µs)
+        /// - 32 bits: each bit is ~800 µs HIGH mark (sometimes split by a brief carrier dip/notch if manual trigger is set near pulse peak)
+        ///   followed by LOW space (Bit 0: ~1770 µs, Bit 1: ~3850 µs)
         /// - Stop mark: ~800 µs HIGH trailer pulse
         /// - Checksum: 8-bit LFSR digest (gen: 0x98, key: 0xF1) over bytes 0..2 matching byte 3.
         /// </summary>
         private static List<DecodedPacket> TryDecodeAcurite606(ReadOnlySpan<PulseSymbol> pulses)
         {
             var results = new List<DecodedPacket>();
-            int n = pulses.Length;
+            if (pulses.Length < 65)
+                return results;
+
+            // Coalesce split HIGH marks where an ~800 µs mark was notched in the middle by a short carrier dip (<= 550 µs LOW)
+            // when manual trigger threshold is set near the top of the carrier envelope.
+            var mergedList = new List<PulseSymbol>(pulses.Length);
+            for (int k = 0; k < pulses.Length; k++)
+            {
+                var cur = pulses[k];
+                if (cur.IsHigh)
+                {
+                    while (k + 2 < pulses.Length &&
+                           !pulses[k + 1].IsHigh &&
+                           pulses[k + 1].DurationUs <= 550.0 &&
+                           pulses[k + 2].IsHigh &&
+                           (cur.DurationUs + pulses[k + 1].DurationUs + pulses[k + 2].DurationUs) <= 1350.0)
+                    {
+                        var gap = pulses[k + 1];
+                        var nextHigh = pulses[k + 2];
+                        cur = new PulseSymbol(
+                            IsHigh: true,
+                            DurationUs: cur.DurationUs + gap.DurationUs + nextHigh.DurationUs,
+                            StartTimeMs: cur.StartTimeMs,
+                            EndTimeMs: nextHigh.EndTimeMs,
+                            SampleCount: cur.SampleCount + gap.SampleCount + nextHigh.SampleCount);
+                        k += 2;
+                    }
+                }
+                mergedList.Add(cur);
+            }
+
+            ReadOnlySpan<PulseSymbol> normPulses = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(mergedList);
+            int n = normPulses.Length;
             if (n < 65)
                 return results;
 
@@ -2165,20 +2198,20 @@ namespace RadioSignal.Protocols
 
             for (int i = 0; i <= n - 65; i++)
             {
-                if (!pulses[i].IsHigh)
+                if (!normPulses[i].IsHigh)
                     continue;
 
                 // First HIGH pulse mark duration: nominal ~800 µs (allow 350 to 1350 µs)
-                if (pulses[i].DurationUs < 350 || pulses[i].DurationUs > 1350)
+                if (normPulses[i].DurationUs < 350 || normPulses[i].DurationUs > 1350)
                     continue;
 
                 // Must be preceded by sync gap or be at index 0
-                bool precededBySync = (i == 0) || (!pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= 5000);
+                bool precededBySync = (i == 0) || (!normPulses[i - 1].IsHigh && normPulses[i - 1].DurationUs >= 5000);
                 if (!precededBySync)
                     continue;
 
-                double syncUs = (i > 0 && !pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= 5000)
-                    ? pulses[i - 1].DurationUs
+                double syncUs = (i > 0 && !normPulses[i - 1].IsHigh && normPulses[i - 1].DurationUs >= 5000)
+                    ? normPulses[i - 1].DurationUs
                     : 8850.0;
 
                 bytes.Clear();
@@ -2192,8 +2225,8 @@ namespace RadioSignal.Protocols
                     int highIdx = i + b * 2;
                     int lowIdx = highIdx + 1;
 
-                    ref readonly var highP = ref pulses[highIdx];
-                    ref readonly var lowP = ref pulses[lowIdx];
+                    ref readonly var highP = ref normPulses[highIdx];
+                    ref readonly var lowP = ref normPulses[lowIdx];
 
                     if (!highP.IsHigh || highP.DurationUs < 350 || highP.DurationUs > 1350)
                     {
@@ -2237,7 +2270,7 @@ namespace RadioSignal.Protocols
 
                 // Stop mark pulse: 65th pulse (index i + 64) must be HIGH
                 int trailerIdx = i + 64;
-                ref readonly var trailerP = ref pulses[trailerIdx];
+                ref readonly var trailerP = ref normPulses[trailerIdx];
                 if (!trailerP.IsHigh || trailerP.DurationUs < 350 || trailerP.DurationUs > 1350)
                     continue;
 
@@ -2247,9 +2280,9 @@ namespace RadioSignal.Protocols
                     continue;
 
                 // If trailing sync exists, capture its duration
-                if (trailerIdx + 1 < n && !pulses[trailerIdx + 1].IsHigh && pulses[trailerIdx + 1].DurationUs >= 5000)
+                if (trailerIdx + 1 < n && !normPulses[trailerIdx + 1].IsHigh && normPulses[trailerIdx + 1].DurationUs >= 5000)
                 {
-                    syncUs = pulses[trailerIdx + 1].DurationUs;
+                    syncUs = normPulses[trailerIdx + 1].DurationUs;
                 }
 
                 // Extract telemetry
@@ -2281,9 +2314,9 @@ namespace RadioSignal.Protocols
                 string modSummary = $"PPM (AcuRite 606TX, ID 0x{sensorId:X2}, Ch {channelLetter}, {tempC:F1}°C/{tempF:F1}°F, Batt {battStr}{btnStr})";
 
                 var symbols = new List<DecodedSymbolSpan>(36);
-                if (i > 0 && !pulses[i - 1].IsHigh)
+                if (i > 0 && !normPulses[i - 1].IsHigh)
                 {
-                    var syncPulse = pulses[i - 1];
+                    var syncPulse = normPulses[i - 1];
                     symbols.Add(new DecodedSymbolSpan(
                         Kind: DecodedSymbolKind.Sync,
                         Label: "SYNC",
@@ -2305,10 +2338,10 @@ namespace RadioSignal.Protocols
                         Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
                         Label: bitChar.ToString(),
                         BitIndex: b,
-                        StartTimeMs: pulses[highIdx].StartTimeMs,
-                        EndTimeMs: pulses[lowIdx].EndTimeMs,
-                        FirstPhaseUs: Math.Round(pulses[highIdx].DurationUs, 1),
-                        SecondPhaseUs: Math.Round(pulses[lowIdx].DurationUs, 1),
+                        StartTimeMs: normPulses[highIdx].StartTimeMs,
+                        EndTimeMs: normPulses[lowIdx].EndTimeMs,
+                        FirstPhaseUs: Math.Round(normPulses[highIdx].DurationUs, 1),
+                        SecondPhaseUs: Math.Round(normPulses[lowIdx].DurationUs, 1),
                         ProtocolName: "AcuRite 606TX",
                         PacketHex: hexStr));
                 }
@@ -2325,9 +2358,9 @@ namespace RadioSignal.Protocols
                     ProtocolName: "AcuRite 606TX",
                     PacketHex: hexStr));
 
-                if (trailerIdx + 1 < n && !pulses[trailerIdx + 1].IsHigh && pulses[trailerIdx + 1].DurationUs >= 5000)
+                if (trailerIdx + 1 < n && !normPulses[trailerIdx + 1].IsHigh && normPulses[trailerIdx + 1].DurationUs >= 5000)
                 {
-                    var postSync = pulses[trailerIdx + 1];
+                    var postSync = normPulses[trailerIdx + 1];
                     symbols.Add(new DecodedSymbolSpan(
                         Kind: DecodedSymbolKind.Sync,
                         Label: "SYNC",
@@ -2355,9 +2388,9 @@ namespace RadioSignal.Protocols
                     MeasuredSyncUs = Math.Round(syncUs, 0),
                     Confidence = Math.Round(confidence, 3),
                     ModulationSummary = modSummary,
-                    ReplayTimingsUs = BuildReplayTimings(pulses, i, trailerIdx),
+                    ReplayTimingsUs = BuildReplayTimings(normPulses, i, trailerIdx),
                     Symbols = symbols.ToArray(),
-                    BurstStartTimeMs = pulses[i].StartTimeMs,
+                    BurstStartTimeMs = normPulses[i].StartTimeMs,
                     BurstEndTimeMs = trailerP.EndTimeMs
                 });
 

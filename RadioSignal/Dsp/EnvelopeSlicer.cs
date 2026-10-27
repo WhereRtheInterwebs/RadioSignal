@@ -140,6 +140,12 @@ namespace RadioSignal.Dsp
                 {
                     highThresholdDb = manualTriggerDb.Value;
                     lowThresholdDb = highThresholdDb - Math.Clamp(hysteresisDb, 0.5, 12.0);
+
+                    // Ensure LowThreshold never falls below the background noise floor + 1 dB,
+                    // yet keep at least 0.5 dB hysteresis below highThresholdDb
+                    double minSafeLowDb = Math.Min(highThresholdDb - 0.5, noiseFloorDb + 1.0);
+                    if (lowThresholdDb < minSafeLowDb)
+                        lowThresholdDb = minSafeLowDb;
                 }
                 else if (signalPresent)
                 {
@@ -167,6 +173,7 @@ namespace RadioSignal.Dsp
 
                 // 4. Run Schmitt-Trigger Slicer with glitch rejection at full decimated sample resolution
                 int minGlitchSamples = Math.Max(1, (int)Math.Round((minPulseUs * 1e-6) * effectiveSampleRateHz));
+                int minNotchSamples = Math.Max(minGlitchSamples, (int)Math.Round(130e-6 * effectiveSampleRateHz));
                 var digitalState = ArrayPool<bool>.Shared.Rent(n);
                 try
                 {
@@ -182,8 +189,9 @@ namespace RadioSignal.Dsp
                         digitalState[i] = state;
                     }
 
-                    // Glitch suppression pass: remove any state blips shorter than minGlitchSamples
-                    SuppressGlitches(digitalState.AsSpan(0, n), minGlitchSamples);
+                    // Glitch suppression pass: remove any state blips shorter than minGlitchSamples,
+                    // and bridge narrow carrier dropouts (LOW notches < ~130 µs inside HIGH marks)
+                    SuppressGlitches(digitalState.AsSpan(0, n), minGlitchSamples, minNotchSamples);
 
                     // 5. Find the first and last sliced HIGH pulse in the capture
                     int firstHighIdx = -1;
@@ -470,10 +478,11 @@ namespace RadioSignal.Dsp
             }
         }
 
-        internal static void SuppressGlitches(Span<bool> states, int minRunSamples)
+        internal static void SuppressGlitches(Span<bool> states, int minRunSamples, int minLowNotchSamples = 0)
         {
             if (minRunSamples <= 1 || states.Length == 0) return;
 
+            int effectiveLowMin = Math.Max(minRunSamples, minLowNotchSamples);
             int runStart = 0;
             bool current = states[0];
 
@@ -482,7 +491,8 @@ namespace RadioSignal.Dsp
                 if (states[i] != current)
                 {
                     int runLen = i - runStart;
-                    if (runLen < minRunSamples && runStart > 0)
+                    int minRequired = current ? minRunSamples : effectiveLowMin;
+                    if (runLen < minRequired && runStart > 0)
                     {
                         bool replacement = states[runStart - 1];
                         for (int j = runStart; j < i; j++)

@@ -68,6 +68,8 @@ public class PacketHistoryManager
                     CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
                     CaptureSampleRateMHz = pkt.CaptureSampleRateMHz,
                     CaptureSnrDb = pkt.CaptureSnrDb,
+                    IsFrequencyModulated = pkt.IsFrequencyModulated,
+                    MeasuredFskDeviationKHz = pkt.MeasuredFskDeviationKHz,
                     BurstStartTimeMs = pkt.BurstStartTimeMs,
                     BurstEndTimeMs = pkt.BurstEndTimeMs
                 });

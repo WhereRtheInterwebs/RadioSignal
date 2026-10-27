@@ -78,6 +78,15 @@ namespace RadioSignal.Dsp
         public bool FftPeakHold { get; set; } = true;
         public int ChartPointCount { get; set; } = 600;
         public bool CaptureDecodedPacketRawWindow { get; set; } = true;
+        public bool AccumulateBurst { get; set; } = false;
+        public bool AutoFreezeOnPulse { get; set; } = false;
+
+        private double _unknownCaptureWindowMs = 200.0;
+        public double UnknownCaptureWindowMs
+        {
+            get => _unknownCaptureWindowMs;
+            set => _unknownCaptureWindowMs = Math.Clamp(value, 50.0, 3000.0);
+        }
 
         public double EffectiveDecimatedSampleRateKHz =>
             Math.Round((SampleRateMHz * 1000.0) / Math.Max(1, DecimationFactor), 2);
@@ -380,9 +389,10 @@ namespace RadioSignal.Dsp
             return (fskSlicer, fskAnalysis);
         }
 
-        private static byte[] ExtractPacketRawWindow(
+        internal static byte[] ExtractPacketRawWindow(
             ReadOnlySpan<byte> rawIqBytes,
-            DecodedPacket pkt,
+            double burstStartMs,
+            double burstEndMs,
             double inputRateHz)
         {
             int totalSamples = rawIqBytes.Length / 2;
@@ -390,11 +400,11 @@ namespace RadioSignal.Dsp
                 return Array.Empty<byte>();
 
             double samplesPerMs = inputRateHz / 1000.0;
-            double burstDurationMs = Math.Max(5.0, pkt.BurstEndTimeMs - pkt.BurstStartTimeMs);
+            double burstDurationMs = Math.Max(5.0, burstEndMs - burstStartMs);
             double windowDurationMs = burstDurationMs + 8.0; // 2.5 ms lead-in + 5.5 ms lead-out
 
-            int startSample = Math.Max(0, (int)Math.Floor((pkt.BurstStartTimeMs - 2.5) * samplesPerMs));
-            int endSample = Math.Min(totalSamples, (int)Math.Ceiling((pkt.BurstStartTimeMs - 2.5 + windowDurationMs) * samplesPerMs));
+            int startSample = Math.Max(0, (int)Math.Floor((burstStartMs - 2.5) * samplesPerMs));
+            int endSample = Math.Min(totalSamples, (int)Math.Ceiling((burstStartMs - 2.5 + windowDurationMs) * samplesPerMs));
 
             int windowSamples = endSample - startSample;
             int minWindowSamples = Math.Min(totalSamples, 2048);
@@ -410,6 +420,14 @@ namespace RadioSignal.Dsp
             int byteOffset = startSample * 2;
             int byteCount = Math.Max(0, (endSample - startSample) * 2);
             return rawIqBytes.Slice(byteOffset, byteCount).ToArray();
+        }
+
+        internal static byte[] ExtractPacketRawWindow(
+            ReadOnlySpan<byte> rawIqBytes,
+            DecodedPacket pkt,
+            double inputRateHz)
+        {
+            return ExtractPacketRawWindow(rawIqBytes, pkt.BurstStartTimeMs, pkt.BurstEndTimeMs, inputRateHz);
         }
     }
 }
