@@ -1,0 +1,1255 @@
+@using System.Globalization
+@using RadioSignal.Protocols
+@inject ProtocolRepository Repo
+
+@if (IsOpen)
+{
+    <div class="pa-studio-backdrop" @onclick="Close">
+        <div class="pa-studio-drawer" @onclick:stopPropagation="true">
+            <!-- Header -->
+            <div class="pa-studio-header">
+                <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap;">
+                    <span class="pa-panel-badge" style="background:rgba(56,189,248,0.18); color:#38bdf8; border-color:rgba(56,189,248,0.4);">PROTOCOL STUDIO</span>
+                    <h3 style="margin:0; font-size:0.98rem; color:#f8fafc;">Protocol Signature &amp; Dissector Editor</h3>
+                    <span class="pa-version-pill">Active v@(_version)</span>
+                </div>
+
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <select class="dso-select" style="font-size:0.76rem; padding:0.24rem 0.5rem;" value="@_selectedProtocolKey" @onchange="OnSelectExistingProtocol">
+                        <option value="__new__">+ Create New Protocol...</option>
+                        @foreach (var sig in Repo.GetActiveProtocols())
+                        {
+                            <option value="@sig.Name">@sig.Name (v@(sig.Version) · @sig.Category)</option>
+                        }
+                    </select>
+                    <button class="dso-btn" style="padding:0.24rem 0.6rem;" @onclick="Close">✕ Close</button>
+                </div>
+            </div>
+
+            <!-- Tabs -->
+            <div class="pa-studio-tabs">
+                <button class="pa-studio-tab @(_activeTab == 0 ? "active" : "")" @onclick="() => SwitchTab(0)">
+                    1. Physical Signature
+                </button>
+                <button class="pa-studio-tab @(_activeTab == 1 ? "active" : "")" @onclick="() => SwitchTab(1)">
+                    2. Packet Dissector &amp; CRC (@_fields.Count)
+                </button>
+                <button class="pa-studio-tab @(_activeTab == 2 ? "active" : "")" @onclick="() => SwitchTab(2)">
+                    3. Golden Test Vectors (@_goldenVectors.Count)
+                </button>
+                <button class="pa-studio-tab @(_activeTab == 3 ? "active" : "")" @onclick="() => SwitchTab(3)">
+                    4. Version History (@_history.Count)
+                </button>
+            </div>
+
+            <!-- Body -->
+            <div class="pa-studio-body">
+                @if (!string.IsNullOrEmpty(_statusMessage))
+                {
+                    <div class="pa-studio-banner @(_statusIsError ? "error" : "ok")">
+                        <span>@_statusMessage</span>
+                        <button style="background:transparent; border:none; color:inherit; cursor:pointer;" @onclick="() => _statusMessage = null">✕</button>
+                    </div>
+                }
+
+                @if (_activeTab == 0)
+                {
+                    <!-- TAB 1: PHYSICAL SIGNATURE -->
+                    <div class="pa-studio-section">
+                        <div class="pa-studio-section-title">Identity &amp; Framing Mode</div>
+                        <div class="pa-form-grid-3">
+                            <div class="pa-form-field">
+                                <label>Protocol Name</label>
+                                <input type="text" class="pa-input" @bind="_name" placeholder="e.g. AcuRite 606TX" />
+                            </div>
+                            <div class="pa-form-field">
+                                <label>Category</label>
+                                <input type="text" class="pa-input" @bind="_category" placeholder="Weather Sensor / Remote / TPMS" />
+                            </div>
+                            <div class="pa-form-field">
+                                <label>Framing Style</label>
+                                <select class="pa-input" @bind="_framingStyle">
+                                    <option value="@PhysicalFramingStyle.Pwm">PWM (Pulse Width Modulation)</option>
+                                    <option value="@PhysicalFramingStyle.Ppm">PPM (Pulse Position / Gap Width)</option>
+                                    <option value="@PhysicalFramingStyle.Manchester">Manchester (IEEE / G.E. Thomas)</option>
+                                    <option value="@PhysicalFramingStyle.FskNrz">FSK NRZ</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pa-studio-section">
+                        <div class="pa-studio-section-title">Pulse &amp; Symbol Timings (µs)</div>
+                        <div class="pa-form-grid-4">
+                            <div class="pa-form-field">
+                                <label>@(_framingStyle == PhysicalFramingStyle.Ppm ? "Logic '0' Gap (TeShort µs)" : "Short Element (TeShort µs)")</label>
+                                <input type="number" step="10" class="pa-input" @bind="_teShortUs" />
+                            </div>
+                            <div class="pa-form-field">
+                                <label>@(_framingStyle == PhysicalFramingStyle.Ppm ? "Logic '1' Gap (TeLong µs)" : "Long Element (TeLong µs)")</label>
+                                <input type="number" step="10" class="pa-input" @bind="_teLongUs" />
+                            </div>
+                            @if (_framingStyle == PhysicalFramingStyle.Ppm)
+                            {
+                                <div class="pa-form-field">
+                                    <label>Fixed HIGH Mark Pulse (µs)</label>
+                                    <input type="number" step="10" class="pa-input" @bind="_ppmMarkUs" />
+                                </div>
+                            }
+                            <div class="pa-form-field">
+                                <label>Timing Tolerance Ratio (0.10 - 0.50)</label>
+                                <input type="number" step="0.05" min="0.05" max="0.60" class="pa-input" @bind="_toleranceRatio" />
+                            </div>
+                        </div>
+
+                        <div class="pa-form-grid-3" style="margin-top:0.55rem;">
+                            <div class="pa-form-field">
+                                <label>Sync / Gap Min (µs)</label>
+                                <input type="number" step="100" class="pa-input" @bind="_syncMinUs" />
+                            </div>
+                            <div class="pa-form-field">
+                                <label>Sync / Gap Max (µs)</label>
+                                <input type="number" step="100" class="pa-input" @bind="_syncMaxUs" />
+                            </div>
+                            <div class="pa-form-field">
+                                <label>Valid Bit Lengths (comma-separated)</label>
+                                <input type="text" class="pa-input" @bind="_validBitLengthsText" placeholder="e.g. 32 or 12, 24" />
+                            </div>
+                        </div>
+
+                        <div style="display:flex; gap:1.25rem; flex-wrap:wrap; margin-top:0.65rem; font-size:0.76rem; color:#cbd5e1;">
+                            @if (_framingStyle == PhysicalFramingStyle.Pwm)
+                            {
+                                <label style="display:flex; align-items:center; gap:0.35rem; cursor:pointer;">
+                                    <input type="checkbox" @bind="_longHighIsOne" />
+                                    Long HIGH + Short LOW = Logic '1' (uncheck for CAME-style inverted PWM)
+                                </label>
+                                <label style="display:flex; align-items:center; gap:0.35rem; cursor:pointer;">
+                                    <input type="checkbox" @bind="_hasPilotPulseAfterSync" />
+                                    Has 1T Pilot Pulse immediately after Sync Gap
+                                </label>
+                            }
+                            @if (_framingStyle == PhysicalFramingStyle.Ppm)
+                            {
+                                <label style="display:flex; align-items:center; gap:0.35rem; cursor:pointer;">
+                                    <input type="checkbox" @bind="_requireTrailerStopPulse" />
+                                    Require Final Stop Mark Pulse after last bit gap
+                                </label>
+                            }
+                        </div>
+                    </div>
+
+                    <!-- Quick rtl_433 -X Flex Importer -->
+                    <div class="pa-studio-section">
+                        <div class="pa-studio-section-title">Import from rtl_433 Flex Spec (-X)</div>
+                        <div style="display:flex; gap:0.45rem; align-items:center;">
+                            <input type="text" class="pa-input" style="flex:1;"
+                                   @bind="_rtlFlexSpec"
+                                   placeholder="n=MySensor,m=OOK_PPM,s=2000,l=4000,g=9000,t=300,bits>=32" />
+                            <button class="dso-btn" style="padding:0.32rem 0.7rem;" @onclick="ImportRtl433Spec">
+                                Parse -X Spec
+                            </button>
+                        </div>
+                    </div>
+                }
+                else if (_activeTab == 1)
+                {
+                    <!-- TAB 2: PACKET DISSECTOR & CHECKSUM -->
+                    <div class="pa-studio-section">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                            <div class="pa-studio-section-title" style="margin:0;">Bit Coverage Map (0 .. @(GetTargetBitCount() - 1))</div>
+                            <div style="display:flex; gap:0.4rem;">
+                                <button class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; border-color:#38bdf8; color:#38bdf8;" @onclick="AddNewField">
+                                    + Add Field
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Visual Bit Coverage Bar -->
+                        <div class="pa-coverage-bar">
+                            @{
+                                int totalBits = GetTargetBitCount();
+                                for (int b = 0; b < totalBits; b++)
+                                {
+                                    var owner = _fields.FirstOrDefault(f => b >= f.BitOffset && b < f.BitOffset + f.BitLength);
+                                    string bg = owner != null ? owner.ColorHex : "#1e293b";
+                                    string tip = owner != null ? $"Bit #{b}: {owner.Name} ({owner.FieldType})" : $"Bit #{b}: Unmapped";
+                                    <div class="pa-coverage-cell" style="background:@bg;" title="@tip">@(b % 4 == 0 ? b.ToString() : "")</div>
+                                }
+                            }
+                        </div>
+
+                        <!-- Field Definitions List -->
+                        @if (_fields.Count == 0)
+                        {
+                            <div style="padding:0.85rem; text-align:center; color:#94a3b8; font-size:0.78rem;">
+                                No custom dissector fields defined yet. Click <strong>+ Add Field</strong> to map bit ranges to decoded values.
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="pa-field-editor-list">
+                                @for (int idx = 0; idx < _fields.Count; idx++)
+                                {
+                                    int i = idx;
+                                    var fld = _fields[i];
+                                    <div class="pa-field-editor-row" style="border-left: 4px solid @fld.ColorHex;">
+                                        <div class="pa-form-grid-6">
+                                            <div class="pa-form-field">
+                                                <label>Field Name</label>
+                                                <input type="text" class="pa-input" @bind="fld.Name" />
+                                            </div>
+                                            <div class="pa-form-field">
+                                                <label>Start Bit</label>
+                                                <input type="number" min="0" max="255" class="pa-input" @bind="fld.BitOffset" />
+                                            </div>
+                                            <div class="pa-form-field">
+                                                <label>Bit Length</label>
+                                                <input type="number" min="1" max="64" class="pa-input" @bind="fld.BitLength" />
+                                            </div>
+                                            <div class="pa-form-field">
+                                                <label>Data Type</label>
+                                                <select class="pa-input" @bind="fld.FieldType">
+                                                    <option value="@PacketFieldType.UnsignedInt">Unsigned Int</option>
+                                                    <option value="@PacketFieldType.SignedIntTwosComplement">Signed Int (2's Comp)</option>
+                                                    <option value="@PacketFieldType.Boolean">Boolean Flag</option>
+                                                    <option value="@PacketFieldType.Enum">Enum Lookup</option>
+                                                    <option value="@PacketFieldType.Hex">Hex / ID</option>
+                                                    <option value="@PacketFieldType.BitFlags">Bit Flags</option>
+                                                    <option value="@PacketFieldType.Checksum">Checksum / Digest</option>
+                                                </select>
+                                            </div>
+                                            <div class="pa-form-field">
+                                                <label>Color</label>
+                                                <input type="color" class="pa-input" style="height:28px; padding:2px;" @bind="fld.ColorHex" />
+                                            </div>
+                                            <div class="pa-form-field" style="justify-content:flex-end; align-items:flex-end; flex-direction:row; gap:0.25rem;">
+                                                <button class="dso-btn" style="padding:0.2rem 0.4rem; font-size:0.7rem;" @onclick="() => MoveField(i, -1)" disabled="@(i == 0)" title="Move Up">↑</button>
+                                                <button class="dso-btn" style="padding:0.2rem 0.4rem; font-size:0.7rem;" @onclick="() => MoveField(i, 1)" disabled="@(i == _fields.Count - 1)" title="Move Down">↓</button>
+                                                <button class="dso-btn" style="padding:0.2rem 0.45rem; font-size:0.7rem; color:#f87171; border-color:rgba(248,113,113,0.4);" @onclick="() => RemoveField(i)" title="Delete Field">✕</button>
+                                            </div>
+                                        </div>
+
+                                        <!-- Type-Specific Scaling / Labels -->
+                                        @if (fld.FieldType == PacketFieldType.UnsignedInt || fld.FieldType == PacketFieldType.SignedIntTwosComplement)
+                                        {
+                                            <div class="pa-form-grid-6" style="margin-top:0.35rem; padding-top:0.35rem; border-top:1px dashed rgba(51,65,85,0.6);">
+                                                <div class="pa-form-field">
+                                                    <label>PreOffset (+raw)</label>
+                                                    <input type="number" step="any" class="pa-input" @bind="fld.PreOffset" />
+                                                </div>
+                                                <div class="pa-form-field">
+                                                    <label>Scale (×)</label>
+                                                    <input type="number" step="any" class="pa-input" @bind="fld.Scale" />
+                                                </div>
+                                                <div class="pa-form-field">
+                                                    <label>PostOffset (+)</label>
+                                                    <input type="number" step="any" class="pa-input" @bind="fld.PostOffset" />
+                                                </div>
+                                                <div class="pa-form-field">
+                                                    <label>Unit (e.g. °C, %)</label>
+                                                    <input type="text" class="pa-input" @bind="fld.Unit" />
+                                                </div>
+                                                <div class="pa-form-field">
+                                                    <label>Custom Formula (opt)</label>
+                                                    <input type="text" class="pa-input" @bind="fld.CustomFormula" placeholder="(x - 500) * 0.1" />
+                                                </div>
+                                                <div class="pa-form-field" style="justify-content:center;">
+                                                    <label style="display:flex; align-items:center; gap:0.3rem; cursor:pointer; margin-top:0.8rem;">
+                                                        <input type="checkbox" @bind="fld.AppendFahrenheit" />
+                                                        + °F Display
+                                                    </label>
+                                                </div>
+                                            </div>
+                                        }
+                                        else if (fld.FieldType == PacketFieldType.Boolean)
+                                        {
+                                            <div class="pa-form-grid-3" style="margin-top:0.35rem; padding-top:0.35rem; border-top:1px dashed rgba(51,65,85,0.6);">
+                                                <div class="pa-form-field">
+                                                    <label>Bit = 1 Label</label>
+                                                    <input type="text" class="pa-input" @bind="fld.TrueLabel" />
+                                                </div>
+                                                <div class="pa-form-field">
+                                                    <label>Bit = 0 Label</label>
+                                                    <input type="text" class="pa-input" @bind="fld.FalseLabel" />
+                                                </div>
+                                                <div class="pa-form-field">
+                                                    <label>Description</label>
+                                                    <input type="text" class="pa-input" @bind="fld.Description" />
+                                                </div>
+                                            </div>
+                                        }
+                                        else if (fld.FieldType == PacketFieldType.Enum)
+                                        {
+                                            <div class="pa-form-grid-2" style="margin-top:0.35rem; padding-top:0.35rem; border-top:1px dashed rgba(51,65,85,0.6);">
+                                                <div class="pa-form-field">
+                                                    <label>Enum Mapping (key=label comma separated, e.g. 0=C, 1=B, 3=A)</label>
+                                                    <input type="text" class="pa-input" @bind="fld.EnumMapString" placeholder="0=C, 1=B, 2=A, 3=A" />
+                                                </div>
+                                                <div class="pa-form-field">
+                                                    <label>Description</label>
+                                                    <input type="text" class="pa-input" @bind="fld.Description" />
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <!-- Checksum / Integrity Configuration -->
+                    <div class="pa-studio-section">
+                        <div class="pa-studio-section-title">Packet Checksum / CRC Engine</div>
+                        <div class="pa-form-grid-4">
+                            <div class="pa-form-field">
+                                <label>Checksum Algorithm</label>
+                                <select class="pa-input" @bind="_checksumAlgorithm">
+                                    <option value="@PacketChecksumAlgorithm.None">None</option>
+                                    <option value="@PacketChecksumAlgorithm.Lfsr8">LFSR-8 (AcuRite 0x98 / Init 0xF1)</option>
+                                    <option value="@PacketChecksumAlgorithm.Crc8">CRC-8 (Configurable Poly/Init)</option>
+                                    <option value="@PacketChecksumAlgorithm.Sum8">Modulo-256 Byte Sum (Sum8)</option>
+                                    <option value="@PacketChecksumAlgorithm.Xor8">Byte XOR (Xor8)</option>
+                                    <option value="@PacketChecksumAlgorithm.NibbleSum4">4-Bit Nibble Sum (NibbleSum4)</option>
+                                </select>
+                            </div>
+
+                            @if (_checksumAlgorithm != PacketChecksumAlgorithm.None)
+                            {
+                                <div class="pa-form-field">
+                                    <label>Data Start Bit</label>
+                                    <input type="number" class="pa-input" @bind="_checksumDataStartBit" />
+                                </div>
+                                <div class="pa-form-field">
+                                    <label>Data Bit Length</label>
+                                    <input type="number" class="pa-input" @bind="_checksumDataBitLength" />
+                                </div>
+                                <div class="pa-form-field">
+                                    <label>Checksum Field Bit Offset</label>
+                                    <input type="number" class="pa-input" @bind="_checksumBitOffset" />
+                                </div>
+                            }
+                        </div>
+
+                        @if (_checksumAlgorithm == PacketChecksumAlgorithm.Lfsr8 || _checksumAlgorithm == PacketChecksumAlgorithm.Crc8)
+                        {
+                            <div class="pa-form-grid-4" style="margin-top:0.5rem;">
+                                <div class="pa-form-field">
+                                    <label>Polynomial (Hex)</label>
+                                    <input type="text" class="pa-input" @bind="_checksumPolyHex" placeholder="0x98" />
+                                </div>
+                                <div class="pa-form-field">
+                                    <label>Initial Seed (Hex)</label>
+                                    <input type="text" class="pa-input" @bind="_checksumInitHex" placeholder="0xF1" />
+                                </div>
+                                <div class="pa-form-field">
+                                    <label>Final XOR (Hex)</label>
+                                    <input type="text" class="pa-input" @bind="_checksumXorHex" placeholder="0x00" />
+                                </div>
+                                <div class="pa-form-field">
+                                    <label>Checksum Bit Length</label>
+                                    <input type="number" class="pa-input" @bind="_checksumBitLength" />
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+                else if (_activeTab == 2)
+                {
+                    <!-- TAB 3: GOLDEN TEST VECTORS & REGRESSION VALIDATOR -->
+                    <div class="pa-studio-section">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                            <div>
+                                <div class="pa-studio-section-title" style="margin:0;">Golden Test Vectors (@_goldenVectors.Count)</div>
+                                <div style="font-size:0.73rem; color:#94a3b8;">
+                                    Golden vectors protect working decoders from breaking when timings, bit lengths, or field scales are edited.
+                                </div>
+                            </div>
+
+                            <div style="display:flex; gap:0.45rem;">
+                                @if (CurrentPacket != null)
+                                {
+                                    <button class="dso-btn" style="padding:0.25rem 0.6rem; font-size:0.74rem; color:#a78bfa; border-color:rgba(167,139,250,0.45);"
+                                            @onclick="AddCurrentPacketAsGoldenVector">
+                                        + Capture Current Packet (@CurrentPacket.Hex) as Golden Vector
+                                    </button>
+                                }
+                                <button class="dso-btn" style="padding:0.25rem 0.65rem; font-size:0.74rem; color:#4ade80; border-color:rgba(74,222,128,0.45);"
+                                        @onclick="() => RunGoldenValidation()">
+                                    ▶ Run Regression Check Now
+                                </button>
+                            </div>
+                        </div>
+
+                        @if (_goldenVectors.Count == 0)
+                        {
+                            <div style="padding:0.9rem; text-align:center; color:#94a3b8; font-size:0.78rem;">
+                                No Golden Test Vectors registered for <strong>@_name</strong> yet. Load a packet in the analyzer and click <strong>+ Capture Current Packet as Golden Vector</strong>.
+                            </div>
+                        }
+                        else
+                        {
+                            <div style="display:flex; flex-direction:column; gap:0.45rem; margin-top:0.5rem;">
+                                @for (int idx = 0; idx < _goldenVectors.Count; idx++)
+                                {
+                                    int vIdx = idx;
+                                    var vec = _goldenVectors[vIdx];
+                                    var valResult = _validationResults.FirstOrDefault(r => r.VectorName == vec.Name);
+
+                                    <div class="pa-golden-row">
+                                        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                                            <div style="display:flex; align-items:center; gap:0.5rem;">
+                                                @if (valResult != null)
+                                                {
+                                                    <span class="pa-val-badge @(valResult.Passed ? "pass" : "fail")">
+                                                        @(valResult.Passed ? "PASS ✓" : "FAIL ✕")
+                                                    </span>
+                                                }
+                                                <strong style="color:#f8fafc; font-size:0.8rem;">@vec.Name</strong>
+                                                <span style="font-family:monospace; color:#facc15; font-size:0.76rem;">@vec.ExpectedHex</span>
+                                                <span style="font-family:monospace; color:#64748b; font-size:0.7rem;">(@vec.ExpectedBinary.Length bits)</span>
+                                            </div>
+                                            <button class="dso-btn" style="padding:0.15rem 0.45rem; font-size:0.68rem; color:#f87171;"
+                                                    @onclick="() => RemoveGoldenVector(vIdx)">
+                                                Remove
+                                            </button>
+                                        </div>
+
+                                        @if (vec.ExpectedFields.Count > 0)
+                                        {
+                                            <div style="display:flex; gap:0.4rem; flex-wrap:wrap; font-size:0.7rem; color:#cbd5e1;">
+                                                @foreach (var kvp in vec.ExpectedFields)
+                                                {
+                                                    <span style="background:rgba(30,41,59,0.85); padding:0.1rem 0.38rem; border-radius:0.25rem; font-family:monospace;">
+                                                        @kvp.Key = <strong style="color:#38bdf8;">@kvp.Value</strong>
+                                                    </span>
+                                                }
+                                            </div>
+                                        }
+
+                                        @if (valResult != null)
+                                        {
+                                            <div style="font-size:0.73rem; color:@(valResult.Passed ? "#86efac" : "#fca5a5");">
+                                                @valResult.Message
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+                else if (_activeTab == 3)
+                {
+                    <!-- TAB 4: COLD VERSION HISTORY & ROLLBACK -->
+                    <div class="pa-studio-section">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <div>
+                                <div class="pa-studio-section-title" style="margin:0;">Cold Archive Version History (@_name)</div>
+                                <div style="font-size:0.72rem; color:#94a3b8;">
+                                    Only the active version lives in <code style="color:#38bdf8;">protocols.json</code> for fast real-time decoding. Historical snapshots are lazy-loaded from <code style="color:#94a3b8;">Protocols/History/</code> (keeps last @Repo.MaxUnpinnedVersions unpinned + all pinned versions).
+                                </div>
+                            </div>
+                        </div>
+
+                        @if (_history.Count == 0)
+                        {
+                            <div style="padding:0.9rem; text-align:center; color:#94a3b8; font-size:0.78rem;">
+                                No version snapshots archived yet for <strong>@_name</strong>.
+                            </div>
+                        }
+                        else
+                        {
+                            <div style="display:flex; flex-direction:column; gap:0.45rem; margin-top:0.5rem;">
+                                @foreach (var snap in _history)
+                                {
+                                    bool isCurrent = snap.Version == _version;
+                                    <div class="pa-history-row @(isCurrent ? "current" : "")">
+                                        <div style="display:flex; align-items:center; gap:0.55rem; flex-wrap:wrap;">
+                                            <span class="pa-version-pill @(isCurrent ? "active" : "")">v@(snap.Version)</span>
+                                            <strong style="color:#f8fafc; font-size:0.8rem;">@snap.AuthorNote</strong>
+                                            <span style="color:#64748b; font-size:0.72rem;">@snap.SavedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                            <span style="color:#94a3b8; font-size:0.72rem;">
+                                                · @snap.Signature.FramingStyle · @(snap.Signature.Fields?.Length ?? 0) fields
+                                            </span>
+                                        </div>
+
+                                        <div style="display:flex; align-items:center; gap:0.4rem;">
+                                            <button class="dso-btn"
+                                                    style="padding:0.18rem 0.5rem; font-size:0.7rem; @(snap.IsPinned ? "color:#facc15; border-color:rgba(250,204,21,0.5);" : "color:#94a3b8;")"
+                                                    @onclick="() => TogglePinVersion(snap)"
+                                                    title="Pinned versions are protected from automatic retention pruning">
+                                                @(snap.IsPinned ? "★ Pinned" : "☆ Pin")
+                                            </button>
+
+                                            @if (!isCurrent)
+                                            {
+                                                <button class="dso-btn"
+                                                        style="padding:0.18rem 0.55rem; font-size:0.7rem; color:#38bdf8; border-color:rgba(56,189,248,0.45);"
+                                                        @onclick="() => RollbackTo(snap.Version)">
+                                                    ↺ Rollback to v@(snap.Version)
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <span style="font-size:0.7rem; color:#4ade80; font-weight:700; padding:0 0.4rem;">ACTIVE</span>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Footer -->
+            <div class="pa-studio-footer">
+                <div style="display:flex; align-items:center; gap:0.5rem; flex:1; min-width:240px;">
+                    <input type="text" class="pa-input" style="flex:1;"
+                           @bind="_authorNote"
+                           placeholder="Version note (e.g. Added temperature scaling & LFSR-8 checksum)..." />
+                    <label style="display:flex; align-items:center; gap:0.3rem; font-size:0.74rem; color:#cbd5e1; white-space:nowrap; cursor:pointer;">
+                        <input type="checkbox" @bind="_pinNewVersion" />
+                        Pin Version
+                    </label>
+                </div>
+
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    @if (_hasFailedValidationWarning)
+                    {
+                        <button class="dso-btn" style="padding:0.32rem 0.75rem; background:rgba(244,63,94,0.2); border-color:#f43f5e; color:#fda4af;"
+                                @onclick="() => SaveProtocol(forceIgnoreFailures: true)">
+                            ⚠ Save Anyway (Ignore Failed Vector)
+                        </button>
+                    }
+                    <button class="dso-btn" style="padding:0.32rem 0.9rem; background:rgba(56,189,248,0.2); border-color:#38bdf8; color:#38bdf8; font-weight:700;"
+                            @onclick="() => SaveProtocol(forceIgnoreFailures: false)">
+                        💾 Validate &amp; Save New Version
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .pa-studio-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(2, 6, 23, 0.75);
+        backdrop-filter: blur(4px);
+        z-index: 1000;
+        display: flex;
+        justify-content: flex-end;
+    }
+
+    .pa-studio-drawer {
+        width: min(940px, 95vw);
+        height: 100vh;
+        background: #0f172a;
+        border-left: 1px solid rgba(56, 189, 248, 0.35);
+        display: flex;
+        flex-direction: column;
+        box-shadow: -12px 0 32px rgba(0, 0, 0, 0.65);
+    }
+
+    .pa-studio-header {
+        padding: 0.75rem 1rem;
+        background: rgba(2, 6, 23, 0.85);
+        border-bottom: 1px solid rgba(51, 65, 85, 0.8);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .pa-version-pill {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.7rem;
+        font-weight: 700;
+        padding: 0.12rem 0.45rem;
+        border-radius: 999px;
+        background: rgba(51, 65, 85, 0.8);
+        color: #cbd5e1;
+    }
+
+    .pa-version-pill.active {
+        background: rgba(74, 222, 128, 0.2);
+        color: #4ade80;
+        border: 1px solid rgba(74, 222, 128, 0.4);
+    }
+
+    .pa-studio-tabs {
+        display: flex;
+        background: rgba(2, 6, 23, 0.6);
+        border-bottom: 1px solid rgba(51, 65, 85, 0.8);
+        padding: 0 0.75rem;
+        gap: 0.25rem;
+    }
+
+    .pa-studio-tab {
+        background: transparent;
+        border: none;
+        border-bottom: 2px solid transparent;
+        color: #94a3b8;
+        font-size: 0.78rem;
+        font-weight: 600;
+        padding: 0.55rem 0.85rem;
+        cursor: pointer;
+        transition: all 0.15s;
+    }
+
+    .pa-studio-tab:hover {
+        color: #e2e8f0;
+    }
+
+    .pa-studio-tab.active {
+        color: #38bdf8;
+        border-bottom-color: #38bdf8;
+        background: rgba(56, 189, 248, 0.08);
+    }
+
+    .pa-studio-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 0.85rem 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.85rem;
+    }
+
+    .pa-studio-banner {
+        padding: 0.45rem 0.75rem;
+        border-radius: 0.375rem;
+        font-size: 0.76rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .pa-studio-banner.ok {
+        background: rgba(74, 222, 128, 0.14);
+        border: 1px solid rgba(74, 222, 128, 0.4);
+        color: #86efac;
+    }
+
+    .pa-studio-banner.error {
+        background: rgba(244, 63, 94, 0.16);
+        border: 1px solid rgba(244, 63, 94, 0.45);
+        color: #fda4af;
+    }
+
+    .pa-studio-section {
+        background: rgba(2, 6, 23, 0.5);
+        border: 1px solid rgba(51, 65, 85, 0.7);
+        border-radius: 0.45rem;
+        padding: 0.7rem 0.85rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.55rem;
+    }
+
+    .pa-studio-section-title {
+        font-size: 0.74rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #38bdf8;
+    }
+
+    .pa-form-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.55rem; }
+    .pa-form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.55rem; }
+    .pa-form-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.55rem; }
+    .pa-form-grid-6 { display: grid; grid-template-columns: 1.5fr 0.7fr 0.7fr 1.2fr 0.5fr 0.9fr; gap: 0.45rem; }
+
+    .pa-form-field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+    }
+
+    .pa-form-field label {
+        font-size: 0.68rem;
+        color: #94a3b8;
+        font-weight: 600;
+    }
+
+    .pa-input {
+        background: #090d14;
+        border: 1px solid #334155;
+        color: #f8fafc;
+        border-radius: 4px;
+        padding: 0.2rem 0.45rem;
+        height: 28px;
+        box-sizing: border-box;
+        font-size: 0.78rem;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .pa-input:focus {
+        outline: none;
+        border-color: #38bdf8;
+        box-shadow: 0 0 0 1px #38bdf8;
+    }
+
+    .pa-coverage-bar {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(14px, 1fr));
+        gap: 2px;
+        background: #020617;
+        padding: 0.3rem;
+        border-radius: 0.3rem;
+        border: 1px solid rgba(51, 65, 85, 0.7);
+    }
+
+    .pa-coverage-cell {
+        height: 18px;
+        border-radius: 2px;
+        font-size: 0.58rem;
+        color: rgba(255, 255, 255, 0.85);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: monospace;
+    }
+
+    .pa-field-editor-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    .pa-field-editor-row {
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(51, 65, 85, 0.75);
+        border-radius: 0.35rem;
+        padding: 0.5rem 0.65rem;
+    }
+
+    .pa-golden-row, .pa-history-row {
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(51, 65, 85, 0.75);
+        border-radius: 0.35rem;
+        padding: 0.5rem 0.7rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+    }
+
+    .pa-history-row {
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .pa-history-row.current {
+        border-color: rgba(74, 222, 128, 0.45);
+        background: rgba(74, 222, 128, 0.05);
+    }
+
+    .pa-val-badge {
+        font-size: 0.66rem;
+        font-weight: 700;
+        padding: 0.1rem 0.38rem;
+        border-radius: 0.25rem;
+        font-family: monospace;
+    }
+
+    .pa-val-badge.pass { background: rgba(74, 222, 128, 0.2); color: #4ade80; }
+    .pa-val-badge.fail { background: rgba(244, 63, 94, 0.25); color: #fda4af; }
+
+    .pa-studio-footer {
+        padding: 0.65rem 1rem;
+        background: rgba(2, 6, 23, 0.9);
+        border-top: 1px solid rgba(51, 65, 85, 0.8);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+    }
+</style>
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string? InitialProtocolName { get; set; }
+    [Parameter] public DecodedPacket? CurrentPacket { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<ProtocolSignature> OnProtocolSaved { get; set; }
+
+    private int _activeTab = 0;
+    private string _selectedProtocolKey = "AcuRite 606TX";
+    private string? _lastLoadedProtocol;
+
+    // Editable Physical Properties
+    private string _name = "AcuRite 606TX";
+    private int _version = 1;
+    private string _category = "Weather Sensor";
+    private PhysicalFramingStyle _framingStyle = PhysicalFramingStyle.Ppm;
+    private double _teShortUs = 2000;
+    private double _teLongUs = 4000;
+    private double _ppmMarkUs = 500;
+    private double _syncMinUs = 8000;
+    private double _syncMaxUs = 10500;
+    private string _validBitLengthsText = "32";
+    private bool _hasPilotPulseAfterSync = false;
+    private bool _longHighIsOne = true;
+    private bool _requireTrailerStopPulse = true;
+    private double _toleranceRatio = 0.25;
+    private string _rtlFlexSpec = string.Empty;
+
+    // Editable Dissector Fields
+    private List<EditableFieldModel> _fields = new();
+
+    // Editable Checksum
+    private PacketChecksumAlgorithm _checksumAlgorithm = PacketChecksumAlgorithm.None;
+    private int _checksumDataStartBit = 0;
+    private int _checksumDataBitLength = 24;
+    private int _checksumBitOffset = 24;
+    private int _checksumBitLength = 8;
+    private string _checksumPolyHex = "0x98";
+    private string _checksumInitHex = "0xF1";
+    private string _checksumXorHex = "0x00";
+
+    // Golden Vectors & Version History
+    private List<GoldenTestVector> _goldenVectors = new();
+    private List<GoldenVectorValidationResult> _validationResults = new();
+    private List<ProtocolVersionSnapshot> _history = new();
+
+    // Save controls
+    private string _authorNote = string.Empty;
+    private bool _pinNewVersion = false;
+    private string? _statusMessage;
+    private bool _statusIsError;
+    private bool _hasFailedValidationWarning;
+
+    private sealed class EditableFieldModel
+    {
+        public string Name { get; set; } = "Field";
+        public string Description { get; set; } = string.Empty;
+        public int BitOffset { get; set; }
+        public int BitLength { get; set; } = 8;
+        public PacketFieldType FieldType { get; set; } = PacketFieldType.Hex;
+        public string ColorHex { get; set; } = "#38bdf8";
+        public double PreOffset { get; set; }
+        public double Scale { get; set; } = 1.0;
+        public double PostOffset { get; set; }
+        public int DecimalPlaces { get; set; } = 1;
+        public string Unit { get; set; } = string.Empty;
+        public bool AppendFahrenheit { get; set; }
+        public string? CustomFormula { get; set; }
+        public string TrueLabel { get; set; } = "OK";
+        public string FalseLabel { get; set; } = "LOW";
+        public string EnumMapString { get; set; } = string.Empty;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (IsOpen && !string.IsNullOrWhiteSpace(InitialProtocolName) &&
+            !string.Equals(_lastLoadedProtocol, InitialProtocolName, StringComparison.OrdinalIgnoreCase))
+        {
+            LoadProtocolIntoForm(InitialProtocolName);
+        }
+    }
+
+    public void OpenWithCandidateRegion(string? protocolName, BitHunterCandidateRegion region)
+    {
+        if (!string.IsNullOrWhiteSpace(protocolName))
+            LoadProtocolIntoForm(protocolName);
+
+        _fields.Add(new EditableFieldModel
+        {
+            Name = region.SuggestedName,
+            BitOffset = region.StartBit,
+            BitLength = region.BitLength,
+            FieldType = region.SuggestedType,
+            ColorHex = region.DominantBehavior == BitColumnBehavior.HighEntropyChecksum ? "#f43f5e" : "#38bdf8"
+        });
+        _activeTab = 1;
+        _statusMessage = $"Added candidate field '{region.SuggestedName}' (bits {region.StartBit}..{region.EndBit}) from Bit Hunter.";
+        _statusIsError = false;
+    }
+
+    private void SwitchTab(int tabIndex)
+    {
+        _activeTab = tabIndex;
+        if (_activeTab == 3 && !string.IsNullOrWhiteSpace(_name))
+        {
+            _history = Repo.GetVersionHistory(_name).ToList();
+        }
+    }
+
+    private void OnSelectExistingProtocol(ChangeEventArgs e)
+    {
+        string val = e.Value?.ToString() ?? "__new__";
+        _selectedProtocolKey = val;
+        if (val == "__new__")
+        {
+            _lastLoadedProtocol = "__new__";
+            _name = "Custom Sensor";
+            _version = 1;
+            _category = "Custom";
+            _framingStyle = PhysicalFramingStyle.Pwm;
+            _teShortUs = 400;
+            _teLongUs = 1200;
+            _ppmMarkUs = 500;
+            _syncMinUs = 4000;
+            _syncMaxUs = 15000;
+            _validBitLengthsText = "24, 32";
+            _fields.Clear();
+            _checksumAlgorithm = PacketChecksumAlgorithm.None;
+            _goldenVectors.Clear();
+            _validationResults.Clear();
+            _history.Clear();
+        }
+        else
+        {
+            LoadProtocolIntoForm(val);
+        }
+    }
+
+    private void LoadProtocolIntoForm(string protocolName)
+    {
+        var sig = ProtocolDecoderEngine.FindSignature(protocolName)
+                  ?? Repo.GetActiveProtocols().FirstOrDefault();
+
+        if (sig == null)
+            return;
+
+        _lastLoadedProtocol = sig.Name;
+        _selectedProtocolKey = sig.Name;
+        _name = sig.Name;
+        _version = Math.Max(1, sig.Version);
+        _category = sig.Category;
+        _framingStyle = sig.FramingStyle;
+        _teShortUs = sig.TeShortUs;
+        _teLongUs = sig.TeLongUs;
+        _ppmMarkUs = sig.PpmMarkUs;
+        _syncMinUs = sig.SyncMinUs;
+        _syncMaxUs = sig.SyncMaxUs;
+        _validBitLengthsText = sig.ValidBitLengths != null && sig.ValidBitLengths.Length > 0
+            ? string.Join(", ", sig.ValidBitLengths)
+            : "32";
+        _hasPilotPulseAfterSync = sig.HasPilotPulseAfterSync;
+        _longHighIsOne = sig.LongHighIsOne;
+        _requireTrailerStopPulse = sig.RequireTrailerStopPulse;
+        _toleranceRatio = sig.ToleranceRatio;
+
+        _fields = (sig.Fields ?? Array.Empty<PacketFieldDefinition>()).Select(f => new EditableFieldModel
+        {
+            Name = f.Name,
+            Description = f.Description,
+            BitOffset = f.BitOffset,
+            BitLength = f.BitLength,
+            FieldType = f.FieldType,
+            ColorHex = f.ColorHex,
+            PreOffset = f.PreOffset,
+            Scale = f.Scale,
+            PostOffset = f.PostOffset,
+            DecimalPlaces = f.DecimalPlaces,
+            Unit = f.Unit,
+            AppendFahrenheit = f.AppendFahrenheit,
+            CustomFormula = f.CustomFormula,
+            TrueLabel = f.TrueLabel,
+            FalseLabel = f.FalseLabel,
+            EnumMapString = f.EnumMap != null
+                ? string.Join(", ", f.EnumMap.Select(kv => $"{kv.Key}={kv.Value}"))
+                : string.Empty
+        }).ToList();
+
+        if (sig.Checksum != null)
+        {
+            _checksumAlgorithm = sig.Checksum.Algorithm;
+            _checksumDataStartBit = sig.Checksum.DataStartBit;
+            _checksumDataBitLength = sig.Checksum.DataBitLength;
+            _checksumBitOffset = sig.Checksum.ChecksumBitOffset;
+            _checksumBitLength = sig.Checksum.ChecksumBitLength;
+            _checksumPolyHex = $"0x{sig.Checksum.Polynomial:X2}";
+            _checksumInitHex = $"0x{sig.Checksum.InitialValue:X2}";
+            _checksumXorHex = $"0x{sig.Checksum.FinalXor:X2}";
+        }
+        else
+        {
+            _checksumAlgorithm = PacketChecksumAlgorithm.None;
+        }
+
+        _goldenVectors = Repo.GetGoldenTestVectors(sig.Name).ToList();
+        _validationResults.Clear();
+        _history = Repo.GetVersionHistory(sig.Name).ToList();
+        _statusMessage = null;
+        _hasFailedValidationWarning = false;
+    }
+
+    private void ImportRtl433Spec()
+    {
+        try
+        {
+            var parsed = ProtocolSignature.FromRtl433Flex(_rtlFlexSpec);
+            _name = parsed.Name;
+            _framingStyle = parsed.FramingStyle;
+            _teShortUs = parsed.TeShortUs;
+            _teLongUs = parsed.TeLongUs;
+            _syncMinUs = parsed.SyncMinUs;
+            _syncMaxUs = parsed.SyncMaxUs;
+            _toleranceRatio = parsed.ToleranceRatio;
+            _validBitLengthsText = string.Join(", ", parsed.ValidBitLengths);
+            _statusMessage = $"Imported rtl_433 flex spec '{parsed.Name}' ({parsed.FramingStyle}).";
+            _statusIsError = false;
+        }
+        catch (Exception ex)
+        {
+            _statusMessage = $"Failed to parse rtl_433 spec: {ex.Message}";
+            _statusIsError = true;
+        }
+    }
+
+    private int GetTargetBitCount()
+    {
+        var lengths = ParseValidBitLengths();
+        int maxLen = lengths.Length > 0 ? lengths.Max() : 32;
+        if (_fields.Count > 0)
+            maxLen = Math.Max(maxLen, _fields.Max(f => f.BitOffset + f.BitLength));
+        return Math.Clamp(maxLen, 8, 128);
+    }
+
+    private int[] ParseValidBitLengths()
+    {
+        if (string.IsNullOrWhiteSpace(_validBitLengthsText))
+            return new[] { 32 };
+
+        var parts = _validBitLengthsText.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        var list = new List<int>();
+        foreach (var p in parts)
+        {
+            if (int.TryParse(p.Trim(), out int v) && v > 0 && v <= 512)
+                list.Add(v);
+        }
+        return list.Count > 0 ? list.Distinct().OrderBy(x => x).ToArray() : new[] { 32 };
+    }
+
+    private void AddNewField()
+    {
+        int nextOffset = _fields.Count > 0 ? _fields.Max(f => f.BitOffset + f.BitLength) : 0;
+        string[] palette = { "#38bdf8", "#a855f7", "#4ade80", "#facc15", "#fb923c", "#f43f5e" };
+        _fields.Add(new EditableFieldModel
+        {
+            Name = $"Field {_fields.Count + 1}",
+            BitOffset = nextOffset,
+            BitLength = 8,
+            FieldType = PacketFieldType.UnsignedInt,
+            ColorHex = palette[_fields.Count % palette.Length]
+        });
+    }
+
+    private void MoveField(int index, int delta)
+    {
+        int target = index + delta;
+        if (target < 0 || target >= _fields.Count) return;
+        (_fields[index], _fields[target]) = (_fields[target], _fields[index]);
+    }
+
+    private void RemoveField(int index)
+    {
+        if (index >= 0 && index < _fields.Count)
+            _fields.RemoveAt(index);
+    }
+
+    private ProtocolSignature BuildCandidateSignature()
+    {
+        var fieldDefs = _fields.Select(f =>
+        {
+            Dictionary<string, string>? enumDict = null;
+            if (f.FieldType == PacketFieldType.Enum && !string.IsNullOrWhiteSpace(f.EnumMapString))
+            {
+                enumDict = new Dictionary<string, string>();
+                foreach (var pair in f.EnumMapString.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var kv = pair.Split('=', 2);
+                    if (kv.Length == 2)
+                        enumDict[kv[0].Trim()] = kv[1].Trim();
+                }
+            }
+
+            return new PacketFieldDefinition
+            {
+                Name = string.IsNullOrWhiteSpace(f.Name) ? "Field" : f.Name.Trim(),
+                Description = f.Description,
+                BitOffset = Math.Max(0, f.BitOffset),
+                BitLength = Math.Clamp(f.BitLength, 1, 64),
+                FieldType = f.FieldType,
+                ColorHex = f.ColorHex,
+                PreOffset = f.PreOffset,
+                Scale = f.Scale == 0 ? 1.0 : f.Scale,
+                PostOffset = f.PostOffset,
+                DecimalPlaces = Math.Clamp(f.DecimalPlaces, 0, 6),
+                Unit = f.Unit ?? string.Empty,
+                AppendFahrenheit = f.AppendFahrenheit,
+                CustomFormula = string.IsNullOrWhiteSpace(f.CustomFormula) ? null : f.CustomFormula.Trim(),
+                TrueLabel = string.IsNullOrWhiteSpace(f.TrueLabel) ? "OK" : f.TrueLabel,
+                FalseLabel = string.IsNullOrWhiteSpace(f.FalseLabel) ? "LOW" : f.FalseLabel,
+                EnumMap = enumDict
+            };
+        }).ToArray();
+
+        PacketChecksumDefinition? checksumDef = null;
+        if (_checksumAlgorithm != PacketChecksumAlgorithm.None)
+        {
+            checksumDef = new PacketChecksumDefinition
+            {
+                Algorithm = _checksumAlgorithm,
+                DataStartBit = Math.Max(0, _checksumDataStartBit),
+                DataBitLength = Math.Max(1, _checksumDataBitLength),
+                ChecksumBitOffset = Math.Max(0, _checksumBitOffset),
+                ChecksumBitLength = Math.Clamp(_checksumBitLength, 1, 16),
+                Polynomial = ParseHexByte(_checksumPolyHex, 0x98),
+                InitialValue = ParseHexByte(_checksumInitHex, 0xF1),
+                FinalXor = ParseHexByte(_checksumXorHex, 0x00)
+            };
+        }
+
+        return new ProtocolSignature
+        {
+            Name = string.IsNullOrWhiteSpace(_name) ? "Unnamed Protocol" : _name.Trim(),
+            Version = _version,
+            Category = string.IsNullOrWhiteSpace(_category) ? "Custom" : _category.Trim(),
+            FramingStyle = _framingStyle,
+            TeShortUs = Math.Max(10, _teShortUs),
+            TeLongUs = Math.Max(10, _teLongUs),
+            PpmMarkUs = Math.Max(10, _ppmMarkUs),
+            SyncMinUs = Math.Max(50, _syncMinUs),
+            SyncMaxUs = Math.Max(_syncMinUs + 100, _syncMaxUs),
+            ValidBitLengths = ParseValidBitLengths(),
+            HasPilotPulseAfterSync = _hasPilotPulseAfterSync,
+            LongHighIsOne = _longHighIsOne,
+            RequireTrailerStopPulse = _requireTrailerStopPulse,
+            ToleranceRatio = Math.Clamp(_toleranceRatio, 0.05, 0.65),
+            Fields = fieldDefs,
+            Checksum = checksumDef
+        };
+    }
+
+    private void AddCurrentPacketAsGoldenVector()
+    {
+        if (CurrentPacket == null) return;
+        var candidate = BuildCandidateSignature();
+        var dissected = PacketDissectorEngine.Dissect(CurrentPacket, candidate);
+
+        var expectedFields = new Dictionary<string, string>();
+        foreach (var f in dissected.Fields.Where(x => !x.IsChecksumField && !x.IsAutoGenerated))
+        {
+            expectedFields[f.Name] = f.EditableValue;
+        }
+
+        var timings = PacketDissectorEngine.SynthesizeTimingsForSignature(candidate, CurrentPacket.Binary, repeats: 2);
+        _goldenVectors.Add(new GoldenTestVector
+        {
+            Name = $"{candidate.Name} Sample ({CurrentPacket.Hex})",
+            ExpectedHex = CurrentPacket.Hex,
+            ExpectedBinary = CurrentPacket.Binary,
+            AlternatingTimingsUs = timings,
+            ExpectedFields = expectedFields
+        });
+
+        Repo.SaveGoldenTestVectors(candidate.Name, _goldenVectors);
+        _statusMessage = $"Saved packet {CurrentPacket.Hex} as a Golden Test Vector for '{candidate.Name}'.";
+        _statusIsError = false;
+    }
+
+    private void RemoveGoldenVector(int index)
+    {
+        if (index >= 0 && index < _goldenVectors.Count)
+        {
+            _goldenVectors.RemoveAt(index);
+            Repo.SaveGoldenTestVectors(_name, _goldenVectors);
+        }
+    }
+
+    private bool RunGoldenValidation()
+    {
+        var candidate = BuildCandidateSignature();
+        if (_goldenVectors.Count == 0)
+        {
+            _statusMessage = "Validation passed (no Golden Test Vectors registered yet).";
+            _statusIsError = false;
+            return true;
+        }
+
+        _validationResults = Repo.ValidateCandidate(candidate, _goldenVectors).ToList();
+        int passed = _validationResults.Count(r => r.Passed);
+        bool allPass = passed == _validationResults.Count;
+
+        _statusMessage = allPass
+            ? $"All {passed}/{_validationResults.Count} Golden Test Vector(s) PASSED ✓"
+            : $"Validation failed on {_validationResults.Count - passed} of {_validationResults.Count} Golden Test Vector(s). Review Tab 3 before saving.";
+        _statusIsError = !allPass;
+        return allPass;
+    }
+
+    private async Task SaveProtocol(bool forceIgnoreFailures)
+    {
+        var candidate = BuildCandidateSignature();
+        if (_goldenVectors.Count > 0 && !forceIgnoreFailures)
+        {
+            bool allPassed = RunGoldenValidation();
+            if (!allPassed)
+            {
+                _hasFailedValidationWarning = true;
+                _activeTab = 2; // Jump to Golden Vectors tab so user sees why
+                return;
+            }
+        }
+
+        _hasFailedValidationWarning = false;
+        Repo.SaveGoldenTestVectors(candidate.Name, _goldenVectors);
+
+        string note = string.IsNullOrWhiteSpace(_authorNote)
+            ? $"Updated {candidate.Name} ({candidate.Fields?.Length ?? 0} fields)"
+            : _authorNote;
+
+        var snap = Repo.SaveProtocolVersion(candidate, note, _pinNewVersion);
+        _version = snap.Version;
+        _authorNote = string.Empty;
+        _history = Repo.GetVersionHistory(candidate.Name).ToList();
+
+        _statusMessage = $"Saved '{candidate.Name}' v{snap.Version} to hot protocols.json & archived snapshot in History.";
+        _statusIsError = false;
+
+        await OnProtocolSaved.InvokeAsync(snap.Signature);
+    }
+
+    private void TogglePinVersion(ProtocolVersionSnapshot snap)
+    {
+        bool newPin = !snap.IsPinned;
+        if (Repo.SetVersionPinned(_name, snap.Version, newPin))
+        {
+            snap.IsPinned = newPin;
+        }
+    }
+
+    private async Task RollbackTo(int version)
+    {
+        var rolled = Repo.RollbackToVersion(_name, version);
+        if (rolled != null)
+        {
+            LoadProtocolIntoForm(rolled.Signature.Name);
+            _activeTab = 3;
+            _statusMessage = $"Rolled back '{_name}' to v{version} (saved as new active v{rolled.Version}).";
+            _statusIsError = false;
+            await OnProtocolSaved.InvokeAsync(rolled.Signature);
+        }
+    }
+
+    private Task Close() => OnClose.InvokeAsync();
+
+    private static byte ParseHexByte(string? text, byte fallback)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return fallback;
+        string clean = text.Trim();
+        if (clean.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            clean = clean[2..];
+        return byte.TryParse(clean, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b) ? b : fallback;
+    }
+}

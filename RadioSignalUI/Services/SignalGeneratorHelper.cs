@@ -281,6 +281,8 @@ public static class SignalGeneratorHelper
         // 2. Dynamic Presets from Ingested Signatures
         foreach (var sig in ProtocolDecoderEngine.KnownSignatures)
         {
+            if (string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
+                continue;
             list.Add(FromProtocolSignature(sig));
         }
 

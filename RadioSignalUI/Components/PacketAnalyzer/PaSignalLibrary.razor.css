@@ -1,0 +1,339 @@
+.pa-library-panel {
+    background: #141b27;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.75rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    box-sizing: border-box;
+    flex: 1 1 0;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.pa-library-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 0.45rem;
+    margin-bottom: 0.55rem;
+    border-bottom: 1px solid #1e293b;
+}
+
+.pa-library-title {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #f1f5f9;
+    letter-spacing: 0.02em;
+}
+
+.pa-search-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.pa-search-bar i {
+    position: absolute;
+    left: 0.6rem;
+    font-size: 0.8rem;
+    pointer-events: none;
+}
+
+.pa-search-input {
+    width: 100% !important;
+    padding-left: 1.8rem !important;
+    height: 28px;
+    font-size: 0.78rem;
+}
+
+.pa-category-tabs {
+    display: flex;
+    gap: 0.25rem;
+    background: #0f172a;
+    padding: 0.2rem;
+    border-radius: 6px;
+}
+
+.pa-subfilter-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 0.25rem;
+    background: rgba(15, 23, 42, 0.6);
+    border: 1px solid #1e293b;
+    padding: 0.3rem;
+    border-radius: 6px;
+}
+
+.pa-tab-btn {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    padding: 0.2rem 0.4rem;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.pa-subfilter-btn {
+    flex: 0 0 auto;
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    padding: 0.2rem 0.5rem;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.pa-tab-btn.active {
+    background: #334155;
+    color: #38bdf8;
+    font-weight: 600;
+}
+
+.pa-subfilter-btn.active {
+    background: #0284c7;
+    color: #f8fafc;
+    font-weight: 600;
+}
+
+.pa-lib-action-legend {
+    display: flex;
+    align-items: center;
+    font-size: 0.65rem;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0 0.2rem;
+}
+
+.pa-library-scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-gutter: stable;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding-right: 0.2rem;
+}
+
+.pa-signal-item {
+    background: #0f172a;
+    border: 1px solid #293548;
+    border-radius: 6px;
+    padding: 0.45rem 0.6rem;
+    transition: all 0.15s ease;
+    width: 100%;
+    box-sizing: border-box;
+    min-width: 0;
+}
+
+.pa-signal-item:hover {
+    border-color: #38bdf8;
+    background: #1a2536;
+}
+
+.pa-signal-item.pa-signal-active {
+    border-color: #38bdf8;
+    box-shadow: inset 3px 0 0 #38bdf8;
+    background: rgba(56, 189, 248, 0.08);
+}
+
+.pa-signal-top {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-bottom: 0.28rem;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+.pa-sig-badge {
+    font-size: 0.66rem;
+    padding: 0.08rem 0.32rem;
+    border-radius: 3px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.pa-fmt-sub {
+    background: rgba(16, 185, 129, 0.25);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.pa-fmt-cs8 {
+    background: rgba(245, 158, 11, 0.25);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.pa-fmt-proto {
+    background: rgba(56, 189, 248, 0.25);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.pa-badge-ook {
+    background: rgba(56, 189, 248, 0.18);
+    color: #38bdf8;
+}
+
+.pa-badge-fsk {
+    background: rgba(139, 92, 246, 0.22);
+    color: #a78bfa;
+}
+
+.pa-sig-freq {
+    font-size: 0.7rem;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.pa-sig-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.pa-sig-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.15rem;
+    height: 22px;
+    padding: 0 0.34rem;
+    border-radius: 4px;
+    border: 1px solid #334155;
+    background: #161f2c;
+    color: #cbd5e1;
+    font-size: 0.68rem;
+    font-weight: 700;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    cursor: pointer;
+    transition: all 0.14s ease;
+}
+
+.pa-sig-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+}
+
+.pa-sig-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+    border-color: #1e293b;
+    color: #64748b;
+}
+
+.pa-btn-dissect {
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.12);
+}
+
+.pa-btn-dissect:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.28);
+    color: #ffffff;
+    border-color: #38bdf8;
+}
+
+.pa-btn-slicer-a {
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.4);
+}
+
+.pa-btn-slicer-a:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.22);
+    color: #f8fafc;
+    border-color: #38bdf8;
+}
+
+.pa-btn-slicer-b {
+    color: #34d399;
+    border-color: rgba(52, 211, 153, 0.4);
+}
+
+.pa-btn-slicer-b:hover:not(:disabled) {
+    background: rgba(16, 185, 129, 0.22);
+    color: #f8fafc;
+    border-color: #34d399;
+}
+
+.pa-btn-bithunter {
+    color: #c084fc;
+    border-color: rgba(192, 132, 252, 0.4);
+    background: rgba(168, 85, 247, 0.12);
+}
+
+.pa-btn-bithunter:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.28);
+    color: #ffffff;
+    border-color: #c084fc;
+}
+
+.pa-signal-main-row {
+    margin-bottom: 0.18rem;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.pa-sig-name {
+    font-size: 0.79rem;
+    color: #f1f5f9;
+}
+
+.pa-sig-name-clickable {
+    cursor: text;
+    transition: color 0.15s ease;
+}
+
+.pa-sig-name-clickable:hover {
+    color: #38bdf8;
+    text-decoration: underline dotted;
+}
+
+.pa-rename-input {
+    height: 22px;
+    font-size: 0.76rem;
+    padding: 0 0.4rem;
+    width: 100% !important;
+}
+
+.pa-input-error {
+    border-color: #ef4444 !important;
+    box-shadow: 0 0 0 1px #ef4444 !important;
+    color: #fca5a5 !important;
+    background-color: rgba(239, 68, 68, 0.15) !important;
+}
+
+.pa-signal-bottom {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.71rem;
+    color: #94a3b8;
+}
+
+.pa-sig-code {
+    color: #38bdf8;
+    font-weight: 600;
+}
+
+.pa-empty-message {
+    text-align: center;
+    color: #64748b;
+    font-size: 0.82rem;
+    padding: 1.5rem 0.5rem;
+}

@@ -1,0 +1,851 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using RadioSignal.Dsp;
+
+namespace RadioSignal.Protocols
+{
+    /// <summary>
+    /// On-demand Wireshark-style RF Packet Dissector, Reversible Packet Synthesizer,
+    /// Multi-Packet Differential Bit Hunter, and Dual-Slicer Waveform Comparator.
+    /// </summary>
+    public static class PacketDissectorEngine
+    {
+        private static readonly string[] DefaultFieldPalette =
+        {
+            "#38bdf8", "#34d399", "#f59e0b", "#c084fc", "#fb7185", "#2dd4bf", "#a3e635", "#60a5fa"
+        };
+
+        /// <summary>
+        /// Dissects a decoded packet into hierarchical protocol fields, bit masks, symbol time spans, and checksum validation.
+        /// </summary>
+        public static DissectedPacketResult Dissect(DecodedPacket packet, ProtocolSignature? signature = null)
+        {
+            if (packet == null)
+                throw new ArgumentNullException(nameof(packet));
+
+            signature ??= ProtocolDecoderEngine.FindSignature(packet.ProtocolName);
+            if (signature != null)
+            {
+                signature = ProtocolDecoderEngine.EnsureDefaultDissectorSchema(signature);
+            }
+
+            string binary = packet.Binary ?? string.Empty;
+            int totalBits = binary.Length;
+
+            bool hasCustomSchema = signature?.Fields is { Length: > 0 };
+            var fieldDefs = hasCustomSchema
+                ? signature!.Fields
+                : BuildFallbackFieldDefinitions(totalBits);
+
+            var checksumDef = signature?.Checksum;
+            bool hasChecksum = checksumDef != null && checksumDef.Algorithm != PacketChecksumAlgorithm.None;
+            bool checksumValid = true;
+            string expectedCrcHex = string.Empty;
+            string actualCrcHex = string.Empty;
+
+            if (hasChecksum && checksumDef != null && totalBits >= checksumDef.ChecksumBitOffset + checksumDef.ChecksumBitLength)
+            {
+                byte expected = ProtocolDecoderEngine.ComputeChecksumValue(binary, checksumDef);
+                string actualSlice = binary.Substring(checksumDef.ChecksumBitOffset, checksumDef.ChecksumBitLength);
+                ulong actual = Convert.ToUInt64(actualSlice, 2);
+                ulong mask = (1UL << checksumDef.ChecksumBitLength) - 1UL;
+                ulong expMasked = expected & mask;
+                checksumValid = expMasked == (actual & mask);
+                int crcHexDigits = Math.Max(1, (checksumDef.ChecksumBitLength + 3) / 4);
+                expectedCrcHex = $"0x{expMasked.ToString($"X{crcHexDigits}")}";
+                actualCrcHex = $"0x{actual.ToString($"X{crcHexDigits}")}";
+            }
+
+            var dissectedFields = new List<DissectedFieldValue>(fieldDefs.Length);
+            var summaryParts = new List<string>(fieldDefs.Length);
+
+            for (int idx = 0; idx < fieldDefs.Length; idx++)
+            {
+                var def = fieldDefs[idx];
+                if (def.BitOffset < 0 || def.BitOffset >= totalBits || def.BitLength <= 0)
+                    continue;
+
+                int actualLen = Math.Min(def.BitLength, totalBits - def.BitOffset);
+                string bitSlice = binary.Substring(def.BitOffset, actualLen);
+                ulong rawUnsigned = actualLen <= 64 ? Convert.ToUInt64(bitSlice, 2) : 0UL;
+                long rawSigned = ConvertToTwoComplement(rawUnsigned, actualLen);
+                int hexDigits = Math.Max(1, (actualLen + 3) / 4);
+                string rawHex = $"0x{rawUnsigned.ToString($"X{hexDigits}")}";
+
+                var (startMs, endMs) = ResolveSymbolTimeRange(packet, def.BitOffset, def.BitOffset + actualLen - 1);
+                bool isCrcField = def.FieldType == PacketFieldType.Checksum ||
+                                  (hasChecksum && checksumDef != null &&
+                                   def.BitOffset == checksumDef.ChecksumBitOffset &&
+                                   def.BitLength == checksumDef.ChecksumBitLength);
+
+                var (numericVal, formattedVal, editableVal) = FormatFieldValue(
+                    def,
+                    bitSlice,
+                    rawUnsigned,
+                    rawSigned,
+                    rawHex,
+                    isCrcField,
+                    checksumValid,
+                    expectedCrcHex);
+
+                string color = string.IsNullOrWhiteSpace(def.ColorHex)
+                    ? DefaultFieldPalette[idx % DefaultFieldPalette.Length]
+                    : def.ColorHex;
+
+                dissectedFields.Add(new DissectedFieldValue
+                {
+                    Definition = def with { ColorHex = color },
+                    RawBitString = bitSlice,
+                    RawUnsignedValue = rawUnsigned,
+                    RawSignedValue = rawSigned,
+                    RawHex = rawHex,
+                    NumericValue = numericVal,
+                    FormattedValue = formattedVal,
+                    EditableValue = editableVal,
+                    BitMaskGraphic = BuildWiresharkBitMask(binary, def.BitOffset, actualLen),
+                    StartTimeMs = startMs,
+                    EndTimeMs = endMs,
+                    IsChecksumField = isCrcField,
+                    IsChecksumValid = isCrcField && hasChecksum ? checksumValid : null,
+                    IsAutoGenerated = !hasCustomSchema
+                });
+
+                if (!isCrcField && summaryParts.Count < 4)
+                {
+                    summaryParts.Add($"{def.Name}: {formattedVal}");
+                }
+            }
+
+            var framingStyle = signature?.FramingStyle ??
+                               (packet.ProtocolName.Contains("AcuRite", StringComparison.OrdinalIgnoreCase) ? PhysicalFramingStyle.Ppm :
+                                packet.ProtocolName.Contains("Manchester", StringComparison.OrdinalIgnoreCase) ? PhysicalFramingStyle.Manchester :
+                                packet.ProtocolName.Contains("NRZ", StringComparison.OrdinalIgnoreCase) ? PhysicalFramingStyle.FskNrz :
+                                PhysicalFramingStyle.Pwm);
+
+            string modType = packet.IsFrequencyModulated
+                ? $"2-FSK (±{packet.MeasuredFskDeviationKHz:F1} kHz)"
+                : "AM / OOK";
+
+            string physicalSummary = $"{modType} @ {packet.CaptureCenterFrequencyMHz:F2} MHz | SNR: {packet.CaptureSnrDb:F1} dB | {packet.EstimatedBaudRate} bps";
+            string framingSummary = $"{framingStyle} Framing | {packet.BitCount} bits | T0={packet.MeasuredTeShortUs:F0} µs, T1={packet.MeasuredTeLongUs:F0} µs, Sync={packet.MeasuredSyncUs:F0} µs";
+
+            return new DissectedPacketResult
+            {
+                PacketId = packet.Id,
+                ProtocolName = signature?.Name ?? packet.ProtocolName,
+                ProtocolVersion = signature?.Version ?? 1,
+                HasCustomSchema = hasCustomSchema,
+                FramingStyle = framingStyle,
+                PhysicalSummary = physicalSummary,
+                FramingSummary = framingSummary,
+                PayloadSummary = summaryParts.Count > 0 ? string.Join(" | ", summaryParts) : packet.Hex,
+                Fields = dissectedFields,
+                HasChecksum = hasChecksum,
+                ChecksumAlgorithm = checksumDef?.Algorithm ?? PacketChecksumAlgorithm.None,
+                ChecksumValid = checksumValid,
+                ExpectedChecksumHex = expectedCrcHex,
+                ActualChecksumHex = actualCrcHex
+            };
+        }
+
+        /// <summary>
+        /// Reverses field formatting/scaling for user-edited field values, packs the updated bitstring,
+        /// recalculates the configured checksum (LFSR-8, CRC-8, Sum8, XOR8, NibbleSum4), and synthesizes alternating µs pulse timings.
+        /// </summary>
+        public static (string Binary, string Hex, ulong RawValue, int[] TimingsUs) PackAndSynthesize(
+            ProtocolSignature signature,
+            IReadOnlyDictionary<string, string> editedFields,
+            string? baseBinary = null,
+            int repeats = 1)
+        {
+            if (signature == null)
+                throw new ArgumentNullException(nameof(signature));
+
+            signature = ProtocolDecoderEngine.EnsureDefaultDissectorSchema(signature);
+            int targetBits = signature.ValidBitLengths.Length > 0 ? signature.ValidBitLengths[0] : 24;
+            if (!string.IsNullOrEmpty(baseBinary) && signature.ValidBitLengths.Contains(baseBinary.Length))
+            {
+                targetBits = baseBinary.Length;
+            }
+
+            char[] bitBuffer = (!string.IsNullOrEmpty(baseBinary) && baseBinary.Length == targetBits)
+                ? baseBinary.ToCharArray()
+                : new string('0', targetBits).ToCharArray();
+
+            if (editedFields != null)
+            {
+                foreach (var def in signature.Fields)
+                {
+                    if (def.FieldType == PacketFieldType.Checksum)
+                        continue;
+
+                    if (!editedFields.TryGetValue(def.Name, out string? userInput) || string.IsNullOrWhiteSpace(userInput))
+                        continue;
+
+                    int len = Math.Min(def.BitLength, targetBits - def.BitOffset);
+                    if (len <= 0) continue;
+
+                    ulong encodedRaw = EncodeFieldToRawBits(def, userInput.Trim(), len);
+                    WriteBits(bitBuffer, def.BitOffset, len, encodedRaw);
+                }
+            }
+
+            // Recompute and pack Checksum if configured
+            if (signature.Checksum != null && signature.Checksum.Algorithm != PacketChecksumAlgorithm.None)
+            {
+                var crcDef = signature.Checksum;
+                if (targetBits >= crcDef.ChecksumBitOffset + crcDef.ChecksumBitLength)
+                {
+                    string currentBin = new string(bitBuffer);
+                    byte crcVal = ProtocolDecoderEngine.ComputeChecksumValue(currentBin, crcDef);
+                    WriteBits(bitBuffer, crcDef.ChecksumBitOffset, crcDef.ChecksumBitLength, crcVal);
+                }
+            }
+
+            string finalBin = new string(bitBuffer);
+            ulong rawVal = targetBits <= 64 ? Convert.ToUInt64(finalBin, 2) : 0UL;
+            int hexDigits = Math.Max(1, (targetBits + 3) / 4);
+            string hexStr = $"0x{rawVal.ToString($"X{hexDigits}")}";
+
+            int[] timings = SynthesizeTimingsForSignature(signature, finalBin, Math.Max(1, repeats));
+            return (finalBin, hexStr, rawVal, timings);
+        }
+
+        /// <summary>
+        /// Synthesizes alternating [OFF_us, ON_us, OFF_us, ON_us...] timings for a given ProtocolSignature and binary payload.
+        /// Supports both PWM (with or without pilot pulse) and PPM (e.g. AcuRite 606TX with trailer stop mark).
+        /// </summary>
+        public static int[] SynthesizeTimingsForSignature(ProtocolSignature sig, string binary, int repeats = 1)
+        {
+            repeats = Math.Clamp(repeats, 1, 20);
+            int shortUs = Math.Max(40, (int)Math.Round(sig.TeShortUs > 0 ? sig.TeShortUs : 350));
+            int longUs = Math.Max(shortUs + 20, (int)Math.Round(sig.TeLongUs > 0 ? sig.TeLongUs : shortUs * 3));
+            int syncUs = Math.Max(2500, (int)Math.Round(sig.SyncMinUs > 0 ? (sig.SyncMinUs + sig.SyncMaxUs) * 0.45 : shortUs * 30));
+
+            if (sig.FramingStyle == PhysicalFramingStyle.Ppm)
+            {
+                if (string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase) && binary.Length == 32)
+                {
+                    ulong code = Convert.ToUInt64(binary, 2);
+                    var single = Timings.GenerateAcurite606RawTimings(code).ToArray();
+                    if (repeats == 1)
+                        return single;
+
+                    var multi = new List<int>(single.Length * repeats);
+                    for (int r = 0; r < repeats; r++)
+                    {
+                        if (r == 0)
+                            multi.AddRange(single);
+                        else
+                            multi.AddRange(single.Skip(2)); // Skip lead-in and duplicate sync
+                    }
+                    return multi.ToArray();
+                }
+
+                int markUs = Math.Max(50, (int)Math.Round(sig.PpmMarkUs > 0 ? sig.PpmMarkUs : 800));
+                int space0 = sig.LongHighIsOne ? longUs : shortUs;
+                int space1 = sig.LongHighIsOne ? shortUs : longUs;
+
+                var ppmTimings = new List<int>(repeats * (binary.Length * 2 + 4));
+                ppmTimings.Add(syncUs); // Initial OFF sync gap
+
+                for (int r = 0; r < repeats; r++)
+                {
+                    for (int i = 0; i < binary.Length; i++)
+                    {
+                        ppmTimings.Add(markUs); // HIGH mark
+                        ppmTimings.Add(binary[i] == '1' ? space1 : space0); // LOW space
+                    }
+
+                    if (sig.RequireTrailerStopPulse)
+                    {
+                        ppmTimings.Add(markUs); // Trailer HIGH stop mark
+                        ppmTimings.Add(syncUs); // Trailing LOW sync gap
+                    }
+                    else
+                    {
+                        // Extend final LOW space into a sync gap
+                        ppmTimings[^1] = syncUs;
+                    }
+                }
+
+                return ppmTimings.ToArray();
+            }
+
+            // PWM Framing
+            var pwmTimings = new List<int>(repeats * (binary.Length * 2 + 4));
+            if (sig.HasPilotPulseAfterSync)
+            {
+                int space0 = sig.LongHighIsOne ? longUs : shortUs;
+                int mark0 = sig.LongHighIsOne ? shortUs : longUs;
+                int space1 = sig.LongHighIsOne ? shortUs : longUs;
+                int mark1 = sig.LongHighIsOne ? longUs : shortUs;
+
+                for (int r = 0; r < repeats; r++)
+                {
+                    pwmTimings.Add(syncUs);  // LOW Sync
+                    pwmTimings.Add(shortUs); // HIGH Pilot
+                    for (int i = 0; i < binary.Length; i++)
+                    {
+                        bool isOne = binary[i] == '1';
+                        pwmTimings.Add(isOne ? space1 : space0);
+                        pwmTimings.Add(isOne ? mark1 : mark0);
+                    }
+                }
+                pwmTimings.Add(syncUs);
+                return pwmTimings.ToArray();
+            }
+            else
+            {
+                int mark0 = sig.LongHighIsOne ? shortUs : longUs;
+                int space0 = sig.LongHighIsOne ? longUs : shortUs;
+                int mark1 = sig.LongHighIsOne ? longUs : shortUs;
+                int space1 = sig.LongHighIsOne ? shortUs : longUs;
+
+                pwmTimings.Add(syncUs); // Leading OFF sync gap
+                for (int r = 0; r < repeats; r++)
+                {
+                    for (int i = 0; i < binary.Length; i++)
+                    {
+                        bool isOne = binary[i] == '1';
+                        pwmTimings.Add(isOne ? mark1 : mark0);
+                        pwmTimings.Add(isOne ? space1 : space0);
+                    }
+                    // Stop pulse + trailing sync gap
+                    pwmTimings.Add(shortUs);
+                    pwmTimings.Add(syncUs);
+                }
+                return pwmTimings.ToArray();
+            }
+        }
+
+        /// <summary>
+        /// Multi-Packet Differential Bit Hunter: analyzes bit stability, transitions, and entropy across multiple captures
+        /// to help reverse-engineer unknown packet structures into Static ID, Changing Telemetry/Counter, and Checksum fields.
+        /// </summary>
+        public static BitHunterAnalysisResult AnalyzeBitHunter(IReadOnlyList<DecodedPacket> packets)
+        {
+            if (packets == null || packets.Count == 0)
+            {
+                return new BitHunterAnalysisResult();
+            }
+
+            var validPackets = packets.Where(p => !string.IsNullOrEmpty(p.Binary)).ToList();
+            if (validPackets.Count == 0)
+            {
+                return new BitHunterAnalysisResult();
+            }
+
+            int maxBits = validPackets.Max(p => p.Binary.Length);
+            var columns = new List<BitHunterColumnStat>(maxBits);
+
+            for (int col = 0; col < maxBits; col++)
+            {
+                int zeros = 0;
+                int ones = 0;
+                int transitions = 0;
+                char? prev = null;
+
+                foreach (var pkt in validPackets)
+                {
+                    if (col >= pkt.Binary.Length) continue;
+                    char c = pkt.Binary[col];
+                    if (c == '1') ones++;
+                    else zeros++;
+
+                    if (prev.HasValue && prev.Value != c)
+                        transitions++;
+                    prev = c;
+                }
+
+                int total = zeros + ones;
+                double p1 = total > 0 ? (double)ones / total : 0.0;
+                double p0 = 1.0 - p1;
+                double entropy = 0.0;
+                if (p1 > 0 && p0 > 0)
+                {
+                    entropy = -(p1 * Math.Log2(p1) + p0 * Math.Log2(p0));
+                }
+
+                BitColumnBehavior behavior;
+                string color;
+                if (ones == 0)
+                {
+                    behavior = BitColumnBehavior.ConstantZero;
+                    color = "#64748b";
+                }
+                else if (zeros == 0)
+                {
+                    behavior = BitColumnBehavior.ConstantOne;
+                    color = "#38bdf8";
+                }
+                else if (col >= maxBits - 8 && entropy >= 0.75 && transitions >= Math.Max(1, total / 2))
+                {
+                    behavior = BitColumnBehavior.HighEntropyChecksum;
+                    color = "#a855f7";
+                }
+                else
+                {
+                    behavior = BitColumnBehavior.Changing;
+                    color = "#f59e0b";
+                }
+
+                columns.Add(new BitHunterColumnStat(
+                    BitIndex: col,
+                    Behavior: behavior,
+                    ZeroCount: zeros,
+                    OneCount: ones,
+                    TransitionCount: transitions,
+                    Entropy: Math.Round(entropy, 2),
+                    SuggestedColorHex: color));
+            }
+
+            // Group contiguous columns into candidate field regions
+            var regions = new List<BitHunterCandidateRegion>();
+            int idx = 0;
+            int regionCounter = 1;
+            while (idx < columns.Count)
+            {
+                bool isConst = columns[idx].Behavior is BitColumnBehavior.ConstantZero or BitColumnBehavior.ConstantOne;
+                var startBehavior = columns[idx].Behavior;
+                int end = idx;
+
+                while (end + 1 < columns.Count)
+                {
+                    var nextB = columns[end + 1].Behavior;
+                    bool nextConst = nextB is BitColumnBehavior.ConstantZero or BitColumnBehavior.ConstantOne;
+                    if (isConst && nextConst && (end - idx + 1) < 16)
+                    {
+                        end++;
+                    }
+                    else if (!isConst && nextB == startBehavior && (end - idx + 1) < 16)
+                    {
+                        end++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                int len = end - idx + 1;
+                string name;
+                PacketFieldType fieldType;
+                BitColumnBehavior dom;
+
+                if (isConst)
+                {
+                    name = idx == 0 ? "Device / Sensor ID" : $"Static Field {regionCounter++}";
+                    fieldType = PacketFieldType.Hex;
+                    dom = BitColumnBehavior.ConstantOne;
+                }
+                else if (startBehavior == BitColumnBehavior.HighEntropyChecksum)
+                {
+                    name = "Checksum / CRC Candidate";
+                    fieldType = PacketFieldType.Checksum;
+                    dom = BitColumnBehavior.HighEntropyChecksum;
+                }
+                else
+                {
+                    name = len == 1 ? $"Status Flag {idx}" : $"Dynamic Payload {regionCounter++}";
+                    fieldType = len == 1 ? PacketFieldType.Boolean : PacketFieldType.UnsignedInt;
+                    dom = BitColumnBehavior.Changing;
+                }
+
+                regions.Add(new BitHunterCandidateRegion(
+                    StartBit: idx,
+                    EndBit: end,
+                    BitLength: len,
+                    SuggestedName: name,
+                    SuggestedType: fieldType,
+                    DominantBehavior: dom,
+                    Summary: $"Bits {idx}..{end} ({len}b): {(isConst ? "Constant across captures" : startBehavior == BitColumnBehavior.HighEntropyChecksum ? "High-entropy digest candidate" : "Varies across captures")}"));
+
+                idx = end + 1;
+            }
+
+            return new BitHunterAnalysisResult
+            {
+                PacketCount = validPackets.Count,
+                MaxBitLength = maxBits,
+                Columns = columns,
+                SuggestedRegions = regions
+            };
+        }
+
+        /// <summary>
+        /// Compares Top (Primary/Captured) and Bottom (Secondary/Synthesized) frames and packets for the Dual Logic Slicer.
+        /// Calculates SYNC alignment offset, bit-by-bit match rate, and per-symbol pulse duration drift (Δµs).
+        /// </summary>
+        public static WaveformComparisonResult CompareWaveforms(
+            DsoFrameResult? topFrame,
+            DsoFrameResult? bottomFrame,
+            DecodedPacket? topPacket = null,
+            DecodedPacket? bottomPacket = null)
+        {
+            topPacket ??= topFrame?.Analysis.DecodedPackets.FirstOrDefault();
+            bottomPacket ??= bottomFrame?.Analysis.DecodedPackets.FirstOrDefault();
+
+            double topStartMs = topPacket?.BurstStartTimeMs ?? topFrame?.Slicer.BurstStartMs ?? 0.0;
+            double bottomStartMs = bottomPacket?.BurstStartTimeMs ?? bottomFrame?.Slicer.BurstStartMs ?? 0.0;
+            double alignOffsetMs = Math.Round(topStartMs - bottomStartMs, 3);
+
+            string topBin = topPacket?.Binary ?? string.Empty;
+            string botBin = bottomPacket?.Binary ?? string.Empty;
+            int minBits = Math.Min(topBin.Length, botBin.Length);
+            int maxBits = Math.Max(topBin.Length, botBin.Length);
+
+            int matchingBits = 0;
+            var mismatched = new List<int>();
+            var symbolDiffs = new List<SymbolTimingDiff>(maxBits);
+
+            var topBitSymbols = topPacket?.Symbols.Where(s => s.BitIndex >= 0).GroupBy(s => s.BitIndex).ToDictionary(g => g.Key, g => g.First())
+                                ?? new Dictionary<int, DecodedSymbolSpan>();
+            var botBitSymbols = bottomPacket?.Symbols.Where(s => s.BitIndex >= 0).GroupBy(s => s.BitIndex).ToDictionary(g => g.Key, g => g.First())
+                                ?? new Dictionary<int, DecodedSymbolSpan>();
+
+            double sumAbsDelta = 0;
+            double sumSqDelta = 0;
+            double maxAbsDelta = 0;
+            int timingCount = 0;
+
+            for (int b = 0; b < maxBits; b++)
+            {
+                char tc = b < topBin.Length ? topBin[b] : '-';
+                char bc = b < botBin.Length ? botBin[b] : '-';
+                bool match = b < minBits && tc == bc;
+                if (match) matchingBits++;
+                else mismatched.Add(b);
+
+                double topDurUs = 0;
+                double botDurUs = 0;
+                double topSymMs = 0;
+                double botSymMs = 0;
+
+                if (topBitSymbols.TryGetValue(b, out var ts))
+                {
+                    topDurUs = ts.FirstPhaseUs + ts.SecondPhaseUs;
+                    topSymMs = ts.StartTimeMs;
+                }
+                if (botBitSymbols.TryGetValue(b, out var bs))
+                {
+                    botDurUs = bs.FirstPhaseUs + bs.SecondPhaseUs;
+                    botSymMs = bs.StartTimeMs;
+                }
+
+                double deltaUs = Math.Round(topDurUs - botDurUs, 1);
+                if (topDurUs > 0 && botDurUs > 0)
+                {
+                    double absD = Math.Abs(deltaUs);
+                    sumAbsDelta += absD;
+                    sumSqDelta += absD * absD;
+                    if (absD > maxAbsDelta) maxAbsDelta = absD;
+                    timingCount++;
+                }
+
+                symbolDiffs.Add(new SymbolTimingDiff(
+                    BitIndex: b,
+                    TopBit: tc,
+                    BottomBit: bc,
+                    BitMatches: match,
+                    TopDurationUs: Math.Round(topDurUs, 1),
+                    BottomDurationUs: Math.Round(botDurUs, 1),
+                    DeltaUs: deltaUs,
+                    TopStartMs: Math.Round(topSymMs, 3),
+                    BottomStartMs: Math.Round(botSymMs, 3)));
+            }
+
+            return new WaveformComparisonResult
+            {
+                ComparedBitCount = maxBits,
+                MatchingBitCount = matchingBits,
+                MismatchedBitIndices = mismatched,
+                SuggestedAlignOffsetMs = alignOffsetMs,
+                MeanAbsTimingDeltaUs = timingCount > 0 ? Math.Round(sumAbsDelta / timingCount, 1) : 0.0,
+                MaxAbsTimingDeltaUs = Math.Round(maxAbsDelta, 1),
+                RmsTimingDeltaUs = timingCount > 0 ? Math.Round(Math.Sqrt(sumSqDelta / timingCount), 1) : 0.0,
+                TopSnrDb = topFrame?.Slicer.SnrDb ?? topPacket?.CaptureSnrDb ?? 0.0,
+                BottomSnrDb = bottomFrame?.Slicer.SnrDb ?? bottomPacket?.CaptureSnrDb ?? 0.0,
+                SymbolDiffs = symbolDiffs
+            };
+        }
+
+        private static PacketFieldDefinition[] BuildFallbackFieldDefinitions(int totalBits)
+        {
+            if (totalBits <= 0)
+                return Array.Empty<PacketFieldDefinition>();
+
+            var list = new List<PacketFieldDefinition>();
+            int step = totalBits >= 24 ? 8 : 4;
+            int idx = 0;
+            int fieldIndex = 0;
+
+            while (idx < totalBits)
+            {
+                int len = Math.Min(step, totalBits - idx);
+                string label = step == 8 ? $"Byte {fieldIndex}" : $"Nibble {fieldIndex}";
+                list.Add(new PacketFieldDefinition
+                {
+                    Name = label,
+                    Description = $"Auto-segmented {len}-bit slice (bits {idx}..{idx + len - 1})",
+                    BitOffset = idx,
+                    BitLength = len,
+                    FieldType = PacketFieldType.Hex,
+                    ColorHex = DefaultFieldPalette[fieldIndex % DefaultFieldPalette.Length]
+                });
+                idx += len;
+                fieldIndex++;
+            }
+
+            return list.ToArray();
+        }
+
+        private static long ConvertToTwoComplement(ulong rawUnsigned, int bitLength)
+        {
+            if (bitLength <= 0 || bitLength >= 64)
+                return (long)rawUnsigned;
+
+            ulong signBit = 1UL << (bitLength - 1);
+            if ((rawUnsigned & signBit) != 0)
+            {
+                return (long)rawUnsigned - (1L << bitLength);
+            }
+            return (long)rawUnsigned;
+        }
+
+        private static (double NumericValue, string FormattedValue, string EditableValue) FormatFieldValue(
+            PacketFieldDefinition def,
+            string bitSlice,
+            ulong rawUnsigned,
+            long rawSigned,
+            string rawHex,
+            bool isCrcField,
+            bool checksumValid,
+            string expectedCrcHex)
+        {
+            if (isCrcField)
+            {
+                string status = string.IsNullOrEmpty(expectedCrcHex)
+                    ? rawHex
+                    : (checksumValid ? $"{rawHex} (Valid ✓)" : $"{rawHex} (Invalid ✗, expected {expectedCrcHex})");
+                return (rawUnsigned, status, rawHex);
+            }
+
+            switch (def.FieldType)
+            {
+                case PacketFieldType.Boolean:
+                {
+                    bool isTrue = rawUnsigned != 0;
+                    string label = isTrue
+                        ? (string.IsNullOrWhiteSpace(def.TrueLabel) ? "1 (True)" : def.TrueLabel)
+                        : (string.IsNullOrWhiteSpace(def.FalseLabel) ? "0 (False)" : def.FalseLabel);
+                    return (rawUnsigned, label, isTrue ? "1" : "0");
+                }
+
+                case PacketFieldType.Enum:
+                {
+                    string key = rawUnsigned.ToString(CultureInfo.InvariantCulture);
+                    if (def.EnumMap != null && def.EnumMap.TryGetValue(key, out string? mapped))
+                    {
+                        return (rawUnsigned, $"{mapped} ({rawUnsigned})", mapped);
+                    }
+                    return (rawUnsigned, $"{rawHex} ({rawUnsigned})", rawUnsigned.ToString(CultureInfo.InvariantCulture));
+                }
+
+                case PacketFieldType.Hex:
+                {
+                    return (rawUnsigned, $"{rawHex} ({rawUnsigned})", rawHex);
+                }
+
+                case PacketFieldType.BitFlags:
+                {
+                    var activeFlags = new List<string>();
+                    for (int i = 0; i < bitSlice.Length; i++)
+                    {
+                        if (bitSlice[i] == '1')
+                            activeFlags.Add($"D{bitSlice.Length - 1 - i}");
+                    }
+                    string flagsStr = activeFlags.Count > 0 ? string.Join(", ", activeFlags) : "None";
+                    return (rawUnsigned, $"{rawHex} [{flagsStr}]", rawHex);
+                }
+
+                case PacketFieldType.SignedIntTwosComplement:
+                case PacketFieldType.UnsignedInt:
+                default:
+                {
+                    double baseVal = def.FieldType == PacketFieldType.SignedIntTwosComplement ? rawSigned : rawUnsigned;
+                    double scaledVal;
+
+                    if (!string.IsNullOrWhiteSpace(def.CustomFormula))
+                    {
+                        scaledVal = EvaluateCustomFormula(def.CustomFormula, baseVal);
+                    }
+                    else
+                    {
+                        scaledVal = (baseVal + def.PreOffset) * (def.Scale == 0 ? 1.0 : def.Scale) + def.PostOffset;
+                    }
+
+                    int decimals = Math.Clamp(def.DecimalPlaces, 0, 6);
+                    double rounded = Math.Round(scaledVal, decimals);
+                    string numStr = (Math.Abs(def.Scale - 1.0) < 1e-9 && Math.Abs(def.PreOffset) < 1e-9 && Math.Abs(def.PostOffset) < 1e-9 && string.IsNullOrWhiteSpace(def.CustomFormula))
+                        ? ((long)Math.Round(baseVal)).ToString(CultureInfo.InvariantCulture)
+                        : rounded.ToString($"F{decimals}", CultureInfo.InvariantCulture);
+
+                    string unitSuffix = string.IsNullOrWhiteSpace(def.Unit) ? "" : $" {def.Unit}";
+                    string formatted = $"{numStr}{unitSuffix}";
+
+                    if (def.AppendFahrenheit)
+                    {
+                        double tempF = Math.Round(rounded * 1.8 + 32.0, decimals);
+                        formatted += $" ({tempF.ToString($"F{decimals}", CultureInfo.InvariantCulture)} °F)";
+                    }
+
+                    return (rounded, formatted, numStr);
+                }
+            }
+        }
+
+        private static double EvaluateCustomFormula(string formula, double x)
+        {
+            try
+            {
+                string expr = formula.Replace("x", x.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase)
+                                     .Replace("raw", x.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase);
+                using var dt = new DataTable();
+                object? res = dt.Compute(expr, string.Empty);
+                return Convert.ToDouble(res, CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                return x;
+            }
+        }
+
+        private static ulong EncodeFieldToRawBits(PacketFieldDefinition def, string input, int bitLength)
+        {
+            ulong mask = bitLength >= 64 ? ulong.MaxValue : ((1UL << bitLength) - 1UL);
+
+            if (def.FieldType == PacketFieldType.Boolean)
+            {
+                if (string.Equals(input, def.TrueLabel, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(input, "true", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(input, "1", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(input, "ok", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(input, "yes", StringComparison.OrdinalIgnoreCase))
+                {
+                    return 1UL;
+                }
+                return 0UL;
+            }
+
+            if (def.FieldType == PacketFieldType.Enum && def.EnumMap != null)
+            {
+                foreach (var kvp in def.EnumMap)
+                {
+                    if (string.Equals(kvp.Value, input, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(kvp.Key, input, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (ulong.TryParse(kvp.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong enumKey))
+                            return enumKey & mask;
+                    }
+                }
+            }
+
+            if (input.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ulong.TryParse(input[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong hexVal))
+                    return hexVal & mask;
+            }
+
+            if (double.TryParse(input, NumberStyles.Float, CultureInfo.InvariantCulture, out double numVal))
+            {
+                double scale = Math.Abs(def.Scale) < 1e-12 ? 1.0 : def.Scale;
+                double rawDouble = ((numVal - def.PostOffset) / scale) - def.PreOffset;
+                long rawInt = (long)Math.Round(rawDouble);
+
+                if (def.FieldType == PacketFieldType.SignedIntTwosComplement && rawInt < 0 && bitLength < 64)
+                {
+                    ulong twoComp = (ulong)(rawInt + (1L << bitLength));
+                    return twoComp & mask;
+                }
+
+                return ((ulong)Math.Max(0L, rawInt)) & mask;
+            }
+
+            if (ulong.TryParse(input, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong fallbackHex))
+            {
+                return fallbackHex & mask;
+            }
+
+            return 0UL;
+        }
+
+        private static void WriteBits(char[] bitBuffer, int offset, int length, ulong value)
+        {
+            for (int i = 0; i < length; i++)
+            {
+                int targetIdx = offset + i;
+                if (targetIdx < 0 || targetIdx >= bitBuffer.Length)
+                    continue;
+
+                int shift = length - 1 - i;
+                bool isOne = ((value >> shift) & 1UL) != 0;
+                bitBuffer[targetIdx] = isOne ? '1' : '0';
+            }
+        }
+
+        private static (double StartTimeMs, double EndTimeMs) ResolveSymbolTimeRange(DecodedPacket packet, int startBit, int endBit)
+        {
+            if (packet.Symbols == null || packet.Symbols.Length == 0)
+            {
+                return (packet.BurstStartTimeMs, packet.BurstEndTimeMs);
+            }
+
+            double minMs = double.MaxValue;
+            double maxMs = double.MinValue;
+            bool found = false;
+
+            for (int i = 0; i < packet.Symbols.Length; i++)
+            {
+                ref readonly var sym = ref packet.Symbols[i];
+                if (sym.BitIndex >= startBit && sym.BitIndex <= endBit)
+                {
+                    if (sym.StartTimeMs < minMs) minMs = sym.StartTimeMs;
+                    if (sym.EndTimeMs > maxMs) maxMs = sym.EndTimeMs;
+                    found = true;
+                }
+            }
+
+            return found
+                ? (Math.Round(minMs, 3), Math.Round(maxMs, 3))
+                : (packet.BurstStartTimeMs, packet.BurstEndTimeMs);
+        }
+
+        private static string BuildWiresharkBitMask(string binary, int startBit, int length)
+        {
+            if (string.IsNullOrEmpty(binary))
+                return string.Empty;
+
+            int windowStart = (startBit / 8) * 8;
+            int windowEnd = Math.Min(binary.Length, ((startBit + length + 7) / 8) * 8);
+            var sb = new StringBuilder(windowEnd - windowStart + 8);
+
+            for (int i = windowStart; i < windowEnd; i++)
+            {
+                if (i > windowStart && (i % 4 == 0))
+                    sb.Append(' ');
+
+                if (i >= startBit && i < startBit + length)
+                    sb.Append(binary[i]);
+                else
+                    sb.Append('.');
+            }
+
+            return sb.ToString();
+        }
+    }
+}

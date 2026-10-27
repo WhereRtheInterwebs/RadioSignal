@@ -1,0 +1,1136 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using RadioSignal;
+using RadioSignal.Capture;
+using RadioSignal.Dsp;
+using RadioSignal.Models;
+using RadioSignal.Protocols;
+using RadioSignalUI.Models;
+
+namespace RadioSignalUI.Services;
+
+/// <summary>
+/// Per-tab isolated state and DSP controller for the Packet Analyzer page.
+/// Maintains independent DsoFrameProcessor and DsoSettings instances for Slicer A (Primary)
+/// and Slicer B (Comparison / Synthesized), a Signal Library of captures &amp; protocols,
+/// and an ordered Bit Hunter packet list.
+/// </summary>
+public class PacketAnalyzerService
+{
+    private readonly PacketHistoryManager _packetHistory;
+    private readonly ProtocolRepository _protocolRepository;
+
+    private readonly DsoFrameProcessor _topProcessor = new();
+    private readonly DsoFrameProcessor _bottomProcessor = new();
+
+    private byte[] _topRawBuffer = Array.Empty<byte>();
+    private byte[] _bottomRawBuffer = Array.Empty<byte>();
+
+    public event Action? OnStateChanged;
+
+    public DsoSettings TopSettings { get; private set; } = new()
+    {
+        CenterFrequencyMHz = 433.92,
+        SampleRateMHz = 8.0,
+        DecimationFactor = 16,
+        ZoomWindowMs = 150.0,
+        ChartPointCount = 900,
+        CaptureDecodedPacketRawWindow = true
+    };
+
+    public DsoSettings BottomSettings { get; private set; } = new()
+    {
+        CenterFrequencyMHz = 433.92,
+        SampleRateMHz = 8.0,
+        DecimationFactor = 16,
+        ZoomWindowMs = 150.0,
+        ChartPointCount = 900,
+        CaptureDecodedPacketRawWindow = false
+    };
+
+    public DsoFrameResult? TopFrame { get; private set; }
+    public DsoFrameResult? BottomFrame { get; private set; }
+
+    public DecodedPacket? ActiveTopPacket { get; private set; }
+    public DecodedPacket? ActiveBottomPacket { get; private set; }
+
+    public DissectedPacketResult? ActiveDissection { get; private set; }
+    public DissectedFieldValue? SelectedField { get; set; }
+    public int? SelectedBitIndex { get; set; }
+
+    public Dictionary<string, string> FieldEditValues { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Slicer A & Slicer B Visibility and Collapse State
+    public bool ShowSlicerA { get; set; } = true;
+    public bool ShowSlicerB { get; set; } = false;
+    public bool IsSlicerACollapsed { get; set; } = false;
+    public bool IsSlicerBCollapsed { get; set; } = false;
+
+    /// <summary>
+    /// Alias for ShowSlicerB for backward compatibility.
+    /// </summary>
+    public bool ShowSecondSlicer
+    {
+        get => ShowSlicerB;
+        set => ShowSlicerB = value;
+    }
+
+    public bool LockSlicerZoom { get; set; } = true;
+    public bool AutoAlignOnSync { get; set; } = true;
+    public double BottomTimeShiftMs { get; set; } = 0.0;
+    public double SimOffsetKHz { get; set; } = 15.0;
+    public double SimNoiseStd { get; set; } = 1.2;
+    public WaveformComparisonResult? ComparisonResult { get; private set; }
+
+    // Signal Library & Ordered Bit Hunter State
+    public List<DragTransferPayload> AvailableSignals { get; } = new();
+    public List<DecodedPacket> BitHunterPackets { get; } = new();
+    public bool ShowBitHunter => BitHunterPackets.Count > 0;
+    public bool IsBitHunterCollapsed { get; set; } = false;
+
+    public PacketAnalyzerService(PacketHistoryManager packetHistory, ProtocolRepository protocolRepository)
+    {
+        _packetHistory = packetHistory;
+        _protocolRepository = protocolRepository;
+    }
+
+    public void NotifyStateChanged() => OnStateChanged?.Invoke();
+
+    /// <summary>
+    /// Populates AvailableSignals with built-in/custom protocol presets and all saved .sub / .cs8 captures from Captures/.
+    /// </summary>
+    public async Task LoadAvailableSignalsAsync()
+    {
+        TelecommandStudioService.EnsureBuiltInPresetCaptures();
+        AvailableSignals.Clear();
+
+        // 1. Saved capture files (.sub, .cs8, .iq) from Captures directory
+        try
+        {
+            var savedFiles = await Task.Run(() => CaptureManager.ListSavedCapturesDetailed());
+            foreach (var file in savedFiles)
+            {
+                if (file.FileName.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sub = CaptureManager.ImportFlipperSubFile(file.FilePath);
+                    var meta = file.Metadata ?? CaptureManager.TryLoadMetadata(file.FilePath);
+                    AvailableSignals.Add(new DragTransferPayload
+                    {
+                        ItemType = DragItemType.LibrarySignal,
+                        Title = file.FileName,
+                        SourceFileName = file.FileName,
+                        FilePath = file.FilePath,
+                        FileFormat = "sub",
+                        FrequencyMHz = sub.FrequencyMHz > 0 ? sub.FrequencyMHz : (meta?.CenterFrequencyMHz ?? 433.92),
+                        ProtocolName = !string.IsNullOrWhiteSpace(meta?.GeneratorOptions?.PresetId)
+                            ? meta.GeneratorOptions.PresetId
+                            : (sub.IsFsk ? "Flipper (FSK)" : "Flipper (OOK)"),
+                        TimingsUs = sub.AlternatingTimingsUs,
+                        IsFsk = sub.IsFsk,
+                        FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
+                        InvertFsk = sub.InvertFsk || (meta?.GeneratorOptions?.InvertFsk ?? false),
+                        DefaultRepeats = 5,
+                        GeneratorOptions = meta?.GeneratorOptions
+                    });
+                }
+                else if (file.FileName.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||
+                         file.FileName.EndsWith(".iq", StringComparison.OrdinalIgnoreCase))
+                {
+                    var meta = CaptureManager.TryLoadMetadata(file.FilePath);
+                    double freq = meta?.CenterFrequencyMHz ?? file.Metadata?.CenterFrequencyMHz ?? 433.92;
+                    AvailableSignals.Add(new DragTransferPayload
+                    {
+                        ItemType = DragItemType.LibrarySignal,
+                        Title = file.FileName,
+                        SourceFileName = file.FileName,
+                        FilePath = file.FilePath,
+                        FileFormat = "cs8",
+                        FrequencyMHz = freq,
+                        ProtocolName = "Raw I/Q Capture",
+                        IsFsk = false,
+                        DefaultRepeats = 1
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PacketAnalyzerService] Error loading saved captures: {ex.Message}");
+        }
+
+        // 2. Reference & Custom Protocol Presets
+        var acuriteCold = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
+        var acuriteWarm = Timings.GenerateAcurite606Timings(0x3E, 0, 22.4, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
+        var acuriteLowBatt = Timings.GenerateAcurite606Timings(0x3E, 1, 18.5, batteryOk: false, repeats: 2, includeWakeup: false).ToArray();
+
+        AvailableSignals.Add(new DragTransferPayload
+        {
+            ItemType = DragItemType.LibrarySignal,
+            Title = "AcuRite 606TX (-38.1°C, Ch A, Batt OK)",
+            SourceFileName = "AcuRite 606TX (-38.1°C)",
+            ProtocolName = "AcuRite 606TX",
+            PayloadCode = 0x3E80771DUL,
+            TimingsUs = acuriteCold,
+            IsFsk = false,
+            FileFormat = "proto",
+            FrequencyMHz = 433.92,
+            DefaultRepeats = 2
+        });
+
+        AvailableSignals.Add(new DragTransferPayload
+        {
+            ItemType = DragItemType.LibrarySignal,
+            Title = "AcuRite 606TX (22.4°C, Ch A, Batt OK)",
+            SourceFileName = "AcuRite 606TX (22.4°C)",
+            ProtocolName = "AcuRite 606TX",
+            PayloadCode = 0x3E82D4UL,
+            TimingsUs = acuriteWarm,
+            IsFsk = false,
+            FileFormat = "proto",
+            FrequencyMHz = 433.92,
+            DefaultRepeats = 2
+        });
+
+        AvailableSignals.Add(new DragTransferPayload
+        {
+            ItemType = DragItemType.LibrarySignal,
+            Title = "AcuRite 606TX (18.5°C, Ch B, Batt LOW)",
+            SourceFileName = "AcuRite 606TX (18.5°C LowBatt)",
+            ProtocolName = "AcuRite 606TX",
+            PayloadCode = 0x3E12ADUL,
+            TimingsUs = acuriteLowBatt,
+            IsFsk = false,
+            FileFormat = "proto",
+            FrequencyMHz = 433.92,
+            DefaultRepeats = 2
+        });
+
+        var presets = new (string Proto, string Code, bool isFsk, double Freq)[]
+        {
+            ("Princeton", "0xCC24C1", false, 433.92),
+            ("Princeton", "0xCC24C2", false, 433.92),
+            ("Princeton", "0xCC24C4", false, 433.92),
+            ("EV1527", "0xA5F01D", false, 433.92),
+            ("NiceFlo", "0xABC", false, 315.00),
+            ("NiceFlo", "0xABD", false, 315.00),
+            ("CAME", "0xBB8", false, 433.92),
+            ("FSK_Manchester", "0xA5C30F", true, 433.92),
+            ("FSK_NRZ", "0xDEADBEEF", true, 433.92),
+            ("FSK_CAME", "0xBB8", true, 433.92)
+        };
+
+        foreach (var p in presets)
+        {
+            try
+            {
+                var sig = SignalGeneratorHelper.PrepareSignal(p.Proto, p.Code);
+                AvailableSignals.Add(new DragTransferPayload
+                {
+                    ItemType = DragItemType.LibrarySignal,
+                    Title = sig.Label,
+                    SourceFileName = $"{p.Proto} ({p.Code})",
+                    ProtocolName = p.Proto,
+                    PayloadCode = sig.Code,
+                    TimingsUs = sig.Timings,
+                    IsFsk = sig.IsFsk,
+                    FileFormat = "proto",
+                    FrequencyMHz = p.Freq,
+                    DefaultRepeats = 5
+                });
+            }
+            catch
+            {
+            }
+        }
+
+        OnStateChanged?.Invoke();
+    }
+
+    public async Task EnsureInitializedAsync(Guid? requestedPacketId = null, string? requestedFilePath = null)
+    {
+        if (AvailableSignals.Count == 0)
+        {
+            await LoadAvailableSignalsAsync();
+        }
+
+        if (!string.IsNullOrWhiteSpace(requestedFilePath) && File.Exists(requestedFilePath))
+        {
+            ShowSlicerA = true;
+            IsSlicerACollapsed = false;
+            await LoadCaptureFileAsync(requestedFilePath, intoBottomSlicer: false);
+            return;
+        }
+
+        EnsureInitialized(requestedPacketId);
+    }
+
+    public void NotifyFileRenamed(string oldPath, string newPath)
+    {
+        foreach (var sig in AvailableSignals)
+        {
+            if (string.Equals(sig.FilePath, oldPath, StringComparison.OrdinalIgnoreCase))
+            {
+                sig.FilePath = newPath;
+                sig.SourceFileName = Path.GetFileName(newPath);
+                sig.Title = Path.GetFileName(newPath);
+            }
+        }
+        OnStateChanged?.Invoke();
+    }
+
+    public void EnsureInitialized(Guid? requestedPacketId = null)
+    {
+        if (requestedPacketId.HasValue && requestedPacketId.Value != Guid.Empty)
+        {
+            var match = _packetHistory.GetPacketById(requestedPacketId.Value);
+            if (match != null)
+            {
+                LoadPacketIntoTopSlicer(match);
+                return;
+            }
+        }
+
+        if (ActiveTopPacket != null && TopFrame != null)
+            return;
+
+        // Seed default AcuRite 606TX signal into Slicer A and Dissector
+        int[] timingsCold = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
+        var frameCold = SynthesizeFrameInternal(timingsCold, "AcuRite 606TX (-38.1°C)", isFsk: false, fskDevKHz: 0, TopSettings, _topProcessor, out byte[] coldBytes);
+        _topRawBuffer = coldBytes;
+        TopFrame = frameCold;
+        ActiveTopPacket = EnsurePacketForFrame(frameCold, "AcuRite 606TX", timingsCold);
+        RefreshDissection();
+    }
+
+    /// <summary>
+    /// Closes Slicer A. If Slicer B is currently open, moves Slicer B's signal into Slicer A and closes Slicer B instead,
+    /// ensuring Slicer B is never visible without Slicer A.
+    /// </summary>
+    public void CloseSlicerA()
+    {
+        if (ShowSlicerB)
+        {
+            // Promote Slicer B into Slicer A and close Slicer B
+            _topRawBuffer = _bottomRawBuffer;
+            TopFrame = BottomFrame;
+            ActiveTopPacket = ActiveBottomPacket;
+            CopyDsoSettings(BottomSettings, TopSettings);
+            IsSlicerACollapsed = IsSlicerBCollapsed;
+
+            _bottomRawBuffer = Array.Empty<byte>();
+            BottomFrame = null;
+            ActiveBottomPacket = null;
+            ShowSlicerB = false;
+            IsSlicerBCollapsed = false;
+            BottomTimeShiftMs = 0.0;
+            ComparisonResult = null;
+
+            RefreshDissection();
+        }
+        else
+        {
+            ShowSlicerA = false;
+        }
+
+        OnStateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Closes Slicer B and clears comparison state.
+    /// </summary>
+    public void CloseSlicerB()
+    {
+        ShowSlicerB = false;
+        IsSlicerBCollapsed = false;
+        ComparisonResult = null;
+        OnStateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Loads a Signal Library item into the Protocol Dissection Tree and Bit Matrix.
+    /// </summary>
+    public async Task<string> DissectSignalAsync(DragTransferPayload sig)
+    {
+        var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
+        if (ShowSlicerA)
+        {
+            _topRawBuffer = rawBytes;
+            TopFrame = frame;
+        }
+        ActiveTopPacket = pkt;
+        SelectedField = null;
+        SelectedBitIndex = null;
+        RefreshDissection();
+        UpdateComparison();
+        OnStateChanged?.Invoke();
+        return $"Loaded '{sig.SourceFileName ?? sig.Title}' ({pkt.ProtocolName} · {pkt.BitCount} bits) into Dissector.";
+    }
+
+    /// <summary>
+    /// Loads a Signal Library item into Slicer A (showing Slicer A if hidden) and updates the Dissection Tree &amp; Bit Matrix.
+    /// </summary>
+    public async Task<string> InspectSignalInSlicerAAsync(DragTransferPayload sig)
+    {
+        ShowSlicerA = true;
+        IsSlicerACollapsed = false;
+
+        var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
+        _topRawBuffer = rawBytes;
+        TopFrame = frame;
+        ActiveTopPacket = pkt;
+        SelectedField = null;
+        SelectedBitIndex = null;
+        RefreshDissection();
+        UpdateComparison();
+        OnStateChanged?.Invoke();
+        return $"Loaded '{sig.SourceFileName ?? sig.Title}' into Slicer A.";
+    }
+
+    /// <summary>
+    /// Loads a Signal Library item into Slicer B (showing Slicer B if Slicer A is visible).
+    /// Disabled if both Slicer A and Slicer B are hidden.
+    /// </summary>
+    public async Task<string> InspectSignalInSlicerBAsync(DragTransferPayload sig)
+    {
+        if (!ShowSlicerA && !ShowSlicerB)
+        {
+            return "Open Slicer A first before loading a comparison signal into Slicer B.";
+        }
+
+        ShowSlicerB = true;
+        IsSlicerBCollapsed = false;
+
+        var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, BottomSettings, _bottomProcessor);
+        _bottomRawBuffer = rawBytes;
+        BottomFrame = frame;
+        ActiveBottomPacket = pkt;
+        UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+        OnStateChanged?.Invoke();
+        return $"Loaded '{sig.SourceFileName ?? sig.Title}' into Slicer B.";
+    }
+
+    /// <summary>
+    /// Adds a Signal Library item's decoded/blind packet to the ordered Bit Hunter list and reveals the Bit Hunter pane.
+    /// </summary>
+    public async Task<string> AddSignalToBitHunterAsync(DragTransferPayload sig)
+    {
+        var tempSettings = new DsoSettings
+        {
+            CenterFrequencyMHz = sig.FrequencyMHz ?? 433.92,
+            SampleRateMHz = 8.0,
+            DecimationFactor = 16,
+            ZoomWindowMs = 150.0,
+            ChartPointCount = 900
+        };
+        var tempProcessor = new DsoFrameProcessor();
+        var (_, _, pkt) = await BuildFrameAndPacketForSignalAsync(sig, tempSettings, tempProcessor);
+
+        // Label the packet clearly with the signal source name so rows are easy to identify in Bit Hunter
+        string displayProto = !string.IsNullOrWhiteSpace(sig.SourceFileName)
+            ? $"{Path.GetFileNameWithoutExtension(sig.SourceFileName)} ({pkt.ProtocolName})"
+            : pkt.ProtocolName;
+
+        var bhPacket = new DecodedPacket
+        {
+            Id = Guid.NewGuid(),
+            Timestamp = DateTime.Now,
+            ProtocolName = displayProto,
+            IsKnownSignature = pkt.IsKnownSignature,
+            Binary = pkt.Binary,
+            Hex = pkt.Hex,
+            RawValue = pkt.RawValue,
+            BitCount = pkt.BitCount,
+            MeasuredTeShortUs = pkt.MeasuredTeShortUs,
+            MeasuredTeLongUs = pkt.MeasuredTeLongUs,
+            MeasuredSyncUs = pkt.MeasuredSyncUs,
+            RepeatCount = pkt.RepeatCount,
+            Confidence = pkt.Confidence,
+            ModulationSummary = pkt.ModulationSummary,
+            IsFrequencyModulated = pkt.IsFrequencyModulated,
+            MeasuredFskDeviationKHz = pkt.MeasuredFskDeviationKHz,
+            ReplayTimingsUs = pkt.ReplayTimingsUs,
+            Symbols = pkt.Symbols,
+            BurstStartTimeMs = pkt.BurstStartTimeMs,
+            BurstEndTimeMs = pkt.BurstEndTimeMs
+        };
+
+        BitHunterPackets.Add(bhPacket);
+        IsBitHunterCollapsed = false;
+        OnStateChanged?.Invoke();
+        return $"Added '{sig.SourceFileName ?? sig.Title}' ({bhPacket.Hex}, {bhPacket.BitCount}b) to Bit Hunter.";
+    }
+
+    public void RemoveFromBitHunterAt(int index)
+    {
+        if (index >= 0 && index < BitHunterPackets.Count)
+        {
+            BitHunterPackets.RemoveAt(index);
+            if (BitHunterPackets.Count == 0)
+            {
+                IsBitHunterCollapsed = false;
+            }
+            OnStateChanged?.Invoke();
+        }
+    }
+
+    public void MoveBitHunterPacket(int fromIndex, int toIndex)
+    {
+        if (fromIndex < 0 || fromIndex >= BitHunterPackets.Count ||
+            toIndex < 0 || toIndex >= BitHunterPackets.Count ||
+            fromIndex == toIndex)
+        {
+            return;
+        }
+
+        var item = BitHunterPackets[fromIndex];
+        BitHunterPackets.RemoveAt(fromIndex);
+        BitHunterPackets.Insert(toIndex, item);
+        OnStateChanged?.Invoke();
+    }
+
+    public void ClearBitHunter()
+    {
+        BitHunterPackets.Clear();
+        IsBitHunterCollapsed = false;
+        OnStateChanged?.Invoke();
+    }
+
+    public void LoadPacketIntoTopSlicer(DecodedPacket pkt)
+    {
+        if (pkt == null) return;
+
+        ShowSlicerA = true;
+        IsSlicerACollapsed = false;
+
+        double targetZoom = PacketInspectionHelper.CalculateTargetZoomMs(pkt, TopSettings.ZoomWindowMs);
+        TopSettings = PacketInspectionHelper.CreatePacketViewSettings(pkt, TopSettings, targetZoom);
+        TopSettings.CaptureDecodedPacketRawWindow = true;
+
+        if (pkt.HasRawCapture)
+        {
+            _topRawBuffer = pkt.RawIqWindowBytes;
+            TopFrame = _topProcessor.ProcessFrame(
+                _topRawBuffer,
+                TopSettings,
+                $"Packet Window: {pkt.ProtocolName} ({pkt.Hex})");
+        }
+        else if (pkt.ReplayTimingsUs.Length > 0)
+        {
+            TopFrame = SynthesizeFrameInternal(
+                pkt.ReplayTimingsUs,
+                $"Synthesized: {pkt.ProtocolName} ({pkt.Hex})",
+                pkt.IsFrequencyModulated,
+                PacketInspectionHelper.GetFskDevOrDefault(pkt),
+                TopSettings,
+                _topProcessor,
+                out _topRawBuffer);
+        }
+
+        ActiveTopPacket = (TopFrame != null ? EnsurePacketForFrame(TopFrame, pkt.ProtocolName, pkt.ReplayTimingsUs) : null)
+                          ?? pkt;
+        SelectedField = null;
+        SelectedBitIndex = null;
+        RefreshDissection();
+        UpdateComparison();
+        OnStateChanged?.Invoke();
+    }
+
+    public void LoadPacketIntoBottomSlicer(DecodedPacket pkt)
+    {
+        if (pkt == null) return;
+        if (!ShowSlicerA && !ShowSlicerB) return;
+
+        ShowSlicerB = true;
+        IsSlicerBCollapsed = false;
+
+        double targetZoom = PacketInspectionHelper.CalculateTargetZoomMs(pkt, BottomSettings.ZoomWindowMs);
+        BottomSettings = PacketInspectionHelper.CreatePacketViewSettings(pkt, BottomSettings, targetZoom);
+
+        if (pkt.HasRawCapture)
+        {
+            _bottomRawBuffer = pkt.RawIqWindowBytes;
+            BottomFrame = _bottomProcessor.ProcessFrame(
+                _bottomRawBuffer,
+                BottomSettings,
+                $"Compare Window: {pkt.ProtocolName} ({pkt.Hex})");
+        }
+        else if (pkt.ReplayTimingsUs.Length > 0)
+        {
+            BottomFrame = SynthesizeFrameInternal(
+                pkt.ReplayTimingsUs,
+                $"Compare Synthesized: {pkt.ProtocolName} ({pkt.Hex})",
+                pkt.IsFrequencyModulated,
+                PacketInspectionHelper.GetFskDevOrDefault(pkt),
+                BottomSettings,
+                _bottomProcessor,
+                out _bottomRawBuffer);
+        }
+
+        ActiveBottomPacket = (BottomFrame != null ? EnsurePacketForFrame(BottomFrame, pkt.ProtocolName, pkt.ReplayTimingsUs) : null)
+                             ?? pkt;
+        UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+        OnStateChanged?.Invoke();
+    }
+
+    public async Task<string> LoadCaptureFileAsync(string filePath, bool intoBottomSlicer)
+    {
+        string? resolved = TelecommandStudioService.ResolveCaptureFilePath(filePath) ?? filePath;
+        if (string.IsNullOrWhiteSpace(resolved) || !File.Exists(resolved))
+            return "Capture file not found.";
+
+        var payload = new DragTransferPayload
+        {
+            ItemType = DragItemType.LibrarySignal,
+            Title = Path.GetFileName(resolved),
+            SourceFileName = Path.GetFileName(resolved),
+            FilePath = resolved,
+            FileFormat = resolved.EndsWith(".sub", StringComparison.OrdinalIgnoreCase) ? "sub" : "cs8"
+        };
+
+        return intoBottomSlicer
+            ? await InspectSignalInSlicerBAsync(payload)
+            : await InspectSignalInSlicerAAsync(payload);
+    }
+
+    public void ReprocessTopSlicer()
+    {
+        if (_topRawBuffer.Length == 0) return;
+        TopFrame = _topProcessor.ProcessFrame(_topRawBuffer, TopSettings, TopFrame?.SourceLabel ?? "Slicer A Capture");
+        ActiveTopPacket = EnsurePacketForFrame(TopFrame, ActiveTopPacket?.ProtocolName ?? "Capture", ActiveTopPacket?.ReplayTimingsUs);
+        RefreshDissection();
+        UpdateComparison();
+        OnStateChanged?.Invoke();
+    }
+
+    public void ReprocessBottomSlicer()
+    {
+        if (_bottomRawBuffer.Length == 0) return;
+        BottomFrame = _bottomProcessor.ProcessFrame(_bottomRawBuffer, BottomSettings, BottomFrame?.SourceLabel ?? "Slicer B Capture");
+        ActiveBottomPacket = EnsurePacketForFrame(BottomFrame, ActiveBottomPacket?.ProtocolName ?? "Capture", ActiveBottomPacket?.ReplayTimingsUs);
+        UpdateComparison();
+        OnStateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Takes the user's edited field values from the Wireshark dissector, reverses the field math,
+    /// recalculates the packet checksum, and synthesizes the resulting RF burst into Slicer B (or Slicer A if Slicer A was hidden).
+    /// </summary>
+    public (string Hex, string Binary, string SummaryMessage) SynthesizeEditsToBottomSlicer(int repeats = 1)
+    {
+        var sig = ProtocolDecoderEngine.FindSignature(ActiveTopPacket?.ProtocolName ?? ActiveDissection?.ProtocolName);
+        if (sig == null && ActiveTopPacket != null)
+        {
+            sig = new ProtocolSignature(
+                Name: ActiveTopPacket.ProtocolName,
+                TeShortUs: ActiveTopPacket.MeasuredTeShortUs > 0 ? ActiveTopPacket.MeasuredTeShortUs : 350,
+                TeLongUs: ActiveTopPacket.MeasuredTeLongUs > 0 ? ActiveTopPacket.MeasuredTeLongUs : 1050,
+                SyncMinUs: 7000,
+                SyncMaxUs: 16000,
+                ValidBitLengths: new[] { Math.Max(8, ActiveTopPacket.BitCount) },
+                HasPilotPulseAfterSync: false,
+                LongHighIsOne: true);
+        }
+
+        sig ??= ProtocolDecoderEngine.FindSignature("AcuRite 606TX")!;
+        sig = ProtocolDecoderEngine.EnsureDefaultDissectorSchema(sig);
+
+        var (bin, hex, _, timings) = PacketDissectorEngine.PackAndSynthesize(
+            sig,
+            FieldEditValues,
+            ActiveTopPacket?.Binary,
+            repeats: Math.Max(1, repeats));
+
+        if (!ShowSlicerA)
+        {
+            ShowSlicerA = true;
+            IsSlicerACollapsed = false;
+        }
+        ShowSlicerB = true;
+        IsSlicerBCollapsed = false;
+
+        bool isFsk = ActiveTopPacket?.IsFrequencyModulated ?? false;
+        double fskDev = ActiveTopPacket != null ? PacketInspectionHelper.GetFskDevOrDefault(ActiveTopPacket) : 30.0;
+
+        BottomSettings.CenterFrequencyMHz = TopSettings.CenterFrequencyMHz;
+        BottomSettings.SampleRateMHz = TopSettings.SampleRateMHz;
+        BottomSettings.DecimationFactor = TopSettings.DecimationFactor;
+        BottomSettings.ZoomWindowMs = TopSettings.ZoomWindowMs;
+        BottomSettings.DemodulationMode = isFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
+
+        BottomFrame = SynthesizeFrameInternal(
+            timings,
+            $"Synthesized {sig.Name} ({hex})",
+            isFsk,
+            fskDev,
+            BottomSettings,
+            _bottomProcessor,
+            out _bottomRawBuffer);
+
+        ActiveBottomPacket = EnsurePacketForFrame(BottomFrame, sig.Name, timings) ?? new DecodedPacket
+        {
+            ProtocolName = sig.Name,
+            IsKnownSignature = true,
+            Binary = bin,
+            Hex = hex,
+            BitCount = bin.Length,
+            MeasuredTeShortUs = sig.TeShortUs,
+            MeasuredTeLongUs = sig.TeLongUs,
+            MeasuredSyncUs = sig.SyncMinUs,
+            ReplayTimingsUs = timings
+        };
+
+        UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+        OnStateChanged?.Invoke();
+        return (hex, bin, $"Synthesized {sig.Name} {hex} ({bin.Length} bits) into Slicer B.");
+    }
+
+    public void RefreshDissection()
+    {
+        if (ActiveTopPacket == null)
+        {
+            ActiveDissection = null;
+            FieldEditValues.Clear();
+            return;
+        }
+
+        var sig = ProtocolDecoderEngine.FindSignature(ActiveTopPacket.ProtocolName);
+        ActiveDissection = PacketDissectorEngine.Dissect(ActiveTopPacket, sig);
+
+        FieldEditValues.Clear();
+        foreach (var f in ActiveDissection.Fields)
+        {
+            if (!f.IsChecksumField)
+            {
+                FieldEditValues[f.Name] = f.EditableValue;
+            }
+        }
+    }
+
+    public void UpdateComparison(bool applyAutoAlign = false)
+    {
+        if (!ShowSlicerB || (BottomFrame == null && ActiveBottomPacket == null))
+        {
+            ComparisonResult = null;
+            return;
+        }
+
+        ComparisonResult = PacketDissectorEngine.CompareWaveforms(
+            TopFrame,
+            BottomFrame,
+            ActiveTopPacket,
+            ActiveBottomPacket);
+
+        if (applyAutoAlign && ComparisonResult != null)
+        {
+            BottomTimeShiftMs = ComparisonResult.SuggestedAlignOffsetMs;
+        }
+    }
+
+    public ChartData[] GetShiftedBottomEnvelope(bool fullCapture)
+    {
+        if (BottomFrame == null)
+            return Array.Empty<ChartData>();
+
+        var src = fullCapture
+            ? BottomFrame.Slicer.FullCaptureEnvelope
+            : BottomFrame.Slicer.BurstWindowEnvelope;
+
+        return ShiftChartData(src, BottomTimeShiftMs);
+    }
+
+    public ChartData[]? GetShiftedBottomDigitalTrace(bool fullCapture, bool showDigital)
+    {
+        if (!showDigital || BottomFrame == null)
+            return null;
+
+        var src = fullCapture
+            ? BottomFrame.Slicer.FullDigitalSlicerTrace
+            : BottomFrame.Slicer.DigitalSlicerTrace;
+
+        return ShiftChartData(src, BottomTimeShiftMs);
+    }
+
+    public DecodedSymbolSpan[]? GetShiftedBottomSymbols()
+    {
+        var syms = BottomFrame?.Analysis.AllSymbols;
+        if ((syms == null || syms.Length == 0) && ActiveBottomPacket?.Symbols is { Length: > 0 })
+        {
+            syms = ActiveBottomPacket.Symbols;
+        }
+
+        if (syms == null || syms.Length == 0 || Math.Abs(BottomTimeShiftMs) < 1e-4)
+            return syms;
+
+        var shifted = new DecodedSymbolSpan[syms.Length];
+        for (int i = 0; i < syms.Length; i++)
+        {
+            var s = syms[i];
+            shifted[i] = s with
+            {
+                StartTimeMs = Math.Round(s.StartTimeMs + BottomTimeShiftMs, 4),
+                EndTimeMs = Math.Round(s.EndTimeMs + BottomTimeShiftMs, 4)
+            };
+        }
+        return shifted;
+    }
+
+    public DecodedPacketSpan[]? GetShiftedBottomPacketSpans()
+    {
+        var spans = BottomFrame?.Analysis.PacketSpans;
+        if (spans == null || spans.Length == 0 || Math.Abs(BottomTimeShiftMs) < 1e-4)
+            return spans;
+
+        var shifted = new DecodedPacketSpan[spans.Length];
+        for (int i = 0; i < spans.Length; i++)
+        {
+            var sp = spans[i];
+            shifted[i] = sp with
+            {
+                StartTimeMs = Math.Round(sp.StartTimeMs + BottomTimeShiftMs, 4),
+                EndTimeMs = Math.Round(sp.EndTimeMs + BottomTimeShiftMs, 4)
+            };
+        }
+        return shifted;
+    }
+
+    private async Task<(DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)> BuildFrameAndPacketForSignalAsync(
+        DragTransferPayload sig,
+        DsoSettings settings,
+        DsoFrameProcessor processor)
+    {
+        if (!string.IsNullOrWhiteSpace(sig.FilePath) && File.Exists(sig.FilePath))
+        {
+            string ext = Path.GetExtension(sig.FilePath).ToLowerInvariant();
+            if (ext == ".sub")
+            {
+                var sub = await Task.Run(() => CaptureManager.ImportFlipperSubFile(sig.FilePath));
+                settings.CenterFrequencyMHz = sub.FrequencyMHz > 0 ? sub.FrequencyMHz : 433.92;
+                settings.SampleRateMHz = 8.0;
+                settings.DecimationFactor = 16;
+                settings.DemodulationMode = sub.IsFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
+
+                byte[] rawBytes = Array.Empty<byte>();
+                var frame = await Task.Run(() => SynthesizeFrameInternal(
+                    sub.AlternatingTimingsUs,
+                    $"Flipper .sub ({Path.GetFileName(sig.FilePath)})",
+                    sub.IsFsk,
+                    sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
+                    settings,
+                    processor,
+                    out rawBytes));
+
+                var pkt = EnsurePacketForFrame(frame, Path.GetFileNameWithoutExtension(sig.FilePath), sub.AlternatingTimingsUs);
+                return (frame, rawBytes, pkt);
+            }
+            else
+            {
+                var meta = CaptureManager.TryLoadMetadata(sig.FilePath);
+                double sampleRate = meta?.SampleRateMHz ?? 8.0;
+                double centerFreq = meta?.CenterFrequencyMHz ?? 433.92;
+                settings.CenterFrequencyMHz = centerFreq;
+                settings.SampleRateMHz = sampleRate;
+                settings.DecimationFactor = sampleRate <= 1.0 ? 1 : 16;
+
+                var (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(sig.FilePath, maxSamples: 800_000));
+                var frame = await Task.Run(() => processor.ProcessFrame(rawBytes, settings, $"File: {Path.GetFileName(sig.FilePath)}"));
+                var pkt = EnsurePacketForFrame(frame, Path.GetFileNameWithoutExtension(sig.FilePath), null);
+                return (frame, rawBytes, pkt);
+            }
+        }
+        else
+        {
+            int[] timings = sig.TimingsUs ?? Array.Empty<int>();
+            if (timings.Length == 0 && !string.IsNullOrWhiteSpace(sig.ProtocolName))
+            {
+                string codeHex = sig.PayloadCode.HasValue ? $"0x{sig.PayloadCode.Value:X}" : "0xBB8";
+                var prep = SignalGeneratorHelper.PrepareSignal(sig.ProtocolName, codeHex);
+                timings = prep.Timings;
+            }
+
+            settings.CenterFrequencyMHz = sig.FrequencyMHz ?? 433.92;
+            settings.SampleRateMHz = 8.0;
+            settings.DecimationFactor = 16;
+            settings.DemodulationMode = sig.IsFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
+
+            byte[] rawBytes = Array.Empty<byte>();
+            var frame = await Task.Run(() => SynthesizeFrameInternal(
+                timings,
+                sig.SourceFileName ?? sig.Title,
+                sig.IsFsk,
+                sig.FskDeviationKHz > 0 ? sig.FskDeviationKHz : 30.0,
+                settings,
+                processor,
+                out rawBytes));
+
+            var pkt = EnsurePacketForFrame(frame, sig.ProtocolName ?? sig.Title, timings);
+            return (frame, rawBytes, pkt);
+        }
+    }
+
+    /// <summary>
+    /// Returns the first decoded packet in the frame, OR constructs a Raw Blind Burst DecodedPacket directly from
+    /// the sliced pulses when a capture contains an unknown/unmatched protocol so the user can always dissect and
+    /// reverse-engineer unseen signals!
+    /// </summary>
+    public static DecodedPacket EnsurePacketForFrame(DsoFrameResult frame, string fallbackLabel, int[]? fallbackTimingsUs)
+    {
+        if (frame.Analysis.DecodedPackets.Count > 0)
+        {
+            return frame.Analysis.DecodedPackets[0];
+        }
+
+        var pulses = frame.Slicer.Pulses;
+        if (pulses == null || pulses.Length < 4)
+        {
+            return new DecodedPacket
+            {
+                Id = Guid.NewGuid(),
+                Timestamp = DateTime.Now,
+                ProtocolName = $"Raw Capture ({fallbackLabel})",
+                IsKnownSignature = false,
+                Binary = "00000000",
+                Hex = "0x00",
+                BitCount = 8,
+                ReplayTimingsUs = fallbackTimingsUs ?? Array.Empty<int>(),
+                CaptureCenterFrequencyMHz = 433.92,
+                CaptureSnrDb = frame.Slicer.SnrDb
+            };
+        }
+
+        // Find the longest contiguous run of HIGH/LOW pulse pairs separated by sync gaps (> 2500 us)
+        double syncThreshUs = frame.Analysis.SyncGapMeanUs > 1500 ? frame.Analysis.SyncGapMeanUs * 0.7 : 2800.0;
+        int bestStart = 0;
+        int bestEnd = pulses.Length - 1;
+        int bestPairs = 0;
+
+        int curStart = 0;
+        while (curStart < pulses.Length && !pulses[curStart].IsHigh)
+            curStart++;
+
+        for (int i = curStart; i < pulses.Length; i++)
+        {
+            bool isSync = !pulses[i].IsHigh && pulses[i].DurationUs >= syncThreshUs;
+            bool isLast = i == pulses.Length - 1;
+            if (isSync || isLast)
+            {
+                int segEnd = isSync ? i - 1 : i;
+                int pairs = (segEnd - curStart + 1) / 2;
+                if (pairs > bestPairs)
+                {
+                    bestPairs = pairs;
+                    bestStart = curStart;
+                    bestEnd = segEnd;
+                }
+
+                curStart = i + 1;
+                while (curStart < pulses.Length && !pulses[curStart].IsHigh)
+                    curStart++;
+            }
+        }
+
+        if (bestPairs < 2)
+        {
+            bestStart = 0;
+            while (bestStart < pulses.Length && !pulses[bestStart].IsHigh)
+                bestStart++;
+            bestEnd = pulses.Length - 1;
+        }
+
+        // Gather HIGH and LOW durations in the selected burst window
+        var highDurs = new List<double>();
+        var lowDurs = new List<double>();
+        for (int i = bestStart; i <= bestEnd; i++)
+        {
+            if (pulses[i].IsHigh) highDurs.Add(pulses[i].DurationUs);
+            else lowDurs.Add(pulses[i].DurationUs);
+        }
+
+        double highMin = highDurs.Count > 0 ? highDurs.Min() : 400;
+        double highMax = highDurs.Count > 0 ? highDurs.Max() : 400;
+        double lowMin = lowDurs.Count > 0 ? lowDurs.Min() : 400;
+        double lowMax = lowDurs.Count > 0 ? lowDurs.Max() : 1200;
+
+        // Determine if PPM (constant HIGH mark, varying LOW space) or PWM (varying HIGH mark & LOW space)
+        bool isPpmLike = (highMax / Math.Max(1.0, highMin) < 1.75) && (lowMax / Math.Max(1.0, lowMin) >= 1.65);
+        double lowSplit = (lowMin + lowMax) * 0.5;
+
+        var sb = new StringBuilder();
+        var symbols = new List<DecodedSymbolSpan>();
+        int bitIdx = 0;
+
+        for (int i = bestStart; i + 1 <= bestEnd && bitIdx < 128; i += 2)
+        {
+            var highP = pulses[i];
+            var lowP = pulses[i + 1];
+            if (!highP.IsHigh) continue;
+
+            char bitChar;
+            if (isPpmLike)
+            {
+                bitChar = lowP.DurationUs >= lowSplit ? '1' : '0';
+            }
+            else
+            {
+                bitChar = highP.DurationUs >= lowP.DurationUs ? '1' : '0';
+            }
+
+            sb.Append(bitChar);
+            symbols.Add(new DecodedSymbolSpan(
+                Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                Label: bitChar.ToString(),
+                BitIndex: bitIdx,
+                StartTimeMs: highP.StartTimeMs,
+                EndTimeMs: lowP.EndTimeMs,
+                FirstPhaseUs: Math.Round(highP.DurationUs, 1),
+                SecondPhaseUs: Math.Round(lowP.DurationUs, 1),
+                ProtocolName: $"Unmatched ({fallbackLabel})",
+                PacketHex: ""));
+            bitIdx++;
+        }
+
+        if (sb.Length == 0)
+        {
+            // Fallback: treat each pulse duration relative to median as a bit
+            double medianUs = pulses.Select(p => p.DurationUs).OrderBy(x => x).ElementAt(pulses.Length / 2);
+            for (int i = 0; i < Math.Min(64, pulses.Length); i++)
+            {
+                char c = pulses[i].DurationUs >= medianUs ? '1' : '0';
+                sb.Append(c);
+                symbols.Add(new DecodedSymbolSpan(
+                    Kind: c == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                    Label: c.ToString(),
+                    BitIndex: i,
+                    StartTimeMs: pulses[i].StartTimeMs,
+                    EndTimeMs: pulses[i].EndTimeMs,
+                    FirstPhaseUs: Math.Round(pulses[i].DurationUs, 1),
+                    SecondPhaseUs: 0,
+                    ProtocolName: $"Unmatched ({fallbackLabel})",
+                    PacketHex: ""));
+            }
+        }
+
+        string bin = sb.ToString();
+        string hexStr = BinaryToHexString(bin);
+        ulong rawVal = bin.Length <= 64 ? Convert.ToUInt64(bin, 2) : 0UL;
+
+        var replayList = new List<int>(pulses.Length + 1);
+        if (pulses[0].IsHigh) replayList.Add(5000);
+        foreach (var p in pulses)
+        {
+            replayList.Add(Math.Max(10, (int)Math.Round(p.DurationUs)));
+        }
+
+        return new DecodedPacket
+        {
+            Id = Guid.NewGuid(),
+            Timestamp = DateTime.Now,
+            ProtocolName = $"Unmatched ({fallbackLabel})",
+            IsKnownSignature = false,
+            Binary = bin,
+            Hex = hexStr,
+            RawValue = rawVal,
+            BitCount = bin.Length,
+            MeasuredTeShortUs = frame.Analysis.ShortPulseMeanUs > 0 ? frame.Analysis.ShortPulseMeanUs : Math.Round(Math.Min(highMin, lowMin), 1),
+            MeasuredTeLongUs = frame.Analysis.LongPulseMeanUs > 0 ? frame.Analysis.LongPulseMeanUs : Math.Round(Math.Max(highMax, lowMax), 1),
+            MeasuredSyncUs = frame.Analysis.SyncGapMeanUs > 0 ? frame.Analysis.SyncGapMeanUs : Math.Round(syncThreshUs, 0),
+            RepeatCount = 1,
+            Confidence = 0.70,
+            ModulationSummary = isPpmLike ? "Blind PPM Extraction" : "Blind PWM Extraction",
+            IsFrequencyModulated = frame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk,
+            MeasuredFskDeviationKHz = frame.Slicer.FskDeviationKHz,
+            ReplayTimingsUs = fallbackTimingsUs is { Length: > 0 } ? fallbackTimingsUs : replayList.ToArray(),
+            Symbols = symbols.ToArray(),
+            CaptureCenterFrequencyMHz = 433.92,
+            CaptureSnrDb = frame.Slicer.SnrDb,
+            BurstStartTimeMs = pulses[bestStart].StartTimeMs,
+            BurstEndTimeMs = pulses[Math.Min(pulses.Length - 1, bestEnd)].EndTimeMs
+        };
+    }
+
+    private static string BinaryToHexString(string binary)
+    {
+        if (string.IsNullOrEmpty(binary)) return "0x0";
+        int pad = (4 - (binary.Length % 4)) % 4;
+        string padded = binary.PadLeft(binary.Length + pad, '0');
+        var sb = new StringBuilder("0x", 2 + padded.Length / 4);
+        for (int i = 0; i < padded.Length; i += 4)
+        {
+            int nibble = Convert.ToInt32(padded.Substring(i, 4), 2);
+            sb.Append(nibble.ToString("X"));
+        }
+        return sb.ToString();
+    }
+
+    private static void CopyDsoSettings(DsoSettings src, DsoSettings dst)
+    {
+        dst.CenterFrequencyMHz = src.CenterFrequencyMHz;
+        dst.SampleRateMHz = src.SampleRateMHz;
+        dst.DecimationFactor = src.DecimationFactor;
+        dst.ZoomWindowMs = src.ZoomWindowMs;
+        dst.DemodulationMode = src.DemodulationMode;
+        dst.UseManualTrigger = src.UseManualTrigger;
+        dst.ManualTriggerDb = src.ManualTriggerDb;
+        dst.HysteresisDb = src.HysteresisDb;
+    }
+
+    private static ChartData[] ShiftChartData(ChartData[] src, double shiftMs)
+    {
+        if (src == null || src.Length == 0 || Math.Abs(shiftMs) < 1e-4)
+            return src ?? Array.Empty<ChartData>();
+
+        var dst = new ChartData[src.Length];
+        for (int i = 0; i < src.Length; i++)
+        {
+            dst[i] = new ChartData
+            {
+                x = Math.Round(src[i].x + shiftMs, 3),
+                y = src[i].y
+            };
+        }
+        return dst;
+    }
+
+    private DsoFrameResult SynthesizeFrameInternal(
+        int[] alternatingTimingsUs,
+        string label,
+        bool isFsk,
+        double fskDevKHz,
+        DsoSettings settings,
+        DsoFrameProcessor processor,
+        out byte[] rawBytes)
+    {
+        if (isFsk)
+        {
+            rawBytes = CaptureManager.SynthesizeFskRawIqBurst(
+                alternatingTimingsUs,
+                sampleRateMHz: settings.SampleRateMHz,
+                carrierOffsetKHz: SimOffsetKHz,
+                fskDeviationKHz: fskDevKHz > 0 ? fskDevKHz : 30.0,
+                signalAmplitude: 95.0,
+                noiseStdDev: SimNoiseStd,
+                repeats: 1);
+        }
+        else
+        {
+            rawBytes = CaptureManager.SynthesizeRawIqBurst(
+                alternatingTimingsUs,
+                sampleRateMHz: settings.SampleRateMHz,
+                carrierOffsetKHz: SimOffsetKHz,
+                signalAmplitude: 95.0,
+                noiseStdDev: SimNoiseStd,
+                repeats: 1);
+        }
+
+        double totalBurstMs = alternatingTimingsUs.Sum(t => Math.Abs((double)t)) / 1000.0;
+        if (settings.ZoomWindowMs < Math.Min(300.0, totalBurstMs + 8.0))
+        {
+            settings.ZoomWindowMs = Math.Clamp(Math.Ceiling((totalBurstMs + 10.0) / 15.0) * 15.0, 30.0, 500.0);
+        }
+
+        return processor.ProcessFrame(rawBytes, settings, label);
+    }
+}

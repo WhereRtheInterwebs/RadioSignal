@@ -51,6 +51,7 @@ namespace RadioSignal.Protocols
     /// </summary>
     public sealed class DecodedPacket
     {
+        public Guid Id { get; init; } = Guid.NewGuid();
         public DateTime Timestamp { get; set; } = DateTime.Now;
         public string ProtocolName { get; init; } = "Unknown";
         public bool IsKnownSignature { get; init; }
@@ -118,14 +119,21 @@ namespace RadioSignal.Protocols
     public sealed record ProtocolSignature
     {
         public string Name { get; init; } = string.Empty;
+        public int Version { get; init; } = 1;
+        public string Category { get; init; } = string.Empty;
+        public PhysicalFramingStyle FramingStyle { get; init; } = PhysicalFramingStyle.Pwm;
         public double TeShortUs { get; init; }
         public double TeLongUs { get; init; }
+        public double PpmMarkUs { get; init; } = 800;
+        public bool RequireTrailerStopPulse { get; init; }
         public double SyncMinUs { get; init; }
         public double SyncMaxUs { get; init; }
         public int[] ValidBitLengths { get; init; } = Array.Empty<int>();
         public bool HasPilotPulseAfterSync { get; init; }
         public bool LongHighIsOne { get; init; } = true;
         public double ToleranceRatio { get; init; } = 0.35;
+        public PacketFieldDefinition[] Fields { get; init; } = Array.Empty<PacketFieldDefinition>();
+        public PacketChecksumDefinition? Checksum { get; init; }
 
         public ProtocolSignature()
         {
@@ -389,17 +397,47 @@ namespace RadioSignal.Protocols
             if (signature == null)
                 throw new ArgumentNullException(nameof(signature));
 
+            var enriched = EnsureDefaultDissectorSchema(signature);
+
             lock (_signaturesLock)
             {
-                int existingIdx = _knownSignatures.FindIndex(s => string.Equals(s.Name, signature.Name, StringComparison.OrdinalIgnoreCase));
+                int existingIdx = _knownSignatures.FindIndex(s => string.Equals(s.Name, enriched.Name, StringComparison.OrdinalIgnoreCase));
                 if (existingIdx >= 0)
                 {
-                    _knownSignatures[existingIdx] = signature;
+                    _knownSignatures[existingIdx] = enriched;
                 }
                 else
                 {
-                    _knownSignatures.Add(signature);
+                    _knownSignatures.Add(enriched);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Looks up a registered protocol signature by protocol name or prefix (e.g. "CAME 12bit" -> "CAME", "AcuRite 606TX" -> "AcuRite 606TX").
+        /// </summary>
+        public static ProtocolSignature? FindSignature(string? protocolName)
+        {
+            if (string.IsNullOrWhiteSpace(protocolName))
+                return null;
+
+            string clean = protocolName.Trim();
+            int fskIdx = clean.IndexOf(" (2-FSK)", StringComparison.OrdinalIgnoreCase);
+            if (fskIdx > 0)
+            {
+                clean = clean[..fskIdx].Trim();
+            }
+
+            lock (_signaturesLock)
+            {
+                var exact = _knownSignatures.FirstOrDefault(s => string.Equals(s.Name, clean, StringComparison.OrdinalIgnoreCase));
+                if (exact != null)
+                    return exact;
+
+                // Match "<Name> <N>bit" suffix added by TryDecodeWithSignature
+                return _knownSignatures
+                    .OrderByDescending(s => s.Name.Length)
+                    .FirstOrDefault(s => clean.StartsWith(s.Name + " ", StringComparison.OrdinalIgnoreCase));
             }
         }
 
@@ -536,7 +574,10 @@ namespace RadioSignal.Protocols
             lock (_signaturesLock)
             {
                 _knownSignatures.Clear();
-                _knownSignatures.AddRange(GetDefaultSignatures());
+                foreach (var sig in GetDefaultSignatures())
+                {
+                    _knownSignatures.Add(EnsureDefaultDissectorSchema(sig));
+                }
             }
         }
 
@@ -772,7 +813,26 @@ namespace RadioSignal.Protocols
                 ValidBitLengths: new[] { 40 },
                 HasPilotPulseAfterSync: false,
                 LongHighIsOne: true,
-                ToleranceRatio: 0.35)
+                ToleranceRatio: 0.35),
+
+            // AcuRite 606TX / Technoline TX960 (32-bit PPM weather sensor with LFSR-8 CRC)
+            new ProtocolSignature
+            {
+                Name = "AcuRite 606TX",
+                Version = 1,
+                Category = "Weather & Telemetry Sensors",
+                FramingStyle = PhysicalFramingStyle.Ppm,
+                PpmMarkUs = 800,
+                TeShortUs = 1770,
+                TeLongUs = 3850,
+                SyncMinUs = 5_000,
+                SyncMaxUs = 15_000,
+                ValidBitLengths = new[] { 32 },
+                HasPilotPulseAfterSync = false,
+                LongHighIsOne = false,
+                RequireTrailerStopPulse = true,
+                ToleranceRatio = 0.40
+            }
         };
 
         /// <summary>
@@ -796,9 +856,40 @@ namespace RadioSignal.Protocols
             var signatureCandidates = new List<DecodedPacket>();
             foreach (var sig in KnownSignatures)
             {
+                if (sig.ValidBitLengths.Length > 0 && pulses.Length < sig.ValidBitLengths.Min() * 2)
+                    continue;
+
+                if (sig.FramingStyle == PhysicalFramingStyle.Ppm)
+                {
+                    if (!isFsk && !string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var ppmMatches = TryDecodePpmWithSignature(pulses, sig);
+                        foreach (var pm in ppmMatches)
+                        {
+                            allMatchedInstances.Add(pm);
+                            AddOrIncrementPacket(signatureCandidates, pm);
+                        }
+                    }
+                    continue;
+                }
+
+                // Fast Hot-Path Pre-Filter: skip PWM signatures whose TeShort is nowhere near the clustered short pulse width
+                if (tShort > 60 && sig.TeShortUs > 0)
+                {
+                    double ratio = tShort / sig.TeShortUs;
+                    if (ratio < 0.35 || ratio > 2.65)
+                        continue;
+                }
+
                 var matches = TryDecodeWithSignature(pulses, sig);
                 foreach (var m in matches)
                 {
+                    if (sig.Checksum != null && sig.Checksum.Algorithm != PacketChecksumAlgorithm.None &&
+                        !VerifySignatureChecksum(m.Binary, sig.Checksum))
+                    {
+                        continue;
+                    }
+
                     var tagged = TagPacketModulation(m, isFsk, fskDeviationKHz);
                     allMatchedInstances.Add(tagged);
                     AddOrIncrementPacket(signatureCandidates, tagged);
@@ -1622,6 +1713,7 @@ namespace RadioSignal.Protocols
 
             return new DecodedPacket
             {
+                Id = pkt.Id,
                 Timestamp = pkt.Timestamp,
                 ProtocolName = fskProto,
                 IsKnownSignature = pkt.IsKnownSignature,
@@ -2365,6 +2457,513 @@ namespace RadioSignal.Protocols
             }
 
             return results;
+        }
+
+        /// <summary>
+        /// Computes a standard 8-bit CRC (e.g., polynomial 0x07 or 0x31) over a byte span.
+        /// </summary>
+        public static byte ComputeCrc8(ReadOnlySpan<byte> message, byte polynomial = 0x31, byte init = 0x00, byte finalXor = 0x00)
+        {
+            byte crc = init;
+            for (int k = 0; k < message.Length; k++)
+            {
+                crc ^= message[k];
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    if ((crc & 0x80) != 0)
+                        crc = (byte)((crc << 1) ^ polynomial);
+                    else
+                        crc = (byte)(crc << 1);
+                }
+            }
+            return (byte)(crc ^ finalXor);
+        }
+
+        /// <summary>
+        /// Computes an 8-bit modular sum over a byte span.
+        /// </summary>
+        public static byte ComputeSum8(ReadOnlySpan<byte> message, byte init = 0x00, byte finalXor = 0x00)
+        {
+            int sum = init;
+            for (int k = 0; k < message.Length; k++)
+            {
+                sum = (sum + message[k]) & 0xFF;
+            }
+            return (byte)(sum ^ finalXor);
+        }
+
+        /// <summary>
+        /// Computes an 8-bit longitudinal XOR checksum over a byte span.
+        /// </summary>
+        public static byte ComputeXor8(ReadOnlySpan<byte> message, byte init = 0x00, byte finalXor = 0x00)
+        {
+            byte xor = init;
+            for (int k = 0; k < message.Length; k++)
+            {
+                xor ^= message[k];
+            }
+            return (byte)(xor ^ finalXor);
+        }
+
+        /// <summary>
+        /// Computes a 4-bit nibble sum across a bitstring segment.
+        /// </summary>
+        public static byte ComputeNibbleSum4(string dataBits, byte init = 0x00, byte finalXor = 0x00)
+        {
+            int sum = init & 0x0F;
+            for (int i = 0; i < dataBits.Length; i += 4)
+            {
+                int len = Math.Min(4, dataBits.Length - i);
+                int nib = Convert.ToInt32(dataBits.Substring(i, len).PadRight(4, '0'), 2);
+                sum = (sum + nib) & 0x0F;
+            }
+            return (byte)((sum ^ finalXor) & 0x0F);
+        }
+
+        public static byte ComputeChecksumValue(string binary, PacketChecksumDefinition checksum)
+        {
+            if (checksum.Algorithm == PacketChecksumAlgorithm.None || string.IsNullOrEmpty(binary))
+                return 0;
+
+            int start = Math.Clamp(checksum.DataStartBit, 0, Math.Max(0, binary.Length - 1));
+            int len = Math.Clamp(checksum.DataBitLength, 0, binary.Length - start);
+            if (len <= 0)
+                return 0;
+
+            string dataSlice = binary.Substring(start, len);
+            if (checksum.Algorithm == PacketChecksumAlgorithm.NibbleSum4)
+            {
+                return ComputeNibbleSum4(dataSlice, checksum.InitialValue, checksum.FinalXor);
+            }
+
+            int byteCount = (len + 7) / 8;
+            Span<byte> bytes = stackalloc byte[byteCount];
+            bytes.Clear();
+
+            for (int i = 0; i < len; i++)
+            {
+                if (dataSlice[i] == '1')
+                {
+                    int bIdx = i >> 3;
+                    int bitPos = 7 - (i & 7);
+                    bytes[bIdx] |= (byte)(1 << bitPos);
+                }
+            }
+
+            return checksum.Algorithm switch
+            {
+                PacketChecksumAlgorithm.Lfsr8 => (byte)(ComputeLfsr8(bytes, checksum.Polynomial, checksum.InitialValue) ^ checksum.FinalXor),
+                PacketChecksumAlgorithm.Crc8 => ComputeCrc8(bytes, checksum.Polynomial, checksum.InitialValue, checksum.FinalXor),
+                PacketChecksumAlgorithm.Sum8 => ComputeSum8(bytes, checksum.InitialValue, checksum.FinalXor),
+                PacketChecksumAlgorithm.Xor8 => ComputeXor8(bytes, checksum.InitialValue, checksum.FinalXor),
+                _ => 0
+            };
+        }
+
+        public static bool VerifySignatureChecksum(string binary, PacketChecksumDefinition? checksum)
+        {
+            if (checksum == null || checksum.Algorithm == PacketChecksumAlgorithm.None)
+                return true;
+
+            if (binary.Length < checksum.ChecksumBitOffset + checksum.ChecksumBitLength)
+                return false;
+
+            byte expected = ComputeChecksumValue(binary, checksum);
+            string actualSlice = binary.Substring(checksum.ChecksumBitOffset, checksum.ChecksumBitLength);
+            ulong actual = Convert.ToUInt64(actualSlice, 2);
+            ulong mask = (1UL << checksum.ChecksumBitLength) - 1UL;
+            return (expected & mask) == (actual & mask);
+        }
+
+        /// <summary>
+        /// Data-driven Pulse Position Modulation (PPM) decoder for custom or user-defined PPM protocols.
+        /// </summary>
+        private static List<DecodedPacket> TryDecodePpmWithSignature(ReadOnlySpan<PulseSymbol> pulses, ProtocolSignature sig)
+        {
+            var results = new List<DecodedPacket>();
+            if (sig.ValidBitLengths.Length == 0)
+                return results;
+
+            int minBits = sig.ValidBitLengths.Min();
+            int maxBits = sig.ValidBitLengths.Max();
+            int n = pulses.Length;
+            if (n < minBits * 2)
+                return results;
+
+            double markUs = sig.PpmMarkUs > 0 ? sig.PpmMarkUs : 800.0;
+            double markMin = markUs * (1.0 - sig.ToleranceRatio);
+            double markMax = markUs * (1.0 + sig.ToleranceRatio + 0.25);
+
+            double midPoint = (sig.TeShortUs + sig.TeLongUs) * 0.5;
+            double shortMin = sig.TeShortUs * (1.0 - sig.ToleranceRatio);
+            double shortMax = Math.Min(midPoint, sig.TeShortUs * (1.0 + sig.ToleranceRatio));
+            double longMin = Math.Max(midPoint, sig.TeLongUs * (1.0 - sig.ToleranceRatio));
+            double longMax = sig.TeLongUs * (1.0 + sig.ToleranceRatio);
+
+            for (int i = 0; i <= n - minBits * 2; i++)
+            {
+                if (!pulses[i].IsHigh || pulses[i].DurationUs < markMin || pulses[i].DurationUs > markMax)
+                    continue;
+
+                bool precededBySync = (i == 0) || (!pulses[i - 1].IsHigh && pulses[i - 1].DurationUs >= sig.SyncMinUs * 0.75);
+                if (!precededBySync)
+                    continue;
+
+                double syncUs = (i > 0 && !pulses[i - 1].IsHigh) ? pulses[i - 1].DurationUs : sig.SyncMinUs;
+                var sb = new StringBuilder(maxBits);
+                double sumShort = 0; int countShort = 0;
+                double sumLong = 0; int countLong = 0;
+                int b = 0;
+
+                while (b < maxBits && (i + b * 2 + 1) < n)
+                {
+                    ref readonly var highP = ref pulses[i + b * 2];
+                    ref readonly var lowP = ref pulses[i + b * 2 + 1];
+
+                    if (!highP.IsHigh || highP.DurationUs < markMin || highP.DurationUs > markMax || lowP.IsHigh)
+                        break;
+
+                    double lowDur = lowP.DurationUs;
+                    if (lowDur >= shortMin && lowDur <= shortMax)
+                    {
+                        sb.Append(sig.LongHighIsOne ? '1' : '0');
+                        sumShort += lowDur;
+                        countShort++;
+                        b++;
+                    }
+                    else if (lowDur > longMin && lowDur <= longMax)
+                    {
+                        sb.Append(sig.LongHighIsOne ? '0' : '1');
+                        sumLong += lowDur;
+                        countLong++;
+                        b++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                if (!sig.ValidBitLengths.Contains(b))
+                    continue;
+
+                int endIdx = i + b * 2 - 1;
+                if (sig.RequireTrailerStopPulse)
+                {
+                    int trailerIdx = i + b * 2;
+                    if (trailerIdx >= n || !pulses[trailerIdx].IsHigh || pulses[trailerIdx].DurationUs < markMin || pulses[trailerIdx].DurationUs > markMax)
+                        continue;
+                    endIdx = trailerIdx;
+                }
+
+                string bin = sb.ToString();
+                if (sig.Checksum != null && sig.Checksum.Algorithm != PacketChecksumAlgorithm.None &&
+                    !VerifySignatureChecksum(bin, sig.Checksum))
+                {
+                    continue;
+                }
+
+                ulong rawVal = b <= 64 ? Convert.ToUInt64(bin, 2) : 0UL;
+                int hexDigits = (b + 3) / 4;
+                string hexStr = $"0x{rawVal.ToString($"X{hexDigits}")}";
+                double avgShort = countShort > 0 ? sumShort / countShort : sig.TeShortUs;
+                double avgLong = countLong > 0 ? sumLong / countLong : sig.TeLongUs;
+
+                var symbols = new List<DecodedSymbolSpan>(b + 3);
+                if (i > 0 && !pulses[i - 1].IsHigh)
+                {
+                    var syncPulse = pulses[i - 1];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Sync,
+                        Label: "SYNC",
+                        BitIndex: -1,
+                        StartTimeMs: syncPulse.StartTimeMs,
+                        EndTimeMs: syncPulse.EndTimeMs,
+                        FirstPhaseUs: Math.Round(syncPulse.DurationUs, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+
+                for (int bitIdx = 0; bitIdx < b; bitIdx++)
+                {
+                    int highIdx = i + bitIdx * 2;
+                    int lowIdx = highIdx + 1;
+                    char bitChar = bin[bitIdx];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                        Label: bitChar.ToString(),
+                        BitIndex: bitIdx,
+                        StartTimeMs: pulses[highIdx].StartTimeMs,
+                        EndTimeMs: pulses[lowIdx].EndTimeMs,
+                        FirstPhaseUs: Math.Round(pulses[highIdx].DurationUs, 1),
+                        SecondPhaseUs: Math.Round(pulses[lowIdx].DurationUs, 1),
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+
+                if (sig.RequireTrailerStopPulse && endIdx < n)
+                {
+                    var sp = pulses[endIdx];
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Stop,
+                        Label: "STOP",
+                        BitIndex: -1,
+                        StartTimeMs: sp.StartTimeMs,
+                        EndTimeMs: sp.EndTimeMs,
+                        FirstPhaseUs: Math.Round(sp.DurationUs, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+
+                results.Add(new DecodedPacket
+                {
+                    ProtocolName = sig.Name,
+                    IsKnownSignature = true,
+                    Binary = bin,
+                    Hex = hexStr,
+                    RawValue = rawVal,
+                    BitCount = b,
+                    MeasuredTeShortUs = Math.Round(avgShort, 1),
+                    MeasuredTeLongUs = Math.Round(avgLong, 1),
+                    MeasuredSyncUs = Math.Round(syncUs, 0),
+                    Confidence = 0.94,
+                    ModulationSummary = $"PPM ({sig.Name}, Mark={markUs:F0}µs, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
+                    ReplayTimingsUs = BuildReplayTimings(pulses, i, endIdx),
+                    Symbols = symbols.ToArray(),
+                    BurstStartTimeMs = pulses[i].StartTimeMs,
+                    BurstEndTimeMs = pulses[endIdx].EndTimeMs
+                });
+
+                i = endIdx;
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// Attaches default Wireshark dissector schemas (fields + checksum) to known protocols when not already populated in JSON.
+        /// </summary>
+        public static ProtocolSignature EnsureDefaultDissectorSchema(ProtocolSignature sig)
+        {
+            if (sig.Fields is { Length: > 0 })
+                return sig;
+
+            if (string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
+            {
+                return sig with
+                {
+                    Category = string.IsNullOrEmpty(sig.Category) ? "Weather & Telemetry Sensors" : sig.Category,
+                    FramingStyle = PhysicalFramingStyle.Ppm,
+                    PpmMarkUs = sig.PpmMarkUs > 0 ? sig.PpmMarkUs : 800,
+                    RequireTrailerStopPulse = true,
+                    Fields = new PacketFieldDefinition[]
+                    {
+                        new()
+                        {
+                            Name = "Sensor ID",
+                            Description = "8-bit rolling power-on transmitter identifier",
+                            BitOffset = 0,
+                            BitLength = 8,
+                            FieldType = PacketFieldType.Hex,
+                            ColorHex = "#38bdf8"
+                        },
+                        new()
+                        {
+                            Name = "Battery",
+                            Description = "Transmitter battery status (1 = OK, 0 = LOW)",
+                            BitOffset = 8,
+                            BitLength = 1,
+                            FieldType = PacketFieldType.Boolean,
+                            TrueLabel = "OK",
+                            FalseLabel = "LOW",
+                            ColorHex = "#34d399"
+                        },
+                        new()
+                        {
+                            Name = "TX Button",
+                            Description = "Manual transmit button flag",
+                            BitOffset = 9,
+                            BitLength = 1,
+                            FieldType = PacketFieldType.Boolean,
+                            TrueLabel = "Pressed",
+                            FalseLabel = "Idle",
+                            ColorHex = "#f59e0b"
+                        },
+                        new()
+                        {
+                            Name = "Channel",
+                            Description = "2-bit sensor channel selector",
+                            BitOffset = 10,
+                            BitLength = 2,
+                            FieldType = PacketFieldType.Enum,
+                            EnumMap = new Dictionary<string, string>
+                            {
+                                ["0"] = "A",
+                                ["1"] = "B",
+                                ["2"] = "C",
+                                ["3"] = "D"
+                            },
+                            ColorHex = "#c084fc"
+                        },
+                        new()
+                        {
+                            Name = "Temperature",
+                            Description = "12-bit signed temperature ((raw - 500) * 0.1 °C)",
+                            BitOffset = 12,
+                            BitLength = 12,
+                            FieldType = PacketFieldType.SignedIntTwosComplement,
+                            PreOffset = -500.0,
+                            Scale = 0.1,
+                            PostOffset = 0.0,
+                            DecimalPlaces = 1,
+                            Unit = "°C",
+                            AppendFahrenheit = true,
+                            ColorHex = "#fb7185"
+                        },
+                        new()
+                        {
+                            Name = "Checksum",
+                            Description = "LFSR-8 digest (poly=0x98, init=0xF1) over bytes 0..2",
+                            BitOffset = 24,
+                            BitLength = 8,
+                            FieldType = PacketFieldType.Checksum,
+                            ColorHex = "#a855f7"
+                        }
+                    },
+                    Checksum = sig.Checksum ?? new PacketChecksumDefinition
+                    {
+                        Algorithm = PacketChecksumAlgorithm.Lfsr8,
+                        DataStartBit = 0,
+                        DataBitLength = 24,
+                        ChecksumBitOffset = 24,
+                        ChecksumBitLength = 8,
+                        Polynomial = 0x98,
+                        InitialValue = 0xF1,
+                        FinalXor = 0x00
+                    }
+                };
+            }
+
+            if (sig.Name.Contains("Eurochron", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("Auriol", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("Rubicson", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("WG-PB12V1", StringComparison.OrdinalIgnoreCase))
+            {
+                return sig with
+                {
+                    Category = string.IsNullOrEmpty(sig.Category) ? "Weather & Telemetry Sensors" : sig.Category,
+                    Fields = new PacketFieldDefinition[]
+                    {
+                        new() { Name = "Sensor ID", Description = "8-bit station ID", BitOffset = 0, BitLength = 8, FieldType = PacketFieldType.Hex, ColorHex = "#38bdf8" },
+                        new() { Name = "Battery", Description = "Battery status", BitOffset = 8, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "OK", FalseLabel = "LOW", ColorHex = "#34d399" },
+                        new() { Name = "TX Mode", Description = "Manual/Forced transmit bit", BitOffset = 9, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "Manual", FalseLabel = "Auto", ColorHex = "#f59e0b" },
+                        new()
+                        {
+                            Name = "Channel",
+                            Description = "Channel number (1..3)",
+                            BitOffset = 10,
+                            BitLength = 2,
+                            FieldType = PacketFieldType.Enum,
+                            EnumMap = new Dictionary<string, string> { ["0"] = "Ch 1", ["1"] = "Ch 2", ["2"] = "Ch 3", ["3"] = "Ch 4" },
+                            ColorHex = "#c084fc"
+                        },
+                        new()
+                        {
+                            Name = "Temperature",
+                            Description = "12-bit signed temperature (0.1 °C resolution)",
+                            BitOffset = 12,
+                            BitLength = 12,
+                            FieldType = PacketFieldType.SignedIntTwosComplement,
+                            PreOffset = 0.0,
+                            Scale = 0.1,
+                            PostOffset = 0.0,
+                            DecimalPlaces = 1,
+                            Unit = "°C",
+                            AppendFahrenheit = true,
+                            ColorHex = "#fb7185"
+                        },
+                        new() { Name = "Humidity / Status", Description = "Trailing sensor telemetry / CRC byte", BitOffset = 24, BitLength = 12, FieldType = PacketFieldType.UnsignedInt, Unit = "%", ColorHex = "#2dd4bf" }
+                    }
+                };
+            }
+
+            if (sig.Name.Contains("CAME", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("Nice FLO", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("Holtek", StringComparison.OrdinalIgnoreCase))
+            {
+                return sig with
+                {
+                    Category = string.IsNullOrEmpty(sig.Category) ? "Gates & Garage Remotes" : sig.Category,
+                    Fields = new PacketFieldDefinition[]
+                    {
+                        new() { Name = "Address / Dip Code", Description = "8-bit remote address / dip-switch bank", BitOffset = 0, BitLength = 8, FieldType = PacketFieldType.Hex, ColorHex = "#38bdf8" },
+                        new()
+                        {
+                            Name = "Button Code",
+                            Description = "4-bit key/channel selector",
+                            BitOffset = 8,
+                            BitLength = 4,
+                            FieldType = PacketFieldType.Enum,
+                            EnumMap = new Dictionary<string, string>
+                            {
+                                ["1"] = "Button 1",
+                                ["2"] = "Button 2",
+                                ["4"] = "Button 3",
+                                ["8"] = "Button 4",
+                                ["0"] = "Button A (0)"
+                            },
+                            ColorHex = "#34d399"
+                        }
+                    }
+                };
+            }
+
+            if (sig.Name.Contains("Princeton", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("EV1527", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("rc-switch", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("SMC5326", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("PT2240", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("Kerui", StringComparison.OrdinalIgnoreCase) ||
+                sig.Name.Contains("Chuango", StringComparison.OrdinalIgnoreCase))
+            {
+                return sig with
+                {
+                    Category = string.IsNullOrEmpty(sig.Category) ? "Remotes & Security Sensors" : sig.Category,
+                    Fields = new PacketFieldDefinition[]
+                    {
+                        new() { Name = "Device Address", Description = "20-bit fixed learning/tristate address", BitOffset = 0, BitLength = 20, FieldType = PacketFieldType.Hex, ColorHex = "#38bdf8" },
+                        new()
+                        {
+                            Name = "Key / Zone Data",
+                            Description = "4-bit button or sensor trigger nibble (D0..D3)",
+                            BitOffset = 20,
+                            BitLength = 4,
+                            FieldType = PacketFieldType.BitFlags,
+                            ColorHex = "#34d399"
+                        }
+                    }
+                };
+            }
+
+            if (sig.Name.Contains("KeeLoq", StringComparison.OrdinalIgnoreCase))
+            {
+                return sig with
+                {
+                    Category = string.IsNullOrEmpty(sig.Category) ? "Gates & Garage Remotes" : sig.Category,
+                    Fields = new PacketFieldDefinition[]
+                    {
+                        new() { Name = "Encrypted Hopping Code", Description = "32-bit KeeLoq NLFSR encrypted block", BitOffset = 0, BitLength = 32, FieldType = PacketFieldType.Hex, ColorHex = "#a855f7" },
+                        new() { Name = "Serial Number", Description = "28-bit transmitter serial number", BitOffset = 32, BitLength = 28, FieldType = PacketFieldType.Hex, ColorHex = "#38bdf8" },
+                        new() { Name = "Button Map", Description = "4-bit function/button code (S0..S3)", BitOffset = 60, BitLength = 4, FieldType = PacketFieldType.Hex, ColorHex = "#34d399" },
+                        new() { Name = "Vlow (Battery Low)", Description = "Battery low indicator flag", BitOffset = 64, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "LOW", FalseLabel = "OK", ColorHex = "#fb7185" },
+                        new() { Name = "Repeat Flag", Description = "Repeat frame indicator", BitOffset = 65, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "Repeat", FalseLabel = "First", ColorHex = "#f59e0b" }
+                    }
+                };
+            }
+
+            return sig;
         }
     }
 }

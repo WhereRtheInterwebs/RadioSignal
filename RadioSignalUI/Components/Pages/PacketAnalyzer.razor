@@ -1,0 +1,262 @@
+@page "/packet-analyzer"
+@implements IDisposable
+@using System.IO
+@using RadioSignal
+@using RadioSignal.Capture
+@using RadioSignal.Dsp
+@using RadioSignal.Models
+@using RadioSignal.Protocols
+@using RadioSignalUI.Services
+@using RadioSignalUI.Components.PacketAnalyzer
+@inject PacketAnalyzerService PaService
+@inject PacketHistoryManager HistoryMgr
+@inject ProtocolRepository Repo
+@inject ToastService ToastService
+@inject IJSRuntime JS
+
+<PageTitle>Packet Analyzer &amp; Protocol Dissector — RadioSignal</PageTitle>
+
+<div class="pa-workbench">
+    <!-- Top Command & Telemetry Bar -->
+    <div class="pa-topbar">
+        <div class="pa-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16">
+                    <path d="M8.354 1.146a.5.5 0 0 0-.708 0l-6 6A.5.5 0 0 0 1.5 7.5v7a.5.5 0 0 0 .5.5h4.5a.5.5 0 0 0 .5-.5v-4h2v4a.5.5 0 0 0 .5.5H14a.5.5 0 0 0 .5-.5v-7a.5.5 0 0 0-.146-.354L13 5.793V2.5a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1.293L8.354 1.146zM2.5 14V7.707l5.5-5.5 5.5 5.5V14H10v-4a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5v4H2.5z"/>
+                </svg>
+                <span>Tools</span>
+            </a>
+
+            <div style="display:flex; align-items:center; gap:0.5rem;">
+                <span class="pa-brand-icon" title="Packet Analyzer & Protocol Dissector">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                    </svg>
+                </span>
+                <h4>Packet Analyzer &amp; Protocol Dissector</h4>
+            </div>
+
+            @if (PaService.ActiveTopPacket != null)
+            {
+                <span class="dso-badge dso-badge-trig" style="font-family:monospace;">
+                    @PaService.ActiveTopPacket.ProtocolName · @PaService.ActiveTopPacket.Hex (@(PaService.ActiveTopPacket.BitCount)b)
+                </span>
+            }
+        </div>
+
+        <!-- Action Controls -->
+        <div class="pa-topbar-actions">
+            <!-- Protocol & Dissector Studio Modal Button -->
+            <button class="pa-toolbar-btn active-cyan"
+                    @onclick="OpenProtocolStudio"
+                    title="Define or edit protocol signatures, packet dissector fields, checksums, and version history">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                </svg>
+                <span>Protocol &amp; Dissector Studio</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Main Full-Height Workspace Below Topbar: Left Signal Library + Splitter + Right Analyzer Sections -->
+    <div class="pa-workspace-body" @ref="_workspaceBodyRef">
+        <!-- Left Full-Height Signal Library Pane -->
+        <div class="pa-lib-column">
+            <PaSignalLibrary OnSignalLoaded="StateHasChanged" />
+        </div>
+
+        <!-- Vertical Splitter -->
+        <div class="pa-splitter-v" @ref="_leftSplitterRef" title="Drag to resize Signal Library (double-click to reset)">
+            <div class="pa-splitter-handle"></div>
+        </div>
+
+        <!-- Right Main Analyzer Column -->
+        <div class="pa-main-column">
+            <!-- Slicer A & Slicer B Section -->
+            <PaDualSlicerSection @ref="_dualSlicer"
+                                 OnStateUpdated="StateHasChanged" />
+
+            <!-- Multi-Packet Bit Hunter Diff Panel (Shown when items are added via Signal Library) -->
+            @if (PaService.ShowBitHunter)
+            {
+                <PaBitHunterPanel HighlightStartBit="_highlightStartBit"
+                                  HighlightEndBit="_highlightEndBit"
+                                  OnBitRangeSelected="HandleBitRangeSelected"
+                                  OnPromoteRegion="HandlePromoteRegionToStudio"
+                                  OnStateUpdated="StateHasChanged" />
+            }
+
+            <!-- Wireshark Protocol Dissector Tree + Bit/Hex Matrix -->
+            <PaWiresharkDissector OnZoomToTimeRange="HandleZoomToTimeRange"
+                                  OnOpenProtocolStudio="OpenProtocolStudioFor"
+                                  OnSynthesizedToBottom="StateHasChanged" />
+        </div>
+    </div>
+
+    <!-- Protocol & Dissector Studio Slide-Over Drawer -->
+    <PaProtocolStudioModal @ref="_studioModal"
+                           IsOpen="_showStudioModal"
+                           InitialProtocolName="@GetActiveProtocolBaseName()"
+                           CurrentPacket="PaService.ActiveTopPacket"
+                           OnClose="() => _showStudioModal = false"
+                           OnProtocolSaved="HandleProtocolSaved" />
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "packetId")]
+    public Guid? PacketId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "file")]
+    public string? FilePath { get; set; }
+
+    private Guid? _lastLoadedPacketId;
+    private string? _lastLoadedFilePath;
+
+    private int _highlightStartBit = -1;
+    private int _highlightEndBit = -1;
+
+    private bool _showStudioModal = false;
+    private PaDualSlicerSection? _dualSlicer;
+    private PaProtocolStudioModal? _studioModal;
+
+    private ElementReference _workspaceBodyRef;
+    private ElementReference _leftSplitterRef;
+    private IJSObjectReference? _leftSplitterHandle;
+
+    protected override async Task OnInitializedAsync()
+    {
+        PaService.OnStateChanged += HandleServiceStateChanged;
+        await PaService.EnsureInitializedAsync(PacketId, FilePath);
+
+        if (PacketId.HasValue && PacketId.Value != Guid.Empty)
+        {
+            _lastLoadedPacketId = PacketId.Value;
+        }
+        if (!string.IsNullOrWhiteSpace(FilePath))
+        {
+            _lastLoadedFilePath = FilePath;
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(FilePath) &&
+            !string.Equals(FilePath, _lastLoadedFilePath, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(FilePath))
+        {
+            _lastLoadedFilePath = FilePath;
+            PaService.ShowSlicerA = true;
+            PaService.IsSlicerACollapsed = false;
+            string msg = await PaService.LoadCaptureFileAsync(FilePath, intoBottomSlicer: false);
+            ToastService.Show(msg);
+        }
+        else if (PacketId.HasValue && PacketId.Value != Guid.Empty && PacketId.Value != _lastLoadedPacketId)
+        {
+            var target = HistoryMgr.GetPacketById(PacketId.Value);
+            if (target != null)
+            {
+                _lastLoadedPacketId = PacketId.Value;
+                PaService.ShowSlicerA = true;
+                PaService.LoadPacketIntoTopSlicer(target);
+            }
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                _leftSplitterHandle = await JS.InvokeAsync<IJSObjectReference>(
+                    "telecommandStudio.initLeftSplitter",
+                    _leftSplitterRef,
+                    _workspaceBodyRef,
+                    360,
+                    260,
+                    580);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void HandleServiceStateChanged()
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OpenProtocolStudio()
+    {
+        _showStudioModal = true;
+    }
+
+    private void OpenProtocolStudioFor(string protocolName)
+    {
+        _showStudioModal = true;
+    }
+
+    private void HandleZoomToTimeRange((double StartMs, double EndMs) span)
+    {
+        _dualSlicer?.ZoomToTimeRange(span.StartMs, span.EndMs);
+    }
+
+    private void HandleBitRangeSelected((int StartBit, int EndBit) range)
+    {
+        _highlightStartBit = range.StartBit;
+        _highlightEndBit = range.EndBit;
+        PaService.SelectedBitIndex = range.StartBit;
+
+        if (PaService.ActiveTopPacket?.Symbols != null)
+        {
+            var syms = PaService.ActiveTopPacket.Symbols
+                .Where(s => s.BitIndex >= range.StartBit && s.BitIndex <= range.EndBit)
+                .ToList();
+            if (syms.Count > 0)
+            {
+                _dualSlicer?.ZoomToTimeRange(syms.Min(s => s.StartTimeMs), syms.Max(s => s.EndTimeMs));
+            }
+        }
+    }
+
+    private void HandlePromoteRegionToStudio(BitHunterCandidateRegion region)
+    {
+        _showStudioModal = true;
+        _studioModal?.OpenWithCandidateRegion(GetActiveProtocolBaseName(), region);
+    }
+
+    private async Task HandleProtocolSaved(ProtocolSignature savedSig)
+    {
+        PaService.RefreshDissection();
+        await PaService.LoadAvailableSignalsAsync();
+        StateHasChanged();
+    }
+
+    private string GetActiveProtocolBaseName()
+    {
+        if (PaService.ActiveDissection != null && !string.IsNullOrWhiteSpace(PaService.ActiveDissection.ProtocolName))
+            return PaService.ActiveDissection.ProtocolName;
+        if (PaService.ActiveTopPacket != null)
+        {
+            var sig = ProtocolDecoderEngine.FindSignature(PaService.ActiveTopPacket.ProtocolName);
+            return sig?.Name ?? PaService.ActiveTopPacket.ProtocolName;
+        }
+        return "AcuRite 606TX";
+    }
+
+    public void Dispose()
+    {
+        PaService.OnStateChanged -= HandleServiceStateChanged;
+        if (_leftSplitterHandle != null)
+        {
+            try
+            {
+                _ = _leftSplitterHandle.InvokeVoidAsync("dispose");
+            }
+            catch
+            {
+            }
+        }
+    }
+}

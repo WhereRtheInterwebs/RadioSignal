@@ -1,0 +1,224 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using RadioSignal.Dsp;
+using RadioSignal.Protocols;
+using RadioSignalUI.Services;
+using Xunit;
+
+namespace RadioSignal.Tests
+{
+    public class PacketAnalyzerTests
+    {
+        [Fact]
+        public void AcuRite606TX_DissectsTemperatureBatteryChannelAndValidLfsrChecksum()
+        {
+            var timings = Timings.GenerateAcurite606RawTimings(0x3E80771DUL).ToArray();
+            var pulses = ProtocolRepository.ConvertTimingsToPulseSymbols(timings);
+
+            var engine = new ProtocolDecoderEngine();
+            var analysis = engine.Analyze(pulses);
+
+            var packet = analysis.DecodedPackets.FirstOrDefault(p =>
+                p.ProtocolName.Contains("AcuRite 606TX", StringComparison.OrdinalIgnoreCase));
+            Assert.NotNull(packet);
+            Assert.Equal("0x3E80771D", packet!.Hex);
+            Assert.Equal(32, packet.BitCount);
+
+            var dissection = PacketDissectorEngine.Dissect(packet);
+            Assert.True(dissection.HasCustomSchema);
+            Assert.True(dissection.HasChecksum);
+            Assert.True(dissection.ChecksumValid);
+            Assert.Equal("0x1D", dissection.ExpectedChecksumHex);
+            Assert.Equal("0x1D", dissection.ActualChecksumHex);
+
+            var sensorId = dissection.Fields.First(f => f.Name == "Sensor ID");
+            var battery = dissection.Fields.First(f => f.Name == "Battery");
+            var channel = dissection.Fields.First(f => f.Name == "Channel");
+            var temp = dissection.Fields.First(f => f.Name == "Temperature");
+
+            Assert.Equal("0x3E (62)", sensorId.FormattedValue);
+            Assert.Equal("OK", battery.FormattedValue);
+            Assert.StartsWith("A", channel.FormattedValue);
+            Assert.Equal(-38.1, temp.NumericValue, 1);
+            Assert.Contains("-38.1 °C", temp.FormattedValue);
+            Assert.Contains("-36.6 °F", temp.FormattedValue);
+        }
+
+        [Fact]
+        public void AcuRite606TX_ReversibleFieldSynthesis_UpdatesTempBatteryChannelAndRecomputesChecksum()
+        {
+            var sig = ProtocolDecoderEngine.FindSignature("AcuRite 606TX");
+            Assert.NotNull(sig);
+
+            string baseBinary = "00111110100000000111011100011101"; // 0x3E80771D
+            var edits = new Dictionary<string, string>
+            {
+                ["Sensor ID"] = "0x3E",
+                ["Battery"] = "LOW",
+                ["Channel"] = "B",
+                ["Temperature"] = "23.5"
+            };
+
+            var (newBinary, newHex, _, timings) = PacketDissectorEngine.PackAndSynthesize(sig!, edits, baseBinary, repeats: 3);
+            Assert.Equal(32, newBinary.Length);
+            Assert.NotEqual("0x3E80771D", newHex);
+            Assert.NotEmpty(timings);
+
+            var pulses = ProtocolRepository.ConvertTimingsToPulseSymbols(timings);
+            var engine = new ProtocolDecoderEngine();
+            var decoded = engine.Analyze(pulses).DecodedPackets
+                .FirstOrDefault(p => p.ProtocolName.Contains("AcuRite 606TX", StringComparison.OrdinalIgnoreCase));
+
+            Assert.NotNull(decoded);
+            Assert.Equal(newHex, decoded!.Hex);
+
+            var dissection = PacketDissectorEngine.Dissect(decoded, sig);
+            Assert.True(dissection.ChecksumValid);
+            Assert.Equal("0x3E", dissection.Fields.First(f => f.Name == "Sensor ID").RawHex);
+            Assert.Equal("LOW", dissection.Fields.First(f => f.Name == "Battery").FormattedValue);
+            Assert.StartsWith("B", dissection.Fields.First(f => f.Name == "Channel").FormattedValue);
+            Assert.Equal(23.5, dissection.Fields.First(f => f.Name == "Temperature").NumericValue, 1);
+        }
+
+        [Fact]
+        public void ProtocolRepository_HotColdVersioning_RetentionPruningPinningRollbackAndGoldenValidation()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "RadioSignal_RepoTest_" + Guid.NewGuid().ToString("N")[..8]);
+            try
+            {
+                var repo = new ProtocolRepository(tempDir)
+                {
+                    MaxUnpinnedVersions = 4
+                };
+
+                var baseSig = ProtocolDecoderEngine.FindSignature("AcuRite 606TX")! with
+                {
+                    Name = "TestSensor 433",
+                    Version = 1,
+                    ToleranceRatio = 0.35
+                };
+
+                // Save v1 (Pinned) and v2..v8 (Unpinned)
+                var v1 = repo.SaveProtocolVersion(baseSig, "Initial v1", pinVersion: true);
+                Assert.Equal(1, v1.Version);
+
+                for (int i = 2; i <= 8; i++)
+                {
+                    repo.SaveProtocolVersion(baseSig with { ToleranceRatio = 0.20 + i * 0.01 }, $"Iter v{i}", pinVersion: false);
+                }
+
+                var history = repo.GetVersionHistory("TestSensor 433");
+                // Should keep v1 (pinned) + last 4 unpinned (v5, v6, v7, v8) = 5 total snapshots
+                Assert.Equal(5, history.Count);
+                Assert.Contains(history, h => h.Version == 1 && h.IsPinned);
+                Assert.Contains(history, h => h.Version == 8);
+                Assert.DoesNotContain(history, h => h.Version == 2);
+
+                // Rollback to v1
+                var rolled = repo.RollbackToVersion("TestSensor 433", 1);
+                Assert.NotNull(rolled);
+                Assert.Equal(9, rolled!.Version);
+                Assert.Equal(0.35, rolled.Signature.ToleranceRatio, 2);
+
+                // Golden Test Vector validation
+                var golden = new List<GoldenTestVector>
+                {
+                    new()
+                    {
+                        Name = "Golden Frame 0x3E80771D",
+                        ExpectedHex = "0x3E80771D",
+                        ExpectedBinary = "00111110100000000111011100011101",
+                        AlternatingTimingsUs = Timings.GenerateAcurite606RawTimings(0x3E80771DUL).ToArray(),
+                        ExpectedFields = new Dictionary<string, string>
+                        {
+                            ["Temperature"] = "-38.1",
+                            ["Battery"] = "OK"
+                        }
+                    }
+                };
+
+                var validCheck = repo.ValidateCandidate(rolled.Signature, golden);
+                Assert.Single(validCheck);
+                Assert.True(validCheck[0].Passed);
+
+                // Break TeShortUs and verify Golden Vector catches the regression
+                var brokenCandidate = rolled.Signature with { TeShortUs = 600 };
+                var brokenCheck = repo.ValidateCandidate(brokenCandidate, golden);
+                Assert.Single(brokenCheck);
+                Assert.False(brokenCheck[0].Passed);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void WaveformComparison_And_BitHunter_IdentifyTimingDriftAndFieldRegions()
+        {
+            var sig = ProtocolDecoderEngine.FindSignature("AcuRite 606TX")!;
+            var engine = new ProtocolDecoderEngine();
+
+            var packets = new List<DecodedPacket>();
+            string[] temps = { "20.0", "21.5", "24.2", "-5.4" };
+
+            foreach (string t in temps)
+            {
+                var (_, _, _, timings) = PacketDissectorEngine.PackAndSynthesize(
+                    sig,
+                    new Dictionary<string, string> { ["Temperature"] = t },
+                    "00111110100000000111011100011101",
+                    repeats: 2);
+                var pulses = ProtocolRepository.ConvertTimingsToPulseSymbols(timings);
+                var pkt = engine.Analyze(pulses).DecodedPackets.First();
+                packets.Add(pkt);
+            }
+
+            // Bit Hunter across the 4 packets should see constant Sensor ID bits (0..7) and changing Temperature/CRC bits
+            var bh = PacketDissectorEngine.AnalyzeBitHunter(packets);
+            Assert.Equal(4, bh.PacketCount);
+            Assert.Equal(32, bh.MaxBitLength);
+            Assert.All(bh.Columns.Take(8), c =>
+                Assert.True(c.Behavior == BitColumnBehavior.ConstantZero || c.Behavior == BitColumnBehavior.ConstantOne));
+            Assert.Contains(bh.Columns.Skip(12), c =>
+                c.Behavior == BitColumnBehavior.Changing || c.Behavior == BitColumnBehavior.HighEntropyChecksum);
+
+            // CompareWaveforms between packet[0] and packet[0] (identical) should be 100% match
+            var selfCompare = PacketDissectorEngine.CompareWaveforms(null, null, packets[0], packets[0]);
+            Assert.Equal(100.0, selfCompare.BitMatchPercentage);
+            Assert.Equal(0.0, selfCompare.MeanAbsTimingDeltaUs, 2);
+
+            // CompareWaveforms between packet[0] and packet[3] should detect mismatched bits
+            var diffCompare = PacketDissectorEngine.CompareWaveforms(null, null, packets[0], packets[3]);
+            Assert.True(diffCompare.BitMatchPercentage < 100.0);
+            Assert.NotEmpty(diffCompare.MismatchedBitIndices);
+        }
+
+        [Fact]
+        public void PacketHistoryManager_GetPacketById_SupportsCrossTabLookup()
+        {
+            var mgr = new PacketHistoryManager();
+            var pkt = new DecodedPacket
+            {
+                Id = Guid.NewGuid(),
+                ProtocolName = "AcuRite 606TX",
+                BitCount = 32,
+                Binary = "00111110100000000111011100011101",
+                Hex = "0x3E80771D",
+                BurstStartTimeMs = 5.0,
+                BurstEndTimeMs = 95.0,
+                RepeatCount = 1
+            };
+
+            mgr.AddOrUpdatePackets(new[] { pkt });
+
+            var found = mgr.GetPacketById(pkt.Id);
+            Assert.NotNull(found);
+            Assert.Equal(pkt.Id, found!.Id);
+            Assert.Equal("0x3E80771D", found.Hex);
+        }
+    }
+}

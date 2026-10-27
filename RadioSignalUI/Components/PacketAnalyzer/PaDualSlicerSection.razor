@@ -1,0 +1,512 @@
+@using System.Globalization
+@using Microsoft.AspNetCore.Components.Forms
+@using RadioSignal.Capture
+@using RadioSignal.Dsp
+@using RadioSignal.Models
+@using RadioSignal.Protocols
+@using RadioSignalUI.Components.Oscilloscope
+@using RadioSignalUI.Services
+@inject PacketAnalyzerService Analyzer
+@inject ToastService ToastService
+@implements IDisposable
+
+@if (Analyzer.ShowSlicerA || Analyzer.ShowSlicerB)
+{
+    <div class="pa-slicer-stack">
+        @if (Analyzer.ShowSlicerA)
+        {
+            <!-- SLICER A (Primary / Top Signal) -->
+            <div class="dso-panel pa-slicer-panel @(Analyzer.IsSlicerACollapsed ? "pa-pane-collapsed" : "")">
+                <div class="dso-section-header pa-slicer-header @(Analyzer.IsSlicerACollapsed ? "mb-0 border-0 pb-0" : "")">
+                    <div class="d-flex align-items-center flex-wrap gap-2">
+                        <span class="pa-slicer-tag pa-tag-top">SLICER A</span>
+                        <span class="dso-section-title">@(TopFrame?.SourceLabel ?? "Primary Signal")</span>
+                        @if (TopFrame != null)
+                        {
+                            <span class="dso-mono d-none d-lg-inline" style="font-size: 0.74rem; color: #94a3b8; text-transform: none;">
+                                SNR: <strong style="color: #38bdf8;">@TopFrame.Slicer.SnrDb dB</strong> |
+                                High: <strong style="color: #ff4d4f;">@TopFrame.Slicer.HighThresholdDb @TopYUnit</strong> |
+                                Low: <strong style="color: #faad14;">@TopFrame.Slicer.LowThresholdDb @TopYUnit</strong>
+                            </span>
+                        }
+                        @if (Analyzer.SelectedField != null && Analyzer.SelectedField.EndTimeMs > Analyzer.SelectedField.StartTimeMs)
+                        {
+                            <span class="pa-field-focus-pill" style="border-color: @Analyzer.SelectedField.Definition.ColorHex; color: @Analyzer.SelectedField.Definition.ColorHex;">
+                                Field: @Analyzer.SelectedField.Name (@Analyzer.SelectedField.StartTimeMs.ToString("F2")&ndash;@Analyzer.SelectedField.EndTimeMs.ToString("F2") ms)
+                                <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-info text-decoration-none" style="font-size: 0.7rem;" @onclick="() => ZoomToSelectedField()">Zoom</button>
+                            </span>
+                        }
+                    </div>
+
+                    <div class="dso-pane-header-actions" style="text-transform: none;">
+                        @if (!Analyzer.IsSlicerACollapsed)
+                        {
+                            <label class="me-2" style="font-size: 0.76rem; color: #cbd5e1; cursor: pointer;">
+                                <InputCheckbox @bind-Value="_showTopDigital" /> Digital Slicer
+                            </label>
+                            <label class="me-2" style="font-size: 0.76rem; color: #34d399; cursor: pointer;">
+                                <InputCheckbox @bind-Value="_showBitAnnotations" /> Decoded Bits
+                            </label>
+                            <button class="btn btn-sm @(!_showFullCapture && Math.Abs(Analyzer.TopSettings.ZoomWindowMs - 30) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
+                            <button class="btn btn-sm @(!_showFullCapture && Math.Abs(Analyzer.TopSettings.ZoomWindowMs - 60) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="() => SetZoomWindow(60)">60 ms</button>
+                            <button class="btn btn-sm @(!_showFullCapture && Math.Abs(Analyzer.TopSettings.ZoomWindowMs - 150) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="() => SetZoomWindow(150)">150 ms</button>
+                            <button class="btn btn-sm @(_showFullCapture ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="SetFullCapture">
+                                Full (@(TopFrame?.CaptureDurationMs ?? 0) ms)
+                            </button>
+                        }
+
+                        <button type="button"
+                                class="dso-pane-chevron-btn ms-1"
+                                @onclick="ToggleCollapseA"
+                                title="@(Analyzer.IsSlicerACollapsed ? "Expand Slicer A" : "Collapse Slicer A")">
+                            @(Analyzer.IsSlicerACollapsed ? "▼" : "▲")
+                        </button>
+                        <button type="button"
+                                class="dso-pane-chevron-btn pa-close-pane-btn"
+                                @onclick="CloseSlicerA"
+                                title="Close Slicer A (if Slicer B is open, B moves into A)">
+                            ✕
+                        </button>
+                    </div>
+                </div>
+
+                @if (!Analyzer.IsSlicerACollapsed)
+                {
+                    <SignalChart @ref="_topChartRef"
+                                 SignalData="@GetTopEnvelope()"
+                                 SecondaryData="@(_showTopDigital ? (_showFullCapture ? TopFrame?.Slicer.FullDigitalSlicerTrace : TopFrame?.Slicer.DigitalSlicerTrace) : null)"
+                                 SecondaryTitle="Slicer A Logic"
+                                 Pulses="@(TopFrame?.Slicer.Pulses)"
+                                 DecodedSymbols="@(TopFrame?.Analysis.AllSymbols)"
+                                 DecodedPacketSpans="@(TopFrame?.Analysis.PacketSpans)"
+                                 ShowProtocolAnnotations="@_showBitAnnotations"
+                                 EnableDecoderTools="true"
+                                 NominalTeUs="@(TopFrame?.Analysis.ShortPulseMeanUs ?? 0)"
+                                 NominalBitPeriodUs="@((TopFrame != null && TopFrame.Analysis.ShortPulseMeanUs > 0 && TopFrame.Analysis.LongPulseMeanUs > 0) ? (TopFrame.Analysis.ShortPulseMeanUs + TopFrame.Analysis.LongPulseMeanUs) : 0)"
+                                 OnTriggerLevelsChanged="HandleTopTriggerDragged"
+                                 Title="@($"Slicer A — {(TopIsFm ? "FM Deviation (kHz)" : "RF Envelope (dB)")}")"
+                                 HeightPx="@(Analyzer.ShowSlicerB ? 195 : 235)"
+                                 MinY="@TopMinY"
+                                 MaxY="@TopMaxY"
+                                 YUnit="@TopYUnit"
+                                 ShowTriggerLines="true"
+                                 Trigger="@(TopFrame?.Slicer.HighThresholdDb ?? 35)"
+                                 LowTrigger="@(TopFrame?.Slicer.LowThresholdDb)"
+                                 PrimaryColor="@(TopIsFm ? "#a855f7" : "#0ea5e9")"
+                                 PrimaryFill="@(TopIsFm ? "rgba(168, 85, 247, 0.12)" : "rgba(14, 165, 233, 0.15)")" />
+                }
+            </div>
+        }
+
+        @if (Analyzer.ShowSlicerB)
+        {
+            <!-- COMPARISON & ALIGNMENT DIFF BAR -->
+            <div class="pa-diff-strip">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                    <span class="pa-diff-badge">SLICER DIFF</span>
+                    @if (Analyzer.ComparisonResult != null && Analyzer.ComparisonResult.ComparedBitCount > 0)
+                    {
+                        var cmp = Analyzer.ComparisonResult;
+                        <span class="pa-metric-pill @(cmp.MismatchedBitIndices.Count == 0 ? "pa-pill-ok" : "pa-pill-warn")">
+                            Bits: <strong>@cmp.MatchingBitCount / @cmp.ComparedBitCount (@cmp.BitMatchPercentage%)</strong>
+                            @if (cmp.MismatchedBitIndices.Count > 0)
+                            {
+                                <span> [Diff @@ bit @(string.Join(", ", cmp.MismatchedBitIndices.Take(6)))@(cmp.MismatchedBitIndices.Count > 6 ? "..." : "")]</span>
+                            }
+                        </span>
+                        <span class="pa-metric-pill">
+                            Mean Δt: <strong>@cmp.MeanAbsTimingDeltaUs µs</strong> |
+                            Max Δt: <strong>@cmp.MaxAbsTimingDeltaUs µs</strong> |
+                            RMS: <strong>@cmp.RmsTimingDeltaUs µs</strong>
+                        </span>
+                    }
+                    else
+                    {
+                        <span class="text-secondary" style="font-size: 0.75rem;">
+                            Load a signal into Slicer B from the Signal Library or click <strong>Synthesize &amp; Compare</strong> in the Dissector below.
+                        </span>
+                    }
+                </div>
+
+                <div class="d-flex align-items-center flex-wrap gap-2 ms-auto">
+                    <label class="d-flex align-items-center gap-1 m-0" style="font-size: 0.74rem; color: #cbd5e1; cursor: pointer;" title="Sync X-axis zoom range from Slicer A to Slicer B">
+                        <InputCheckbox @bind-Value="Analyzer.LockSlicerZoom" />
+                        <span>Sync Zoom</span>
+                    </label>
+                    <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.72rem;" @onclick="AutoAlignBottomToTop" title="Align Slicer B burst start time with Slicer A burst start time">
+                        Auto-Align SYNC (@(Analyzer.ComparisonResult?.SuggestedAlignOffsetMs.ToString("+0.00;-0.00;0.00") ?? "0.00") ms)
+                    </button>
+                    <div class="d-flex align-items-center gap-1" style="font-size: 0.74rem; color: #94a3b8;">
+                        <span>Shift B:</span>
+                        <div class="dso-input-box" style="width: 82px; height: 24px;">
+                            <input type="number" step="0.2" class="dso-bare-input"
+                                   @bind="Analyzer.BottomTimeShiftMs"
+                                   @bind:event="oninput" />
+                            <span class="dso-unit-tag">ms</span>
+                        </div>
+                        <button type="button" class="dso-pane-chevron-btn" @onclick="() => Analyzer.BottomTimeShiftMs = 0" title="Reset shift to 0 ms">0</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- SLICER B (Comparison / Synthesized Signal) -->
+            <div class="dso-panel pa-slicer-panel pa-slicer-bottom @(Analyzer.IsSlicerBCollapsed ? "pa-pane-collapsed" : "")">
+                <div class="dso-section-header pa-slicer-header @(Analyzer.IsSlicerBCollapsed ? "mb-0 border-0 pb-0" : "")">
+                    <div class="d-flex align-items-center flex-wrap gap-2">
+                        <span class="pa-slicer-tag pa-tag-bottom">SLICER B</span>
+                        <span class="dso-section-title">@(BottomFrame?.SourceLabel ?? "Comparison / Synthesized Signal")</span>
+                        @if (BottomFrame != null)
+                        {
+                            <span class="dso-mono d-none d-lg-inline" style="font-size: 0.74rem; color: #94a3b8; text-transform: none;">
+                                SNR: <strong style="color: #34d399;">@BottomFrame.Slicer.SnrDb dB</strong> |
+                                High: <strong style="color: #ff4d4f;">@BottomFrame.Slicer.HighThresholdDb @BottomYUnit</strong> |
+                                Low: <strong style="color: #faad14;">@BottomFrame.Slicer.LowThresholdDb @BottomYUnit</strong>
+                            </span>
+                        }
+                    </div>
+
+                    <div class="dso-pane-header-actions d-flex align-items-center flex-wrap gap-2" style="text-transform: none;">
+                        @if (!Analyzer.IsSlicerBCollapsed)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-success py-0" style="font-size: 0.72rem;" @onclick="SynthesizeCurrentIntoBottom" title="Synthesize current packet & field edits into Slicer B">
+                                ⚡ Synthesize Current
+                            </button>
+
+                            <label class="ms-1" style="font-size: 0.75rem; color: #cbd5e1; cursor: pointer;">
+                                <InputCheckbox @bind-Value="_showBottomDigital" /> Digital Slicer
+                            </label>
+                        }
+
+                        <button type="button"
+                                class="dso-pane-chevron-btn ms-1"
+                                @onclick="ToggleCollapseB"
+                                title="@(Analyzer.IsSlicerBCollapsed ? "Expand Slicer B" : "Collapse Slicer B")">
+                            @(Analyzer.IsSlicerBCollapsed ? "▼" : "▲")
+                        </button>
+                        <button type="button"
+                                class="dso-pane-chevron-btn pa-close-pane-btn"
+                                @onclick="CloseSlicerB"
+                                title="Close Slicer B">
+                            ✕
+                        </button>
+                    </div>
+                </div>
+
+                @if (!Analyzer.IsSlicerBCollapsed)
+                {
+                    <SignalChart @ref="_bottomChartRef"
+                                 SignalData="@Analyzer.GetShiftedBottomEnvelope(_showFullCapture)"
+                                 SecondaryData="@Analyzer.GetShiftedBottomDigitalTrace(_showFullCapture, _showBottomDigital)"
+                                 SecondaryTitle="Slicer B Logic"
+                                 Pulses="@(BottomFrame?.Slicer.Pulses)"
+                                 DecodedSymbols="@Analyzer.GetShiftedBottomSymbols()"
+                                 DecodedPacketSpans="@Analyzer.GetShiftedBottomPacketSpans()"
+                                 ShowProtocolAnnotations="@_showBitAnnotations"
+                                 EnableDecoderTools="true"
+                                 NominalTeUs="@(BottomFrame?.Analysis.ShortPulseMeanUs ?? 0)"
+                                 NominalBitPeriodUs="@((BottomFrame != null && BottomFrame.Analysis.ShortPulseMeanUs > 0 && BottomFrame.Analysis.LongPulseMeanUs > 0) ? (BottomFrame.Analysis.ShortPulseMeanUs + BottomFrame.Analysis.LongPulseMeanUs) : 0)"
+                                 OnTriggerLevelsChanged="HandleBottomTriggerDragged"
+                                 Title="@($"Slicer B — {(BottomIsFm ? "FM Deviation (kHz)" : "RF Envelope (dB)")}")"
+                                 HeightPx="195"
+                                 MinY="@BottomMinY"
+                                 MaxY="@BottomMaxY"
+                                 YUnit="@BottomYUnit"
+                                 ShowTriggerLines="true"
+                                 Trigger="@(BottomFrame?.Slicer.HighThresholdDb ?? 35)"
+                                 LowTrigger="@(BottomFrame?.Slicer.LowThresholdDb)"
+                                 PrimaryColor="#10b981"
+                                 PrimaryFill="rgba(16, 185, 129, 0.14)" />
+                }
+            </div>
+        }
+    </div>
+}
+
+<style>
+    .pa-slicer-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    .pa-slicer-panel.pa-pane-collapsed {
+        padding: 0.45rem 0.75rem;
+        background: #111823;
+        border-color: #1e293b;
+    }
+
+    .pa-slicer-tag {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.12rem 0.45rem;
+        border-radius: 4px;
+        font-size: 0.68rem;
+        font-weight: 800;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        letter-spacing: 0.05em;
+    }
+
+    .pa-tag-top {
+        background: rgba(14, 165, 233, 0.2);
+        color: #38bdf8;
+        border: 1px solid rgba(56, 189, 248, 0.45);
+    }
+
+    .pa-tag-bottom {
+        background: rgba(16, 185, 129, 0.2);
+        color: #34d399;
+        border: 1px solid rgba(52, 211, 153, 0.45);
+    }
+
+    .pa-close-pane-btn:hover {
+        color: #f87171 !important;
+        border-color: #ef4444 !important;
+        background: rgba(239, 68, 68, 0.16) !important;
+        box-shadow: 0 0 8px rgba(239, 68, 68, 0.25) !important;
+    }
+
+    .pa-diff-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid #334155;
+        border-radius: 6px;
+        padding: 0.35rem 0.65rem;
+    }
+
+    .pa-diff-badge {
+        font-size: 0.66rem;
+        font-weight: 800;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        padding: 0.1rem 0.4rem;
+        border-radius: 4px;
+        background: rgba(245, 158, 11, 0.18);
+        color: #fbbf24;
+        border: 1px solid rgba(245, 158, 11, 0.4);
+    }
+
+    .pa-metric-pill {
+        font-size: 0.73rem;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        padding: 0.12rem 0.45rem;
+        border-radius: 4px;
+        background: #090d14;
+        border: 1px solid #293548;
+        color: #cbd5e1;
+    }
+
+    .pa-pill-ok {
+        border-color: rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+    }
+
+    .pa-pill-warn {
+        border-color: rgba(245, 158, 11, 0.5);
+        color: #fcd34d;
+    }
+
+    .pa-field-focus-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
+        border: 1px solid #38bdf8;
+        background: rgba(15, 23, 42, 0.85);
+        font-size: 0.72rem;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
+        text-transform: none;
+    }
+</style>
+
+@code {
+    [Parameter]
+    public EventCallback OnStateUpdated { get; set; }
+
+    private SignalChart? _topChartRef;
+    private SignalChart? _bottomChartRef;
+
+    private bool _showTopDigital = true;
+    private bool _showBottomDigital = true;
+    private bool _showBitAnnotations = true;
+    private bool _showFullCapture = false;
+
+    private DsoFrameResult? _lastTopFrame;
+    private DsoFrameResult? _lastBottomFrame;
+
+    protected override void OnInitialized()
+    {
+        _lastTopFrame = Analyzer.TopFrame;
+        _lastBottomFrame = Analyzer.BottomFrame;
+        Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
+    }
+
+    private void HandleAnalyzerStateChanged()
+    {
+        InvokeAsync(() =>
+        {
+            if (!ReferenceEquals(_lastTopFrame, Analyzer.TopFrame))
+            {
+                _lastTopFrame = Analyzer.TopFrame;
+                _topChartRef?.ResetZoom();
+            }
+
+            if (!ReferenceEquals(_lastBottomFrame, Analyzer.BottomFrame))
+            {
+                _lastBottomFrame = Analyzer.BottomFrame;
+                _bottomChartRef?.ResetZoom();
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        Analyzer.OnStateChanged -= HandleAnalyzerStateChanged;
+    }
+
+    private DsoFrameResult? TopFrame => Analyzer.TopFrame;
+    private DsoFrameResult? BottomFrame => Analyzer.BottomFrame;
+
+    private bool TopIsFm => TopFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
+    private string TopYUnit => TopIsFm ? "kHz" : "dB";
+    private int TopFmSpan => Math.Max(40, (int)Math.Ceiling((TopFrame?.Slicer.FskDeviationKHz ?? 0) * 2.2 / 10.0) * 10);
+    private int TopMinY => TopIsFm ? -TopFmSpan : 0;
+    private int TopMaxY => TopIsFm ? TopFmSpan : 70;
+
+    private bool BottomIsFm => BottomFrame?.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
+    private string BottomYUnit => BottomIsFm ? "kHz" : "dB";
+    private int BottomFmSpan => Math.Max(40, (int)Math.Ceiling((BottomFrame?.Slicer.FskDeviationKHz ?? 0) * 2.2 / 10.0) * 10);
+    private int BottomMinY => BottomIsFm ? -BottomFmSpan : 0;
+    private int BottomMaxY => BottomIsFm ? BottomFmSpan : 70;
+
+    private ChartData[] GetTopEnvelope()
+    {
+        if (TopFrame == null)
+            return Array.Empty<ChartData>();
+
+        return _showFullCapture
+            ? TopFrame.Slicer.FullCaptureEnvelope
+            : TopFrame.Slicer.BurstWindowEnvelope;
+    }
+
+    private void ToggleCollapseA()
+    {
+        Analyzer.IsSlicerACollapsed = !Analyzer.IsSlicerACollapsed;
+    }
+
+    private void ToggleCollapseB()
+    {
+        Analyzer.IsSlicerBCollapsed = !Analyzer.IsSlicerBCollapsed;
+    }
+
+    private async Task CloseSlicerA()
+    {
+        Analyzer.CloseSlicerA();
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private async Task CloseSlicerB()
+    {
+        Analyzer.CloseSlicerB();
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    public void ZoomToTimeRange(double startMs, double endMs)
+    {
+        if (endMs <= startMs) return;
+        double pad = Math.Max(0.8, (endMs - startMs) * 0.35);
+        double minX = Math.Max(0, startMs - pad);
+        double maxX = endMs + pad;
+
+        _topChartRef?.SetXRange(minX, maxX);
+        if (Analyzer.ShowSlicerB && Analyzer.LockSlicerZoom)
+        {
+            _bottomChartRef?.SetXRange(minX, maxX);
+        }
+        StateHasChanged();
+    }
+
+    public void ZoomToSelectedField()
+    {
+        if (Analyzer.SelectedField != null && Analyzer.SelectedField.EndTimeMs > Analyzer.SelectedField.StartTimeMs)
+        {
+            ZoomToTimeRange(Analyzer.SelectedField.StartTimeMs, Analyzer.SelectedField.EndTimeMs);
+        }
+    }
+
+    private async Task SetZoomWindow(double ms)
+    {
+        _showFullCapture = false;
+        Analyzer.TopSettings.ZoomWindowMs = ms;
+        Analyzer.ReprocessTopSlicer();
+        _topChartRef?.ResetZoom();
+
+        if (Analyzer.ShowSlicerB && Analyzer.LockSlicerZoom)
+        {
+            Analyzer.BottomSettings.ZoomWindowMs = ms;
+            Analyzer.ReprocessBottomSlicer();
+            _bottomChartRef?.ResetZoom();
+        }
+
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private void SetFullCapture()
+    {
+        _showFullCapture = true;
+        _topChartRef?.ResetZoom();
+        _bottomChartRef?.ResetZoom();
+    }
+
+    private async Task HandleTopTriggerDragged((double HighTriggerDb, double HysteresisDb) levels)
+    {
+        Analyzer.TopSettings.UseManualTrigger = true;
+        Analyzer.TopSettings.ManualTriggerDb = TopIsFm
+            ? Math.Clamp(levels.HighTriggerDb, -200.0, 200.0)
+            : Math.Clamp(levels.HighTriggerDb, 0.0, 100.0);
+        Analyzer.TopSettings.HysteresisDb = Math.Clamp(levels.HysteresisDb, 0.5, TopIsFm ? 50.0 : 20.0);
+        Analyzer.ReprocessTopSlicer();
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private async Task HandleBottomTriggerDragged((double HighTriggerDb, double HysteresisDb) levels)
+    {
+        Analyzer.BottomSettings.UseManualTrigger = true;
+        Analyzer.BottomSettings.ManualTriggerDb = BottomIsFm
+            ? Math.Clamp(levels.HighTriggerDb, -200.0, 200.0)
+            : Math.Clamp(levels.HighTriggerDb, 0.0, 100.0);
+        Analyzer.BottomSettings.HysteresisDb = Math.Clamp(levels.HysteresisDb, 0.5, BottomIsFm ? 50.0 : 20.0);
+        Analyzer.ReprocessBottomSlicer();
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private void AutoAlignBottomToTop()
+    {
+        Analyzer.UpdateComparison(applyAutoAlign: true);
+        if (Analyzer.LockSlicerZoom && _topChartRef != null && _bottomChartRef != null)
+        {
+            var range = _topChartRef.GetVisibleXRange();
+            if (range.MaxX > range.MinX)
+            {
+                _bottomChartRef.SetXRange(range.MinX, range.MaxX);
+            }
+        }
+    }
+
+    private async Task SynthesizeCurrentIntoBottom()
+    {
+        var (_, _, msg) = Analyzer.SynthesizeEditsToBottomSlicer();
+        ToastService.Show(msg);
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+}

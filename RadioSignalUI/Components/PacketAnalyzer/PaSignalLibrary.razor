@@ -1,0 +1,391 @@
+@using System.Globalization
+@using System.IO
+@using RadioSignal.Capture
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject PacketAnalyzerService Analyzer
+@inject ToastService ToastService
+@implements IDisposable
+
+<div class="pa-library-panel">
+    <div class="pa-library-header">
+        <div class="d-flex align-items-center gap-2">
+            <i class="bi bi-folder2-open text-info"></i>
+            <span class="pa-library-title">Signal Library</span>
+            <span class="badge bg-dark border border-secondary text-info">@FilteredSignals.Count</span>
+        </div>
+        <button type="button"
+                class="dso-pane-chevron-btn"
+                title="Refresh saved captures and protocol presets"
+                @onclick="RefreshSignalsAsync">
+            ↻
+        </button>
+    </div>
+
+    <!-- Search Filter -->
+    <div class="pa-search-bar mb-2">
+        <i class="bi bi-search text-muted"></i>
+        <input type="text" class="dso-input pa-search-input"
+               placeholder="Filter captures or protocols..."
+               @bind="_searchQuery" @bind:event="oninput" />
+    </div>
+
+    <!-- Main Category Tabs -->
+    <div class="pa-category-tabs mb-2">
+        <button type="button" class="pa-tab-btn @(_selectedTab == "all" ? "active" : "")" @onclick='() => SetMainTab("all")'>All</button>
+        <button type="button" class="pa-tab-btn @(_selectedTab == "captures" ? "active" : "")" @onclick='() => SetMainTab("captures")'>Files (.sub/.cs8)</button>
+        <button type="button" class="pa-tab-btn @(_selectedTab == "protocols" ? "active" : "")" @onclick='() => SetMainTab("protocols")'>Protocols</button>
+    </div>
+
+    <!-- Branching Sub-filter for Files -->
+    @if (_selectedTab == "captures")
+    {
+        <div class="pa-subfilter-tabs mb-2">
+            <button type="button" class="pa-subfilter-btn @(_fileSubFilter == "all" ? "active" : "")" @onclick='() => _fileSubFilter = "all"'>All Files</button>
+            <button type="button" class="pa-subfilter-btn @(_fileSubFilter == "sub" ? "active" : "")" @onclick='() => _fileSubFilter = "sub"'>.sub (Flipper)</button>
+            <button type="button" class="pa-subfilter-btn @(_fileSubFilter == "cs8" ? "active" : "")" @onclick='() => _fileSubFilter = "cs8"'>.cs8 (Raw IQ)</button>
+        </div>
+    }
+
+    <!-- Branching Sub-filter for Protocols -->
+    @if (_selectedTab == "protocols")
+    {
+        <div class="pa-subfilter-tabs mb-2">
+            <button type="button" class="pa-subfilter-btn @(_protocolSubFilter == "all" ? "active" : "")" @onclick='() => _protocolSubFilter = "all"'>All</button>
+            @foreach (var proto in AvailableProtocolNames)
+            {
+                <button type="button" class="pa-subfilter-btn @(_protocolSubFilter == proto ? "active" : "")" @onclick="() => _protocolSubFilter = proto">@proto</button>
+            }
+        </div>
+    }
+
+    <!-- Column Legend Bar -->
+    <div class="pa-lib-action-legend mb-1">
+        <span>Signal / Capture</span>
+        <span class="ms-auto">Dissect · Slicer A · Slicer B · Bit Hunter</span>
+    </div>
+
+    <!-- Scrollable Signal List -->
+    <div class="pa-library-scroll">
+        @if (FilteredSignals.Count == 0)
+        {
+            <div class="pa-empty-message">No matching signals found.</div>
+        }
+        else
+        {
+            bool bothSlicersHidden = !Analyzer.ShowSlicerA && !Analyzer.ShowSlicerB;
+
+            @foreach (var sig in FilteredSignals)
+            {
+                bool isActiveDissect = IsActiveInDissector(sig);
+                <div class="pa-signal-item @(isActiveDissect ? "pa-signal-active" : "")">
+                    <div class="pa-signal-top">
+                        <span class="pa-sig-badge @(sig.FileFormat == "sub" ? "pa-fmt-sub" : sig.FileFormat == "cs8" ? "pa-fmt-cs8" : "pa-fmt-proto")">
+                            @(sig.FileFormat == "sub" ? ".sub" : sig.FileFormat == "cs8" ? ".cs8" : "PROTO")
+                        </span>
+                        <span class="pa-sig-badge @(sig.IsFsk ? "pa-badge-fsk" : "pa-badge-ook")">
+                            @(sig.IsFsk ? "2-FSK" : "OOK")
+                        </span>
+
+                        @if (sig.FrequencyMHz.HasValue && sig.FrequencyMHz.Value > 0)
+                        {
+                            <span class="pa-sig-freq font-monospace">
+                                @(sig.FrequencyMHz.Value.ToString("F2")) MHz
+                            </span>
+                        }
+
+                        <!-- Action Buttons: Dissect, Inspect A, Inspect B, Bit Hunter -->
+                        <div class="pa-sig-actions ms-auto">
+                            <!-- 1. Load into Dissector Tree & Bit Matrix -->
+                            <button type="button"
+                                    class="pa-sig-btn pa-btn-dissect"
+                                    @onclick:stopPropagation="true"
+                                    @onclick="() => HandleDissectAsync(sig)"
+                                    title="Load into Protocol Dissection Tree & Bit Matrix">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                                </svg>
+                            </button>
+
+                            <!-- 2. Inspect A (Magnifying glass + A) -> Slicer A -->
+                            <button type="button"
+                                    class="pa-sig-btn pa-btn-slicer-a"
+                                    @onclick:stopPropagation="true"
+                                    @onclick="() => HandleInspectAAsync(sig)"
+                                    title="Inspect in Logic Slicer A (Top)">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                                    <circle cx="11" cy="11" r="7" />
+                                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                </svg>
+                                <span>A</span>
+                            </button>
+
+                            <!-- 3. Inspect B (Magnifying glass + B) -> Slicer B (Disabled when both slicers are hidden) -->
+                            <button type="button"
+                                    class="pa-sig-btn pa-btn-slicer-b"
+                                    disabled="@bothSlicersHidden"
+                                    @onclick:stopPropagation="true"
+                                    @onclick="() => HandleInspectBAsync(sig)"
+                                    title="@(bothSlicersHidden ? "Open Slicer A first before loading into Slicer B" : "Inspect in Logic Slicer B (Bottom Comparison)")">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                                    <circle cx="11" cy="11" r="7" />
+                                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                </svg>
+                                <span>B</span>
+                            </button>
+
+                            <!-- 4. Bit Hunter Icon -> Show Bit Hunter & Add Signal -->
+                            <button type="button"
+                                    class="pa-sig-btn pa-btn-bithunter"
+                                    @onclick:stopPropagation="true"
+                                    @onclick="() => HandleAddToBitHunterAsync(sig)"
+                                    title="Add to Bit Hunter multi-packet differential analyzer">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 20V10M18 20V4M6 20v-6" />
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Filename or Preset Title -->
+                    <div class="pa-signal-main-row" @onclick:stopPropagation="true">
+                        @if (_renamingPath == sig.FilePath && !string.IsNullOrEmpty(sig.FilePath))
+                        {
+                            bool isCollision = IsRenameCollision(sig.FilePath, _renameValue);
+                            <input type="text"
+                                   class="dso-input font-monospace pa-rename-input @(isCollision ? "pa-input-error" : "")"
+                                   @bind="_renameValue"
+                                   @bind:event="oninput"
+                                   @onkeydown="OnRenameKeyDown"
+                                   @onblur="CommitRenameAsync"
+                                   @ref="_renameInput"
+                                   title="@(isCollision ? "A file with this name already exists" : "")" />
+                        }
+                        else if (!string.IsNullOrEmpty(sig.FilePath))
+                        {
+                            <strong class="pa-sig-name text-truncate pa-sig-name-clickable"
+                                    title="Click to rename: @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)"
+                                    @onclick="() => BeginRename(sig)">
+                                @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)
+                            </strong>
+                        }
+                        else
+                        {
+                            <strong class="pa-sig-name text-truncate"
+                                    title="@sig.Title">
+                                @(string.IsNullOrEmpty(sig.SourceFileName) ? sig.Title : sig.SourceFileName)
+                            </strong>
+                        }
+                    </div>
+
+                    <!-- Protocol & Hex Subtitle -->
+                    <div class="pa-signal-bottom">
+                        <span class="pa-sig-meta font-monospace text-truncate">@(sig.ProtocolName ?? "Raw Capture")</span>
+                        @if (sig.PayloadCode.HasValue)
+                        {
+                            <span class="pa-sig-code font-monospace ms-auto">0x@(sig.PayloadCode.Value.ToString("X"))</span>
+                        }
+                    </div>
+                </div>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnSignalLoaded { get; set; }
+
+    private string _searchQuery = string.Empty;
+    private string _selectedTab = "all";
+    private string _fileSubFilter = "all";
+    private string _protocolSubFilter = "all";
+
+    private string? _renamingPath;
+    private string _renameValue = string.Empty;
+    private ElementReference _renameInput;
+    private bool _focusRenameInput;
+
+    protected override void OnInitialized()
+    {
+        Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
+    }
+
+    private void HandleAnalyzerStateChanged() => InvokeAsync(StateHasChanged);
+
+    private IEnumerable<string> AvailableProtocolNames => Analyzer.AvailableSignals
+        .Where(s => s.FileFormat == "proto" && !string.IsNullOrEmpty(s.ProtocolName))
+        .Select(s => s.ProtocolName!)
+        .Distinct()
+        .OrderBy(p => p);
+
+    private List<DragTransferPayload> FilteredSignals => Analyzer.AvailableSignals
+        .Where(s =>
+        {
+            if (_selectedTab == "captures")
+            {
+                if (string.IsNullOrEmpty(s.FilePath)) return false;
+                if (_fileSubFilter == "sub" && s.FileFormat != "sub") return false;
+                if (_fileSubFilter == "cs8" && s.FileFormat != "cs8") return false;
+            }
+            else if (_selectedTab == "protocols")
+            {
+                if (!string.IsNullOrEmpty(s.FilePath)) return false;
+                if (_protocolSubFilter != "all" && !string.Equals(s.ProtocolName, _protocolSubFilter, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(_searchQuery)) return true;
+            string q = _searchQuery.Trim();
+            return (s.Title != null && s.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.SourceFileName != null && s.SourceFileName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.ProtocolName != null && s.ProtocolName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.PayloadCode.HasValue && s.PayloadCode.Value.ToString("X").Contains(q, StringComparison.OrdinalIgnoreCase));
+        })
+        .ToList();
+
+    private bool IsActiveInDissector(DragTransferPayload sig)
+    {
+        var active = Analyzer.ActiveTopPacket;
+        if (active == null) return false;
+        if (sig.PayloadCode.HasValue && active.Hex.Equals($"0x{sig.PayloadCode.Value:X}", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(sig.SourceFileName) &&
+            Analyzer.TopFrame?.SourceLabel != null &&
+            Analyzer.TopFrame.SourceLabel.Contains(sig.SourceFileName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private void SetMainTab(string tab)
+    {
+        _selectedTab = tab;
+        if (tab == "captures") _fileSubFilter = "all";
+        if (tab == "protocols") _protocolSubFilter = "all";
+    }
+
+    private async Task RefreshSignalsAsync()
+    {
+        await Analyzer.LoadAvailableSignalsAsync();
+        ToastService.Show("Signal Library refreshed.");
+    }
+
+    private async Task HandleDissectAsync(DragTransferPayload sig)
+    {
+        string msg = await Analyzer.DissectSignalAsync(sig);
+        ToastService.Show(msg);
+        if (OnSignalLoaded.HasDelegate)
+            await OnSignalLoaded.InvokeAsync();
+    }
+
+    private async Task HandleInspectAAsync(DragTransferPayload sig)
+    {
+        string msg = await Analyzer.InspectSignalInSlicerAAsync(sig);
+        ToastService.Show(msg);
+        if (OnSignalLoaded.HasDelegate)
+            await OnSignalLoaded.InvokeAsync();
+    }
+
+    private async Task HandleInspectBAsync(DragTransferPayload sig)
+    {
+        if (!Analyzer.ShowSlicerA && !Analyzer.ShowSlicerB)
+            return;
+        string msg = await Analyzer.InspectSignalInSlicerBAsync(sig);
+        ToastService.Show(msg);
+        if (OnSignalLoaded.HasDelegate)
+            await OnSignalLoaded.InvokeAsync();
+    }
+
+    private async Task HandleAddToBitHunterAsync(DragTransferPayload sig)
+    {
+        string msg = await Analyzer.AddSignalToBitHunterAsync(sig);
+        ToastService.Show(msg);
+        if (OnSignalLoaded.HasDelegate)
+            await OnSignalLoaded.InvokeAsync();
+    }
+
+    private bool IsRenameCollision(string? filePath, string? newName)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(newName))
+            return false;
+
+        string trimmed = newName.Trim();
+        if (trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return true;
+
+        string oldExt = Path.GetExtension(filePath);
+        string newExt = Path.GetExtension(trimmed);
+        if (!string.Equals(newExt, oldExt, StringComparison.OrdinalIgnoreCase))
+            trimmed += oldExt;
+
+        string dir = Path.GetDirectoryName(filePath) ?? CaptureManager.DefaultCaptureDirectory;
+        string target = Path.Combine(dir, trimmed);
+
+        if (string.Equals(target, filePath, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return File.Exists(target);
+    }
+
+    private void BeginRename(DragTransferPayload sig)
+    {
+        if (string.IsNullOrEmpty(sig.FilePath)) return;
+        _renamingPath = sig.FilePath;
+        string name = !string.IsNullOrEmpty(sig.SourceFileName) ? sig.SourceFileName : sig.Title;
+        _renameValue = Path.GetFileNameWithoutExtension(name);
+        _focusRenameInput = true;
+    }
+
+    private async Task OnRenameKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await CommitRenameAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            _renamingPath = null;
+        }
+    }
+
+    private async Task CommitRenameAsync()
+    {
+        string? path = _renamingPath;
+        if (path == null) return;
+        _renamingPath = null;
+
+        string newName = _renameValue?.Trim() ?? string.Empty;
+        string oldBase = Path.GetFileNameWithoutExtension(path);
+        if (newName.Length == 0 || string.Equals(newName, oldBase, StringComparison.Ordinal) || string.Equals(newName, Path.GetFileName(path), StringComparison.Ordinal))
+            return;
+
+        if (IsRenameCollision(path, newName))
+        {
+            ToastService.Show($"A file named '{newName}' already exists.");
+            return;
+        }
+
+        if (!CaptureManager.TryRenameCapture(path, newName, out string newPath, out string error))
+        {
+            ToastService.Show($"Rename failed: {error}");
+            return;
+        }
+
+        Analyzer.NotifyFileRenamed(path, newPath);
+        await Analyzer.LoadAvailableSignalsAsync();
+        ToastService.Show($"Renamed to {Path.GetFileName(newPath)}");
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusRenameInput && _renamingPath != null)
+        {
+            _focusRenameInput = false;
+            try { await _renameInput.FocusAsync(); } catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        Analyzer.OnStateChanged -= HandleAnalyzerStateChanged;
+    }
+}
