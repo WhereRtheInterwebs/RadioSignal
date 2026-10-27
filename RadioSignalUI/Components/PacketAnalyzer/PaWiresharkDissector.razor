@@ -43,6 +43,12 @@ else
                             title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
                         ⚡ Synthesize &amp; Compare
                     </button>
+                    <button type="button"
+                            class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                            @onclick="CloseDissector"
+                            title="Close Packet Dissector">
+                        ✕
+                    </button>
                 </div>
             </div>
 
@@ -782,5 +788,10 @@ else
         ToastService.Show(msg);
         if (OnSynthesizedToBottom.HasDelegate)
             await OnSynthesizedToBottom.InvokeAsync();
+    }
+
+    private void CloseDissector()
+    {
+        Analyzer.CloseDissector();
     }
 }

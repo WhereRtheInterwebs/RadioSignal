@@ -220,5 +220,63 @@ namespace RadioSignal.Tests
             Assert.Equal(pkt.Id, found!.Id);
             Assert.Equal("0x3E80771D", found.Hex);
         }
+
+        [Fact]
+        public async Task SignalLibrary_ButtonsReflectActiveSectionsAndSyncOnPaneCloseOrBitHunterRemoval()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+            await svc.LoadAvailableSignalsAsync();
+            svc.EnsureInitialized();
+
+            var acuriteCold = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
+            Assert.NotNull(acuriteCold);
+
+            var acuriteWarm = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D4UL);
+            Assert.NotNull(acuriteWarm);
+
+            // Initially, AcuRite cold is seeded into Slicer A and Dissector; Slicer B and Bit Hunter are inactive
+            Assert.True(svc.IsSignalActiveInSlicerA(acuriteCold!));
+            Assert.True(svc.IsSignalActiveInDissector(acuriteCold!));
+            Assert.False(svc.IsSignalActiveInSlicerB(acuriteCold!));
+            Assert.False(svc.IsSignalActiveInBitHunter(acuriteCold!));
+
+            Assert.False(svc.IsSignalActiveInSlicerA(acuriteWarm!));
+            Assert.False(svc.IsSignalActiveInDissector(acuriteWarm!));
+
+            // Load AcuRite warm into Slicer B
+            await svc.InspectSignalInSlicerBAsync(acuriteWarm!);
+            Assert.True(svc.ShowSlicerB);
+            Assert.True(svc.IsSignalActiveInSlicerB(acuriteWarm!));
+            Assert.False(svc.IsSignalActiveInSlicerB(acuriteCold!));
+
+            // Add AcuRite cold to Bit Hunter
+            await svc.AddSignalToBitHunterAsync(acuriteCold!);
+            Assert.True(svc.ShowBitHunter);
+            Assert.True(svc.IsSignalActiveInBitHunter(acuriteCold!));
+            Assert.False(svc.IsSignalActiveInBitHunter(acuriteWarm!));
+
+            // Closing Slicer B unselects Slicer B button
+            svc.CloseSlicerB();
+            Assert.False(svc.ShowSlicerB);
+            Assert.False(svc.IsSignalActiveInSlicerB(acuriteWarm!));
+
+            // Closing Dissector unselects Dissector button
+            svc.CloseDissector();
+            Assert.False(svc.ShowDissector);
+            Assert.False(svc.IsSignalActiveInDissector(acuriteCold!));
+
+            // Removing AcuRite cold from Bit Hunter unselects Bit Hunter button
+            Assert.True(svc.IsSignalActiveInBitHunter(acuriteCold!));
+            svc.RemoveSignalFromBitHunter(acuriteCold!.GetSignalId(), acuriteCold.FilePath, acuriteCold.SourceFileName ?? acuriteCold.Title);
+            Assert.False(svc.IsSignalActiveInBitHunter(acuriteCold!));
+            Assert.False(svc.ShowBitHunter);
+
+            // Closing Slicer A unselects Slicer A button
+            svc.CloseSlicerA();
+            Assert.False(svc.ShowSlicerA);
+            Assert.False(svc.IsSignalActiveInSlicerA(acuriteCold!));
+        }
     }
 }

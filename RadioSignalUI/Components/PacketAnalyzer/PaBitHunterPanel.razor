@@ -41,6 +41,13 @@
                     title="@(Analyzer.IsBitHunterCollapsed ? "Expand Bit Hunter" : "Collapse Bit Hunter")">
                 @(Analyzer.IsBitHunterCollapsed ? "▼" : "▲")
             </button>
+
+            <button type="button"
+                    class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                    @onclick="HandleClearAll"
+                    title="Close Bit Hunter pane">
+                ✕
+            </button>
         </div>
     </div>
 

@@ -86,6 +86,12 @@ public class PacketAnalyzerService
     public double SimNoiseStd { get; set; } = 1.2;
     public WaveformComparisonResult? ComparisonResult { get; private set; }
 
+    // Pane Visibility & Active Loaded Signal IDs
+    public bool ShowDissector { get; set; } = true;
+    public string? ActiveDissectorSignalId { get; private set; }
+    public string? ActiveSlicerASignalId { get; private set; }
+    public string? ActiveSlicerBSignalId { get; private set; }
+
     // Signal Library & Ordered Bit Hunter State
     public List<DragTransferPayload> AvailableSignals { get; } = new();
     public List<DecodedPacket> BitHunterPackets { get; } = new();
@@ -272,6 +278,15 @@ public class PacketAnalyzerService
 
     public void NotifyFileRenamed(string oldPath, string newPath)
     {
+        string? oldId = null;
+        string? newId = null;
+        try
+        {
+            oldId = Path.GetFullPath(oldPath).ToLowerInvariant();
+            newId = Path.GetFullPath(newPath).ToLowerInvariant();
+        }
+        catch { }
+
         foreach (var sig in AvailableSignals)
         {
             if (string.Equals(sig.FilePath, oldPath, StringComparison.OrdinalIgnoreCase))
@@ -281,6 +296,25 @@ public class PacketAnalyzerService
                 sig.Title = Path.GetFileName(newPath);
             }
         }
+
+        if (oldId != null && newId != null)
+        {
+            if (string.Equals(ActiveSlicerASignalId, oldId, StringComparison.OrdinalIgnoreCase))
+                ActiveSlicerASignalId = newId;
+            if (string.Equals(ActiveSlicerBSignalId, oldId, StringComparison.OrdinalIgnoreCase))
+                ActiveSlicerBSignalId = newId;
+            if (string.Equals(ActiveDissectorSignalId, oldId, StringComparison.OrdinalIgnoreCase))
+                ActiveDissectorSignalId = newId;
+
+            foreach (var pkt in BitHunterPackets)
+            {
+                if (string.Equals(pkt.SourceIdentifier, oldId, StringComparison.OrdinalIgnoreCase))
+                    pkt.SourceIdentifier = newId;
+                if (string.Equals(pkt.SourceFilePath, oldPath, StringComparison.OrdinalIgnoreCase))
+                    pkt.SourceFilePath = newPath;
+            }
+        }
+
         OnStateChanged?.Invoke();
     }
 
@@ -305,6 +339,9 @@ public class PacketAnalyzerService
         _topRawBuffer = coldBytes;
         TopFrame = frameCold;
         ActiveTopPacket = EnsurePacketForFrame(frameCold, "AcuRite 606TX", timingsCold);
+        ActiveDissectorSignalId = "proto:acurite 606tx:3e80771d";
+        ActiveSlicerASignalId = "proto:acurite 606tx:3e80771d";
+        ShowDissector = true;
         RefreshDissection();
     }
 
@@ -320,12 +357,15 @@ public class PacketAnalyzerService
             _topRawBuffer = _bottomRawBuffer;
             TopFrame = BottomFrame;
             ActiveTopPacket = ActiveBottomPacket;
+            ActiveSlicerASignalId = ActiveSlicerBSignalId;
+            ActiveDissectorSignalId = ActiveSlicerBSignalId;
             CopyDsoSettings(BottomSettings, TopSettings);
             IsSlicerACollapsed = IsSlicerBCollapsed;
 
             _bottomRawBuffer = Array.Empty<byte>();
             BottomFrame = null;
             ActiveBottomPacket = null;
+            ActiveSlicerBSignalId = null;
             ShowSlicerB = false;
             IsSlicerBCollapsed = false;
             BottomTimeShiftMs = 0.0;
@@ -336,6 +376,7 @@ public class PacketAnalyzerService
         else
         {
             ShowSlicerA = false;
+            ActiveSlicerASignalId = null;
         }
 
         OnStateChanged?.Invoke();
@@ -348,7 +389,21 @@ public class PacketAnalyzerService
     {
         ShowSlicerB = false;
         IsSlicerBCollapsed = false;
+        ActiveSlicerBSignalId = null;
+        _bottomRawBuffer = Array.Empty<byte>();
+        BottomFrame = null;
+        ActiveBottomPacket = null;
         ComparisonResult = null;
+        OnStateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Closes the Dissection pane.
+    /// </summary>
+    public void CloseDissector()
+    {
+        ShowDissector = false;
+        ActiveDissectorSignalId = null;
         OnStateChanged?.Invoke();
     }
 
@@ -357,11 +412,14 @@ public class PacketAnalyzerService
     /// </summary>
     public async Task<string> DissectSignalAsync(DragTransferPayload sig)
     {
+        ShowDissector = true;
+        ActiveDissectorSignalId = sig.GetSignalId();
         var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
         if (ShowSlicerA)
         {
             _topRawBuffer = rawBytes;
             TopFrame = frame;
+            ActiveSlicerASignalId = sig.GetSignalId();
         }
         ActiveTopPacket = pkt;
         SelectedField = null;
@@ -379,11 +437,13 @@ public class PacketAnalyzerService
     {
         ShowSlicerA = true;
         IsSlicerACollapsed = false;
+        ActiveSlicerASignalId = sig.GetSignalId();
 
         var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
         _topRawBuffer = rawBytes;
         TopFrame = frame;
         ActiveTopPacket = pkt;
+        ActiveDissectorSignalId = sig.GetSignalId();
         SelectedField = null;
         SelectedBitIndex = null;
         RefreshDissection();
@@ -405,6 +465,7 @@ public class PacketAnalyzerService
 
         ShowSlicerB = true;
         IsSlicerBCollapsed = false;
+        ActiveSlicerBSignalId = sig.GetSignalId();
 
         var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, BottomSettings, _bottomProcessor);
         _bottomRawBuffer = rawBytes;
@@ -457,13 +518,31 @@ public class PacketAnalyzerService
             ReplayTimingsUs = pkt.ReplayTimingsUs,
             Symbols = pkt.Symbols,
             BurstStartTimeMs = pkt.BurstStartTimeMs,
-            BurstEndTimeMs = pkt.BurstEndTimeMs
+            BurstEndTimeMs = pkt.BurstEndTimeMs,
+            SourceIdentifier = sig.GetSignalId(),
+            SourceFilePath = sig.FilePath
         };
 
         BitHunterPackets.Add(bhPacket);
         IsBitHunterCollapsed = false;
         OnStateChanged?.Invoke();
         return $"Added '{sig.SourceFileName ?? sig.Title}' ({bhPacket.Hex}, {bhPacket.BitCount}b) to Bit Hunter.";
+    }
+
+    public string RemoveSignalFromBitHunter(string sigId, string? filePath, string displayName)
+    {
+        BitHunterPackets.RemoveAll(p =>
+            string.Equals(p.SourceIdentifier, sigId, StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrEmpty(filePath) && string.Equals(p.SourceFilePath, filePath, StringComparison.OrdinalIgnoreCase)) ||
+            string.Equals(p.ProtocolName, displayName, StringComparison.OrdinalIgnoreCase));
+
+        if (BitHunterPackets.Count == 0)
+        {
+            IsBitHunterCollapsed = false;
+        }
+
+        OnStateChanged?.Invoke();
+        return $"Removed '{displayName}' from Bit Hunter.";
     }
 
     public void RemoveFromBitHunterAt(int index)
@@ -501,6 +580,79 @@ public class PacketAnalyzerService
         OnStateChanged?.Invoke();
     }
 
+    public bool IsSignalActiveInDissector(DragTransferPayload sig)
+    {
+        if (!ShowDissector) return false;
+        string id = sig.GetSignalId();
+        if (ActiveDissectorSignalId != null)
+            return string.Equals(ActiveDissectorSignalId, id, StringComparison.OrdinalIgnoreCase);
+
+        if (ActiveTopPacket == null) return false;
+        if (sig.PayloadCode.HasValue && ActiveTopPacket.Hex.Equals($"0x{sig.PayloadCode.Value:X}", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(sig.SourceFileName) && TopFrame?.SourceLabel != null &&
+            TopFrame.SourceLabel.Contains(sig.SourceFileName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(sig.FilePath) && TopFrame?.SourceLabel != null &&
+            TopFrame.SourceLabel.Contains(Path.GetFileName(sig.FilePath), StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    public bool IsSignalActiveInSlicerA(DragTransferPayload sig)
+    {
+        if (!ShowSlicerA) return false;
+        string id = sig.GetSignalId();
+        if (ActiveSlicerASignalId != null)
+            return string.Equals(ActiveSlicerASignalId, id, StringComparison.OrdinalIgnoreCase);
+
+        if (TopFrame == null) return false;
+        if (!string.IsNullOrEmpty(sig.SourceFileName) && TopFrame.SourceLabel != null &&
+            TopFrame.SourceLabel.Contains(sig.SourceFileName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(sig.FilePath) && TopFrame.SourceLabel != null &&
+            TopFrame.SourceLabel.Contains(Path.GetFileName(sig.FilePath), StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (sig.PayloadCode.HasValue && ActiveTopPacket != null &&
+            ActiveTopPacket.Hex.Equals($"0x{sig.PayloadCode.Value:X}", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    public bool IsSignalActiveInSlicerB(DragTransferPayload sig)
+    {
+        if (!ShowSlicerB) return false;
+        string id = sig.GetSignalId();
+        if (ActiveSlicerBSignalId != null)
+            return string.Equals(ActiveSlicerBSignalId, id, StringComparison.OrdinalIgnoreCase);
+
+        if (BottomFrame == null) return false;
+        if (!string.IsNullOrEmpty(sig.SourceFileName) && BottomFrame.SourceLabel != null &&
+            BottomFrame.SourceLabel.Contains(sig.SourceFileName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(sig.FilePath) && BottomFrame.SourceLabel != null &&
+            BottomFrame.SourceLabel.Contains(Path.GetFileName(sig.FilePath), StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (sig.PayloadCode.HasValue && ActiveBottomPacket != null &&
+            ActiveBottomPacket.Hex.Equals($"0x{sig.PayloadCode.Value:X}", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    public bool IsSignalActiveInBitHunter(DragTransferPayload sig)
+    {
+        if (!ShowBitHunter || BitHunterPackets.Count == 0) return false;
+        string id = sig.GetSignalId();
+        string? name = sig.SourceFileName ?? sig.Title;
+
+        return BitHunterPackets.Any(p =>
+            string.Equals(p.SourceIdentifier, id, StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrEmpty(sig.FilePath) && string.Equals(p.SourceFilePath, sig.FilePath, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrEmpty(name) && string.Equals(p.ProtocolName, name, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrEmpty(name) && p.ProtocolName != null && p.ProtocolName.StartsWith(Path.GetFileNameWithoutExtension(name), StringComparison.OrdinalIgnoreCase)) ||
+            (sig.PayloadCode.HasValue && p.Hex.Equals($"0x{sig.PayloadCode.Value:X}", StringComparison.OrdinalIgnoreCase)));
+    }
+
     public void LoadPacketIntoTopSlicer(DecodedPacket pkt)
     {
         if (pkt == null) return;
@@ -534,6 +686,8 @@ public class PacketAnalyzerService
 
         ActiveTopPacket = (TopFrame != null ? EnsurePacketForFrame(TopFrame, pkt.ProtocolName, pkt.ReplayTimingsUs) : null)
                           ?? pkt;
+        ActiveSlicerASignalId = pkt.SourceIdentifier;
+        ActiveDissectorSignalId = pkt.SourceIdentifier;
         SelectedField = null;
         SelectedBitIndex = null;
         RefreshDissection();
@@ -574,6 +728,7 @@ public class PacketAnalyzerService
 
         ActiveBottomPacket = (BottomFrame != null ? EnsurePacketForFrame(BottomFrame, pkt.ProtocolName, pkt.ReplayTimingsUs) : null)
                              ?? pkt;
+        ActiveSlicerBSignalId = pkt.SourceIdentifier;
         UpdateComparison(applyAutoAlign: AutoAlignOnSync);
         OnStateChanged?.Invoke();
     }
@@ -685,6 +840,7 @@ public class PacketAnalyzerService
             ReplayTimingsUs = timings
         };
 
+        ActiveSlicerBSignalId = null;
         UpdateComparison(applyAutoAlign: AutoAlignOnSync);
         OnStateChanged?.Invoke();
         return (hex, bin, $"Synthesized {sig.Name} {hex} ({bin.Length} bits) into Slicer B.");
