@@ -27,12 +27,18 @@
             }
         </div>
         <div class="dso-pane-header-actions" style="text-transform: none;">
-            <label class="me-2" style="font-size: 0.78rem; color: #cbd5e1; cursor: pointer;" title="Overlay the Schmitt-trigger sliced digital waveform on the RF envelope">
-                <InputCheckbox @bind-Value="_showDigitalOverlay" /> Digital Slicer
-            </label>
-            <label class="me-2" style="font-size: 0.78rem; color: #34d399; cursor: pointer;" title="Display decoded protocol bits (0/1), SYNC/PILOT framing, hex nibbles, and pulse durations on the chart">
-                <InputCheckbox Value="ShowBitAnnotations" ValueChanged="HandleBitAnnotationsChanged" ValueExpression="() => ShowBitAnnotations" /> Decoded Bits
-            </label>
+            <div class="dso-header-toggle d-inline-flex align-items-center gap-1 me-2" @onclick="ToggleDigitalOverlay" title="Overlay the Schmitt-trigger sliced digital waveform on the RF envelope">
+                <span class="dso-header-badge @(_showDigitalOverlay ? "active-emerald" : "")">
+                    @(_showDigitalOverlay ? "ON" : "OFF")
+                </span>
+                <span class="@(_showDigitalOverlay ? "text-emerald-active" : "text-muted-label")">Digital Slicer</span>
+            </div>
+            <div class="dso-header-toggle d-inline-flex align-items-center gap-1 me-2" @onclick="ToggleDecodedBits" title="Display decoded protocol bits (0/1), SYNC/PILOT framing, hex nibbles, and pulse durations on the chart">
+                <span class="dso-header-badge @(ShowBitAnnotations ? "active-emerald" : "")">
+                    @(ShowBitAnnotations ? "ON" : "OFF")
+                </span>
+                <span class="@(ShowBitAnnotations ? "text-emerald-active" : "text-muted-label")">Decoded Bits</span>
+            </div>
             <button class="btn btn-sm @(!ShowFullCaptureOverview && Math.Abs(radio.DsoSettings.ZoomWindowMs - 15) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(15)">15 ms</button>
             <button class="btn btn-sm @(!ShowFullCaptureOverview && Math.Abs(radio.DsoSettings.ZoomWindowMs - 30) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
             <button class="btn btn-sm @(!ShowFullCaptureOverview && Math.Abs(radio.DsoSettings.ZoomWindowMs - 60) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.74rem;" @onclick="() => SetZoomWindow(60)">60 ms</button>
@@ -104,6 +110,16 @@
     private string ChartTitle =>
         (ShowFullCaptureOverview ? "Full Capture " : "Locked Burst ") +
         (IsFm ? "Frequency Deviation (kHz vs ms)" : "Envelope (dB vs ms)");
+
+    private void ToggleDigitalOverlay()
+    {
+        _showDigitalOverlay = !_showDigitalOverlay;
+    }
+
+    private async Task ToggleDecodedBits()
+    {
+        await HandleBitAnnotationsChanged(!ShowBitAnnotations);
+    }
 
     private async Task HandleBitAnnotationsChanged(bool val)
     {

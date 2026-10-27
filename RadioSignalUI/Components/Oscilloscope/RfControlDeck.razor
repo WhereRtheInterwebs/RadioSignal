@@ -196,10 +196,12 @@
                 <!-- Row 1: Channel Filter & Decimation in 4 columns -->
                 <div class="dso-grid-4">
                     <div class="dso-col-cell">
-                        <label class="dso-cell-label" title="Enable narrowband FIR bandpass channel filter">
-                            <InputCheckbox @bind-Value="radio.DsoSettings.EnableNarrowbandFirFilter" @bind-Value:after="HandleDspParamChange" />
-                            <span>Narrow FIR</span>
-                        </label>
+                        <div class="dso-cell-label dso-header-toggle" @onclick="ToggleNarrowFir" title="Enable narrowband FIR bandpass channel filter">
+                            <span class="dso-header-badge @(radio.DsoSettings.EnableNarrowbandFirFilter ? "active-cyan" : "")">
+                                @(radio.DsoSettings.EnableNarrowbandFirFilter ? "ON" : "OFF")
+                            </span>
+                            <span class="@(radio.DsoSettings.EnableNarrowbandFirFilter ? "text-cyan-active" : "")">Narrow FIR</span>
+                        </div>
                         <div class="dso-input-box @(!radio.DsoSettings.EnableNarrowbandFirFilter ? "is-disabled" : "")">
                             <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="HandleDspParamChange" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-bare-input" disabled="@(!radio.DsoSettings.EnableNarrowbandFirFilter)" />
                             <span class="dso-unit-tag">kHz</span>
@@ -252,10 +254,12 @@
                     </div>
 
                     <div class="dso-col-cell">
-                        <label class="dso-cell-label" title="Manual slicing threshold override">
-                            <InputCheckbox @bind-Value="radio.DsoSettings.UseManualTrigger" @bind-Value:after="HandleDspParamChange" />
-                            <span>Manual Trig</span>
-                        </label>
+                        <div class="dso-cell-label dso-header-toggle" @onclick="ToggleManualTrigger" title="Manual slicing threshold override">
+                            <span class="dso-header-badge @(radio.DsoSettings.UseManualTrigger ? "active-cyan" : "")">
+                                @(radio.DsoSettings.UseManualTrigger ? "ON" : "OFF")
+                            </span>
+                            <span class="@(radio.DsoSettings.UseManualTrigger ? "text-cyan-active" : "")">Manual Trig</span>
+                        </div>
                         <div class="dso-input-box @(!radio.DsoSettings.UseManualTrigger ? "is-disabled" : "")">
                             <InputNumber @bind-Value="ManualTriggerInput" @bind-Value:after="HandleDspParamChange" min="@MinManualTriggerDb" max="@MaxManualTriggerDb" step="1" class="dso-bare-input" disabled="@(!radio.DsoSettings.UseManualTrigger)" />
                             <span class="dso-unit-tag">@(IsFmMode ? "kHz" : "dB")</span>
@@ -272,63 +276,84 @@
                 </div>
             }
 
-            <!-- Combined Row: Glitch, Inv FSK, Freeze on Decode (Left) & Stream / Stop Button (Right) -->
-            <div class="dso-form-row @(IsCollapsed ? "mb-0" : "mt-2 mb-0") justify-content-between align-items-center flex-wrap gap-2">
-                <div class="d-flex align-items-center flex-wrap gap-2">
+            <!-- Row 3: Glitch, Freeze Mode Group, Accum Burst + Window, Inv FSK (Left) & Stream / Stop Button (Right) -->
+            <div class="dso-form-row @(IsCollapsed ? "mb-0" : "mt-2 mb-0") justify-content-between align-items-end flex-wrap gap-2">
+                <div class="d-flex align-items-end flex-wrap gap-2">
                     @if (!IsCollapsed)
                     {
-                        <div class="d-flex align-items-center gap-1">
-                            <span class="dso-cell-label" style="margin-bottom: 0;" title="Minimum pulse duration before suppression">Glitch:</span>
-                            <div class="dso-input-box" style="width: 65px; height: 26px; padding: 0 0.4rem;">
+                        <div class="d-flex flex-column gap-1">
+                            <span class="dso-cell-label" title="Minimum pulse duration before suppression">Glitch</span>
+                            <div class="dso-input-box" style="width: 72px; height: 28px; padding: 0 0.4rem;">
                                 <InputNumber @bind-Value="GlitchInput" @bind-Value:after="HandleDspParamChange" min="@MinGlitchUs" max="@MaxGlitchUs" step="10" class="dso-bare-input" />
                                 <span class="dso-unit-tag">µs</span>
                             </div>
                         </div>
-                        <label class="dso-cell-label" style="cursor: pointer; margin-bottom: 0;" title="Swap mark/space (higher frequency = logic 0)">
-                            <InputCheckbox @bind-Value="radio.DsoSettings.InvertFskPolarity" @bind-Value:after="HandleDspParamChange" />
-                            <span class="ms-1">Inv FSK</span>
-                        </label>
                     }
-                    <label class="d-flex align-items-center gap-1" style="font-size: 0.76rem; color: #cbd5e1; cursor: pointer; margin-bottom: 0;" title="Freeze oscilloscope immediately when a protocol packet is successfully decoded">
-                        <InputCheckbox @bind-Value="AutoFreezeOnDecode" @bind-Value:after="OnAutoFreezeChanged" />
-                        <span style="color: #93c5fd;">Freeze on Decode</span>
-                    </label>
 
-                    <label class="d-flex align-items-center gap-1" 
-                           style="font-size: 0.76rem; color: #cbd5e1; cursor: pointer; margin-bottom: 0;" 
-                           title="Accumulate full burst window for all signals (both recognized and unknown) across multi-frame transmissions">
-                        <InputCheckbox @bind-Value="AccumulateBurst" @bind-Value:after="OnAccumulateBurstChanged" />
-                        <span style="color: #34d399;">Accumulate Burst</span>
-                    </label>
+                    <div class="d-flex flex-column gap-1">
+                        <span class="dso-cell-label" title="Freeze trigger mode: freeze automatically on protocol decode, RF pulse burst, or off (manual freeze only)">Freeze</span>
+                        <div class="btn-group btn-group-sm dso-freeze-btn-group" role="group">
+                            <button type="button"
+                                    class="btn btn-sm py-0 @(!AutoFreezeOnDecode && !AutoFreezeOnPulse ? "dso-freeze-active-off" : "")"
+                                    @onclick="() => SetFreezeMode(FreezeModeOption.Off)"
+                                    title="Do not freeze automatically (manual stream/stop only)">
+                                Off
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm py-0 @(AutoFreezeOnDecode ? "dso-freeze-active-decode" : "")"
+                                    @onclick="() => SetFreezeMode(FreezeModeOption.Decode)"
+                                    title="Freeze oscilloscope immediately when a protocol packet is successfully decoded">
+                                Decode
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm py-0 @(AutoFreezeOnPulse ? "dso-freeze-active-pulse" : "")"
+                                    @onclick="() => SetFreezeMode(FreezeModeOption.Pulse)"
+                                    title="Freeze oscilloscope immediately on a complete pulse burst">
+                                Pulse
+                            </button>
+                        </div>
+                    </div>
 
-                    <label class="d-flex align-items-center gap-1" 
-                           style="font-size: 0.76rem; color: #cbd5e1; cursor: pointer; margin-bottom: 0;" 
-                           title="Freeze oscilloscope on a complete pulse burst">
-                        <InputCheckbox @bind-Value="AutoFreezeOnPulse" @bind-Value:after="OnAutoFreezeOnPulseChanged" />
-                        <span style="color: #38bdf8;">Freeze on Pulse</span>
-                    </label>
-
-                    <div class="d-flex align-items-center gap-1" 
-                         title="Capture window duration for accumulated bursts (50 to 3000 ms)">
-                        <span class="dso-cell-label" style="margin-bottom: 0; font-size: 0.74rem;">Win:</span>
-                        <div class="dso-input-box" style="width: 58px; height: 26px; padding: 0 0.3rem;">
-                            <InputNumber @bind-Value="UnknownCaptureWindowInput" @bind-Value:after="OnCaptureWindowChanged" min="50" max="3000" step="50" class="dso-bare-input" />
+                    <div class="d-flex flex-column gap-1">
+                        <div class="dso-cell-label dso-header-toggle" @onclick="ToggleAccumulateBurstClick" title="Accumulate full burst window for all signals (both recognized and unknown) across multi-frame transmissions">
+                            <span class="dso-header-badge @(AccumulateBurst ? "active-emerald" : "")">
+                                @(AccumulateBurst ? "ON" : "OFF")
+                            </span>
+                            <span class="@(AccumulateBurst ? "text-emerald-active" : "")">Accum Burst</span>
+                        </div>
+                        <div class="dso-input-box @(!AccumulateBurst ? "is-disabled" : "")" 
+                             style="width: 82px; height: 28px; padding: 0 0.4rem;" 
+                             title="Capture window duration for accumulated bursts (50 to 3000 ms)">
+                            <InputNumber @bind-Value="UnknownCaptureWindowInput" @bind-Value:after="OnCaptureWindowChanged" min="50" max="3000" step="50" class="dso-bare-input" disabled="@(!AccumulateBurst)" />
                             <span class="dso-unit-tag">ms</span>
                         </div>
                     </div>
+
+                    @if (!IsCollapsed)
+                    {
+                        <button type="button"
+                                class="dso-btn-toggle-purple align-self-end @(radio.DsoSettings.InvertFskPolarity ? "active-purple" : "")"
+                                @onclick="ToggleInvertFskClick"
+                                title="Invert FSK polarity (higher frequency = logic 0)">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" class="dso-freq-icon" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M2 12c2.2-7 4-7 6.2 0s3.5 7 5.8 0 2.8-7 4.2 0 2.2 7 3.8 0" />
+                            </svg>
+                            <span>Inv FSK</span>
+                        </button>
+                    }
                 </div>
 
-                <div class="d-flex align-items-center ms-auto">
+                <div class="d-flex align-items-center ms-auto align-self-end">
                     @if (IsStreaming)
                     {
-                        <button class="dso-btn-freeze" @onclick="() => OnStopStreaming.InvokeAsync()" title="Stop streaming and freeze buffer">
+                        <button class="dso-btn-freeze" style="height: 28px;" @onclick="() => OnStopStreaming.InvokeAsync()" title="Stop streaming and freeze buffer">
                             <span>&#9632;</span>
                             <span>Stop</span>
                         </button>
                     }
                     else
                     {
-                        <button class="dso-btn-stream" @onclick="() => OnStartStreaming.InvokeAsync()" title="Start live RF acquisition stream">
+                        <button class="dso-btn-stream" style="height: 28px;" @onclick="() => OnStartStreaming.InvokeAsync()" title="Start live RF acquisition stream">
                             <span>&#9654;</span>
                             <span>Stream</span>
                         </button>
@@ -452,7 +477,7 @@
                         bool isCs8 = cap.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) || cap.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase);
                         <div class="dso-rich-card dso-rich-card-active">
                             <div class="dso-card-main">
-                                <div class="d-flex align-items-center gap-2 flex-nowrap" style="min-width: 0;">
+                                <div class="d-flex align-items-center gap-2 flex-nowrap" style="min-width: 0; overflow: hidden; width: 100%;">
                                     <span class="dso-format-badge flex-shrink-0 @(isCs8 ? "badge-cs8" : "badge-sub")">
                                         @(isCs8 ? "CS8 RAW" : "SUB FLIPPER")
                                     </span>
@@ -1057,6 +1082,54 @@
         {
             await OnDspParameterChanged.InvokeAsync();
         }
+    }
+
+    private enum FreezeModeOption { Off, Decode, Pulse }
+
+    private async Task SetFreezeMode(FreezeModeOption mode)
+    {
+        switch (mode)
+        {
+            case FreezeModeOption.Off:
+                AutoFreezeOnDecode = false;
+                AutoFreezeOnPulse = false;
+                break;
+            case FreezeModeOption.Decode:
+                AutoFreezeOnDecode = true;
+                AutoFreezeOnPulse = false;
+                break;
+            case FreezeModeOption.Pulse:
+                AutoFreezeOnDecode = false;
+                AutoFreezeOnPulse = true;
+                break;
+        }
+
+        await OnAutoFreezeChanged();
+        await OnAutoFreezeOnPulseChanged();
+    }
+
+    private async Task ToggleNarrowFir()
+    {
+        radio.DsoSettings.EnableNarrowbandFirFilter = !radio.DsoSettings.EnableNarrowbandFirFilter;
+        await HandleDspParamChange();
+    }
+
+    private async Task ToggleManualTrigger()
+    {
+        radio.DsoSettings.UseManualTrigger = !radio.DsoSettings.UseManualTrigger;
+        await HandleDspParamChange();
+    }
+
+    private async Task ToggleAccumulateBurstClick()
+    {
+        AccumulateBurst = !AccumulateBurst;
+        await OnAccumulateBurstChanged();
+    }
+
+    private async Task ToggleInvertFskClick()
+    {
+        radio.DsoSettings.InvertFskPolarity = !radio.DsoSettings.InvertFskPolarity;
+        await HandleDspParamChange();
     }
 
     private async Task OnAutoFreezeChanged()

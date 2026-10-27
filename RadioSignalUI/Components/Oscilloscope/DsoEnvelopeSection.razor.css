@@ -49,6 +49,50 @@
     gap: 0.35rem;
 }
 
+/* Header Micro-Badges for ON/OFF Toggles */
+.dso-header-toggle {
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.78rem;
+    transition: color 0.15s ease;
+}
+
+.dso-header-toggle:hover {
+    color: #f8fafc;
+}
+
+.dso-header-badge {
+    font-size: 0.62rem;
+    font-weight: 700;
+    padding: 0.05rem 0.35rem;
+    border-radius: 3px;
+    border: 1px solid #334155;
+    background: #090d14;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.1;
+    display: inline-block;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+}
+
+.dso-header-badge.active-emerald {
+    border-color: #34d399;
+    color: #34d399;
+    background: rgba(52, 211, 153, 0.16);
+    box-shadow: 0 0 6px rgba(52, 211, 153, 0.2);
+}
+
+.text-emerald-active {
+    color: #34d399 !important;
+    font-weight: 600;
+}
+
+.text-muted-label {
+    color: #94a3b8;
+}
+
 .dso-mini-select {
     background: #090d14;
     border: 1px solid #334155;
