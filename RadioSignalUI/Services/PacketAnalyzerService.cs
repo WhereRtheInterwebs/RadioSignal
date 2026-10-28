@@ -869,16 +869,22 @@ public class PacketAnalyzerService
     }
 
     /// <summary>
-    /// Takes the user's edited field values from the Wireshark dissector, reverses the field math,
-    /// recalculates the packet checksum, and synthesizes the resulting RF burst into Slicer B (or Slicer A if Slicer A was hidden).
+    /// Builds the synthesized protocol signature, binary payload, hex digest, pulse timings, and modulation parameters
+    /// reflecting the current field values in the dissector synthesis section.
     /// </summary>
-    public (string Hex, string Binary, string SummaryMessage) SynthesizeEditsToBottomSlicer(int repeats = 1)
+    public (ProtocolSignature Signature, string Binary, string Hex, int[] Timings, bool IsFsk, double FskDev) BuildSynthesizedPacket(int repeats = 1)
     {
-        var sig = ProtocolDecoderEngine.FindSignature(ActiveTopPacket?.ProtocolName ?? ActiveDissection?.ProtocolName);
+        string? protoName = ActiveTopPacket?.ProtocolName ?? ActiveDissection?.ProtocolName;
+        if (!string.IsNullOrEmpty(protoName) && protoName.StartsWith("Unmatched (", StringComparison.OrdinalIgnoreCase) && protoName.EndsWith(")"))
+        {
+            protoName = protoName.Substring(11, protoName.Length - 12).Trim();
+        }
+
+        var sig = ProtocolDecoderEngine.FindSignature(protoName);
         if (sig == null && ActiveTopPacket != null)
         {
             sig = new ProtocolSignature(
-                Name: ActiveTopPacket.ProtocolName,
+                Name: !string.IsNullOrEmpty(protoName) ? protoName : ActiveTopPacket.ProtocolName,
                 TeShortUs: ActiveTopPacket.MeasuredTeShortUs > 0 ? ActiveTopPacket.MeasuredTeShortUs : 350,
                 TeLongUs: ActiveTopPacket.MeasuredTeLongUs > 0 ? ActiveTopPacket.MeasuredTeLongUs : 1050,
                 SyncMinUs: 7000,
@@ -897,6 +903,20 @@ public class PacketAnalyzerService
             ActiveTopPacket?.Binary,
             repeats: Math.Max(1, repeats));
 
+        bool isFsk = ActiveTopPacket?.IsFrequencyModulated ?? false;
+        double fskDev = ActiveTopPacket != null ? PacketInspectionHelper.GetFskDevOrDefault(ActiveTopPacket) : 30.0;
+
+        return (sig, bin, hex, timings, isFsk, fskDev);
+    }
+
+    /// <summary>
+    /// Takes the user's edited field values from the Wireshark dissector, reverses the field math,
+    /// recalculates the packet checksum, and synthesizes the resulting RF burst into Slicer B (or Slicer A if Slicer A was hidden).
+    /// </summary>
+    public (string Hex, string Binary, string SummaryMessage) SynthesizeEditsToBottomSlicer(int repeats = 1)
+    {
+        var (sig, bin, hex, timings, isFsk, fskDev) = BuildSynthesizedPacket(repeats);
+
         if (!ShowSlicerA)
         {
             ShowSlicerA = true;
@@ -904,9 +924,6 @@ public class PacketAnalyzerService
         }
         ShowSlicerB = true;
         IsSlicerBCollapsed = false;
-
-        bool isFsk = ActiveTopPacket?.IsFrequencyModulated ?? false;
-        double fskDev = ActiveTopPacket != null ? PacketInspectionHelper.GetFskDevOrDefault(ActiveTopPacket) : 30.0;
 
         BottomSettings.CenterFrequencyMHz = TopSettings.CenterFrequencyMHz;
         BottomSettings.SampleRateMHz = TopSettings.SampleRateMHz;

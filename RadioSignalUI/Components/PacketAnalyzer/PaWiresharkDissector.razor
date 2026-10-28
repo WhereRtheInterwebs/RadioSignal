@@ -1,8 +1,11 @@
 @using System.Globalization
+@using RadioSignal
+@using RadioSignal.Models
 @using RadioSignal.Protocols
 @using RadioSignalUI.Services
 @inject PacketAnalyzerService Analyzer
 @inject ToastService ToastService
+@inject RadioPipeline Radio
 @implements IDisposable
 
 @if (Dissection == null || Packet == null)
@@ -41,11 +44,6 @@ else
                         @onclick="() => OnOpenProtocolStudio.InvokeAsync(Dissection.ProtocolName)"
                         title="Open GUI Protocol & Dissector Editor for this protocol">
                     ✎ Edit Schema / Protocol
-                </button>
-                <button type="button" class="btn btn-sm btn-success py-0" style="font-size: 0.73rem;"
-                        @onclick="SynthesizeEditedPacket"
-                        title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
-                    ⚡ Synthesize &amp; Compare
                 </button>
                 <button type="button"
                         class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
@@ -199,6 +197,81 @@ else
                                     }
                                 </tbody>
                             </table>
+
+                            <!-- Inline Synthesis & RF Transmission Deck at bottom of table -->
+                            <div class="pa-synthesis-deck d-flex align-items-center justify-content-between flex-wrap gap-2 pt-2 pb-1 border-top border-secondary border-opacity-30 mt-2">
+                                <span class="pa-deck-title text-secondary font-monospace" style="font-size: 0.73rem;">
+                                    <i class="bi bi-sliders2 me-1 text-info"></i>Payload Synthesis &amp; RF Transmission:
+                                </span>
+
+                                <div class="pa-deck-controls d-flex align-items-center gap-2 flex-wrap">
+                                    <!-- Synthesize & Compare in Slicer B -->
+                                    <button type="button" class="btn btn-sm btn-success py-0 px-3 d-flex align-items-center gap-1"
+                                            style="font-size: 0.74rem; height: 28px; font-weight: 600;"
+                                            @onclick="SynthesizeEditedPacket"
+                                            title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
+                                        <span>⚡ Synthesize &amp; Compare</span>
+                                    </button>
+
+                                    <div class="pa-deck-separator"></div>
+
+                                    <!-- RF Transmit Control Cluster -->
+                                    <div class="pa-tx-group d-flex align-items-center gap-1">
+                                        <!-- Freq -->
+                                        <span class="pa-tx-label" title="RF Carrier Center Frequency">Freq:</span>
+                                        <div class="dso-input-box pa-tx-input-freq" title="RF Carrier Frequency (MHz)">
+                                            <input type="number" step="0.001" min="1" max="6000"
+                                                   class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                   value="@_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)"
+                                                   @onchange="OnTxFreqChanged" />
+                                            <span class="dso-unit-tag">MHz</span>
+                                        </div>
+
+                                        <!-- Power -->
+                                        <span class="pa-tx-label ms-1" title="Transmit Power Gain (0 to 47 dB)">Pwr:</span>
+                                        <div class="dso-input-box pa-tx-input-pwr" title="Transmit Power Gain (0 - 47 dB)">
+                                            <input type="number" step="1" min="0" max="47"
+                                                   class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                   value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
+                                                   @onchange="OnTxPowerChanged" />
+                                            <span class="dso-unit-tag">dB</span>
+                                        </div>
+
+                                        <!-- AMP right beside Power -->
+                                        <button type="button" 
+                                                class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
+                                                style="font-size: 0.7rem; height: 28px;"
+                                                @onclick="ToggleTxAmp"
+                                                title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
+                                            <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
+                                        </button>
+
+                                        <!-- Compact Repeats Box -->
+                                        <div class="pa-tx-burst-box font-monospace ms-1" title="Number of repeat bursts to transmit">
+                                            <span class="pa-tx-burst-label">x</span>
+                                            <input type="number" class="pa-tx-burst-input font-monospace" min="1" max="100" @bind="_txBurstRepeats" />
+                                        </div>
+
+                                        <!-- Transmit Button -->
+                                        <button type="button" class="btn btn-sm btn-outline-warning py-0 px-3 ms-1 d-flex align-items-center gap-1 pa-tx-btn"
+                                                style="font-size: 0.74rem; height: 28px; font-weight: 700;"
+                                                disabled="@_isTransmitting"
+                                                @onclick="TransmitSynthesizedSignalAsync"
+                                                title="Transmit synthesized signal as currently configured over RF via HackRF">
+                                            @if (_isTransmitting)
+                                            {
+                                                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="width: 11px; height: 11px;"></span>
+                                                <span>TX...</span>
+                                            }
+                                            else
+                                            {
+                                                <i class="bi bi-broadcast"></i>
+                                                <span>TX</span>
+                                            }
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     }
                 </div>
@@ -737,6 +810,110 @@ else
         border-radius: 6px;
         padding: 0.55rem 0.75rem;
     }
+
+    /* Synthesis & RF Transmission Deck */
+    .pa-synthesis-deck {
+        background: rgba(9, 14, 23, 0.7);
+        border-radius: 6px;
+        padding: 0.45rem 0.65rem;
+    }
+
+    .pa-deck-title {
+        user-select: none;
+        letter-spacing: 0.02em;
+    }
+
+    .pa-deck-separator {
+        width: 1px;
+        height: 22px;
+        background: #334155;
+        margin: 0 0.15rem;
+    }
+
+    .pa-tx-group {
+        background: rgba(15, 23, 42, 0.95);
+        border: 1px solid #334155;
+        border-radius: 5px;
+        padding: 0.2rem 0.4rem;
+    }
+
+    .pa-tx-label {
+        font-size: 0.7rem;
+        color: #94a3b8;
+        font-weight: 600;
+        user-select: none;
+    }
+
+    .pa-tx-input-freq {
+        width: 140px !important;
+        height: 28px !important;
+        padding: 0 0.4rem !important;
+    }
+
+    .pa-tx-input-pwr {
+        width: 90px !important;
+        height: 28px !important;
+        padding: 0 0.4rem !important;
+    }
+
+    .pa-tx-bare-input {
+        -moz-appearance: textfield;
+    }
+
+    .pa-tx-bare-input::-webkit-inner-spin-button,
+    .pa-tx-bare-input::-webkit-outer-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+    }
+
+    .pa-tx-burst-box {
+        display: flex;
+        align-items: center;
+        background: #090d14;
+        border: 1px solid #334155;
+        border-radius: 4px;
+        height: 28px;
+        width: 58px;
+        box-sizing: border-box;
+        overflow: hidden;
+    }
+
+    .pa-tx-burst-label {
+        font-size: 0.72rem;
+        color: #94a3b8;
+        padding: 0 0.35rem;
+        background: #1e293b;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        user-select: none;
+    }
+
+    .pa-tx-burst-input {
+        width: 100%;
+        background: transparent;
+        border: none;
+        outline: none;
+        color: #f8fafc;
+        text-align: center;
+        font-size: 0.76rem;
+        padding: 0;
+        -moz-appearance: textfield;
+    }
+
+    .pa-tx-burst-input::-webkit-inner-spin-button,
+    .pa-tx-burst-input::-webkit-outer-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+    }
+
+    .pa-tx-amp-btn {
+        transition: all 0.12s ease;
+    }
+
+    .pa-tx-btn {
+        transition: all 0.15s ease;
+    }
 </style>
 
 @code {
@@ -754,14 +931,112 @@ else
     private bool _expandPhysical = false;
     private bool _expandPayload = false;
 
+    // Transmit controls state
+    private double _txFrequencyMHz = 433.920;
+    private double _txPowerDb = 35.0;
+    private int _txBurstRepeats = 5;
+    private bool _txEnableAmp = false;
+    private bool _isTransmitting = false;
+    private Guid? _lastInitializedPacketId = null;
+
     protected override void OnInitialized()
     {
         Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
+        InitTxParametersFromPacket();
     }
 
     private void HandleAnalyzerStateChanged()
     {
+        InitTxParametersFromPacket();
         InvokeAsync(StateHasChanged);
+    }
+
+    private void InitTxParametersFromPacket()
+    {
+        if (Packet != null && Packet.Id != _lastInitializedPacketId)
+        {
+            _lastInitializedPacketId = Packet.Id;
+            if (Packet.CaptureCenterFrequencyMHz > 0)
+            {
+                _txFrequencyMHz = Packet.CaptureCenterFrequencyMHz;
+            }
+            else if (Analyzer.TopSettings.CenterFrequencyMHz > 0)
+            {
+                _txFrequencyMHz = Analyzer.TopSettings.CenterFrequencyMHz;
+            }
+
+            if (Radio.TXVGAGainDb > 0)
+            {
+                _txPowerDb = Math.Clamp(Radio.TXVGAGainDb, 0.0, 47.0);
+            }
+        }
+    }
+
+    private void OnTxFreqChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double val))
+        {
+            _txFrequencyMHz = Math.Clamp(val, 1.0, 6000.0);
+        }
+    }
+
+    private void OnTxPowerChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double val))
+        {
+            _txPowerDb = Math.Clamp(val, 0.0, 47.0);
+        }
+    }
+
+    private void ToggleTxAmp()
+    {
+        _txEnableAmp = !_txEnableAmp;
+    }
+
+    private async Task TransmitSynthesizedSignalAsync()
+    {
+        if (_isTransmitting) return;
+        _isTransmitting = true;
+
+        try
+        {
+            var (sig, bin, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
+            if (timings == null || timings.Length == 0)
+            {
+                ToastService.Show("No synthesized timings available to transmit.");
+                return;
+            }
+
+            double freq = _txFrequencyMHz > 0
+                ? _txFrequencyMHz
+                : (Packet?.CaptureCenterFrequencyMHz > 0 ? Packet.CaptureCenterFrequencyMHz : 433.92);
+            double power = Math.Clamp(_txPowerDb, 0.0, 47.0);
+            int bursts = Math.Clamp(_txBurstRepeats, 1, 100);
+
+            await Radio.SetTXVGAGainDb(power)
+                       .TransmitCode(
+                           timings,
+                           FrequencyMHz: freq,
+                           isFsk: isFsk,
+                           fskDeviationKHz: fskDev,
+                           repeats: bursts,
+                           interBurstGapMs: 0,
+                           enableAmp: _txEnableAmp);
+
+            string modInfo = isFsk ? $" (2-FSK ±{fskDev:F0} kHz)" : " (OOK)";
+            string ampInfo = _txEnableAmp ? " +14dB Amp" : "";
+            string hwInfo = Radio.IsHardwareConnected ? "via HackRF" : "(Simulated)";
+            ToastService.Show($"Transmitted {bursts}x burst(s) of {sig.Name} ({hex}) on {freq:F3} MHz @ {power:F0} dB{modInfo}{ampInfo} {hwInfo}.");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Transmit error: {ex.Message}");
+        }
+        finally
+        {
+            _isTransmitting = false;
+            StateHasChanged();
+        }
     }
 
     public void Dispose()

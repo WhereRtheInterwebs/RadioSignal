@@ -363,5 +363,46 @@ namespace RadioSignal.Tests
             Assert.Equal(-1, svc.HighlightStartBit);
             Assert.Equal(-1, svc.HighlightEndBit);
         }
+
+        [Fact]
+        public async Task PacketAnalyzerService_BuildSynthesizedPacket_ProducesAccurateTimingsAndMatchesSynthesis()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+            await svc.LoadAvailableSignalsAsync();
+            svc.EnsureInitialized();
+
+            // ActiveTopPacket is seeded with AcuRite 606TX (32 bits, 0x3E80771D)
+            Assert.NotNull(svc.ActiveTopPacket);
+            Assert.Contains("AcuRite 606TX", svc.ActiveTopPacket!.ProtocolName);
+
+            // 1. Build synthesized packet without edits
+            var (sig, bin, hex, timings, isFsk, fskDev) = svc.BuildSynthesizedPacket(repeats: 1);
+            Assert.NotNull(sig);
+            Assert.Equal("AcuRite 606TX", sig.Name);
+            Assert.Equal(32, bin.Length);
+            Assert.NotEmpty(hex);
+            Assert.NotEmpty(timings);
+            Assert.False(isFsk);
+
+            // 2. Modify field values in FieldEditValues
+            svc.FieldEditValues["Temperature"] = "28.5";
+            svc.FieldEditValues["Battery"] = "LOW";
+
+            var (newSig, newBin, newHex, newTimings, _, _) = svc.BuildSynthesizedPacket(repeats: 1);
+            Assert.Equal("AcuRite 606TX", newSig.Name);
+            Assert.Equal(32, newBin.Length);
+            Assert.NotEqual(hex, newHex);
+            Assert.NotEmpty(newTimings);
+
+            // 3. Verify SynthesizeEditsToBottomSlicer matches BuildSynthesizedPacket
+            var (bottomHex, bottomBin, summaryMsg) = svc.SynthesizeEditsToBottomSlicer(repeats: 1);
+            Assert.Equal(newHex, bottomHex);
+            Assert.Equal(newBin, bottomBin);
+            Assert.Contains(newHex, summaryMsg);
+            Assert.NotNull(svc.ActiveBottomPacket);
+            Assert.NotEmpty(svc.ActiveBottomPacket!.ReplayTimingsUs!);
+        }
     }
 }
