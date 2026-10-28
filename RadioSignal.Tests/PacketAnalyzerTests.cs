@@ -485,7 +485,11 @@ namespace RadioSignal.Tests
             await svc.LoadAvailableSignalsAsync();
             svc.EnsureInitialized();
 
-            // ActiveTopPacket is seeded with AcuRite 606TX (32 bits, 0x3E80771D)
+            var acurite = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
+            Assert.NotNull(acurite);
+            await svc.InspectSignalInSlicerAAsync(acurite!);
+
+            // ActiveTopPacket is loaded with AcuRite 606TX (32 bits, 0x3E80771D)
             Assert.NotNull(svc.ActiveTopPacket);
             Assert.Contains("AcuRite 606TX", svc.ActiveTopPacket!.ProtocolName);
 
