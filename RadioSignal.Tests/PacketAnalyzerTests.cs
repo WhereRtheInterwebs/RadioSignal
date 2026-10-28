@@ -222,6 +222,109 @@ namespace RadioSignal.Tests
         }
 
         [Fact]
+        public void PacketAnalyzerService_DefaultInitialization_HidesAllOptionalPanes_AndHasNoPreselectedSignal()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+
+            // Fresh state before EnsureInitialized
+            Assert.False(svc.ShowSlicerA);
+            Assert.False(svc.ShowSlicerB);
+            Assert.False(svc.ShowDissector);
+            Assert.False(svc.ShowBitHunter);
+            Assert.Null(svc.ActiveTopPacket);
+            Assert.Null(svc.TopFrame);
+            Assert.Null(svc.ActiveDissection);
+
+            // Calling EnsureInitialized() with no parameters must preserve hidden state
+            svc.EnsureInitialized();
+
+            Assert.False(svc.ShowSlicerA);
+            Assert.False(svc.ShowSlicerB);
+            Assert.False(svc.ShowDissector);
+            Assert.False(svc.ShowBitHunter);
+            Assert.Null(svc.ActiveTopPacket);
+            Assert.Null(svc.TopFrame);
+            Assert.Null(svc.ActiveDissection);
+        }
+
+        [Fact]
+        public void PacketAnalyzerService_ResolveSafeCapturePath_PreventsDirectoryTraversal()
+        {
+            // Null / Empty
+            Assert.Null(PacketAnalyzerService.ResolveSafeCapturePath(null));
+            Assert.Null(PacketAnalyzerService.ResolveSafeCapturePath(""));
+            Assert.Null(PacketAnalyzerService.ResolveSafeCapturePath("   "));
+
+            // Malicious traversal attempts
+            Assert.Null(PacketAnalyzerService.ResolveSafeCapturePath("../../Windows/System32/calc.exe"));
+            Assert.Null(PacketAnalyzerService.ResolveSafeCapturePath("..\\..\\Windows\\win.ini"));
+            Assert.Null(PacketAnalyzerService.ResolveSafeCapturePath("../secret.txt"));
+            Assert.Null(PacketAnalyzerService.ResolveSafeCapturePath("/etc/passwd"));
+
+            // Real file inside Captures should resolve strictly to inside Captures directory
+            TelecommandStudioService.EnsureBuiltInPresetCaptures();
+            string? resolved = PacketAnalyzerService.ResolveSafeCapturePath("CeilingFan_Off.sub");
+            if (resolved != null)
+            {
+                Assert.True(File.Exists(resolved));
+                Assert.Equal("CeilingFan_Off.sub", Path.GetFileName(resolved), ignoreCase: true);
+                string capturesDir = Path.GetFullPath(RadioSignal.Capture.CaptureManager.DefaultCaptureDirectory);
+                Assert.StartsWith(capturesDir, Path.GetFullPath(resolved), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        [Fact]
+        public async Task PacketAnalyzerService_EnsureInitializedAsync_WithFileName_PreOpensSlicerA()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+
+            TelecommandStudioService.EnsureBuiltInPresetCaptures();
+
+            // When passing file name parameter, Slicer A is pre-emptively marked open to prevent demo flash
+            await svc.EnsureInitializedAsync(requestedFilePath: "CeilingFan_Off.sub");
+            Assert.True(svc.ShowSlicerA);
+            Assert.False(svc.IsSlicerACollapsed);
+            Assert.NotNull(svc.TopFrame);
+        }
+
+        [Fact]
+        public async Task PacketAnalyzerService_DemoLaunchers_OpenRespectivePanes()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+            await svc.LoadAvailableSignalsAsync();
+
+            // 1. Launch Dissector Demo
+            string dissectMsg = await svc.LaunchDissectorDemoAsync();
+            Assert.Contains("Loaded", dissectMsg);
+            Assert.True(svc.ShowDissector);
+            Assert.NotNull(svc.ActiveDissection);
+
+            svc.CloseDissector();
+            Assert.False(svc.ShowDissector);
+
+            // 2. Launch Slicer A Demo
+            string slicerMsg = await svc.LaunchSlicerDemoAsync();
+            Assert.Contains("Loaded", slicerMsg);
+            Assert.True(svc.ShowSlicerA);
+            Assert.NotNull(svc.TopFrame);
+
+            svc.CloseSlicerA();
+            Assert.False(svc.ShowSlicerA);
+
+            // 3. Launch Bit Hunter Demo
+            string bhMsg = await svc.LaunchBitHunterDemoAsync();
+            Assert.Contains("Loaded", bhMsg);
+            Assert.True(svc.ShowBitHunter);
+            Assert.True(svc.BitHunterPackets.Count >= 2);
+        }
+
+        [Fact]
         public async Task SignalLibrary_ButtonsReflectActiveSectionsAndSyncOnPaneCloseOrBitHunterRemoval()
         {
             var history = new PacketHistoryManager();
@@ -236,7 +339,16 @@ namespace RadioSignal.Tests
             var acuriteWarm = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D4UL);
             Assert.NotNull(acuriteWarm);
 
-            // Initially, AcuRite cold is seeded into Slicer A and Dissector; Slicer B and Bit Hunter are inactive
+            // Default state: all panes hidden and no signals active
+            Assert.False(svc.IsSignalActiveInSlicerA(acuriteCold!));
+            Assert.False(svc.IsSignalActiveInDissector(acuriteCold!));
+            Assert.False(svc.IsSignalActiveInSlicerB(acuriteCold!));
+            Assert.False(svc.IsSignalActiveInBitHunter(acuriteCold!));
+
+            // Load AcuRite cold into Slicer A and Dissector
+            await svc.InspectSignalInSlicerAAsync(acuriteCold!);
+            await svc.DissectSignalAsync(acuriteCold!);
+
             Assert.True(svc.IsSignalActiveInSlicerA(acuriteCold!));
             Assert.True(svc.IsSignalActiveInDissector(acuriteCold!));
             Assert.False(svc.IsSignalActiveInSlicerB(acuriteCold!));
