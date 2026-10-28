@@ -4,7 +4,7 @@
 // =============================================================================
 const NET_CONFIG = {
     // Speed multiplier: lower = slower & gentler, higher = faster (default: 0.55)
-    speed: 0.55,
+    speed: 0.35,
 
     // Target particle count on standard 1080p desktop (default: 180)
     // Mobile and ultrawide displays scale dynamically relative to this value.
