@@ -1,11 +1,13 @@
 @using RadioSignal.Protocols
 @using RadioSignalUI.Services
 @inject PacketAnalyzerService Analyzer
+@inject IJSRuntime JS
 @implements IDisposable
 
-<div class="dso-panel pa-bithunter-card @(Analyzer.IsBitHunterCollapsed ? "pa-pane-collapsed" : "")">
-    <div class="dso-section-header pa-bithunter-header @(Analyzer.IsBitHunterCollapsed ? "mb-0 border-0 pb-0" : "")">
-        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; text-transform:none;">
+<div class="dso-panel pa-bithunter-card @(Analyzer.IsBitHunterCollapsed ? "pa-pane-collapsed" : "")"
+     @onclick="HandlePanelClick">
+    <div class="dso-section-header pa-bithunter-header @(Analyzer.IsBitHunterCollapsed ? "mb-0 border-0 pb-0" : "")" style="align-items: flex-start;">
+        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; text-transform:none; flex: 1 1 auto; min-width: 0;">
             <span class="pa-panel-badge" style="background:rgba(168,85,247,0.18); color:#c084fc; border-color:rgba(168,85,247,0.4);">BIT HUNTER</span>
             <span class="dso-section-title" style="color:#f8fafc;">Multi-Packet Differential Bit Analysis</span>
             <span style="font-size:0.74rem; color:#94a3b8;">
@@ -17,38 +19,42 @@
             </span>
         </div>
 
-        <div class="dso-pane-header-actions" style="text-transform:none;">
-            @if (!Analyzer.IsBitHunterCollapsed)
-            {
-                @if (EffectiveStartBit >= 0 && EffectiveEndBit >= 0)
+        <div class="dso-pane-header-actions d-flex flex-column align-items-end" style="text-transform:none; gap: 0.25rem; flex-shrink: 0;" @onclick:stopPropagation="true">
+            <div class="d-flex align-items-center justify-content-end gap-1 flex-wrap">
+                @if (!Analyzer.IsBitHunterCollapsed)
                 {
+                    <div class="pa-bh-legend me-2">
+                        <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#475569;"></span>Const 0/1 (ID/Fixed)</span>
+                        <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#38bdf8;"></span>Changing (Sensor/Data)</span>
+                        <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#f43f5e;"></span>High Entropy (CRC/Hash)</span>
+                    </div>
+                }
+
+                <button type="button"
+                        class="dso-pane-chevron-btn ms-1"
+                        @onclick="ToggleCollapse"
+                        title="@(Analyzer.IsBitHunterCollapsed ? "Expand Bit Hunter" : "Collapse Bit Hunter")">
+                    @(Analyzer.IsBitHunterCollapsed ? "▼" : "▲")
+                </button>
+
+                <button type="button"
+                        class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                        @onclick="HandleClearAll"
+                        title="Close Bit Hunter pane">
+                    ✕
+                </button>
+            </div>
+
+            @if (!Analyzer.IsBitHunterCollapsed && EffectiveStartBit >= 0 && EffectiveEndBit >= 0)
+            {
+                <div class="d-flex justify-content-end w-100 pt-1">
                     <span class="pa-bh-active-selection-badge" style="--badge-color: @HighlightColor;" title="Currently selected bit range. Click ✕ to clear.">
                         <span class="pa-bh-dot" style="background: @HighlightColor;"></span>
                         <span class="pa-bh-badge-label">@(Analyzer.SelectedField?.Name ?? "Selected"): b@(EffectiveStartBit)@(EffectiveStartBit != EffectiveEndBit ? $"..b{EffectiveEndBit} ({EffectiveEndBit - EffectiveStartBit + 1}b)" : "")</span>
                         <button type="button" class="pa-bh-badge-clear" @onclick="ClearBitHunterSelection" title="Clear bit selection">✕</button>
                     </span>
-                }
-
-                <div class="pa-bh-legend me-2">
-                    <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#475569;"></span>Const 0/1 (ID/Fixed)</span>
-                    <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#38bdf8;"></span>Changing (Sensor/Data)</span>
-                    <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#f43f5e;"></span>High Entropy (CRC/Hash)</span>
                 </div>
             }
-
-            <button type="button"
-                    class="dso-pane-chevron-btn ms-1"
-                    @onclick="ToggleCollapse"
-                    title="@(Analyzer.IsBitHunterCollapsed ? "Expand Bit Hunter" : "Collapse Bit Hunter")">
-                @(Analyzer.IsBitHunterCollapsed ? "▼" : "▲")
-            </button>
-
-            <button type="button"
-                    class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
-                    @onclick="HandleClearAll"
-                    title="Close Bit Hunter pane">
-                ✕
-            </button>
         </div>
     </div>
 
@@ -235,6 +241,24 @@
         padding: 0.45rem 0.75rem;
         background: #111823;
         border-color: #1e293b;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .pa-bithunter-card.pa-pane-collapsed:hover {
+        background: #1e293b !important;
+        border-color: #38bdf8 !important;
+        box-shadow: 0 0 12px rgba(56, 189, 248, 0.28) !important;
+    }
+
+    .pa-bithunter-card.pa-pane-collapsed:hover .dso-pane-chevron-btn {
+        background: #27354a;
+        color: #38bdf8;
+        border-color: #38bdf8;
+    }
+
+    .pa-bithunter-card.pa-pane-collapsed:hover .dso-section-title {
+        color: #38bdf8 !important;
     }
 
     .pa-bh-legend {
@@ -321,10 +345,16 @@
 
     .pa-bh-matrix-scroll {
         overflow-x: auto;
-        max-height: 225px;
+        max-height: var(--pa-bithunter-height, none);
         overflow-y: auto;
         border: 1px solid rgba(51, 65, 85, 0.6);
         border-radius: 0.35rem;
+        box-sizing: border-box;
+    }
+
+    .pa-bithunter-card.pa-bithunter-snapped {
+        border-bottom-color: rgba(168, 85, 247, 0.6);
+        box-shadow: 0 4px 12px rgba(168, 85, 247, 0.12);
     }
 
     .pa-bh-table {
@@ -546,9 +576,28 @@
         }
     }
 
-    private void ToggleCollapse()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("packetAnalyzer.syncBitHunterAutoGrow");
+        }
+        catch { }
+    }
+
+    private async Task HandlePanelClick()
+    {
+        if (Analyzer.IsBitHunterCollapsed)
+        {
+            await ToggleCollapse();
+        }
+    }
+
+    private async Task ToggleCollapse()
     {
         Analyzer.IsBitHunterCollapsed = !Analyzer.IsBitHunterCollapsed;
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
     }
 
     private async Task HandleClearAll()

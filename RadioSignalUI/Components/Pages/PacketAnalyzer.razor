@@ -60,23 +60,53 @@
         </div>
     </div>
 
-    <!-- Main Full-Height Workspace Below Topbar: Left Signal Library + Splitter + Right Analyzer Sections -->
-    <div class="pa-workspace-body" @ref="_workspaceBodyRef">
-        <!-- Left Full-Height Signal Library Pane -->
-        <div class="pa-lib-column">
-            <PaSignalLibrary OnSignalLoaded="StateHasChanged" />
-        </div>
+    <!-- Main Full-Height Workspace Below Topbar: Left Signal Library + Splitters + Center Workbench + Optional Right Dissector -->
+    <div class="pa-workspace-body @(_dockDissectorRight && PaService.ShowDissector ? "pa-dock-right" : "pa-dock-bottom") @(_isLibraryCollapsed ? "pa-lib-collapsed" : "") @(_isDissectorCollapsed ? "pa-dissector-collapsed" : "")"
+         @ref="_workspaceBodyRef">
 
-        <!-- Vertical Splitter -->
-        <div class="pa-splitter-v" @ref="_leftSplitterRef" title="Drag to resize Signal Library (double-click to reset)">
-            <div class="pa-splitter-handle"></div>
-        </div>
+        <!-- Left Column: Signal Library or Collapsed Rail -->
+        @if (!_isLibraryCollapsed)
+        {
+            <div class="pa-lib-column">
+                <PaSignalLibrary OnSignalLoaded="StateHasChanged" OnToggleCollapse="ToggleLibraryCollapse" />
+            </div>
 
-        <!-- Right Main Analyzer Column -->
+            <!-- Left Vertical Splitter -->
+            <div class="pa-splitter-v pa-left-splitter" @ref="_leftSplitterRef" title="Drag to resize Signal Library (double-click to reset)">
+                <div class="pa-splitter-handle"></div>
+            </div>
+        }
+        else
+        {
+            <!-- Collapsed Left Rail -->
+            <div class="pa-collapsed-rail pa-collapsed-rail-left" @onclick="ToggleLibraryCollapse" title="Expand Signal Library (Click to expand)">
+                <button type="button" class="btn btn-sm btn-outline-info py-0 px-1 dso-pane-chevron-btn pa-rail-btn" title="Expand Signal Library">▶</button>
+                <span class="pa-rail-label"><i class="bi bi-folder2-open me-1"></i>Signal Library</span>
+            </div>
+        }
+
+        <!-- Center Main Column -->
         <div class="pa-main-column">
-            <!-- Slicer A & Slicer B Section -->
+            <!-- Slicer A & Slicer B Section (with internal diff strip acting as ratio splitter) -->
             <PaDualSlicerSection @ref="_dualSlicer"
+                                 SlicerRatio="_slicerRatio"
+                                 SlicerRatioChanged="r => _slicerRatio = r"
+                                 TotalHeight="_totalSlicersHeight"
+                                 TotalHeightChanged="h => _totalSlicersHeight = h"
                                  OnStateUpdated="StateHasChanged" />
+
+            @if ((PaService.ShowSlicerA && !PaService.IsSlicerACollapsed) || (PaService.ShowSlicerB && !PaService.IsSlicerBCollapsed))
+            {
+                @if (PaService.ShowBitHunter || (!_dockDissectorRight && PaService.ShowDissector))
+                {
+                    <!-- Horizontal Splitter below Slicers (Smashes Slicer A & B proportionally) -->
+                    <div class="pa-splitter-h pa-slicers-smash-splitter"
+                         @ref="_slicersSmashSplitterRef"
+                         title="Drag to resize Slicer section height (smashes Slicers A & B proportionally, double-click to reset)">
+                        <div class="pa-splitter-handle-h"></div>
+                    </div>
+                }
+            }
 
             <!-- Multi-Packet Bit Hunter Diff Panel (Shown when items are added via Signal Library) -->
             @if (PaService.ShowBitHunter)
@@ -86,12 +116,26 @@
                                   OnBitRangeSelected="HandleBitRangeSelected"
                                   OnPromoteRegion="HandlePromoteRegionToStudio"
                                   OnStateUpdated="StateHasChanged" />
+
+                @if (!_dockDissectorRight && PaService.ShowDissector && !PaService.IsBitHunterCollapsed && !_isDissectorBottomCollapsed)
+                {
+                    <!-- Horizontal Splitter below Bit Hunter to stretch it vs Dissector below -->
+                    <div class="pa-splitter-h pa-bithunter-splitter"
+                         @ref="_bitHunterSplitterRef"
+                         title="Drag to stretch/shrink Bit Hunter vs Dissector below (double-click to reset)">
+                        <div class="pa-splitter-handle-h"></div>
+                    </div>
+                }
             }
 
-            <!-- Wireshark Protocol Dissector Tree + Bit/Hex Matrix -->
-            @if (PaService.ShowDissector)
+            <!-- Wireshark Protocol Dissector Tree + Bit/Hex Matrix (when Docked at Bottom) -->
+            @if (!_dockDissectorRight && PaService.ShowDissector)
             {
-                <PaWiresharkDissector OnZoomToTimeRange="HandleZoomToTimeRange"
+                <PaWiresharkDissector IsDockedRight="false"
+                                      IsCollapsed="_isDissectorBottomCollapsed"
+                                      OnToggleCollapse="ToggleDissectorBottomCollapse"
+                                      OnToggleDockPosition="ToggleDissectorDock"
+                                      OnZoomToTimeRange="HandleZoomToTimeRange"
                                       OnOpenProtocolStudio="OpenProtocolStudioFor"
                                       OnSynthesizedToBottom="StateHasChanged" />
             }
@@ -109,6 +153,50 @@
                               OnStateUpdated="StateHasChanged" />
             }
         </div>
+
+        <!-- Right Column: Dissector (when Docked Right) -->
+        @if (_dockDissectorRight && PaService.ShowDissector)
+        {
+            @if (!_isDissectorCollapsed)
+            {
+                <!-- Vertical Splitter 2 (Center to Right) -->
+                <div class="pa-splitter-v pa-right-splitter" @ref="_rightSplitterRef" title="Drag to resize Dissector pane (double-click to reset)">
+                    <div class="pa-splitter-handle"></div>
+                </div>
+
+                <div class="pa-dissector-column">
+                    <PaWiresharkDissector IsDockedRight="true"
+                                          IsCollapsed="_isDissectorCollapsed"
+                                          OnToggleDockPosition="ToggleDissectorDock"
+                                          OnToggleCollapse="ToggleDissectorCollapse"
+                                          OnZoomToTimeRange="HandleZoomToTimeRange"
+                                          OnOpenProtocolStudio="OpenProtocolStudioFor"
+                                          OnSynthesizedToBottom="StateHasChanged" />
+                </div>
+            }
+            else
+            {
+                <!-- Collapsed Right Rail with Expand & Dock Icons -->
+                <div class="pa-collapsed-rail pa-collapsed-rail-right"
+                     @onclick="ToggleDissectorCollapse"
+                     title="Expand Protocol Dissector (Click to expand)">
+                    <div class="d-flex flex-column align-items-center gap-1 mb-2" @onclick:stopPropagation="true">
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-1 dso-pane-chevron-btn pa-rail-btn"
+                                @onclick="ToggleDissectorCollapse"
+                                title="Expand Protocol Dissector">◀</button>
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-1 dso-layout-toggle-btn dso-pane-chevron-btn pa-rail-btn"
+                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                                @onclick="ToggleDissectorDock"
+                                title="Dock Bottom">
+                            <span>⬓</span>
+                        </button>
+                    </div>
+                    <span class="pa-rail-label"><i class="bi bi-diagram-3 me-1"></i>Protocol Dissector</span>
+                </div>
+            }
+        }
     </div>
 
     <!-- Protocol & Dissector Studio Slide-Over Drawer -->
@@ -135,9 +223,25 @@
     private PaDualSlicerSection? _dualSlicer;
     private PaProtocolStudioModal? _studioModal;
 
+    private bool _isLibraryCollapsed = false;
+    private bool _dockDissectorRight = true;
+    private bool _isDissectorCollapsed = false;
+    private bool _isDissectorBottomCollapsed = false;
+    private double _slicerRatio = 0.5;
+    private int _totalSlicersHeight = 420;
+    private int _bitHunterHeight = 240;
+
     private ElementReference _workspaceBodyRef;
     private ElementReference _leftSplitterRef;
+    private ElementReference _rightSplitterRef;
+    private ElementReference _slicersSmashSplitterRef;
+    private ElementReference _bitHunterSplitterRef;
+
     private IJSObjectReference? _leftSplitterHandle;
+    private IJSObjectReference? _rightSplitterHandle;
+    private IJSObjectReference? _slicersSmashSplitterHandle;
+    private IJSObjectReference? _bitHunterSplitterHandle;
+    private DotNetObjectReference<PacketAnalyzer>? _dotNetHelper;
 
     private bool HasPendingSignalParameter() =>
         !string.IsNullOrWhiteSpace(FilePath) || (PacketId.HasValue && PacketId.Value != Guid.Empty);
@@ -190,24 +294,163 @@
         }
     }
 
+    private async Task ToggleLibraryCollapse()
+    {
+        _isLibraryCollapsed = !_isLibraryCollapsed;
+        await CleanupSplitterAsync(_leftSplitterHandle);
+        _leftSplitterHandle = null;
+        StateHasChanged();
+    }
+
+    private async Task ToggleDissectorDock()
+    {
+        _dockDissectorRight = !_dockDissectorRight;
+        _isDissectorCollapsed = false;
+        await CleanupSplitterAsync(_rightSplitterHandle);
+        _rightSplitterHandle = null;
+        await CleanupSplitterAsync(_bitHunterSplitterHandle);
+        _bitHunterSplitterHandle = null;
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.setItem", "radiosignal_pa_dock_right", _dockDissectorRight ? "right" : "bottom");
+        }
+        catch { }
+        StateHasChanged();
+    }
+
+    private async Task ToggleDissectorCollapse()
+    {
+        _isDissectorCollapsed = !_isDissectorCollapsed;
+        await CleanupSplitterAsync(_rightSplitterHandle);
+        _rightSplitterHandle = null;
+        StateHasChanged();
+    }
+
+    private async Task ToggleDissectorBottomCollapse()
+    {
+        _isDissectorBottomCollapsed = !_isDissectorBottomCollapsed;
+        await CleanupSplitterAsync(_bitHunterSplitterHandle);
+        _bitHunterSplitterHandle = null;
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void OnJsSlicerTotalHeightChanged(int height)
+    {
+        _totalSlicersHeight = height;
+        StateHasChanged();
+    }
+
+    private static async Task CleanupSplitterAsync(IJSObjectReference? handle)
+    {
+        if (handle != null)
+        {
+            try { await handle.InvokeVoidAsync("dispose"); } catch { }
+        }
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
         {
+            _dotNetHelper = DotNetObjectReference.Create(this);
+            try
+            {
+                var savedDock = await JS.InvokeAsync<string?>("localStorage.getItem", "radiosignal_pa_dock_right");
+                if (!string.IsNullOrEmpty(savedDock))
+                {
+                    bool shouldDockRight = string.Equals(savedDock, "true", StringComparison.OrdinalIgnoreCase) ||
+                                           string.Equals(savedDock, "right", StringComparison.OrdinalIgnoreCase);
+                    if (_dockDissectorRight != shouldDockRight)
+                    {
+                        _dockDissectorRight = shouldDockRight;
+                        StateHasChanged();
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (!_isLibraryCollapsed && _leftSplitterHandle == null && _leftSplitterRef.Id != null)
+        {
             try
             {
                 _leftSplitterHandle = await JS.InvokeAsync<IJSObjectReference>(
-                    "telecommandStudio.initLeftSplitter",
+                    "packetAnalyzer.initLeftSplitter",
                     _leftSplitterRef,
                     _workspaceBodyRef,
                     360,
-                    260,
+                    240,
                     580);
             }
-            catch
-            {
-            }
+            catch { }
         }
+
+        if (_dockDissectorRight && PaService.ShowDissector && !_isDissectorCollapsed && _rightSplitterHandle == null && _rightSplitterRef.Id != null)
+        {
+            try
+            {
+                _rightSplitterHandle = await JS.InvokeAsync<IJSObjectReference>(
+                    "packetAnalyzer.initRightSplitter",
+                    _rightSplitterRef,
+                    _workspaceBodyRef,
+                    480,
+                    320,
+                    800);
+            }
+            catch { }
+        }
+
+        bool showSmashSplitter = (PaService.ShowSlicerA && !PaService.IsSlicerACollapsed) || (PaService.ShowSlicerB && !PaService.IsSlicerBCollapsed);
+        bool hasPanelBelow = PaService.ShowBitHunter || (!_dockDissectorRight && PaService.ShowDissector);
+        if (showSmashSplitter && hasPanelBelow && _slicersSmashSplitterHandle == null && _slicersSmashSplitterRef.Id != null && _dotNetHelper != null)
+        {
+            try
+            {
+                _slicersSmashSplitterHandle = await JS.InvokeAsync<IJSObjectReference>(
+                    "packetAnalyzer.initSlicersTotalHeightSplitter",
+                    _slicersSmashSplitterRef,
+                    _dotNetHelper,
+                    _totalSlicersHeight,
+                    180,
+                    800);
+            }
+            catch { }
+        }
+        else if ((!showSmashSplitter || !hasPanelBelow) && _slicersSmashSplitterHandle != null)
+        {
+            await CleanupSplitterAsync(_slicersSmashSplitterHandle);
+            _slicersSmashSplitterHandle = null;
+            _slicersSmashSplitterRef = default;
+        }
+
+        bool showBitHunterSplitter = !_dockDissectorRight && PaService.ShowBitHunter && PaService.ShowDissector && !PaService.IsBitHunterCollapsed && !_isDissectorBottomCollapsed;
+        if (showBitHunterSplitter && _bitHunterSplitterHandle == null && _bitHunterSplitterRef.Id != null)
+        {
+            try
+            {
+                _bitHunterSplitterHandle = await JS.InvokeAsync<IJSObjectReference>(
+                    "packetAnalyzer.initBitHunterSplitter",
+                    _bitHunterSplitterRef,
+                    _workspaceBodyRef,
+                    _bitHunterHeight,
+                    120,
+                    650);
+            }
+            catch { }
+        }
+        else if (!showBitHunterSplitter && _bitHunterSplitterHandle != null)
+        {
+            await CleanupSplitterAsync(_bitHunterSplitterHandle);
+            _bitHunterSplitterHandle = null;
+            _bitHunterSplitterRef = default;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("packetAnalyzer.syncBitHunterAutoGrow", _workspaceBodyRef);
+        }
+        catch { }
     }
 
     private void HandleServiceStateChanged()
@@ -278,13 +521,20 @@
         PaService.OnStateChanged -= HandleServiceStateChanged;
         if (_leftSplitterHandle != null)
         {
-            try
-            {
-                _ = _leftSplitterHandle.InvokeVoidAsync("dispose");
-            }
-            catch
-            {
-            }
+            try { _ = _leftSplitterHandle.InvokeVoidAsync("dispose"); } catch { }
         }
+        if (_rightSplitterHandle != null)
+        {
+            try { _ = _rightSplitterHandle.InvokeVoidAsync("dispose"); } catch { }
+        }
+        if (_slicersSmashSplitterHandle != null)
+        {
+            try { _ = _slicersSmashSplitterHandle.InvokeVoidAsync("dispose"); } catch { }
+        }
+        if (_bitHunterSplitterHandle != null)
+        {
+            try { _ = _bitHunterSplitterHandle.InvokeVoidAsync("dispose"); } catch { }
+        }
+        _dotNetHelper?.Dispose();
     }
 }

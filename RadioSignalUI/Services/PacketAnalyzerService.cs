@@ -143,8 +143,34 @@ public class PacketAnalyzerService
     // Slicer A & Slicer B Visibility and Collapse State
     public bool ShowSlicerA { get; set; } = false;
     public bool ShowSlicerB { get; set; } = false;
-    public bool IsSlicerACollapsed { get; set; } = false;
-    public bool IsSlicerBCollapsed { get; set; } = false;
+
+    private bool _isSlicerACollapsed = false;
+    public bool IsSlicerACollapsed
+    {
+        get => _isSlicerACollapsed;
+        set
+        {
+            if (_isSlicerACollapsed != value)
+            {
+                _isSlicerACollapsed = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    private bool _isSlicerBCollapsed = false;
+    public bool IsSlicerBCollapsed
+    {
+        get => _isSlicerBCollapsed;
+        set
+        {
+            if (_isSlicerBCollapsed != value)
+            {
+                _isSlicerBCollapsed = value;
+                NotifyStateChanged();
+            }
+        }
+    }
 
     /// <summary>
     /// Alias for ShowSlicerB for backward compatibility.
@@ -172,7 +198,20 @@ public class PacketAnalyzerService
     public List<DragTransferPayload> AvailableSignals { get; } = new();
     public List<DecodedPacket> BitHunterPackets { get; } = new();
     public bool ShowBitHunter => BitHunterPackets.Count > 0;
-    public bool IsBitHunterCollapsed { get; set; } = false;
+
+    private bool _isBitHunterCollapsed = false;
+    public bool IsBitHunterCollapsed
+    {
+        get => _isBitHunterCollapsed;
+        set
+        {
+            if (_isBitHunterCollapsed != value)
+            {
+                _isBitHunterCollapsed = value;
+                NotifyStateChanged();
+            }
+        }
+    }
 
     public PacketAnalyzerService(PacketHistoryManager packetHistory, ProtocolRepository protocolRepository)
     {

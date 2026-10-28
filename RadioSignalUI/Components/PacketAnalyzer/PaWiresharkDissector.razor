@@ -16,43 +16,141 @@
 }
 else
 {
-    <div class="dso-panel pa-dissector-card">
-        <!-- Unified Header: Protocol Dissector & Bit Matrix -->
-        <div class="dso-section-header pa-dissector-header">
-            <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0; flex: 1 1 auto; text-transform: none;">
-                <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
-                    PROTOCOL DISSECTOR
-                </span>
-                <span class="dso-section-title text-light flex-shrink-0" style="text-transform: none; font-size: 0.88rem;">
-                    Dissector Tree &amp; Bit Matrix
-                </span>
-                <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
-                      title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
-                    @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
-                </span>
-                @if (Dissection.HasChecksum)
-                {
-                    <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
-                          title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
-                        @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
+    @if (!IsDockedRight && IsCollapsed)
+    {
+        <!-- Collapsed Bottom Bar (Click anywhere to expand) -->
+        <div class="dso-panel pa-dissector-card pa-dissector-collapsed-bar pa-pane-collapsed"
+             @onclick="() => OnToggleCollapse.InvokeAsync()"
+             title="Expand Protocol Dissector (Click to expand)">
+            <div class="dso-section-header pa-dissector-header mb-0 border-0 pb-0" style="align-items: center;">
+                <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0;">
+                    <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
+                        PROTOCOL DISSECTOR
                     </span>
-                }
-            </div>
-
-            <div class="d-flex align-items-center gap-2 flex-shrink-0" style="text-transform: none;">
-                <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.73rem;"
-                        @onclick="() => OnOpenProtocolStudio.InvokeAsync(Dissection.ProtocolName)"
-                        title="Open GUI Protocol & Dissector Editor for this protocol">
-                    ✎ Edit Schema / Protocol
-                </button>
-                <button type="button"
-                        class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
-                        @onclick="CloseDissector"
-                        title="Close Packet Dissector & Bit Matrix">
-                    ✕
-                </button>
+                    <span class="dso-section-title text-light flex-shrink-0" style="font-size: 0.88rem;">
+                        Dissector Tree &amp; Bit Matrix
+                    </span>
+                    <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
+                          title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
+                        @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
+                    </span>
+                    @if (Dissection.HasChecksum)
+                    {
+                        <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
+                              title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
+                            @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
+                        </span>
+                    }
+                </div>
+                <div class="d-flex align-items-center gap-1 flex-shrink-0" style="text-transform: none;" @onclick:stopPropagation="true">
+                    @if (OnToggleDockPosition.HasDelegate)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
+                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                                @onclick="OnToggleDockPosition"
+                                title="Dock Right">
+                            <span>◨</span>
+                        </button>
+                    }
+                    @if (OnToggleCollapse.HasDelegate)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn ms-1"
+                                @onclick="() => OnToggleCollapse.InvokeAsync()"
+                                title="Expand Protocol Dissector">
+                            ▼
+                        </button>
+                    }
+                    <button type="button"
+                            class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                            @onclick="CloseDissector"
+                            title="Close Packet Dissector & Bit Matrix">
+                        ✕
+                    </button>
+                </div>
             </div>
         </div>
+    }
+    else
+    {
+        <div class="dso-panel pa-dissector-card @(IsDockedRight ? "pa-dissector-docked" : "")">
+            <!-- Unified Header: Protocol Dissector & Bit Matrix -->
+            <div class="dso-section-header pa-dissector-header" style="align-items: flex-start;">
+                <div class="d-flex flex-column gap-1" style="min-width: 0; flex: 1 1 auto; text-transform: none;">
+                    <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0;">
+                        <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
+                            PROTOCOL DISSECTOR
+                        </span>
+                        <span class="dso-section-title text-light flex-shrink-0" style="text-transform: none; font-size: 0.88rem;">
+                            Dissector Tree &amp; Bit Matrix
+                        </span>
+                        @if (!IsDockedRight)
+                        {
+                            <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
+                                  title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
+                                @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
+                            </span>
+                            @if (Dissection.HasChecksum)
+                            {
+                                <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
+                                      title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
+                                    @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
+                                </span>
+                            }
+                        }
+                    </div>
+                    @if (IsDockedRight)
+                    {
+                        <div class="d-flex align-items-center gap-2 flex-wrap pt-1">
+                            <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
+                                  title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
+                                @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
+                            </span>
+                            @if (Dissection.HasChecksum)
+                            {
+                                <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
+                                      title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
+                                    @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
+                                </span>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="d-flex align-items-center gap-1 flex-shrink-0" style="text-transform: none;" @onclick:stopPropagation="true">
+                    <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.73rem; height: 24px;"
+                            @onclick="() => OnOpenProtocolStudio.InvokeAsync(Dissection.ProtocolName)"
+                            title="Open GUI Protocol & Dissector Editor for this protocol">
+                        ✎ Edit Schema
+                    </button>
+                    @if (OnToggleDockPosition.HasDelegate)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn ms-1"
+                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                                @onclick="OnToggleDockPosition"
+                                title="@(IsDockedRight ? "Dock Bottom" : "Dock Right")">
+                            <span>@(IsDockedRight ? "⬓" : "◨")</span>
+                        </button>
+                    }
+                    @if (OnToggleCollapse.HasDelegate)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn ms-1"
+                                @onclick="OnToggleCollapse"
+                                title="@(IsDockedRight ? "Collapse Dissector to the right" : "Collapse Dissector")">
+                            @(IsDockedRight ? "▶" : "▲")
+                        </button>
+                    }
+                    <button type="button"
+                            class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                            @onclick="CloseDissector"
+                            title="Close Packet Dissector & Bit Matrix">
+                        ✕
+                    </button>
+                </div>
+            </div>
 
         <!-- Grouped Grid with Tree on the Left and Matrix on the Right -->
         <div class="pa-dissector-grid">
@@ -112,166 +210,318 @@ else
                     @if (_expandPayload)
                     {
                         <div class="pa-tree-children pa-field-table-wrap">
-                            <table class="pa-field-table">
-                                <thead>
-                                    <tr>
-                                        <th>Bit Mask</th>
-                                        <th>Field</th>
-                                        <th>Bits</th>
-                                        <th>Decoded Value</th>
-                                        <th>Raw</th>
-                                        <th title="Edit value and click 'Synthesize & Compare' to generate modified packet in Slicer B">Modify for Synthesis</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
+                            @if (IsDockedRight)
+                            {
+                                <!-- Compact Card view when docked right in narrow sidebar -->
+                                <div class="pa-field-cards">
                                     @foreach (var field in Dissection.Fields)
                                     {
                                         bool isSelected = Analyzer.SelectedField == field;
-                                        <tr class="pa-field-row @(isSelected ? "pa-field-row-selected" : "")"
-                                            style="--field-color: @field.Definition.ColorHex;"
-                                            @onclick="() => SelectField(field)">
-                                            <td class="dso-mono pa-bitmask-cell">@field.BitMaskGraphic</td>
-                                            <td>
-                                                <div class="d-flex align-items-center gap-1">
+                                        <div class="pa-field-card @(isSelected ? "pa-field-card-selected" : "")"
+                                             style="--field-color: @field.Definition.ColorHex;"
+                                             @onclick="() => SelectField(field)">
+                                            <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                                                <div class="d-flex align-items-center gap-1 text-truncate" style="min-width: 0;">
                                                     <span class="pa-color-dot" style="background: @field.Definition.ColorHex;"></span>
-                                                    <strong style="color: #f8fafc;">@field.Name</strong>
+                                                    <strong class="text-light text-truncate" style="font-size: 0.78rem;">@field.Name</strong>
                                                 </div>
-                                                @if (!string.IsNullOrEmpty(field.Definition.Description))
-                                                {
-                                                    <div class="pa-field-desc">@field.Definition.Description</div>
-                                                }
-                                            </td>
-                                            <td class="dso-mono text-secondary" style="white-space: nowrap;">
-                                                @if (field.BitLength == 1)
-                                                {
-                                                    <span>[@field.StartBit]</span>
-                                                }
-                                                else
-                                                {
-                                                    <span>[@field.StartBit..@field.EndBit] (@(field.BitLength)b)</span>
-                                                }
-                                            </td>
-                                            <td>
-                                                <span class="pa-decoded-val" style="color: @field.Definition.ColorHex;">
-                                                    @field.FormattedValue
+                                                <span class="dso-mono text-secondary flex-shrink-0" style="font-size: 0.69rem;">
+                                                    @(field.BitLength == 1 ? $"[{field.StartBit}]" : $"[{field.StartBit}..{field.EndBit}] ({field.BitLength}b)")
                                                 </span>
-                                            </td>
-                                            <td class="dso-mono text-secondary" style="font-size: 0.74rem;">
-                                                @field.RawHex
-                                            </td>
-                                            <td @onclick:stopPropagation="true">
-                                                @if (field.IsChecksumField)
-                                                {
-                                                    <span class="badge bg-secondary" style="font-size: 0.68rem;" title="Automatically recalculated during synthesis">Auto-CRC</span>
-                                                }
-                                                else if (field.Definition.FieldType == PacketFieldType.Boolean)
-                                                {
-                                                    <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
-                                                        <option value="1">@field.Definition.TrueLabel (1)</option>
-                                                        <option value="0">@field.Definition.FalseLabel (0)</option>
-                                                    </select>
-                                                }
-                                                else if (field.Definition.FieldType == PacketFieldType.Enum && field.Definition.EnumMap is { Count: > 0 })
-                                                {
-                                                    <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
-                                                        @foreach (var kvp in field.Definition.EnumMap)
-                                                        {
-                                                            <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
-                                                        }
-                                                    </select>
-                                                }
-                                                else
-                                                {
-                                                    <div class="dso-input-box" style="height: 26px;">
-                                                        <input type="text" class="dso-bare-input"
-                                                               value="@GetEditValue(field)"
-                                                               @onchange="e => SetEditValue(field.Name, e.Value?.ToString())" />
-                                                        @if (!string.IsNullOrEmpty(field.Definition.Unit))
-                                                        {
-                                                            <span class="dso-unit-tag">@field.Definition.Unit</span>
-                                                        }
-                                                    </div>
-                                                }
-                                            </td>
-                                        </tr>
+                                            </div>
+
+                                            <div class="d-flex align-items-center justify-content-between flex-wrap gap-1 mt-1">
+                                                <div class="d-flex align-items-center gap-2 text-truncate" style="font-size: 0.74rem; min-width: 0;">
+                                                    <span class="dso-mono text-secondary flex-shrink-0" style="font-size: 0.72rem;" title="Raw Hex Value">@field.RawHex</span>
+                                                    <span class="pa-decoded-val text-truncate" style="color: @field.Definition.ColorHex; font-weight: 600;">
+                                                        @field.FormattedValue
+                                                    </span>
+                                                </div>
+
+                                                <div class="pa-card-edit-control" @onclick:stopPropagation="true">
+                                                    @if (field.IsChecksumField)
+                                                    {
+                                                        <span class="badge bg-secondary" style="font-size: 0.65rem;" title="Automatically recalculated during synthesis">Auto-CRC</span>
+                                                    }
+                                                    else if (field.Definition.FieldType == PacketFieldType.Boolean)
+                                                    {
+                                                        <select class="dso-select-box" style="height: 24px; font-size: 0.72rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
+                                                            <option value="1">@field.Definition.TrueLabel (1)</option>
+                                                            <option value="0">@field.Definition.FalseLabel (0)</option>
+                                                        </select>
+                                                    }
+                                                    else if (field.Definition.FieldType == PacketFieldType.Enum && field.Definition.EnumMap is { Count: > 0 })
+                                                    {
+                                                        <select class="dso-select-box" style="height: 24px; font-size: 0.72rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
+                                                            @foreach (var kvp in field.Definition.EnumMap)
+                                                            {
+                                                                <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
+                                                            }
+                                                        </select>
+                                                    }
+                                                    else
+                                                    {
+                                                        <div class="dso-input-box" style="height: 24px;">
+                                                            <input type="text" class="dso-bare-input font-monospace"
+                                                                   value="@GetEditValue(field)"
+                                                                   @onchange="e => SetEditValue(field.Name, e.Value?.ToString())" />
+                                                            @if (!string.IsNullOrEmpty(field.Definition.Unit))
+                                                            {
+                                                                <span class="dso-unit-tag">@field.Definition.Unit</span>
+                                                            }
+                                                        </div>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </div>
                                     }
-                                </tbody>
-                            </table>
+                                </div>
+                            }
+                            else
+                            {
+                                <table class="pa-field-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Bit Mask</th>
+                                            <th>Field</th>
+                                            <th>Bits</th>
+                                            <th>Decoded Value</th>
+                                            <th>Raw</th>
+                                            <th title="Edit value and click 'Synthesize & Compare' to generate modified packet in Slicer B">Modify for Synthesis</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var field in Dissection.Fields)
+                                        {
+                                            bool isSelected = Analyzer.SelectedField == field;
+                                            <tr class="pa-field-row @(isSelected ? "pa-field-row-selected" : "")"
+                                                style="--field-color: @field.Definition.ColorHex;"
+                                                @onclick="() => SelectField(field)">
+                                                <td class="dso-mono pa-bitmask-cell">@field.BitMaskGraphic</td>
+                                                <td>
+                                                    <div class="d-flex align-items-center gap-1">
+                                                        <span class="pa-color-dot" style="background: @field.Definition.ColorHex;"></span>
+                                                        <strong style="color: #f8fafc;">@field.Name</strong>
+                                                    </div>
+                                                    @if (!string.IsNullOrEmpty(field.Definition.Description))
+                                                    {
+                                                        <div class="pa-field-desc">@field.Definition.Description</div>
+                                                    }
+                                                </td>
+                                                <td class="dso-mono text-secondary" style="white-space: nowrap;">
+                                                    @if (field.BitLength == 1)
+                                                    {
+                                                        <span>[@field.StartBit]</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span>[@field.StartBit..@field.EndBit] (@(field.BitLength)b)</span>
+                                                    }
+                                                </td>
+                                                <td>
+                                                    <span class="pa-decoded-val" style="color: @field.Definition.ColorHex;">
+                                                        @field.FormattedValue
+                                                    </span>
+                                                </td>
+                                                <td class="dso-mono text-secondary" style="font-size: 0.74rem;">
+                                                    @field.RawHex
+                                                </td>
+                                                <td @onclick:stopPropagation="true">
+                                                    @if (field.IsChecksumField)
+                                                    {
+                                                        <span class="badge bg-secondary" style="font-size: 0.68rem;" title="Automatically recalculated during synthesis">Auto-CRC</span>
+                                                    }
+                                                    else if (field.Definition.FieldType == PacketFieldType.Boolean)
+                                                    {
+                                                        <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
+                                                            <option value="1">@field.Definition.TrueLabel (1)</option>
+                                                            <option value="0">@field.Definition.FalseLabel (0)</option>
+                                                        </select>
+                                                    }
+                                                    else if (field.Definition.FieldType == PacketFieldType.Enum && field.Definition.EnumMap is { Count: > 0 })
+                                                    {
+                                                        <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
+                                                            @foreach (var kvp in field.Definition.EnumMap)
+                                                            {
+                                                                <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
+                                                            }
+                                                        </select>
+                                                    }
+                                                    else
+                                                    {
+                                                        <div class="dso-input-box" style="height: 26px;">
+                                                            <input type="text" class="dso-bare-input"
+                                                                   value="@GetEditValue(field)"
+                                                                   @onchange="e => SetEditValue(field.Name, e.Value?.ToString())" />
+                                                            @if (!string.IsNullOrEmpty(field.Definition.Unit))
+                                                            {
+                                                                <span class="dso-unit-tag">@field.Definition.Unit</span>
+                                                            }
+                                                        </div>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            }
 
                             <!-- Inline Synthesis & RF Transmission Deck at bottom of table -->
-                            <div class="pa-synthesis-deck d-flex align-items-center justify-content-between flex-wrap gap-2 pt-2 pb-1 border-top border-secondary border-opacity-30 mt-2">
-                                <span class="pa-deck-title text-secondary font-monospace" style="font-size: 0.73rem;">
-                                    <i class="bi bi-sliders2 me-1 text-info"></i>Payload Synthesis &amp; RF Transmission:
-                                </span>
+                            @if (IsDockedRight)
+                            {
+                                <!-- Stacked Synthesis & TX Deck for Narrow View -->
+                                <div class="pa-synthesis-deck pa-synthesis-deck-stacked mt-2 pt-2 pb-2 border-top border-secondary border-opacity-30">
+                                    <div class="d-flex align-items-center justify-content-between mb-2">
+                                        <span class="pa-deck-title text-secondary font-monospace" style="font-size: 0.73rem;">
+                                            <i class="bi bi-sliders2 me-1 text-info"></i>Synthesis &amp; TX:
+                                        </span>
+                                    </div>
 
-                                <div class="pa-deck-controls d-flex align-items-center gap-2 flex-wrap">
-                                    <!-- Synthesize & Compare in Slicer B -->
-                                    <button type="button" class="btn btn-sm btn-success py-0 px-3 d-flex align-items-center gap-1"
-                                            style="font-size: 0.74rem; height: 28px; font-weight: 600;"
+                                    <!-- Synthesize Button Full Width -->
+                                    <button type="button" class="btn btn-sm btn-success w-100 py-1 mb-2 d-flex align-items-center justify-content-center gap-1"
+                                            style="font-size: 0.75rem; font-weight: 600;"
                                             @onclick="SynthesizeEditedPacket"
                                             title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
                                         <span>⚡ Synthesize &amp; Compare</span>
                                     </button>
 
-                                    <div class="pa-deck-separator"></div>
-
-                                    <!-- RF Transmit Control Cluster -->
-                                    <div class="pa-tx-group d-flex align-items-center gap-1">
-                                        <!-- Freq -->
-                                        <span class="pa-tx-label" title="RF Carrier Center Frequency">Freq:</span>
-                                        <div class="dso-input-box pa-tx-input-freq" title="RF Carrier Frequency (MHz)">
-                                            <input type="number" step="0.001" min="1" max="6000"
-                                                   class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
-                                                   value="@_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)"
-                                                   @onchange="OnTxFreqChanged" />
-                                            <span class="dso-unit-tag">MHz</span>
+                                    <!-- Stacking TX Group -->
+                                    <div class="pa-tx-group pa-tx-group-stacked d-flex flex-column gap-2 p-2">
+                                        <div class="d-flex align-items-center justify-content-between gap-1">
+                                            <span class="pa-tx-label" style="min-width: 38px;">Freq:</span>
+                                            <div class="dso-input-box flex-grow-1" style="height: 26px;" title="RF Carrier Frequency (MHz)">
+                                                <input type="number" step="0.001" min="1" max="6000"
+                                                       class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                       value="@_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)"
+                                                       @onchange="OnTxFreqChanged" />
+                                                <span class="dso-unit-tag">MHz</span>
+                                            </div>
                                         </div>
 
-                                        <!-- Power -->
-                                        <span class="pa-tx-label ms-1" title="Transmit Power Gain (0 to 47 dB)">Pwr:</span>
-                                        <div class="dso-input-box pa-tx-input-pwr" title="Transmit Power Gain (0 - 47 dB)">
-                                            <input type="number" step="1" min="0" max="47"
-                                                   class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
-                                                   value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
-                                                   @onchange="OnTxPowerChanged" />
-                                            <span class="dso-unit-tag">dB</span>
+                                        <div class="d-flex align-items-center justify-content-between gap-1">
+                                            <span class="pa-tx-label" style="min-width: 38px;">Pwr:</span>
+                                            <div class="dso-input-box flex-grow-1" style="height: 26px;" title="Transmit Power Gain (0 - 47 dB)">
+                                                <input type="number" step="1" min="0" max="47"
+                                                       class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                       value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
+                                                       @onchange="OnTxPowerChanged" />
+                                                <span class="dso-unit-tag">dB</span>
+                                            </div>
+                                            <button type="button" 
+                                                    class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
+                                                    style="font-size: 0.7rem; height: 26px; white-space: nowrap;"
+                                                    @onclick="ToggleTxAmp"
+                                                    title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
+                                                <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
+                                            </button>
                                         </div>
 
-                                        <!-- AMP right beside Power -->
-                                        <button type="button" 
-                                                class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
-                                                style="font-size: 0.7rem; height: 28px;"
-                                                @onclick="ToggleTxAmp"
-                                                title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
-                                            <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
-                                        </button>
+                                        <div class="d-flex align-items-center justify-content-between gap-2 pt-1 border-top border-secondary border-opacity-25">
+                                            <div class="d-flex align-items-center gap-1">
+                                                <span class="pa-tx-label">Repeats:</span>
+                                                <div class="pa-tx-burst-box font-monospace" style="height: 26px; width: 52px;" title="Number of repeat bursts to transmit">
+                                                    <span class="pa-tx-burst-label" style="font-size: 0.68rem; padding: 0 0.25rem;">x</span>
+                                                    <input type="number" class="pa-tx-burst-input font-monospace" min="1" max="100" @bind="_txBurstRepeats" />
+                                                </div>
+                                            </div>
 
-                                        <!-- Compact Repeats Box -->
-                                        <div class="pa-tx-burst-box font-monospace ms-1" title="Number of repeat bursts to transmit">
-                                            <span class="pa-tx-burst-label">x</span>
-                                            <input type="number" class="pa-tx-burst-input font-monospace" min="1" max="100" @bind="_txBurstRepeats" />
+                                            <button type="button" class="btn btn-sm btn-outline-warning py-0 px-3 flex-grow-1 d-flex align-items-center justify-content-center gap-1 pa-tx-btn"
+                                                    style="font-size: 0.74rem; height: 26px; font-weight: 700;"
+                                                    disabled="@_isTransmitting"
+                                                    @onclick="TransmitSynthesizedSignalAsync"
+                                                    title="Transmit synthesized signal over RF via HackRF">
+                                                @if (_isTransmitting)
+                                                {
+                                                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="width: 11px; height: 11px;"></span>
+                                                    <span>TX...</span>
+                                                }
+                                                else
+                                                {
+                                                    <i class="bi bi-broadcast"></i>
+                                                    <span>TX</span>
+                                                }
+                                            </button>
                                         </div>
-
-                                        <!-- Transmit Button -->
-                                        <button type="button" class="btn btn-sm btn-outline-warning py-0 px-3 ms-1 d-flex align-items-center gap-1 pa-tx-btn"
-                                                style="font-size: 0.74rem; height: 28px; font-weight: 700;"
-                                                disabled="@_isTransmitting"
-                                                @onclick="TransmitSynthesizedSignalAsync"
-                                                title="Transmit synthesized signal as currently configured over RF via HackRF">
-                                            @if (_isTransmitting)
-                                            {
-                                                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="width: 11px; height: 11px;"></span>
-                                                <span>TX...</span>
-                                            }
-                                            else
-                                            {
-                                                <i class="bi bi-broadcast"></i>
-                                                <span>TX</span>
-                                            }
-                                        </button>
                                     </div>
                                 </div>
-                            </div>
+                            }
+                            else
+                            {
+                                <!-- Inline Synthesis & RF Transmission Deck at bottom of table (Horizontal) -->
+                                <div class="pa-synthesis-deck d-flex align-items-center justify-content-between flex-wrap gap-2 pt-2 pb-1 border-top border-secondary border-opacity-30 mt-2">
+                                    <span class="pa-deck-title text-secondary font-monospace" style="font-size: 0.73rem;">
+                                        <i class="bi bi-sliders2 me-1 text-info"></i>Payload Synthesis &amp; RF Transmission:
+                                    </span>
+
+                                    <div class="pa-deck-controls d-flex align-items-center gap-2 flex-wrap">
+                                        <!-- Synthesize & Compare in Slicer B -->
+                                        <button type="button" class="btn btn-sm btn-success py-0 px-3 d-flex align-items-center gap-1"
+                                                style="font-size: 0.74rem; height: 28px; font-weight: 600;"
+                                                @onclick="SynthesizeEditedPacket"
+                                                title="Pack edited field values, auto-compute checksum, and synthesize waveform into Slicer B">
+                                            <span>⚡ Synthesize &amp; Compare</span>
+                                        </button>
+
+                                        <div class="pa-deck-separator"></div>
+
+                                        <!-- RF Transmit Control Cluster -->
+                                        <div class="pa-tx-group d-flex align-items-center gap-1">
+                                            <!-- Freq -->
+                                            <span class="pa-tx-label" title="RF Carrier Center Frequency">Freq:</span>
+                                            <div class="dso-input-box pa-tx-input-freq" title="RF Carrier Frequency (MHz)">
+                                                <input type="number" step="0.001" min="1" max="6000"
+                                                       class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                       value="@_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)"
+                                                       @onchange="OnTxFreqChanged" />
+                                                <span class="dso-unit-tag">MHz</span>
+                                            </div>
+
+                                            <!-- Power -->
+                                            <span class="pa-tx-label ms-1" title="Transmit Power Gain (0 to 47 dB)">Pwr:</span>
+                                            <div class="dso-input-box pa-tx-input-pwr" title="Transmit Power Gain (0 - 47 dB)">
+                                                <input type="number" step="1" min="0" max="47"
+                                                       class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                       value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
+                                                       @onchange="OnTxPowerChanged" />
+                                                <span class="dso-unit-tag">dB</span>
+                                            </div>
+
+                                            <!-- AMP right beside Power -->
+                                            <button type="button" 
+                                                    class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
+                                                    style="font-size: 0.7rem; height: 28px;"
+                                                    @onclick="ToggleTxAmp"
+                                                    title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
+                                                <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
+                                            </button>
+
+                                            <!-- Compact Repeats Box -->
+                                            <div class="pa-tx-burst-box font-monospace ms-1" title="Number of repeat bursts to transmit">
+                                                <span class="pa-tx-burst-label">x</span>
+                                                <input type="number" class="pa-tx-burst-input font-monospace" min="1" max="100" @bind="_txBurstRepeats" />
+                                            </div>
+
+                                            <!-- Transmit Button -->
+                                            <button type="button" class="btn btn-sm btn-outline-warning py-0 px-3 ms-1 d-flex align-items-center gap-1 pa-tx-btn"
+                                                    style="font-size: 0.74rem; height: 28px; font-weight: 700;"
+                                                    disabled="@_isTransmitting"
+                                                    @onclick="TransmitSynthesizedSignalAsync"
+                                                    title="Transmit synthesized signal as currently configured over RF via HackRF">
+                                                @if (_isTransmitting)
+                                                {
+                                                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="width: 11px; height: 11px;"></span>
+                                                    <span>TX...</span>
+                                                }
+                                                else
+                                                {
+                                                    <i class="bi bi-broadcast"></i>
+                                                    <span>TX</span>
+                                                }
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
                         </div>
                     }
                 </div>
@@ -385,6 +635,7 @@ else
         </div>
     </div>
 </div>
+    }
 }
 
 <style>
@@ -457,10 +708,140 @@ else
     }
 
     .pa-dissector-card {
+        container-type: inline-size;
         border: 1px solid rgba(56, 189, 248, 0.35);
         display: flex;
         flex-direction: column;
         gap: 0.55rem;
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    .pa-dissector-collapsed-bar.pa-pane-collapsed {
+        padding: 0.45rem 0.75rem;
+        background: #111823;
+        border-color: #1e293b;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .pa-dissector-collapsed-bar.pa-pane-collapsed:hover {
+        background: #1e293b !important;
+        border-color: #38bdf8 !important;
+        box-shadow: 0 0 12px rgba(56, 189, 248, 0.28) !important;
+    }
+
+    .pa-dissector-collapsed-bar.pa-pane-collapsed:hover .dso-pane-chevron-btn {
+        background: #27354a;
+        color: #38bdf8;
+        border-color: #38bdf8;
+    }
+
+    .pa-dissector-collapsed-bar.pa-pane-collapsed:hover .dso-section-title {
+        color: #38bdf8 !important;
+    }
+
+    .pa-dissector-card.pa-dissector-docked {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        border-color: rgba(56, 189, 248, 0.4);
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding-right: 0.25rem;
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-subpane,
+    .pa-dissector-card.pa-dissector-docked .pa-tree-panel,
+    .pa-dissector-card.pa-dissector-docked .pa-matrix-panel {
+        width: 100% !important;
+        max-width: 100% !important;
+        padding: 0.45rem 0.5rem;
+        box-sizing: border-box;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-tree-children {
+        margin: 0.25rem 0.15rem 0.35rem 0.5rem;
+        padding-left: 0.4rem;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-tree-node {
+        margin-bottom: 0.25rem;
+    }
+
+    /* Compact Field Cards for Narrow Docked Layout */
+    .pa-field-cards {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        margin-top: 0.25rem;
+        min-width: 0;
+        width: 100%;
+    }
+
+    .pa-field-card {
+        background: rgba(15, 23, 42, 0.7);
+        border: 1px solid rgba(51, 65, 85, 0.6);
+        border-left: 3px solid var(--field-color, #38bdf8);
+        border-radius: 4px;
+        padding: 0.35rem 0.5rem;
+        cursor: pointer;
+        transition: all 0.12s ease;
+        min-width: 0;
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    .pa-field-card:hover {
+        background: rgba(30, 41, 59, 0.85);
+        border-color: var(--field-color, #38bdf8);
+    }
+
+    .pa-field-card.pa-field-card-selected {
+        background: rgba(56, 189, 248, 0.12);
+        border-color: var(--field-color, #38bdf8);
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.25);
+    }
+
+    .pa-card-edit-control {
+        flex: 1 1 110px;
+        min-width: 90px;
+        max-width: 100%;
+    }
+
+    .pa-card-edit-control .dso-input-box,
+    .pa-card-edit-control .dso-select-box {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-card-edit-control {
+        flex: 1 1 100%;
+        max-width: 100%;
+        margin-top: 0.15rem;
+    }
+
+    .pa-dock-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        color: #94a3b8;
+    }
+
+    .pa-dock-icon-btn:hover {
+        color: #38bdf8;
+        border-color: #38bdf8;
     }
 
     .pa-dissector-grid {
@@ -468,6 +849,14 @@ else
         grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
         gap: 0.65rem;
         align-items: start;
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    @@container (max-width: 950px) {
+        .pa-dissector-grid {
+            grid-template-columns: 1fr !important;
+        }
     }
 
     @@media (max-width: 1200px) {
@@ -476,12 +865,16 @@ else
         }
     }
 
-    .pa-dissector-subpane {
+    .pa-dissector-subpane,
+    .pa-tree-panel,
+    .pa-matrix-panel {
         background: #0f172a;
         border: 1px solid #293548;
         border-radius: 6px;
         padding: 0.65rem 0.75rem;
         min-width: 0;
+        width: 100%;
+        max-width: 100%;
         box-sizing: border-box;
     }
 
@@ -744,9 +1137,10 @@ else
 
     .pa-bit-cells {
         display: grid;
-        grid-template-columns: repeat(8, minmax(28px, 1fr));
-        gap: 0.25rem;
+        grid-template-columns: repeat(8, minmax(0, 1fr));
+        gap: 0.2rem;
         flex: 1;
+        min-width: 0;
     }
 
     .pa-bit-cell {
@@ -816,6 +1210,17 @@ else
         background: rgba(9, 14, 23, 0.7);
         border-radius: 6px;
         padding: 0.45rem 0.65rem;
+    }
+
+    .pa-synthesis-deck-stacked {
+        display: flex;
+        flex-direction: column;
+        padding: 0.5rem 0.6rem;
+    }
+
+    .pa-tx-group-stacked {
+        width: 100%;
+        box-sizing: border-box;
     }
 
     .pa-deck-title {
@@ -917,6 +1322,18 @@ else
 </style>
 
 @code {
+    [Parameter]
+    public bool IsDockedRight { get; set; } = false;
+
+    [Parameter]
+    public EventCallback OnToggleDockPosition { get; set; }
+
+    [Parameter]
+    public bool IsCollapsed { get; set; } = false;
+
+    [Parameter]
+    public EventCallback OnToggleCollapse { get; set; }
+
     [Parameter]
     public EventCallback<(double StartMs, double EndMs)> OnZoomToTimeRange { get; set; }
 

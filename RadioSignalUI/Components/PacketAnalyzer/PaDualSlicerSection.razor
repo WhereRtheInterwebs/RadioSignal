@@ -8,6 +8,7 @@
 @using RadioSignalUI.Services
 @inject PacketAnalyzerService Analyzer
 @inject ToastService ToastService
+@inject IJSRuntime JS
 @implements IDisposable
 
 @if (Analyzer.ShowSlicerA || Analyzer.ShowSlicerB)
@@ -16,29 +17,35 @@
         @if (Analyzer.ShowSlicerA)
         {
             <!-- SLICER A (Primary / Top Signal) -->
-            <div class="dso-panel pa-slicer-panel @(Analyzer.IsSlicerACollapsed ? "pa-pane-collapsed" : "")">
-                <div class="dso-section-header pa-slicer-header @(Analyzer.IsSlicerACollapsed ? "mb-0 border-0 pb-0" : "")">
-                    <div class="d-flex align-items-center flex-wrap gap-2" style="min-width: 0; flex: 1 1 auto;">
-                        <span class="pa-slicer-tag pa-tag-top flex-shrink-0">SLICER A</span>
-                        <span class="dso-section-title pa-slicer-title text-truncate" title="@(TopFrame?.SourceLabel ?? "Primary Signal")">@(TopFrame?.SourceLabel ?? "Primary Signal")</span>
-                        @if (TopFrame != null)
-                        {
-                            <span class="dso-mono d-none d-lg-inline flex-shrink-0" style="font-size: 0.74rem; color: #94a3b8; text-transform: none;">
-                                SNR: <strong style="color: #38bdf8;">@TopFrame.Slicer.SnrDb dB</strong> |
-                                High: <strong style="color: #ff4d4f;">@TopFrame.Slicer.HighThresholdDb @TopYUnit</strong> |
-                                Low: <strong style="color: #faad14;">@TopFrame.Slicer.LowThresholdDb @TopYUnit</strong>
-                            </span>
-                        }
+            <div class="dso-panel pa-slicer-panel @(Analyzer.IsSlicerACollapsed ? "pa-pane-collapsed" : "")"
+                 @ref="_slicerPanelARef"
+                 @onclick="HandleSlicerAClick">
+                <div class="dso-section-header pa-slicer-header @(Analyzer.IsSlicerACollapsed ? "mb-0 border-0 pb-0" : "")" style="align-items: flex-start;">
+                    <div class="d-flex flex-column gap-1" style="min-width: 0; flex: 1 1 auto;">
+                        <div class="d-flex align-items-center flex-wrap gap-2" style="min-width: 0;">
+                            <span class="pa-slicer-tag pa-tag-top flex-shrink-0">SLICER A</span>
+                            <span class="dso-section-title pa-slicer-title text-truncate" title="@(TopFrame?.SourceLabel ?? "Primary Signal")">@(TopFrame?.SourceLabel ?? "Primary Signal")</span>
+                            @if (TopFrame != null)
+                            {
+                                <span class="dso-mono d-none d-lg-inline flex-shrink-0" style="font-size: 0.74rem; color: #94a3b8; text-transform: none;">
+                                    SNR: <strong style="color: #38bdf8;">@TopFrame.Slicer.SnrDb dB</strong> |
+                                    High: <strong style="color: #ff4d4f;">@TopFrame.Slicer.HighThresholdDb @TopYUnit</strong> |
+                                    Low: <strong style="color: #faad14;">@TopFrame.Slicer.LowThresholdDb @TopYUnit</strong>
+                                </span>
+                            }
+                        </div>
                         @if (Analyzer.SelectedField != null && Analyzer.SelectedField.EndTimeMs > Analyzer.SelectedField.StartTimeMs)
                         {
-                            <span class="pa-field-focus-pill" style="border-color: @Analyzer.SelectedField.Definition.ColorHex; color: @Analyzer.SelectedField.Definition.ColorHex;">
-                                Field: @Analyzer.SelectedField.Name (@Analyzer.SelectedField.StartTimeMs.ToString("F2")&ndash;@Analyzer.SelectedField.EndTimeMs.ToString("F2") ms)
-                                <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-info text-decoration-none" style="font-size: 0.7rem;" @onclick="() => ZoomToSelectedField()">Zoom</button>
-                            </span>
+                            <div class="d-flex align-items-center pt-1" style="min-width: 0;">
+                                <span class="pa-field-focus-pill" style="border-color: @Analyzer.SelectedField.Definition.ColorHex; color: @Analyzer.SelectedField.Definition.ColorHex;">
+                                    Field: @Analyzer.SelectedField.Name (@Analyzer.SelectedField.StartTimeMs.ToString("F2")&ndash;@Analyzer.SelectedField.EndTimeMs.ToString("F2") ms)
+                                    <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-info text-decoration-none" style="font-size: 0.7rem;" @onclick="() => ZoomToSelectedField()">Zoom</button>
+                                </span>
+                            </div>
                         }
                     </div>
 
-                    <div class="dso-pane-header-actions" style="text-transform: none;">
+                    <div class="dso-pane-header-actions" style="text-transform: none; flex-shrink: 0; align-self: flex-start;" @onclick:stopPropagation="true">
                         @if (!Analyzer.IsSlicerACollapsed)
                         {
                             <div class="dso-header-toggle d-inline-flex align-items-center gap-1 me-2"
@@ -95,7 +102,7 @@
                                  NominalBitPeriodUs="@((TopFrame != null && TopFrame.Analysis.ShortPulseMeanUs > 0 && TopFrame.Analysis.LongPulseMeanUs > 0) ? (TopFrame.Analysis.ShortPulseMeanUs + TopFrame.Analysis.LongPulseMeanUs) : 0)"
                                  OnTriggerLevelsChanged="HandleTopTriggerDragged"
                                  Title="@($"Slicer A — {(TopIsFm ? "FM Deviation (kHz)" : "RF Envelope (dB)")}")"
-                                 HeightPx="@(Analyzer.ShowSlicerB ? 195 : 235)"
+                                 HeightPx="@GetChartHeightA()"
                                  MinY="@TopMinY"
                                  MaxY="@TopMaxY"
                                  YUnit="@TopYUnit"
@@ -108,10 +115,12 @@
             </div>
         }
 
-        @if (Analyzer.ShowSlicerB)
+        @if (Analyzer.ShowSlicerB && !Analyzer.IsSlicerACollapsed && !Analyzer.IsSlicerBCollapsed)
         {
-            <!-- COMPARISON & ALIGNMENT DIFF BAR -->
-            <div class="pa-diff-strip">
+            <!-- COMPARISON & ALIGNMENT DIFF BAR (Also acts as Ratio Splitter Slider between Slicer A & B) -->
+            <div class="pa-diff-strip"
+                 @ref="_ratioSplitterRef"
+                 title="Drag bar to adjust height ratio between Slicer A and Slicer B (Double-click to reset 50/50)">
                 <div class="d-flex align-items-center flex-wrap gap-2">
                     <span class="pa-diff-badge">SLICER DIFF</span>
                     @if (Analyzer.ComparisonResult != null && Analyzer.ComparisonResult.ComparedBitCount > 0)
@@ -138,7 +147,12 @@
                     }
                 </div>
 
-                <div class="d-flex align-items-center flex-wrap gap-2 ms-auto">
+                <!-- Central Grab Handle -->
+                <div class="pa-diff-grab-handle" title="Drag to adjust height ratio (Double-click to reset 50/50)">
+                    <div class="pa-splitter-handle-h"></div>
+                </div>
+
+                <div class="d-flex align-items-center flex-wrap gap-2 ms-auto" @onclick:stopPropagation="true">
                     <div class="dso-header-toggle d-inline-flex align-items-center gap-1"
                          @onclick="() => Analyzer.LockSlicerZoom = !Analyzer.LockSlicerZoom"
                          title="Sync X-axis zoom range from Slicer A to Slicer B">
@@ -162,9 +176,14 @@
                     </div>
                 </div>
             </div>
+        }
 
+        @if (Analyzer.ShowSlicerB)
+        {
             <!-- SLICER B (Comparison / Synthesized Signal) -->
-            <div class="dso-panel pa-slicer-panel pa-slicer-bottom @(Analyzer.IsSlicerBCollapsed ? "pa-pane-collapsed" : "")">
+            <div class="dso-panel pa-slicer-panel pa-slicer-bottom @(Analyzer.IsSlicerBCollapsed ? "pa-pane-collapsed" : "")"
+                 @ref="_slicerPanelBRef"
+                 @onclick="HandleSlicerBClick">
                 <div class="dso-section-header pa-slicer-header @(Analyzer.IsSlicerBCollapsed ? "mb-0 border-0 pb-0" : "")">
                     <div class="d-flex align-items-center flex-wrap gap-2" style="min-width: 0; flex: 1 1 auto;">
                         <span class="pa-slicer-tag pa-tag-bottom flex-shrink-0">SLICER B</span>
@@ -179,7 +198,7 @@
                         }
                     </div>
 
-                    <div class="dso-pane-header-actions d-flex align-items-center flex-wrap gap-2" style="text-transform: none;">
+                    <div class="dso-pane-header-actions d-flex align-items-center flex-wrap gap-2" style="text-transform: none;" @onclick:stopPropagation="true">
                         @if (!Analyzer.IsSlicerBCollapsed)
                         {
                             <div class="dso-header-toggle d-inline-flex align-items-center gap-1"
@@ -222,7 +241,7 @@
                                  NominalBitPeriodUs="@((BottomFrame != null && BottomFrame.Analysis.ShortPulseMeanUs > 0 && BottomFrame.Analysis.LongPulseMeanUs > 0) ? (BottomFrame.Analysis.ShortPulseMeanUs + BottomFrame.Analysis.LongPulseMeanUs) : 0)"
                                  OnTriggerLevelsChanged="HandleBottomTriggerDragged"
                                  Title="@($"Slicer B — {(BottomIsFm ? "FM Deviation (kHz)" : "RF Envelope (dB)")}")"
-                                 HeightPx="195"
+                                 HeightPx="@GetChartHeightB()"
                                  MinY="@BottomMinY"
                                  MaxY="@BottomMaxY"
                                  YUnit="@BottomYUnit"
@@ -238,16 +257,69 @@
 }
 
 <style>
+    .pa-splitter-h {
+        height: 12px;
+        cursor: row-resize;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+        touch-action: none;
+        transition: background 0.15s ease;
+        margin: -2px 0;
+        z-index: 5;
+    }
+
+    .pa-splitter-h:hover,
+    .pa-splitter-h:active,
+    .pa-splitter-h.pa-splitter-active {
+        background: rgba(56, 189, 248, 0.2);
+    }
+
+    .pa-splitter-handle-h {
+        height: 4px;
+        width: 52px;
+        border-radius: 2px;
+        background: #334155;
+        transition: background 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .pa-splitter-h:hover .pa-splitter-handle-h,
+    .pa-splitter-h:active .pa-splitter-handle-h,
+    .pa-splitter-h.pa-splitter-active .pa-splitter-handle-h {
+        background: #38bdf8;
+        width: 72px;
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+    }
+
     .pa-slicer-stack {
         display: flex;
         flex-direction: column;
-        gap: 0.5rem;
+        gap: 0.65rem;
     }
 
     .pa-slicer-panel.pa-pane-collapsed {
         padding: 0.45rem 0.75rem;
         background: #111823;
         border-color: #1e293b;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .pa-slicer-panel.pa-pane-collapsed:hover {
+        background: #1e293b !important;
+        border-color: #38bdf8 !important;
+        box-shadow: 0 0 12px rgba(56, 189, 248, 0.28) !important;
+    }
+
+    .pa-slicer-panel.pa-pane-collapsed:hover .dso-pane-chevron-btn {
+        background: #27354a;
+        color: #38bdf8;
+        border-color: #38bdf8;
+    }
+
+    .pa-slicer-panel.pa-pane-collapsed:hover .pa-slicer-title {
+        color: #38bdf8;
     }
 
     .pa-slicer-tag {
@@ -307,10 +379,51 @@
         justify-content: space-between;
         flex-wrap: wrap;
         gap: 0.5rem;
-        background: rgba(15, 23, 42, 0.92);
+        background: rgba(15, 23, 42, 0.95);
         border: 1px solid #334155;
         border-radius: 6px;
         padding: 0.35rem 0.65rem;
+        cursor: row-resize;
+        user-select: none;
+        touch-action: none;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+        margin: -0.325rem 0;
+        position: relative;
+        flex-shrink: 0 !important;
+        min-height: 38px;
+    }
+
+    .pa-diff-strip:hover,
+    .pa-diff-strip.pa-splitter-active {
+        border-color: #38bdf8;
+        box-shadow: 0 0 10px rgba(56, 189, 248, 0.28);
+    }
+
+    .pa-diff-grab-handle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 0.65rem;
+        cursor: row-resize;
+        flex-shrink: 0 !important;
+    }
+
+    .pa-diff-strip .pa-splitter-handle-h {
+        height: 4px !important;
+        min-height: 4px !important;
+        max-height: 4px !important;
+        width: 48px;
+        border-radius: 2px;
+        background: #475569;
+        flex-shrink: 0 !important;
+        transition: background 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .pa-diff-strip:hover .pa-splitter-handle-h,
+    .pa-diff-strip.pa-splitter-active .pa-splitter-handle-h {
+        background: #38bdf8;
+        width: 68px;
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
     }
 
     .pa-diff-badge {
@@ -448,6 +561,26 @@
     [Parameter]
     public EventCallback OnStateUpdated { get; set; }
 
+    [Parameter]
+    public double SlicerRatio { get; set; } = 0.5;
+
+    [Parameter]
+    public int TotalHeight { get; set; } = 420;
+
+    [Parameter]
+    public EventCallback<double> SlicerRatioChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<int> TotalHeightChanged { get; set; }
+
+    private ElementReference _slicerPanelARef;
+    private ElementReference _slicerPanelBRef;
+    private ElementReference _ratioSplitterRef;
+
+    private IJSObjectReference? _ratioSplitterJs;
+    private DotNetObjectReference<PaDualSlicerSection>? _dotNetHelper;
+    private bool _ratioSplitterInitialized;
+
     private SignalChart? _topChartRef;
     private SignalChart? _bottomChartRef;
 
@@ -458,6 +591,70 @@
 
     private DsoFrameResult? _lastTopFrame;
     private DsoFrameResult? _lastBottomFrame;
+
+    private int GetChartHeightA()
+    {
+        if (Analyzer.IsSlicerACollapsed) return 0;
+        if (!Analyzer.ShowSlicerB || Analyzer.IsSlicerBCollapsed)
+        {
+            return Math.Max(120, TotalHeight - 50);
+        }
+        int available = Math.Max(160, TotalHeight - 110);
+        return Math.Max(75, (int)Math.Round(available * SlicerRatio));
+    }
+
+    private int GetChartHeightB()
+    {
+        if (!Analyzer.ShowSlicerB || Analyzer.IsSlicerBCollapsed) return 0;
+        if (Analyzer.IsSlicerACollapsed)
+        {
+            return Math.Max(120, TotalHeight - 50);
+        }
+        int available = Math.Max(160, TotalHeight - 110);
+        return Math.Max(75, (int)Math.Round(available * (1.0 - SlicerRatio)));
+    }
+
+    [JSInvokable]
+    public async Task OnJsSlicerRatioChanged(double ratio)
+    {
+        SlicerRatio = ratio;
+        await SlicerRatioChanged.InvokeAsync(ratio);
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _dotNetHelper = DotNetObjectReference.Create(this);
+        }
+
+        bool showRatio = Analyzer.ShowSlicerA && Analyzer.ShowSlicerB && !Analyzer.IsSlicerACollapsed && !Analyzer.IsSlicerBCollapsed;
+        if (showRatio && !_ratioSplitterInitialized && _ratioSplitterRef.Id != null && _dotNetHelper != null)
+        {
+            try
+            {
+                _ratioSplitterJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "packetAnalyzer.initSlicerRatioSplitter",
+                    _ratioSplitterRef,
+                    _slicerPanelARef,
+                    _slicerPanelBRef,
+                    _dotNetHelper,
+                    SlicerRatio);
+                _ratioSplitterInitialized = true;
+            }
+            catch { }
+        }
+        else if (!showRatio && _ratioSplitterInitialized)
+        {
+            if (_ratioSplitterJs != null)
+            {
+                try { await _ratioSplitterJs.InvokeVoidAsync("dispose"); } catch { }
+                _ratioSplitterJs = null;
+            }
+            _ratioSplitterInitialized = false;
+        }
+    }
 
     protected override void OnInitialized()
     {
@@ -489,6 +686,11 @@
     public void Dispose()
     {
         Analyzer.OnStateChanged -= HandleAnalyzerStateChanged;
+        if (_ratioSplitterJs != null)
+        {
+            try { _ = _ratioSplitterJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+        _dotNetHelper?.Dispose();
     }
 
     private DsoFrameResult? TopFrame => Analyzer.TopFrame;
@@ -516,14 +718,34 @@
             : TopFrame.Slicer.BurstWindowEnvelope;
     }
 
-    private void ToggleCollapseA()
+    private async Task HandleSlicerAClick()
     {
-        Analyzer.IsSlicerACollapsed = !Analyzer.IsSlicerACollapsed;
+        if (Analyzer.IsSlicerACollapsed)
+        {
+            await ToggleCollapseA();
+        }
     }
 
-    private void ToggleCollapseB()
+    private async Task HandleSlicerBClick()
+    {
+        if (Analyzer.IsSlicerBCollapsed)
+        {
+            await ToggleCollapseB();
+        }
+    }
+
+    private async Task ToggleCollapseA()
+    {
+        Analyzer.IsSlicerACollapsed = !Analyzer.IsSlicerACollapsed;
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private async Task ToggleCollapseB()
     {
         Analyzer.IsSlicerBCollapsed = !Analyzer.IsSlicerBCollapsed;
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
     }
 
     private async Task CloseSlicerA()

@@ -14,12 +14,23 @@
             <span class="pa-library-title">Signal Library</span>
             <span class="badge bg-dark border border-secondary text-info">@FilteredSignals.Count</span>
         </div>
-        <button type="button"
-                class="dso-pane-chevron-btn"
-                title="Refresh saved captures and protocol presets"
-                @onclick="RefreshSignalsAsync">
-            ↻
-        </button>
+        <div class="d-flex align-items-center gap-1">
+            <button type="button"
+                    class="dso-pane-chevron-btn"
+                    title="Refresh saved captures and protocol presets"
+                    @onclick="RefreshSignalsAsync">
+                ↻
+            </button>
+            @if (OnToggleCollapse.HasDelegate)
+            {
+                <button type="button"
+                        class="dso-pane-chevron-btn"
+                        title="Collapse Signal Library to the left"
+                        @onclick="OnToggleCollapse">
+                    ◀
+                </button>
+            }
+        </div>
     </div>
 
     <!-- Search Filter -->
@@ -210,6 +221,7 @@
 
 @code {
     [Parameter] public EventCallback OnSignalLoaded { get; set; }
+    [Parameter] public EventCallback OnToggleCollapse { get; set; }
 
     private string _searchQuery = string.Empty;
     private string _selectedTab = "all";
