@@ -278,5 +278,90 @@ namespace RadioSignal.Tests
             Assert.False(svc.ShowSlicerA);
             Assert.False(svc.IsSignalActiveInSlicerA(acuriteCold!));
         }
+
+        [Fact]
+        public async Task PacketAnalyzerService_SelectionSync_BiDirectionalFieldAndBitRangeHighlights()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+            await svc.LoadAvailableSignalsAsync();
+            svc.EnsureInitialized();
+            var acurite = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
+            Assert.NotNull(acurite);
+
+            await svc.DissectSignalAsync(acurite!);
+            Assert.NotNull(svc.ActiveDissection);
+            Assert.NotEmpty(svc.ActiveDissection!.Fields);
+
+            var firstField = svc.ActiveDissection.Fields.First();
+            int start = firstField.StartBit;
+            int end = firstField.EndBit;
+
+            bool stateChangedFired = false;
+            svc.OnStateChanged += () => stateChangedFired = true;
+
+            // 1. Select Field from Bit & Hex Matrix / Dissector Tree
+            svc.SelectField(firstField);
+            Assert.True(stateChangedFired);
+            Assert.Same(firstField, svc.SelectedField);
+            Assert.Equal(start, svc.HighlightStartBit);
+            Assert.Equal(end, svc.HighlightEndBit);
+            Assert.Equal(start, svc.SelectedBitIndex);
+            Assert.Equal(firstField.Definition.ColorHex, svc.SelectedSectionColor);
+
+            // 2. Toggle Field off
+            stateChangedFired = false;
+            svc.SelectField(firstField);
+            Assert.True(stateChangedFired);
+            Assert.Null(svc.SelectedField);
+            Assert.Equal(-1, svc.HighlightStartBit);
+            Assert.Equal(-1, svc.HighlightEndBit);
+
+            // 3. Select Bit with owner field
+            stateChangedFired = false;
+            svc.SelectBit(start, firstField);
+            Assert.True(stateChangedFired);
+            Assert.Same(firstField, svc.SelectedField);
+            Assert.Equal(start, svc.SelectedBitIndex);
+            Assert.Equal(start, svc.HighlightStartBit);
+            Assert.Equal(end, svc.HighlightEndBit);
+
+            // 4. Select Bit without owner field (unmapped bit)
+            stateChangedFired = false;
+            svc.SelectBit(100, null);
+            Assert.True(stateChangedFired);
+            Assert.Null(svc.SelectedField);
+            Assert.Equal(100, svc.SelectedBitIndex);
+            Assert.Equal(100, svc.HighlightStartBit);
+            Assert.Equal(100, svc.HighlightEndBit);
+
+            // 5. Select Bit Range from Bit Hunter (matching firstField)
+            stateChangedFired = false;
+            svc.SelectBitRange(start, end);
+            Assert.True(stateChangedFired);
+            Assert.Equal(start, svc.HighlightStartBit);
+            Assert.Equal(end, svc.HighlightEndBit);
+            Assert.NotNull(svc.SelectedField);
+            Assert.Equal(firstField.Name, svc.SelectedField!.Name);
+
+            // 5b. Clicking an individual bit inside firstField expands to cover the whole field
+            stateChangedFired = false;
+            svc.SelectBitRange(start, start);
+            Assert.True(stateChangedFired);
+            Assert.Equal(start, svc.HighlightStartBit);
+            Assert.Equal(end, svc.HighlightEndBit);
+            Assert.NotNull(svc.SelectedField);
+            Assert.Equal(firstField.Name, svc.SelectedField!.Name);
+
+            // 6. Clear Selection
+            stateChangedFired = false;
+            svc.ClearSelection();
+            Assert.True(stateChangedFired);
+            Assert.Null(svc.SelectedField);
+            Assert.Null(svc.SelectedBitIndex);
+            Assert.Equal(-1, svc.HighlightStartBit);
+            Assert.Equal(-1, svc.HighlightEndBit);
+        }
     }
 }

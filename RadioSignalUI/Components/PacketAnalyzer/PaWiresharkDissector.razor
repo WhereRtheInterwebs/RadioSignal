@@ -780,18 +780,9 @@ else
 
     private async Task SelectField(DissectedFieldValue field)
     {
-        if (Analyzer.SelectedField == field)
-        {
-            Analyzer.SelectedField = null;
-            Analyzer.SelectedBitIndex = null;
-            Analyzer.NotifyStateChanged();
-            return;
-        }
-
-        Analyzer.SelectedField = field;
-        Analyzer.SelectedBitIndex = field.StartBit;
-        Analyzer.NotifyStateChanged();
-        if (field.EndTimeMs > field.StartTimeMs && OnZoomToTimeRange.HasDelegate)
+        bool wasSelected = Analyzer.SelectedField == field;
+        Analyzer.SelectField(field);
+        if (!wasSelected && field.EndTimeMs > field.StartTimeMs && OnZoomToTimeRange.HasDelegate)
         {
             await OnZoomToTimeRange.InvokeAsync((field.StartTimeMs, field.EndTimeMs));
         }
@@ -799,9 +790,7 @@ else
 
     private async Task HandleBitClicked(int bitIdx, DissectedFieldValue? ownerField)
     {
-        Analyzer.SelectedBitIndex = bitIdx;
-        Analyzer.SelectedField = ownerField;
-        Analyzer.NotifyStateChanged();
+        Analyzer.SelectBit(bitIdx, ownerField);
 
         if (Packet?.Symbols != null)
         {
@@ -821,9 +810,7 @@ else
 
     private void ClearSelection()
     {
-        Analyzer.SelectedField = null;
-        Analyzer.SelectedBitIndex = null;
-        Analyzer.NotifyStateChanged();
+        Analyzer.ClearSelection();
     }
 
     private string GetEditValue(DissectedFieldValue field)

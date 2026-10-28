@@ -20,6 +20,15 @@
         <div class="dso-pane-header-actions" style="text-transform:none;">
             @if (!Analyzer.IsBitHunterCollapsed)
             {
+                @if (EffectiveStartBit >= 0 && EffectiveEndBit >= 0)
+                {
+                    <span class="pa-bh-active-selection-badge" style="--badge-color: @HighlightColor;" title="Currently selected bit range. Click ✕ to clear.">
+                        <span class="pa-bh-dot" style="background: @HighlightColor;"></span>
+                        <span class="pa-bh-badge-label">@(Analyzer.SelectedField?.Name ?? "Selected"): b@(EffectiveStartBit)@(EffectiveStartBit != EffectiveEndBit ? $"..b{EffectiveEndBit} ({EffectiveEndBit - EffectiveStartBit + 1}b)" : "")</span>
+                        <button type="button" class="pa-bh-badge-clear" @onclick="ClearBitHunterSelection" title="Clear bit selection">✕</button>
+                    </span>
+                }
+
                 <div class="pa-bh-legend me-2">
                     <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#475569;"></span>Const 0/1 (ID/Fixed)</span>
                     <span class="pa-bh-legend-item"><span class="pa-bh-dot" style="background:#38bdf8;"></span>Changing (Sensor/Data)</span>
@@ -98,10 +107,10 @@
                             {
                                 @foreach (var col in _analysis.Columns)
                                 {
-                                    bool isHighlighted = col.BitIndex >= HighlightStartBit && col.BitIndex <= HighlightEndBit;
+                                    bool isHighlighted = col.BitIndex >= EffectiveStartBit && col.BitIndex <= EffectiveEndBit;
                                     <th class="pa-bh-bit-th @(isHighlighted ? "highlighted" : "")"
-                                        style="border-bottom: 2px solid @col.SuggestedColorHex;"
-                                        @onclick="() => OnBitRangeSelected.InvokeAsync((col.BitIndex, col.BitIndex))"
+                                        style="border-bottom: 2px solid @col.SuggestedColorHex; @(isHighlighted ? $"--th-sel-color: {HighlightColor};" : "")"
+                                        @onclick="() => HandleBitHeaderClicked(col.BitIndex)"
                                         title="Bit #@col.BitIndex | Behavior: @col.Behavior | 0s: @col.ZeroCount, 1s: @col.OneCount, Transitions: @col.TransitionCount, Entropy: @col.Entropy.ToString("F2")">
                                         @(col.BitIndex)
                                     </th>
@@ -113,8 +122,10 @@
                                 @for (int b = 0; b < len; b++)
                                 {
                                     int bitCopy = b;
-                                    <th class="pa-bh-bit-th"
-                                        @onclick="() => OnBitRangeSelected.InvokeAsync((bitCopy, bitCopy))">
+                                    bool isHighlighted = bitCopy >= EffectiveStartBit && bitCopy <= EffectiveEndBit;
+                                    <th class="pa-bh-bit-th @(isHighlighted ? "highlighted" : "")"
+                                        style="@(isHighlighted ? $"--th-sel-color: {HighlightColor};" : "")"
+                                        @onclick="() => HandleBitHeaderClicked(bitCopy)">
                                         @b
                                     </th>
                                 }
@@ -169,9 +180,19 @@
                                     string cellFg = GetCellForeground(behavior, bitChar, flippedFromPrev);
                                     int bitIndexCopy = b;
 
-                                    <td class="pa-bh-bit-td @(flippedFromPrev ? "flipped" : "")"
-                                        style="background:@cellBg; color:@cellFg;"
-                                        @onclick="() => OnBitRangeSelected.InvokeAsync((bitIndexCopy, bitIndexCopy))"
+                                    bool isInRange = b >= EffectiveStartBit && b <= EffectiveEndBit;
+                                    bool isSelLeft = isInRange && b == EffectiveStartBit;
+                                    bool isSelRight = isInRange && b == EffectiveEndBit;
+                                    bool isSelTop = isInRange && rowIndex == 0;
+                                    bool isSelBottom = isInRange && rowIndex == Packets.Count - 1;
+
+                                    string selClasses = isInRange
+                                        ? $"pa-bh-sel-cell {(isSelLeft ? "pa-bh-sel-left " : "")}{(isSelRight ? "pa-bh-sel-right " : "")}{(isSelTop ? "pa-bh-sel-top " : "")}{(isSelBottom ? "pa-bh-sel-bottom " : "")}"
+                                        : "";
+
+                                    <td class="pa-bh-bit-td @(flippedFromPrev ? "flipped" : "") @selClasses"
+                                        style="background:@cellBg; color:@cellFg; @(isInRange ? $"--bh-sel-color: {HighlightColor};" : "")"
+                                        @onclick="() => HandleBitCellClicked(bitIndexCopy)"
                                         title="Row #@(rowIndex + 1) Bit #@b = '@bitChar' @(flippedFromPrev ? "(Flipped vs previous row!)" : "")">
                                         @bitChar
                                     </td>
@@ -187,7 +208,9 @@
                                 <td class="pa-bh-hex-col" style="color:#64748b; font-size:0.68rem;">Δ</td>
                                 @foreach (var col in _analysis.Columns)
                                 {
-                                    <td class="pa-bh-stat-td" style="color:@col.SuggestedColorHex;">
+                                    bool isHighlighted = col.BitIndex >= EffectiveStartBit && col.BitIndex <= EffectiveEndBit;
+                                    <td class="pa-bh-stat-td @(isHighlighted ? "highlighted-stat" : "")"
+                                        style="color:@col.SuggestedColorHex; @(isHighlighted ? $"border-bottom: 2px solid {HighlightColor};" : "")">
                                         @(col.TransitionCount > 0 ? col.TransitionCount.ToString() : "·")
                                     </td>
                                 }
@@ -393,9 +416,45 @@
         user-select: none;
     }
 
-    .pa-bh-bit-th.highlighted {
-        background: rgba(56, 189, 248, 0.25);
+    .pa-bh-active-selection-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.12rem 0.45rem;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid var(--badge-color, #38bdf8);
+        border-radius: 4px;
+        font-size: 0.7rem;
+        font-family: 'Cascadia Mono', 'Consolas', monospace;
         color: #f8fafc;
+        margin-right: 0.5rem;
+    }
+
+    .pa-bh-badge-label {
+        font-weight: 600;
+        color: var(--badge-color, #38bdf8);
+    }
+
+    .pa-bh-badge-clear {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        font-size: 0.68rem;
+        cursor: pointer;
+        padding: 0 0.15rem;
+        line-height: 1;
+    }
+
+    .pa-bh-badge-clear:hover {
+        color: #f87171;
+    }
+
+    .pa-bh-bit-th.highlighted {
+        background: rgba(56, 189, 248, 0.22);
+        color: #f8fafc;
+        border-top: 3px solid var(--th-sel-color, #38bdf8) !important;
+        font-weight: 700;
+        box-shadow: inset 0 3px 6px -2px var(--th-sel-color, rgba(56, 189, 248, 0.5));
     }
 
     .pa-bh-bit-td {
@@ -404,6 +463,26 @@
         border: 1px solid rgba(30, 41, 59, 0.55);
         cursor: pointer;
         font-weight: 600;
+    }
+
+    .pa-bh-bit-td.pa-bh-sel-cell {
+        position: relative;
+    }
+
+    .pa-bh-bit-td.pa-bh-sel-left {
+        border-left: 2px solid var(--bh-sel-color, #38bdf8) !important;
+    }
+
+    .pa-bh-bit-td.pa-bh-sel-right {
+        border-right: 2px solid var(--bh-sel-color, #38bdf8) !important;
+    }
+
+    .pa-bh-bit-td.pa-bh-sel-top {
+        border-top: 2px solid var(--bh-sel-color, #38bdf8) !important;
+    }
+
+    .pa-bh-bit-td.pa-bh-sel-bottom {
+        border-bottom: 2px solid var(--bh-sel-color, #38bdf8) !important;
     }
 
     .pa-bh-bit-td.flipped {
@@ -519,9 +598,38 @@
         _dragOverIndex = -1;
     }
 
-    private Task SelectRegion(BitHunterCandidateRegion reg)
+    private int EffectiveStartBit => HighlightStartBit >= 0 ? HighlightStartBit : Analyzer.HighlightStartBit;
+    private int EffectiveEndBit => HighlightEndBit >= 0 ? HighlightEndBit : Analyzer.HighlightEndBit;
+    private string HighlightColor => Analyzer.SelectedSectionColor;
+
+    private void ClearBitHunterSelection()
     {
-        return OnBitRangeSelected.InvokeAsync((reg.StartBit, reg.EndBit));
+        Analyzer.ClearSelection();
+    }
+
+    private async Task HandleBitHeaderClicked(int bitIndex)
+    {
+        Analyzer.SelectBitRange(bitIndex, bitIndex);
+        int start = Analyzer.HighlightStartBit >= 0 ? Analyzer.HighlightStartBit : bitIndex;
+        int end = Analyzer.HighlightEndBit >= 0 ? Analyzer.HighlightEndBit : bitIndex;
+        if (OnBitRangeSelected.HasDelegate)
+            await OnBitRangeSelected.InvokeAsync((start, end));
+    }
+
+    private async Task HandleBitCellClicked(int bitIndex)
+    {
+        Analyzer.SelectBitRange(bitIndex, bitIndex);
+        int start = Analyzer.HighlightStartBit >= 0 ? Analyzer.HighlightStartBit : bitIndex;
+        int end = Analyzer.HighlightEndBit >= 0 ? Analyzer.HighlightEndBit : bitIndex;
+        if (OnBitRangeSelected.HasDelegate)
+            await OnBitRangeSelected.InvokeAsync((start, end));
+    }
+
+    private async Task SelectRegion(BitHunterCandidateRegion reg)
+    {
+        Analyzer.SelectBitRange(reg.StartBit, reg.EndBit);
+        if (OnBitRangeSelected.HasDelegate)
+            await OnBitRangeSelected.InvokeAsync((reg.StartBit, reg.EndBit));
     }
 
     private static string GetBehaviorColor(BitColumnBehavior behavior) => behavior switch

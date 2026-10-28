@@ -81,8 +81,8 @@
             <!-- Multi-Packet Bit Hunter Diff Panel (Shown when items are added via Signal Library) -->
             @if (PaService.ShowBitHunter)
             {
-                <PaBitHunterPanel HighlightStartBit="_highlightStartBit"
-                                  HighlightEndBit="_highlightEndBit"
+                <PaBitHunterPanel HighlightStartBit="PaService.HighlightStartBit"
+                                  HighlightEndBit="PaService.HighlightEndBit"
                                   OnBitRangeSelected="HandleBitRangeSelected"
                                   OnPromoteRegion="HandlePromoteRegionToStudio"
                                   OnStateUpdated="StateHasChanged" />
@@ -127,9 +127,6 @@
 
     private Guid? _lastLoadedPacketId;
     private string? _lastLoadedFilePath;
-
-    private int _highlightStartBit = -1;
-    private int _highlightEndBit = -1;
 
     private bool _showStudioModal = false;
     private PaDualSlicerSection? _dualSlicer;
@@ -220,14 +217,14 @@
 
     private void HandleBitRangeSelected((int StartBit, int EndBit) range)
     {
-        _highlightStartBit = range.StartBit;
-        _highlightEndBit = range.EndBit;
-        PaService.SelectedBitIndex = range.StartBit;
+        PaService.SelectBitRange(range.StartBit, range.EndBit);
+        int start = PaService.HighlightStartBit >= 0 ? PaService.HighlightStartBit : range.StartBit;
+        int end = PaService.HighlightEndBit >= 0 ? PaService.HighlightEndBit : range.EndBit;
 
         if (PaService.ActiveTopPacket?.Symbols != null)
         {
             var syms = PaService.ActiveTopPacket.Symbols
-                .Where(s => s.BitIndex >= range.StartBit && s.BitIndex <= range.EndBit)
+                .Where(s => s.BitIndex >= start && s.BitIndex <= end)
                 .ToList();
             if (syms.Count > 0)
             {

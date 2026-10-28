@@ -61,6 +61,82 @@ public class PacketAnalyzerService
     public DissectedPacketResult? ActiveDissection { get; private set; }
     public DissectedFieldValue? SelectedField { get; set; }
     public int? SelectedBitIndex { get; set; }
+    public int HighlightStartBit { get; set; } = -1;
+    public int HighlightEndBit { get; set; } = -1;
+    public string SelectedSectionColor => SelectedField?.Definition.ColorHex ?? "#38bdf8";
+
+    public void SelectField(DissectedFieldValue? field)
+    {
+        if (SelectedField == field)
+        {
+            ClearSelection();
+            return;
+        }
+
+        SelectedField = field;
+        if (field != null)
+        {
+            HighlightStartBit = field.StartBit;
+            HighlightEndBit = field.EndBit;
+            SelectedBitIndex = field.StartBit;
+        }
+        else
+        {
+            HighlightStartBit = -1;
+            HighlightEndBit = -1;
+            SelectedBitIndex = null;
+        }
+        NotifyStateChanged();
+    }
+
+    public void SelectBit(int bitIdx, DissectedFieldValue? ownerField = null)
+    {
+        ownerField ??= ActiveDissection?.Fields.FirstOrDefault(f => bitIdx >= f.StartBit && bitIdx <= f.EndBit);
+        SelectedBitIndex = bitIdx;
+        SelectedField = ownerField;
+        if (ownerField != null)
+        {
+            HighlightStartBit = ownerField.StartBit;
+            HighlightEndBit = ownerField.EndBit;
+        }
+        else
+        {
+            HighlightStartBit = bitIdx;
+            HighlightEndBit = bitIdx;
+        }
+        NotifyStateChanged();
+    }
+
+    public void SelectBitRange(int startBit, int endBit)
+    {
+        var matchingField = ActiveDissection?.Fields.FirstOrDefault(f => f.StartBit == startBit && f.EndBit == endBit)
+                         ?? ActiveDissection?.Fields.FirstOrDefault(f => startBit >= f.StartBit && endBit <= f.EndBit);
+
+        if (startBit == endBit && matchingField != null)
+        {
+            HighlightStartBit = matchingField.StartBit;
+            HighlightEndBit = matchingField.EndBit;
+            SelectedBitIndex = startBit;
+            SelectedField = matchingField;
+        }
+        else
+        {
+            HighlightStartBit = startBit;
+            HighlightEndBit = endBit;
+            SelectedBitIndex = startBit;
+            SelectedField = matchingField;
+        }
+        NotifyStateChanged();
+    }
+
+    public void ClearSelection()
+    {
+        SelectedField = null;
+        SelectedBitIndex = null;
+        HighlightStartBit = -1;
+        HighlightEndBit = -1;
+        NotifyStateChanged();
+    }
 
     public Dictionary<string, string> FieldEditValues { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -404,6 +480,10 @@ public class PacketAnalyzerService
     {
         ShowDissector = false;
         ActiveDissectorSignalId = null;
+        SelectedField = null;
+        SelectedBitIndex = null;
+        HighlightStartBit = -1;
+        HighlightEndBit = -1;
         OnStateChanged?.Invoke();
     }
 
@@ -424,6 +504,8 @@ public class PacketAnalyzerService
         ActiveTopPacket = pkt;
         SelectedField = null;
         SelectedBitIndex = null;
+        HighlightStartBit = -1;
+        HighlightEndBit = -1;
         RefreshDissection();
         UpdateComparison();
         OnStateChanged?.Invoke();
@@ -446,6 +528,8 @@ public class PacketAnalyzerService
         ActiveDissectorSignalId = sig.GetSignalId();
         SelectedField = null;
         SelectedBitIndex = null;
+        HighlightStartBit = -1;
+        HighlightEndBit = -1;
         RefreshDissection();
         UpdateComparison();
         OnStateChanged?.Invoke();
@@ -700,6 +784,8 @@ public class PacketAnalyzerService
         ActiveDissectorSignalId = pkt.SourceIdentifier;
         SelectedField = null;
         SelectedBitIndex = null;
+        HighlightStartBit = -1;
+        HighlightEndBit = -1;
         RefreshDissection();
         UpdateComparison();
         OnStateChanged?.Invoke();
