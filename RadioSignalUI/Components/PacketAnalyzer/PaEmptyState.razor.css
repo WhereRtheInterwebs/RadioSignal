@@ -1,0 +1,619 @@
+.pa-empty-state {
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.35rem;
+    background: linear-gradient(145deg, rgba(15, 23, 42, 0.85) 0%, rgba(22, 31, 44, 0.95) 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+}
+
+/* Hero / Header Section */
+.pa-es-hero {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    padding-bottom: 1.25rem;
+    border-bottom: 1px solid #334155;
+}
+
+.pa-es-icon-wrapper {
+    position: relative;
+    width: 60px;
+    height: 60px;
+    border-radius: 12px;
+    background: rgba(56, 189, 248, 0.1);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.pa-es-hero-icon {
+    color: #38bdf8;
+    filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.4));
+}
+
+.pa-es-pulse-ring {
+    position: absolute;
+    inset: -3px;
+    border-radius: 14px;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    animation: paPulse 3s ease-in-out infinite;
+    pointer-events: none;
+}
+
+@keyframes paPulse {
+    0%, 100% {
+        transform: scale(1);
+        opacity: 0.3;
+    }
+    50% {
+        transform: scale(1.06);
+        opacity: 0.7;
+    }
+}
+
+.pa-es-hero-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.pa-es-title {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #f8fafc;
+    letter-spacing: -0.01em;
+}
+
+.pa-es-ready-badge {
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-size: 0.65rem;
+    font-weight: 700;
+    padding: 0.15rem 0.5rem;
+    border-radius: 4px;
+    background: rgba(52, 211, 153, 0.15);
+    border: 1px solid rgba(52, 211, 153, 0.4);
+    color: #34d399;
+    letter-spacing: 0.05em;
+}
+
+.pa-es-subtitle {
+    font-size: 0.88rem;
+    color: #94a3b8;
+    line-height: 1.45;
+    max-width: 850px;
+}
+
+/* ==========================================================================
+   Signal Library Action Buttons Section (Placed ABOVE Demos, Enlarged & Popping)
+   ========================================================================== */
+.pa-es-actions-panel {
+    background: rgba(11, 17, 30, 0.75);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 1.15rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.95rem;
+}
+
+.pa-es-actions-header {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.pa-es-actions-title {
+    font-size: 1.02rem;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+
+.pa-es-actions-subtitle {
+    font-size: 0.81rem;
+    color: #94a3b8;
+    line-height: 1.4;
+}
+
+.pa-es-actions-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0.9rem;
+}
+
+.pa-es-action-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid #293548;
+    border-radius: 8px;
+    padding: 1.15rem 0.95rem;
+    gap: 0.85rem;
+    transition: all 0.2s ease;
+    cursor: default;
+}
+
+.pa-es-action-card:hover {
+    transform: translateY(-3px);
+}
+
+/* Hover highlights matching demo card styles */
+.pa-es-act-dissect:hover {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(18, 28, 48, 0.95);
+    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.2);
+}
+
+.pa-es-act-dissect:hover .pa-es-fake-btn {
+    background: rgba(56, 189, 248, 0.28);
+    border-color: #38bdf8;
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.45);
+}
+
+.pa-es-act-dissect:hover .pa-es-action-name {
+    color: #38bdf8;
+}
+
+.pa-es-act-slicer-a:hover {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(18, 28, 48, 0.95);
+    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.2);
+}
+
+.pa-es-act-slicer-a:hover .pa-es-fake-btn {
+    background: rgba(56, 189, 248, 0.28);
+    border-color: #38bdf8;
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.45);
+}
+
+.pa-es-act-slicer-a:hover .pa-es-action-name {
+    color: #38bdf8;
+}
+
+.pa-es-act-slicer-b:hover {
+    border-color: rgba(52, 211, 153, 0.55);
+    background: rgba(14, 30, 36, 0.95);
+    box-shadow: 0 6px 20px rgba(52, 211, 153, 0.2);
+}
+
+.pa-es-act-slicer-b:hover .pa-es-fake-btn {
+    background: rgba(52, 211, 153, 0.28);
+    border-color: #34d399;
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(52, 211, 153, 0.45);
+}
+
+.pa-es-act-slicer-b:hover .pa-es-action-name {
+    color: #34d399;
+}
+
+.pa-es-act-hunter:hover {
+    border-color: rgba(192, 132, 252, 0.55);
+    background: rgba(26, 20, 48, 0.95);
+    box-shadow: 0 6px 20px rgba(192, 132, 252, 0.2);
+}
+
+.pa-es-act-hunter:hover .pa-es-fake-btn {
+    background: rgba(168, 85, 247, 0.28);
+    border-color: #c084fc;
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(192, 132, 252, 0.45);
+}
+
+.pa-es-act-hunter:hover .pa-es-action-name {
+    color: #c084fc;
+}
+
+/* Replica Fake Buttons (Enlarged) */
+.pa-es-fake-btn-wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.pa-es-fake-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    height: 38px;
+    min-width: 54px;
+    padding: 0 0.85rem;
+    border-radius: 6px;
+    font-size: 0.92rem;
+    font-weight: 700;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    transition: all 0.2s ease;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+    user-select: none;
+}
+
+.pa-es-fake-dissect {
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.12);
+}
+
+.pa-es-fake-slicer-a {
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    background: #161f2c;
+}
+
+.pa-es-fake-slicer-b {
+    color: #34d399;
+    border: 1px solid rgba(52, 211, 153, 0.4);
+    background: #161f2c;
+}
+
+.pa-es-fake-hunter {
+    color: #c084fc;
+    border: 1px solid rgba(192, 132, 252, 0.4);
+    background: rgba(168, 85, 247, 0.12);
+}
+
+/* Action text placed under fake buttons */
+.pa-es-action-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.pa-es-action-name {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: #f8fafc;
+    transition: color 0.2s ease;
+}
+
+.pa-es-action-desc {
+    font-size: 0.77rem;
+    color: #94a3b8;
+    line-height: 1.38;
+}
+
+/* ==========================================================================
+   3-Column Getting Started Guide Grid (Interactive Demos)
+   ========================================================================== */
+.pa-es-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 1rem;
+}
+
+.pa-es-card {
+    display: flex;
+    flex-direction: column;
+    background: rgba(11, 17, 30, 0.85);
+    border: 1px solid #283548;
+    border-radius: 8px;
+    padding: 1.15rem;
+    transition: all 0.2s ease;
+}
+
+.pa-es-card:hover {
+    border-color: #475569;
+    transform: translateY(-2px);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.pa-es-card-dissect:hover {
+    border-color: rgba(52, 211, 153, 0.55);
+    background: rgba(14, 28, 30, 0.95);
+    box-shadow: 0 6px 22px rgba(52, 211, 153, 0.18);
+}
+
+.pa-es-card-dissect:hover .pa-es-badge-dissect {
+    background: rgba(52, 211, 153, 0.25);
+    border-color: #34d399;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.3);
+}
+
+.pa-es-card-dissect:hover .pa-es-card-title {
+    color: #34d399;
+}
+
+.pa-es-card-dissect:hover .btn-outline-success {
+    background: rgba(52, 211, 153, 0.2);
+    color: #34d399;
+    border-color: #34d399;
+    box-shadow: 0 0 10px rgba(52, 211, 153, 0.35);
+}
+
+.pa-es-card-slicer:hover {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(15, 26, 46, 0.95);
+    box-shadow: 0 6px 22px rgba(56, 189, 248, 0.18);
+}
+
+.pa-es-card-slicer:hover .pa-es-badge-slicer {
+    background: rgba(56, 189, 248, 0.25);
+    border-color: #38bdf8;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.3);
+}
+
+.pa-es-card-slicer:hover .pa-es-card-title {
+    color: #38bdf8;
+}
+
+.pa-es-card-slicer:hover .btn-outline-info {
+    background: rgba(56, 189, 248, 0.2);
+    color: #38bdf8;
+    border-color: #38bdf8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
+.pa-es-card-hunter:hover {
+    border-color: rgba(192, 132, 252, 0.55);
+    background: rgba(26, 20, 48, 0.95);
+    box-shadow: 0 6px 22px rgba(192, 132, 252, 0.18);
+}
+
+.pa-es-card-hunter:hover .pa-es-badge-hunter {
+    background: rgba(168, 85, 247, 0.25);
+    border-color: #c084fc;
+    box-shadow: 0 0 8px rgba(192, 132, 252, 0.3);
+}
+
+.pa-es-card-hunter:hover .pa-es-card-title {
+    color: #c084fc;
+}
+
+.pa-es-card-hunter:hover .btn-outline-purple {
+    background: rgba(168, 85, 247, 0.2);
+    color: #c084fc;
+    border-color: #c084fc;
+    box-shadow: 0 0 10px rgba(192, 132, 252, 0.35);
+}
+
+.pa-es-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.75rem;
+}
+
+.pa-es-badge {
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-size: 0.64rem;
+    font-weight: 700;
+    padding: 0.12rem 0.45rem;
+    border-radius: 4px;
+    letter-spacing: 0.05em;
+    transition: all 0.2s ease;
+}
+
+.pa-es-badge-dissect {
+    background: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.4);
+    color: #34d399;
+}
+
+.pa-es-badge-slicer {
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #38bdf8;
+}
+
+.pa-es-badge-hunter {
+    background: rgba(168, 85, 247, 0.14);
+    border: 1px solid rgba(168, 85, 247, 0.4);
+    color: #c084fc;
+}
+
+.pa-es-card-icon {
+    color: #64748b;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.pa-es-card-dissect:hover .pa-es-card-icon { color: #34d399; }
+.pa-es-card-slicer:hover .pa-es-card-icon { color: #38bdf8; }
+.pa-es-card-hunter:hover .pa-es-card-icon { color: #c084fc; }
+
+.pa-es-card-title {
+    font-size: 0.98rem;
+    font-weight: 600;
+    color: #f1f5f9;
+    margin-bottom: 0.5rem;
+    transition: color 0.2s ease;
+}
+
+.pa-es-card-desc {
+    font-size: 0.82rem;
+    color: #94a3b8;
+    line-height: 1.45;
+    margin-bottom: 1rem;
+    flex: 1 1 auto;
+}
+
+.pa-es-card-instruction {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.6);
+    padding: 0.45rem 0.65rem;
+    border-radius: 4px;
+    border-left: 2px solid #475569;
+    margin-bottom: 0.85rem;
+}
+
+.pa-es-card-action {
+    margin-top: auto;
+}
+
+.pa-es-card-action .btn {
+    transition: all 0.2s ease;
+}
+
+.btn-outline-purple {
+    color: #c084fc;
+    border-color: rgba(168, 85, 247, 0.5);
+    background: transparent;
+    transition: all 0.15s ease;
+}
+
+.btn-outline-purple:hover {
+    color: #ffffff;
+    background: rgba(168, 85, 247, 0.25);
+    border-color: #a855f7;
+}
+
+/* ==========================================================================
+   Dedicated Protocol & Dissector Studio Feature Section
+   ========================================================================== */
+.pa-es-studio-section {
+    padding-top: 0.25rem;
+}
+
+.pa-es-studio-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    background: rgba(11, 17, 30, 0.85);
+    border: 1px solid #283548;
+    border-radius: 8px;
+    padding: 1.25rem 1.4rem;
+    transition: all 0.2s ease;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+.pa-es-studio-card:hover {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(18, 22, 32, 0.95);
+    box-shadow: 0 6px 22px rgba(245, 158, 11, 0.18);
+    transform: translateY(-2px);
+}
+
+.pa-es-studio-body {
+    display: flex;
+    align-items: center;
+    gap: 1.15rem;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.pa-es-studio-icon-box {
+    width: 50px;
+    height: 50px;
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.25);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: #fbbf24;
+    transition: all 0.2s ease;
+}
+
+.pa-es-studio-card:hover .pa-es-studio-icon-box {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: #fbbf24;
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.4);
+    color: #ffffff;
+}
+
+.pa-es-studio-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.pa-es-badge-studio {
+    background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    color: #fbbf24;
+    transition: all 0.2s ease;
+}
+
+.pa-es-studio-card:hover .pa-es-badge-studio {
+    background: rgba(245, 158, 11, 0.2);
+    border-color: #fbbf24;
+}
+
+.pa-es-studio-title {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: #f8fafc;
+    transition: color 0.2s ease;
+}
+
+.pa-es-studio-card:hover .pa-es-studio-title {
+    color: #fbbf24;
+}
+
+.pa-es-studio-desc {
+    font-size: 0.82rem;
+    color: #94a3b8;
+    line-height: 1.45;
+    max-width: 760px;
+}
+
+.pa-es-studio-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.pa-es-studio-pill {
+    font-size: 0.72rem;
+    color: #cbd5e1;
+    background: rgba(11, 17, 30, 0.8);
+    border: 1px solid #334155;
+    border-radius: 4px;
+    padding: 0.18rem 0.55rem;
+    display: inline-flex;
+    align-items: center;
+    font-weight: 500;
+}
+
+.pa-es-studio-action {
+    flex-shrink: 0;
+}
+
+.pa-es-studio-btn {
+    font-weight: 600;
+    font-size: 0.82rem;
+    padding: 0.45rem 1.1rem;
+    border-radius: 6px;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    cursor: pointer;
+}
+
+.pa-es-studio-card:hover .pa-es-studio-btn {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fbbf24;
+    border-color: #fbbf24;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.35);
+}
+
+@media (max-width: 900px) {
+    .pa-es-studio-card {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .pa-es-studio-action {
+        width: 100%;
+    }
+    .pa-es-studio-btn {
+        width: 100%;
+        justify-content: center;
+    }
+}

@@ -96,15 +96,17 @@
                                       OnSynthesizedToBottom="StateHasChanged" />
             }
 
-            @if (!PaService.ShowSlicerA && !PaService.ShowSlicerB && !PaService.ShowBitHunter && !PaService.ShowDissector)
+            @if (_isInitializing && HasPendingSignalParameter())
             {
-                <div class="pa-all-closed-banner dso-panel p-4 text-center text-secondary">
-                    <div style="font-size: 1.8rem; margin-bottom: 0.5rem; opacity: 0.6;">📡</div>
-                    <h5 class="text-light mb-2">No Active Analyzer Panes</h5>
-                    <p class="mb-0" style="font-size: 0.85rem;">
-                        Click <strong>Dissect</strong>, <strong>Slicer A</strong>, or <strong>Bit Hunter</strong> on any signal in the Signal Library on the left to open that section.
-                    </p>
+                <div class="dso-panel p-4 text-center text-secondary">
+                    <div class="spinner-border spinner-border-sm text-info mb-2" role="status"></div>
+                    <div style="font-size: 0.85rem;">Loading requested capture signal...</div>
                 </div>
+            }
+            else if (!PaService.ShowSlicerA && !PaService.ShowSlicerB && !PaService.ShowBitHunter && !PaService.ShowDissector)
+            {
+                <PaEmptyState OnOpenProtocolStudio="OpenProtocolStudio"
+                              OnStateUpdated="StateHasChanged" />
             }
         </div>
     </div>
@@ -127,6 +129,7 @@
 
     private Guid? _lastLoadedPacketId;
     private string? _lastLoadedFilePath;
+    private bool _isInitializing = true;
 
     private bool _showStudioModal = false;
     private PaDualSlicerSection? _dualSlicer;
@@ -136,31 +139,43 @@
     private ElementReference _leftSplitterRef;
     private IJSObjectReference? _leftSplitterHandle;
 
+    private bool HasPendingSignalParameter() =>
+        !string.IsNullOrWhiteSpace(FilePath) || (PacketId.HasValue && PacketId.Value != Guid.Empty);
+
     protected override async Task OnInitializedAsync()
     {
+        _isInitializing = true;
         PaService.OnStateChanged += HandleServiceStateChanged;
-        await PaService.EnsureInitializedAsync(PacketId, FilePath);
 
+        string? safePath = PacketAnalyzerService.ResolveSafeCapturePath(FilePath);
+        if (!string.IsNullOrWhiteSpace(safePath))
+        {
+            _lastLoadedFilePath = FilePath;
+        }
         if (PacketId.HasValue && PacketId.Value != Guid.Empty)
         {
             _lastLoadedPacketId = PacketId.Value;
         }
-        if (!string.IsNullOrWhiteSpace(FilePath))
-        {
-            _lastLoadedFilePath = FilePath;
-        }
+
+        await PaService.EnsureInitializedAsync(PacketId, safePath);
+        _isInitializing = false;
     }
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!string.IsNullOrWhiteSpace(FilePath) &&
-            !string.Equals(FilePath, _lastLoadedFilePath, StringComparison.OrdinalIgnoreCase) &&
-            File.Exists(FilePath))
+        if (_isInitializing)
+        {
+            return;
+        }
+
+        string? safePath = PacketAnalyzerService.ResolveSafeCapturePath(FilePath);
+        if (!string.IsNullOrWhiteSpace(safePath) &&
+            !string.Equals(FilePath, _lastLoadedFilePath, StringComparison.OrdinalIgnoreCase))
         {
             _lastLoadedFilePath = FilePath;
             PaService.ShowSlicerA = true;
             PaService.IsSlicerACollapsed = false;
-            string msg = await PaService.LoadCaptureFileAsync(FilePath, intoBottomSlicer: false);
+            string msg = await PaService.LoadCaptureFileAsync(safePath, intoBottomSlicer: false);
             ToastService.Show(msg);
         }
         else if (PacketId.HasValue && PacketId.Value != Guid.Empty && PacketId.Value != _lastLoadedPacketId)

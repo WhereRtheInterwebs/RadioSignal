@@ -141,7 +141,7 @@ public class PacketAnalyzerService
     public Dictionary<string, string> FieldEditValues { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     // Slicer A & Slicer B Visibility and Collapse State
-    public bool ShowSlicerA { get; set; } = true;
+    public bool ShowSlicerA { get; set; } = false;
     public bool ShowSlicerB { get; set; } = false;
     public bool IsSlicerACollapsed { get; set; } = false;
     public bool IsSlicerBCollapsed { get; set; } = false;
@@ -163,7 +163,7 @@ public class PacketAnalyzerService
     public WaveformComparisonResult? ComparisonResult { get; private set; }
 
     // Pane Visibility & Active Loaded Signal IDs
-    public bool ShowDissector { get; set; } = true;
+    public bool ShowDissector { get; set; } = false;
     public string? ActiveDissectorSignalId { get; private set; }
     public string? ActiveSlicerASignalId { get; private set; }
     public string? ActiveSlicerBSignalId { get; private set; }
@@ -334,18 +334,62 @@ public class PacketAnalyzerService
         OnStateChanged?.Invoke();
     }
 
+    /// <summary>
+    /// Safely resolves a capture file name from a URL query parameter, strictly enforcing that the file resides
+    /// inside the application's Captures directory to prevent directory traversal.
+    /// </summary>
+    public static string? ResolveSafeCapturePath(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return null;
+
+        // Strip directory traversal components and path delimiters by isolating the file name only
+        string fileName = Path.GetFileName(input);
+        if (string.IsNullOrWhiteSpace(fileName))
+            return null;
+
+        try
+        {
+            string capturesDir = Path.GetFullPath(CaptureManager.DefaultCaptureDirectory);
+            string candidate = Path.GetFullPath(Path.Combine(capturesDir, fileName));
+
+            // Enforce that candidate strictly resides inside the Captures directory
+            if (candidate.StartsWith(capturesDir, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate))
+                return candidate;
+
+            string appCaptures = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Captures"));
+            string appCandidate = Path.GetFullPath(Path.Combine(appCaptures, fileName));
+            if (appCandidate.StartsWith(appCaptures, StringComparison.OrdinalIgnoreCase) && File.Exists(appCandidate))
+                return appCandidate;
+        }
+        catch
+        {
+            return null;
+        }
+
+        return null;
+    }
+
     public async Task EnsureInitializedAsync(Guid? requestedPacketId = null, string? requestedFilePath = null)
     {
+        string? safeFilePath = ResolveSafeCapturePath(requestedFilePath);
+
+        // Pre-emptively open Slicer A if a target file or packet parameter was supplied,
+        // preventing the empty state demo from flashing during initial asynchronous load.
+        if (!string.IsNullOrWhiteSpace(safeFilePath) || (requestedPacketId.HasValue && requestedPacketId.Value != Guid.Empty))
+        {
+            ShowSlicerA = true;
+            IsSlicerACollapsed = false;
+        }
+
         if (AvailableSignals.Count == 0)
         {
             await LoadAvailableSignalsAsync();
         }
 
-        if (!string.IsNullOrWhiteSpace(requestedFilePath) && File.Exists(requestedFilePath))
+        if (!string.IsNullOrWhiteSpace(safeFilePath))
         {
-            ShowSlicerA = true;
-            IsSlicerACollapsed = false;
-            await LoadCaptureFileAsync(requestedFilePath, intoBottomSlicer: false);
+            await LoadCaptureFileAsync(safeFilePath, intoBottomSlicer: false);
             return;
         }
 
@@ -406,19 +450,54 @@ public class PacketAnalyzerService
             }
         }
 
-        if (ActiveTopPacket != null && TopFrame != null)
-            return;
+        // On fresh load without query parameters, keep optional panes hidden
+        // and do not seed a preselected signal so the user begins with clear instructions.
+    }
 
-        // Seed default AcuRite 606TX signal into Slicer A and Dissector
-        int[] timingsCold = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
-        var frameCold = SynthesizeFrameInternal(timingsCold, "AcuRite 606TX (-38.1°C)", isFsk: false, fskDevKHz: 0, TopSettings, _topProcessor, out byte[] coldBytes);
-        _topRawBuffer = coldBytes;
-        TopFrame = frameCold;
-        ActiveTopPacket = EnsurePacketForFrame(frameCold, "AcuRite 606TX", timingsCold);
-        ActiveDissectorSignalId = "proto:acurite 606tx:3e80771d";
-        ActiveSlicerASignalId = "proto:acurite 606tx:3e80771d";
-        ShowDissector = true;
-        RefreshDissection();
+    /// <summary>
+    /// Launches the Protocol Dissector with the built-in AcuRite 606TX weather sensor demo.
+    /// </summary>
+    public async Task<string> LaunchDissectorDemoAsync()
+    {
+        var sig = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL)
+               ?? AvailableSignals.FirstOrDefault(s => s.ProtocolName?.Contains("AcuRite", StringComparison.OrdinalIgnoreCase) == true);
+        if (sig != null)
+        {
+            return await DissectSignalAsync(sig);
+        }
+        return "Demo signal not found in library.";
+    }
+
+    /// <summary>
+    /// Launches Slicer A with the built-in AcuRite 606TX weather sensor demo.
+    /// </summary>
+    public async Task<string> LaunchSlicerDemoAsync()
+    {
+        var sig = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL)
+               ?? AvailableSignals.FirstOrDefault(s => s.ProtocolName?.Contains("AcuRite", StringComparison.OrdinalIgnoreCase) == true);
+        if (sig != null)
+        {
+            return await InspectSignalInSlicerAAsync(sig);
+        }
+        return "Demo signal not found in library.";
+    }
+
+    /// <summary>
+    /// Launches Bit Hunter with multiple AcuRite variations to demonstrate differential analysis.
+    /// </summary>
+    public async Task<string> LaunchBitHunterDemoAsync()
+    {
+        var cold = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
+        var warm = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D4UL);
+        var lowBatt = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E12ADUL);
+
+        int added = 0;
+        if (cold != null && !IsSignalActiveInBitHunter(cold)) { await AddSignalToBitHunterAsync(cold); added++; }
+        if (warm != null && !IsSignalActiveInBitHunter(warm)) { await AddSignalToBitHunterAsync(warm); added++; }
+        if (lowBatt != null && !IsSignalActiveInBitHunter(lowBatt)) { await AddSignalToBitHunterAsync(lowBatt); added++; }
+
+        NotifyStateChanged();
+        return added > 0 ? $"Loaded {added} demo signals into Bit Hunter." : "Bit Hunter demo signals already loaded.";
     }
 
     /// <summary>
@@ -831,7 +910,9 @@ public class PacketAnalyzerService
 
     public async Task<string> LoadCaptureFileAsync(string filePath, bool intoBottomSlicer)
     {
-        string? resolved = TelecommandStudioService.ResolveCaptureFilePath(filePath) ?? filePath;
+        string? resolved = ResolveSafeCapturePath(filePath)
+                        ?? TelecommandStudioService.ResolveCaptureFilePath(filePath)
+                        ?? (File.Exists(filePath) ? filePath : null);
         if (string.IsNullOrWhiteSpace(resolved) || !File.Exists(resolved))
             return "Capture file not found.";
 

@@ -1,0 +1,256 @@
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject PacketAnalyzerService Analyzer
+@inject ToastService ToastService
+
+<div class="pa-empty-state dso-panel">
+    <!-- Hero / Header Section -->
+    <div class="pa-es-hero">
+        <div class="pa-es-icon-wrapper">
+            <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" class="pa-es-hero-icon">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+            </svg>
+            <div class="pa-es-pulse-ring"></div>
+        </div>
+
+        <div class="pa-es-hero-text">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <h3 class="pa-es-title mb-0">Packet Analyzer &amp; Protocol Dissector</h3>
+                <span class="pa-es-ready-badge">WORKBENCH READY</span>
+            </div>
+            <p class="pa-es-subtitle mb-0">
+                Select a signal from the library on the left using the action buttons, or launch an example below to begin waveform slicing, protocol dissection, or differential bit hunting.
+            </p>
+        </div>
+    </div>
+
+    <!-- Prominent Signal Library Action Buttons Section (Above Demos) -->
+    <div class="pa-es-actions-panel">
+        <div class="pa-es-actions-header">
+            <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-grid-fill text-info fs-6"></i>
+                <h5 class="pa-es-actions-title mb-0">Signal Library Action Buttons</h5>
+            </div>
+            <span class="pa-es-actions-subtitle">
+                Click any of these four buttons on a signal card in the left library to launch that pane:
+            </span>
+        </div>
+
+        <div class="pa-es-actions-grid">
+            <!-- 1. Dissect Action -->
+            <div class="pa-es-action-card pa-es-act-dissect">
+                <div class="pa-es-fake-btn-wrapper">
+                    <span class="pa-es-fake-btn pa-es-fake-dissect" title="Dissect Action Button">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                        </svg>
+                    </span>
+                </div>
+                <div class="pa-es-action-text">
+                    <strong class="pa-es-action-name">Dissect</strong>
+                    <span class="pa-es-action-desc">Protocol tree, bit matrix &amp; checksum verification</span>
+                </div>
+            </div>
+
+            <!-- 2. Slicer A Action -->
+            <div class="pa-es-action-card pa-es-act-slicer-a">
+                <div class="pa-es-fake-btn-wrapper">
+                    <span class="pa-es-fake-btn pa-es-fake-slicer-a" title="Slicer A Action Button">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                            <circle cx="11" cy="11" r="7" />
+                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                        </svg>
+                        <span>A</span>
+                    </span>
+                </div>
+                <div class="pa-es-action-text">
+                    <strong class="pa-es-action-name">Slicer A</strong>
+                    <span class="pa-es-action-desc">Primary digital logic envelope &amp; pulse timings</span>
+                </div>
+            </div>
+
+            <!-- 3. Slicer B Action -->
+            <div class="pa-es-action-card pa-es-act-slicer-b">
+                <div class="pa-es-fake-btn-wrapper">
+                    <span class="pa-es-fake-btn pa-es-fake-slicer-b" title="Slicer B Action Button">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                            <circle cx="11" cy="11" r="7" />
+                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                        </svg>
+                        <span>B</span>
+                    </span>
+                </div>
+                <div class="pa-es-action-text">
+                    <strong class="pa-es-action-name">Slicer B</strong>
+                    <span class="pa-es-action-desc">Comparison waveform &amp; synthesized signal comparison</span>
+                </div>
+            </div>
+
+            <!-- 4. Bit Hunter Action -->
+            <div class="pa-es-action-card pa-es-act-hunter">
+                <div class="pa-es-fake-btn-wrapper">
+                    <span class="pa-es-fake-btn pa-es-fake-hunter" title="Bit Hunter Action Button">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                            <path d="M2.5 3.5 3.8 2.2h1v5.3h-1.2V3.4l-.8.6zM9 10.5l1.3-1.3h1v5.3h-1.2v-4.1l-.8.6z"/>
+                            <path fill-rule="evenodd" d="M11.2 2c-1.7 0-2.7 1.2-2.7 2.8 0 1.5 1 2.7 2.7 2.7s2.8-1.2 2.8-2.7C14 3.2 13 2 11.2 2zm0 1.1c.9 0 1.4.7 1.4 1.7 0 .9-.5 1.6-1.4 1.6s-1.3-.7-1.3-1.6c0-1 .4-1.7 1.3-1.7zm-6.5 5.9c-1.7 0-2.7 1.2-2.7 2.8 0 1.5 1 2.7 2.7 2.7 1.8 0 2.8-1.2 2.8-2.7 0-1.6-1-2.8-2.8-2.8zm0 1.1c.9 0 1.4.7 1.4 1.7 0 .9-.5 1.6-1.4 1.6s-1.3-.7-1.3-1.6c0-1 .4-1.7 1.3-1.7z"/>
+                        </svg>
+                    </span>
+                </div>
+                <div class="pa-es-action-text">
+                    <strong class="pa-es-action-name">Bit Hunter</strong>
+                    <span class="pa-es-action-desc">Stack multiple packets for differential bit reversing</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 3-Column Interactive Getting Started Demos -->
+    <div class="pa-es-grid">
+        <!-- 1. Protocol Dissector Card -->
+        <div class="pa-es-card pa-es-card-dissect">
+            <div class="pa-es-card-header">
+                <span class="pa-es-badge pa-es-badge-dissect">PROTOCOL DISSECTOR</span>
+                <div class="pa-es-card-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                    </svg>
+                </div>
+            </div>
+            <h5 class="pa-es-card-title">Dissect Protocol &amp; Checksums</h5>
+            <p class="pa-es-card-desc">
+                Decode packets into structured fields with color-coded bit spans, physical sensor units, and live LFSR / CRC verification. Edit values inline to synthesize test packets.
+            </p>
+            <div class="pa-es-card-instruction">
+                <span class="text-secondary">How to open:</span>
+                <span>Click the <strong>Dissect</strong> icon on any signal in the library.</span>
+            </div>
+            <div class="pa-es-card-action">
+                <button type="button" class="btn btn-sm btn-outline-success w-100" @onclick="HandleDissectDemoAsync">
+                    ⚡ Dissect Weather Sensor Demo
+                </button>
+            </div>
+        </div>
+
+        <!-- 2. Logic Slicers Card -->
+        <div class="pa-es-card pa-es-card-slicer">
+            <div class="pa-es-card-header">
+                <span class="pa-es-badge pa-es-badge-slicer">LOGIC SLICERS</span>
+                <div class="pa-es-card-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 12h3l3-7 4 14 3-7h5" />
+                    </svg>
+                </div>
+            </div>
+            <h5 class="pa-es-card-title">Inspect Waveforms &amp; Timings</h5>
+            <p class="pa-es-card-desc">
+                Examine baseband envelopes, threshold decision slicers, and pulse duration distributions in Slicer A. Open Slicer B to run side-by-side comparison and measure timing drift.
+            </p>
+            <div class="pa-es-card-instruction">
+                <span class="text-secondary">How to open:</span>
+                <span>Click <strong>A</strong> on any signal row to open Slicer A.</span>
+            </div>
+            <div class="pa-es-card-action">
+                <button type="button" class="btn btn-sm btn-outline-info w-100" @onclick="HandleSlicerDemoAsync">
+                    📈 Open Slicer A Demo
+                </button>
+            </div>
+        </div>
+
+        <!-- 3. Bit Hunter Card -->
+        <div class="pa-es-card pa-es-card-hunter">
+            <div class="pa-es-card-header">
+                <span class="pa-es-badge pa-es-badge-hunter">BIT HUNTER</span>
+                <div class="pa-es-card-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M2.5 3.5 3.8 2.2h1v5.3h-1.2V3.4l-.8.6zM9 10.5l1.3-1.3h1v5.3h-1.2v-4.1l-.8.6z"/>
+                        <path fill-rule="evenodd" d="M11.2 2c-1.7 0-2.7 1.2-2.7 2.8 0 1.5 1 2.7 2.7 2.7s2.8-1.2 2.8-2.7C14 3.2 13 2 11.2 2zm0 1.1c.9 0 1.4.7 1.4 1.7 0 .9-.5 1.6-1.4 1.6s-1.3-.7-1.3-1.6c0-1 .4-1.7 1.3-1.7zm-6.5 5.9c-1.7 0-2.7 1.2-2.7 2.8 0 1.5 1 2.7 2.7 2.7 1.8 0 2.8-1.2 2.8-2.7 0-1.6-1-2.8-2.8-2.8zm0 1.1c.9 0 1.4.7 1.4 1.7 0 .9-.5 1.6-1.4 1.6s-1.3-.7-1.3-1.6c0-1 .4-1.7 1.3-1.7z"/>
+                    </svg>
+                </div>
+            </div>
+            <h5 class="pa-es-card-title">Reverse Unknown Packets</h5>
+            <p class="pa-es-card-desc">
+                Align multiple captures bit-for-bit to pinpoint constant preambles, rolling counter sequences, sensor telemetry payloads, and high-entropy checksums automatically.
+            </p>
+            <div class="pa-es-card-instruction">
+                <span class="text-secondary">How to open:</span>
+                <span>Click <strong>Bit Hunter</strong> on two or more signals to compare them.</span>
+            </div>
+            <div class="pa-es-card-action">
+                <button type="button" class="btn btn-sm btn-outline-purple w-100" @onclick="HandleBitHunterDemoAsync">
+                    🎯 Launch Bit Hunter Demo
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Dedicated Protocol & Dissector Studio Feature Section -->
+    <div class="pa-es-studio-section">
+        <div class="pa-es-studio-card">
+            <div class="pa-es-studio-body">
+                <div class="pa-es-studio-icon-box">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="pa-es-studio-icon">
+                        <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                    </svg>
+                </div>
+                <div class="pa-es-studio-info">
+                    <div class="d-flex align-items-center gap-2 flex-wrap mb-1">
+                        <span class="pa-es-badge pa-es-badge-studio">SCHEMA EDITOR &amp; CRC BUILDER</span>
+                        <h5 class="pa-es-studio-title mb-0">Protocol &amp; Dissector Studio</h5>
+                    </div>
+                    <p class="pa-es-studio-desc mb-2">
+                        Define custom protocol signatures, map bitfield boundaries, configure LFSR/CRC checksum algorithms, and manage versioned decoders with hot-reloading and rollback support.
+                    </p>
+                    <div class="pa-es-studio-pills">
+                        <span class="pa-es-studio-pill"><i class="bi bi-rulers me-1 text-warning"></i>Visual Bitfield Mapper</span>
+                        <span class="pa-es-studio-pill"><i class="bi bi-shield-check me-1 text-warning"></i>Custom CRC &amp; Checksums</span>
+                        <span class="pa-es-studio-pill"><i class="bi bi-clock-history me-1 text-warning"></i>Version History &amp; Pinning</span>
+                        <span class="pa-es-studio-pill"><i class="bi bi-lightning-charge me-1 text-warning"></i>Live Golden Validation</span>
+                    </div>
+                </div>
+            </div>
+            <div class="pa-es-studio-action">
+                <button type="button" class="btn btn-sm btn-outline-warning pa-es-studio-btn" @onclick="OpenProtocolStudio">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                    </svg>
+                    <span>Launch Protocol Studio</span>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnOpenProtocolStudio { get; set; }
+    [Parameter] public EventCallback OnStateUpdated { get; set; }
+
+    private async Task HandleDissectDemoAsync()
+    {
+        string msg = await Analyzer.LaunchDissectorDemoAsync();
+        ToastService.Show(msg);
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private async Task HandleSlicerDemoAsync()
+    {
+        string msg = await Analyzer.LaunchSlicerDemoAsync();
+        ToastService.Show(msg);
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private async Task HandleBitHunterDemoAsync()
+    {
+        string msg = await Analyzer.LaunchBitHunterDemoAsync();
+        ToastService.Show(msg);
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private async Task OpenProtocolStudio()
+    {
+        if (OnOpenProtocolStudio.HasDelegate)
+            await OnOpenProtocolStudio.InvokeAsync();
+    }
+}
