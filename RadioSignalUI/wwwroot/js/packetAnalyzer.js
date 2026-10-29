@@ -87,7 +87,7 @@
             };
         },
 
-        initRightSplitter: function (splitterEl, containerEl, defaultWidth = 460, minWidth = 320, maxWidth = 800) {
+        initRightSplitter: function (splitterEl, containerEl, defaultWidth = 480, minWidth = 320, maxWidth = 960) {
             if (!splitterEl || !containerEl) return null;
 
             let isDragging = false;
@@ -117,7 +117,8 @@
             function onPointerMove(e) {
                 if (!isDragging) return;
                 const deltaX = startX - e.clientX; // Dragging left increases right pane width
-                pendingWidth = Math.max(minWidth, Math.min(maxWidth, startWidth + deltaX));
+                const effectiveMaxWidth = Math.max(maxWidth, Math.floor(window.innerWidth / 2));
+                pendingWidth = Math.max(minWidth, Math.min(effectiveMaxWidth, startWidth + deltaX));
                 if (!rafId) {
                     rafId = requestAnimationFrame(() => {
                         if (pendingWidth !== null) {

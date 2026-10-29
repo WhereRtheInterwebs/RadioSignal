@@ -6,30 +6,33 @@
 @inject PacketAnalyzerService Analyzer
 @inject ToastService ToastService
 @inject RadioPipeline Radio
+@inject ProtocolStudioState StudioState
+@inject ProtocolRepository Repo
+@inject IJSRuntime JS
 @implements IDisposable
 
-@if (Dissection == null || Packet == null)
+@if (!IsDockedRight && IsCollapsed)
 {
-    <div class="dso-panel p-3 text-secondary" style="font-size: 0.85rem;">
-        Select or load a signal from the Signal Library to inspect its protocol dissection tree and bit matrix.
-    </div>
-}
-else
-{
-    @if (!IsDockedRight && IsCollapsed)
-    {
-        <!-- Collapsed Bottom Bar (Click anywhere to expand) -->
-        <div class="dso-panel pa-dissector-card pa-dissector-collapsed-bar pa-pane-collapsed"
-             @onclick="() => OnToggleCollapse.InvokeAsync()"
-             title="Expand Protocol Dissector (Click to expand)">
-            <div class="dso-section-header pa-dissector-header mb-0 border-0 pb-0" style="align-items: center;">
-                <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0;">
-                    <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
-                        PROTOCOL DISSECTOR
+    <!-- Collapsed Bottom Bar (Click anywhere to expand) -->
+    <div class="dso-panel pa-dissector-card pa-dissector-collapsed-bar pa-pane-collapsed"
+         @onclick="() => OnToggleCollapse.InvokeAsync()"
+         title="Expand Protocol Dissector (Click to expand)">
+        <div class="dso-section-header pa-dissector-header mb-0 border-0 pb-0" style="align-items: center;">
+            <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0;">
+                <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
+                    PROTOCOL DISSECTOR
+                </span>
+                <span class="dso-section-title text-light flex-shrink-0" style="font-size: 0.88rem;">
+                    @(_activeTab == DissectorPaneTab.Studio ? "Protocol Studio" : "Dissector Tree & Bit Matrix")
+                </span>
+                @if (Analyzer.IsDraftPreviewActive)
+                {
+                    <span class="dso-badge dso-badge-warn pa-tree-badge flex-shrink-0" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4);" title="Candidate Draft Preview active (Decoding candidate fields & CRC from Protocol Studio)">
+                        DRAFT PREVIEW
                     </span>
-                    <span class="dso-section-title text-light flex-shrink-0" style="font-size: 0.88rem;">
-                        Dissector Tree &amp; Bit Matrix
-                    </span>
+                }
+                @if (Dissection != null)
+                {
                     <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
                           title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
                         @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
@@ -41,119 +44,134 @@ else
                             @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
                         </span>
                     }
-                </div>
-                <div class="d-flex align-items-center gap-1 flex-shrink-0" style="text-transform: none;" @onclick:stopPropagation="true">
-                    @if (OnToggleDockPosition.HasDelegate)
-                    {
-                        <button type="button"
-                                class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
-                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
-                                @onclick="OnToggleDockPosition"
-                                title="Dock Right">
-                            <span>◨</span>
-                        </button>
-                    }
-                    @if (OnToggleCollapse.HasDelegate)
-                    {
-                        <button type="button"
-                                class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn ms-1"
-                                @onclick="() => OnToggleCollapse.InvokeAsync()"
-                                title="Expand Protocol Dissector">
-                            ▼
-                        </button>
-                    }
+                }
+            </div>
+            <div class="d-flex align-items-center gap-1 flex-shrink-0" style="text-transform: none;" @onclick:stopPropagation="true">
+                @if (OnToggleDockPosition.HasDelegate)
+                {
                     <button type="button"
-                            class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
-                            @onclick="CloseDissector"
-                            title="Close Packet Dissector & Bit Matrix">
-                        ✕
+                            class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn"
+                            style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                            @onclick="OnToggleDockPosition"
+                            title="Dock Right">
+                        <span>◨</span>
                     </button>
-                </div>
+                }
+                @if (OnToggleCollapse.HasDelegate)
+                {
+                    <button type="button"
+                            class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn ms-1"
+                            @onclick="() => OnToggleCollapse.InvokeAsync()"
+                            title="Expand Protocol Dissector">
+                        ▼
+                    </button>
+                }
+                <button type="button"
+                        class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                        @onclick="CloseDissector"
+                        title="Close Dissector Pane">
+                    ✕
+                </button>
             </div>
         </div>
-    }
-    else
-    {
-        <div class="dso-panel pa-dissector-card @(IsDockedRight ? "pa-dissector-docked" : "")">
-            <!-- Unified Header: Protocol Dissector & Bit Matrix -->
-            <div class="dso-section-header pa-dissector-header" style="align-items: flex-start;">
-                <div class="d-flex flex-column gap-1" style="min-width: 0; flex: 1 1 auto; text-transform: none;">
-                    <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0;">
-                        <span class="pa-panel-badge" style="background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">
-                            PROTOCOL DISSECTOR
-                        </span>
-                        <span class="dso-section-title text-light flex-shrink-0" style="text-transform: none; font-size: 0.88rem;">
-                            Dissector Tree &amp; Bit Matrix
-                        </span>
-                        @if (!IsDockedRight)
+    </div>
+}
+else
+{
+    <div class="dso-panel pa-dissector-card @(IsDockedRight ? "pa-dissector-docked" : "") @((!IsDockedRight && _activeTab == DissectorPaneTab.Studio) ? "pa-dissector-bottom-split" : "")">
+        <!-- Unified Header: Dissector & Protocol Studio Tabs -->
+        <div class="dso-section-header pa-dissector-header" style="align-items: center; padding: 0.4rem 0.65rem;">
+            <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width: 0; flex: 1 1 auto;">
+                <!-- Tab Switcher -->
+                <div class="pa-dissector-tabs-nav">
+                    <button type="button"
+                            class="pa-dissector-tab-nav-btn @(_activeTab == DissectorPaneTab.Dissector ? "active" : "")"
+                            @onclick="() => SwitchPaneTab(DissectorPaneTab.Dissector)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+                        </svg>
+                        <span>Dissector &amp; Matrix</span>
+                    </button>
+                    <button type="button"
+                            class="pa-dissector-tab-nav-btn @(_activeTab == DissectorPaneTab.Studio ? "active" : "")"
+                            @onclick="() => SwitchPaneTab(DissectorPaneTab.Studio)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                        </svg>
+                        <span>@(!IsDockedRight ? "Protocol Studio (Split View)" : "Protocol Studio")</span>
+                        @if (StudioState.IsDirty)
                         {
-                            <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
-                                  title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
-                                @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
-                            </span>
-                            @if (Dissection.HasChecksum)
-                            {
-                                <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
-                                      title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
-                                    @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
-                                </span>
-                            }
+                            <span class="pa-tab-dirty-dot" title="Unsaved changes in Protocol Studio">●</span>
                         }
-                    </div>
-                    @if (IsDockedRight)
-                    {
-                        <div class="d-flex align-items-center gap-2 flex-wrap pt-1">
-                            <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
-                                  title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
-                                @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
-                            </span>
-                            @if (Dissection.HasChecksum)
-                            {
-                                <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
-                                      title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
-                                    @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
-                                </span>
-                            }
-                        </div>
-                    }
+                    </button>
                 </div>
 
-                <div class="d-flex align-items-center gap-1 flex-shrink-0" style="text-transform: none;" @onclick:stopPropagation="true">
-                    <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.73rem; height: 24px;"
-                            @onclick="() => OnOpenProtocolStudio.InvokeAsync(Dissection.ProtocolName)"
-                            title="Open GUI Protocol & Dissector Editor for this protocol">
-                        ✎ Edit Schema
-                    </button>
-                    @if (OnToggleDockPosition.HasDelegate)
+                @if ((_activeTab == DissectorPaneTab.Dissector || (!IsDockedRight && _activeTab == DissectorPaneTab.Studio)) && Dissection != null)
+                {
+                    @if (Analyzer.IsDraftPreviewActive)
                     {
-                        <button type="button"
-                                class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn ms-1"
-                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
-                                @onclick="OnToggleDockPosition"
-                                title="@(IsDockedRight ? "Dock Bottom" : "Dock Right")">
-                            <span>@(IsDockedRight ? "⬓" : "◨")</span>
-                        </button>
+                        <span class="dso-badge dso-badge-warn pa-tree-badge flex-shrink-0" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4);" title="Candidate Draft Preview active (Decoding candidate fields & CRC from Protocol Studio)">
+                            DRAFT PREVIEW
+                        </span>
                     }
-                    @if (OnToggleCollapse.HasDelegate)
+                    <span class="dso-badge @(Dissection.HasCustomSchema ? "dso-badge-ok" : "dso-badge-sim") pa-tree-badge text-truncate"
+                          title="@Dissection.ProtocolName (v@(Dissection.ProtocolVersion))">
+                        @Dissection.ProtocolName (v@(Dissection.ProtocolVersion))
+                    </span>
+                    @if (Dissection.HasChecksum)
                     {
-                        <button type="button"
-                                class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn ms-1"
-                                @onclick="OnToggleCollapse"
-                                title="@(IsDockedRight ? "Collapse Dissector to the right" : "Collapse Dissector")">
-                            @(IsDockedRight ? "▶" : "▲")
-                        </button>
+                        <span class="pa-crc-badge flex-shrink-0 @(Dissection.ChecksumValid ? "pa-crc-ok" : "pa-crc-bad")"
+                              title="Checksum Algorithm: @Dissection.ChecksumAlgorithm">
+                            @Dissection.ChecksumAlgorithm: @(Dissection.ChecksumValid ? "VALID ✓" : $"BAD (Exp {Dissection.ExpectedChecksumHex})")
+                        </span>
                     }
-                    <button type="button"
-                            class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
-                            @onclick="CloseDissector"
-                            title="Close Packet Dissector & Bit Matrix">
-                        ✕
-                    </button>
-                </div>
+                }
             </div>
 
-        <!-- Grouped Grid with Tree on the Left and Matrix on the Right -->
-        <div class="pa-dissector-grid">
+            <!-- Action Controls: Dock, Collapse, Close -->
+            <div class="d-flex align-items-center gap-1 flex-shrink-0" style="text-transform: none;" @onclick:stopPropagation="true">
+                @if (OnToggleDockPosition.HasDelegate)
+                {
+                    <button type="button"
+                            class="btn btn-sm btn-outline-info py-0 px-2 dso-layout-toggle-btn dso-pane-chevron-btn ms-1"
+                            style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                            @onclick="OnToggleDockPosition"
+                            title="@(IsDockedRight ? "Dock Bottom" : "Dock Right")">
+                        <span>@(IsDockedRight ? "⬓" : "◨")</span>
+                    </button>
+                }
+                @if (OnToggleCollapse.HasDelegate)
+                {
+                    <button type="button"
+                            class="btn btn-sm btn-outline-info py-0 px-2 dso-pane-chevron-btn ms-1"
+                            @onclick="OnToggleCollapse"
+                            title="@(IsDockedRight ? "Collapse Dissector to the right" : "Collapse Dissector")">
+                        @(IsDockedRight ? "▶" : "▲")
+                    </button>
+                }
+                <button type="button"
+                        class="dso-pane-chevron-btn pa-close-pane-btn ms-1"
+                        @onclick="CloseDissector"
+                        title="Close Dissector Pane">
+                    ✕
+                </button>
+            </div>
+        </div>
+
+        <div class="pa-dissector-body-container @((!IsDockedRight && _activeTab == DissectorPaneTab.Studio) ? "pa-dissector-split-layout" : "")">
+        <!-- VIEW A: Dissector Tree & Bit Matrix -->
+        <div class="pa-dissector-view @(IsViewAVisible ? "" : "d-none")">
+            @if (Dissection == null || Packet == null)
+            {
+                <div class="dso-panel p-4 text-center text-secondary m-2" style="font-size: 0.85rem; border-color: rgba(51,65,85,0.6);">
+                    <i class="bi bi-diagram-3 fs-3 d-block mb-2 text-info opacity-75"></i>
+                    Select or load a signal from the Signal Library to inspect its protocol dissection tree and bit matrix.
+                </div>
+            }
+            else
+            {
+                <!-- Grouped Grid with Tree on the Left and Matrix on the Right -->
+                <div class="pa-dissector-grid">
             <!-- LEFT / CENTER PANE: Wireshark Protocol Dissector Tree + Inline Field Synthesizer -->
             <div class="pa-dissector-subpane pa-tree-panel">
                 <div class="pa-subpane-header">
@@ -210,10 +228,8 @@ else
                     @if (_expandPayload)
                     {
                         <div class="pa-tree-children pa-field-table-wrap">
-                            @if (IsDockedRight)
-                            {
-                                <!-- Compact Card view when docked right in narrow sidebar -->
-                                <div class="pa-field-cards">
+                            <!-- Compact Card view for narrow width (under 560px) -->
+                            <div class="pa-field-cards pa-field-cards-responsive">
                                     @foreach (var field in Dissection.Fields)
                                     {
                                         bool isSelected = Analyzer.SelectedField == field;
@@ -229,6 +245,11 @@ else
                                                     @(field.BitLength == 1 ? $"[{field.StartBit}]" : $"[{field.StartBit}..{field.EndBit}] ({field.BitLength}b)")
                                                 </span>
                                             </div>
+
+                                            @if (!string.IsNullOrEmpty(field.Definition.Description))
+                                            {
+                                                <div class="pa-field-desc mb-1" style="font-size: 0.7rem; color: #94a3b8; line-height: 1.25;">@field.Definition.Description</div>
+                                            }
 
                                             <div class="d-flex align-items-center justify-content-between flex-wrap gap-1 mt-1">
                                                 <div class="d-flex align-items-center gap-2 text-truncate" style="font-size: 0.74rem; min-width: 0;">
@@ -276,10 +297,9 @@ else
                                         </div>
                                     }
                                 </div>
-                            }
-                            else
-                            {
-                                <table class="pa-field-table">
+
+                                <!-- Wide Table view for width >= 560px -->
+                                <table class="pa-field-table pa-field-table-responsive">
                                     <thead>
                                         <tr>
                                             <th>Bit Mask</th>
@@ -364,12 +384,8 @@ else
                                         }
                                     </tbody>
                                 </table>
-                            }
 
-                            <!-- Inline Synthesis & RF Transmission Deck at bottom of table -->
-                            @if (IsDockedRight)
-                            {
-                                <!-- Stacked Synthesis & TX Deck for Narrow View -->
+                                <!-- Stacked Synthesis & TX Deck for Narrow View (under 560px) -->
                                 <div class="pa-synthesis-deck pa-synthesis-deck-stacked mt-2 pt-2 pb-2 border-top border-secondary border-opacity-30">
                                     <div class="d-flex align-items-center justify-content-between mb-2">
                                         <span class="pa-deck-title text-secondary font-monospace" style="font-size: 0.73rem;">
@@ -444,11 +460,9 @@ else
                                         </div>
                                     </div>
                                 </div>
-                            }
-                            else
-                            {
-                                <!-- Inline Synthesis & RF Transmission Deck at bottom of table (Horizontal) -->
-                                <div class="pa-synthesis-deck d-flex align-items-center justify-content-between flex-wrap gap-2 pt-2 pb-1 border-top border-secondary border-opacity-30 mt-2">
+
+                                <!-- Inline Synthesis & RF Transmission Deck at bottom of table (Horizontal for width >= 560px) -->
+                                <div class="pa-synthesis-deck pa-synthesis-deck-horizontal d-flex align-items-center justify-content-between flex-wrap gap-2 pt-2 pb-1 border-top border-secondary border-opacity-30 mt-2">
                                     <span class="pa-deck-title text-secondary font-monospace" style="font-size: 0.73rem;">
                                         <i class="bi bi-sliders2 me-1 text-info"></i>Payload Synthesis &amp; RF Transmission:
                                     </span>
@@ -521,7 +535,6 @@ else
                                         </div>
                                     </div>
                                 </div>
-                            }
                         </div>
                     }
                 </div>
@@ -634,11 +647,77 @@ else
             </div>
         </div>
     </div>
-</div>
     }
+</div>
+
+<!-- VIEW B: Protocol Studio (Always mounted in DOM, zero progress loss) -->
+<div class="pa-studio-view @(IsViewBVisible ? "" : "d-none")">
+    <PaProtocolStudio CurrentPacket="Packet" OnProtocolSaved="HandleStudioProtocolSaved" />
+</div>
+</div>
+</div>
 }
 
 <style>
+    .pa-dissector-tabs-nav {
+        display: flex;
+        align-items: center;
+        gap: 0.25rem;
+        background: rgba(2, 6, 23, 0.6);
+        padding: 0.15rem;
+        border-radius: 6px;
+        border: 1px solid rgba(51, 65, 85, 0.7);
+    }
+
+    .pa-dissector-tab-nav-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        font-size: 0.74rem;
+        font-weight: 600;
+        padding: 0.22rem 0.55rem;
+        border-radius: 4px;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        white-space: nowrap;
+    }
+
+    .pa-dissector-tab-nav-btn:hover {
+        color: #e2e8f0;
+        background: rgba(51, 65, 85, 0.4);
+    }
+
+    .pa-dissector-tab-nav-btn.active {
+        color: #38bdf8;
+        background: rgba(56, 189, 248, 0.16);
+        box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.3);
+    }
+
+    .pa-tab-dirty-dot {
+        color: #fb923c;
+        font-size: 0.7rem;
+        line-height: 1;
+    }
+
+    .pa-dissector-view {
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+    }
+
+    .pa-studio-view {
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+    }
+
     /* Inputs & Selects styled like RfControlDeck */
     .dso-select-box {
         width: 100%;
@@ -743,19 +822,65 @@ else
 
     .pa-dissector-card.pa-dissector-docked {
         height: 100%;
+        max-height: 100%;
         display: flex;
         flex-direction: column;
         overflow: hidden;
         border-color: rgba(56, 189, 248, 0.4);
     }
 
-    .pa-dissector-card.pa-dissector-docked .pa-dissector-grid {
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-header {
+        flex-shrink: 0;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-body-container {
+        flex: 1 1 auto;
+        min-height: 0;
+        height: 100%;
         display: flex;
         flex-direction: column;
-        gap: 0.5rem;
-        flex: 1 1 auto;
         overflow-y: auto;
-        padding-right: 0.25rem;
+        overflow-x: hidden;
+        scrollbar-width: thin;
+        scrollbar-color: #38bdf8 rgba(15, 23, 42, 0.8);
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-body-container::-webkit-scrollbar {
+        width: 8px;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-body-container::-webkit-scrollbar-track {
+        background: rgba(15, 23, 42, 0.8);
+        border-radius: 4px;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-body-container::-webkit-scrollbar-thumb {
+        background: #334155;
+        border-radius: 4px;
+        border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-body-container::-webkit-scrollbar-thumb:hover {
+        background: #38bdf8;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-view {
+        flex: 1 1 auto;
+        min-height: min-content;
+        display: flex;
+        flex-direction: column;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-studio-view {
+        flex: 1 1 auto;
+        min-height: 0;
+        height: 100%;
+    }
+
+    .pa-dissector-card.pa-dissector-docked .pa-dissector-grid {
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 0.65rem;
         width: 100%;
         box-sizing: border-box;
     }
@@ -846,22 +971,156 @@ else
 
     .pa-dissector-grid {
         display: grid;
-        grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+        grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr);
         gap: 0.65rem;
         align-items: start;
         width: 100%;
         box-sizing: border-box;
     }
 
-    @@container (max-width: 950px) {
-        .pa-dissector-grid {
-            grid-template-columns: 1fr !important;
+    /* Responsive Container Query for Dissector Tree: Card View (narrow) vs Table View (wide) */
+    .pa-tree-panel {
+        container-type: inline-size;
+        container-name: dissectorTree;
+    }
+
+    .pa-field-cards-responsive {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        margin-top: 0.25rem;
+        min-width: 0;
+        width: 100%;
+    }
+
+    .pa-field-table-responsive {
+        display: none;
+    }
+
+    .pa-synthesis-deck-stacked {
+        display: block;
+    }
+
+    .pa-synthesis-deck-horizontal {
+        display: none !important;
+    }
+
+    @@container dissectorTree (min-width: 560px) {
+        .pa-field-cards-responsive {
+            display: none !important;
+        }
+
+        .pa-field-table-responsive {
+            display: table !important;
+        }
+
+        .pa-synthesis-deck-stacked {
+            display: none !important;
+        }
+
+        .pa-synthesis-deck-horizontal {
+            display: flex !important;
         }
     }
 
-    @@media (max-width: 1200px) {
+    /* Bottom Position Split View (Left: Dissector Tree & Matrix, Right: Protocol Studio) */
+    .pa-dissector-split-layout {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) !important;
+        gap: 0.75rem !important;
+        width: 100%;
+        align-items: start;
+        box-sizing: border-box;
+    }
+
+    .pa-dissector-split-layout .pa-dissector-view,
+    .pa-dissector-split-layout .pa-studio-view {
+        min-width: 0;
+        max-height: none !important;
+        height: auto !important;
+        overflow: visible !important;
+    }
+
+    /* Bottom Docked Position: Allow dissector & protocol studio panes to fully expand vertically without inner scrollbars */
+    .pa-dissector-card:not(.pa-dissector-docked) {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        flex: 0 0 auto !important;
+    }
+
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-dissector-body-container {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        overflow-y: visible !important;
+        flex: 0 0 auto !important;
+    }
+
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-dissector-view,
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-studio-view {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        overflow-y: visible !important;
+        flex: 0 0 auto !important;
+    }
+
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-studio-panel {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        overflow-y: visible !important;
+    }
+
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-studio-body {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        overflow-y: visible !important;
+        flex: 0 0 auto !important;
+    }
+
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-tree-panel,
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-matrix-panel {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+    }
+
+    .pa-dissector-split-layout .pa-dissector-grid {
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 0.65rem !important;
+        width: 100%;
+    }
+
+    /* Mobile/Narrow Dissector Pane Adaptations */
+    @@container (max-width: 560px) {
         .pa-dissector-grid {
-            grid-template-columns: 1fr;
+            grid-template-columns: 1fr !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 0.5rem !important;
+        }
+
+        .pa-dissector-subpane,
+        .pa-tree-panel,
+        .pa-matrix-panel {
+            width: 100% !important;
+            max-width: 100% !important;
+            padding: 0.45rem 0.5rem !important;
+        }
+
+        .pa-tree-row {
+            padding: 0.2rem 0.35rem !important;
+            font-size: 0.72rem !important;
+        }
+
+        .pa-subpane-header {
+            flex-direction: column !important;
+            align-items: stretch !important;
+            gap: 0.35rem !important;
         }
     }
 
@@ -1322,6 +1581,14 @@ else
 </style>
 
 @code {
+    public enum DissectorPaneTab { Dissector, Studio }
+
+    [Parameter]
+    public DissectorPaneTab ActiveTab { get; set; } = DissectorPaneTab.Dissector;
+
+    [Parameter]
+    public EventCallback<DissectorPaneTab> ActiveTabChanged { get; set; }
+
     [Parameter]
     public bool IsDockedRight { get; set; } = false;
 
@@ -1338,10 +1605,45 @@ else
     public EventCallback<(double StartMs, double EndMs)> OnZoomToTimeRange { get; set; }
 
     [Parameter]
-    public EventCallback<string> OnOpenProtocolStudio { get; set; }
-
-    [Parameter]
     public EventCallback OnSynthesizedToBottom { get; set; }
+
+    private DissectorPaneTab _activeTab = DissectorPaneTab.Dissector;
+
+    protected override void OnParametersSet()
+    {
+        _activeTab = ActiveTab;
+    }
+
+    public async Task SwitchPaneTab(DissectorPaneTab tab)
+    {
+        _activeTab = tab;
+        ActiveTab = tab;
+        if (tab == DissectorPaneTab.Studio)
+        {
+            StudioState.SyncWithDissector(Packet, Repo);
+        }
+        if (ActiveTabChanged.HasDelegate)
+        {
+            await ActiveTabChanged.InvokeAsync(tab);
+        }
+    }
+
+    public void SetTab(DissectorPaneTab tab)
+    {
+        _activeTab = tab;
+        StateHasChanged();
+    }
+
+    private async Task HandleStudioProtocolSaved(ProtocolSignature sig)
+    {
+        Analyzer.RefreshDissection();
+        await Analyzer.LoadAvailableSignalsAsync();
+        if (OnSynthesizedToBottom.HasDelegate)
+        {
+            await OnSynthesizedToBottom.InvokeAsync();
+        }
+        StateHasChanged();
+    }
 
     // Tree nodes collapsed by default per user request
     private bool _expandFrame = false;
@@ -1359,7 +1661,34 @@ else
     protected override void OnInitialized()
     {
         Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
+        StudioState.OnStateChanged += HandleAnalyzerStateChanged;
+        StudioState.OnPreviewToggled += HandleStudioPreviewToggled;
+        StudioState.OnDraftUpdated += HandleStudioDraftUpdated;
         InitTxParametersFromPacket();
+    }
+
+    private void HandleStudioPreviewToggled()
+    {
+        if (StudioState.IsPreviewActive)
+        {
+            var draftSig = StudioState.BuildCandidateSignature();
+            Analyzer.ApplyDraftPreview(draftSig, Packet?.Binary);
+        }
+        else
+        {
+            Analyzer.ClearDraftPreview();
+        }
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleStudioDraftUpdated()
+    {
+        if (StudioState.IsPreviewActive)
+        {
+            var draftSig = StudioState.BuildCandidateSignature();
+            Analyzer.ApplyDraftPreview(draftSig, Packet?.Binary);
+            InvokeAsync(StateHasChanged);
+        }
     }
 
     private void HandleAnalyzerStateChanged()
@@ -1459,10 +1788,16 @@ else
     public void Dispose()
     {
         Analyzer.OnStateChanged -= HandleAnalyzerStateChanged;
+        StudioState.OnStateChanged -= HandleAnalyzerStateChanged;
+        StudioState.OnPreviewToggled -= HandleStudioPreviewToggled;
+        StudioState.OnDraftUpdated -= HandleStudioDraftUpdated;
     }
 
+    private bool IsViewAVisible => _activeTab == DissectorPaneTab.Dissector || (!IsDockedRight && _activeTab == DissectorPaneTab.Studio);
+    private bool IsViewBVisible => _activeTab == DissectorPaneTab.Studio;
+
     private DecodedPacket? Packet => Analyzer.ActiveTopPacket;
-    private DissectedPacketResult? Dissection => Analyzer.ActiveDissection;
+    private DissectedPacketResult? Dissection => Analyzer.GetEffectiveDissection();
 
     private DissectedFieldValue? FindFieldForBit(int bitIndex)
     {
@@ -1525,8 +1860,15 @@ else
             await OnSynthesizedToBottom.InvokeAsync();
     }
 
-    private void CloseDissector()
+    private async Task CloseDissector()
     {
+        if (StudioState.IsDirty)
+        {
+            bool proceed = await JS.InvokeAsync<bool>("confirm", $"You have unsaved changes in Protocol Studio for '{StudioState.Name}'. Are you sure you want to close and discard changes?");
+            if (!proceed) return;
+            StudioState.IsDirty = false;
+        }
         Analyzer.CloseDissector();
+        StudioState.CreateNewProtocol();
     }
 }

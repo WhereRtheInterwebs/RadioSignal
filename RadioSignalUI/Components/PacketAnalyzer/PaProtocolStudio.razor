@@ -1,0 +1,1322 @@
+@implements IDisposable
+@using System.Globalization
+@using RadioSignal.Models
+@using RadioSignal.Protocols
+@using RadioSignalUI.Services
+@inject ProtocolRepository Repo
+@inject ProtocolStudioState State
+@inject PacketAnalyzerService Analyzer
+
+<div class="pa-studio-panel" tabindex="0" @onkeydown="HandleKeyDown">
+    <!-- Header with Grouped Protocol Selector & Version Pill -->
+    <div class="pa-studio-header">
+        <div class="pa-studio-header-title">
+            <span class="pa-panel-badge" style="background:rgba(56,189,248,0.18); color:#38bdf8; border-color:rgba(56,189,248,0.4);">PROTOCOL STUDIO</span>
+            <span class="pa-studio-title-text">Protocol Signature &amp; Dissector Editor</span>
+            <span class="pa-version-pill">Active v@(State.Version)</span>
+            @if (State.IsDirty)
+            {
+                <span class="pa-dirty-pill" title="Unsaved changes in draft">● Unsaved Edits</span>
+            }
+        </div>
+
+        <div class="pa-studio-header-actions d-flex align-items-center gap-2 flex-wrap">
+            <div class="d-flex align-items-center gap-1">
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary py-0 px-2"
+                        style="height: 26px; font-size: 0.72rem;"
+                        disabled="@(!State.CanUndo)"
+                        @onclick="State.Undo"
+                        title="Undo last edit (Ctrl+Z)">
+                    ↶ Undo
+                </button>
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary py-0 px-2"
+                        style="height: 26px; font-size: 0.72rem;"
+                        disabled="@(!State.CanRedo)"
+                        @onclick="State.Redo"
+                        title="Redo edit (Ctrl+Y or Ctrl+Shift+Z)">
+                    ↷ Redo
+                </button>
+                <button type="button"
+                        class="btn btn-sm py-0 px-2 @(State.IsPreviewActive ? "btn-warning text-dark font-weight-bold" : "btn-outline-info")"
+                        style="height: 26px; font-size: 0.72rem; white-space: nowrap;"
+                        @onclick="() => State.TogglePreview()"
+                        title="Toggle candidate draft preview and decode across Dissector & Bit Hunter">
+                    <span>◨ @(State.IsPreviewActive ? "Preview ON" : "Preview")</span>
+                </button>
+            </div>
+
+            <select class="dso-select pa-studio-proto-select" value="@State.SelectedProtocolKey" @onchange="OnSelectExistingProtocol">
+                <option value="__new__">+ Create New Protocol...</option>
+                @foreach (var group in State.GetGroupedProtocols(Repo))
+                {
+                    <optgroup label="@group.Key">
+                        @foreach (var sig in group)
+                        {
+                            <option value="@sig.Name">@sig.Name (v@(sig.Version))</option>
+                        }
+                    </optgroup>
+                }
+            </select>
+        </div>
+    </div>
+
+    <!-- Sub-Tabs: Physical Signature, Packet Dissector & CRC, Golden Test Vectors, Version History -->
+    <div class="pa-studio-tabs">
+        <button type="button" class="pa-studio-tab @(State.ActiveSubTab == 0 ? "active" : "")" @onclick="() => SwitchTab(0)">
+            1. Physical Signature
+        </button>
+        <button type="button" class="pa-studio-tab @(State.ActiveSubTab == 1 ? "active" : "")" @onclick="() => SwitchTab(1)">
+            2. Packet Dissector &amp; CRC (@State.Fields.Count)
+        </button>
+        <button type="button" class="pa-studio-tab @(State.ActiveSubTab == 2 ? "active" : "")" @onclick="() => SwitchTab(2)">
+            3. Golden Vectors (@State.GoldenVectors.Count)
+        </button>
+        <button type="button" class="pa-studio-tab @(State.ActiveSubTab == 3 ? "active" : "")" @onclick="() => SwitchTab(3)">
+            4. History (@State.History.Count)
+        </button>
+    </div>
+
+    <!-- Body Container -->
+    <div class="pa-studio-body">
+        @if (!string.IsNullOrEmpty(State.StatusMessage))
+        {
+            <div class="pa-studio-banner @(State.StatusIsError ? "error" : "ok")">
+                <span>@State.StatusMessage</span>
+                <button type="button" style="background:transparent; border:none; color:inherit; cursor:pointer;" @onclick="() => State.StatusMessage = null">✕</button>
+            </div>
+        }
+
+        @if (State.ActiveSubTab == 0)
+        {
+            <!-- TAB 1: PHYSICAL SIGNATURE -->
+            <div class="pa-studio-section">
+                <div class="pa-studio-section-title">Identity &amp; Framing Mode</div>
+                <div class="pa-form-grid-3">
+                    <div class="pa-form-field">
+                        <label title="Human-readable protocol identifier (e.g. 'AcuRite 606TX', 'Fine Offset WH1080'). Used to identify decoders and match captures.">Protocol Name</label>
+                        <input type="text" class="pa-input" value="@State.Name"
+                               @oninput="e => { NotifyFieldBeforeEdit(); State.Name = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                               placeholder="e.g. AcuRite 606TX"
+                               title="Human-readable protocol identifier (e.g. 'AcuRite 606TX', 'Fine Offset WH1080'). Used to identify decoders and match captures." />
+                    </div>
+                    <div class="pa-form-field">
+                        <label title="Classification group for this protocol (e.g. 'Weather Sensor', 'Remote Control', 'TPMS', 'Security'). Organizes protocols in dropdowns and library.">Category</label>
+                        <input type="text" class="pa-input" value="@State.Category"
+                               @oninput="e => { NotifyFieldBeforeEdit(); State.Category = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                               placeholder="Weather Sensor / Remote / TPMS"
+                               title="Classification group for this protocol (e.g. 'Weather Sensor', 'Remote Control', 'TPMS', 'Security'). Organizes protocols in dropdowns and library." />
+                    </div>
+                    <div class="pa-form-field">
+                        <label title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.">Framing Style</label>
+                        <select class="pa-input" value="@State.FramingStyle" @onchange="OnFramingStyleChanged"
+                                title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.">
+                            <option value="@PhysicalFramingStyle.Pwm">PWM (Pulse Width Modulation)</option>
+                            <option value="@PhysicalFramingStyle.Ppm">PPM (Pulse Position / Gap Width)</option>
+                            <option value="@PhysicalFramingStyle.Manchester">Manchester (IEEE / G.E. Thomas)</option>
+                            <option value="@PhysicalFramingStyle.FskNrz">FSK NRZ</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <div class="pa-studio-section">
+                <div class="pa-studio-section-title">Pulse &amp; Symbol Timings (µs)</div>
+                <div class="pa-form-grid-4">
+                    <div class="pa-form-field">
+                        <label title="Duration in microseconds of the short pulse or gap element (typically representing Logic '0' in PWM/PPM or half-bit clock in Manchester).">@(State.FramingStyle == PhysicalFramingStyle.Ppm ? "Logic '0' Gap (TeShort µs)" : "Short Element (TeShort µs)")</label>
+                        <input type="number" step="10" class="pa-input" value="@State.TeShortUs"
+                               @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.TeShortUs = d; NotifyFieldEdited(); } }"
+                               title="Duration in microseconds of the short pulse or gap element (typically representing Logic '0' in PWM/PPM or half-bit clock in Manchester)." />
+                    </div>
+                    <div class="pa-form-field">
+                        <label title="Duration in microseconds of the long pulse or gap element (typically representing Logic '1' in PWM/PPM or full symbol width).">@(State.FramingStyle == PhysicalFramingStyle.Ppm ? "Logic '1' Gap (TeLong µs)" : "Long Element (TeLong µs)")</label>
+                        <input type="number" step="10" class="pa-input" value="@State.TeLongUs"
+                               @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.TeLongUs = d; NotifyFieldEdited(); } }"
+                               title="Duration in microseconds of the long pulse or gap element (typically representing Logic '1' in PWM/PPM or full symbol width)." />
+                    </div>
+                    @if (State.FramingStyle == PhysicalFramingStyle.Ppm)
+                    {
+                        <div class="pa-form-field">
+                            <label title="For PPM protocols: Duration in microseconds of the constant-width HIGH mark pulse transmitted before each variable-width gap.">Fixed HIGH Mark Pulse (µs)</label>
+                            <input type="number" step="10" class="pa-input" value="@State.PpmMarkUs"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.PpmMarkUs = d; NotifyFieldEdited(); } }"
+                                   title="For PPM protocols: Duration in microseconds of the constant-width HIGH mark pulse transmitted before each variable-width gap." />
+                        </div>
+                    }
+                    <div class="pa-form-field">
+                        <label title="Acceptable fractional timing jitter allowed when matching pulse durations (default 0.25 = ±25% of nominal µs duration). Increase if reception is noisy or clock drifts.">Timing Tolerance Ratio (0.10 - 0.50)</label>
+                        <input type="number" step="0.05" min="0.05" max="0.60" class="pa-input" value="@State.ToleranceRatio"
+                               @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.ToleranceRatio = d; NotifyFieldEdited(); } }"
+                               title="Acceptable fractional timing jitter allowed when matching pulse durations (default 0.25 = ±25% of nominal µs duration). Increase if reception is noisy or clock drifts." />
+                    </div>
+                </div>
+
+                <div class="pa-form-grid-3" style="margin-top:0.55rem;">
+                    <div class="pa-form-field">
+                        <label title="Minimum duration of the preamble sync pulse or inter-packet gap in microseconds. Pulse intervals shorter than this are treated as regular payload data.">Sync / Gap Min (µs)</label>
+                        <input type="number" step="100" class="pa-input" value="@State.SyncMinUs"
+                               @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.SyncMinUs = d; NotifyFieldEdited(); } }"
+                               title="Minimum duration of the preamble sync pulse or inter-packet gap in microseconds. Pulse intervals shorter than this are treated as regular payload data." />
+                    </div>
+                    <div class="pa-form-field">
+                        <label title="Maximum duration of the preamble sync pulse or inter-packet gap in microseconds. Intervals exceeding this indicate the end of a transmission.">Sync / Gap Max (µs)</label>
+                        <input type="number" step="100" class="pa-input" value="@State.SyncMaxUs"
+                               @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.SyncMaxUs = d; NotifyFieldEdited(); } }"
+                               title="Maximum duration of the preamble sync pulse or inter-packet gap in microseconds. Intervals exceeding this indicate the end of a transmission." />
+                    </div>
+                    <div class="pa-form-field">
+                        <label title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator.">Valid Bit Lengths (comma-separated)</label>
+                        <input type="text" class="pa-input" value="@State.ValidBitLengthsText"
+                               @oninput="e => { NotifyFieldBeforeEdit(); State.ValidBitLengthsText = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                               placeholder="e.g. 32 or 12, 24"
+                               title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator." />
+                    </div>
+                </div>
+
+                <div class="pa-checkbox-row">
+                    @if (State.FramingStyle == PhysicalFramingStyle.Pwm)
+                    {
+                        <label class="pa-checkbox-label" title="When checked (standard PWM): Long HIGH pulse = '1', Short HIGH pulse = '0'.&#10;When unchecked (inverted PWM, like CAME or Nice remotes): Short HIGH pulse = '1', Long HIGH pulse = '0'.">
+                            <input type="checkbox" checked="@State.LongHighIsOne" @onchange="e => { NotifyFieldBeforeEdit(); State.LongHighIsOne = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                            <span>Long HIGH + Short LOW = Logic '1' (uncheck for CAME-style inverted PWM)</span>
+                        </label>
+                        <label class="pa-checkbox-label" title="When checked: The transmitter emits a single short (1T) pilot pulse immediately following the long sync gap before data bits begin.">
+                            <input type="checkbox" checked="@State.HasPilotPulseAfterSync" @onchange="e => { NotifyFieldBeforeEdit(); State.HasPilotPulseAfterSync = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                            <span>Has 1T Pilot Pulse immediately after Sync Gap</span>
+                        </label>
+                    }
+                    @if (State.FramingStyle == PhysicalFramingStyle.Ppm)
+                    {
+                        <label class="pa-checkbox-label" title="For PPM protocols: When checked, requires a terminating HIGH mark pulse at the end of the packet to delimit the final data gap.">
+                            <input type="checkbox" checked="@State.RequireTrailerStopPulse" @onchange="e => { NotifyFieldBeforeEdit(); State.RequireTrailerStopPulse = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                            <span>Require Final Stop Mark Pulse after last bit gap</span>
+                        </label>
+                    }
+                </div>
+            </div>
+
+            <!-- Quick rtl_433 -X Flex Importer -->
+            <div class="pa-studio-section">
+                <div class="pa-studio-section-title">Import from rtl_433 Flex Spec (-X)</div>
+                <div class="pa-flex-import-row">
+                    <input type="text" class="pa-input flex-grow-1"
+                           value="@State.RtlFlexSpec"
+                           @oninput="e => State.RtlFlexSpec = e.Value?.ToString() ?? string.Empty"
+                           placeholder="n=MySensor,m=OOK_PPM,s=2000,l=4000,g=9000,t=300,bits>=32"
+                           title="Paste a standard rtl_433 flex decoder specification (e.g. 'n=MySensor,m=OOK_PPM,s=2000,l=4000,g=9000,t=300,bits>=32') and click Parse to automatically populate physical parameters." />
+                    <button type="button" class="dso-btn text-nowrap" style="padding:0.32rem 0.7rem;" @onclick="() => State.ImportRtl433Spec()"
+                            title="Parse the -X flex specification string above and apply parameters to the form.">
+                        Parse -X Spec
+                    </button>
+                </div>
+            </div>
+        }
+        else if (State.ActiveSubTab == 1)
+        {
+            <!-- TAB 2: PACKET DISSECTOR & CHECKSUM -->
+            <div class="pa-studio-section">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                    <div class="pa-studio-section-title mb-0" title="Visual representation of all packet bits (0 to target length). Colored blocks indicate mapped fields; dark blocks represent unmapped bits.">Bit Coverage Map (0 .. @(State.GetTargetBitCount() - 1))</div>
+                    <div>
+                        <button type="button" class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; border-color:#38bdf8; color:#38bdf8;"
+                                @onclick="() => State.AddNewField()"
+                                title="Add a new custom decoded field slice to the protocol schema.">
+                            + Add Field
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Visual Bit Coverage Bar -->
+                <div class="pa-coverage-bar" title="Visual representation of all packet bits (0 to target length). Colored blocks indicate mapped fields; dark blocks represent unmapped bits.">
+                    @{
+                        int totalBits = State.GetTargetBitCount();
+                        for (int b = 0; b < totalBits; b++)
+                        {
+                            int bitNum = b;
+                            var owner = State.Fields.FirstOrDefault(f => bitNum >= f.BitOffset && bitNum < f.BitOffset + f.BitLength);
+                            string bg = owner != null ? owner.ColorHex : "#1e293b";
+                            string tip = owner != null ? $"Bit #{bitNum}: {owner.Name} ({owner.FieldType})" : $"Bit #{bitNum}: Unmapped";
+                            <div class="pa-coverage-cell" style="background:@bg;" title="@tip">@(bitNum % 4 == 0 ? bitNum.ToString() : "")</div>
+                        }
+                    }
+                </div>
+
+                <!-- Field Definitions List -->
+                @if (State.Fields.Count == 0)
+                {
+                    <div style="padding:0.85rem; text-align:center; color:#94a3b8; font-size:0.78rem;">
+                        No custom dissector fields defined yet. Click <strong>+ Add Field</strong> to map bit ranges to decoded values.
+                    </div>
+                }
+                else
+                {
+                    <div class="pa-field-editor-list">
+                        @for (int idx = 0; idx < State.Fields.Count; idx++)
+                        {
+                            int i = idx;
+                            var fld = State.Fields[i];
+                            <div class="pa-field-editor-row" style="border-left: 4px solid @fld.ColorHex;">
+                                <div class="pa-form-grid-6">
+                                    <div class="pa-form-field">
+                                        <label title="Descriptive field name (e.g. 'SensorId', 'Temperature', 'Humidity', 'BatteryLow'). Used as the key in dissection tree and exports.">Field Name</label>
+                                        <input type="text" class="pa-input" value="@fld.Name"
+                                               @oninput="e => { NotifyFieldBeforeEdit(); fld.Name = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                               title="Descriptive field name (e.g. 'SensorId', 'Temperature', 'Humidity', 'BatteryLow'). Used as the key in dissection tree and exports." />
+                                    </div>
+                                    <div class="pa-form-field">
+                                        <label title="Zero-based bit index where this field begins in the demodulated packet (0 = first bit received).">Start Bit</label>
+                                        <input type="number" min="0" max="255" class="pa-input" value="@fld.BitOffset"
+                                               @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { fld.BitOffset = v; NotifyFieldEdited(); } }"
+                                               title="Zero-based bit index where this field begins in the demodulated packet (0 = first bit received)." />
+                                    </div>
+                                    <div class="pa-form-field">
+                                        <label title="Number of bits occupied by this field (e.g. 8 bits for 1 byte, 12 bits for a sensor ADC reading).">Bit Length</label>
+                                        <input type="number" min="1" max="64" class="pa-input" value="@fld.BitLength"
+                                               @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { fld.BitLength = v; NotifyFieldEdited(); } }"
+                                               title="Number of bits occupied by this field (e.g. 8 bits for 1 byte, 12 bits for a sensor ADC reading)." />
+                                    </div>
+                                    <div class="pa-form-field">
+                                        <label title="How to interpret and decode the raw bits:&#10;• Unsigned Int: Raw binary value as uint&#10;• Signed Int (2's Comp): Signed integer with negative values&#10;• Boolean Flag: 1-bit boolean flag with custom True/False labels&#10;• Enum Lookup: Value-to-string mapping dictionary&#10;• Hex / ID: Displayed in hexadecimal format&#10;• Bit Flags: Individual bitmask flags&#10;• Checksum / Digest: Integrity validation digest">Data Type</label>
+                                        <select class="pa-input" value="@fld.FieldType" @onchange="e => OnFieldTypeChanged(fld, e)"
+                                                title="How to interpret and decode the raw bits:&#10;• Unsigned Int: Raw binary value as uint&#10;• Signed Int (2's Comp): Signed integer with negative values&#10;• Boolean Flag: 1-bit boolean flag with custom True/False labels&#10;• Enum Lookup: Value-to-string mapping dictionary&#10;• Hex / ID: Displayed in hexadecimal format&#10;• Bit Flags: Individual bitmask flags&#10;• Checksum / Digest: Integrity validation digest">
+                                            <option value="@PacketFieldType.UnsignedInt">Unsigned Int</option>
+                                            <option value="@PacketFieldType.SignedIntTwosComplement">Signed Int (2's Comp)</option>
+                                            <option value="@PacketFieldType.Boolean">Boolean Flag</option>
+                                            <option value="@PacketFieldType.Enum">Enum Lookup</option>
+                                            <option value="@PacketFieldType.Hex">Hex / ID</option>
+                                            <option value="@PacketFieldType.BitFlags">Bit Flags</option>
+                                            <option value="@PacketFieldType.Checksum">Checksum / Digest</option>
+                                        </select>
+                                    </div>
+                                    <div class="pa-form-field">
+                                        <label title="Visual color used to highlight this field in the bit coverage bar, dissector tree, and bit matrix.">Color</label>
+                                        <input type="color" class="pa-input pa-color-input" value="@fld.ColorHex"
+                                               @onchange='e => { NotifyFieldBeforeEdit(); fld.ColorHex = e.Value?.ToString() ?? "#38bdf8"; NotifyFieldEdited(); }'
+                                               title="Visual color used to highlight this field in the bit coverage bar, dissector tree, and bit matrix." />
+                                    </div>
+                                    <div class="pa-form-field pa-field-actions">
+                                        <button type="button" class="dso-btn" style="padding:0.2rem 0.4rem; font-size:0.7rem;" @onclick="() => State.MoveField(i, -1)" disabled="@(i == 0)" title="Move field earlier in display order">↑</button>
+                                        <button type="button" class="dso-btn" style="padding:0.2rem 0.4rem; font-size:0.7rem;" @onclick="() => State.MoveField(i, 1)" disabled="@(i == State.Fields.Count - 1)" title="Move field later in display order">↓</button>
+                                        <button type="button" class="dso-btn" style="padding:0.2rem 0.45rem; font-size:0.7rem; color:#f87171; border-color:rgba(248,113,113,0.4);" @onclick="() => State.RemoveField(i)" title="Delete this field definition">✕</button>
+                                    </div>
+                                </div>
+
+                                <!-- Type-Specific Scaling / Labels -->
+                                @if (fld.FieldType == PacketFieldType.UnsignedInt || fld.FieldType == PacketFieldType.SignedIntTwosComplement)
+                                {
+                                    <div class="pa-form-grid-6 pa-field-subgrid">
+                                        <div class="pa-form-field">
+                                            <label title="Value added to the raw integer BEFORE scale is multiplied: (raw + preOffset) × scale + postOffset.">PreOffset (+raw)</label>
+                                            <input type="number" step="any" class="pa-input" value="@fld.PreOffset"
+                                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var v)) { fld.PreOffset = v; NotifyFieldEdited(); } }"
+                                                   title="Value added to the raw integer BEFORE scale is multiplied: (raw + preOffset) × scale + postOffset." />
+                                        </div>
+                                        <div class="pa-form-field">
+                                            <label title="Multiplier applied to raw integer value to convert to engineering units (e.g. 0.1 for tenths of a degree or percentage).">Scale (×)</label>
+                                            <input type="number" step="any" class="pa-input" value="@fld.Scale"
+                                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var v)) { fld.Scale = v; NotifyFieldEdited(); } }"
+                                                   title="Multiplier applied to raw integer value to convert to engineering units (e.g. 0.1 for tenths of a degree or percentage)." />
+                                        </div>
+                                        <div class="pa-form-field">
+                                            <label title="Value added AFTER scaling (e.g. -40.0 for temperature sensors with a -40°C base offset).">PostOffset (+)</label>
+                                            <input type="number" step="any" class="pa-input" value="@fld.PostOffset"
+                                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var v)) { fld.PostOffset = v; NotifyFieldEdited(); } }"
+                                                   title="Value added AFTER scaling (e.g. -40.0 for temperature sensors with a -40°C base offset)." />
+                                        </div>
+                                        <div class="pa-form-field">
+                                            <label title="Display engineering unit symbol (e.g. '°C', '%', 'hPa', 'V', 'km/h', 'PSI').">Unit (e.g. °C, %)</label>
+                                            <input type="text" class="pa-input" value="@fld.Unit"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Unit = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   title="Display engineering unit symbol (e.g. '°C', '%', 'hPa', 'V', 'km/h', 'PSI')." />
+                                        </div>
+                                        <div class="pa-form-field">
+                                            <label title="Mathematical formula evaluated in invariant culture using 'x' as raw field integer (e.g. '(x - 400) * 0.1' or '(x * 9/5) + 32'). Overrides scale/offset.">Custom Formula (opt)</label>
+                                            <input type="text" class="pa-input" value="@fld.CustomFormula"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.CustomFormula = e.Value?.ToString(); NotifyFieldEdited(); }"
+                                                   @onchange="e => { NotifyFieldBeforeEdit(); fld.CustomFormula = e.Value?.ToString(); NotifyFieldEdited(); }"
+                                                   placeholder="(x - 500) * 0.1"
+                                                   title="Mathematical formula evaluated in invariant culture using 'x' as raw field integer (e.g. '(x - 400) * 0.1' or '(x * 9/5) + 32'). Overrides scale/offset." />
+                                        </div>
+                                        <div class="pa-form-field pa-checkbox-field">
+                                            <label class="pa-checkbox-label" title="When checked, automatically calculates and appends Fahrenheit temperature in parentheses next to Celsius value: e.g. '21.5 °C (70.7 °F)'.">
+                                                <input type="checkbox" checked="@fld.AppendFahrenheit"
+                                                       @onchange="e => { NotifyFieldBeforeEdit(); fld.AppendFahrenheit = (bool)(e.Value ?? false); NotifyFieldEdited(); }"
+                                                       title="When checked, automatically calculates and appends Fahrenheit temperature in parentheses next to Celsius value: e.g. '21.5 °C (70.7 °F)'." />
+                                                <span>+ °F Display</span>
+                                            </label>
+                                        </div>
+                                    </div>
+                                }
+                                else if (fld.FieldType == PacketFieldType.Boolean)
+                                {
+                                    <div class="pa-form-grid-3 pa-field-subgrid">
+                                        <div class="pa-form-field">
+                                            <label title="Text displayed in dissector when the bit value is 1 (e.g. 'LOW BATTERY', 'ALARM', 'OPEN').">Bit = 1 Label</label>
+                                            <input type="text" class="pa-input" value="@fld.TrueLabel"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.TrueLabel = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   title="Text displayed in dissector when the bit value is 1 (e.g. 'LOW BATTERY', 'ALARM', 'OPEN')." />
+                                        </div>
+                                        <div class="pa-form-field">
+                                            <label title="Text displayed in dissector when the bit value is 0 (e.g. 'OK', 'NORMAL', 'CLOSED').">Bit = 0 Label</label>
+                                            <input type="text" class="pa-input" value="@fld.FalseLabel"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.FalseLabel = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   title="Text displayed in dissector when the bit value is 0 (e.g. 'OK', 'NORMAL', 'CLOSED')." />
+                                        </div>
+                                        <div class="pa-form-field">
+                                            <label title="Documentation note explaining the functional purpose and behavior of this field.">Description</label>
+                                            <input type="text" class="pa-input" value="@fld.Description"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Description = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   title="Documentation note explaining the functional purpose and behavior of this field." />
+                                        </div>
+                                    </div>
+                                }
+                                else if (fld.FieldType == PacketFieldType.Enum)
+                                {
+                                    <div class="pa-form-grid-2 pa-field-subgrid">
+                                        <div class="pa-form-field">
+                                            <label title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3').">Enum Mapping (e.g. 0=C, 1=B, 2=A)</label>
+                                            <input type="text" class="pa-input" value="@fld.EnumMapString"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.EnumMapString = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   placeholder="0=C, 1=B, 2=A"
+                                                   title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3')." />
+                                        </div>
+                                        <div class="pa-form-field">
+                                            <label title="Documentation note explaining the functional purpose and behavior of this field.">Description</label>
+                                            <input type="text" class="pa-input" value="@fld.Description"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Description = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   title="Documentation note explaining the functional purpose and behavior of this field." />
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Checksum / Integrity Configuration -->
+            <div class="pa-studio-section">
+                <div class="pa-studio-section-title">Packet Checksum / CRC Engine</div>
+                <div class="pa-form-grid-4">
+                    <div class="pa-form-field">
+                        <label title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation">Checksum Algorithm</label>
+                        <select class="pa-input" value="@State.ChecksumAlgorithm" @onchange="OnChecksumAlgorithmChanged"
+                                title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation">
+                            <option value="@PacketChecksumAlgorithm.None">None</option>
+                            <option value="@PacketChecksumAlgorithm.Lfsr8">LFSR-8 (AcuRite 0x98 / Init 0xF1)</option>
+                            <option value="@PacketChecksumAlgorithm.Crc8">CRC-8 (Configurable Poly/Init)</option>
+                            <option value="@PacketChecksumAlgorithm.Sum8">Modulo-256 Byte Sum (Sum8)</option>
+                            <option value="@PacketChecksumAlgorithm.Xor8">Byte XOR (Xor8)</option>
+                            <option value="@PacketChecksumAlgorithm.NibbleSum4">4-Bit Nibble Sum (NibbleSum4)</option>
+                        </select>
+                    </div>
+
+                    @if (State.ChecksumAlgorithm != PacketChecksumAlgorithm.None)
+                    {
+                        <div class="pa-form-field">
+                            <label title="Bit index where the checksum calculation begins (usually bit 0, excluding sync).">Data Start Bit</label>
+                            <input type="number" class="pa-input" value="@State.ChecksumDataStartBit"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.ChecksumDataStartBit = v; NotifyFieldEdited(); } }"
+                                   title="Bit index where the checksum calculation begins (usually bit 0, excluding sync)." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Total number of data bits fed into the checksum/CRC engine before comparing against digest.">Data Bit Length</label>
+                            <input type="number" class="pa-input" value="@State.ChecksumDataBitLength"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.ChecksumDataBitLength = v; NotifyFieldEdited(); } }"
+                                   title="Total number of data bits fed into the checksum/CRC engine before comparing against digest." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Bit position where the transmitted checksum value is stored in the packet.">Checksum Field Bit Offset</label>
+                            <input type="number" class="pa-input" value="@State.ChecksumBitOffset"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.ChecksumBitOffset = v; NotifyFieldEdited(); } }"
+                                   title="Bit position where the transmitted checksum value is stored in the packet." />
+                        </div>
+                    }
+                </div>
+
+                @if (State.ChecksumAlgorithm == PacketChecksumAlgorithm.Lfsr8 || State.ChecksumAlgorithm == PacketChecksumAlgorithm.Crc8)
+                {
+                    <div class="pa-form-grid-4" style="margin-top:0.5rem;">
+                        <div class="pa-form-field">
+                            <label title="CRC generator polynomial in hexadecimal (e.g. '0x98' for AcuRite LFSR, '0x31' for Dallas 1-Wire CRC-8, '0x07' for CRC-8-CCITT).">Polynomial (Hex)</label>
+                            <input type="text" class="pa-input" value="@State.ChecksumPolyHex"
+                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumPolyHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   placeholder="0x98"
+                                   title="CRC generator polynomial in hexadecimal (e.g. '0x98' for AcuRite LFSR, '0x31' for Dallas 1-Wire CRC-8, '0x07' for CRC-8-CCITT)." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Initial shift register value / seed in hexadecimal (e.g. '0xF1' for AcuRite, '0x00' or '0xFF' for standard CRC-8).">Initial Seed (Hex)</label>
+                            <input type="text" class="pa-input" value="@State.ChecksumInitHex"
+                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumInitHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   placeholder="0xF1"
+                                   title="Initial shift register value / seed in hexadecimal (e.g. '0xF1' for AcuRite, '0x00' or '0xFF' for standard CRC-8)." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Hexadecimal value XOR'd with the checksum output before comparison (e.g. '0x00' for none, '0xFF' for inverted output).">Final XOR (Hex)</label>
+                            <input type="text" class="pa-input" value="@State.ChecksumXorHex"
+                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumXorHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   placeholder="0x00"
+                                   title="Hexadecimal value XOR'd with the checksum output before comparison (e.g. '0x00' for none, '0xFF' for inverted output)." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Bit length of the checksum digest (usually 8 bits for byte checks or 4 bits for nibble sums).">Checksum Bit Length</label>
+                            <input type="number" class="pa-input" value="@State.ChecksumBitLength"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.ChecksumBitLength = v; NotifyFieldEdited(); } }"
+                                   title="Bit length of the checksum digest (usually 8 bits for byte checks or 4 bits for nibble sums)." />
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else if (State.ActiveSubTab == 2)
+        {
+            <!-- TAB 3: GOLDEN TEST VECTORS & REGRESSION VALIDATOR -->
+            <div class="pa-studio-section">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <div>
+                        <div class="pa-studio-section-title mb-0">Golden Test Vectors (@State.GoldenVectors.Count)</div>
+                        <div style="font-size:0.73rem; color:#94a3b8;">
+                            Golden vectors protect decoders from regression when pulse timings or field scales change.
+                        </div>
+                    </div>
+
+                    <div class="d-flex gap-2 flex-wrap">
+                        @if (CurrentPacket != null)
+                        {
+                            <button type="button" class="dso-btn" style="padding:0.25rem 0.6rem; font-size:0.74rem; color:#a78bfa; border-color:rgba(167,139,250,0.45);"
+                                    @onclick="() => State.AddCurrentPacketAsGoldenVector(CurrentPacket, Repo)">
+                                + Capture Current Packet (@CurrentPacket.Hex)
+                            </button>
+                        }
+                        <button type="button" class="dso-btn" style="padding:0.25rem 0.65rem; font-size:0.74rem; color:#4ade80; border-color:rgba(74,222,128,0.45);"
+                                @onclick="() => State.RunGoldenValidation(Repo)">
+                            ▶ Run Regression Check Now
+                        </button>
+                    </div>
+                </div>
+
+                @if (State.GoldenVectors.Count == 0)
+                {
+                    <div style="padding:0.9rem; text-align:center; color:#94a3b8; font-size:0.78rem;">
+                        No Golden Test Vectors registered for <strong>@State.Name</strong> yet. Load a packet in the analyzer and click <strong>+ Capture Current Packet as Golden Vector</strong>.
+                    </div>
+                }
+                else
+                {
+                    <div class="d-flex flex-column gap-2 mt-2">
+                        @for (int idx = 0; idx < State.GoldenVectors.Count; idx++)
+                        {
+                            int vIdx = idx;
+                            var vec = State.GoldenVectors[vIdx];
+                            var valResult = State.ValidationResults.FirstOrDefault(r => r.VectorName == vec.Name);
+
+                            <div class="pa-golden-row">
+                                <div class="d-flex justify-content-between align-items-center gap-2">
+                                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                                        @if (valResult != null)
+                                        {
+                                            <span class="pa-val-badge @(valResult.Passed ? "pass" : "fail")">
+                                                @(valResult.Passed ? "PASS ✓" : "FAIL ✕")
+                                            </span>
+                                        }
+                                        <strong style="color:#f8fafc; font-size:0.8rem;">@vec.Name</strong>
+                                        <span style="font-family:monospace; color:#facc15; font-size:0.76rem;">@vec.ExpectedHex</span>
+                                        <span style="font-family:monospace; color:#64748b; font-size:0.7rem;">(@vec.ExpectedBinary.Length bits)</span>
+                                    </div>
+                                    <button type="button" class="dso-btn" style="padding:0.15rem 0.45rem; font-size:0.68rem; color:#f87171;"
+                                            @onclick="() => State.RemoveGoldenVector(vIdx, Repo)">
+                                        Remove
+                                    </button>
+                                </div>
+
+                                @if (vec.ExpectedFields.Count > 0)
+                                {
+                                    <div class="d-flex gap-1 flex-wrap" style="font-size:0.7rem; color:#cbd5e1;">
+                                        @foreach (var kvp in vec.ExpectedFields)
+                                        {
+                                            <span style="background:rgba(30,41,59,0.85); padding:0.1rem 0.38rem; border-radius:0.25rem; font-family:monospace;">
+                                                @kvp.Key = <strong style="color:#38bdf8;">@kvp.Value</strong>
+                                            </span>
+                                        }
+                                    </div>
+                                }
+
+                                @if (valResult != null)
+                                {
+                                    <div style="font-size:0.73rem; color:@(valResult.Passed ? "#86efac" : "#fca5a5");">
+                                        @valResult.Message
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        else if (State.ActiveSubTab == 3)
+        {
+            <!-- TAB 4: COLD VERSION HISTORY & ROLLBACK -->
+            <div class="pa-studio-section">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <div>
+                        <div class="pa-studio-section-title mb-0">Cold Archive Version History (@State.Name)</div>
+                        <div style="font-size:0.72rem; color:#94a3b8;">
+                            Only the active version lives in <code style="color:#38bdf8;">protocols.json</code> for fast decoding.
+                        </div>
+                    </div>
+                </div>
+
+                @if (State.History.Count == 0)
+                {
+                    <div style="padding:0.85rem; text-align:center; color:#94a3b8; font-size:0.78rem;">
+                        No historical snapshots archived yet. Saving new versions will record version snapshots here.
+                    </div>
+                }
+                else
+                {
+                    <div class="d-flex flex-column gap-2">
+                        @foreach (var snap in State.History)
+                        {
+                            var s = snap;
+                            <div class="pa-history-row @(s.Version == State.Version ? "current" : "")">
+                                <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                                    <div class="d-flex align-items-center gap-2">
+                                        <span class="pa-version-pill @(s.Version == State.Version ? "active" : "")">v@(s.Version)</span>
+                                        <span style="font-size:0.78rem; color:#e2e8f0; font-weight:600;">@s.AuthorNote</span>
+                                        <span style="font-size:0.7rem; color:#64748b;">@s.SavedAtUtc.ToLocalTime().ToString("g")</span>
+                                    </div>
+
+                                    <div class="d-flex align-items-center gap-1">
+                                        <button type="button" class="dso-btn" style="padding:0.18rem 0.5rem; font-size:0.7rem; @(s.IsPinned ? "color:#facc15; border-color:rgba(250,204,21,0.5);" : "")"
+                                                @onclick="() => State.TogglePinVersion(s, Repo)"
+                                                title="Pin or unpin this historical snapshot to protect it from rolling prunes and mark as a permanent reference benchmark.">
+                                            @(s.IsPinned ? "★ Pinned" : "☆ Pin")
+                                        </button>
+                                        @if (s.Version != State.Version)
+                                        {
+                                            <button type="button" class="dso-btn" style="padding:0.18rem 0.55rem; font-size:0.7rem; color:#38bdf8;"
+                                                    @onclick="() => HandleRollback(s.Version)">
+                                                Rollback
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    <!-- Responsive Footer: Author Note, Pin Checkbox & Save Actions -->
+    <div class="pa-studio-footer">
+        <div class="pa-footer-left">
+            <input type="text" class="pa-input flex-grow-1"
+                   value="@State.AuthorNote"
+                   @oninput="e => State.AuthorNote = e.Value?.ToString() ?? string.Empty"
+                   placeholder="Version note (e.g. Added temperature scaling & LFSR-8 checksum)..."
+                   title="Descriptive note for this version revision (e.g. 'Added temperature scaling & LFSR-8 checksum'). Saved in version history." />
+            <label class="pa-checkbox-label text-nowrap" title="Pin this new version in history to protect it from automatic rolling archive prunes and keep it as a permanent reference benchmark.">
+                <input type="checkbox" checked="@State.PinNewVersion" @onchange="e => State.PinNewVersion = (bool)(e.Value ?? false)"
+                       title="Pin this new version in history to protect it from automatic rolling archive prunes and keep it as a permanent reference benchmark." />
+                <span>Pin Version</span>
+            </label>
+        </div>
+
+        <div class="pa-footer-right">
+            @if (State.HasFailedValidationWarning)
+            {
+                <button type="button" class="dso-btn pa-save-anyway-btn"
+                        @onclick="() => HandleSave(forceIgnoreFailures: true)">
+                    ⚠ Save Anyway (Ignore Failed Vector)
+                </button>
+            }
+            <button type="button" class="dso-btn pa-save-btn"
+                    @onclick="() => HandleSave(forceIgnoreFailures: false)">
+                💾 Validate &amp; Save New Version
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public DecodedPacket? CurrentPacket { get; set; }
+    [Parameter] public EventCallback<ProtocolSignature> OnProtocolSaved { get; set; }
+
+    private DecodedPacket? _lastSyncedPacket;
+
+    protected override void OnInitialized()
+    {
+        State.EnsureInitialized(Repo, activePacket: CurrentPacket);
+        State.OnStateChanged += HandleStateChanged;
+        State.OnPreviewToggled += HandlePreviewToggled;
+        State.OnDraftUpdated += HandleDraftUpdated;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (CurrentPacket != _lastSyncedPacket)
+        {
+            _lastSyncedPacket = CurrentPacket;
+            if (!State.IsDirty)
+            {
+                State.SyncWithDissector(CurrentPacket, Repo);
+            }
+            if (State.IsPreviewActive)
+            {
+                Analyzer.ApplyDraftPreview(State.BuildCandidateSignature(), CurrentPacket?.Binary);
+            }
+        }
+    }
+
+    private void HandleStateChanged()
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandlePreviewToggled()
+    {
+        if (State.IsPreviewActive)
+        {
+            Analyzer.ApplyDraftPreview(State.BuildCandidateSignature(), CurrentPacket?.Binary);
+        }
+        else
+        {
+            Analyzer.ClearDraftPreview();
+        }
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleDraftUpdated()
+    {
+        if (State.IsPreviewActive)
+        {
+            Analyzer.ApplyDraftPreview(State.BuildCandidateSignature(), CurrentPacket?.Binary);
+        }
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void NotifyFieldBeforeEdit()
+    {
+        State.RecordSnapshot(debounce: true);
+    }
+
+    private void NotifyFieldEdited()
+    {
+        State.IsDirty = true;
+        if (State.IsPreviewActive)
+        {
+            State.NotifyDraftUpdated();
+        }
+        else
+        {
+            State.NotifyChanged();
+        }
+    }
+
+    private void HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.CtrlKey && (e.Key == "z" || e.Key == "Z"))
+        {
+            if (e.ShiftKey)
+            {
+                if (State.CanRedo) State.Redo();
+            }
+            else
+            {
+                if (State.CanUndo) State.Undo();
+            }
+        }
+        else if (e.CtrlKey && (e.Key == "y" || e.Key == "Y"))
+        {
+            if (State.CanRedo) State.Redo();
+        }
+    }
+
+    private void SwitchTab(int tabIndex)
+    {
+        State.ActiveSubTab = tabIndex;
+        if (State.ActiveSubTab == 3 && !string.IsNullOrWhiteSpace(State.Name))
+        {
+            State.History = Repo.GetVersionHistory(State.Name).ToList();
+        }
+    }
+
+    private void OnSelectExistingProtocol(ChangeEventArgs e)
+    {
+        string val = e.Value?.ToString() ?? "__new__";
+        if (val == "__new__")
+        {
+            State.CreateNewProtocol();
+        }
+        else
+        {
+            State.LoadProtocolIntoForm(val, Repo);
+        }
+    }
+
+    private void OnFramingStyleChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<PhysicalFramingStyle>(e.Value?.ToString(), out var fs))
+        {
+            State.RecordSnapshot();
+            State.FramingStyle = fs;
+            State.IsDirty = true;
+            State.NotifyDraftUpdated();
+        }
+    }
+
+    private void OnFieldTypeChanged(ProtocolStudioState.EditableFieldModel fld, ChangeEventArgs e)
+    {
+        if (Enum.TryParse<PacketFieldType>(e.Value?.ToString(), out var ft))
+        {
+            State.RecordSnapshot();
+            fld.FieldType = ft;
+            State.IsDirty = true;
+            State.NotifyDraftUpdated();
+        }
+    }
+
+    private void OnChecksumAlgorithmChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<PacketChecksumAlgorithm>(e.Value?.ToString(), out var ca))
+        {
+            State.RecordSnapshot();
+            State.ChecksumAlgorithm = ca;
+            State.IsDirty = true;
+            State.NotifyDraftUpdated();
+        }
+    }
+
+    private async Task HandleSave(bool forceIgnoreFailures)
+    {
+        var savedSig = State.SaveProtocol(Repo, forceIgnoreFailures);
+        if (savedSig != null && OnProtocolSaved.HasDelegate)
+        {
+            await OnProtocolSaved.InvokeAsync(savedSig);
+        }
+    }
+
+    private async Task HandleRollback(int version)
+    {
+        var rolled = State.RollbackTo(version, Repo);
+        if (rolled != null && OnProtocolSaved.HasDelegate)
+        {
+            await OnProtocolSaved.InvokeAsync(rolled);
+        }
+    }
+
+    public void Dispose()
+    {
+        State.OnStateChanged -= HandleStateChanged;
+        State.OnPreviewToggled -= HandlePreviewToggled;
+        State.OnDraftUpdated -= HandleDraftUpdated;
+    }
+}
+
+<style>
+    .pa-studio-panel {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        width: 100%;
+        background: #0f172a;
+        overflow: hidden;
+        container-type: inline-size;
+        box-sizing: border-box;
+    }
+
+    .pa-studio-header {
+        padding: 0.55rem 0.75rem;
+        background: rgba(2, 6, 23, 0.85);
+        border-bottom: 1px solid rgba(51, 65, 85, 0.8);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        flex-shrink: 0;
+    }
+
+    .pa-studio-header-title {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+        min-width: 0;
+    }
+
+    .pa-studio-title-text {
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: #f8fafc;
+        white-space: nowrap;
+    }
+
+    .pa-studio-proto-select {
+        font-size: 0.76rem;
+        padding: 0.22rem 0.5rem;
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        border-radius: 4px;
+        max-width: 280px;
+    }
+
+    .pa-version-pill {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.68rem;
+        font-weight: 700;
+        padding: 0.1rem 0.4rem;
+        border-radius: 999px;
+        background: rgba(51, 65, 85, 0.8);
+        color: #cbd5e1;
+    }
+
+    .pa-version-pill.active {
+        background: rgba(74, 222, 128, 0.2);
+        color: #4ade80;
+        border: 1px solid rgba(74, 222, 128, 0.4);
+    }
+
+    .pa-dirty-pill {
+        font-size: 0.68rem;
+        font-weight: 700;
+        padding: 0.1rem 0.4rem;
+        border-radius: 999px;
+        background: rgba(251, 146, 60, 0.2);
+        color: #fb923c;
+        border: 1px solid rgba(251, 146, 60, 0.4);
+    }
+
+    .pa-studio-tabs {
+        display: flex;
+        background: rgba(2, 6, 23, 0.6);
+        border-bottom: 1px solid rgba(51, 65, 85, 0.8);
+        padding: 0 0.5rem;
+        gap: 0.25rem;
+        flex-shrink: 0;
+        overflow-x: auto;
+    }
+
+    .pa-studio-tab {
+        background: transparent;
+        border: none;
+        border-bottom: 2px solid transparent;
+        color: #94a3b8;
+        font-size: 0.76rem;
+        font-weight: 600;
+        padding: 0.45rem 0.65rem;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 0.15s, border-color 0.15s;
+    }
+
+    .pa-studio-tab:hover {
+        color: #e2e8f0;
+    }
+
+    .pa-studio-tab.active {
+        color: #38bdf8;
+        border-bottom-color: #38bdf8;
+    }
+
+    .pa-studio-body {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 0.65rem 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
+        scrollbar-width: thin;
+        scrollbar-color: #38bdf8 rgba(15, 23, 42, 0.8);
+    }
+
+    .pa-studio-body::-webkit-scrollbar {
+        width: 8px;
+    }
+
+    .pa-studio-body::-webkit-scrollbar-track {
+        background: rgba(15, 23, 42, 0.8);
+        border-radius: 4px;
+    }
+
+    .pa-studio-body::-webkit-scrollbar-thumb {
+        background: #334155;
+        border-radius: 4px;
+        border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    .pa-studio-body::-webkit-scrollbar-thumb:hover {
+        background: #38bdf8;
+    }
+
+    /* Bottom Position Expansion: When embedded in bottom-docked Dissector, expand fully without inner scrollbar */
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-studio-panel {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+    }
+
+    .pa-dissector-card:not(.pa-dissector-docked) .pa-studio-body {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        overflow-y: visible !important;
+        flex: 0 0 auto !important;
+    }
+
+    .pa-studio-section {
+        background: rgba(15, 23, 42, 0.8);
+        border: 1px solid rgba(51, 65, 85, 0.6);
+        border-radius: 6px;
+        padding: 0.65rem 0.75rem;
+    }
+
+    .pa-studio-section-title {
+        font-size: 0.76rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #94a3b8;
+        margin-bottom: 0.5rem;
+    }
+
+    .pa-studio-banner {
+        padding: 0.45rem 0.75rem;
+        border-radius: 4px;
+        font-size: 0.76rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.5rem;
+    }
+
+    .pa-studio-banner.ok {
+        background: rgba(74, 222, 128, 0.15);
+        color: #86efac;
+        border: 1px solid rgba(74, 222, 128, 0.35);
+    }
+
+    .pa-studio-banner.error {
+        background: rgba(244, 63, 94, 0.15);
+        color: #fca5a5;
+        border: 1px solid rgba(244, 63, 94, 0.35);
+    }
+
+    .pa-form-grid-2 {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .pa-form-grid-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .pa-form-grid-4 {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .pa-form-grid-6 {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 0.45rem;
+        align-items: end;
+    }
+
+    .pa-form-field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+        min-width: 0;
+    }
+
+    .pa-form-field label {
+        font-size: 0.68rem;
+        color: #94a3b8;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .pa-input {
+        background: #020617;
+        border: 1px solid #334155;
+        border-radius: 4px;
+        color: #f8fafc;
+        font-size: 0.75rem;
+        padding: 0.25rem 0.45rem;
+        font-family: inherit;
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    .pa-input:focus {
+        border-color: #38bdf8;
+        outline: none;
+    }
+
+    .pa-color-input {
+        height: 28px;
+        padding: 2px;
+        cursor: pointer;
+    }
+
+    .pa-checkbox-row {
+        display: flex;
+        gap: 1rem;
+        flex-wrap: wrap;
+        margin-top: 0.55rem;
+        font-size: 0.74rem;
+        color: #cbd5e1;
+    }
+
+    .pa-checkbox-label {
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        cursor: pointer;
+        font-size: 0.73rem;
+        color: #cbd5e1;
+    }
+
+    .pa-flex-import-row {
+        display: flex;
+        gap: 0.45rem;
+        align-items: center;
+    }
+
+    .pa-coverage-bar {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(18px, 1fr));
+        gap: 2px;
+        background: #020617;
+        padding: 0.35rem;
+        border-radius: 4px;
+        border: 1px solid #334155;
+        margin-bottom: 0.6rem;
+    }
+
+    .pa-coverage-cell {
+        height: 22px;
+        font-size: 0.6rem;
+        font-family: monospace;
+        color: #020617;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 2px;
+    }
+
+    .pa-field-editor-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    .pa-field-editor-row {
+        background: #020617;
+        border: 1px solid #1e293b;
+        border-radius: 4px;
+        padding: 0.5rem 0.6rem;
+    }
+
+    .pa-field-actions {
+        justify-content: flex-end;
+        align-items: flex-end;
+        flex-direction: row;
+        gap: 0.25rem;
+    }
+
+    .pa-field-subgrid {
+        margin-top: 0.35rem;
+        padding-top: 0.35rem;
+        border-top: 1px dashed rgba(51, 65, 85, 0.6);
+    }
+
+    .pa-checkbox-field {
+        justify-content: center;
+    }
+
+    .pa-golden-row, .pa-history-row {
+        background: #020617;
+        border: 1px solid #1e293b;
+        border-radius: 4px;
+        padding: 0.45rem 0.6rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+    }
+
+    .pa-history-row.current {
+        border-color: rgba(56, 189, 248, 0.5);
+    }
+
+    .pa-val-badge {
+        font-size: 0.65rem;
+        font-weight: 700;
+        padding: 0.08rem 0.35rem;
+        border-radius: 999px;
+    }
+
+    .pa-val-badge.pass {
+        background: rgba(74, 222, 128, 0.2);
+        color: #4ade80;
+    }
+
+    .pa-val-badge.fail {
+        background: rgba(244, 63, 94, 0.2);
+        color: #f43f5e;
+    }
+
+    .pa-studio-footer {
+        padding: 0.4rem 0.65rem;
+        background: rgba(2, 6, 23, 0.85);
+        border-top: 1px solid rgba(51, 65, 85, 0.8);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        flex-shrink: 0;
+        min-height: auto;
+        height: auto;
+    }
+
+    .pa-footer-left {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex: 1 1 auto;
+        min-width: 180px;
+        min-height: 0;
+        height: auto;
+    }
+
+    .pa-footer-right {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex-wrap: wrap;
+        min-height: 0;
+        height: auto;
+    }
+
+    .pa-save-anyway-btn {
+        padding: 0.32rem 0.75rem;
+        background: rgba(244, 63, 94, 0.2);
+        border-color: #f43f5e;
+        color: #fda4af;
+        font-size: 0.75rem;
+    }
+
+    .pa-save-btn {
+        padding: 0.32rem 0.85rem;
+        background: rgba(56, 189, 248, 0.2);
+        border-color: #38bdf8;
+        color: #38bdf8;
+        font-weight: 700;
+        font-size: 0.75rem;
+    }
+
+    /* =========================================================================
+       RESPONSIVE CONTAINER QUERY: Smashed pane / Mobile Adaptation (max 560px)
+       ========================================================================= */
+    @@container (max-width: 560px) {
+        .pa-studio-header {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 0.4rem;
+        }
+
+        .pa-studio-proto-select {
+            max-width: 100% !important;
+            width: 100%;
+        }
+
+        .pa-studio-tabs {
+            flex-wrap: wrap;
+            padding: 0.2rem 0.35rem;
+        }
+
+        .pa-studio-tab {
+            padding: 0.35rem 0.5rem;
+            font-size: 0.71rem;
+        }
+
+        .pa-form-grid-2,
+        .pa-form-grid-3,
+        .pa-form-grid-4,
+        .pa-form-grid-6 {
+            grid-template-columns: 1fr !important;
+            gap: 0.4rem !important;
+        }
+
+        .pa-flex-import-row {
+            flex-direction: column;
+            align-items: stretch;
+        }
+
+        .pa-flex-import-row button {
+            width: 100%;
+        }
+
+        .pa-field-actions {
+            justify-content: flex-start !important;
+            margin-top: 0.25rem;
+        }
+
+        .pa-studio-footer {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 0.4rem;
+            min-height: auto;
+            height: auto;
+        }
+
+        .pa-footer-left {
+            flex: 0 0 auto !important;
+            min-height: 0 !important;
+            height: auto !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            flex-direction: row !important;
+            align-items: center !important;
+            gap: 0.4rem !important;
+            flex-wrap: nowrap !important;
+        }
+
+        .pa-footer-left .pa-input {
+            min-width: 0 !important;
+            flex: 1 1 auto !important;
+            height: 28px;
+        }
+
+        .pa-footer-right {
+            flex: 0 0 auto !important;
+            flex-direction: column;
+            align-items: stretch;
+            width: 100%;
+            min-height: 0 !important;
+            height: auto !important;
+        }
+
+        .pa-save-btn,
+        .pa-save-anyway-btn {
+            width: 100% !important;
+            text-align: center;
+            height: 28px;
+            padding: 0.2rem 0.5rem;
+        }
+    }
+</style>

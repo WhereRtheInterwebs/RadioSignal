@@ -591,10 +591,10 @@ namespace RadioSignal.Protocols
             {
                 string[] candidatePaths = new[]
                 {
-                    Path.Combine(AppContext.BaseDirectory, "protocols.json"),
                     Path.Combine(AppContext.BaseDirectory, "Protocols", "protocols.json"),
-                    "protocols.json",
-                    Path.Combine("Protocols", "protocols.json")
+                    Path.Combine("Protocols", "protocols.json"),
+                    Path.Combine(AppContext.BaseDirectory, "protocols.json"),
+                    "protocols.json"
                 };
 
                 foreach (var path in candidatePaths)
@@ -1056,7 +1056,7 @@ namespace RadioSignal.Protocols
             double expectedBitPeriodUs = sig.TeShortUs + sig.TeLongUs;
             double periodTolUs = expectedBitPeriodUs * sig.ToleranceRatio;
             double expectedRatio = sig.TeLongUs / Math.Max(1.0, sig.TeShortUs);
-            int maxValidBits = sig.ValidBitLengths.Max();
+            int maxValidBits = (sig.ValidBitLengths != null && sig.ValidBitLengths.Length > 0) ? sig.ValidBitLengths.Max() : 64;
 
             bool IsValidInitialPeriod(double lowUs, double highUs) =>
                 Math.Abs((lowUs + highUs) - expectedBitPeriodUs) <= periodTolUs;

@@ -59,6 +59,17 @@ public class PacketAnalyzerService
     public DecodedPacket? ActiveBottomPacket { get; private set; }
 
     public DissectedPacketResult? ActiveDissection { get; private set; }
+    public DissectedPacketResult? ActiveDraftDissection { get; private set; }
+    public bool IsBottomSlicerDraftPreview { get; private set; } = false;
+    public bool IsDraftPreviewActive { get; private set; } = false;
+
+    private ProtocolSignature? _activeDraftSignature;
+
+    public DissectedPacketResult? GetEffectiveDissection()
+    {
+        return (IsDraftPreviewActive && ActiveDraftDissection != null) ? ActiveDraftDissection : ActiveDissection;
+    }
+
     public DissectedFieldValue? SelectedField { get; set; }
     public int? SelectedBitIndex { get; set; }
     public int HighlightStartBit { get; set; } = -1;
@@ -91,7 +102,8 @@ public class PacketAnalyzerService
 
     public void SelectBit(int bitIdx, DissectedFieldValue? ownerField = null)
     {
-        ownerField ??= ActiveDissection?.Fields.FirstOrDefault(f => bitIdx >= f.StartBit && bitIdx <= f.EndBit);
+        var effective = GetEffectiveDissection();
+        ownerField ??= effective?.Fields.FirstOrDefault(f => bitIdx >= f.StartBit && bitIdx <= f.EndBit);
         SelectedBitIndex = bitIdx;
         SelectedField = ownerField;
         if (ownerField != null)
@@ -109,8 +121,9 @@ public class PacketAnalyzerService
 
     public void SelectBitRange(int startBit, int endBit)
     {
-        var matchingField = ActiveDissection?.Fields.FirstOrDefault(f => f.StartBit == startBit && f.EndBit == endBit)
-                         ?? ActiveDissection?.Fields.FirstOrDefault(f => startBit >= f.StartBit && endBit <= f.EndBit);
+        var effective = GetEffectiveDissection();
+        var matchingField = effective?.Fields.FirstOrDefault(f => f.StartBit == startBit && f.EndBit == endBit)
+                         ?? effective?.Fields.FirstOrDefault(f => startBit >= f.StartBit && endBit <= f.EndBit);
 
         if (startBit == endBit && matchingField != null)
         {
@@ -592,27 +605,41 @@ public class PacketAnalyzerService
     }
 
     /// <summary>
-    /// Closes the Dissection pane.
+    /// Closes the Dissection pane and resets dissector & preview state.
     /// </summary>
     public void CloseDissector()
     {
         ShowDissector = false;
         ActiveDissectorSignalId = null;
+        ActiveTopPacket = null;
+        ActiveDissection = null;
+        ActiveDraftDissection = null;
         SelectedField = null;
         SelectedBitIndex = null;
         HighlightStartBit = -1;
         HighlightEndBit = -1;
+        FieldEditValues.Clear();
+        ClearDraftPreview();
         OnStateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Probes and builds the decoded packet for a signal without changing any analyzer state.
+    /// Used to inspect protocol identity before loading into slicers or dissector.
+    /// </summary>
+    public async Task<(DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)> ProbeSignalPacketAsync(DragTransferPayload sig)
+    {
+        return await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
     }
 
     /// <summary>
     /// Loads a Signal Library item into the Protocol Dissection Tree and Bit Matrix.
     /// </summary>
-    public async Task<string> DissectSignalAsync(DragTransferPayload sig)
+    public async Task<string> DissectSignalAsync(DragTransferPayload sig, (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? prebuilt = null)
     {
         ShowDissector = true;
         ActiveDissectorSignalId = sig.GetSignalId();
-        var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
+        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
         if (ShowSlicerA)
         {
             _topRawBuffer = rawBytes;
@@ -633,13 +660,13 @@ public class PacketAnalyzerService
     /// <summary>
     /// Loads a Signal Library item into Slicer A (showing Slicer A if hidden) and updates the Dissection Tree &amp; Bit Matrix.
     /// </summary>
-    public async Task<string> InspectSignalInSlicerAAsync(DragTransferPayload sig)
+    public async Task<string> InspectSignalInSlicerAAsync(DragTransferPayload sig, (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? prebuilt = null)
     {
         ShowSlicerA = true;
         IsSlicerACollapsed = false;
         ActiveSlicerASignalId = sig.GetSignalId();
 
-        var (frame, rawBytes, pkt) = await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
+        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
         _topRawBuffer = rawBytes;
         TopFrame = frame;
         ActiveTopPacket = pkt;
@@ -652,6 +679,42 @@ public class PacketAnalyzerService
         UpdateComparison();
         OnStateChanged?.Invoke();
         return $"Loaded '{sig.SourceFileName ?? sig.Title}' into Slicer A.";
+    }
+
+    /// <summary>
+    /// Ensures Slicer B is active for the current capture when Live Preview is turned on.
+    /// If Slicer B is not currently active, loads the current capture into Slicer B so it
+    /// operates on the capture and illuminates Slicer B in the Signal Library.
+    /// </summary>
+    public async Task EnsureSlicerBActiveForCurrentCaptureAsync()
+    {
+        if (ShowSlicerB && (ActiveSlicerBSignalId != null || ActiveBottomPacket != null || BottomFrame != null))
+        {
+            return;
+        }
+
+        var currentSigId = ActiveDissectorSignalId ?? ActiveSlicerASignalId;
+        var currentSig = AvailableSignals.FirstOrDefault(s => s.GetSignalId() == currentSigId);
+        if (currentSig != null)
+        {
+            if (!ShowSlicerA)
+            {
+                await InspectSignalInSlicerAAsync(currentSig);
+            }
+            await InspectSignalInSlicerBAsync(currentSig);
+        }
+        else if (TopFrame != null && ActiveTopPacket != null)
+        {
+            ShowSlicerB = true;
+            IsSlicerBCollapsed = false;
+            BottomFrame = TopFrame;
+            _bottomRawBuffer = _topRawBuffer;
+            ActiveBottomPacket = ActiveTopPacket;
+            ActiveSlicerBSignalId = ActiveSlicerASignalId;
+            CopyDsoSettings(TopSettings, BottomSettings);
+            UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+            OnStateChanged?.Invoke();
+        }
     }
 
     /// <summary>
@@ -673,6 +736,12 @@ public class PacketAnalyzerService
         _bottomRawBuffer = rawBytes;
         BottomFrame = frame;
         ActiveBottomPacket = pkt;
+
+        if (IsDraftPreviewActive && _activeDraftSignature != null && pkt != null)
+        {
+            ActiveDraftDissection = PacketDissectorEngine.Dissect(pkt, _activeDraftSignature);
+        }
+
         UpdateComparison(applyAutoAlign: AutoAlignOnSync);
         OnStateChanged?.Invoke();
         return $"Loaded '{sig.SourceFileName ?? sig.Title}' into Slicer B.";
@@ -1079,11 +1148,115 @@ public class PacketAnalyzerService
         return (hex, bin, $"Synthesized {sig.Name} {hex} ({bin.Length} bits) into Slicer B.");
     }
 
+    private bool _isApplyingDraftPreview = false;
+
+    /// <summary>
+    /// Applies a candidate protocol signature from Protocol Studio as a live draft preview.
+    /// Evaluates draft decoding in the Dissector and Bit Hunter, without forcing Slicer B open.
+    /// If Slicer B is open, operates on Slicer B's capture without overwriting it.
+    /// </summary>
+    public void ApplyDraftPreview(ProtocolSignature draftSig, string? binaryOverride = null)
+    {
+        if (draftSig == null) throw new ArgumentNullException(nameof(draftSig));
+        if (_isApplyingDraftPreview) return;
+
+        try
+        {
+            _isApplyingDraftPreview = true;
+            _activeDraftSignature = draftSig;
+
+            var packetToDissect = ActiveTopPacket ?? ActiveBottomPacket;
+            if (packetToDissect == null && !string.IsNullOrEmpty(binaryOverride))
+            {
+                packetToDissect = new DecodedPacket
+                {
+                    ProtocolName = draftSig.Name,
+                    Binary = binaryOverride,
+                    Hex = BinaryToHex(binaryOverride),
+                    BitCount = binaryOverride.Length,
+                    MeasuredTeShortUs = draftSig.TeShortUs,
+                    MeasuredTeLongUs = draftSig.TeLongUs,
+                    MeasuredSyncUs = draftSig.SyncMinUs
+                };
+            }
+
+            if (packetToDissect != null)
+            {
+                ActiveDraftDissection = PacketDissectorEngine.Dissect(packetToDissect, draftSig);
+            }
+            else
+            {
+                ActiveDraftDissection = null;
+            }
+
+            FieldEditValues.Clear();
+            IsDraftPreviewActive = true;
+            IsBottomSlicerDraftPreview = ShowSlicerB;
+
+            if (ShowSlicerB && BottomFrame != null)
+            {
+                UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+            }
+
+            NotifyStateChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ApplyDraftPreview Error]: {ex.Message}");
+        }
+        finally
+        {
+            _isApplyingDraftPreview = false;
+        }
+    }
+
+    /// <summary>
+    /// Clears any active candidate draft preview and reverts the Dissector to the active committed schema.
+    /// </summary>
+    public void ClearDraftPreview()
+    {
+        if (!IsDraftPreviewActive) return;
+
+        ActiveDraftDissection = null;
+        IsBottomSlicerDraftPreview = false;
+        IsDraftPreviewActive = false;
+        _activeDraftSignature = null;
+
+        if (ShowSlicerB)
+        {
+            UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+        }
+
+        NotifyStateChanged();
+    }
+
+    private static string BinaryToHex(string binary)
+    {
+        if (string.IsNullOrEmpty(binary)) return "0x0";
+        try
+        {
+            int hexLength = (binary.Length + 3) / 4;
+            string padded = binary.PadLeft(hexLength * 4, '0');
+            var sb = new System.Text.StringBuilder("0x");
+            for (int i = 0; i < padded.Length; i += 4)
+            {
+                byte nibble = Convert.ToByte(padded.Substring(i, 4), 2);
+                sb.Append(nibble.ToString("X1"));
+            }
+            return sb.ToString();
+        }
+        catch
+        {
+            return "0x0";
+        }
+    }
+
     public void RefreshDissection()
     {
         if (ActiveTopPacket == null)
         {
             ActiveDissection = null;
+            ActiveDraftDissection = null;
             FieldEditValues.Clear();
             return;
         }

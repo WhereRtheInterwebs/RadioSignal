@@ -1,6 +1,7 @@
 @page "/packet-analyzer"
 @implements IDisposable
 @using System.IO
+@using Microsoft.AspNetCore.Components.Routing
 @using RadioSignal
 @using RadioSignal.Capture
 @using RadioSignal.Dsp
@@ -13,8 +14,12 @@
 @inject ProtocolRepository Repo
 @inject ToastService ToastService
 @inject IJSRuntime JS
+@inject ProtocolStudioState StudioState
 
 <PageTitle>Packet Analyzer &amp; Protocol Dissector — RadioSignal</PageTitle>
+
+<NavigationLock ConfirmExternalNavigation="@StudioState.IsDirty"
+                OnBeforeInternalNavigation="HandleBeforeInternalNavigation" />
 
 <div class="pa-workbench">
     <!-- Top Command & Telemetry Bar -->
@@ -45,23 +50,10 @@
                 </span>
             }
         </div>
-
-        <!-- Action Controls -->
-        <div class="pa-topbar-actions">
-            <!-- Protocol & Dissector Studio Modal Button -->
-            <button class="pa-toolbar-btn active-cyan"
-                    @onclick="OpenProtocolStudio"
-                    title="Define or edit protocol signatures, packet dissector fields, checksums, and version history">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
-                </svg>
-                <span>Protocol &amp; Dissector Studio</span>
-            </button>
-        </div>
     </div>
 
     <!-- Main Full-Height Workspace Below Topbar: Left Signal Library + Splitters + Center Workbench + Optional Right Dissector -->
-    <div class="pa-workspace-body @(_dockDissectorRight && PaService.ShowDissector ? "pa-dock-right" : "pa-dock-bottom") @(_isLibraryCollapsed ? "pa-lib-collapsed" : "") @(_isDissectorCollapsed ? "pa-dissector-collapsed" : "")"
+    <div class="pa-workspace-body @(EffectiveDockDissectorRight && PaService.ShowDissector ? "pa-dock-right" : "pa-dock-bottom") @(_isLibraryCollapsed ? "pa-lib-collapsed" : "") @(_isDissectorCollapsed ? "pa-dissector-collapsed" : "")"
          @ref="_workspaceBodyRef">
 
         <!-- Left Column: Signal Library or Collapsed Rail -->
@@ -97,7 +89,7 @@
 
             @if ((PaService.ShowSlicerA && !PaService.IsSlicerACollapsed) || (PaService.ShowSlicerB && !PaService.IsSlicerBCollapsed))
             {
-                @if (PaService.ShowBitHunter || (!_dockDissectorRight && PaService.ShowDissector))
+                @if (PaService.ShowBitHunter || (!EffectiveDockDissectorRight && PaService.ShowDissector))
                 {
                     <!-- Horizontal Splitter below Slicers (Smashes Slicer A & B proportionally) -->
                     <div class="pa-splitter-h pa-slicers-smash-splitter"
@@ -117,7 +109,7 @@
                                   OnPromoteRegion="HandlePromoteRegionToStudio"
                                   OnStateUpdated="StateHasChanged" />
 
-                @if (!_dockDissectorRight && PaService.ShowDissector && !PaService.IsBitHunterCollapsed && !_isDissectorBottomCollapsed)
+                @if (!EffectiveDockDissectorRight && PaService.ShowDissector && !PaService.IsBitHunterCollapsed && !_isDissectorBottomCollapsed)
                 {
                     <!-- Horizontal Splitter below Bit Hunter to stretch it vs Dissector below -->
                     <div class="pa-splitter-h pa-bithunter-splitter"
@@ -129,14 +121,15 @@
             }
 
             <!-- Wireshark Protocol Dissector Tree + Bit/Hex Matrix (when Docked at Bottom) -->
-            @if (!_dockDissectorRight && PaService.ShowDissector)
+            @if (!EffectiveDockDissectorRight && PaService.ShowDissector)
             {
                 <PaWiresharkDissector IsDockedRight="false"
+                                      ActiveTab="_dissectorTab"
+                                      ActiveTabChanged="tab => _dissectorTab = tab"
                                       IsCollapsed="_isDissectorBottomCollapsed"
                                       OnToggleCollapse="ToggleDissectorBottomCollapse"
                                       OnToggleDockPosition="ToggleDissectorDock"
                                       OnZoomToTimeRange="HandleZoomToTimeRange"
-                                      OnOpenProtocolStudio="OpenProtocolStudioFor"
                                       OnSynthesizedToBottom="StateHasChanged" />
             }
 
@@ -147,7 +140,7 @@
                     <div style="font-size: 0.85rem;">Loading requested capture signal...</div>
                 </div>
             }
-            else if (!PaService.ShowSlicerA && !PaService.ShowSlicerB && !PaService.ShowBitHunter && !PaService.ShowDissector)
+            else if (!PaService.ShowSlicerA && !PaService.ShowSlicerB && !PaService.ShowBitHunter && (!EffectiveDockDissectorRight ? !PaService.ShowDissector : true))
             {
                 <PaEmptyState OnOpenProtocolStudio="OpenProtocolStudio"
                               OnStateUpdated="StateHasChanged" />
@@ -155,7 +148,7 @@
         </div>
 
         <!-- Right Column: Dissector (when Docked Right) -->
-        @if (_dockDissectorRight && PaService.ShowDissector)
+        @if (EffectiveDockDissectorRight && PaService.ShowDissector)
         {
             @if (!_isDissectorCollapsed)
             {
@@ -166,11 +159,12 @@
 
                 <div class="pa-dissector-column">
                     <PaWiresharkDissector IsDockedRight="true"
+                                          ActiveTab="_dissectorTab"
+                                          ActiveTabChanged="tab => _dissectorTab = tab"
                                           IsCollapsed="_isDissectorCollapsed"
                                           OnToggleDockPosition="ToggleDissectorDock"
                                           OnToggleCollapse="ToggleDissectorCollapse"
                                           OnZoomToTimeRange="HandleZoomToTimeRange"
-                                          OnOpenProtocolStudio="OpenProtocolStudioFor"
                                           OnSynthesizedToBottom="StateHasChanged" />
                 </div>
             }
@@ -198,14 +192,6 @@
             }
         }
     </div>
-
-    <!-- Protocol & Dissector Studio Slide-Over Drawer -->
-    <PaProtocolStudioModal @ref="_studioModal"
-                           IsOpen="_showStudioModal"
-                           InitialProtocolName="@GetActiveProtocolBaseName()"
-                           CurrentPacket="PaService.ActiveTopPacket"
-                           OnClose="() => _showStudioModal = false"
-                           OnProtocolSaved="HandleProtocolSaved" />
 </div>
 
 @code {
@@ -219,12 +205,13 @@
     private string? _lastLoadedFilePath;
     private bool _isInitializing = true;
 
-    private bool _showStudioModal = false;
     private PaDualSlicerSection? _dualSlicer;
-    private PaProtocolStudioModal? _studioModal;
+    private PaWiresharkDissector.DissectorPaneTab _dissectorTab = PaWiresharkDissector.DissectorPaneTab.Dissector;
 
     private bool _isLibraryCollapsed = false;
-    private bool _dockDissectorRight = true;
+    private bool _userPreferredDockRight = true;
+    private bool HasOtherPanesOpen => PaService.ShowSlicerA || PaService.ShowSlicerB || PaService.ShowBitHunter;
+    private bool EffectiveDockDissectorRight => _userPreferredDockRight && HasOtherPanesOpen;
     private bool _isDissectorCollapsed = false;
     private bool _isDissectorBottomCollapsed = false;
     private double _slicerRatio = 0.5;
@@ -304,15 +291,16 @@
 
     private async Task ToggleDissectorDock()
     {
-        _dockDissectorRight = !_dockDissectorRight;
+        _userPreferredDockRight = !EffectiveDockDissectorRight;
         _isDissectorCollapsed = false;
+        _isDissectorBottomCollapsed = false;
         await CleanupSplitterAsync(_rightSplitterHandle);
         _rightSplitterHandle = null;
         await CleanupSplitterAsync(_bitHunterSplitterHandle);
         _bitHunterSplitterHandle = null;
         try
         {
-            await JS.InvokeVoidAsync("localStorage.setItem", "radiosignal_pa_dock_right", _dockDissectorRight ? "right" : "bottom");
+            await JS.InvokeVoidAsync("localStorage.setItem", "radiosignal_pa_dock_right", _userPreferredDockRight ? "right" : "bottom");
         }
         catch { }
         StateHasChanged();
@@ -361,9 +349,9 @@
                 {
                     bool shouldDockRight = string.Equals(savedDock, "true", StringComparison.OrdinalIgnoreCase) ||
                                            string.Equals(savedDock, "right", StringComparison.OrdinalIgnoreCase);
-                    if (_dockDissectorRight != shouldDockRight)
+                    if (_userPreferredDockRight != shouldDockRight)
                     {
-                        _dockDissectorRight = shouldDockRight;
+                        _userPreferredDockRight = shouldDockRight;
                         StateHasChanged();
                     }
                 }
@@ -386,7 +374,7 @@
             catch { }
         }
 
-        if (_dockDissectorRight && PaService.ShowDissector && !_isDissectorCollapsed && _rightSplitterHandle == null && _rightSplitterRef.Id != null)
+        if (EffectiveDockDissectorRight && PaService.ShowDissector && !_isDissectorCollapsed && _rightSplitterHandle == null && _rightSplitterRef.Id != null)
         {
             try
             {
@@ -396,13 +384,19 @@
                     _workspaceBodyRef,
                     480,
                     320,
-                    800);
+                    960);
             }
             catch { }
         }
+        else if ((!EffectiveDockDissectorRight || !PaService.ShowDissector || _isDissectorCollapsed) && _rightSplitterHandle != null)
+        {
+            await CleanupSplitterAsync(_rightSplitterHandle);
+            _rightSplitterHandle = null;
+            _rightSplitterRef = default;
+        }
 
         bool showSmashSplitter = (PaService.ShowSlicerA && !PaService.IsSlicerACollapsed) || (PaService.ShowSlicerB && !PaService.IsSlicerBCollapsed);
-        bool hasPanelBelow = PaService.ShowBitHunter || (!_dockDissectorRight && PaService.ShowDissector);
+        bool hasPanelBelow = PaService.ShowBitHunter || (!EffectiveDockDissectorRight && PaService.ShowDissector);
         if (showSmashSplitter && hasPanelBelow && _slicersSmashSplitterHandle == null && _slicersSmashSplitterRef.Id != null && _dotNetHelper != null)
         {
             try
@@ -424,7 +418,7 @@
             _slicersSmashSplitterRef = default;
         }
 
-        bool showBitHunterSplitter = !_dockDissectorRight && PaService.ShowBitHunter && PaService.ShowDissector && !PaService.IsBitHunterCollapsed && !_isDissectorBottomCollapsed;
+        bool showBitHunterSplitter = !EffectiveDockDissectorRight && PaService.ShowBitHunter && PaService.ShowDissector && !PaService.IsBitHunterCollapsed && !_isDissectorBottomCollapsed;
         if (showBitHunterSplitter && _bitHunterSplitterHandle == null && _bitHunterSplitterRef.Id != null)
         {
             try
@@ -460,12 +454,19 @@
 
     private void OpenProtocolStudio()
     {
-        _showStudioModal = true;
-    }
-
-    private void OpenProtocolStudioFor(string protocolName)
-    {
-        _showStudioModal = true;
+        PaService.ShowDissector = true;
+        _isDissectorCollapsed = false;
+        _isDissectorBottomCollapsed = false;
+        _dissectorTab = PaWiresharkDissector.DissectorPaneTab.Studio;
+        if (PaService.ActiveTopPacket != null)
+        {
+            StudioState.SyncWithDissector(PaService.ActiveTopPacket, Repo);
+        }
+        else
+        {
+            StudioState.CreateNewProtocol();
+        }
+        StateHasChanged();
     }
 
     private void HandleZoomToTimeRange((double StartMs, double EndMs) span)
@@ -493,14 +494,11 @@
 
     private void HandlePromoteRegionToStudio(BitHunterCandidateRegion region)
     {
-        _showStudioModal = true;
-        _studioModal?.OpenWithCandidateRegion(GetActiveProtocolBaseName(), region);
-    }
-
-    private async Task HandleProtocolSaved(ProtocolSignature savedSig)
-    {
-        PaService.RefreshDissection();
-        await PaService.LoadAvailableSignalsAsync();
+        PaService.ShowDissector = true;
+        _isDissectorCollapsed = false;
+        _isDissectorBottomCollapsed = false;
+        _dissectorTab = PaWiresharkDissector.DissectorPaneTab.Studio;
+        StudioState.AddCandidateRegion(GetActiveProtocolBaseName(), region, Repo);
         StateHasChanged();
     }
 
@@ -514,6 +512,18 @@
             return sig?.Name ?? PaService.ActiveTopPacket.ProtocolName;
         }
         return "AcuRite 606TX";
+    }
+
+    private async Task HandleBeforeInternalNavigation(LocationChangingContext context)
+    {
+        if (StudioState.IsDirty)
+        {
+            bool proceed = await JS.InvokeAsync<bool>("confirm", "You have unsaved changes in Protocol Studio. Are you sure you want to navigate away and discard changes?");
+            if (!proceed)
+            {
+                context.PreventNavigation();
+            }
+        }
     }
 
     public void Dispose()

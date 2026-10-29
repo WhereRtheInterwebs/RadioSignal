@@ -187,6 +187,12 @@
                 <div class="dso-section-header pa-slicer-header @(Analyzer.IsSlicerBCollapsed ? "mb-0 border-0 pb-0" : "")">
                     <div class="d-flex align-items-center flex-wrap gap-2" style="min-width: 0; flex: 1 1 auto;">
                         <span class="pa-slicer-tag pa-tag-bottom flex-shrink-0">SLICER B</span>
+                        @if (Analyzer.IsBottomSlicerDraftPreview)
+                        {
+                            <span class="dso-badge dso-badge-warn pa-preview-badge flex-shrink-0" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4);" title="Candidate Draft Preview active from Protocol Studio">
+                                DRAFT PREVIEW
+                            </span>
+                        }
                         <span class="dso-section-title pa-slicer-title text-truncate" title="@(BottomFrame?.SourceLabel ?? "Comparison / Synthesized Signal")">@(BottomFrame?.SourceLabel ?? "Comparison / Synthesized Signal")</span>
                         @if (BottomFrame != null)
                         {

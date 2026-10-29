@@ -14,6 +14,7 @@ builder.Services.AddScoped<ToastService>();
 builder.Services.AddScoped<CaptureFileLoader>();
 builder.Services.AddScoped<TelecommandStudioService>();
 builder.Services.AddScoped<PacketAnalyzerService>();
+builder.Services.AddScoped<ProtocolStudioState>();
 
 var app = builder.Build();
 

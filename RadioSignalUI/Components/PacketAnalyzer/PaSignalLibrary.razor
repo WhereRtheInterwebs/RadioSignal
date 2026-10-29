@@ -1,10 +1,16 @@
 @using System.Globalization
 @using System.IO
+@using RadioSignal
 @using RadioSignal.Capture
+@using RadioSignal.Dsp
+@using RadioSignal.Models
+@using RadioSignal.Protocols
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject PacketAnalyzerService Analyzer
 @inject ToastService ToastService
+@inject ProtocolStudioState StudioState
+@inject IJSRuntime JS
 @implements IDisposable
 
 <div class="pa-library-panel">
@@ -296,12 +302,35 @@
     {
         if (Analyzer.IsSignalActiveInDissector(sig))
         {
+            if (StudioState.IsDirty)
+            {
+                bool proceed = await JS.InvokeAsync<bool>("confirm", $"You have unsaved changes in Protocol Studio for '{StudioState.Name}'. Are you sure you want to close and discard changes?");
+                if (!proceed) return;
+                StudioState.IsDirty = false;
+            }
             Analyzer.CloseDissector();
+            StudioState.CreateNewProtocol();
             ToastService.Show("Closed Packet Dissector.");
         }
         else
         {
-            string msg = await Analyzer.DissectSignalAsync(sig);
+            (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? prebuilt = null;
+            if (StudioState.IsDirty)
+            {
+                var check = await CheckSameProtocolAsync(sig);
+                prebuilt = check.Prebuilt;
+                if (!check.IsSame)
+                {
+                    string incomingProto = !string.IsNullOrWhiteSpace(prebuilt?.Packet.ProtocolName)
+                        ? prebuilt.Value.Packet.ProtocolName
+                        : (!string.IsNullOrWhiteSpace(sig.ProtocolName) ? sig.ProtocolName : "another");
+
+                    bool proceed = await JS.InvokeAsync<bool>("confirm", $"You have unsaved changes in Protocol Studio for '{StudioState.Name}'. Dissecting a different protocol ('{incomingProto}') will discard these unsaved edits. Discard and proceed?");
+                    if (!proceed) return;
+                    StudioState.IsDirty = false;
+                }
+            }
+            string msg = await Analyzer.DissectSignalAsync(sig, prebuilt);
             ToastService.Show(msg);
         }
         if (OnSignalLoaded.HasDelegate)
@@ -317,7 +346,23 @@
         }
         else
         {
-            string msg = await Analyzer.InspectSignalInSlicerAAsync(sig);
+            (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? prebuilt = null;
+            if (StudioState.IsDirty)
+            {
+                var check = await CheckSameProtocolAsync(sig);
+                prebuilt = check.Prebuilt;
+                if (!check.IsSame)
+                {
+                    string incomingProto = !string.IsNullOrWhiteSpace(prebuilt?.Packet.ProtocolName)
+                        ? prebuilt.Value.Packet.ProtocolName
+                        : (!string.IsNullOrWhiteSpace(sig.ProtocolName) ? sig.ProtocolName : "another");
+
+                    bool proceed = await JS.InvokeAsync<bool>("confirm", $"You have unsaved changes in Protocol Studio for '{StudioState.Name}'. Loading a different protocol ('{incomingProto}') will discard these unsaved edits. Discard and proceed?");
+                    if (!proceed) return;
+                    StudioState.IsDirty = false;
+                }
+            }
+            string msg = await Analyzer.InspectSignalInSlicerAAsync(sig, prebuilt);
             ToastService.Show(msg);
         }
         if (OnSignalLoaded.HasDelegate)
@@ -438,6 +483,85 @@
             _focusRenameInput = false;
             try { await _renameInput.FocusAsync(); } catch { }
         }
+    }
+
+    private async Task<(bool IsSame, (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? Prebuilt)> CheckSameProtocolAsync(DragTransferPayload sig)
+    {
+        // 1. Collect all known protocol names/aliases from Studio and active dissector
+        var knownProtos = new List<string?>();
+        if (!string.IsNullOrWhiteSpace(StudioState.Name)) knownProtos.Add(StudioState.Name);
+        if (!string.IsNullOrWhiteSpace(StudioState.SelectedProtocolKey) && StudioState.SelectedProtocolKey != "__new__")
+            knownProtos.Add(StudioState.SelectedProtocolKey);
+        if (!string.IsNullOrWhiteSpace(StudioState.LastLoadedProtocol) && StudioState.LastLoadedProtocol != "__new__")
+            knownProtos.Add(StudioState.LastLoadedProtocol);
+        if (!string.IsNullOrWhiteSpace(Analyzer.ActiveTopPacket?.ProtocolName))
+            knownProtos.Add(Analyzer.ActiveTopPacket.ProtocolName);
+        if (!string.IsNullOrWhiteSpace(Analyzer.ActiveDissection?.ProtocolName))
+            knownProtos.Add(Analyzer.ActiveDissection.ProtocolName);
+
+        bool isCustomOrNew = StudioState.SelectedProtocolKey == "__new__" ||
+                             StudioState.Name.StartsWith("Custom", StringComparison.OrdinalIgnoreCase);
+
+        // 2. Fast check against signal metadata
+        var candidateNames = new List<string?>
+        {
+            sig.ProtocolName,
+            sig.GeneratorOptions?.PresetId,
+            sig.SourceFileName,
+            sig.Title
+        };
+
+        foreach (var cand in candidateNames)
+        {
+            if (string.IsNullOrWhiteSpace(cand)) continue;
+
+            if (isCustomOrNew && (cand.StartsWith("Unmatched", StringComparison.OrdinalIgnoreCase) ||
+                                  cand.Equals("Unknown", StringComparison.OrdinalIgnoreCase) ||
+                                  cand.StartsWith("Raw", StringComparison.OrdinalIgnoreCase) ||
+                                  cand.StartsWith("Custom", StringComparison.OrdinalIgnoreCase)))
+            {
+                return (true, null);
+            }
+
+            foreach (var known in knownProtos)
+            {
+                if (ProtocolStudioState.AreProtocolsMatching(cand, known))
+                {
+                    return (true, null);
+                }
+            }
+        }
+
+        // 3. If signal has generic metadata ("Flipper (OOK)", "Raw I/Q Capture", etc.), probe actual packet inside
+        (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? prebuilt = null;
+        try
+        {
+            prebuilt = await Analyzer.ProbeSignalPacketAsync(sig);
+        }
+        catch { }
+
+        if (prebuilt.HasValue && prebuilt.Value.Packet != null)
+        {
+            string probedProto = prebuilt.Value.Packet.ProtocolName;
+
+            if (isCustomOrNew && (string.IsNullOrWhiteSpace(probedProto) ||
+                                  probedProto.StartsWith("Unmatched", StringComparison.OrdinalIgnoreCase) ||
+                                  probedProto.Equals("Unknown", StringComparison.OrdinalIgnoreCase) ||
+                                  probedProto.StartsWith("Raw", StringComparison.OrdinalIgnoreCase)))
+            {
+                return (true, prebuilt);
+            }
+
+            foreach (var known in knownProtos)
+            {
+                if (ProtocolStudioState.AreProtocolsMatching(probedProto, known))
+                {
+                    return (true, prebuilt);
+                }
+            }
+        }
+
+        return (false, prebuilt);
     }
 
     public void Dispose()

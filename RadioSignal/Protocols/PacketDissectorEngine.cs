@@ -690,6 +690,10 @@ namespace RadioSignal.Protocols
                     }
 
                     int decimals = Math.Clamp(def.DecimalPlaces, 0, 6);
+                    if (!string.IsNullOrWhiteSpace(def.CustomFormula) && decimals == 0 && Math.Abs(scaledVal % 1.0) > 1e-6)
+                    {
+                        decimals = 2;
+                    }
                     double rounded = Math.Round(scaledVal, decimals);
                     string numStr = (Math.Abs(def.Scale - 1.0) < 1e-9 && Math.Abs(def.PreOffset) < 1e-9 && Math.Abs(def.PostOffset) < 1e-9 && string.IsNullOrWhiteSpace(def.CustomFormula))
                         ? ((long)Math.Round(baseVal)).ToString(CultureInfo.InvariantCulture)
@@ -713,9 +717,11 @@ namespace RadioSignal.Protocols
         {
             try
             {
-                string expr = formula.Replace("x", x.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase)
-                                     .Replace("raw", x.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase);
+                string xVal = $"({x.ToString(CultureInfo.InvariantCulture)})";
+                string expr = formula.Replace("x", xVal, StringComparison.OrdinalIgnoreCase)
+                                     .Replace("raw", xVal, StringComparison.OrdinalIgnoreCase);
                 using var dt = new DataTable();
+                dt.Locale = CultureInfo.InvariantCulture;
                 object? res = dt.Compute(expr, string.Empty);
                 return Convert.ToDouble(res, CultureInfo.InvariantCulture);
             }

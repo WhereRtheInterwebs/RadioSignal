@@ -47,6 +47,70 @@ namespace RadioSignal.Protocols
             _activeJsonPath = Path.Combine(_baseDirectory, "protocols.json");
             _historyRootDir = Path.Combine(_baseDirectory, "History");
             _testsRootDir = Path.Combine(_baseDirectory, "Tests");
+
+            InitializeFromDisk();
+        }
+
+        /// <summary>
+        /// Hydrates ProtocolDecoderEngine with the latest saved versions from disk.
+        /// Loads the active repository protocols.json and verifies every protocol history directory to ensure
+        /// the highest saved version is active in the engine.
+        /// </summary>
+        public void InitializeFromDisk()
+        {
+            lock (_ioLock)
+            {
+                try
+                {
+                    if (File.Exists(_activeJsonPath))
+                    {
+                        ProtocolDecoderEngine.LoadSignaturesFromJson(_activeJsonPath);
+                    }
+
+                    if (Directory.Exists(_historyRootDir))
+                    {
+                        foreach (var dir in Directory.GetDirectories(_historyRootDir))
+                        {
+                            var history = LoadVersionHistoryInternal(dir);
+                            var latest = history.OrderByDescending(v => v.Version).FirstOrDefault();
+                            if (latest?.Signature != null)
+                            {
+                                var current = ProtocolDecoderEngine.FindSignature(latest.Signature.Name);
+                                if (current == null || current.Version < latest.Signature.Version)
+                                {
+                                    ProtocolDecoderEngine.RegisterSignature(latest.Signature);
+                                }
+                            }
+                        }
+                    }
+
+                    PersistActiveProtocolsJsonInternal();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[ProtocolRepository] Warning during InitializeFromDisk: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Retrieves the latest active signature for a protocol, checking version history for the newest snapshot.
+        /// </summary>
+        public ProtocolSignature? GetLatestSignature(string protocolName)
+        {
+            if (string.IsNullOrWhiteSpace(protocolName)) return null;
+
+            lock (_ioLock)
+            {
+                var history = GetVersionHistory(protocolName);
+                var latestSnap = history.OrderByDescending(v => v.Version).FirstOrDefault();
+                if (latestSnap?.Signature != null)
+                {
+                    return latestSnap.Signature;
+                }
+
+                return ProtocolDecoderEngine.FindSignature(protocolName);
+            }
         }
 
         public string ActiveJsonPath => _activeJsonPath;
@@ -446,6 +510,13 @@ namespace RadioSignal.Protocols
                 var active = ProtocolDecoderEngine.KnownSignatures;
                 string json = JsonSerializer.Serialize(active, JsonOptions);
                 File.WriteAllText(_activeJsonPath, json);
+
+                // Keep root protocols.json in sync if it exists in the base output directory
+                string rootJson = Path.Combine(AppContext.BaseDirectory, "protocols.json");
+                if (File.Exists(rootJson) && !string.Equals(rootJson, _activeJsonPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.WriteAllText(rootJson, json);
+                }
             }
             catch
             {
