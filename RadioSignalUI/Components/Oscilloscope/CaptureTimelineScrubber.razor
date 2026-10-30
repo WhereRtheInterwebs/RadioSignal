@@ -638,6 +638,8 @@
     private IJSObjectReference? _scrubberJs;
     private IJSObjectReference? _splitterHJs;
     private bool _wasCollapsed = false;
+    private string? _boundTrackId;
+    private string? _boundSplitterId;
     private string? _lastOverviewKey;
     private string _cachedPeakAreaPath = string.Empty;
     private string _cachedPeakLinePath = string.Empty;
@@ -753,7 +755,10 @@
 
         if (Overview != null && Overview.TotalDurationMs > 0 && !IsCollapsed)
         {
-            if (_scrubberJs == null || _wasCollapsed)
+            // Blazor recreates the track/splitter elements whenever the section is removed and re-added
+            // (e.g. Overview cleared then rebuilt), leaving JS handlers bound to detached elements.
+            bool trackChanged = _scrubberJs != null && _boundTrackId != _trackRef.Id;
+            if (_scrubberJs == null || _wasCollapsed || trackChanged)
             {
                 _wasCollapsed = false;
                 await DisposeJsScrubberAsync();
@@ -763,8 +768,14 @@
                         "signalChartZoom.initTimelineScrubber",
                         _trackRef,
                         _dotNetRef);
+                    _boundTrackId = _trackRef.Id;
                 }
                 catch { }
+            }
+
+            if (_splitterHJs != null && _boundSplitterId != _splitterHRef.Id)
+            {
+                await DisposeJsSplitterAsync();
             }
 
             if (_splitterHJs == null)
@@ -783,9 +794,16 @@
                             isBottomTarget = false
                         },
                         _dotNetRef);
+                    _boundSplitterId = _splitterHRef.Id;
                 }
                 catch { }
             }
+        }
+        else if (Overview == null || Overview.TotalDurationMs <= 0)
+        {
+            // Elements are gone from the DOM; drop stale bindings so they re-init when the section returns
+            await DisposeJsScrubberAsync();
+            await DisposeJsSplitterAsync();
         }
         else if (IsCollapsed && !_wasCollapsed)
         {
