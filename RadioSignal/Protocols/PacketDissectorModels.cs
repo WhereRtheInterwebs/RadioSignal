@@ -85,7 +85,7 @@ namespace RadioSignal.Protocols
     }
 
     /// <summary>
-    /// Evaluated field value produced by PacketDissectorEngine for Wireshark tree and bit-matrix display.
+    /// Evaluated field value produced by PacketDissectorEngine for dissector tree and bit-matrix display.
     /// </summary>
     public sealed class DissectedFieldValue
     {
@@ -110,7 +110,7 @@ namespace RadioSignal.Protocols
     }
 
     /// <summary>
-    /// Complete Wireshark-style dissection result for a single DecodedPacket.
+    /// Complete dissection result for a single DecodedPacket.
     /// </summary>
     public sealed class DissectedPacketResult
     {

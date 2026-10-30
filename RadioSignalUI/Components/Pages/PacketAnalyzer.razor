@@ -120,10 +120,10 @@
                 }
             }
 
-            <!-- Wireshark Protocol Dissector Tree + Bit/Hex Matrix (when Docked at Bottom) -->
+            <!-- Protocol Dissector Tree + Bit/Hex Matrix (when Docked at Bottom) -->
             @if (!EffectiveDockDissectorRight && PaService.ShowDissector)
             {
-                <PaWiresharkDissector IsDockedRight="false"
+                <PaPacketDissector IsDockedRight="false"
                                       ActiveTab="_dissectorTab"
                                       ActiveTabChanged="tab => _dissectorTab = tab"
                                       IsCollapsed="_isDissectorBottomCollapsed"
@@ -158,7 +158,7 @@
                 </div>
 
                 <div class="pa-dissector-column">
-                    <PaWiresharkDissector IsDockedRight="true"
+                    <PaPacketDissector IsDockedRight="true"
                                           ActiveTab="_dissectorTab"
                                           ActiveTabChanged="tab => _dissectorTab = tab"
                                           IsCollapsed="_isDissectorCollapsed"
@@ -206,7 +206,7 @@
     private bool _isInitializing = true;
 
     private PaDualSlicerSection? _dualSlicer;
-    private PaWiresharkDissector.DissectorPaneTab _dissectorTab = PaWiresharkDissector.DissectorPaneTab.Dissector;
+    private PaPacketDissector.DissectorPaneTab _dissectorTab = PaPacketDissector.DissectorPaneTab.Dissector;
 
     private bool _isLibraryCollapsed = false;
     private bool _userPreferredDockRight = true;
@@ -457,7 +457,7 @@
         PaService.ShowDissector = true;
         _isDissectorCollapsed = false;
         _isDissectorBottomCollapsed = false;
-        _dissectorTab = PaWiresharkDissector.DissectorPaneTab.Studio;
+        _dissectorTab = PaPacketDissector.DissectorPaneTab.Studio;
         if (PaService.ActiveTopPacket != null)
         {
             StudioState.SyncWithDissector(PaService.ActiveTopPacket, Repo);
@@ -497,7 +497,7 @@
         PaService.ShowDissector = true;
         _isDissectorCollapsed = false;
         _isDissectorBottomCollapsed = false;
-        _dissectorTab = PaWiresharkDissector.DissectorPaneTab.Studio;
+        _dissectorTab = PaPacketDissector.DissectorPaneTab.Studio;
         StudioState.AddCandidateRegion(GetActiveProtocolBaseName(), region, Repo);
         StateHasChanged();
     }

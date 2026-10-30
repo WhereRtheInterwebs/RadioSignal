@@ -1108,7 +1108,7 @@ public class PacketAnalyzerService
     }
 
     /// <summary>
-    /// Takes the user's edited field values from the Wireshark dissector, reverses the field math,
+    /// Takes the user's edited field values from the packet dissector, reverses the field math,
     /// recalculates the packet checksum, and synthesizes the resulting RF burst into Slicer B (or Slicer A if Slicer A was hidden).
     /// </summary>
     public (string Hex, string Binary, string SummaryMessage) SynthesizeEditsToBottomSlicer(int repeats = 1)

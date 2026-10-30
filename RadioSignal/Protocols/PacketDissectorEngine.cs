@@ -9,7 +9,7 @@ using RadioSignal.Dsp;
 namespace RadioSignal.Protocols
 {
     /// <summary>
-    /// On-demand Wireshark-style RF Packet Dissector, Reversible Packet Synthesizer,
+    /// On-demand RF Packet Dissector, Reversible Packet Synthesizer,
     /// Multi-Packet Differential Bit Hunter, and Dual-Slicer Waveform Comparator.
     /// </summary>
     public static class PacketDissectorEngine
@@ -106,7 +106,7 @@ namespace RadioSignal.Protocols
                     NumericValue = numericVal,
                     FormattedValue = formattedVal,
                     EditableValue = editableVal,
-                    BitMaskGraphic = BuildWiresharkBitMask(binary, def.BitOffset, actualLen),
+                    BitMaskGraphic = BuildFieldBitMask(binary, def.BitOffset, actualLen),
                     StartTimeMs = startMs,
                     EndTimeMs = endMs,
                     IsChecksumField = isCrcField,
@@ -820,7 +820,7 @@ namespace RadioSignal.Protocols
                 : (packet.BurstStartTimeMs, packet.BurstEndTimeMs);
         }
 
-        private static string BuildWiresharkBitMask(string binary, int startBit, int length)
+        private static string BuildFieldBitMask(string binary, int startBit, int length)
         {
             if (string.IsNullOrEmpty(binary))
                 return string.Empty;

@@ -2780,7 +2780,7 @@ namespace RadioSignal.Protocols
         }
 
         /// <summary>
-        /// Attaches default Wireshark dissector schemas (fields + checksum) to known protocols when not already populated in JSON.
+        /// Attaches default dissector schemas (fields + checksum) to known protocols when not already populated in JSON.
         /// </summary>
         public static ProtocolSignature EnsureDefaultDissectorSchema(ProtocolSignature sig)
         {
