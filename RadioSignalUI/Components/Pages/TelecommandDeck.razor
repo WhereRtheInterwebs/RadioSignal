@@ -224,6 +224,7 @@
     private bool _isFullscreen = false;
 
     private IJSObjectReference? _keyBindingsJs;
+    private IJSObjectReference? _gamepadBindingsJs;
     private bool _keyBindingsInitStarted;
     private DotNetObjectReference<TelecommandDeck>? _dotNetHelper;
 
@@ -306,6 +307,11 @@
                 "telecommandStudio.initKeyBindings",
                 _dotNetHelper,
                 GetBoundKeyList());
+
+            _gamepadBindingsJs = await JS.InvokeAsync<IJSObjectReference>(
+                "telecommandStudio.initGamepadBindings",
+                _dotNetHelper,
+                StudioService.GetBoundGamepadChords());
         }
         catch (Exception ex)
         {
@@ -424,6 +430,20 @@
         return Task.CompletedTask;
     }
 
+    [JSInvokable]
+    public Task HandleBoundGamepadPressed(string chord)
+    {
+        StudioService.TriggerButtonByGamepad(chord);
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task HandleBoundGamepadReleased(string chord)
+    {
+        StudioService.ReleaseButtonByGamepad(chord);
+        return Task.CompletedTask;
+    }
+
     private string[] GetBoundKeyList()
     {
         return StudioService.GetAllButtons()
@@ -449,6 +469,10 @@
             {
                 await _keyBindingsJs.InvokeVoidAsync("setBoundKeys", (object)GetBoundKeyList());
             }
+            if (_gamepadBindingsJs != null)
+            {
+                await _gamepadBindingsJs.InvokeVoidAsync("setBoundChords", (object)StudioService.GetBoundGamepadChords());
+            }
         }
         catch { }
     }
@@ -472,6 +496,10 @@
         if (_keyBindingsJs != null)
         {
             try { await _keyBindingsJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+        if (_gamepadBindingsJs != null)
+        {
+            try { await _gamepadBindingsJs.InvokeVoidAsync("dispose"); } catch { }
         }
         _dotNetHelper?.Dispose();
     }

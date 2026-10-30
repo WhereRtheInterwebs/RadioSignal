@@ -1746,29 +1746,7 @@ public class TelecommandStudioService
             !string.IsNullOrWhiteSpace(b.KeyBinding) &&
             AreKeyChordsEquivalent(b.KeyBinding, normalizedTarget));
 
-        if (btn != null)
-        {
-            SelectButton(btn);
-
-            if (btn.Mode == TelecommandButtonMode.ClickAndToggle)
-            {
-                _ = ToggleTransmissionAsync(btn);
-            }
-            else if (btn.Mode == TelecommandButtonMode.ClickAndHold)
-            {
-                _ = StartHoldTransmissionAsync(btn);
-            }
-            else
-            {
-                if (TransmittingButtonId == null)
-                {
-                    _ = InvokeButtonTransmitSafeAsync(btn);
-                }
-            }
-            return true;
-        }
-
-        return false;
+        return ActivateButtonFromShortcut(btn);
     }
 
     public bool ReleaseButtonByKey(string key)
@@ -1779,13 +1757,39 @@ public class TelecommandStudioService
             !string.IsNullOrWhiteSpace(b.KeyBinding) &&
             AreKeyChordsEquivalent(b.KeyBinding, key));
 
-        if (btn != null)
+        return ReleaseButtonFromShortcut(btn);
+    }
+
+    private bool ActivateButtonFromShortcut(VirtualRemoteButton? btn)
+    {
+        if (btn == null) return false;
+
+        SelectButton(btn);
+
+        if (btn.Mode == TelecommandButtonMode.ClickAndToggle)
         {
-            if (btn.Mode == TelecommandButtonMode.ClickAndHold && ActiveContinuousButtonId == btn.Id)
+            _ = ToggleTransmissionAsync(btn);
+        }
+        else if (btn.Mode == TelecommandButtonMode.ClickAndHold)
+        {
+            _ = StartHoldTransmissionAsync(btn);
+        }
+        else
+        {
+            if (TransmittingButtonId == null)
             {
-                StopContinuousTransmission();
-                return true;
+                _ = InvokeButtonTransmitSafeAsync(btn);
             }
+        }
+        return true;
+    }
+
+    private bool ReleaseButtonFromShortcut(VirtualRemoteButton? btn)
+    {
+        if (btn != null && btn.Mode == TelecommandButtonMode.ClickAndHold && ActiveContinuousButtonId == btn.Id)
+        {
+            StopContinuousTransmission();
+            return true;
         }
 
         return false;
@@ -1799,8 +1803,176 @@ public class TelecommandStudioService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[TelecommandStudio] Error in key-triggered transmit ({btn.KeyBinding}): {ex.Message}");
+            Console.WriteLine($"[TelecommandStudio] Error in shortcut-triggered transmit ({btn.Label}): {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Controller buttons in W3C "standard" gamepad order, followed by analog stick directions.
+    /// Chords are canonicalized into this order so "A+LB" and "LB+A" are the same binding.
+    /// </summary>
+    private static readonly string[] GamepadTokenOrder =
+    {
+        "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "LS", "RS",
+        "DPadUp", "DPadDown", "DPadLeft", "DPadRight", "Guide",
+        "LStickUp", "LStickDown", "LStickLeft", "LStickRight",
+        "RStickUp", "RStickDown", "RStickLeft", "RStickRight"
+    };
+
+    private static readonly Dictionary<string, string> GamepadTokenAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["View"] = "Back",
+        ["Select"] = "Back",
+        ["Share"] = "Back",
+        ["Menu"] = "Start",
+        ["Options"] = "Start",
+        ["Home"] = "Guide",
+        ["L1"] = "LB",
+        ["R1"] = "RB",
+        ["L2"] = "LT",
+        ["R2"] = "RT",
+        ["L3"] = "LS",
+        ["R3"] = "RS",
+        ["Up"] = "DPadUp",
+        ["Down"] = "DPadDown",
+        ["Left"] = "DPadLeft",
+        ["Right"] = "DPadRight",
+    };
+
+    /// <summary>
+    /// Normalizes a single controller token (casing and common aliases such as "Menu" → "Start", "L1" → "LB").
+    /// Unknown tokens (e.g. "Btn17" from non-standard controllers) are kept as-is.
+    /// </summary>
+    public static string NormalizeGamepadToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return string.Empty;
+        token = token.Trim();
+
+        if (GamepadTokenAliases.TryGetValue(token, out var alias)) return alias;
+
+        var known = GamepadTokenOrder.FirstOrDefault(t => string.Equals(t, token, StringComparison.OrdinalIgnoreCase));
+        if (known != null) return known;
+
+        if (token.StartsWith("Btn", StringComparison.OrdinalIgnoreCase)) return "Btn" + token[3..];
+
+        return token;
+    }
+
+    /// <summary>
+    /// Normalizes a controller chord into canonical order (standard button order, then unknown tokens alphabetically).
+    /// </summary>
+    public static string NormalizeGamepadChord(string? chord)
+    {
+        if (string.IsNullOrWhiteSpace(chord)) return string.Empty;
+
+        var tokens = chord.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(NormalizeGamepadToken)
+            .Where(t => !string.IsNullOrEmpty(t))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(t =>
+            {
+                int idx = Array.IndexOf(GamepadTokenOrder, t);
+                return idx < 0 ? int.MaxValue : idx;
+            })
+            .ThenBy(t => t, StringComparer.OrdinalIgnoreCase);
+
+        return string.Join("+", tokens);
+    }
+
+    public static bool AreGamepadChordsEquivalent(string? chord1, string? chord2)
+    {
+        if (string.IsNullOrWhiteSpace(chord1) && string.IsNullOrWhiteSpace(chord2)) return true;
+        if (string.IsNullOrWhiteSpace(chord1) || string.IsNullOrWhiteSpace(chord2)) return false;
+
+        return string.Equals(NormalizeGamepadChord(chord1), NormalizeGamepadChord(chord2), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Formats a controller chord for display (e.g. "LB+DPadUp" → "LB + D-Pad ↑").
+    /// </summary>
+    public static string FormatGamepadChordForDisplay(string? chord)
+    {
+        if (string.IsNullOrWhiteSpace(chord)) return string.Empty;
+
+        var tokens = NormalizeGamepadChord(chord).Split('+', StringSplitOptions.RemoveEmptyEntries);
+        var formatted = tokens.Select(t => t switch
+        {
+            "DPadUp" => "D-Pad ↑",
+            "DPadDown" => "D-Pad ↓",
+            "DPadLeft" => "D-Pad ←",
+            "DPadRight" => "D-Pad →",
+            "LStickUp" => "LS ↑",
+            "LStickDown" => "LS ↓",
+            "LStickLeft" => "LS ←",
+            "LStickRight" => "LS →",
+            "RStickUp" => "RS ↑",
+            "RStickDown" => "RS ↓",
+            "RStickLeft" => "RS ←",
+            "RStickRight" => "RS →",
+            "LS" => "L3",
+            "RS" => "R3",
+            _ => t
+        });
+
+        return string.Join(" + ", formatted);
+    }
+
+    public void SetButtonGamepadBinding(VirtualRemoteButton button, string? gamepadBinding)
+    {
+        var normalized = string.IsNullOrWhiteSpace(gamepadBinding) ? null : NormalizeGamepadChord(gamepadBinding);
+        if (string.IsNullOrEmpty(normalized)) normalized = null;
+
+        if (normalized != null)
+        {
+            // A controller combo can only drive one button; take it away from any other button that has it
+            var existingButtons = GetAllButtons()
+                .Where(b => b.Id != button.Id && !string.IsNullOrWhiteSpace(b.GamepadBinding) && AreGamepadChordsEquivalent(b.GamepadBinding, normalized))
+                .ToList();
+
+            foreach (var other in existingButtons)
+            {
+                other.GamepadBinding = null;
+                ShowToast($"Reassigned controller [{FormatGamepadChordForDisplay(normalized)}] from '{other.Label}' to '{button.Label}'.");
+            }
+        }
+
+        button.GamepadBinding = normalized;
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Canonical list of every controller chord bound in the active remote, for the JS gamepad poller.
+    /// </summary>
+    public string[] GetBoundGamepadChords()
+    {
+        return GetAllButtons()
+            .Where(b => !string.IsNullOrWhiteSpace(b.GamepadBinding))
+            .Select(b => NormalizeGamepadChord(b.GamepadBinding))
+            .Where(s => !string.IsNullOrEmpty(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public bool TriggerButtonByGamepad(string chord)
+    {
+        if (string.IsNullOrWhiteSpace(chord)) return false;
+
+        var btn = GetAllButtons().FirstOrDefault(b =>
+            !string.IsNullOrWhiteSpace(b.GamepadBinding) &&
+            AreGamepadChordsEquivalent(b.GamepadBinding, chord));
+
+        return ActivateButtonFromShortcut(btn);
+    }
+
+    public bool ReleaseButtonByGamepad(string chord)
+    {
+        if (string.IsNullOrWhiteSpace(chord)) return false;
+
+        var btn = GetAllButtons().FirstOrDefault(b =>
+            !string.IsNullOrWhiteSpace(b.GamepadBinding) &&
+            AreGamepadChordsEquivalent(b.GamepadBinding, chord));
+
+        return ReleaseButtonFromShortcut(btn);
     }
 
     public void AddButtonToActiveRemote(VirtualRemoteButton button)

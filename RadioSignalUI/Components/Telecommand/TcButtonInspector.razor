@@ -3,6 +3,7 @@
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
+@inject IJSRuntime JS
 @implements IDisposable
 
 <aside class="tc-column tc-inspector-column">
@@ -201,6 +202,82 @@
                                 </button>
                             }
                         </div>
+                    </div>
+                </div>
+
+                <!-- Controller (Gamepad) Binding -->
+                <div class="tc-form-section">
+                    <div class="d-flex align-items-center justify-content-between mb-1">
+                        <label class="form-label tc-form-label mb-0">
+                            <i class="bi bi-controller me-1 text-info"></i>Controller Binding
+                        </label>
+                        @if (!string.IsNullOrWhiteSpace(selected.GamepadBinding))
+                        {
+                            <button type="button" class="btn btn-link btn-sm p-0 text-muted tc-keybind-clear-btn"
+                                    @onclick="() => ClearGamepadBinding(selected)"
+                                    title="Remove controller binding">
+                                <i class="bi bi-x-circle me-1"></i>Clear
+                            </button>
+                        }
+                    </div>
+
+                    <div class="tc-keybind-control">
+                        @if (_isRecordingGamepad)
+                        {
+                            <div class="tc-keybind-recorder tc-recording"
+                                 tabindex="0"
+                                 @ref="_gamepadRecorderRef"
+                                 @onkeydown="HandleGamepadRecorderKeyDown"
+                                 @onkeydown:preventDefault="true"
+                                 @onkeydown:stopPropagation="true">
+                                <div class="tc-recording-indicator">
+                                    <span class="spinner-grow spinner-grow-sm text-danger me-2" role="status"></span>
+                                    @if (!string.IsNullOrEmpty(_gamepadRecordedChord))
+                                    {
+                                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                                            <kbd class="tc-keybind-kbd tc-keybind-rec-kbd">@TelecommandStudioService.FormatGamepadChordForDisplay(_gamepadRecordedChord)</kbd>
+                                            <span class="tc-rec-release-hint ms-1">(Release to apply)</span>
+                                        </div>
+                                    }
+                                    else if (_gamepadConnected)
+                                    {
+                                        <span class="tc-rec-prompt">Press controller button(s) together (e.g. LB + A)...</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="tc-rec-prompt">No controller detected. Connect one and press any button...</span>
+                                    }
+                                </div>
+                                <button type="button" class="btn btn-sm btn-outline-secondary tc-rec-cancel"
+                                        @onmousedown="CancelGamepadRecording"
+                                        title="Cancel (Esc)">
+                                    Esc
+                                </button>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="tc-keybind-display-box" @onclick="StartGamepadRecording" title="Click to bind a controller button">
+                                @if (string.IsNullOrWhiteSpace(selected.GamepadBinding))
+                                {
+                                    <span class="tc-keybind-empty">
+                                        <i class="bi bi-plus-circle me-1"></i>Click to record controller button...
+                                    </span>
+                                }
+                                else
+                                {
+                                    <div class="d-flex align-items-center gap-2">
+                                        <kbd class="tc-keybind-kbd">@TelecommandStudioService.FormatGamepadChordForDisplay(selected.GamepadBinding)</kbd>
+                                        <span class="tc-keybind-hint text-muted">Click to change</span>
+                                    </div>
+                                }
+                                <button type="button" class="btn btn-sm btn-outline-info tc-btn-record"
+                                        @onclick="StartGamepadRecording"
+                                        @onclick:stopPropagation="true">
+                                    @(string.IsNullOrWhiteSpace(selected.GamepadBinding) ? "Record" : "Rebind")
+                                </button>
+                            </div>
+                        }
                     </div>
                 </div>
 
@@ -471,9 +548,18 @@
         ("Enter", "Enter", "Enter")
     };
 
+    private bool _isRecordingGamepad = false;
+    private bool _gamepadConnected = false;
+    private string? _gamepadRecordedChord;
+    private VirtualRemoteButton? _gamepadRecordTarget;
+    private ElementReference _gamepadRecorderRef;
+    private IJSObjectReference? _gamepadRecorderJs;
+    private DotNetObjectReference<TcButtonInspector>? _dotNetRef;
+
     protected override void OnInitialized()
     {
         StudioService.OnSelectedButtonChanged += HandleStateChanged;
+        StudioService.OnSelectedButtonChanged += HandleSelectionChangedDuringGamepadRecording;
         StudioService.OnActiveRemoteChanged += HandleStateChanged;
         StudioService.OnTransmissionStateChanged += HandleStateChanged;
     }
@@ -483,8 +569,119 @@
     public void Dispose()
     {
         StudioService.OnSelectedButtonChanged -= HandleStateChanged;
+        StudioService.OnSelectedButtonChanged -= HandleSelectionChangedDuringGamepadRecording;
         StudioService.OnActiveRemoteChanged -= HandleStateChanged;
         StudioService.OnTransmissionStateChanged -= HandleStateChanged;
+
+        _ = StopGamepadRecorderJsAsync();
+        _dotNetRef?.Dispose();
+    }
+
+    private async Task StartGamepadRecording()
+    {
+        if (StudioService.SelectedButton == null) return;
+
+        await StopGamepadRecorderJsAsync();
+        _isRecordingGamepad = true;
+        _gamepadRecordedChord = null;
+        _gamepadRecordTarget = StudioService.SelectedButton;
+        try
+        {
+            _gamepadConnected = await JS.InvokeAsync<bool>("telecommandStudio.hasConnectedGamepad");
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            _gamepadRecorderJs = await JS.InvokeAsync<IJSObjectReference>("telecommandStudio.startGamepadRecording", _dotNetRef);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TelecommandStudio] Could not start controller recording: {ex.Message}");
+        }
+        StateHasChanged();
+        await Task.Yield();
+        try
+        {
+            await _gamepadRecorderRef.FocusAsync();
+        }
+        catch { }
+    }
+
+    private async Task CancelGamepadRecording()
+    {
+        await StopGamepadRecorderJsAsync();
+        _isRecordingGamepad = false;
+        _gamepadRecordedChord = null;
+        _gamepadRecordTarget = null;
+    }
+
+    private async Task StopGamepadRecorderJsAsync()
+    {
+        var recorder = _gamepadRecorderJs;
+        _gamepadRecorderJs = null;
+        if (recorder == null) return;
+        try
+        {
+            await recorder.InvokeVoidAsync("cancel");
+            await recorder.DisposeAsync();
+        }
+        catch { }
+    }
+
+    private async Task HandleGamepadRecorderKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "Escape")
+        {
+            await CancelGamepadRecording();
+        }
+        else if (e.Key is "Backspace" or "Delete")
+        {
+            if (_gamepadRecordTarget != null)
+            {
+                StudioService.SetButtonGamepadBinding(_gamepadRecordTarget, null);
+            }
+            await CancelGamepadRecording();
+        }
+    }
+
+    private void HandleSelectionChangedDuringGamepadRecording()
+    {
+        if (_isRecordingGamepad && !ReferenceEquals(_gamepadRecordTarget, StudioService.SelectedButton))
+        {
+            InvokeAsync(CancelGamepadRecording);
+        }
+    }
+
+    [JSInvokable]
+    public Task HandleGamepadRecordingProgress(string chord, bool connected)
+    {
+        if (!_isRecordingGamepad) return Task.CompletedTask;
+        _gamepadRecordedChord = string.IsNullOrEmpty(chord) ? null : chord;
+        _gamepadConnected = connected;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task HandleGamepadChordRecorded(string chord)
+    {
+        if (!_isRecordingGamepad) return;
+
+        var target = _gamepadRecordTarget;
+        await StopGamepadRecorderJsAsync(); // JS recorder already stopped itself; this releases the reference
+        _isRecordingGamepad = false;
+        _gamepadRecordedChord = null;
+        _gamepadRecordTarget = null;
+
+        await InvokeAsync(() =>
+        {
+            if (target != null)
+            {
+                StudioService.SetButtonGamepadBinding(target, chord);
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void ClearGamepadBinding(VirtualRemoteButton button)
+    {
+        StudioService.SetButtonGamepadBinding(button, null);
     }
 
     private async Task StartKeyRecording()

@@ -626,6 +626,291 @@
             window.telecommandStudio._parsedChords = window.telecommandStudio.parseBoundChordList(keys);
         },
 
+        // ---- Gamepad (controller) bindings ----
+        // Token names must match TelecommandStudioService.GamepadTokenOrder.
+        _gamepadButtonNames: ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Back', 'Start', 'LS', 'RS',
+            'DPadUp', 'DPadDown', 'DPadLeft', 'DPadRight', 'Guide'],
+        _gamepadRecordingActive: false,
+
+        hasConnectedGamepad: function () {
+            const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+            for (const pad of pads) {
+                if (pad && pad.connected) return true;
+            }
+            return false;
+        },
+
+        // Returns the set of controller tokens currently held across all connected controllers.
+        readGamepadTokens: function () {
+            const held = new Set();
+            const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+            const names = window.telecommandStudio._gamepadButtonNames;
+            const STICK_THRESHOLD = 0.6;
+            const TRIGGER_THRESHOLD = 0.5;
+
+            for (const pad of pads) {
+                if (!pad || !pad.connected) continue;
+                const standard = pad.mapping === 'standard';
+
+                for (let i = 0; i < pad.buttons.length; i++) {
+                    const b = pad.buttons[i];
+                    // Analog triggers report "pressed" at a tiny deflection on some browsers; require half travel
+                    const isTrigger = standard && (i === 6 || i === 7);
+                    const down = isTrigger ? b.value > TRIGGER_THRESHOLD : (b.pressed || b.value > TRIGGER_THRESHOLD);
+                    if (!down) continue;
+                    held.add(standard && names[i] ? names[i] : 'Btn' + i);
+                }
+
+                if (standard && pad.axes.length >= 4) {
+                    const [lx, ly, rx, ry] = pad.axes;
+                    if (ly < -STICK_THRESHOLD) held.add('LStickUp');
+                    if (ly > STICK_THRESHOLD) held.add('LStickDown');
+                    if (lx < -STICK_THRESHOLD) held.add('LStickLeft');
+                    if (lx > STICK_THRESHOLD) held.add('LStickRight');
+                    if (ry < -STICK_THRESHOLD) held.add('RStickUp');
+                    if (ry > STICK_THRESHOLD) held.add('RStickDown');
+                    if (rx < -STICK_THRESHOLD) held.add('RStickLeft');
+                    if (rx > STICK_THRESHOLD) held.add('RStickRight');
+                }
+            }
+            return held;
+        },
+
+        _parseGamepadChordList: function (chords) {
+            return (chords || []).map(raw => ({
+                raw: raw,
+                set: new Set(raw.split('+').map(t => t.trim()).filter(t => t.length > 0))
+            })).filter(c => c.set.size > 0);
+        },
+
+        // Polls the Gamepad API and reports bound controller chords to .NET via
+        // HandleBoundGamepadPressed / HandleBoundGamepadReleased (mirrors initKeyBindings' chord logic).
+        initGamepadBindings: function (dotNetHelper, initialBoundChords) {
+            const ts = window.telecommandStudio;
+            let parsedChords = ts._parseGamepadChordList(initialBoundChords);
+
+            let prevHeld = new Set();
+            let activeRaw = null;
+            let pendingChordTimer = null;
+            let pendingChordToFire = null;
+            let suppressUntilReleased = false;
+            let rafId = null;
+            const CHORD_GRACE_MS = 70;
+
+            function sameSet(a, b) {
+                if (a.size !== b.size) return false;
+                for (const t of a) {
+                    if (!b.has(t)) return false;
+                }
+                return true;
+            }
+
+            function findExactMatch(held) {
+                return parsedChords.find(c => sameSet(c.set, held));
+            }
+
+            function isPrefixOfAnyChord(held) {
+                return parsedChords.some(c => {
+                    if (c.set.size <= held.size) return false;
+                    for (const t of held) {
+                        if (!c.set.has(t)) return false;
+                    }
+                    return true;
+                });
+            }
+
+            function clearPending() {
+                if (pendingChordTimer) {
+                    clearTimeout(pendingChordTimer);
+                    pendingChordTimer = null;
+                }
+                pendingChordToFire = null;
+            }
+
+            function releaseCurrentChord() {
+                if (activeRaw) {
+                    try {
+                        dotNetHelper.invokeMethodAsync('HandleBoundGamepadReleased', activeRaw);
+                    } catch (err) {
+                        console.warn('[TelecommandStudio] Error in HandleBoundGamepadReleased:', err);
+                    }
+                    activeRaw = null;
+                }
+            }
+
+            function triggerChord(chord) {
+                if (!chord || activeRaw === chord.raw) return;
+                releaseCurrentChord();
+                try {
+                    dotNetHelper.invokeMethodAsync('HandleBoundGamepadPressed', chord.raw);
+                    activeRaw = chord.raw;
+                } catch (err) {
+                    console.warn('[TelecommandStudio] Error in HandleBoundGamepadPressed:', err);
+                }
+            }
+
+            function onHeldChanged(held, prev) {
+                if (held.size === 0) {
+                    // Quick tap of a prefix button: fire it now rather than dropping it
+                    if (pendingChordToFire) {
+                        const chord = pendingChordToFire;
+                        clearPending();
+                        triggerChord(chord);
+                    }
+                    releaseCurrentChord();
+                    return;
+                }
+
+                const match = findExactMatch(held);
+
+                if (held.size > prev.size) {
+                    // A button was added (possibly with others released in the same frame)
+                    const isPrefix = isPrefixOfAnyChord(held);
+                    if (match && isPrefix) {
+                        // e.g. LB held but LB+A is also bound: wait briefly for the rest of the combo
+                        clearPending();
+                        pendingChordToFire = match;
+                        pendingChordTimer = setTimeout(() => {
+                            const chord = pendingChordToFire;
+                            pendingChordTimer = null;
+                            pendingChordToFire = null;
+                            triggerChord(chord);
+                        }, CHORD_GRACE_MS);
+                    } else if (match) {
+                        clearPending();
+                        triggerChord(match);
+                    }
+                } else {
+                    // Some buttons released while others are still held
+                    clearPending();
+                    if (match) {
+                        triggerChord(match);
+                    } else {
+                        releaseCurrentChord();
+                    }
+                }
+            }
+
+            function resetAndSuppress() {
+                clearPending();
+                releaseCurrentChord();
+                prevHeld = new Set();
+                suppressUntilReleased = true;
+            }
+
+            function poll() {
+                rafId = requestAnimationFrame(poll);
+
+                // While a binding is being recorded, controller input belongs to the recorder
+                if (ts._gamepadRecordingActive) {
+                    resetAndSuppress();
+                    return;
+                }
+
+                const held = ts.readGamepadTokens();
+                if (suppressUntilReleased) {
+                    if (held.size === 0) suppressUntilReleased = false;
+                    return;
+                }
+
+                if (!sameSet(held, prevHeld)) {
+                    onHeldChanged(held, prevHeld);
+                    prevHeld = held;
+                }
+            }
+
+            // rAF stops in hidden tabs, so make sure a held stream doesn't keep running
+            function onVisibilityChange() {
+                if (document.hidden) resetAndSuppress();
+            }
+
+            document.addEventListener('visibilitychange', onVisibilityChange);
+            rafId = requestAnimationFrame(poll);
+
+            return {
+                setBoundChords: function (chords) {
+                    parsedChords = ts._parseGamepadChordList(chords);
+                },
+                dispose: function () {
+                    if (rafId !== null) {
+                        cancelAnimationFrame(rafId);
+                        rafId = null;
+                    }
+                    document.removeEventListener('visibilitychange', onVisibilityChange);
+                    clearPending();
+                    releaseCurrentChord();
+                }
+            };
+        },
+
+        // Records one controller chord: collects every button pressed until all are released, then calls
+        // HandleGamepadChordRecorded(chord). HandleGamepadRecordingProgress(chord, connected) reports live state.
+        startGamepadRecording: function (dotNetHelper) {
+            const ts = window.telecommandStudio;
+            ts._gamepadRecordingActive = true;
+
+            const recorded = [];
+            let waitingForInitialRelease = true;
+            let lastReported = null;
+            let rafId = null;
+            let finished = false;
+
+            function report(connected) {
+                const key = recorded.join('+') + '|' + connected;
+                if (key === lastReported) return;
+                lastReported = key;
+                try {
+                    dotNetHelper.invokeMethodAsync('HandleGamepadRecordingProgress', recorded.join('+'), connected);
+                } catch (err) {
+                    console.warn('[TelecommandStudio] Error in HandleGamepadRecordingProgress:', err);
+                }
+            }
+
+            function finish() {
+                if (finished) return;
+                finished = true;
+                if (rafId !== null) {
+                    cancelAnimationFrame(rafId);
+                    rafId = null;
+                }
+                ts._gamepadRecordingActive = false;
+            }
+
+            function poll() {
+                rafId = requestAnimationFrame(poll);
+                const connected = ts.hasConnectedGamepad();
+                const held = ts.readGamepadTokens();
+
+                // Ignore buttons already down when recording started
+                if (waitingForInitialRelease) {
+                    if (held.size === 0) waitingForInitialRelease = false;
+                    report(connected);
+                    return;
+                }
+
+                for (const t of held) {
+                    if (!recorded.includes(t)) recorded.push(t);
+                }
+                report(connected);
+
+                if (held.size === 0 && recorded.length > 0) {
+                    const chord = recorded.join('+');
+                    finish();
+                    try {
+                        dotNetHelper.invokeMethodAsync('HandleGamepadChordRecorded', chord);
+                    } catch (err) {
+                        console.warn('[TelecommandStudio] Error in HandleGamepadChordRecorded:', err);
+                    }
+                }
+            }
+
+            rafId = requestAnimationFrame(poll);
+
+            return {
+                cancel: finish
+            };
+        },
+
         initDraggableWindow: function (windowEl, headerEl) {
             if (!windowEl || !headerEl) return null;
 

@@ -440,3 +440,14 @@
     border-color: #ef4444 !important;
     color: #fca5a5 !important;
 }
+
+.tc-pad-kbd {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.tc-pad-kbd .bi {
+    font-size: 0.85em;
+    opacity: 0.8;
+}

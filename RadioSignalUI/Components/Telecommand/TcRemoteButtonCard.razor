@@ -57,6 +57,12 @@
                         @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
                     </kbd>
                 }
+                @if (!string.IsNullOrWhiteSpace(Button.GamepadBinding))
+                {
+                    <kbd class="tc-readonly-kbd tc-pad-kbd" title="Controller: @TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)">
+                        <i class="bi bi-controller"></i>@TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)
+                    </kbd>
+                }
                 @if (Button.Mode == TelecommandButtonMode.ClickAndHold)
                 {
                     <span class="tc-card-mode-badge tc-mode-badge-hold" title="Mode: Hold to stream">
@@ -191,6 +197,12 @@ else
                             @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
                         </kbd>
                     }
+                    @if (!string.IsNullOrWhiteSpace(Button.GamepadBinding))
+                    {
+                        <kbd class="tc-transmit-kbd tc-pad-kbd" title="Controller: @TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)">
+                            <i class="bi bi-controller"></i>@TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)
+                        </kbd>
+                    }
                 }
             </button>
         }
@@ -222,6 +234,12 @@ else
                             @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
                         </kbd>
                     }
+                    @if (!string.IsNullOrWhiteSpace(Button.GamepadBinding))
+                    {
+                        <kbd class="tc-transmit-kbd tc-pad-kbd" title="Controller: @TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)">
+                            <i class="bi bi-controller"></i>@TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)
+                        </kbd>
+                    }
                 }
             </button>
         }
@@ -248,6 +266,12 @@ else
                     {
                         <kbd class="tc-transmit-kbd" title="Shortcut key: @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)">
                             @TelecommandStudioService.FormatKeyChordForDisplay(Button.KeyBinding)
+                        </kbd>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(Button.GamepadBinding))
+                    {
+                        <kbd class="tc-transmit-kbd tc-pad-kbd" title="Controller: @TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)">
+                            <i class="bi bi-controller"></i>@TelecommandStudioService.FormatGamepadChordForDisplay(Button.GamepadBinding)
                         </kbd>
                     }
                 }
