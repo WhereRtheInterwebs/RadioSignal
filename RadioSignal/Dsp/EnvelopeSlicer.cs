@@ -82,6 +82,12 @@ namespace RadioSignal.Dsp
     public sealed class EnvelopeSlicer
     {
         /// <summary>
+        /// Point budget for the Full Capture overview traces. High enough (~50 µs per point on a 200 ms window)
+        /// that the analog trace still lines up with the edge-exact digital trace when the user zooms in.
+        /// </summary>
+        public const int FullCaptureChartPoints = 4000;
+
+        /// <summary>
         /// Processes pre-computed decimated envelope power (dB) or complex samples into isolated bursts,
         /// Schmitt-trigger sliced digital pulses, and high-resolution oscilloscope chart traces.
         /// </summary>
@@ -273,7 +279,7 @@ namespace RadioSignal.Dsp
                         0,
                         n - 1,
                         effectiveSampleRateHz,
-                        Math.Min(chartPoints, 800));
+                        FullCaptureChartPoints);
 
                     var burstChart = BuildPeakPreservingChart(
                         smoothedDb.AsSpan(0, n),
@@ -300,7 +306,7 @@ namespace RadioSignal.Dsp
                         effectiveSampleRateHz,
                         lowLevelDb: noiseFloorDb,
                         highLevelDb: Math.Max(highThresholdDb + 2.0, peakPowerDb),
-                        maxPoints: Math.Min(chartPoints, 800));
+                        maxPoints: FullCaptureChartPoints);
 
                     return new SlicerResult
                     {
@@ -482,28 +488,63 @@ namespace RadioSignal.Dsp
             if (minRunSamples <= 1 || states.Length == 0) return;
 
             int effectiveLowMin = Math.Max(minRunSamples, minLowNotchSamples);
-            int runStart = 0;
-            bool current = states[0];
 
-            for (int i = 1; i < states.Length; i++)
+            var runs = new List<(bool High, int Len)>(256);
+            int runStart = 0;
+            for (int i = 1; i <= states.Length; i++)
             {
-                if (states[i] != current)
+                if (i == states.Length || states[i] != states[runStart])
                 {
-                    int runLen = i - runStart;
-                    int minRequired = current ? minRunSamples : effectiveLowMin;
-                    if (runLen < minRequired && runStart > 0)
-                    {
-                        bool replacement = states[runStart - 1];
-                        for (int j = runStart; j < i; j++)
-                            states[j] = replacement;
-                        current = replacement;
-                    }
-                    else
-                    {
-                        runStart = i;
-                        current = states[i];
-                    }
+                    runs.Add((states[runStart], i - runStart));
+                    runStart = i;
                 }
+            }
+
+            // Heal the shortest glitches first, so a 1-sample dropout inside a mark merges back into that mark
+            // before the (now longer) neighbouring runs are judged. A single greedy left-to-right pass is
+            // order-dependent and can leave 1-sample spikes or swallow a real pulse.
+            // The first and last runs are never flipped, since they may be truncated by the buffer edges.
+            int limit = 1;
+            while (true)
+            {
+                var merged = new List<(bool High, int Len)>(runs.Count);
+                bool changed = false;
+                int nextLimit = int.MaxValue;
+
+                for (int i = 0; i < runs.Count; i++)
+                {
+                    var run = runs[i];
+                    bool interior = merged.Count > 0 && i < runs.Count - 1;
+                    int minRequired = run.High ? minRunSamples : effectiveLowMin;
+
+                    if (interior && run.Len < minRequired)
+                    {
+                        if (run.Len <= limit)
+                        {
+                            var prev = merged[^1];
+                            merged[^1] = (prev.High, prev.Len + run.Len + runs[i + 1].Len);
+                            i++;
+                            changed = true;
+                            continue;
+                        }
+                        nextLimit = Math.Min(nextLimit, run.Len);
+                    }
+                    merged.Add(run);
+                }
+
+                runs = merged;
+                if (!changed)
+                {
+                    if (nextLimit == int.MaxValue) break;
+                    limit = nextLimit;
+                }
+            }
+
+            int idx = 0;
+            foreach (var run in runs)
+            {
+                states.Slice(idx, run.Len).Fill(run.High);
+                idx += run.Len;
             }
         }
 

@@ -71,6 +71,45 @@ public class DigitalSlicerTraceTests
         Assert.Equal(pulsesInWindow, CountHighRuns(result.DigitalSlicerTrace, highLevel));
     }
 
+    private static bool[] Runs(params (bool High, int Len)[] runs) =>
+        runs.SelectMany(r => Enumerable.Repeat(r.High, r.Len)).ToArray();
+
+    private static string Describe(bool[] states)
+    {
+        var parts = new System.Collections.Generic.List<string>();
+        int start = 0;
+        for (int i = 1; i <= states.Length; i++)
+        {
+            if (i == states.Length || states[i] != states[start])
+            {
+                parts.Add((states[start] ? "H" : "L") + (i - start));
+                start = i;
+            }
+        }
+        return string.Join(" ", parts);
+    }
+
+    [Theory]
+    // 1-sample dropout inside a mark heals back into that mark instead of eating it
+    [InlineData("L300 H24 L1 H275 L300", "L300 H300 L300")]
+    // Chattering burst shorter than a pulse is removed completely, with no 1-sample spike left behind
+    [InlineData("L300 H3 L2 H3 L2 H3 L300", "L613")]
+    // 1-sample spike inside a gap is removed without stretching the preceding mark
+    [InlineData("L300 H40 L65 H40 L28 H1 L301", "L300 H40 L65 H40 L330")]
+    // Valid pulses and gaps at exactly the thresholds are preserved
+    [InlineData("L300 H40 L65 H40 L300", "L300 H40 L65 H40 L300")]
+    // Short carrier dropout (< notch minimum) is bridged
+    [InlineData("L300 H40 L20 H300", "L300 H360")]
+    public void SuppressGlitches_HealsShortestRunsFirst(string input, string expected)
+    {
+        var runs = input.Split(' ').Select(t => (t[0] == 'H', int.Parse(t[1..]))).ToArray();
+        var states = Runs(runs);
+
+        EnvelopeSlicer.SuppressGlitches(states, minRunSamples: 40, minLowNotchSamples: 65);
+
+        Assert.Equal(expected, Describe(states));
+    }
+
     [Fact]
     public void DigitalTrace_EdgesAreVerticalSteps()
     {

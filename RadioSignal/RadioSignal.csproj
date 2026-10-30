@@ -15,6 +15,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="RadioSignal.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="NetHackrf">
       <HintPath>NetHackrf.dll</HintPath>
     </Reference>
