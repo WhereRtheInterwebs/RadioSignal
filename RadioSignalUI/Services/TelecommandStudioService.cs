@@ -63,6 +63,12 @@ public class TelecommandStudioService
     private string? _lastSavedSnapshot;
 
     /// <summary>
+    /// Set once the studio page has restored the last-opened remote from browser storage for this circuit,
+    /// so returning to the page doesn't replace the in-memory remote again.
+    /// </summary>
+    public bool StartupRemoteRestored { get; set; }
+
+    /// <summary>
     /// Indicates whether the active remote has modifications that have not been written to disk.
     /// </summary>
     public bool HasUnsavedChanges

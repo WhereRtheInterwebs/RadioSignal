@@ -15,7 +15,7 @@
 <NavigationLock ConfirmExternalNavigation="@StudioService.HasUnsavedChanges"
                 OnBeforeInternalNavigation="HandleBeforeInternalNavigation" />
 
-<div class="tc-workbench" @ref="_workbenchRef">
+<div class="tc-workbench" @ref="_workbenchRef" style="@(_isReady ? null : "visibility:hidden")">
     <!-- Topbar Component -->
     <TcTopbar />
 
@@ -72,6 +72,13 @@
 
     private bool _isLogCollapsed = false;
 
+    private const string LastRemoteStorageKey = "radiosignal_tc_last_remote";
+    private string? _lastStoredRemotePath;
+
+    // Hides the workbench until the last-opened remote has been restored, so the
+    // template remote (also used during prerender) never flashes on screen.
+    private bool _isReady;
+
     [Parameter] public string? RemoteName { get; set; }
     private string? _lastLoadedRemoteName;
 
@@ -80,6 +87,8 @@
         if (!string.IsNullOrWhiteSpace(RemoteName) && !string.Equals(RemoteName, _lastLoadedRemoteName, StringComparison.OrdinalIgnoreCase))
         {
             _lastLoadedRemoteName = RemoteName;
+            StudioService.StartupRemoteRestored = true;
+            _isReady = true;
             StudioService.LoadRemoteByName(RemoteName);
             ValidateAndNotifyMissingCaptureFiles();
             await SyncBoundKeysToJsAsync();
@@ -94,7 +103,11 @@
 
         await StudioService.LoadAvailableSignalsAsync();
 
-        ValidateAndNotifyMissingCaptureFiles();
+        if (StudioService.StartupRemoteRestored)
+        {
+            _isReady = true;
+            ValidateAndNotifyMissingCaptureFiles();
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -131,7 +144,53 @@
             {
                 Console.WriteLine($"[TelecommandStudio] Initialization warning: {ex.Message}");
             }
+
+            if (!_isReady)
+            {
+                await RestoreLastRemoteAsync();
+                _isReady = true;
+                StateHasChanged();
+            }
         }
+    }
+
+    private async Task RestoreLastRemoteAsync()
+    {
+        StudioService.StartupRemoteRestored = true;
+        bool loaded = false;
+        try
+        {
+            var path = await JS.InvokeAsync<string?>("localStorage.getItem", LastRemoteStorageKey);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                _lastStoredRemotePath = path;
+                // Loading raises OnActiveRemoteChanged, which validates capture files and syncs key bindings.
+                loaded = StudioService.LoadRemoteFromFile(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TelecommandStudio] Could not restore last remote: {ex.Message}");
+        }
+
+        if (!loaded)
+        {
+            ValidateAndNotifyMissingCaptureFiles();
+        }
+    }
+
+    private async Task StoreLastRemoteAsync()
+    {
+        var path = StudioService.ActiveRemoteFilePath;
+        if (!_isReady || string.IsNullOrWhiteSpace(path) || string.Equals(path, _lastStoredRemotePath, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _lastStoredRemotePath = path;
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.setItem", LastRemoteStorageKey, path);
+        }
+        catch { }
     }
 
     [JSInvokable]
@@ -167,6 +226,7 @@
             await JS.InvokeVoidAsync("telecommandStudio.setUnsavedChanges", StudioService.HasUnsavedChanges);
         }
         catch { }
+        await StoreLastRemoteAsync();
         await InvokeAsync(StateHasChanged);
     }
 
