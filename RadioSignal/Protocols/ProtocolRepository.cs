@@ -22,6 +22,7 @@ namespace RadioSignal.Protocols
         private readonly string _activeJsonPath;
         private readonly string _historyRootDir;
         private readonly string _testsRootDir;
+        private readonly bool _usesDefaultDirectory;
         private readonly object _ioLock = new();
 
         private static readonly JsonSerializerOptions JsonOptions = new()
@@ -39,7 +40,8 @@ namespace RadioSignal.Protocols
 
         public ProtocolRepository(string? customBaseDirectory = null)
         {
-            _baseDirectory = string.IsNullOrWhiteSpace(customBaseDirectory)
+            _usesDefaultDirectory = string.IsNullOrWhiteSpace(customBaseDirectory);
+            _baseDirectory = _usesDefaultDirectory
                 ? ResolveDefaultProtocolsDirectory()
                 : customBaseDirectory;
 
@@ -511,9 +513,10 @@ namespace RadioSignal.Protocols
                 string json = JsonSerializer.Serialize(active, JsonOptions);
                 File.WriteAllText(_activeJsonPath, json);
 
-                // Keep root protocols.json in sync if it exists in the base output directory
+                // Keep root protocols.json in sync if it exists in the base output directory.
+                // Only the default repository owns that file; a custom-directory repository must not touch it.
                 string rootJson = Path.Combine(AppContext.BaseDirectory, "protocols.json");
-                if (File.Exists(rootJson) && !string.Equals(rootJson, _activeJsonPath, StringComparison.OrdinalIgnoreCase))
+                if (_usesDefaultDirectory && File.Exists(rootJson) && !string.Equals(rootJson, _activeJsonPath, StringComparison.OrdinalIgnoreCase))
                 {
                     File.WriteAllText(rootJson, json);
                 }

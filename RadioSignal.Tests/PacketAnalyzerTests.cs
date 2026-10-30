@@ -86,6 +86,10 @@ namespace RadioSignal.Tests
         public void ProtocolRepository_HotColdVersioning_RetentionPruningPinningRollbackAndGoldenValidation()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "RadioSignal_RepoTest_" + Guid.NewGuid().ToString("N")[..8]);
+            // The engine registry is process-global and other tests reload the build output's protocols.json into it,
+            // so use a per-run protocol name: a leftover signature would otherwise be archived as a baseline by
+            // SaveProtocolVersion and shift the version numbers.
+            string protocolName = "TestSensor_" + Guid.NewGuid().ToString("N")[..8];
             try
             {
                 var repo = new ProtocolRepository(tempDir)
@@ -95,7 +99,7 @@ namespace RadioSignal.Tests
 
                 var baseSig = ProtocolDecoderEngine.FindSignature("AcuRite 606TX")! with
                 {
-                    Name = "TestSensor 433",
+                    Name = protocolName,
                     Version = 1,
                     ToleranceRatio = 0.35
                 };
@@ -109,7 +113,7 @@ namespace RadioSignal.Tests
                     repo.SaveProtocolVersion(baseSig with { ToleranceRatio = 0.20 + i * 0.01 }, $"Iter v{i}", pinVersion: false);
                 }
 
-                var history = repo.GetVersionHistory("TestSensor 433");
+                var history = repo.GetVersionHistory(protocolName);
                 // Should keep v1 (pinned) + last 4 unpinned (v5, v6, v7, v8) = 5 total snapshots
                 Assert.Equal(5, history.Count);
                 Assert.Contains(history, h => h.Version == 1 && h.IsPinned);
@@ -117,7 +121,7 @@ namespace RadioSignal.Tests
                 Assert.DoesNotContain(history, h => h.Version == 2);
 
                 // Rollback to v1
-                var rolled = repo.RollbackToVersion("TestSensor 433", 1);
+                var rolled = repo.RollbackToVersion(protocolName, 1);
                 Assert.NotNull(rolled);
                 Assert.Equal(9, rolled!.Version);
                 Assert.Equal(0.35, rolled.Signature.ToleranceRatio, 2);
@@ -151,6 +155,7 @@ namespace RadioSignal.Tests
             }
             finally
             {
+                ProtocolDecoderEngine.RemoveSignature(protocolName);
                 if (Directory.Exists(tempDir))
                     Directory.Delete(tempDir, recursive: true);
             }

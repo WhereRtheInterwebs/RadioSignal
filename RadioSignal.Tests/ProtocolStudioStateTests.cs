@@ -6,12 +6,21 @@ using Xunit;
 
 namespace RadioSignal.Tests;
 
-public class ProtocolStudioStateTests
+public class ProtocolStudioStateTests : IDisposable
 {
+    // Isolated repository directory so these tests never write into the build output's protocols.json.
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "PA_StudioState_" + Guid.NewGuid().ToString("N")[..8]);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempDir))
+            Directory.Delete(_tempDir, recursive: true);
+    }
+
     [Fact]
     public void LoadProtocol_PopulatesFieldsAndTimings()
     {
-        var repo = new ProtocolRepository();
+        var repo = new ProtocolRepository(_tempDir);
         var state = new ProtocolStudioState();
 
         state.LoadProtocolIntoForm("AcuRite 606TX", repo);
@@ -25,7 +34,7 @@ public class ProtocolStudioStateTests
     [Fact]
     public void GetGroupedProtocols_SortsAndGroupsByCategory()
     {
-        var repo = new ProtocolRepository();
+        var repo = new ProtocolRepository(_tempDir);
         var state = new ProtocolStudioState();
 
         var groups = state.GetGroupedProtocols(repo).ToList();
@@ -48,7 +57,7 @@ public class ProtocolStudioStateTests
     [Fact]
     public void AddCandidateRegion_AddsFieldAndSetsDirty()
     {
-        var repo = new ProtocolRepository();
+        var repo = new ProtocolRepository(_tempDir);
         var state = new ProtocolStudioState();
         state.LoadProtocolIntoForm("AcuRite 606TX", repo);
 
@@ -77,7 +86,7 @@ public class ProtocolStudioStateTests
     [Fact]
     public void SwitchingTabs_DoesNotLoseDraftEdits()
     {
-        var repo = new ProtocolRepository();
+        var repo = new ProtocolRepository(_tempDir);
         var state = new ProtocolStudioState();
         state.LoadProtocolIntoForm("AcuRite 606TX", repo);
 
