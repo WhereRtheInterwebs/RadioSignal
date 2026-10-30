@@ -323,7 +323,7 @@ namespace RadioSignal.Dsp
                     0,
                     n - 1,
                     effectiveSampleRateHz,
-                    Math.Min(chartPoints, 800));
+                    EnvelopeSlicer.FullCaptureChartPoints);
 
                 var burstChart = BuildBipolarFrequencyChart(
                     smoothedFreqKHz.AsSpan(0, n),
@@ -353,7 +353,7 @@ namespace RadioSignal.Dsp
                     effectiveSampleRateHz,
                     lowLevelDb: slicerLowKHz,
                     highLevelDb: slicerHighKHz,
-                    maxPoints: Math.Min(chartPoints, 800),
+                    maxPoints: EnvelopeSlicer.FullCaptureChartPoints,
                     carrierGate: carrierGate.AsSpan(0, n),
                     idleLevelDb: 0.0);
 

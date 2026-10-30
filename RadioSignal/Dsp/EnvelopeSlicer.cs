@@ -82,6 +82,12 @@ namespace RadioSignal.Dsp
     public sealed class EnvelopeSlicer
     {
         /// <summary>
+        /// Point budget for the Full Capture overview traces. High enough (~50 µs per point on a 200 ms window)
+        /// that the analog trace still lines up with the edge-exact digital trace when the user zooms in.
+        /// </summary>
+        public const int FullCaptureChartPoints = 4000;
+
+        /// <summary>
         /// Processes pre-computed decimated envelope power (dB) or complex samples into isolated bursts,
         /// Schmitt-trigger sliced digital pulses, and high-resolution oscilloscope chart traces.
         /// </summary>
@@ -273,7 +279,7 @@ namespace RadioSignal.Dsp
                         0,
                         n - 1,
                         effectiveSampleRateHz,
-                        Math.Min(chartPoints, 800));
+                        FullCaptureChartPoints);
 
                     var burstChart = BuildPeakPreservingChart(
                         smoothedDb.AsSpan(0, n),
@@ -300,7 +306,7 @@ namespace RadioSignal.Dsp
                         effectiveSampleRateHz,
                         lowLevelDb: noiseFloorDb,
                         highLevelDb: Math.Max(highThresholdDb + 2.0, peakPowerDb),
-                        maxPoints: Math.Min(chartPoints, 800));
+                        maxPoints: FullCaptureChartPoints);
 
                     return new SlicerResult
                     {
@@ -482,28 +488,63 @@ namespace RadioSignal.Dsp
             if (minRunSamples <= 1 || states.Length == 0) return;
 
             int effectiveLowMin = Math.Max(minRunSamples, minLowNotchSamples);
-            int runStart = 0;
-            bool current = states[0];
 
-            for (int i = 1; i < states.Length; i++)
+            var runs = new List<(bool High, int Len)>(256);
+            int runStart = 0;
+            for (int i = 1; i <= states.Length; i++)
             {
-                if (states[i] != current)
+                if (i == states.Length || states[i] != states[runStart])
                 {
-                    int runLen = i - runStart;
-                    int minRequired = current ? minRunSamples : effectiveLowMin;
-                    if (runLen < minRequired && runStart > 0)
-                    {
-                        bool replacement = states[runStart - 1];
-                        for (int j = runStart; j < i; j++)
-                            states[j] = replacement;
-                        current = replacement;
-                    }
-                    else
-                    {
-                        runStart = i;
-                        current = states[i];
-                    }
+                    runs.Add((states[runStart], i - runStart));
+                    runStart = i;
                 }
+            }
+
+            // Heal the shortest glitches first, so a 1-sample dropout inside a mark merges back into that mark
+            // before the (now longer) neighbouring runs are judged. A single greedy left-to-right pass is
+            // order-dependent and can leave 1-sample spikes or swallow a real pulse.
+            // The first and last runs are never flipped, since they may be truncated by the buffer edges.
+            int limit = 1;
+            while (true)
+            {
+                var merged = new List<(bool High, int Len)>(runs.Count);
+                bool changed = false;
+                int nextLimit = int.MaxValue;
+
+                for (int i = 0; i < runs.Count; i++)
+                {
+                    var run = runs[i];
+                    bool interior = merged.Count > 0 && i < runs.Count - 1;
+                    int minRequired = run.High ? minRunSamples : effectiveLowMin;
+
+                    if (interior && run.Len < minRequired)
+                    {
+                        if (run.Len <= limit)
+                        {
+                            var prev = merged[^1];
+                            merged[^1] = (prev.High, prev.Len + run.Len + runs[i + 1].Len);
+                            i++;
+                            changed = true;
+                            continue;
+                        }
+                        nextLimit = Math.Min(nextLimit, run.Len);
+                    }
+                    merged.Add(run);
+                }
+
+                runs = merged;
+                if (!changed)
+                {
+                    if (nextLimit == int.MaxValue) break;
+                    limit = nextLimit;
+                }
+            }
+
+            int idx = 0;
+            foreach (var run in runs)
+            {
+                states.Slice(idx, run.Len).Fill(run.High);
+                idx += run.Len;
             }
         }
 
@@ -606,13 +647,20 @@ namespace RadioSignal.Dsp
             int spanLen = endIdx - startIdx + 1;
             if (spanLen <= 0) return Array.Empty<ChartData>();
 
+            double msPerSample = 1000.0 / sampleRateHz;
+            bool hasGate = !carrierGate.IsEmpty;
+
+            // Edge-exact trace: emit a vertical step at every true transition so long windows (e.g. 200 ms Full view)
+            // never merge short gaps into neighbouring pulses the way fixed-width OR buckets do.
+            var edgeChart = TryBuildEdgeExactTrace(states, startIdx, endIdx, msPerSample, lowLevelDb, highLevelDb, carrierGate, idleLevelDb);
+            if (edgeChart != null)
+                return edgeChart;
+
             int bucketSize = Math.Max(1, spanLen / maxPoints);
             int outCount = spanLen / bucketSize;
             if (outCount == 0) outCount = 1;
 
             var chart = new ChartData[outCount];
-            double msPerSample = 1000.0 / sampleRateHz;
-            bool hasGate = !carrierGate.IsEmpty;
 
             for (int i = 0; i < outCount; i++)
             {
@@ -661,6 +709,49 @@ namespace RadioSignal.Dsp
             }
 
             return chart;
+        }
+
+        // Upper bound on chart points for the edge-exact trace; denser (noise-chatter) traces fall back to bucketing.
+        internal const int MaxEdgeTracePoints = 40_000;
+
+        private static ChartData[]? TryBuildEdgeExactTrace(
+            ReadOnlySpan<bool> states,
+            int startIdx,
+            int endIdx,
+            double msPerSample,
+            double lowLevelDb,
+            double highLevelDb,
+            ReadOnlySpan<bool> carrierGate,
+            double idleLevelDb)
+        {
+            bool hasGate = !carrierGate.IsEmpty;
+            double low = Math.Round(lowLevelDb, 2);
+            double high = Math.Round(highLevelDb, 2);
+            double idle = Math.Round(idleLevelDb, 2);
+
+            double LevelAt(int i, ReadOnlySpan<bool> s, ReadOnlySpan<bool> g) =>
+                hasGate && !g[i] ? idle : (s[i] ? high : low);
+
+            var points = new List<ChartData>(256);
+            double level = LevelAt(startIdx, states, carrierGate);
+            points.Add(new ChartData { x = Math.Round(startIdx * msPerSample, 3), y = level });
+
+            for (int i = startIdx + 1; i <= endIdx; i++)
+            {
+                double next = LevelAt(i, states, carrierGate);
+                if (next == level) continue;
+
+                double x = Math.Round(i * msPerSample, 3);
+                points.Add(new ChartData { x = x, y = level });
+                points.Add(new ChartData { x = x, y = next });
+                level = next;
+
+                if (points.Count > MaxEdgeTracePoints)
+                    return null;
+            }
+
+            points.Add(new ChartData { x = Math.Round((endIdx + 1) * msPerSample, 3), y = level });
+            return points.ToArray();
         }
     }
 }
