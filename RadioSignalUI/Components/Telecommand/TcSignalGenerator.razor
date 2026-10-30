@@ -82,8 +82,9 @@
                         </select>
                     </div>
                     <div class="col-4">
-                        <label class="tc-gen-label">FSK Dev</label>
-                        <div class="tc-input-box font-monospace @(!_isFsk ? "tc-input-disabled" : "")">
+                        <label class="tc-gen-label" title="@FskDevTooltip">FSK Dev</label>
+                        <div class="tc-input-box font-monospace @(!_isFsk ? "tc-input-disabled" : "")"
+                             title="@FskDevTooltip">
                             <input type="number" step="1" min="1" max="500"
                                    class="tc-bare-input"
                                    disabled="@(!_isFsk)"
@@ -532,6 +533,9 @@
     private int[]? _lastInspectedTimings = null;
     private bool _showFullCaptureOverview = false;
     private bool _showBitAnnotations = true;
+
+    private string FskDevTooltip =>
+        $"FSK deviation: the ± offset from the center frequency, not the total width. Mark (1) sits at +{_fskDeviationKHz:0.#} kHz and Space (0) at -{_fskDeviationKHz:0.#} kHz, so the total shift between tones is {_fskDeviationKHz * 2:0.#} kHz.";
 
     private string CodePlaceholder =>
         SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedPresetId);
