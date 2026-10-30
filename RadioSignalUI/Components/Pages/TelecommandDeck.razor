@@ -224,6 +224,7 @@
     private bool _isFullscreen = false;
 
     private IJSObjectReference? _keyBindingsJs;
+    private bool _keyBindingsInitStarted;
     private DotNetObjectReference<TelecommandDeck>? _dotNetHelper;
 
     private bool _isEmbedMode = false;
@@ -286,7 +287,9 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender && _currentRemoteFound)
+        // The page instance is reused when navigating from the remote chooser to a remote,
+        // so key bindings must be wired up on any render once a remote is loaded, not just the first.
+        if (_currentRemoteFound && !_keyBindingsInitStarted)
         {
             await InitKeyBindingsJsAsync();
         }
@@ -294,6 +297,7 @@
 
     private async Task InitKeyBindingsJsAsync()
     {
+        _keyBindingsInitStarted = true;
         try
         {
             _dotNetHelper?.Dispose();
@@ -352,8 +356,11 @@
         return string.Equals(info.Name, StudioService.ActiveRemote?.Name, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void OnRemoteSelected(ChangeEventArgs e)
+    private async Task OnRemoteSelected(ChangeEventArgs e)
     {
+        // Release focus from the <select>, otherwise the key handler ignores hotkeys.
+        try { await JS.InvokeVoidAsync("document.activeElement.blur"); } catch { }
+
         string? selectedVal = e.Value?.ToString();
         if (string.Equals(selectedVal, "__chooser__", StringComparison.OrdinalIgnoreCase))
         {
