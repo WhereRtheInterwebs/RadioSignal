@@ -451,9 +451,11 @@ namespace RadioSignal
             int samplesPerFrame = 1_000_000,
             bool enableAmp = false)
         {
+            bool lockTaken = false;
             try
             {
                 await TxRxLock.WaitAsync(cancellationToken);
+                lockTaken = true;
 
                 int byteLen = samplesPerFrame * 2;
                 if (RawBuffer.Length != byteLen)
@@ -667,7 +669,7 @@ namespace RadioSignal
                     try { device.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
-                TxRxLock.Release();
+                if (lockTaken) TxRxLock.Release();
             }
         }
 
@@ -941,17 +943,19 @@ namespace RadioSignal
             double? defaultFrequencyMHz = null,
             bool enableAmp = false,
             Action<int, TxSequenceStep>? onStepStarting = null,
-            CancellationToken cancellationToken = default) =>
+            CancellationToken cancellationToken = default,
+            bool loopUntilCancelled = false) =>
             TransmitSequenceInternal(
                 steps as IReadOnlyList<TxSequenceStep> ?? (steps != null ? steps.ToList() : Array.Empty<TxSequenceStep>()),
-                defaultFrequencyMHz, enableAmp, onStepStarting, cancellationToken);
+                defaultFrequencyMHz, enableAmp, onStepStarting, cancellationToken, loopUntilCancelled);
 
         private async Task<RadioPipeline> TransmitSequenceInternal(
             IReadOnlyList<TxSequenceStep> steps,
             double? defaultFrequencyMHz = null,
             bool enableAmp = false,
             Action<int, TxSequenceStep>? onStepStarting = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            bool loopUntilCancelled = false)
         {
             if (steps == null || steps.Count == 0)
                 return this;
@@ -967,135 +971,338 @@ namespace RadioSignal
             if (device == null && !TryConnectHardware())
             {
                 Console.WriteLine("HackRF not connected — routing transmitted sequence into DSO capture buffer for inspection.");
-                for (int i = 0; i < validSteps.Count; i++)
+                do
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var step = validSteps[i];
-                    onStepStarting?.Invoke(i, step);
-                    if (step.StepType == TxSequenceStepType.Signal && step.TimingsUs != null)
+                    for (int i = 0; i < validSteps.Count; i++)
                     {
-                        int safeRepeats = Math.Clamp(step.Repeats, 1, 500);
-                        string lbl = !string.IsNullOrWhiteSpace(step.Label) ? step.Label : $"Step {i + 1}";
-                        InjectSyntheticBurst(
-                            step.TimingsUs,
-                            step.IsFsk ? (step.InvertFsk ? $"Loopback 2-FSK TX (Inv - {lbl})" : $"Loopback 2-FSK TX ({lbl})") : $"Loopback TX ({lbl})",
-                            isFsk: step.IsFsk,
-                            fskDeviationKHz: step.FskDeviationKHz,
-                            invertFsk: step.InvertFsk,
-                            repeats: Math.Min(safeRepeats, 5));
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var step = validSteps[i];
+                        onStepStarting?.Invoke(i, step);
+                        if (step.StepType == TxSequenceStepType.Signal && step.TimingsUs != null)
+                        {
+                            int safeRepeats = Math.Clamp(step.Repeats, 1, 500);
+                            string lbl = !string.IsNullOrWhiteSpace(step.Label) ? step.Label : $"Step {i + 1}";
+                            InjectSyntheticBurst(
+                                step.TimingsUs,
+                                step.IsFsk ? (step.InvertFsk ? $"Loopback 2-FSK TX (Inv - {lbl})" : $"Loopback 2-FSK TX ({lbl})") : $"Loopback TX ({lbl})",
+                                isFsk: step.IsFsk,
+                                fskDeviationKHz: step.FskDeviationKHz,
+                                invertFsk: step.InvertFsk,
+                                repeats: Math.Min(safeRepeats, 5));
+                        }
+                        else if (step.StepType == TxSequenceStepType.Delay && step.DelayMs > 0)
+                        {
+                            await Task.Delay(step.DelayMs, cancellationToken);
+                        }
                     }
-                    else if (step.StepType == TxSequenceStepType.Delay && step.DelayMs > 0)
+
+                    if (loopUntilCancelled)
                     {
-                        await Task.Delay(step.DelayMs, cancellationToken);
+                        await Task.Delay(100, cancellationToken);
                     }
                 }
+                while (loopUntilCancelled);
                 return this;
             }
 
+            bool lockTaken = false;
             try
             {
                 await TxRxLock.WaitAsync(cancellationToken);
+                lockTaken = true;
 
                 double targetFreq = validSteps.FirstOrDefault(s => s.StepType == TxSequenceStepType.Signal && s.FrequencyMHz.HasValue)?.FrequencyMHz
                     ?? defaultFrequencyMHz
                     ?? CenterFrequencyMHz;
 
-                CenterFrequencyMHz = targetFreq;
-                SampleRateMHz = 8;
-                FilterBandwidthMHz = 1.75;
-                AMPEnable = enableAmp;
+                if (Math.Abs(CenterFrequencyMHz - targetFreq) > 0.0005) CenterFrequencyMHz = targetFreq;
+                if (Math.Abs(SampleRateMHz - 8) > 1e-9) SampleRateMHz = 8;
+                if (Math.Abs(FilterBandwidthMHz - 1.75) > 1e-9) FilterBandwidthMHz = 1.75;
+                if (AMPEnable != enableAmp) AMPEnable = enableAmp;
 
                 var sampleRate = SampleRateMHz * 1_000_000.0;
+
+                // Pre-generate all signal step buffers BEFORE starting TX stream.
+                // Doing expensive trigonometric FSK / OOK generation while HackRF is actively streaming
+                // starves the native USB transfer thread and causes immediate buffer underrun.
+                var prebuiltSteps = new (byte[]? Buffer, double BurstMs, int SafeRepeats)[validSteps.Count];
+                for (int i = 0; i < validSteps.Count; i++)
+                {
+                    var s = validSteps[i];
+                    if (s.StepType == TxSequenceStepType.Signal && s.TimingsUs != null && s.TimingsUs.Length > 0)
+                    {
+                        byte[] buf = GenerateTxBuffer(
+                            s.TimingsUs,
+                            sampleRate,
+                            s.IsFsk,
+                            s.FskDeviationKHz,
+                            s.InterBurstGapMs,
+                            out long totalDurationUs,
+                            invertFsk: s.InvertFsk);
+                        prebuiltSteps[i] = (buf, totalDurationUs / 1000.0, Math.Clamp(s.Repeats, 1, 500));
+                    }
+                }
 
                 await WaitFinishStreaming();
                 await Task.Delay(30, cancellationToken);
 
                 using var txStream = device!.StartTX();
-                Console.WriteLine($"[TX Hardware] Transmitting continuous sequence ({validSteps.Count} steps) @ {CenterFrequencyMHz:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")}");
+                Console.WriteLine($"[TX Hardware] Transmitting {(loopUntilCancelled ? "continuous loop" : "sequence")} ({validSteps.Count} steps) @ {CenterFrequencyMHz:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")}");
 
-                byte[] silenceChunk = new byte[65536];
-                int silenceBytes = (int)(0.150 * sampleRate) * 2;
-                if (silenceBytes % 2 != 0) silenceBytes++;
-                byte[] silenceBuffer = GetTxSilenceBuffer(silenceBytes);
+                const int PrimeBytes = 3 * 1024 * 1024;    // 3 MB initial prime (~196 ms @ 8 MSPS)
+                const int HighWaterBytes = 4 * 1024 * 1024; // 4 MB maximum ring depth
+                const int ChunkSize = 256 * 1024;
 
-                var sw = Stopwatch.StartNew();
-                double cumulativeAirTimeMs = 0;
+                // Cancellation stops feeding new signal but never aborts the stream: returns false so the
+                // caller can fall through to the graceful drain below instead of throwing past it.
+                bool SafeStreamWrite(byte[] buffer, int offset, int count)
+                {
+                    int sent = 0;
+                    while (sent < count)
+                    {
+                        if (cancellationToken.IsCancellationRequested) return false;
+                        while (txStream.Length > HighWaterBytes)
+                        {
+                            Thread.Sleep(4);
+                            if (cancellationToken.IsCancellationRequested) return false;
+                        }
+                        int toWrite = Math.Min(ChunkSize, count - sent);
+                        txStream.Write(buffer, offset + sent, toWrite);
+                        sent += toWrite;
+                    }
+                    return true;
+                }
 
+                bool SafeStreamWriteSilence(long bytes)
+                {
+                    if (bytes % 2 != 0) bytes++;
+                    byte[] zeroChunk = new byte[65536];
+                    long remaining = bytes;
+                    while (remaining > 0)
+                    {
+                        int toWrite = (int)Math.Min(remaining, zeroChunk.Length);
+                        if (!SafeStreamWrite(zeroChunk, 0, toWrite)) return false;
+                        remaining -= toWrite;
+                    }
+                    return true;
+                }
+
+                // Appends a silence cushion and waits for the ring to empty, so the radio is radiating zeros.
+                // Never cancellable: stopping or retuning with signal still queued is what we are avoiding.
+                async Task DrainToSilenceAsync()
+                {
+                    byte[] zeros = new byte[256 * 1024];
+                    try
+                    {
+                        // 1 MB of zeros covers the USB transfers libhackrf keeps in flight
+                        for (int z = 0; z < 4; z++)
+                            txStream.Write(zeros, 0, zeros.Length);
+
+                        var drainSw = Stopwatch.StartNew();
+                        while (txStream.Length > 0 && drainSw.ElapsedMilliseconds < 1000)
+                            await Task.Delay(5, CancellationToken.None);
+                    }
+                    catch { }
+                }
+
+                // Carrier frequency per step; delays inherit the frequency of the signal before them
+                var stepFreqs = new double[validSteps.Count];
+                double runningFreq = targetFreq;
                 for (int i = 0; i < validSteps.Count; i++)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var step = validSteps[i];
-
-                    if (step.StepType == TxSequenceStepType.Signal && step.FrequencyMHz.HasValue && Math.Abs(step.FrequencyMHz.Value - CenterFrequencyMHz) > 0.001)
-                    {
-                        CenterFrequencyMHz = step.FrequencyMHz.Value;
-                    }
-
-                    onStepStarting?.Invoke(i, step);
-
-                    double stepAirTimeMs = 0;
-
-                    if (step.StepType == TxSequenceStepType.Signal && step.TimingsUs != null)
-                    {
-                        int safeRepeats = Math.Clamp(step.Repeats, 1, 500);
-                        byte[] txBuffer = GenerateTxBuffer(
-                            step.TimingsUs,
-                            sampleRate,
-                            step.IsFsk,
-                            step.FskDeviationKHz,
-                            step.InterBurstGapMs,
-                            out long totalDurationUs,
-                            invertFsk: step.InvertFsk);
-
-                        double burstDurationMs = totalDurationUs / 1000.0;
-                        stepAirTimeMs = burstDurationMs * safeRepeats;
-
-                        for (int r = 0; r < safeRepeats; r++)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            txStream.Write(txBuffer, 0, txBuffer.Length);
-                        }
-                    }
-                    else if (step.StepType == TxSequenceStepType.Delay && step.DelayMs > 0)
-                    {
-                        stepAirTimeMs = step.DelayMs;
-                        long delayBytes = (long)(step.DelayMs / 1000.0 * sampleRate) * 2;
-                        if (delayBytes % 2 != 0) delayBytes++;
-
-                        long remaining = delayBytes;
-                        while (remaining > 0)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            int toWrite = (int)Math.Min(remaining, silenceChunk.Length);
-                            txStream.Write(silenceChunk, 0, toWrite);
-                            remaining -= toWrite;
-                        }
-                    }
-
-                    cumulativeAirTimeMs += stepAirTimeMs;
-
-                    // Pace progress updates while keeping a 50 ms pipeline cushion in the HackRF ring buffer
-                    if (i < validSteps.Count - 1)
-                    {
-                        int elapsedMs = (int)sw.ElapsedMilliseconds;
-                        int timeToWaitMs = (int)(cumulativeAirTimeMs - elapsedMs) - 50;
-                        if (timeToWaitMs > 0)
-                        {
-                            await Task.Delay(timeToWaitMs, cancellationToken);
-                        }
-                    }
+                    var s = validSteps[i];
+                    if (s.StepType == TxSequenceStepType.Signal && s.FrequencyMHz.HasValue)
+                        runningFreq = s.FrequencyMHz.Value;
+                    stepFreqs[i] = runningFreq;
                 }
+                bool multiFrequency = stepFreqs.Any(f => Math.Abs(f - targetFreq) > 0.001);
 
-                // Append trailing silence cushion so HackRF is streaming zeros when stopped
-                txStream.Write(silenceBuffer, 0, silenceBytes);
+                byte[] primeStaging = new byte[PrimeBytes];
+                int primeStaged = 0;
 
-                int finalWaitMs = (int)Math.Ceiling(cumulativeAirTimeMs - sw.ElapsedMilliseconds) + 25;
-                if (finalWaitMs > 0)
+                if (multiFrequency)
                 {
-                    await Task.Delay(finalWaitMs, cancellationToken);
+                    // Samples sit in the ring ~200 ms ahead of the air, so retuning on the fly would move
+                    // queued bursts onto the wrong carrier. Drain each frequency segment to silence first.
+                    // A 1 MB silence lead-in starts the stream with headroom, like the prime buffer does.
+                    txStream.Write(new byte[1024 * 1024], 0, 1024 * 1024);
+
+                    do
+                    {
+                        for (int stepIdx = 0; stepIdx < validSteps.Count && !cancellationToken.IsCancellationRequested; stepIdx++)
+                        {
+                            var s = validSteps[stepIdx];
+                            if (Math.Abs(stepFreqs[stepIdx] - CenterFrequencyMHz) > 0.001)
+                            {
+                                await DrainToSilenceAsync();
+                                if (cancellationToken.IsCancellationRequested) break;
+                                CenterFrequencyMHz = stepFreqs[stepIdx];
+                            }
+
+                            onStepStarting?.Invoke(stepIdx, s);
+
+                            if (s.StepType == TxSequenceStepType.Signal && prebuiltSteps[stepIdx].Buffer != null)
+                            {
+                                var (buf, _, safeRepeats) = prebuiltSteps[stepIdx];
+                                for (int r = 0; r < safeRepeats; r++)
+                                {
+                                    if (!SafeStreamWrite(buf!, 0, buf!.Length)) break;
+                                }
+                            }
+                            else if (s.StepType == TxSequenceStepType.Delay && s.DelayMs > 0)
+                            {
+                                long delayBytes = (long)(s.DelayMs / 1000.0 * sampleRate) * 2;
+                                SafeStreamWriteSilence(delayBytes);
+                            }
+                        }
+                    }
+                    while (loopUntilCancelled && !cancellationToken.IsCancellationRequested);
+                }
+                else if (loopUntilCancelled)
+                {
+                    // For continuous streaming, pre-fill primeStaging by repeating the sequence
+                    int fillStep = 0;
+                    while (primeStaged < PrimeBytes)
+                    {
+                        var s = validSteps[fillStep];
+                        if (s.StepType == TxSequenceStepType.Signal && prebuiltSteps[fillStep].Buffer != null)
+                        {
+                            var (buf, _, safeRepeats) = prebuiltSteps[fillStep];
+                            for (int r = 0; r < safeRepeats && primeStaged < PrimeBytes; r++)
+                            {
+                                int take = Math.Min(buf!.Length, PrimeBytes - primeStaged);
+                                Buffer.BlockCopy(buf, 0, primeStaging, primeStaged, take);
+                                primeStaged += take;
+                            }
+                        }
+                        else if (s.StepType == TxSequenceStepType.Delay && s.DelayMs > 0)
+                        {
+                            long delayBytes = (long)(s.DelayMs / 1000.0 * sampleRate) * 2;
+                            int take = (int)Math.Min(delayBytes, PrimeBytes - primeStaged);
+                            primeStaged += take;
+                        }
+                        fillStep = (fillStep + 1) % validSteps.Count;
+                    }
+
+                    // First write starts TX stream safely with 3 MB primed
+                    txStream.Write(primeStaging, 0, PrimeBytes);
+                    onStepStarting?.Invoke(0, validSteps[0]);
+
+                    int currentStepIdx = 0;
+                    while (!cancellationToken.IsCancellationRequested)
+                    {
+                        // Keep ring buffer depth filled between 2.5 MB and 4.0 MB
+                        while (txStream.Length < 3 * 1024 * 1024 && !cancellationToken.IsCancellationRequested)
+                        {
+                            var step = validSteps[currentStepIdx];
+                            onStepStarting?.Invoke(currentStepIdx, step);
+
+                            if (step.StepType == TxSequenceStepType.Signal && prebuiltSteps[currentStepIdx].Buffer != null)
+                            {
+                                var (txBuf, _, safeRepeats) = prebuiltSteps[currentStepIdx];
+                                for (int r = 0; r < safeRepeats; r++)
+                                {
+                                    if (!SafeStreamWrite(txBuf!, 0, txBuf!.Length)) break;
+                                }
+                            }
+                            else if (step.StepType == TxSequenceStepType.Delay && step.DelayMs > 0)
+                            {
+                                long delayBytes = (long)(step.DelayMs / 1000.0 * sampleRate) * 2;
+                                SafeStreamWriteSilence(delayBytes);
+                            }
+
+                            currentStepIdx = (currentStepIdx + 1) % validSteps.Count;
+                        }
+
+                        // Not cancellable: the loop condition observes the release within 10 ms
+                        await Task.Delay(10, CancellationToken.None);
+                    }
+                }
+                else
+                {
+                    // Non-continuous burst sequence
+                    double totalAirTimeMs = 0;
+                    int stepIdx = 0;
+                    for (; stepIdx < validSteps.Count; stepIdx++)
+                    {
+                        var s = validSteps[stepIdx];
+                        if (s.StepType == TxSequenceStepType.Signal && prebuiltSteps[stepIdx].Buffer != null)
+                        {
+                            var (buf, burstMs, safeRepeats) = prebuiltSteps[stepIdx];
+                            long neededBytes = (long)buf!.Length * safeRepeats;
+                            if (primeStaged + neededBytes <= PrimeBytes)
+                            {
+                                for (int r = 0; r < safeRepeats; r++)
+                                {
+                                    Buffer.BlockCopy(buf, 0, primeStaging, primeStaged, buf.Length);
+                                    primeStaged += buf.Length;
+                                }
+                                totalAirTimeMs += burstMs * safeRepeats;
+                                onStepStarting?.Invoke(stepIdx, s);
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                        else if (s.StepType == TxSequenceStepType.Delay && s.DelayMs > 0)
+                        {
+                            long delayBytes = (long)(s.DelayMs / 1000.0 * sampleRate) * 2;
+                            if (primeStaged + delayBytes <= PrimeBytes)
+                            {
+                                primeStaged += (int)delayBytes;
+                                totalAirTimeMs += s.DelayMs;
+                                onStepStarting?.Invoke(stepIdx, s);
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                    }
+
+                    // First write starts TX with full prime buffer (3 MB).
+                    // Unused space is zero-filled silence cushion.
+                    txStream.Write(primeStaging, 0, PrimeBytes);
+
+                    // If there are remaining steps beyond the initial prime buffer, stream them
+                    for (; stepIdx < validSteps.Count; stepIdx++)
+                    {
+                        if (cancellationToken.IsCancellationRequested) break;
+                        var s = validSteps[stepIdx];
+                        onStepStarting?.Invoke(stepIdx, s);
+
+                        if (s.StepType == TxSequenceStepType.Signal && prebuiltSteps[stepIdx].Buffer != null)
+                        {
+                            var (buf, burstMs, safeRepeats) = prebuiltSteps[stepIdx];
+                            for (int r = 0; r < safeRepeats; r++)
+                            {
+                                if (!SafeStreamWrite(buf!, 0, buf!.Length)) break;
+                            }
+                            totalAirTimeMs += burstMs * safeRepeats;
+                        }
+                        else if (s.StepType == TxSequenceStepType.Delay && s.DelayMs > 0)
+                        {
+                            long delayBytes = (long)(s.DelayMs / 1000.0 * sampleRate) * 2;
+                            SafeStreamWriteSilence(delayBytes);
+                            totalAirTimeMs += s.DelayMs;
+                        }
+                    }
+
+                    // Wait for all actual signal air time to physically radiate over the air
+                    int waitMs = (int)Math.Ceiling(totalAirTimeMs) + 30;
+                    try { await Task.Delay(waitMs, cancellationToken); }
+                    catch (OperationCanceledException) { }
                 }
 
-                Console.WriteLine($"Continuous transmission complete ({validSteps.Count} steps radiated over {sw.ElapsedMilliseconds} ms).");
+                // Graceful stop, on completion and on cancellation alike: append a silence cushion and
+                // let the ring drain before disposing. Calling hackrf_stop_tx with signal still queued
+                // leaves old libhackrf unable to restart TX ("HackRF is not streaming data!").
+                await DrainToSilenceAsync();
+
+                await Task.Delay(40, CancellationToken.None);
+                cancellationToken.ThrowIfCancellationRequested();
+                Console.WriteLine($"Transmission complete ({validSteps.Count} steps).");
             }
             catch (OperationCanceledException)
             {
@@ -1125,7 +1332,7 @@ namespace RadioSignal
                 {
                     try { device.AMPEnable = false; } catch { }
                 }
-                TxRxLock.Release();
+                if (lockTaken) TxRxLock.Release();
             }
 
             return this;
@@ -1189,9 +1396,11 @@ namespace RadioSignal
             if (device == null && !TryConnectHardware())
                 yield break;
 
+            bool lockTaken = false;
             try
             {
                 await TxRxLock.WaitAsync(cancellationToken);
+                lockTaken = true;
 
                 long bufferSize = buffer_size * 2;
                 RawBuffer = new byte[bufferSize];
@@ -1248,7 +1457,7 @@ namespace RadioSignal
                     try { device.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
-                TxRxLock.Release();
+                if (lockTaken) TxRxLock.Release();
             }
         }
 
@@ -1306,13 +1515,14 @@ namespace RadioSignal
                 using var cts = new CancellationTokenSource(1500);
                 while (device != null && device.IsStreaming)
                 {
-                    await Task.Delay(50, cts.Token);
+                    await Task.Delay(25, cts.Token);
                 }
             }
             catch
             {
                 // Timeout or device disconnected while waiting for stream stop
             }
+            await Task.Delay(50); // Allow libusb native transfer structures to fully settle
         }
 
         public void Dispose()
