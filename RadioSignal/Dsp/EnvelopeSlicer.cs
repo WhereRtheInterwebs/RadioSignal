@@ -606,13 +606,20 @@ namespace RadioSignal.Dsp
             int spanLen = endIdx - startIdx + 1;
             if (spanLen <= 0) return Array.Empty<ChartData>();
 
+            double msPerSample = 1000.0 / sampleRateHz;
+            bool hasGate = !carrierGate.IsEmpty;
+
+            // Edge-exact trace: emit a vertical step at every true transition so long windows (e.g. 200 ms Full view)
+            // never merge short gaps into neighbouring pulses the way fixed-width OR buckets do.
+            var edgeChart = TryBuildEdgeExactTrace(states, startIdx, endIdx, msPerSample, lowLevelDb, highLevelDb, carrierGate, idleLevelDb);
+            if (edgeChart != null)
+                return edgeChart;
+
             int bucketSize = Math.Max(1, spanLen / maxPoints);
             int outCount = spanLen / bucketSize;
             if (outCount == 0) outCount = 1;
 
             var chart = new ChartData[outCount];
-            double msPerSample = 1000.0 / sampleRateHz;
-            bool hasGate = !carrierGate.IsEmpty;
 
             for (int i = 0; i < outCount; i++)
             {
@@ -661,6 +668,49 @@ namespace RadioSignal.Dsp
             }
 
             return chart;
+        }
+
+        // Upper bound on chart points for the edge-exact trace; denser (noise-chatter) traces fall back to bucketing.
+        internal const int MaxEdgeTracePoints = 40_000;
+
+        private static ChartData[]? TryBuildEdgeExactTrace(
+            ReadOnlySpan<bool> states,
+            int startIdx,
+            int endIdx,
+            double msPerSample,
+            double lowLevelDb,
+            double highLevelDb,
+            ReadOnlySpan<bool> carrierGate,
+            double idleLevelDb)
+        {
+            bool hasGate = !carrierGate.IsEmpty;
+            double low = Math.Round(lowLevelDb, 2);
+            double high = Math.Round(highLevelDb, 2);
+            double idle = Math.Round(idleLevelDb, 2);
+
+            double LevelAt(int i, ReadOnlySpan<bool> s, ReadOnlySpan<bool> g) =>
+                hasGate && !g[i] ? idle : (s[i] ? high : low);
+
+            var points = new List<ChartData>(256);
+            double level = LevelAt(startIdx, states, carrierGate);
+            points.Add(new ChartData { x = Math.Round(startIdx * msPerSample, 3), y = level });
+
+            for (int i = startIdx + 1; i <= endIdx; i++)
+            {
+                double next = LevelAt(i, states, carrierGate);
+                if (next == level) continue;
+
+                double x = Math.Round(i * msPerSample, 3);
+                points.Add(new ChartData { x = x, y = level });
+                points.Add(new ChartData { x = x, y = next });
+                level = next;
+
+                if (points.Count > MaxEdgeTracePoints)
+                    return null;
+            }
+
+            points.Add(new ChartData { x = Math.Round((endIdx + 1) * msPerSample, 3), y = level });
+            return points.ToArray();
         }
     }
 }
