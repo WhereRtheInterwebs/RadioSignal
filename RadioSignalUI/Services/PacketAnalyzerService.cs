@@ -65,6 +65,10 @@ public class PacketAnalyzerService
 
     private ProtocolSignature? _activeDraftSignature;
 
+    // Slicer B frame produced by SynthesizeEditsToBottomSlicer; draft preview edits regenerate it while it is still displayed.
+    private DsoFrameResult? _editSynthesizedBottomFrame;
+    private int _editSynthesizedRepeats = 1;
+
     public DissectedPacketResult? GetEffectiveDissection()
     {
         return (IsDraftPreviewActive && ActiveDraftDissection != null) ? ActiveDraftDissection : ActiveDissection;
@@ -1084,6 +1088,11 @@ public class PacketAnalyzerService
         }
 
         sig ??= ProtocolDecoderEngine.FindSignature("AcuRite 606TX")!;
+
+        // A live Protocol Studio draft overrides the committed signature so timing edits reach Slicer B and TX.
+        if (IsDraftPreviewActive && _activeDraftSignature != null)
+            sig = _activeDraftSignature;
+
         sig = ProtocolDecoderEngine.EnsureDefaultDissectorSchema(sig);
 
         var (bin, hex, _, timings) = PacketDissectorEngine.PackAndSynthesize(
@@ -1143,6 +1152,8 @@ public class PacketAnalyzerService
         };
 
         ActiveSlicerBSignalId = null;
+        _editSynthesizedBottomFrame = BottomFrame;
+        _editSynthesizedRepeats = repeats;
         UpdateComparison(applyAutoAlign: AutoAlignOnSync);
         OnStateChanged?.Invoke();
         return (hex, bin, $"Synthesized {sig.Name} {hex} ({bin.Length} bits) into Slicer B.");
@@ -1193,7 +1204,12 @@ public class PacketAnalyzerService
             IsDraftPreviewActive = true;
             IsBottomSlicerDraftPreview = ShowSlicerB;
 
-            if (ShowSlicerB && BottomFrame != null)
+            if (ShowSlicerB && BottomFrame != null && ReferenceEquals(BottomFrame, _editSynthesizedBottomFrame))
+            {
+                // Slicer B holds a synthesized packet: rebuild it from the draft so timing edits are visible live.
+                SynthesizeEditsToBottomSlicer(_editSynthesizedRepeats);
+            }
+            else if (ShowSlicerB && BottomFrame != null)
             {
                 UpdateComparison(applyAutoAlign: AutoAlignOnSync);
             }
@@ -1222,7 +1238,12 @@ public class PacketAnalyzerService
         IsDraftPreviewActive = false;
         _activeDraftSignature = null;
 
-        if (ShowSlicerB)
+        if (ShowSlicerB && BottomFrame != null && ReferenceEquals(BottomFrame, _editSynthesizedBottomFrame))
+        {
+            // Revert the synthesized Slicer B packet to the committed signature's timings.
+            SynthesizeEditsToBottomSlicer(_editSynthesizedRepeats);
+        }
+        else if (ShowSlicerB)
         {
             UpdateComparison(applyAutoAlign: AutoAlignOnSync);
         }

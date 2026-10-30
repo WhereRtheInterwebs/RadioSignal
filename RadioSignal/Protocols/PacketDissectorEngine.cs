@@ -228,27 +228,16 @@ namespace RadioSignal.Protocols
 
             if (sig.FramingStyle == PhysicalFramingStyle.Ppm)
             {
-                if (string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase) && binary.Length == 32)
-                {
-                    ulong code = Convert.ToUInt64(binary, 2);
-                    var single = Timings.GenerateAcurite606RawTimings(code).ToArray();
-                    if (repeats == 1)
-                        return single;
-
-                    var multi = new List<int>(single.Length * repeats);
-                    for (int r = 0; r < repeats; r++)
-                    {
-                        if (r == 0)
-                            multi.AddRange(single);
-                        else
-                            multi.AddRange(single.Skip(2)); // Skip lead-in and duplicate sync
-                    }
-                    return multi.ToArray();
-                }
-
                 int markUs = Math.Max(50, (int)Math.Round(sig.PpmMarkUs > 0 ? sig.PpmMarkUs : 800));
                 int space0 = sig.LongHighIsOne ? longUs : shortUs;
                 int space1 = sig.LongHighIsOne ? shortUs : longUs;
+
+                if (string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase) && binary.Length == 32)
+                {
+                    // Native burst is one wakeup pulse + 5 frames; scale frames by repeats so polarity stays continuous.
+                    ulong code = Convert.ToUInt64(binary, 2);
+                    return Timings.GenerateAcurite606RawTimings(code, 5 * repeats, true, markUs, space0, space1).ToArray();
+                }
 
                 var ppmTimings = new List<int>(repeats * (binary.Length * 2 + 4));
                 ppmTimings.Add(syncUs); // Initial OFF sync gap

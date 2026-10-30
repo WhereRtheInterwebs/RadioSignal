@@ -292,7 +292,20 @@ namespace RadioSignal
         public static IEnumerable<int> GenerateAcurite606RawTimings(
             ulong code32,
             int repeats,
-            bool includeWakeup = true)
+            bool includeWakeup = true) =>
+            GenerateAcurite606RawTimings(code32, repeats, includeWakeup, 800, 1770, 3850);
+
+        /// <summary>
+        /// Converts a raw 32-bit code into an AcuRite 606TX PPM pulse sequence using explicit mark and gap widths
+        /// (e.g. from a Protocol Studio draft signature).
+        /// </summary>
+        public static IEnumerable<int> GenerateAcurite606RawTimings(
+            ulong code32,
+            int repeats,
+            bool includeWakeup,
+            int markUs,
+            int zeroGapUs,
+            int oneGapUs)
         {
             string binary = GetBinaryStringFromUInt64(code32, 32);
 
@@ -312,15 +325,15 @@ namespace RadioSignal
 
             for (int r = 0; r < Math.Max(1, repeats); r++)
             {
-                // 32 bits (each: ON 800us, OFF 1770us for '0' or 3850us for '1')
+                // 32 bits (each: ON mark, OFF zeroGap for '0' or oneGap for '1')
                 foreach (char bit in binary)
                 {
-                    yield return 800; // HIGH mark
-                    yield return (bit == '1') ? 3850 : 1770; // LOW space
+                    yield return markUs; // HIGH mark
+                    yield return (bit == '1') ? oneGapUs : zeroGapUs; // LOW space
                 }
 
                 // Stop trailer HIGH mark
-                yield return 800;
+                yield return markUs;
 
                 // Sync gap after frame (OFF)
                 yield return 8850;

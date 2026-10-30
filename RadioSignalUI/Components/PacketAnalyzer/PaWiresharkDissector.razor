@@ -1746,6 +1746,11 @@ else
 
         try
         {
+            // Mirror the outgoing packet into Slicer B so what is transmitted is always visible for comparison.
+            Analyzer.SynthesizeEditsToBottomSlicer();
+            if (OnSynthesizedToBottom.HasDelegate)
+                await OnSynthesizedToBottom.InvokeAsync();
+
             var (sig, bin, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
             if (timings == null || timings.Length == 0)
             {

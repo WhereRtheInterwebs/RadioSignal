@@ -209,4 +209,38 @@ public class Acurite606Tests
         Assert.Contains("ID 0x3E", pkt.ModulationSummary);
         Assert.Contains("-26.8°C", pkt.ModulationSummary);
     }
+
+    [Fact]
+    public void TestSynthesizeTimingsForSignature_HonorsDraftPpmTimings()
+    {
+        // Flipper Zero weather-station timings: 500us mark, 2000us '0' gap, 4000us '1' gap
+        var sig = ProtocolDecoderEngine.FindSignature("AcuRite 606TX")! with
+        {
+            PpmMarkUs = 500,
+            TeShortUs = 2000,
+            TeLongUs = 4000
+        };
+        string binary = Convert.ToString(0x3E80771DL, 2).PadLeft(32, '0');
+
+        int[] timings = PacketDissectorEngine.SynthesizeTimingsForSignature(sig, binary, repeats: 1);
+
+        // [lead-in OFF, wakeup ON/OFF/ON, sync OFF, then frame: mark/gap pairs]
+        Assert.Equal(500, timings[5]);
+        Assert.Equal(binary[0] == '1' ? 4000 : 2000, timings[6]);
+        Assert.DoesNotContain(1770, timings);
+        Assert.DoesNotContain(3850, timings);
+    }
+
+    [Fact]
+    public void TestSynthesizeTimingsForSignature_RepeatsKeepPolarity()
+    {
+        var sig = ProtocolDecoderEngine.FindSignature("AcuRite 606TX")!;
+        string binary = Convert.ToString(0x3E80771DL, 2).PadLeft(32, '0');
+
+        int[] timings = PacketDissectorEngine.SynthesizeTimingsForSignature(sig, binary, repeats: 2);
+
+        // Every ON (odd-index) element must be a mark or wakeup pulse, never a long gap.
+        for (int i = 1; i < timings.Length; i += 2)
+            Assert.True(timings[i] <= 800, $"ON element {i} is {timings[i]}us");
+    }
 }
