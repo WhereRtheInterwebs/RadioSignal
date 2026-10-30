@@ -294,6 +294,21 @@
             return { x: bestX, snapped };
         }
 
+        // Counts HIGH slicer pulses (blips) whose midpoint lies within [startX, endX].
+        // Midpoint test tolerates rulers that end slightly short of/past an edge when snapping is off.
+        countHighPulsesInRange(startX, endX) {
+            const pulses = this.config.pulses;
+            if (!pulses || pulses.length === 0) return null;
+            let count = 0;
+            for (let i = 0; i < pulses.length; i++) {
+                const p = pulses[i];
+                if (!p.isHigh) continue;
+                const mid = (p.startTimeMs + p.endTimeMs) * 0.5;
+                if (mid >= startX && mid <= endX) count++;
+            }
+            return count;
+        }
+
         findPulseAt(dataX) {
             const pulses = this.config.pulses;
             if (!pulses || pulses.length === 0) return null;
@@ -1573,6 +1588,10 @@
             if (combStepUs > 0) {
                 const count = dtUs / combStepUs;
                 badgeText += ` | ${count.toFixed(2)} ${combUnitLabel}`;
+            }
+            const pulseCount = this.countHighPulsesInRange(startX, endX);
+            if (pulseCount !== null) {
+                badgeText += ` | ${pulseCount} pulse${pulseCount === 1 ? '' : 's'}`;
             }
 
             ctx.font = this.scaledFont(9.5, 'bold');
