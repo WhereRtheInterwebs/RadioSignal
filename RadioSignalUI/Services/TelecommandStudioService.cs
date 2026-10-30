@@ -490,25 +490,18 @@ public class TelecommandStudioService
 
         _ = Task.Run(async () =>
         {
-            int pass = 1;
             try
             {
-                while (!cts.Token.IsCancellationRequested)
-                {
-                    await ExecuteButtonSequenceAsync(
-                        ActiveRemote,
-                        button,
-                        progressText =>
-                        {
-                            ActiveStepProgress = $"{progressText} (Hold, pass #{pass})";
-                            OnTransmissionStateChanged?.Invoke();
-                        },
-                        cts.Token);
-
-                    pass++;
-                    if (cts.Token.IsCancellationRequested) break;
-                    await Task.Delay(25, cts.Token);
-                }
+                await ExecuteButtonSequenceAsync(
+                    ActiveRemote,
+                    button,
+                    progressText =>
+                    {
+                        ActiveStepProgress = $"{progressText} (Hold)";
+                        OnTransmissionStateChanged?.Invoke();
+                    },
+                    cts.Token,
+                    loopUntilCancelled: true);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -558,25 +551,18 @@ public class TelecommandStudioService
 
         _ = Task.Run(async () =>
         {
-            int pass = 1;
             try
             {
-                while (!cts.Token.IsCancellationRequested)
-                {
-                    await ExecuteButtonSequenceAsync(
-                        ActiveRemote,
-                        button,
-                        progressText =>
-                        {
-                            ActiveStepProgress = $"{progressText} (Toggle ON, pass #{pass})";
-                            OnTransmissionStateChanged?.Invoke();
-                        },
-                        cts.Token);
-
-                    pass++;
-                    if (cts.Token.IsCancellationRequested) break;
-                    await Task.Delay(25, cts.Token);
-                }
+                await ExecuteButtonSequenceAsync(
+                    ActiveRemote,
+                    button,
+                    progressText =>
+                    {
+                        ActiveStepProgress = $"{progressText} (Toggle ON)";
+                        OnTransmissionStateChanged?.Invoke();
+                    },
+                    cts.Token,
+                    loopUntilCancelled: true);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -1916,7 +1902,8 @@ public class TelecommandStudioService
         VirtualRemote remote,
         VirtualRemoteButton button,
         Action<string>? onStepProgress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool loopUntilCancelled = false)
     {
         if (button.Actions.Count == 0)
         {
@@ -2027,7 +2014,8 @@ public class TelecommandStudioService
                             onStepProgress?.Invoke($"Transmitting {step.Label} @ {step.FrequencyMHz:F2} MHz{overrideTag} ({step.Repeats}x) [{stepNum}/{totalSteps}]");
                         }
                     },
-                    cancellationToken: ct);
+                    cancellationToken: ct,
+                    loopUntilCancelled: loopUntilCancelled);
 
             sw.Stop();
             onStepProgress?.Invoke(string.Empty);

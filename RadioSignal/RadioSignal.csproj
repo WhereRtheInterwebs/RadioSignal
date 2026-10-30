@@ -33,7 +33,7 @@
     <None Update="NetHackrf.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Update="pthreadVC2.dll">
+    <None Update="pthreadVC3.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="Protocols\protocols.json">
