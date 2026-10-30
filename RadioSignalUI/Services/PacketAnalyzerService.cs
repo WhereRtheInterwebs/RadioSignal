@@ -14,6 +14,18 @@ using RadioSignalUI.Models;
 namespace RadioSignalUI.Services;
 
 /// <summary>
+/// Where the slice loaded into a slicer sits inside a raw capture that is longer than one window.
+/// <paramref name="BurstIndex"/> is the burst in <paramref name="Bursts"/> shown in the window, or -1 when none is.
+/// </summary>
+public sealed record CaptureWindowInfo(
+    string FilePath,
+    double StartMs,
+    double DurationMs,
+    double TotalDurationMs,
+    IReadOnlyList<CaptureTimelineMarker> Bursts,
+    int BurstIndex);
+
+/// <summary>
 /// Per-tab isolated state and DSP controller for the Packet Analyzer page.
 /// Maintains independent DsoFrameProcessor and DsoSettings instances for Slicer A (Primary)
 /// and Slicer B (Comparison / Synthesized), a Signal Library of captures &amp; protocols,
@@ -57,6 +69,11 @@ public class PacketAnalyzerService
 
     public DecodedPacket? ActiveTopPacket { get; private set; }
     public DecodedPacket? ActiveBottomPacket { get; private set; }
+
+    /// <summary>
+    /// Set when Slicer A shows one window of a long raw capture; drives the burst navigation in its header.
+    /// </summary>
+    public CaptureWindowInfo? TopCaptureWindow { get; private set; }
 
     public DissectedPacketResult? ActiveDissection { get; private set; }
     public DissectedPacketResult? ActiveDraftDissection { get; private set; }
@@ -426,7 +443,7 @@ public class PacketAnalyzerService
         return null;
     }
 
-    public async Task EnsureInitializedAsync(Guid? requestedPacketId = null, string? requestedFilePath = null)
+    public async Task EnsureInitializedAsync(Guid? requestedPacketId = null, string? requestedFilePath = null, double? requestedStartMs = null)
     {
         string? safeFilePath = ResolveSafeCapturePath(requestedFilePath);
 
@@ -445,7 +462,7 @@ public class PacketAnalyzerService
 
         if (!string.IsNullOrWhiteSpace(safeFilePath))
         {
-            await LoadCaptureFileAsync(safeFilePath, intoBottomSlicer: false);
+            await LoadCaptureFileAsync(safeFilePath, intoBottomSlicer: false, requestedStartMs);
             return;
         }
 
@@ -565,6 +582,7 @@ public class PacketAnalyzerService
         if (ShowSlicerB)
         {
             // Promote Slicer B into Slicer A and close Slicer B
+            TopCaptureWindow = null;
             _topRawBuffer = _bottomRawBuffer;
             TopFrame = BottomFrame;
             ActiveTopPacket = ActiveBottomPacket;
@@ -588,6 +606,7 @@ public class PacketAnalyzerService
         {
             ShowSlicerA = false;
             ActiveSlicerASignalId = null;
+            TopCaptureWindow = null;
         }
 
         OnStateChanged?.Invoke();
@@ -643,9 +662,19 @@ public class PacketAnalyzerService
     {
         ShowDissector = true;
         ActiveDissectorSignalId = sig.GetSignalId();
-        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
+
+        // Keep the burst Slicer A is already showing for this capture
+        double? keepStartMs = TopCaptureWindow != null &&
+                              string.Equals(TopCaptureWindow.FilePath, sig.FilePath, StringComparison.OrdinalIgnoreCase)
+            ? TopCaptureWindow.StartMs
+            : null;
+        var window = await ResolveCaptureWindowAsync(sig, prebuilt == null ? keepStartMs : null);
+        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor, window);
         if (ShowSlicerA)
         {
+            if (window != null && TopCaptureWindow?.FilePath == window.FilePath && TopCaptureWindow.StartMs == window.StartMs)
+                window = window with { BurstIndex = TopCaptureWindow.BurstIndex };
+            TopCaptureWindow = window;
             _topRawBuffer = rawBytes;
             TopFrame = frame;
             ActiveSlicerASignalId = sig.GetSignalId();
@@ -664,13 +693,19 @@ public class PacketAnalyzerService
     /// <summary>
     /// Loads a Signal Library item into Slicer A (showing Slicer A if hidden) and updates the Dissection Tree &amp; Bit Matrix.
     /// </summary>
-    public async Task<string> InspectSignalInSlicerAAsync(DragTransferPayload sig, (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? prebuilt = null)
+    public async Task<string> InspectSignalInSlicerAAsync(
+        DragTransferPayload sig,
+        (DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)? prebuilt = null,
+        double? windowStartMs = null)
     {
         ShowSlicerA = true;
         IsSlicerACollapsed = false;
         ActiveSlicerASignalId = sig.GetSignalId();
 
-        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
+        // A prebuilt frame was probed with the default window, so resolve the same one
+        var window = await ResolveCaptureWindowAsync(sig, prebuilt == null ? windowStartMs : null);
+        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor, window);
+        TopCaptureWindow = window;
         _topRawBuffer = rawBytes;
         TopFrame = frame;
         ActiveTopPacket = pkt;
@@ -682,7 +717,46 @@ public class PacketAnalyzerService
         RefreshDissection();
         UpdateComparison();
         OnStateChanged?.Invoke();
-        return $"Loaded '{sig.SourceFileName ?? sig.Title}' into Slicer A.";
+        return window == null
+            ? $"Loaded '{sig.SourceFileName ?? sig.Title}' into Slicer A."
+            : $"Loaded '{sig.SourceFileName ?? sig.Title}' into Slicer A at {window.StartMs / 1000.0:F2} s ({window.Bursts.Count} burst(s) in {window.TotalDurationMs / 1000.0:F1} s).";
+    }
+
+    /// <summary>
+    /// Moves Slicer A's window to the previous (<paramref name="direction"/> &lt; 0) or next burst of the long capture it shows.
+    /// </summary>
+    public async Task<string> StepTopCaptureBurstAsync(int direction)
+    {
+        var win = TopCaptureWindow;
+        if (win == null || win.Bursts.Count == 0 || direction == 0)
+            return "No bursts to step through.";
+
+        int target;
+        if (win.BurstIndex >= 0)
+        {
+            target = win.BurstIndex + Math.Sign(direction);
+        }
+        else
+        {
+            double centreMs = win.StartMs + (win.DurationMs / 2.0);
+            target = direction > 0
+                ? win.Bursts.ToList().FindIndex(m => m.TimeMs > centreMs)
+                : win.Bursts.ToList().FindLastIndex(m => m.TimeMs + m.DurationMs < centreMs);
+        }
+
+        if (target < 0 || target >= win.Bursts.Count)
+            return direction > 0 ? "Already at the last burst." : "Already at the first burst.";
+
+        double startMs = GetWindowStartForBurst(win.Bursts[target], win.DurationMs);
+        await InspectSignalInSlicerAAsync(CreateCapturePayload(win.FilePath), windowStartMs: startMs);
+
+        // Overlap can favour a long neighbouring burst; the user asked for this one
+        if (TopCaptureWindow != null)
+        {
+            TopCaptureWindow = TopCaptureWindow with { BurstIndex = target };
+            OnStateChanged?.Invoke();
+        }
+        return $"Burst {target + 1} of {win.Bursts.Count} at {win.Bursts[target].TimeMs / 1000.0:F2} s.";
     }
 
     /// <summary>
@@ -944,6 +1018,7 @@ public class PacketAnalyzerService
 
         ShowSlicerA = true;
         IsSlicerACollapsed = false;
+        TopCaptureWindow = null;
 
         double targetZoom = PacketInspectionHelper.CalculateTargetZoomMs(pkt, TopSettings.ZoomWindowMs);
         TopSettings = PacketInspectionHelper.CreatePacketViewSettings(pkt, TopSettings, targetZoom);
@@ -1020,7 +1095,8 @@ public class PacketAnalyzerService
         OnStateChanged?.Invoke();
     }
 
-    public async Task<string> LoadCaptureFileAsync(string filePath, bool intoBottomSlicer)
+    /// <param name="windowStartMs">For long raw captures, where Slicer A's window starts; null picks the strongest burst.</param>
+    public async Task<string> LoadCaptureFileAsync(string filePath, bool intoBottomSlicer, double? windowStartMs = null)
     {
         string? resolved = ResolveSafeCapturePath(filePath)
                         ?? TelecommandStudioService.ResolveCaptureFilePath(filePath)
@@ -1028,19 +1104,21 @@ public class PacketAnalyzerService
         if (string.IsNullOrWhiteSpace(resolved) || !File.Exists(resolved))
             return "Capture file not found.";
 
-        var payload = new DragTransferPayload
-        {
-            ItemType = DragItemType.LibrarySignal,
-            Title = Path.GetFileName(resolved),
-            SourceFileName = Path.GetFileName(resolved),
-            FilePath = resolved,
-            FileFormat = resolved.EndsWith(".sub", StringComparison.OrdinalIgnoreCase) ? "sub" : "cs8"
-        };
+        var payload = CreateCapturePayload(resolved);
 
         return intoBottomSlicer
             ? await InspectSignalInSlicerBAsync(payload)
-            : await InspectSignalInSlicerAAsync(payload);
+            : await InspectSignalInSlicerAAsync(payload, windowStartMs: windowStartMs);
     }
+
+    private static DragTransferPayload CreateCapturePayload(string resolvedPath) => new()
+    {
+        ItemType = DragItemType.LibrarySignal,
+        Title = Path.GetFileName(resolvedPath),
+        SourceFileName = Path.GetFileName(resolvedPath),
+        FilePath = resolvedPath,
+        FileFormat = resolvedPath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase) ? "sub" : "cs8"
+    };
 
     public void ReprocessTopSlicer()
     {
@@ -1382,10 +1460,112 @@ public class PacketAnalyzerService
         return shifted;
     }
 
-    private async Task<(DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)> BuildFrameAndPacketForSignalAsync(
+    /// <summary>
+    /// Raw I/Q samples loaded into a slicer at once (100 ms at 8 MSPS). Captures longer than this are viewed one window at a time.
+    /// </summary>
+    public const int RawIqWindowSamples = 800_000;
+
+    private readonly Dictionary<string, (DateTime WriteUtc, long Length, CaptureTimelineOverview Overview)> _overviewCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task<CaptureTimelineOverview> GetCaptureOverviewAsync(string filePath, double centerFreqMHz, double sampleRateMHz)
+    {
+        var fi = new FileInfo(filePath);
+        lock (_overviewCache)
+        {
+            if (_overviewCache.TryGetValue(filePath, out var cached) &&
+                cached.WriteUtc == fi.LastWriteTimeUtc && cached.Length == fi.Length)
+            {
+                return cached.Overview;
+            }
+        }
+
+        var overview = await CaptureManager.BuildTimelineOverviewAsync(
+            filePath,
+            fallbackCenterFreqMHz: centerFreqMHz,
+            fallbackSampleRateMHz: sampleRateMHz);
+        lock (_overviewCache)
+        {
+            _overviewCache[filePath] = (fi.LastWriteTimeUtc, fi.Length, overview);
+        }
+        return overview;
+    }
+
+    /// <summary>
+    /// For a raw .cs8 / .iq capture longer than <see cref="RawIqWindowSamples"/>, picks the window to load:
+    /// <paramref name="requestedStartMs"/> when given, otherwise centred on the strongest detected burst.
+    /// Returns null for short captures, .sub files and synthesized signals, which are loaded whole.
+    /// </summary>
+    private async Task<CaptureWindowInfo?> ResolveCaptureWindowAsync(DragTransferPayload sig, double? requestedStartMs)
+    {
+        if (string.IsNullOrWhiteSpace(sig.FilePath) || !File.Exists(sig.FilePath) ||
+            sig.FilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        long totalSamples = new FileInfo(sig.FilePath).Length / 2;
+        if (totalSamples <= RawIqWindowSamples)
+            return null;
+
+        var meta = CaptureManager.TryLoadMetadata(sig.FilePath);
+        double sampleRate = meta?.SampleRateMHz > 0 ? meta.SampleRateMHz : 8.0;
+        double centerFreq = meta?.CenterFrequencyMHz > 0 ? meta.CenterFrequencyMHz : 433.92;
+        double windowMs = RawIqWindowSamples / (sampleRate * 1000.0);
+
+        var overview = await GetCaptureOverviewAsync(sig.FilePath, centerFreq, sampleRate);
+        var bursts = overview.Markers;
+
+        double startMs = requestedStartMs
+            ?? (bursts.Count > 0 ? GetWindowStartForBurst(bursts.MaxBy(m => m.PeakDb)!, windowMs) : 0.0);
+        startMs = Math.Round(Math.Clamp(startMs, 0.0, Math.Max(0.0, overview.TotalDurationMs - windowMs)), 1);
+
+        return new CaptureWindowInfo(sig.FilePath, startMs, windowMs, overview.TotalDurationMs, bursts,
+            FindBurstInWindow(bursts, startMs, windowMs));
+    }
+
+    /// <summary>
+    /// Window start that frames a burst: centred when the burst fits, otherwise starting just before it.
+    /// </summary>
+    public static double GetWindowStartForBurst(CaptureTimelineMarker burst, double windowMs)
+    {
+        double startMs = burst.DurationMs <= windowMs * 0.8
+            ? burst.TimeMs + (burst.DurationMs / 2.0) - (windowMs / 2.0)
+            : burst.TimeMs - Math.Min(10.0, windowMs * 0.1);
+        return Math.Max(0.0, startMs);
+    }
+
+    /// <summary>
+    /// Index of the burst overlapping [startMs .. startMs + windowMs] the most, or -1 when the window holds none.
+    /// </summary>
+    public static int FindBurstInWindow(IReadOnlyList<CaptureTimelineMarker> bursts, double startMs, double windowMs)
+    {
+        int best = -1;
+        double bestOverlap = 0.0;
+        double endMs = startMs + windowMs;
+        for (int i = 0; i < bursts.Count; i++)
+        {
+            double overlap = Math.Min(endMs, bursts[i].TimeMs + bursts[i].DurationMs) - Math.Max(startMs, bursts[i].TimeMs);
+            if (overlap > bestOverlap)
+            {
+                bestOverlap = overlap;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private Task<(DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)> BuildFrameAndPacketForSignalAsync(
         DragTransferPayload sig,
         DsoSettings settings,
         DsoFrameProcessor processor)
+    {
+        return BuildFrameAndPacketForSignalAsync(sig, settings, processor, window: null);
+    }
+
+    private async Task<(DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)> BuildFrameAndPacketForSignalAsync(
+        DragTransferPayload sig,
+        DsoSettings settings,
+        DsoFrameProcessor processor,
+        CaptureWindowInfo? window)
     {
         if (!string.IsNullOrWhiteSpace(sig.FilePath) && File.Exists(sig.FilePath))
         {
@@ -1420,8 +1600,25 @@ public class PacketAnalyzerService
                 settings.SampleRateMHz = sampleRate;
                 settings.DecimationFactor = sampleRate <= 1.0 ? 1 : 16;
 
-                var (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(sig.FilePath, maxSamples: 800_000));
-                var frame = await Task.Run(() => processor.ProcessFrame(rawBytes, settings, $"File: {Path.GetFileName(sig.FilePath)}"));
+                byte[] rawBytes;
+                string label = $"File: {Path.GetFileName(sig.FilePath)}";
+                window ??= await ResolveCaptureWindowAsync(sig, null);
+                if (window != null)
+                {
+                    // Long capture: read one window around a burst instead of the head of the file
+                    string path = sig.FilePath;
+                    double startMs = window.StartMs;
+                    double durationMs = window.DurationMs;
+                    rawBytes = await Task.Run(() => CaptureManager.ReadRawIqSlice(
+                        path, startMs, durationMs, centerFreq, sampleRate, out _, out _, out _));
+                    label += $" @ {window.StartMs / 1000.0:F2} s";
+                }
+                else
+                {
+                    (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(sig.FilePath, maxSamples: RawIqWindowSamples));
+                }
+
+                var frame = await Task.Run(() => processor.ProcessFrame(rawBytes, settings, label));
                 var pkt = EnsurePacketForFrame(frame, Path.GetFileNameWithoutExtension(sig.FilePath), null);
                 return (frame, rawBytes, pkt);
             }

@@ -34,6 +34,43 @@
                                 </span>
                             }
                         </div>
+                        @if (Analyzer.TopCaptureWindow is { } capWin)
+                        {
+                            <div class="d-flex align-items-center flex-wrap gap-1 pa-burst-nav" @onclick:stopPropagation="true">
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-info py-0"
+                                        style="font-size: 0.72rem;"
+                                        disabled="@(_isSteppingBurst || capWin.Bursts.Count == 0)"
+                                        @onclick="() => StepBurst(-1)"
+                                        title="Load the window around the previous burst in this capture">
+                                    &#x23EE; Prev Burst
+                                </button>
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-info py-0"
+                                        style="font-size: 0.72rem;"
+                                        disabled="@(_isSteppingBurst || capWin.Bursts.Count == 0)"
+                                        @onclick="() => StepBurst(1)"
+                                        title="Load the window around the next burst in this capture">
+                                    Next Burst &#x23ED;
+                                </button>
+                                <span class="dso-mono" style="font-size: 0.74rem; color: #94a3b8; text-transform: none;"
+                                      title="@($"Showing {capWin.StartMs / 1000.0:F2}–{(capWin.StartMs + capWin.DurationMs) / 1000.0:F2} s of a {capWin.TotalDurationMs / 1000.0:F1} s capture")">
+                                    @if (capWin.Bursts.Count == 0)
+                                    {
+                                        <span>No bursts detected</span>
+                                    }
+                                    else if (capWin.BurstIndex >= 0)
+                                    {
+                                        <span>Burst <strong style="color: #38bdf8;">@(capWin.BurstIndex + 1)</strong> of @capWin.Bursts.Count</span>
+                                    }
+                                    else
+                                    {
+                                        <span>Between bursts · @capWin.Bursts.Count total</span>
+                                    }
+                                    &middot; @((capWin.StartMs / 1000.0).ToString("F2")) s / @((capWin.TotalDurationMs / 1000.0).ToString("F1")) s
+                                </span>
+                            </div>
+                        }
                         @if (Analyzer.SelectedField != null && Analyzer.SelectedField.EndTimeMs > Analyzer.SelectedField.StartTimeMs)
                         {
                             <div class="d-flex align-items-center pt-1" style="min-width: 0;">
@@ -750,6 +787,24 @@
     private async Task ToggleCollapseB()
     {
         Analyzer.IsSlicerBCollapsed = !Analyzer.IsSlicerBCollapsed;
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private bool _isSteppingBurst;
+
+    private async Task StepBurst(int direction)
+    {
+        if (_isSteppingBurst) return;
+        _isSteppingBurst = true;
+        try
+        {
+            ToastService.Show(await Analyzer.StepTopCaptureBurstAsync(direction));
+        }
+        finally
+        {
+            _isSteppingBurst = false;
+        }
         if (OnStateUpdated.HasDelegate)
             await OnStateUpdated.InvokeAsync();
     }
