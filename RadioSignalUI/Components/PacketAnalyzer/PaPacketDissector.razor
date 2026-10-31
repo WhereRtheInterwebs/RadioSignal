@@ -1,5 +1,6 @@
 @using System.Globalization
 @using RadioSignal
+@using RadioSignal.Capture
 @using RadioSignal.Models
 @using RadioSignal.Protocols
 @using RadioSignalUI.Services
@@ -441,6 +442,13 @@ else
                                                 </div>
                                             </div>
 
+                                            <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 d-flex align-items-center justify-content-center"
+                                                    style="font-size: 0.74rem; height: 26px;"
+                                                    @onclick="SaveSynthesizedSubAsync"
+                                                    title="Save synthesized signal as a Flipper .sub file at @_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz">
+                                                <i class="bi bi-save"></i>
+                                            </button>
+
                                             <button type="button" class="btn btn-sm btn-outline-warning py-0 px-3 flex-grow-1 d-flex align-items-center justify-content-center gap-1 pa-tx-btn"
                                                     style="font-size: 0.74rem; height: 26px; font-weight: 700;"
                                                     disabled="@_isTransmitting"
@@ -514,6 +522,14 @@ else
                                                 <span class="pa-tx-burst-label">x</span>
                                                 <input type="number" class="pa-tx-burst-input font-monospace" min="1" max="100" @bind="_txBurstRepeats" />
                                             </div>
+
+                                            <!-- Save as .sub (uses the Freq and Repeats above) -->
+                                            <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 ms-1 d-flex align-items-center"
+                                                    style="font-size: 0.74rem; height: 28px;"
+                                                    @onclick="SaveSynthesizedSubAsync"
+                                                    title="Save synthesized signal as a Flipper .sub file at @_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz">
+                                                <i class="bi bi-save"></i>
+                                            </button>
 
                                             <!-- Transmit Button -->
                                             <button type="button" class="btn btn-sm btn-outline-warning py-0 px-3 ms-1 d-flex align-items-center gap-1 pa-tx-btn"
@@ -1787,6 +1803,44 @@ else
         {
             _isTransmitting = false;
             StateHasChanged();
+        }
+    }
+
+    private async Task SaveSynthesizedSubAsync()
+    {
+        try
+        {
+            var (sig, _, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
+            if (timings == null || timings.Length == 0)
+            {
+                ToastService.Show("No synthesized timings available to save.");
+                return;
+            }
+
+            double freq = _txFrequencyMHz > 0
+                ? _txFrequencyMHz
+                : (Packet?.CaptureCenterFrequencyMHz > 0 ? Packet.CaptureCenterFrequencyMHz : 433.92);
+
+            string path = CaptureManager.ExportFlipperSubFileFromAlternating(
+                timings,
+                freq,
+                repeats: Math.Clamp(_txBurstRepeats, 1, 100),
+                customName: $"{sig.Name.Replace(' ', '_')}_{hex}",
+                isFsk: isFsk,
+                fskDeviationKHz: fskDev);
+
+            if (string.IsNullOrEmpty(path))
+            {
+                ToastService.Show("Failed to save .sub file.");
+                return;
+            }
+
+            await Analyzer.LoadAvailableSignalsAsync();
+            ToastService.Show($"Saved {Path.GetFileName(path)} ({freq:F3} MHz, {(isFsk ? "FSK" : "OOK")}).");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Save error: {ex.Message}");
         }
     }
 
