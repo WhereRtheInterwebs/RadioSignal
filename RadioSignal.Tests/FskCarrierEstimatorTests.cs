@@ -37,6 +37,28 @@ public class FskCarrierEstimatorTests
     }
 
     [Fact]
+    public void Estimate_IsNotPulledByCorrelatedOutOfChannelInterference()
+    {
+        // A HackRF capture's noise is not white: IR.cs8 carries a steady component near -3.25 MHz that biased a
+        // lag-1 estimate ~12 kHz towards 0 Hz. Add a comparable interferer and require the true tone pair.
+        var timings = PacketDissectorEngine.SynthesizeTimingsForSignature(RepeaterSig(), "10000001100000010110000010011111", repeats: 2);
+        byte[] iq = CaptureManager.SynthesizeFskRawIqBurst(timings, sampleRateMHz: 8.0, carrierOffsetKHz: 140.4,
+            fskDeviationKHz: 10.7, signalAmplitude: 70, repeats: 1, leadInMs: 3.0, leadOutMs: 3.0);
+        double w = -2 * System.Math.PI * 3_250_000.0 / 8_000_000.0;
+        for (int i = 0; i < iq.Length / 2; i++)
+        {
+            iq[2 * i] = (byte)(sbyte)System.Math.Clamp((sbyte)iq[2 * i] + System.Math.Round(12 * System.Math.Cos(w * i)), -127, 127);
+            iq[2 * i + 1] = (byte)(sbyte)System.Math.Clamp((sbyte)iq[2 * i + 1] + System.Math.Round(12 * System.Math.Sin(w * i)), -127, 127);
+        }
+
+        var est = FskCarrierEstimator.Estimate(iq, 8_000_000.0);
+
+        Assert.NotNull(est);
+        Assert.InRange(est!.Value.CenterOffsetKHz, 139.4, 141.4);
+        Assert.InRange(est.Value.DeviationKHz, 9.7, 11.7);
+    }
+
+    [Fact]
     public void Estimate_ReturnsNullForSingleTone()
     {
         // One continuous tone: no second cluster, so no deviation can be measured

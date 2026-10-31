@@ -7,14 +7,16 @@ namespace RadioSignal.Dsp
     /// <summary>
     /// Measures the true RF tone pair of a 2-FSK burst directly from its raw full-rate .cs8 I/Q window.
     /// The live demodulator removes its own AFC estimate before slicing, so a transmitter sitting well off the
-    /// tuned centre (e.g. +129 kHz) still decodes, but replay must transmit at the measured centre to be heard.
+    /// tuned centre (e.g. +140 kHz) still decodes, but replay must transmit at the measured centre to be heard.
     /// </summary>
     public static class FskCarrierEstimator
     {
         private const double BlockUs = 50.0;
-        private const double MinCoherence = 0.85;  // |Σ x[n]·conj(x[n-1])| / Σ|x|² — near 1 for a steady tone, near 0 for noise
+        private const double MinCoherence = 0.85;  // |Σ y[n]·conj(y[n-1])| / Σ|y|² — near 1 for a steady tone, near 0 for noise
+        private const double MinEnergyFraction = 0.1; // blocks quieter than this fraction of the loud (95th percentile) blocks are noise
         private const double BinKHz = 1.0;
         private const double ClusterHalfWidthKHz = 3.0;
+        private const double RefineBandwidthKHz = 250.0;
 
         /// <summary>
         /// Returns the tone-pair centre offset from the capture centre frequency and the ± deviation, both in kHz,
@@ -22,30 +24,88 @@ namespace RadioSignal.Dsp
         /// </summary>
         public static (double CenterOffsetKHz, double DeviationKHz)? Estimate(ReadOnlySpan<byte> cs8, double sampleRateHz)
         {
+            // Pass 1 on the raw samples. HackRF noise is not white (its lag-1 correlation is strong), which biases
+            // adjacent-sample phase estimates by ~10 kHz, so this only gives a coarse centre.
+            var coarse = EstimatePass(cs8, sampleRateHz, mixKHz: 0, smoothSamples: 1);
+            if (coarse == null)
+                return null;
+
+            // Pass 2: shift the coarse centre to 0 Hz and box-car low-pass (first null at ±RefineBandwidthKHz) so only
+            // the tone pair survives, then measure again. The box-car's linear phase leaves frequencies unbiased.
+            int smooth = Math.Max(1, (int)Math.Round(sampleRateHz / (RefineBandwidthKHz * 1000.0)));
+            var fine = EstimatePass(cs8, sampleRateHz, coarse.Value.CenterOffsetKHz, smooth);
+            if (fine == null)
+                return coarse;
+
+            return (Math.Round(coarse.Value.CenterOffsetKHz + fine.Value.CenterOffsetKHz, 2), fine.Value.DeviationKHz);
+        }
+
+        private static (double CenterOffsetKHz, double DeviationKHz)? EstimatePass(
+            ReadOnlySpan<byte> cs8, double sampleRateHz, double mixKHz, int smoothSamples)
+        {
             int n = cs8.Length / 2;
             int win = Math.Max(8, (int)Math.Round(BlockUs * 1e-6 * sampleRateHz));
             if (sampleRateHz <= 0 || n < win * 20)
                 return null;
 
             double khzPerRad = sampleRateHz / (2.0 * Math.PI) / 1000.0;
-            var tones = new List<double>(n / win);
+            double mixStep = -2.0 * Math.PI * mixKHz * 1000.0 / sampleRateHz;
+            double mixCos = Math.Cos(mixStep), mixSin = Math.Sin(mixStep);
 
-            for (int start = 1; start + win <= n; start += win)
+            // Streaming mixer + running-sum box-car filter
+            double rotRe = 1.0, rotIm = 0.0;
+            var ringRe = new double[smoothSamples];
+            var ringIm = new double[smoothSamples];
+            double sumRe = 0, sumIm = 0, prevRe = 0, prevIm = 0;
+
+            var blocks = new List<(double FreqKHz, double Energy, double Coherence)>(n / win);
+            double sr = 0, si = 0, energy = 0;
+            int inBlock = 0;
+
+            for (int i = 0; i < n; i++)
             {
-                double sr = 0, si = 0, energy = 0;
-                for (int i = start; i < start + win; i++)
+                double xr = (sbyte)cs8[2 * i], xi = (sbyte)cs8[2 * i + 1];
+                double zr = xr * rotRe - xi * rotIm;
+                double zi = xr * rotIm + xi * rotRe;
+                double nr = rotRe * mixCos - rotIm * mixSin;
+                rotIm = rotRe * mixSin + rotIm * mixCos;
+                rotRe = nr;
+                if ((i & 1023) == 0)
                 {
-                    double i1 = (sbyte)cs8[2 * i], q1 = (sbyte)cs8[2 * i + 1];
-                    double i0 = (sbyte)cs8[2 * i - 2], q0 = (sbyte)cs8[2 * i - 1];
-                    sr += i0 * i1 + q0 * q1;
-                    si += i0 * q1 - q0 * i1;
-                    energy += i1 * i1 + q1 * q1;
+                    double mag = Math.Sqrt(rotRe * rotRe + rotIm * rotIm);
+                    rotRe /= mag; rotIm /= mag;
                 }
 
-                if (energy > 0 && Math.Sqrt(sr * sr + si * si) / energy >= MinCoherence)
-                    tones.Add(Math.Atan2(si, sr) * khzPerRad);
+                int slot = i % smoothSamples;
+                sumRe += zr - ringRe[slot];
+                sumIm += zi - ringIm[slot];
+                ringRe[slot] = zr;
+                ringIm[slot] = zi;
+
+                if (i >= smoothSamples)
+                {
+                    sr += sumRe * prevRe + sumIm * prevIm;
+                    si += sumIm * prevRe - sumRe * prevIm;
+                    energy += sumRe * sumRe + sumIm * sumIm;
+                    if (++inBlock == win)
+                    {
+                        blocks.Add((Math.Atan2(si, sr) * khzPerRad, energy, energy > 0 ? Math.Sqrt(sr * sr + si * si) / energy : 0));
+                        sr = si = energy = 0;
+                        inBlock = 0;
+                    }
+                }
+                prevRe = sumRe;
+                prevIm = sumIm;
             }
 
+            if (blocks.Count < 10)
+                return null;
+
+            double loudEnergy = blocks.Select(b => b.Energy).OrderBy(e => e).ElementAt(blocks.Count * 95 / 100);
+            var tones = blocks
+                .Where(b => b.Coherence >= MinCoherence && b.Energy >= loudEnergy * MinEnergyFraction)
+                .Select(b => b.FreqKHz)
+                .ToList();
             if (tones.Count < 10)
                 return null;
 
