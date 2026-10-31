@@ -808,7 +808,7 @@
         primaryFill = PrimaryFill,
         secondaryTitle = SecondaryTitle,
         showTriggerLines = ShowTriggerLines,
-        canDragTriggerLines = ShowTriggerLines && OnTriggerLevelsChanged.HasDelegate,
+        canDragTriggerLines = ShowTriggerLines && OnTriggerLevelsChanged.HasDelegate && ActiveTool != "ruler",
         trigger = Trigger,
         lowTrigger = LowTrigger,
         dataMinX = DataMinX,
