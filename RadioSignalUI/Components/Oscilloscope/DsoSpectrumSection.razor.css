@@ -166,6 +166,225 @@
     min-width: 22px;
 }
 
+/* Spectrum Source Segmented Toggle (Live / Sweep) */
+.dso-view-btn-group {
+    display: inline-flex;
+    border-radius: 4px;
+}
+
+.dso-view-btn-group .btn {
+    border-color: #334155;
+    background: #1e293b;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    height: 25px;
+    padding: 0 0.55rem;
+    line-height: 23px;
+    font-weight: 500;
+    text-transform: none;
+    transition: all 0.15s ease;
+}
+
+.dso-view-btn-group .btn:hover {
+    border-color: #38bdf8;
+    color: #f8fafc;
+    z-index: 1;
+}
+
+.dso-view-btn-group .btn.dso-view-active-rf {
+    background: rgba(14, 165, 233, 0.22);
+    border-color: #0ea5e9;
+    color: #38bdf8;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+}
+
+.dso-view-btn-group .btn.dso-view-active-sweep {
+    background: rgba(34, 211, 238, 0.18);
+    border-color: #22d3ee;
+    color: #67e8f9;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+}
+
+/* Sweep Range Controls */
+.dso-sweep-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.5rem 0.75rem;
+    margin-bottom: 0.5rem;
+}
+
+.dso-sweep-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    font-size: 0.68rem;
+    color: #94a3b8;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.dso-sweep-input {
+    background: #090d14;
+    border: 1px solid #334155;
+    color: #f8fafc;
+    border-radius: 3px;
+    padding: 0.1rem 0.3rem;
+    font-size: 0.75rem;
+    height: 25px;
+}
+
+.dso-sweep-num {
+    width: 84px;
+}
+
+.dso-sweep-hint {
+    font-size: 0.7rem;
+    color: #64748b;
+    align-self: center;
+}
+
+/* Detected Signals Panel */
+.dso-sweep-peaks {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: #0f1520;
+    border: 1px solid #293548;
+    border-radius: 6px;
+    padding: 0.45rem 0.6rem;
+    overflow: hidden;
+}
+
+.dso-sweep-peaks-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin-bottom: 0.4rem;
+}
+
+.dso-sweep-peaks-title {
+    font-weight: 700;
+    font-size: 0.85rem;
+    color: #e2e8f0;
+}
+
+.dso-sweep-peaks-subtitle {
+    font-size: 0.72rem;
+    color: #94a3b8;
+}
+
+.dso-sweep-empty {
+    font-size: 0.78rem;
+    color: #64748b;
+    padding: 1rem 0.25rem;
+}
+
+.dso-sweep-peak-table {
+    width: 100%;
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    border-collapse: collapse;
+    display: block;
+    overflow-y: auto;
+}
+
+.dso-sweep-peak-table th {
+    position: sticky;
+    top: 0;
+    background: #0f1520;
+    color: #64748b;
+    font-weight: 500;
+    text-align: left;
+    padding: 0.15rem 0.4rem 0.25rem;
+    border-bottom: 1px solid #293548;
+}
+
+.dso-sweep-peak-table td {
+    padding: 0.2rem 0.4rem;
+    border-bottom: 1px solid #1a2333;
+    white-space: nowrap;
+}
+
+.dso-sweep-peak-table th.dso-sortable {
+    cursor: pointer;
+    user-select: none;
+}
+
+.dso-sweep-peak-table th.dso-sortable:hover {
+    color: #e2e8f0;
+}
+
+/* Seen status: green while active, yellow shortly after, red once stale */
+.dso-sweep-freq-now {
+    color: #6ee7b7;
+    font-weight: 600;
+}
+
+.dso-sweep-freq-recent {
+    color: #fde68a;
+}
+
+.dso-sweep-freq-stale {
+    color: #94a3b8;
+}
+
+.dso-sweep-seen {
+    text-align: center;
+    border-radius: 3px;
+}
+
+.dso-sweep-seen-now {
+    background: rgba(52, 211, 153, 0.28);
+    color: #6ee7b7;
+    font-weight: 600;
+}
+
+.dso-sweep-seen-recent {
+    background: rgba(251, 191, 36, 0.24);
+    color: #fde68a;
+}
+
+.dso-sweep-seen-stale {
+    background: rgba(248, 113, 113, 0.18);
+    color: #fca5a5;
+}
+
+.dso-sweep-tune-btn {
+    font-size: 0.65rem;
+    padding: 0 0.4rem;
+    line-height: 1.4;
+}
+
+/* Detected-signal filters */
+.dso-sweep-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.9rem;
+    margin-bottom: 0.4rem;
+}
+
+.dso-sweep-snr-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.72rem;
+    color: #94a3b8;
+    margin: 0;
+}
+
+.dso-sweep-snr-filter input[type=range] {
+    width: 110px;
+    accent-color: #22d3ee;
+}
+
+
 @media (max-width: 768px) {
     .dso-spectrum-section:not(.dso-section-collapsed) {
         margin-bottom: 0.4rem;

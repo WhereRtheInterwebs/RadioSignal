@@ -344,6 +344,23 @@
     [Parameter]
     public EventCallback<(double OffsetKHz, double BandwidthKHz)> OnFilterBandChanged { get; set; }
 
+    /// <summary>
+    /// Small clickable icon buttons drawn above data points (e.g. tune buttons above sweep peaks).
+    /// Clicking one raises <see cref="OnMarkerClicked"/> with the marker's X value.
+    /// </summary>
+    [Parameter]
+    public IReadOnlyList<ChartMarker>? Markers { get; set; }
+
+    [Parameter]
+    public EventCallback<double> OnMarkerClicked { get; set; }
+
+    [JSInvokable]
+    public async Task MarkerClicked(double x)
+    {
+        if (OnMarkerClicked.HasDelegate)
+            await OnMarkerClicked.InvokeAsync(x);
+    }
+
     public string PeakHoldMode { get; set; } = "max";
 
     public async Task TogglePeakHold()
@@ -839,6 +856,7 @@
         isFilterBandActive = IsFilterBandActive,
         baseFrequencyMHz = BaseFrequencyMHz,
         sampleRateMHz = SampleRateMHz,
+        markers = Markers,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,

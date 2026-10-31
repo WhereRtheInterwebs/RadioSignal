@@ -16,6 +16,12 @@ builder.Services.AddScoped<TelecommandStudioService>();
 builder.Services.AddScoped<PacketAnalyzerService>();
 builder.Services.AddScoped<ProtocolStudioState>();
 
+// The default antiforgery cookie name includes a hash of the content root, so every checkout/worktree run on
+// localhost adds another cookie (cookies ignore the port) until Chrome's request headers exceed Kestrel's
+// limit and the Blazor handshake fails with HTTP 431. A fixed name makes all checkouts reuse one cookie;
+// a token from another checkout simply fails to decrypt and is replaced.
+builder.Services.AddAntiforgery(options => options.Cookie.Name = ".RadioSignal.Antiforgery");
+
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
