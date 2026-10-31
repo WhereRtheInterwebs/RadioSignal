@@ -38,6 +38,11 @@ public sealed class ProtocolStudioState
     public bool HasPilotPulseAfterSync { get; set; } = false;
     public bool LongHighIsOne { get; set; } = true;
     public bool RequireTrailerStopPulse { get; set; } = true;
+    public double HeaderMarkUs { get; set; } = 4500;
+    public double HeaderSpaceUs { get; set; } = 4500;
+    public double RepeatHeaderSpaceUs { get; set; } = 2250;
+    public double RepeatFramePeriodUs { get; set; } = 108_000;
+    public bool MarkIsLow { get; set; } = false;
     public double ToleranceRatio { get; set; } = 0.25;
     public string RtlFlexSpec { get; set; } = string.Empty;
 
@@ -160,6 +165,11 @@ public sealed class ProtocolStudioState
             HasPilotPulseAfterSync = HasPilotPulseAfterSync,
             LongHighIsOne = LongHighIsOne,
             RequireTrailerStopPulse = RequireTrailerStopPulse,
+            HeaderMarkUs = HeaderMarkUs,
+            HeaderSpaceUs = HeaderSpaceUs,
+            RepeatHeaderSpaceUs = RepeatHeaderSpaceUs,
+            RepeatFramePeriodUs = RepeatFramePeriodUs,
+            MarkIsLow = MarkIsLow,
             ToleranceRatio = ToleranceRatio,
             RtlFlexSpec = RtlFlexSpec,
             Fields = Fields.Select(f => new EditableFieldModel
@@ -170,6 +180,7 @@ public sealed class ProtocolStudioState
                 BitLength = f.BitLength,
                 FieldType = f.FieldType,
                 ColorHex = f.ColorHex,
+                LsbFirst = f.LsbFirst,
                 PreOffset = f.PreOffset,
                 Scale = f.Scale,
                 PostOffset = f.PostOffset,
@@ -208,6 +219,11 @@ public sealed class ProtocolStudioState
         HasPilotPulseAfterSync = snap.HasPilotPulseAfterSync;
         LongHighIsOne = snap.LongHighIsOne;
         RequireTrailerStopPulse = snap.RequireTrailerStopPulse;
+        HeaderMarkUs = snap.HeaderMarkUs;
+        HeaderSpaceUs = snap.HeaderSpaceUs;
+        RepeatHeaderSpaceUs = snap.RepeatHeaderSpaceUs;
+        RepeatFramePeriodUs = snap.RepeatFramePeriodUs;
+        MarkIsLow = snap.MarkIsLow;
         ToleranceRatio = snap.ToleranceRatio;
         RtlFlexSpec = snap.RtlFlexSpec;
         Fields = snap.Fields.Select(f => new EditableFieldModel
@@ -218,6 +234,7 @@ public sealed class ProtocolStudioState
             BitLength = f.BitLength,
             FieldType = f.FieldType,
             ColorHex = f.ColorHex,
+            LsbFirst = f.LsbFirst,
             PreOffset = f.PreOffset,
             Scale = f.Scale,
             PostOffset = f.PostOffset,
@@ -255,6 +272,11 @@ public sealed class ProtocolStudioState
         public bool HasPilotPulseAfterSync { get; init; }
         public bool LongHighIsOne { get; init; }
         public bool RequireTrailerStopPulse { get; init; }
+        public double HeaderMarkUs { get; init; }
+        public double HeaderSpaceUs { get; init; }
+        public double RepeatHeaderSpaceUs { get; init; }
+        public double RepeatFramePeriodUs { get; init; }
+        public bool MarkIsLow { get; init; }
         public double ToleranceRatio { get; init; }
         public string RtlFlexSpec { get; init; } = string.Empty;
         public List<EditableFieldModel> Fields { get; init; } = new();
@@ -277,6 +299,7 @@ public sealed class ProtocolStudioState
         public int BitLength { get; set; } = 8;
         public PacketFieldType FieldType { get; set; } = PacketFieldType.Hex;
         public string ColorHex { get; set; } = "#38bdf8";
+        public bool LsbFirst { get; set; }
         public double PreOffset { get; set; }
         public double Scale { get; set; } = 1.0;
         public double PostOffset { get; set; }
@@ -478,6 +501,11 @@ public sealed class ProtocolStudioState
         HasPilotPulseAfterSync = sig.HasPilotPulseAfterSync;
         LongHighIsOne = sig.LongHighIsOne;
         RequireTrailerStopPulse = sig.RequireTrailerStopPulse;
+        HeaderMarkUs = sig.HeaderMarkUs;
+        HeaderSpaceUs = sig.HeaderSpaceUs;
+        RepeatHeaderSpaceUs = sig.RepeatHeaderSpaceUs;
+        RepeatFramePeriodUs = sig.RepeatFramePeriodUs;
+        MarkIsLow = sig.MarkIsLow;
         ToleranceRatio = sig.ToleranceRatio;
 
         Fields = (sig.Fields ?? Array.Empty<PacketFieldDefinition>()).Select(f => new EditableFieldModel
@@ -488,6 +516,7 @@ public sealed class ProtocolStudioState
             BitLength = f.BitLength,
             FieldType = f.FieldType,
             ColorHex = f.ColorHex,
+            LsbFirst = f.LsbFirst,
             PreOffset = f.PreOffset,
             Scale = f.Scale,
             PostOffset = f.PostOffset,
@@ -545,6 +574,11 @@ public sealed class ProtocolStudioState
         TeShortUs = seedPacket?.MeasuredTeShortUs > 0 ? seedPacket.MeasuredTeShortUs : 400;
         TeLongUs = seedPacket?.MeasuredTeLongUs > 0 ? seedPacket.MeasuredTeLongUs : 1200;
         PpmMarkUs = 500;
+        HeaderMarkUs = 4500;
+        HeaderSpaceUs = 4500;
+        RepeatHeaderSpaceUs = 2250;
+        RepeatFramePeriodUs = 108_000;
+        MarkIsLow = false;
         SyncMinUs = seedPacket?.MeasuredSyncUs > 0 ? Math.Round(seedPacket.MeasuredSyncUs * 0.8) : 4000;
         SyncMaxUs = seedPacket?.MeasuredSyncUs > 0 ? Math.Round(seedPacket.MeasuredSyncUs * 1.2) : 15000;
         ValidBitLengthsText = seedPacket?.BitCount > 0 ? seedPacket.BitCount.ToString() : "24, 32";
@@ -691,6 +725,7 @@ public sealed class ProtocolStudioState
                 BitLength = Math.Clamp(f.BitLength, 1, 64),
                 FieldType = f.FieldType,
                 ColorHex = f.ColorHex,
+                LsbFirst = f.LsbFirst,
                 PreOffset = f.PreOffset,
                 Scale = f.Scale == 0 ? 1.0 : f.Scale,
                 PostOffset = f.PostOffset,
@@ -735,6 +770,11 @@ public sealed class ProtocolStudioState
             HasPilotPulseAfterSync = HasPilotPulseAfterSync,
             LongHighIsOne = LongHighIsOne,
             RequireTrailerStopPulse = RequireTrailerStopPulse,
+            HeaderMarkUs = Math.Max(100, HeaderMarkUs),
+            HeaderSpaceUs = Math.Max(100, HeaderSpaceUs),
+            RepeatHeaderSpaceUs = Math.Max(0, RepeatHeaderSpaceUs),
+            RepeatFramePeriodUs = Math.Max(0, RepeatFramePeriodUs),
+            MarkIsLow = MarkIsLow,
             ToleranceRatio = Math.Clamp(ToleranceRatio, 0.05, 0.65),
             Fields = fieldDefs,
             Checksum = checksumDef

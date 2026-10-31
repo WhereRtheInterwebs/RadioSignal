@@ -1,5 +1,6 @@
 @using System.Globalization
 @using RadioSignal
+@using RadioSignal.Dsp
 @using RadioSignal.Models
 @using RadioSignal.Protocols
 @using RadioSignalUI.Services
@@ -405,7 +406,7 @@ else
                                     <div class="pa-tx-group pa-tx-group-stacked d-flex flex-column gap-2 p-2">
                                         <div class="d-flex align-items-center justify-content-between gap-1">
                                             <span class="pa-tx-label" style="min-width: 38px;">Freq:</span>
-                                            <div class="dso-input-box flex-grow-1" style="height: 26px;" title="RF Carrier Frequency (MHz)">
+                                            <div class="dso-input-box flex-grow-1" style="height: 26px;" title="@TxFreqTooltip">
                                                 <input type="number" step="0.001" min="1" max="6000"
                                                        class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
                                                        value="@_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)"
@@ -482,7 +483,7 @@ else
                                         <div class="pa-tx-group d-flex align-items-center gap-1">
                                             <!-- Freq -->
                                             <span class="pa-tx-label" title="RF Carrier Center Frequency">Freq:</span>
-                                            <div class="dso-input-box pa-tx-input-freq" title="RF Carrier Frequency (MHz)">
+                                            <div class="dso-input-box pa-tx-input-freq" title="@TxFreqTooltip">
                                                 <input type="number" step="0.001" min="1" max="6000"
                                                        class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
                                                        value="@_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)"
@@ -1652,6 +1653,11 @@ else
 
     // Transmit controls state
     private double _txFrequencyMHz = 433.920;
+    private (double CenterOffsetKHz, double DeviationKHz)? _measuredFskTones;
+
+    private string TxFreqTooltip => _measuredFskTones is { } tones
+        ? $"RF Carrier Frequency (MHz). Set from the captured tones: centre {tones.CenterOffsetKHz:+0.0;-0.0} kHz from the {Packet?.CaptureCenterFrequencyMHz:F3} MHz capture centre, deviation ±{tones.DeviationKHz:F1} kHz (used for TX)."
+        : "RF Carrier Frequency (MHz)";
     private double _txPowerDb = 35.0;
     private int _txBurstRepeats = 5;
     private bool _txEnableAmp = false;
@@ -1711,6 +1717,15 @@ else
                 _txFrequencyMHz = Analyzer.TopSettings.CenterFrequencyMHz;
             }
 
+            // The demodulator's AFC hides how far an FSK transmitter sits from the tuned centre; replay at the measured tone pair.
+            _measuredFskTones = Packet.IsFrequencyModulated && Packet.HasRawCapture && Packet.CaptureCenterFrequencyMHz > 0
+                ? FskCarrierEstimator.Estimate(Packet.RawIqWindowBytes, Packet.CaptureSampleRateMHz * 1_000_000.0)
+                : null;
+            if (_measuredFskTones is { } tones)
+            {
+                _txFrequencyMHz = Packet.CaptureCenterFrequencyMHz + tones.CenterOffsetKHz / 1000.0;
+            }
+
             if (Radio.TXVGAGainDb > 0)
             {
                 _txPowerDb = Math.Clamp(Radio.TXVGAGainDb, 0.0, 47.0);
@@ -1752,6 +1767,8 @@ else
                 await OnSynthesizedToBottom.InvokeAsync();
 
             var (sig, bin, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
+            if (isFsk && _measuredFskTones is { DeviationKHz: > 0 } tones)
+                fskDev = tones.DeviationKHz;
             if (timings == null || timings.Length == 0)
             {
                 ToastService.Show("No synthesized timings available to transmit.");
@@ -1774,7 +1791,7 @@ else
                            interBurstGapMs: 0,
                            enableAmp: _txEnableAmp);
 
-            string modInfo = isFsk ? $" (2-FSK ±{fskDev:F0} kHz)" : " (OOK)";
+            string modInfo = isFsk ? $" (2-FSK ±{fskDev:F1} kHz)" : " (OOK)";
             string ampInfo = _txEnableAmp ? " +14dB Amp" : "";
             string hwInfo = Radio.IsHardwareConnected ? "via HackRF" : "(Simulated)";
             ToastService.Show($"Transmitted {bursts}x burst(s) of {sig.Name} ({hex}) on {freq:F3} MHz @ {power:F0} dB{modInfo}{ampInfo} {hwInfo}.");

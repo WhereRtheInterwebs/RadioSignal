@@ -1,0 +1,275 @@
+@using System.Globalization
+@using System.IO
+@using RadioSignal
+@using RadioSignal.Capture
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject RadioPipeline Radio
+@inject TelecommandStudioService StudioService
+@inject ToastService ToastService
+
+<!-- Raw IQ Replay Collapsible Card: transmits a recorded .cs8 capture verbatim (A/B test against synthesized signals) -->
+<div class="tc-gen-section @(IsCollapsed ? "tc-gen-collapsed" : "")">
+    <div class="tc-gen-header" @onclick="ToggleCollapsed">
+        <span class="tc-section-title">
+            <i class="bi bi-skip-backward-circle me-1 text-info"></i>Raw IQ Replay
+        </span>
+        <button type="button"
+                class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 px-2 tc-pane-chevron-btn"
+                style="font-size: 0.74rem;"
+                @onclick="ToggleCollapsed"
+                @onclick:stopPropagation="true"
+                title="@(IsCollapsed ? "Expand Raw IQ Replay" : "Collapse Raw IQ Replay")">
+            <span>@(IsCollapsed ? "▼" : "▲")</span>
+        </button>
+    </div>
+
+    @if (!IsCollapsed)
+    {
+        <div class="tc-gen-body">
+            <!-- Capture selection -->
+            <div class="mb-2">
+                <label class="tc-gen-label">Raw Capture (.cs8)</label>
+                <div class="d-flex gap-1">
+                    <select class="form-select form-select-sm tc-gen-select" value="@_selectedFile" @onchange="OnFileChanged"
+                            title="Raw HackRF I/Q recordings in the Captures folder">
+                        <option value="">Select a capture...</option>
+                        @foreach (var f in _files)
+                        {
+                            <option value="@f">@f</option>
+                        }
+                    </select>
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="RefreshFiles" title="Rescan the Captures folder">
+                        <i class="bi bi-arrow-clockwise"></i>
+                    </button>
+                </div>
+                @if (_meta != null)
+                {
+                    <div class="tc-bitstring-preview mt-1 font-monospace">
+                        <span class="text-light">@_meta.CenterFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz</span>
+                        <span class="text-muted"> · @_meta.SampleRateMHz.ToString("0.###", CultureInfo.InvariantCulture) MSPS · @_durationMs.ToString("F1", CultureInfo.InvariantCulture) ms</span>
+                        @if (_burst is { } b)
+                        {
+                            <span class="text-info"> · burst @b.StartMs.ToString("F1", CultureInfo.InvariantCulture)–@b.EndMs.ToString("F1", CultureInfo.InvariantCulture) ms</span>
+                        }
+                    </div>
+                }
+                @if (_error != null)
+                {
+                    <div class="tc-bitstring-preview mt-1 text-warning">@_error</div>
+                }
+            </div>
+
+            @if (_rawBytes != null && _error == null)
+            {
+                <!-- Frequency & trim window -->
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="tc-gen-label" title="TX tuning. Defaults to the capture's centre frequency, which puts every recorded tone back exactly where it was received (e.g. a transmitter 129 kHz off-centre stays 129 kHz off-centre).">TX Freq</label>
+                        <div class="tc-input-box font-monospace">
+                            <input type="number" step="0.0001" min="1" max="6000" class="tc-bare-input"
+                                   value="@_frequencyMHz.ToString("F4", CultureInfo.InvariantCulture)"
+                                   @onchange="OnFreqChanged" />
+                            <span class="tc-unit-tag">MHz</span>
+                        </div>
+                    </div>
+                    <div class="col-3">
+                        <label class="tc-gen-label" title="Replay window start, ms from the start of the recording">Start</label>
+                        <div class="tc-input-box font-monospace">
+                            <input type="number" step="0.1" min="0" class="tc-bare-input"
+                                   value="@_startMs.ToString("F1", CultureInfo.InvariantCulture)"
+                                   @onchange="e => _startMs = ParseMs(e, _startMs)" />
+                        </div>
+                    </div>
+                    <div class="col-3">
+                        <label class="tc-gen-label" title="Replay window end, ms from the start of the recording">End</label>
+                        <div class="tc-input-box font-monospace">
+                            <input type="number" step="0.1" min="0" class="tc-bare-input"
+                                   value="@_endMs.ToString("F1", CultureInfo.InvariantCulture)"
+                                   @onchange="e => _endMs = ParseMs(e, _endMs)" />
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Conditioning options -->
+                <div class="d-flex flex-wrap gap-3 mb-2" style="font-size: 0.74rem;">
+                    <label class="d-flex align-items-center gap-1 mb-0 user-select-none" title="Subtract the receiver's DC offset so it is not re-radiated as a carrier at the LO frequency.">
+                        <input type="checkbox" checked="@_removeDc" @onchange="e => _removeDc = (bool)(e.Value ?? false)" />
+                        <span class="text-light">Remove DC</span>
+                    </label>
+                    <label class="d-flex align-items-center gap-1 mb-0 user-select-none" title="Zero the recorded noise floor outside the burst so only the signal is re-transmitted.">
+                        <input type="checkbox" checked="@_squelch" @onchange="e => _squelch = (bool)(e.Value ?? false)" />
+                        <span class="text-light">Squelch noise</span>
+                    </label>
+                    <label class="d-flex align-items-center gap-1 mb-0 user-select-none" title="Scale the recording towards full-scale (peak ≈ 120/127) for maximum TX DAC level.">
+                        <input type="checkbox" checked="@_normalize" @onchange="e => _normalize = (bool)(e.Value ?? false)" />
+                        <span class="text-light">Normalize level</span>
+                    </label>
+                </div>
+
+                <!-- Transmit -->
+                <div class="d-flex align-items-center gap-2 pt-1 border-top border-secondary border-opacity-25">
+                    <button type="button" class="btn btn-sm btn-outline-warning flex-fill fw-bold"
+                            disabled="@_isTransmitting"
+                            @onclick="TransmitAsync"
+                            title="Transmit the recorded I/Q window verbatim over the HackRF">
+                        <i class="bi bi-broadcast me-1"></i>@(_isTransmitting ? "Transmitting..." : "TX Raw")
+                    </button>
+                    <div class="input-group input-group-sm" style="width: auto;" title="Number of back-to-back replays">
+                        <span class="input-group-text bg-dark border-secondary text-secondary py-0 px-1 font-monospace" style="font-size: 0.72rem;">x</span>
+                        <input type="number" class="form-control form-control-sm bg-dark text-light border-secondary py-0 px-1 font-monospace text-center"
+                               style="width: 44px; font-size: 0.75rem;" min="1" max="50" @bind="_repeats" />
+                    </div>
+                </div>
+                @if (_lastInfo != null)
+                {
+                    <div class="tc-bitstring-preview mt-1 font-monospace text-muted">@_lastInfo</div>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public bool IsCollapsed { get; set; } = true;
+    [Parameter] public EventCallback<bool> IsCollapsedChanged { get; set; }
+
+    private List<string> _files = new();
+    private string _selectedFile = string.Empty;
+    private byte[]? _rawBytes;
+    private CaptureMetadata? _meta;
+    private double _durationMs;
+    private (double StartMs, double EndMs)? _burst;
+    private string? _error;
+    private string? _lastInfo;
+
+    private double _frequencyMHz;
+    private double _startMs;
+    private double _endMs;
+    private bool _removeDc = true;
+    private bool _squelch = true;
+    private bool _normalize = true;
+    private int _repeats = 1;
+    private bool _isTransmitting;
+
+    protected override void OnInitialized() => RefreshFiles();
+
+    private async Task ToggleCollapsed()
+    {
+        IsCollapsed = !IsCollapsed;
+        await IsCollapsedChanged.InvokeAsync(IsCollapsed);
+    }
+
+    private void RefreshFiles()
+    {
+        try
+        {
+            _files = Directory.GetFiles(CaptureManager.DefaultCaptureDirectory, "*.cs8")
+                .Select(Path.GetFileName)
+                .OfType<string>()
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch
+        {
+            _files = new();
+        }
+    }
+
+    private void OnFileChanged(ChangeEventArgs e)
+    {
+        _selectedFile = e.Value?.ToString() ?? string.Empty;
+        _rawBytes = null;
+        _meta = null;
+        _burst = null;
+        _error = null;
+        _lastInfo = null;
+        if (string.IsNullOrEmpty(_selectedFile)) return;
+
+        try
+        {
+            string path = Path.Combine(CaptureManager.DefaultCaptureDirectory, _selectedFile);
+            _rawBytes = File.ReadAllBytes(path);
+            _meta = CaptureManager.TryLoadMetadata(path);
+            if (_meta == null)
+            {
+                _error = "No .json metadata next to this capture, so its centre frequency and sample rate are unknown.";
+                return;
+            }
+
+            _durationMs = _rawBytes.Length / 2 / (_meta.SampleRateMHz * 1000.0);
+            _frequencyMHz = _meta.CenterFrequencyMHz;
+            if (Math.Abs(_meta.SampleRateMHz - RawIqReplayBuilder.TxSampleRateMHz) > 1e-6)
+            {
+                _error = $"Recorded at {_meta.SampleRateMHz:0.###} MSPS; raw replay needs {RawIqReplayBuilder.TxSampleRateMHz:0} MSPS (the HackRF TX rate).";
+                return;
+            }
+
+            _burst = RawIqReplayBuilder.DetectBurst(_rawBytes, _meta.SampleRateMHz);
+            _startMs = _burst is { } b ? Math.Max(0, b.StartMs - 2.0) : 0;
+            _endMs = _burst is { } b2 ? Math.Min(_durationMs, b2.EndMs + 2.0) : _durationMs;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not read capture: {ex.Message}";
+        }
+    }
+
+    private void OnFreqChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var f) && f > 0)
+            _frequencyMHz = f;
+    }
+
+    private double ParseMs(ChangeEventArgs e, double fallback) =>
+        double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v >= 0
+            ? Math.Min(v, _durationMs)
+            : fallback;
+
+    private async Task TransmitAsync()
+    {
+        if (_rawBytes == null || _meta == null || _isTransmitting) return;
+        _isTransmitting = true;
+        StateHasChanged();
+
+        try
+        {
+            var raw = _rawBytes;
+            double rate = _meta.SampleRateMHz;
+            double start = _startMs, end = _endMs;
+            bool removeDc = _removeDc, squelch = _squelch, normalize = _normalize;
+            var prepared = await Task.Run(() => RawIqReplayBuilder.Prepare(raw, rate, start, end, removeDc, squelch, normalize));
+
+            double freq = _frequencyMHz;
+            int repeats = Math.Clamp(_repeats, 1, 50);
+            bool ampOn = StudioService.ActiveRemote.EnableAmp;
+            double txGain = StudioService.ActiveRemote.DefaultTxPowerDb;
+
+            await Radio.SetTXVGAGainDb(txGain)
+                       .TransmitRawIq(prepared.IqBytes, freq, repeats, ampOn, label: _selectedFile);
+
+            _lastInfo = $"Sent {prepared.DurationMs:F1} ms x{repeats} · gain ×{prepared.Gain:0.##}{(prepared.SquelchApplied ? " · noise squelched" : "")}";
+            StudioService.AddLogEntry(new TxLogEntry
+            {
+                ButtonName = "[Raw IQ]",
+                ActionSummary = $"Raw IQ replay: {_selectedFile} ({start:F1}–{end:F1} ms)",
+                FrequencyMHz = freq,
+                TotalBursts = repeats,
+                IsSimulated = !Radio.IsHardwareConnected,
+                Status = "Success"
+            });
+
+            string hwInfo = Radio.IsHardwareConnected ? "via HackRF" : "(Simulated)";
+            ToastService.Show($"Replayed {_selectedFile} x{repeats} on {freq:F4} MHz @ {txGain:F0} dB, Amp: {(ampOn ? "+14dB ON" : "Bypassed")} {hwInfo}.");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Raw replay error: {ex.Message}");
+        }
+        finally
+        {
+            _isTransmitting = false;
+            StateHasChanged();
+        }
+    }
+}

@@ -10,7 +10,8 @@ namespace RadioSignal.Protocols
         Pwm,
         Ppm,
         Manchester,
-        FskNrz
+        FskNrz,
+        IrPulseDistance
     }
 
     [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -33,7 +34,8 @@ namespace RadioSignal.Protocols
         Crc8,
         Sum8,
         Xor8,
-        NibbleSum4
+        NibbleSum4,
+        InvertedCopy
     }
 
     /// <summary>
@@ -49,6 +51,9 @@ namespace RadioSignal.Protocols
         public int BitLength { get; init; } = 8;
         public PacketFieldType FieldType { get; init; } = PacketFieldType.Hex;
         public string ColorHex { get; init; } = "#38bdf8";
+
+        // When true the field is transmitted LSB-first (e.g. NEC IR bytes): the bit slice is reversed before interpretation
+        public bool LsbFirst { get; init; } = false;
 
         // Reversible linear scaling: Value = (Raw + PreOffset) * Scale + PostOffset
         public double PreOffset { get; init; } = 0.0;

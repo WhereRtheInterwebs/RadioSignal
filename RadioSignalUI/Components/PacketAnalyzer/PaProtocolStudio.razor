@@ -109,13 +109,14 @@
                                title="Classification group for this protocol (e.g. 'Weather Sensor', 'Remote Control', 'TPMS', 'Security'). Organizes protocols in dropdowns and library." />
                     </div>
                     <div class="pa-form-field">
-                        <label title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.">Framing Style</label>
+                        <label title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.&#10;• IR Pulse-Distance: NEC / Samsung-style header mark + space, fixed-width marks, bit value set by the space width, held-button repeat bursts (IR-over-RF repeaters).">Framing Style</label>
                         <select class="pa-input" value="@State.FramingStyle" @onchange="OnFramingStyleChanged"
-                                title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.">
+                                title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.&#10;• IR Pulse-Distance: NEC / Samsung-style header mark + space, fixed-width marks, bit value set by the space width, held-button repeat bursts (IR-over-RF repeaters).">
                             <option value="@PhysicalFramingStyle.Pwm">PWM (Pulse Width Modulation)</option>
                             <option value="@PhysicalFramingStyle.Ppm">PPM (Pulse Position / Gap Width)</option>
                             <option value="@PhysicalFramingStyle.Manchester">Manchester (IEEE / G.E. Thomas)</option>
                             <option value="@PhysicalFramingStyle.FskNrz">FSK NRZ</option>
+                            <option value="@PhysicalFramingStyle.IrPulseDistance">IR Pulse-Distance (NEC / Samsung)</option>
                         </select>
                     </div>
                 </div>
@@ -125,13 +126,13 @@
                 <div class="pa-studio-section-title">Pulse &amp; Symbol Timings (µs)</div>
                 <div class="pa-form-grid-4">
                     <div class="pa-form-field">
-                        <label title="Duration in microseconds of the short pulse or gap element (typically representing Logic '0' in PWM/PPM or half-bit clock in Manchester).">@(State.FramingStyle == PhysicalFramingStyle.Ppm ? "Logic '0' Gap (TeShort µs)" : "Short Element (TeShort µs)")</label>
+                        <label title="Duration in microseconds of the short pulse or gap element (typically representing Logic '0' in PWM/PPM or half-bit clock in Manchester).">@(State.FramingStyle == PhysicalFramingStyle.Ppm ? "Logic '0' Gap (TeShort µs)" : State.FramingStyle == PhysicalFramingStyle.IrPulseDistance ? "Short Space (TeShort µs)" : "Short Element (TeShort µs)")</label>
                         <input type="number" step="10" class="pa-input" value="@State.TeShortUs"
                                @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.TeShortUs = d; NotifyFieldEdited(); } }"
                                title="Duration in microseconds of the short pulse or gap element (typically representing Logic '0' in PWM/PPM or half-bit clock in Manchester)." />
                     </div>
                     <div class="pa-form-field">
-                        <label title="Duration in microseconds of the long pulse or gap element (typically representing Logic '1' in PWM/PPM or full symbol width).">@(State.FramingStyle == PhysicalFramingStyle.Ppm ? "Logic '1' Gap (TeLong µs)" : "Long Element (TeLong µs)")</label>
+                        <label title="Duration in microseconds of the long pulse or gap element (typically representing Logic '1' in PWM/PPM or full symbol width).">@(State.FramingStyle == PhysicalFramingStyle.Ppm ? "Logic '1' Gap (TeLong µs)" : State.FramingStyle == PhysicalFramingStyle.IrPulseDistance ? "Long Space (TeLong µs)" : "Long Element (TeLong µs)")</label>
                         <input type="number" step="10" class="pa-input" value="@State.TeLongUs"
                                @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.TeLongUs = d; NotifyFieldEdited(); } }"
                                title="Duration in microseconds of the long pulse or gap element (typically representing Logic '1' in PWM/PPM or full symbol width)." />
@@ -145,6 +146,15 @@
                                    title="For PPM protocols: Duration in microseconds of the constant-width HIGH mark pulse transmitted before each variable-width gap." />
                         </div>
                     }
+                    @if (State.FramingStyle == PhysicalFramingStyle.IrPulseDistance)
+                    {
+                        <div class="pa-form-field">
+                            <label title="Duration in microseconds of the constant-width mark that starts every bit (and the trailing stop mark). Typically ~560 µs for NEC / Samsung.">Fixed Bit Mark (µs)</label>
+                            <input type="number" step="10" class="pa-input" value="@State.PpmMarkUs"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.PpmMarkUs = d; NotifyFieldEdited(); } }"
+                                   title="Duration in microseconds of the constant-width mark that starts every bit (and the trailing stop mark). Typically ~560 µs for NEC / Samsung." />
+                        </div>
+                    }
                     <div class="pa-form-field">
                         <label title="Acceptable fractional timing jitter allowed when matching pulse durations (default 0.25 = ±25% of nominal µs duration). Increase if reception is noisy or clock drifts.">Timing Tolerance Ratio (0.10 - 0.50)</label>
                         <input type="number" step="0.05" min="0.05" max="0.60" class="pa-input" value="@State.ToleranceRatio"
@@ -153,7 +163,39 @@
                     </div>
                 </div>
 
+                @if (State.FramingStyle == PhysicalFramingStyle.IrPulseDistance)
+                {
+                    <div class="pa-form-grid-4" style="margin-top:0.55rem;">
+                        <div class="pa-form-field">
+                            <label title="Duration in microseconds of the header mark that opens every frame and repeat burst (9000 µs for NEC, 4500 µs for Samsung32).">Header Mark (µs)</label>
+                            <input type="number" step="100" class="pa-input" value="@State.HeaderMarkUs"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.HeaderMarkUs = d; NotifyFieldEdited(); } }"
+                                   title="Duration in microseconds of the header mark that opens every frame and repeat burst (9000 µs for NEC, 4500 µs for Samsung32)." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Duration in microseconds of the space following the header mark in a full data frame (4500 µs for NEC and Samsung32).">Header Space (µs)</label>
+                            <input type="number" step="100" class="pa-input" value="@State.HeaderSpaceUs"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.HeaderSpaceUs = d; NotifyFieldEdited(); } }"
+                                   title="Duration in microseconds of the space following the header mark in a full data frame (4500 µs for NEC and Samsung32)." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Space after the header mark in a 'button still held' repeat burst (2250 µs for NEC). Used when synthesizing repeats; any header-mark burst without a full payload that follows a frame is decoded as a repeat.">Repeat Header Space (µs)</label>
+                            <input type="number" step="50" class="pa-input" value="@State.RepeatHeaderSpaceUs"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.RepeatHeaderSpaceUs = d; NotifyFieldEdited(); } }"
+                                   title="Space after the header mark in a 'button still held' repeat burst (2250 µs for NEC). Used when synthesizing repeats; any header-mark burst without a full payload that follows a frame is decoded as a repeat." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Fixed start-to-start period of frames and repeat bursts in microseconds (~108000 µs for NEC / Samsung). Repeats are accepted up to 1.5 periods after the previous burst.">Frame Period (µs)</label>
+                            <input type="number" step="1000" class="pa-input" value="@State.RepeatFramePeriodUs"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.RepeatFramePeriodUs = d; NotifyFieldEdited(); } }"
+                                   title="Fixed start-to-start period of frames and repeat bursts in microseconds (~108000 µs for NEC / Samsung). Repeats are accepted up to 1.5 periods after the previous burst." />
+                        </div>
+                    </div>
+                }
+
                 <div class="pa-form-grid-3" style="margin-top:0.55rem;">
+                    @if (State.FramingStyle != PhysicalFramingStyle.IrPulseDistance)
+                    {
                     <div class="pa-form-field">
                         <label title="Minimum duration of the preamble sync pulse or inter-packet gap in microseconds. Pulse intervals shorter than this are treated as regular payload data.">Sync / Gap Min (µs)</label>
                         <input type="number" step="100" class="pa-input" value="@State.SyncMinUs"
@@ -166,6 +208,7 @@
                                @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.SyncMaxUs = d; NotifyFieldEdited(); } }"
                                title="Maximum duration of the preamble sync pulse or inter-packet gap in microseconds. Intervals exceeding this indicate the end of a transmission." />
                     </div>
+                    }
                     <div class="pa-form-field">
                         <label title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator.">Valid Bit Lengths (comma-separated)</label>
                         <input type="text" class="pa-input" value="@State.ValidBitLengthsText"
@@ -192,6 +235,21 @@
                         <label class="pa-checkbox-label" title="For PPM protocols: When checked, requires a terminating HIGH mark pulse at the end of the packet to delimit the final data gap.">
                             <input type="checkbox" checked="@State.RequireTrailerStopPulse" @onchange="e => { NotifyFieldBeforeEdit(); State.RequireTrailerStopPulse = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
                             <span>Require Final Stop Mark Pulse after last bit gap</span>
+                        </label>
+                    }
+                    @if (State.FramingStyle == PhysicalFramingStyle.IrPulseDistance)
+                    {
+                        <label class="pa-checkbox-label" title="When checked: marks (header mark, bit marks, stop mark) are at the LOW slicer level and spaces are HIGH. Typical for IR-over-RF repeaters, whose RF output is inverted relative to the IR carrier bursts.">
+                            <input type="checkbox" checked="@State.MarkIsLow" @onchange="e => { NotifyFieldBeforeEdit(); State.MarkIsLow = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                            <span>Marks are LOW, spaces HIGH (inverted / RF-repeated IR)</span>
+                        </label>
+                        <label class="pa-checkbox-label" title="When checked (NEC / Samsung): Long space = '1', Short space = '0'.&#10;When unchecked: Short space = '1', Long space = '0'.">
+                            <input type="checkbox" checked="@State.LongHighIsOne" @onchange="e => { NotifyFieldBeforeEdit(); State.LongHighIsOne = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                            <span>Long space = Logic '1'</span>
+                        </label>
+                        <label class="pa-checkbox-label" title="When checked, requires the trailing stop mark after the last bit space (always present in NEC / Samsung).">
+                            <input type="checkbox" checked="@State.RequireTrailerStopPulse" @onchange="e => { NotifyFieldBeforeEdit(); State.RequireTrailerStopPulse = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                            <span>Require Final Stop Mark after last bit space</span>
                         </label>
                     }
                 </div>
@@ -303,6 +361,17 @@
                                     </div>
                                 </div>
 
+                                @if (fld.BitLength > 1)
+                                {
+                                    <div class="pa-checkbox-row">
+                                        <label class="pa-checkbox-label" title="When checked, the field is sent least-significant bit first (e.g. NEC / Samsung IR bytes), so its bits are reversed before being read as a value. For a multi-byte field the whole field is reversed (low byte first), matching NEC's 16-bit extended address.">
+                                            <input type="checkbox" checked="@fld.LsbFirst"
+                                                   @onchange="e => { NotifyFieldBeforeEdit(); fld.LsbFirst = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                                            <span>LSB-first (bits reversed on the wire)</span>
+                                        </label>
+                                    </div>
+                                }
+
                                 <!-- Type-Specific Scaling / Labels -->
                                 @if (fld.FieldType == PacketFieldType.UnsignedInt || fld.FieldType == PacketFieldType.SignedIntTwosComplement)
                                 {
@@ -401,15 +470,16 @@
                 <div class="pa-studio-section-title">Packet Checksum / CRC Engine</div>
                 <div class="pa-form-grid-4">
                     <div class="pa-form-field">
-                        <label title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation">Checksum Algorithm</label>
+                        <label title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation&#10;• Inverted Copy: checksum bits are the bitwise NOT of the data bits (e.g. NEC / Samsung IR command followed by ~command); set Data Bit Length to 8.">Checksum Algorithm</label>
                         <select class="pa-input" value="@State.ChecksumAlgorithm" @onchange="OnChecksumAlgorithmChanged"
-                                title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation">
+                                title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation&#10;• Inverted Copy: checksum bits are the bitwise NOT of the data bits (e.g. NEC / Samsung IR command followed by ~command); set Data Bit Length to 8.">
                             <option value="@PacketChecksumAlgorithm.None">None</option>
                             <option value="@PacketChecksumAlgorithm.Lfsr8">LFSR-8 (AcuRite 0x98 / Init 0xF1)</option>
                             <option value="@PacketChecksumAlgorithm.Crc8">CRC-8 (Configurable Poly/Init)</option>
                             <option value="@PacketChecksumAlgorithm.Sum8">Modulo-256 Byte Sum (Sum8)</option>
                             <option value="@PacketChecksumAlgorithm.Xor8">Byte XOR (Xor8)</option>
                             <option value="@PacketChecksumAlgorithm.NibbleSum4">4-Bit Nibble Sum (NibbleSum4)</option>
+                            <option value="@PacketChecksumAlgorithm.InvertedCopy">Inverted Copy (NOT of data, e.g. IR ~command)</option>
                         </select>
                     </div>
 
@@ -763,6 +833,15 @@
         if (Enum.TryParse<PhysicalFramingStyle>(e.Value?.ToString(), out var fs))
         {
             State.RecordSnapshot();
+            if (fs == PhysicalFramingStyle.IrPulseDistance && State.FramingStyle != fs)
+            {
+                // Seed NEC / Samsung bit timings; header fields keep their own defaults. Undo restores the previous values.
+                State.PpmMarkUs = 560;
+                State.TeShortUs = 560;
+                State.TeLongUs = 1690;
+                State.LongHighIsOne = true;
+                State.RequireTrailerStopPulse = true;
+            }
             State.FramingStyle = fs;
             State.IsDirty = true;
             State.NotifyDraftUpdated();
@@ -785,6 +864,15 @@
         if (Enum.TryParse<PacketChecksumAlgorithm>(e.Value?.ToString(), out var ca))
         {
             State.RecordSnapshot();
+            int totalBits = State.GetTargetBitCount();
+            if (ca == PacketChecksumAlgorithm.InvertedCopy && State.ChecksumAlgorithm != ca && totalBits >= 16)
+            {
+                // Typical IR layout: last byte is the NOT of the byte before it
+                State.ChecksumDataStartBit = totalBits - 16;
+                State.ChecksumDataBitLength = 8;
+                State.ChecksumBitOffset = totalBits - 8;
+                State.ChecksumBitLength = 8;
+            }
             State.ChecksumAlgorithm = ca;
             State.IsDirty = true;
             State.NotifyDraftUpdated();
