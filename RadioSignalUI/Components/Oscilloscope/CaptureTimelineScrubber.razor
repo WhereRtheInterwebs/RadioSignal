@@ -185,20 +185,31 @@
                     <span class="dso-transport-sep"></span>
 
                     <!-- FSK Frequency Deviation Track Toggle -->
-                    <button type="button"
-                            class="dso-transport-btn dso-transport-btn-fsk @(EffectiveFskView ? "dso-btn-active dso-fsk-active" : "")"
-                            @onclick="ToggleScrubberMode"
-                            title="Toggle between RF Power Envelope (dB) and FSK Frequency Deviation (kHz). FSK deviation highlights sharp peaks for FSK transmissions where RF power is flat.">
-                        @(EffectiveFskView ? "⚡ FSK Dev" : "⚡ FSK View")
-                    </button>
+                    <div class="btn-group btn-group-sm dso-view-btn-group" role="group" aria-label="Scrubber track view">
+                        <button type="button"
+                                class="btn btn-sm py-0 @(!EffectiveFskView ? "dso-view-active-rf" : "")"
+                                @onclick="() => SetScrubberMode(ScrubberDisplayMode.RfPower)"
+                                title="Show the RF Power Envelope (dB) on the track.">
+                            RF Power
+                        </button>
+                        <button type="button"
+                                class="btn btn-sm py-0 @(EffectiveFskView ? "dso-view-active-fsk" : "")"
+                                @onclick="() => SetScrubberMode(ScrubberDisplayMode.FskDeviation)"
+                                title="Show FSK Frequency Deviation (kHz) on the track. Highlights sharp peaks for FSK transmissions where RF power is flat.">
+                            ⚡ FSK Dev
+                        </button>
+                    </div>
 
                     <!-- Auto-Contrast / Dynamic Range Boost for Low-Power Bursts -->
-                    <button type="button"
-                            class="dso-transport-btn @(FskBoost ? "dso-btn-active" : "")"
-                            @onclick="ToggleFskBoost"
-                            title="Toggle High-Contrast Auto-Scale. Automatically expands narrow dynamic range (typical of FSK captures) so low-power bursts fill the track vertically.">
-                        @(FskBoost ? "🔍 Boost: ON" : "🔍 Boost: OFF")
-                    </button>
+                    <div class="dso-header-toggle d-inline-flex align-items-center gap-1"
+                         style="font-size: 0.74rem;"
+                         @onclick="ToggleFskBoost"
+                         title="Toggle High-Contrast Auto-Scale. Automatically expands narrow dynamic range (typical of FSK captures) so low-power bursts fill the track vertically.">
+                        <span class="dso-header-badge @(FskBoost ? "active-emerald" : "")">
+                            @(FskBoost ? "ON" : "OFF")
+                        </span>
+                        <span class="@(FskBoost ? "text-emerald-active" : "")">Boost</span>
+                    </div>
                 </div>
 
                 <!-- Right Side: Speed, Window Size, Loop & Auto-Pause -->
@@ -692,9 +703,9 @@
         }
     }
 
-    private void ToggleScrubberMode()
+    private void SetScrubberMode(ScrubberDisplayMode mode)
     {
-        ViewMode = EffectiveFskView ? ScrubberDisplayMode.RfPower : ScrubberDisplayMode.FskDeviation;
+        ViewMode = mode;
         BuildSvgWaveformPaths();
     }
 
