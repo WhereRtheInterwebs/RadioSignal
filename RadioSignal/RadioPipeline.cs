@@ -11,6 +11,7 @@ using nethackrf;
 using RadioSignal.Capture;
 using RadioSignal.Dsp;
 using RadioSignal.Models;
+using RadioSignal.Transmit;
 
 namespace RadioSignal
 {
@@ -183,6 +184,7 @@ namespace RadioSignal
                 SampleRateMHz = _sampleRateMHz;
                 HardwareStatusMessage = "HackRF One Connected";
                 HardwareConnected?.Invoke(HardwareStatusMessage);
+                TxOutputChanged?.Invoke();
                 return true;
             }
             catch (Exception ex)
@@ -222,6 +224,7 @@ namespace RadioSignal
             HardwareStatusMessage = $"HackRF disconnected ({reason}) — Simulation / Replay Mode active";
             Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
             HardwareDisconnected?.Invoke(HardwareStatusMessage);
+            TxOutputChanged?.Invoke();
         }
 
         #region Set Functions
@@ -418,29 +421,34 @@ namespace RadioSignal
                     leadInMs: leadInMs,
                     leadOutMs: leadOutMs);
 
-            var syntheticSettings = new DsoSettings
-            {
-                CenterFrequencyMHz = DsoSettings.CenterFrequencyMHz,
-                SampleRateMHz = DsoSettings.SampleRateMHz,
-                DecimationFactor = DsoSettings.DecimationFactor,
-                EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
-                ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
-                FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
-                TriggerMode = DsoSettings.TriggerMode,
-                UseManualTrigger = DsoSettings.UseManualTrigger,
-                ManualTriggerDb = DsoSettings.ManualTriggerDb,
-                HysteresisDb = DsoSettings.HysteresisDb,
-                MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
-                ZoomWindowMs = DsoSettings.ZoomWindowMs,
-                FftPeakHold = DsoSettings.FftPeakHold,
-                ChartPointCount = DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = false,
-                DemodulationMode = DsoSettings.DemodulationMode,
-                InvertFskPolarity = DsoSettings.InvertFskPolarity
-            };
+            var syntheticSettings = CloneDsoSettings(DsoSettings.SampleRateMHz, DsoSettings.DecimationFactor);
 
             return LoadAndProcessRawBuffer(rawBytes, $"Synthetic: {label}", syntheticSettings);
         }
+
+        /// <summary>
+        /// Copy of the live DSO settings at a given sample rate, for buffers not captured at the current rate.
+        /// </summary>
+        private DsoSettings CloneDsoSettings(double sampleRateMHz, int decimationFactor) => new DsoSettings
+        {
+            CenterFrequencyMHz = DsoSettings.CenterFrequencyMHz,
+            SampleRateMHz = sampleRateMHz,
+            DecimationFactor = decimationFactor,
+            EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
+            ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
+            FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
+            TriggerMode = DsoSettings.TriggerMode,
+            UseManualTrigger = DsoSettings.UseManualTrigger,
+            ManualTriggerDb = DsoSettings.ManualTriggerDb,
+            HysteresisDb = DsoSettings.HysteresisDb,
+            MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
+            ZoomWindowMs = DsoSettings.ZoomWindowMs,
+            FftPeakHold = DsoSettings.FftPeakHold,
+            ChartPointCount = DsoSettings.ChartPointCount,
+            CaptureDecodedPacketRawWindow = false,
+            DemodulationMode = DsoSettings.DemodulationMode,
+            InvertFskPolarity = DsoSettings.InvertFskPolarity
+        };
 
         /// <summary>
         /// Streams frames from HackRF hardware (or falls back to synthetic frames if in Simulation mode)
@@ -597,66 +605,88 @@ namespace RadioSignal
                 }
                 else
                 {
-                    // Hardware not connected: simulate periodic RF bursts so live streaming can still be tested
+                    // Hardware not connected: simulate periodic RF bursts so live streaming can still be tested.
+                    // Loopback transmissions take over the simulated air while they are radiating.
                     var rng = new Random();
                     int frameCounter = 0;
-                    while (!cancellationToken.IsCancellationRequested)
+                    TxLoopback.HasConsumer = true;
+                    try
                     {
-                        await Task.Delay(75, cancellationToken);
-                        frameCounter++;
-
-                        bool simFsk = DsoSettings.DemodulationMode == DemodulationMode.FmFsk;
-                        int[] timings;
-                        string proto;
-                        if (simFsk)
+                        while (!cancellationToken.IsCancellationRequested)
                         {
-                            timings = (frameCounter % 2 == 0)
-                                ? Timings.GenerateManchesterTimings(0xA5C30F, 24).ToArray()
-                                : Timings.GenerateCameTimings(0xBB8).ToArray();
-                            proto = (frameCounter % 2 == 0) ? "2-FSK Manchester 0xA5C30F" : "2-FSK CAME 0xBB8";
-                            RawBuffer = CaptureManager.SynthesizeFskRawIqBurst(
-                                timings,
-                                sampleRateMHz: DsoSettings.SampleRateMHz,
-                                carrierOffsetKHz: 15.0,
-                                fskDeviationKHz: 30.0,
-                                signalAmplitude: 92.0,
-                                noiseStdDev: 2.5 + rng.NextDouble(),
-                                repeats: 3);
+                            DsoSettings? frameSettings = null;
+                            if (TxLoopback.IsActive || TxLoopback.HasPending || _loopbackCarry != null)
+                            {
+                                RawBuffer = await ReadLoopbackFrameAsync(byteLen, cancellationToken);
+                                LastCaptureSourceLabel = "Loopback TX";
+                                if (Math.Abs(DsoSettings.SampleRateMHz - TxSampleRateMHz) > 1e-9)
+                                    frameSettings = CloneDsoSettings(TxSampleRateMHz, LoopbackDecimationFactor());
+                            }
+                            else
+                            {
+                                await Task.Delay(75, cancellationToken);
+                                frameCounter++;
+
+                                bool simFsk = DsoSettings.DemodulationMode == DemodulationMode.FmFsk;
+                                int[] timings;
+                                string proto;
+                                if (simFsk)
+                                {
+                                    timings = (frameCounter % 2 == 0)
+                                        ? Timings.GenerateManchesterTimings(0xA5C30F, 24).ToArray()
+                                        : Timings.GenerateCameTimings(0xBB8).ToArray();
+                                    proto = (frameCounter % 2 == 0) ? "2-FSK Manchester 0xA5C30F" : "2-FSK CAME 0xBB8";
+                                    RawBuffer = CaptureManager.SynthesizeFskRawIqBurst(
+                                        timings,
+                                        sampleRateMHz: DsoSettings.SampleRateMHz,
+                                        carrierOffsetKHz: 15.0,
+                                        fskDeviationKHz: 30.0,
+                                        signalAmplitude: 92.0,
+                                        noiseStdDev: 2.5 + rng.NextDouble(),
+                                        repeats: 3);
+                                }
+                                else
+                                {
+                                    timings = (frameCounter % 2 == 0)
+                                        ? Timings.GenerateCameTimings(0xBB8).ToArray()
+                                        : Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
+                                    proto = (frameCounter % 2 == 0) ? "CAME 0xBB8" : "Princeton 0xCC24C1";
+                                    RawBuffer = CaptureManager.SynthesizeRawIqBurst(
+                                        timings,
+                                        sampleRateMHz: DsoSettings.SampleRateMHz,
+                                        carrierOffsetKHz: 15.0,
+                                        signalAmplitude: 92.0,
+                                        noiseStdDev: 2.5 + rng.NextDouble(),
+                                        repeats: 3);
+                                }
+
+                                LastCaptureSourceLabel = $"Simulated ({proto})";
+                            }
+
+                            bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
+                            var frame = FrameProcessor.ProcessFrame(RawBuffer, frameSettings ?? DsoSettings, LastCaptureSourceLabel, captureDecimatedIq: recordDecimated);
+
+                            if (Recorder.IsRecording)
+                            {
+                                if (Recorder.Mode == CaptureRecordingMode.FullRaw)
+                                    Recorder.WriteChunk(RawBuffer);
+                                else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
+                                    Recorder.WriteChunk(frame.DecimatedIqBytes);
+                            }
+
+                            LatestFrame = frame;
+                            LastTriggeredFrame = frame;
+                            LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
+                            yield return frame;
+
+                            if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
+                                break;
                         }
-                        else
-                        {
-                            timings = (frameCounter % 2 == 0)
-                                ? Timings.GenerateCameTimings(0xBB8).ToArray()
-                                : Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
-                            proto = (frameCounter % 2 == 0) ? "CAME 0xBB8" : "Princeton 0xCC24C1";
-                            RawBuffer = CaptureManager.SynthesizeRawIqBurst(
-                                timings,
-                                sampleRateMHz: DsoSettings.SampleRateMHz,
-                                carrierOffsetKHz: 15.0,
-                                signalAmplitude: 92.0,
-                                noiseStdDev: 2.5 + rng.NextDouble(),
-                                repeats: 3);
-                        }
-
-                        LastCaptureSourceLabel = $"Simulated ({proto})";
-                        bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
-                        var frame = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, LastCaptureSourceLabel, captureDecimatedIq: recordDecimated);
-
-                        if (Recorder.IsRecording)
-                        {
-                            if (Recorder.Mode == CaptureRecordingMode.FullRaw)
-                                Recorder.WriteChunk(RawBuffer);
-                            else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
-                                Recorder.WriteChunk(frame.DecimatedIqBytes);
-                        }
-
-                        LatestFrame = frame;
-                        LastTriggeredFrame = frame;
-                        LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
-                        yield return frame;
-
-                        if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
-                            break;
+                    }
+                    finally
+                    {
+                        TxLoopback.HasConsumer = false;
+                        _loopbackCarry = null;
                     }
                 }
             }
@@ -671,6 +701,48 @@ namespace RadioSignal
                 _AMPEnable = false;
                 if (lockTaken) TxRxLock.Release();
             }
+        }
+
+        private byte[]? _loopbackCarry;
+        private int _loopbackCarryOffset;
+
+        /// <summary>
+        /// Assembles one frame of loopback air time for the simulated RX stream, waiting for the virtual
+        /// radio to radiate it. Once the transmission ends the rest of the frame is left silent.
+        /// </summary>
+        private async Task<byte[]> ReadLoopbackFrameAsync(int frameBytes, CancellationToken cancellationToken)
+        {
+            var frame = new byte[frameBytes];
+            int filled = 0;
+            var sw = Stopwatch.StartNew();
+            while (filled < frameBytes)
+            {
+                if (_loopbackCarry == null)
+                {
+                    if (TxLoopback.TryRead(out var block))
+                    {
+                        _loopbackCarry = block;
+                        _loopbackCarryOffset = 0;
+                    }
+                    else if (!TxLoopback.IsActive || sw.ElapsedMilliseconds > 500)
+                    {
+                        break;
+                    }
+                    else
+                    {
+                        await Task.Delay(5, cancellationToken);
+                        continue;
+                    }
+                }
+
+                int take = Math.Min(frameBytes - filled, _loopbackCarry.Length - _loopbackCarryOffset);
+                Buffer.BlockCopy(_loopbackCarry, _loopbackCarryOffset, frame, filled, take);
+                filled += take;
+                _loopbackCarryOffset += take;
+                if (_loopbackCarryOffset >= _loopbackCarry.Length)
+                    _loopbackCarry = null;
+            }
+            return frame;
         }
 
         private volatile bool _sweepResetRequested;
@@ -1026,15 +1098,66 @@ namespace RadioSignal
         #endregion
 
         #region Transmit
-        private static byte[]? _txSilenceBuffer;
-        private static byte[] GetTxSilenceBuffer(int requiredBytes)
+        /// <summary>Every TX path (hardware, file, loopback) runs at this rate.</summary>
+        public const double TxSampleRateMHz = 8.0;
+
+        // Serialises software-only transmissions without contending with RX streaming for the hardware lock
+        private readonly SemaphoreSlim _virtualTxLock = new(1);
+        private bool _txUseHardware = true;
+        private bool _txRecordFile;
+
+        /// <summary>
+        /// Transmit on the HackRF when one is connected. False, or no HackRF, sends TX into the oscilloscope
+        /// (loopback) instead. The pipeline is a singleton, so every page shares this setting.
+        /// </summary>
+        public bool TxUseHardware
         {
-            if (_txSilenceBuffer == null || _txSilenceBuffer.Length < requiredBytes)
+            get => _txUseHardware;
+            set
             {
-                _txSilenceBuffer = new byte[requiredBytes];
+                if (_txUseHardware == value) return;
+                _txUseHardware = value;
+                TxOutputChanged?.Invoke();
             }
-            return _txSilenceBuffer;
         }
+
+        /// <summary>Also record exactly what is transmitted to a .cs8 file in the capture library.</summary>
+        public bool TxRecordFile
+        {
+            get => _txRecordFile;
+            set
+            {
+                if (_txRecordFile == value) return;
+                _txRecordFile = value;
+                TxOutputChanged?.Invoke();
+            }
+        }
+
+        /// <summary>Raised when TxUseHardware / TxRecordFile change or the HackRF connects or disconnects.</summary>
+        public event Action? TxOutputChanged;
+
+        /// <summary>True when transmissions currently go into the oscilloscope rather than over RF.</summary>
+        public bool TxIsLoopback => !(_txUseHardware && device != null);
+
+        /// <summary>Raised after every transmit session, successful or not, once output files are closed.</summary>
+        public event Action<TxSessionResult>? TransmissionCompleted;
+
+        public TxSessionResult? LastTxSession { get; private set; }
+
+        public TxLoopbackBus TxLoopback { get; } = new();
+        public double TxLoopbackOffsetKHz { get; set; } = 20.0;
+        public double TxLoopbackNoiseStdDev { get; set; } = 2.5;
+
+        /// <summary>Folder for .cs8 TX recordings; null uses the capture library folder.</summary>
+        public string? TxCaptureDirectory { get; set; }
+
+        /// <summary>Test hook: replaces sink selection for every transmission.</summary>
+        internal Func<TxSessionInfo, ITxSink>? TxSinkFactory { get; set; }
+
+        /// <summary>The output a transmission would use right now, given the hardware state.</summary>
+        public TxOutputMode ResolveTxOutputMode() => (_txUseHardware && device != null)
+            ? (_txRecordFile ? TxOutputMode.HackRfWithFileTap : TxOutputMode.HackRf)
+            : (_txRecordFile ? TxOutputMode.LoopbackWithFileTap : TxOutputMode.Loopback);
 
         public static byte[] GenerateTxBuffer(
             int[] timings,
@@ -1043,64 +1166,8 @@ namespace RadioSignal
             double fskDeviationKHz,
             int interBurstGapMs,
             out long totalDurationUs,
-            bool invertFsk = false)
-        {
-            totalDurationUs = 0;
-            foreach (var p in timings) totalDurationUs += p;
-
-            long gapDurationUs = (long)Math.Max(0, interBurstGapMs) * 1000;
-            totalDurationUs += gapDurationUs;
-
-            int bufferSize = (int)(totalDurationUs / 1_000_000.0 * sampleRate) * 2;
-            if (bufferSize % 2 != 0) bufferSize++;
-
-            byte[] txBuffer = new byte[bufferSize];
-
-            long currentSampleIndex = 0;
-            bool isTransmitting = false;
-            double phase = 0.0;
-            double effectiveDevKHz = invertFsk ? -fskDeviationKHz : fskDeviationKHz;
-            double devRadPerSample = 2.0 * Math.PI * (effectiveDevKHz * 1_000.0) / sampleRate;
-
-            for (int i = 0; i < timings.Length; i++)
-            {
-                int pulseDurationUs = timings[i];
-                long numSamplesForPulse = (long)(pulseDurationUs / 1_000_000.0 * sampleRate);
-
-                for (int j = 0; j < numSamplesForPulse; j++)
-                {
-                    if ((currentSampleIndex * 2) >= bufferSize - 1) break;
-
-                    if (isFsk)
-                    {
-                        double step = isTransmitting ? devRadPerSample : -devRadPerSample;
-                        sbyte iValue = (sbyte)Math.Clamp(Math.Round(125.0 * Math.Cos(phase)), -127, 127);
-                        sbyte qValue = (sbyte)Math.Clamp(Math.Round(125.0 * Math.Sin(phase)), -127, 127);
-                        txBuffer[currentSampleIndex * 2] = (byte)iValue;
-                        txBuffer[currentSampleIndex * 2 + 1] = (byte)qValue;
-                        phase += step;
-                        if (phase > Math.PI) phase -= 2.0 * Math.PI;
-                        else if (phase < -Math.PI) phase += 2.0 * Math.PI;
-                    }
-                    else if (isTransmitting)
-                    {
-                        sbyte iValue = 127;
-                        sbyte qValue = 0;
-                        txBuffer[currentSampleIndex * 2] = (byte)iValue;
-                        txBuffer[currentSampleIndex * 2 + 1] = (byte)qValue;
-                    }
-                    else
-                    {
-                        txBuffer[currentSampleIndex * 2] = 0;
-                        txBuffer[currentSampleIndex * 2 + 1] = 0;
-                    }
-                    currentSampleIndex++;
-                }
-                isTransmitting = !isTransmitting;
-            }
-
-            return txBuffer;
-        }
+            bool invertFsk = false) =>
+            TxModulator.GenerateTxBuffer(timings, sampleRate, isFsk, fskDeviationKHz, interBurstGapMs, out totalDurationUs, invertFsk);
 
         public Task<RadioPipeline> TransmitCode(IEnumerable<int> timings, double? FrequencyMHz = null, bool isFsk = false, double fskDeviationKHz = 30.0, bool invertFsk = false, int repeats = 10, int interBurstGapMs = 0, bool enableAmp = false) =>
             TransmitCode(timings.ToArray(), FrequencyMHz, isFsk, fskDeviationKHz, invertFsk, repeats, interBurstGapMs, enableAmp);
@@ -1132,6 +1199,22 @@ namespace RadioSignal
                 steps as IReadOnlyList<TxSequenceStep> ?? (steps != null ? steps.ToList() : Array.Empty<TxSequenceStep>()),
                 defaultFrequencyMHz, enableAmp, onStepStarting, cancellationToken, loopUntilCancelled);
 
+        private ITxSink CreateTxSink(TxOutputMode mode) => mode switch
+        {
+            TxOutputMode.HackRf => new HackRfTxSink(device!, f => CenterFrequencyMHz = f),
+            TxOutputMode.HackRfWithFileTap => new TeeTxSink(new HackRfTxSink(device!, f => CenterFrequencyMHz = f), TxCaptureDirectory, TxSampleRateMHz),
+            _ => new LoopbackTxSink(TxLoopback, TxLoopbackOffsetKHz, TxLoopbackNoiseStdDev,
+                recordToFile: mode == TxOutputMode.LoopbackWithFileTap, recordDirectory: TxCaptureDirectory)
+        };
+
+        private static string DescribeTxSteps(IReadOnlyList<TxSequenceStep> steps, bool loopUntilCancelled)
+        {
+            var parts = steps.Select((s, i) => s.StepType == TxSequenceStepType.Delay
+                ? $"pause {s.DelayMs} ms"
+                : $"{(!string.IsNullOrWhiteSpace(s.Label) ? s.Label : $"step {i + 1}")} x{Math.Clamp(s.Repeats, 1, 500)}{(s.IsFsk ? " 2-FSK" : "")}");
+            return $"{(loopUntilCancelled ? "loop" : "sequence")}: {string.Join(", ", parts)}";
+        }
+
         private async Task<RadioPipeline> TransmitSequenceInternal(
             IReadOnlyList<TxSequenceStep> steps,
             double? defaultFrequencyMHz = null,
@@ -1151,59 +1234,44 @@ namespace RadioSignal
             if (validSteps.Count == 0)
                 return this;
 
-            if (device == null && !TryConnectHardware())
-            {
-                Console.WriteLine("HackRF not connected — routing transmitted sequence into DSO capture buffer for inspection.");
-                do
-                {
-                    for (int i = 0; i < validSteps.Count; i++)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var step = validSteps[i];
-                        onStepStarting?.Invoke(i, step);
-                        if (step.StepType == TxSequenceStepType.Signal && step.TimingsUs != null)
-                        {
-                            int safeRepeats = Math.Clamp(step.Repeats, 1, 500);
-                            string lbl = !string.IsNullOrWhiteSpace(step.Label) ? step.Label : $"Step {i + 1}";
-                            InjectSyntheticBurst(
-                                step.TimingsUs,
-                                step.IsFsk ? (step.InvertFsk ? $"Loopback 2-FSK TX (Inv - {lbl})" : $"Loopback 2-FSK TX ({lbl})") : $"Loopback TX ({lbl})",
-                                isFsk: step.IsFsk,
-                                fskDeviationKHz: step.FskDeviationKHz,
-                                invertFsk: step.InvertFsk,
-                                repeats: Math.Min(safeRepeats, 5));
-                        }
-                        else if (step.StepType == TxSequenceStepType.Delay && step.DelayMs > 0)
-                        {
-                            await Task.Delay(step.DelayMs, cancellationToken);
-                        }
-                    }
+            // Without a HackRF the transmission falls back to loopback rather than failing
+            if (TxSinkFactory == null && _txUseHardware && device == null)
+                TryConnectHardware();
+            var mode = ResolveTxOutputMode();
 
-                    if (loopUntilCancelled)
-                    {
-                        await Task.Delay(100, cancellationToken);
-                    }
-                }
-                while (loopUntilCancelled);
-                return this;
-            }
+            double targetFreq = validSteps.FirstOrDefault(s => s.StepType == TxSequenceStepType.Signal && s.FrequencyMHz.HasValue)?.FrequencyMHz
+                ?? defaultFrequencyMHz
+                ?? CenterFrequencyMHz;
+
+            const double sampleRate = TxSampleRateMHz * 1_000_000.0;
+            var sessionInfo = new TxSessionInfo(targetFreq, TxSampleRateMHz, _TXVGAGainDb, enableAmp, DescribeTxSteps(validSteps, loopUntilCancelled));
+            ITxSink sink = TxSinkFactory?.Invoke(sessionInfo) ?? CreateTxSink(mode);
+            if (TxSinkFactory != null)
+                mode = sink.UsesHardware ? TxOutputMode.HackRf : TxOutputMode.Loopback;
+            bool usesHardware = sink.UsesHardware;
+            var txLock = usesHardware ? TxRxLock : _virtualTxLock;
 
             bool lockTaken = false;
+            bool hardwareConfigured = false;
+            double prevSampleRateMHz = SampleRateMHz;
+            double prevFilterBandwidthMHz = FilterBandwidthMHz;
+            Exception? error = null;
             try
             {
-                await TxRxLock.WaitAsync(cancellationToken);
+                await txLock.WaitAsync(cancellationToken);
                 lockTaken = true;
 
-                double targetFreq = validSteps.FirstOrDefault(s => s.StepType == TxSequenceStepType.Signal && s.FrequencyMHz.HasValue)?.FrequencyMHz
-                    ?? defaultFrequencyMHz
-                    ?? CenterFrequencyMHz;
+                if (usesHardware)
+                {
+                    prevSampleRateMHz = SampleRateMHz;
+                    prevFilterBandwidthMHz = FilterBandwidthMHz;
+                    hardwareConfigured = true;
 
-                if (Math.Abs(CenterFrequencyMHz - targetFreq) > 0.0005) CenterFrequencyMHz = targetFreq;
-                if (Math.Abs(SampleRateMHz - 8) > 1e-9) SampleRateMHz = 8;
-                if (Math.Abs(FilterBandwidthMHz - 1.75) > 1e-9) FilterBandwidthMHz = 1.75;
-                if (AMPEnable != enableAmp) AMPEnable = enableAmp;
-
-                var sampleRate = SampleRateMHz * 1_000_000.0;
+                    if (Math.Abs(CenterFrequencyMHz - targetFreq) > 0.0005) CenterFrequencyMHz = targetFreq;
+                    if (Math.Abs(SampleRateMHz - TxSampleRateMHz) > 1e-9) SampleRateMHz = TxSampleRateMHz;
+                    if (Math.Abs(FilterBandwidthMHz - 1.75) > 1e-9) FilterBandwidthMHz = 1.75;
+                    if (AMPEnable != enableAmp) AMPEnable = enableAmp;
+                }
 
                 // Pre-generate all signal step buffers BEFORE starting TX stream.
                 // Doing expensive trigonometric FSK / OOK generation while HackRF is actively streaming
@@ -1214,7 +1282,7 @@ namespace RadioSignal
                     var s = validSteps[i];
                     if (s.StepType == TxSequenceStepType.Signal && s.TimingsUs != null && s.TimingsUs.Length > 0)
                     {
-                        byte[] buf = GenerateTxBuffer(
+                        byte[] buf = TxModulator.GenerateTxBuffer(
                             s.TimingsUs,
                             sampleRate,
                             s.IsFsk,
@@ -1226,11 +1294,14 @@ namespace RadioSignal
                     }
                 }
 
-                await WaitFinishStreaming();
-                await Task.Delay(30, cancellationToken);
+                if (usesHardware)
+                {
+                    await WaitFinishStreaming();
+                    await Task.Delay(30, cancellationToken);
+                }
 
-                using var txStream = device!.StartTX();
-                Console.WriteLine($"[TX Hardware] Transmitting {(loopUntilCancelled ? "continuous loop" : "sequence")} ({validSteps.Count} steps) @ {CenterFrequencyMHz:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")}");
+                sink.Open(sessionInfo);
+                Console.WriteLine($"[TX {sink.Name}] Transmitting {(loopUntilCancelled ? "continuous loop" : "sequence")} ({validSteps.Count} steps) @ {targetFreq:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")}");
 
                 const int PrimeBytes = 3 * 1024 * 1024;    // 3 MB initial prime (~196 ms @ 8 MSPS)
                 const int HighWaterBytes = 4 * 1024 * 1024; // 4 MB maximum ring depth
@@ -1244,13 +1315,13 @@ namespace RadioSignal
                     while (sent < count)
                     {
                         if (cancellationToken.IsCancellationRequested) return false;
-                        while (txStream.Length > HighWaterBytes)
+                        while (sink.QueuedBytes > HighWaterBytes)
                         {
                             Thread.Sleep(4);
                             if (cancellationToken.IsCancellationRequested) return false;
                         }
                         int toWrite = Math.Min(ChunkSize, count - sent);
-                        txStream.Write(buffer, offset + sent, toWrite);
+                        sink.Write(buffer, offset + sent, toWrite);
                         sent += toWrite;
                     }
                     return true;
@@ -1268,24 +1339,6 @@ namespace RadioSignal
                         remaining -= toWrite;
                     }
                     return true;
-                }
-
-                // Appends a silence cushion and waits for the ring to empty, so the radio is radiating zeros.
-                // Never cancellable: stopping or retuning with signal still queued is what we are avoiding.
-                async Task DrainToSilenceAsync()
-                {
-                    byte[] zeros = new byte[256 * 1024];
-                    try
-                    {
-                        // 1 MB of zeros covers the USB transfers libhackrf keeps in flight
-                        for (int z = 0; z < 4; z++)
-                            txStream.Write(zeros, 0, zeros.Length);
-
-                        var drainSw = Stopwatch.StartNew();
-                        while (txStream.Length > 0 && drainSw.ElapsedMilliseconds < 1000)
-                            await Task.Delay(5, CancellationToken.None);
-                    }
-                    catch { }
                 }
 
                 // Carrier frequency per step; delays inherit the frequency of the signal before them
@@ -1308,18 +1361,20 @@ namespace RadioSignal
                     // Samples sit in the ring ~200 ms ahead of the air, so retuning on the fly would move
                     // queued bursts onto the wrong carrier. Drain each frequency segment to silence first.
                     // A 1 MB silence lead-in starts the stream with headroom, like the prime buffer does.
-                    txStream.Write(new byte[1024 * 1024], 0, 1024 * 1024);
+                    sink.Write(new byte[1024 * 1024], 0, 1024 * 1024);
+                    double currentFreq = targetFreq;
 
                     do
                     {
                         for (int stepIdx = 0; stepIdx < validSteps.Count && !cancellationToken.IsCancellationRequested; stepIdx++)
                         {
                             var s = validSteps[stepIdx];
-                            if (Math.Abs(stepFreqs[stepIdx] - CenterFrequencyMHz) > 0.001)
+                            if (Math.Abs(stepFreqs[stepIdx] - currentFreq) > 0.001)
                             {
-                                await DrainToSilenceAsync();
+                                await sink.DrainToSilenceAsync();
                                 if (cancellationToken.IsCancellationRequested) break;
-                                CenterFrequencyMHz = stepFreqs[stepIdx];
+                                currentFreq = stepFreqs[stepIdx];
+                                sink.Retune(currentFreq);
                             }
 
                             onStepStarting?.Invoke(stepIdx, s);
@@ -1368,14 +1423,14 @@ namespace RadioSignal
                     }
 
                     // First write starts TX stream safely with 3 MB primed
-                    txStream.Write(primeStaging, 0, PrimeBytes);
+                    sink.Write(primeStaging, 0, PrimeBytes);
                     onStepStarting?.Invoke(0, validSteps[0]);
 
                     int currentStepIdx = 0;
                     while (!cancellationToken.IsCancellationRequested)
                     {
                         // Keep ring buffer depth filled between 2.5 MB and 4.0 MB
-                        while (txStream.Length < 3 * 1024 * 1024 && !cancellationToken.IsCancellationRequested)
+                        while (sink.QueuedBytes < 3 * 1024 * 1024 && !cancellationToken.IsCancellationRequested)
                         {
                             var step = validSteps[currentStepIdx];
                             onStepStarting?.Invoke(currentStepIdx, step);
@@ -1404,14 +1459,13 @@ namespace RadioSignal
                 else
                 {
                     // Non-continuous burst sequence
-                    double totalAirTimeMs = 0;
                     int stepIdx = 0;
                     for (; stepIdx < validSteps.Count; stepIdx++)
                     {
                         var s = validSteps[stepIdx];
                         if (s.StepType == TxSequenceStepType.Signal && prebuiltSteps[stepIdx].Buffer != null)
                         {
-                            var (buf, burstMs, safeRepeats) = prebuiltSteps[stepIdx];
+                            var (buf, _, safeRepeats) = prebuiltSteps[stepIdx];
                             long neededBytes = (long)buf!.Length * safeRepeats;
                             if (primeStaged + neededBytes <= PrimeBytes)
                             {
@@ -1420,7 +1474,6 @@ namespace RadioSignal
                                     Buffer.BlockCopy(buf, 0, primeStaging, primeStaged, buf.Length);
                                     primeStaged += buf.Length;
                                 }
-                                totalAirTimeMs += burstMs * safeRepeats;
                                 onStepStarting?.Invoke(stepIdx, s);
                             }
                             else
@@ -1434,7 +1487,6 @@ namespace RadioSignal
                             if (primeStaged + delayBytes <= PrimeBytes)
                             {
                                 primeStaged += (int)delayBytes;
-                                totalAirTimeMs += s.DelayMs;
                                 onStepStarting?.Invoke(stepIdx, s);
                             }
                             else
@@ -1446,7 +1498,7 @@ namespace RadioSignal
 
                     // First write starts TX with full prime buffer (3 MB).
                     // Unused space is zero-filled silence cushion.
-                    txStream.Write(primeStaging, 0, PrimeBytes);
+                    sink.Write(primeStaging, 0, PrimeBytes);
 
                     // If there are remaining steps beyond the initial prime buffer, stream them
                     for (; stepIdx < validSteps.Count; stepIdx++)
@@ -1457,69 +1509,126 @@ namespace RadioSignal
 
                         if (s.StepType == TxSequenceStepType.Signal && prebuiltSteps[stepIdx].Buffer != null)
                         {
-                            var (buf, burstMs, safeRepeats) = prebuiltSteps[stepIdx];
+                            var (buf, _, safeRepeats) = prebuiltSteps[stepIdx];
                             for (int r = 0; r < safeRepeats; r++)
                             {
                                 if (!SafeStreamWrite(buf!, 0, buf!.Length)) break;
                             }
-                            totalAirTimeMs += burstMs * safeRepeats;
                         }
                         else if (s.StepType == TxSequenceStepType.Delay && s.DelayMs > 0)
                         {
                             long delayBytes = (long)(s.DelayMs / 1000.0 * sampleRate) * 2;
                             SafeStreamWriteSilence(delayBytes);
-                            totalAirTimeMs += s.DelayMs;
                         }
                     }
 
-                    // Wait for all actual signal air time to physically radiate over the air
-                    int waitMs = (int)Math.Ceiling(totalAirTimeMs) + 30;
-                    try { await Task.Delay(waitMs, cancellationToken); }
-                    catch (OperationCanceledException) { }
+                    // No fixed air-time wait here: the back-pressured writes above keep at most ~250 ms
+                    // queued, and the drain below waits for the ring to empty. Waiting for the whole
+                    // sequence's air time after the last write left the ring starved for seconds.
                 }
 
                 // Graceful stop, on completion and on cancellation alike: append a silence cushion and
                 // let the ring drain before disposing. Calling hackrf_stop_tx with signal still queued
                 // leaves old libhackrf unable to restart TX ("HackRF is not streaming data!").
-                await DrainToSilenceAsync();
+                await sink.DrainToSilenceAsync();
 
                 await Task.Delay(40, CancellationToken.None);
                 cancellationToken.ThrowIfCancellationRequested();
-                Console.WriteLine($"Transmission complete ({validSteps.Count} steps).");
+                Console.WriteLine($"[TX {sink.Name}] Transmission complete ({validSteps.Count} steps). {sink.Stats.Summarize()}");
             }
             catch (OperationCanceledException)
             {
-                Console.WriteLine("[RadioPipeline] Continuous transmission cancelled.");
+                Console.WriteLine($"[TX {sink.Name}] Transmission cancelled. {sink.Stats.Summarize()}");
                 throw;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[RadioPipeline] Continuous transmission error: {ex.Message}");
+                error = ex;
+                Console.WriteLine($"[TX {sink.Name}] Transmission error: {ex.Message}");
                 throw;
             }
             finally
             {
-                // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier after transmission
-                if (device != null && enableAmp)
-                {
-                    try
-                    {
-                        Thread.Sleep(20);
-                        device.AMPEnable = false;
-                    }
-                    catch { }
-                }
-                _AMPEnable = false;
+                try { await sink.DisposeAsync(); }
+                catch (Exception ex) { Console.WriteLine($"[TX {sink.Name}] Error closing output: {ex.Message}"); }
 
-                if (device != null)
+                if (usesHardware)
                 {
-                    try { device.AMPEnable = false; } catch { }
+                    // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier after transmission
+                    if (device != null && enableAmp)
+                    {
+                        try
+                        {
+                            Thread.Sleep(20);
+                            device.AMPEnable = false;
+                        }
+                        catch { }
+                    }
+                    _AMPEnable = false;
+
+                    if (device != null)
+                    {
+                        try { device.AMPEnable = false; } catch { }
+                    }
+
+                    // TX forces 8 MSPS / 1.75 MHz; hand the shared pipeline back the way RX left it
+                    if (hardwareConfigured)
+                    {
+                        if (Math.Abs(SampleRateMHz - prevSampleRateMHz) > 1e-9) SampleRateMHz = prevSampleRateMHz;
+                        if (Math.Abs(FilterBandwidthMHz - prevFilterBandwidthMHz) > 1e-9) FilterBandwidthMHz = prevFilterBandwidthMHz;
+                    }
                 }
-                if (lockTaken) TxRxLock.Release();
+
+                if (lockTaken) txLock.Release();
+
+                if (lockTaken)
+                    CompleteTxSession(sink, mode, targetFreq, validSteps, cancellationToken.IsCancellationRequested, error);
             }
 
             return this;
         }
+
+        private void CompleteTxSession(ITxSink sink, TxOutputMode mode, double frequencyMHz, IReadOnlyList<TxSequenceStep> steps, bool cancelled, Exception? error)
+        {
+            var result = new TxSessionResult
+            {
+                SinkName = sink.Name,
+                Mode = mode,
+                CenterFrequencyMHz = frequencyMHz,
+                FilePaths = sink.OutputFiles.ToArray(),
+                Stats = sink.Stats,
+                Cancelled = cancelled,
+                Error = error
+            };
+
+            // Not streaming live: show the whole loopback session in the oscilloscope, as received through the channel model
+            if (sink is LoopbackTxSink loopback && !TxLoopback.HasConsumer)
+            {
+                try
+                {
+                    byte[] iq = loopback.CapturedIq;
+                    if (iq.Length > 0)
+                    {
+                        string labels = string.Join(", ", steps
+                            .Where(s => s.StepType == TxSequenceStepType.Signal)
+                            .Select((s, i) => !string.IsNullOrWhiteSpace(s.Label) ? s.Label : $"Step {i + 1}")
+                            .Distinct()
+                            .Take(3));
+                        LoadAndProcessRawBuffer(iq, $"Loopback TX ({labels})", CloneDsoSettings(TxSampleRateMHz, LoopbackDecimationFactor()));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[TX Loopback] DSP error: {ex.Message}");
+                }
+            }
+
+            LastTxSession = result;
+            try { TransmissionCompleted?.Invoke(result); }
+            catch (Exception ex) { Console.WriteLine($"[TX] TransmissionCompleted handler error: {ex.Message}"); }
+        }
+
+        private int LoopbackDecimationFactor() => DsoSettings.DecimationFactor > 1 ? DsoSettings.DecimationFactor : 16;
         #endregion
 
         #region Legacy Pipeline Compatibility

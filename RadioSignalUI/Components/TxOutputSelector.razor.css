@@ -1,0 +1,104 @@
+/* Split pill: destination (HackRF / Loopback) on the left, .cs8 recording on the right */
+.tx-out {
+    display: inline-flex;
+    align-items: stretch;
+    flex-shrink: 0;
+    border-radius: 9999px;
+    overflow: hidden;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.tx-out-half {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin: 0;
+    padding: 0.25rem 0.6rem;
+    border: 1px solid;
+    background: none;
+    font: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    transition: background-color 0.15s ease, filter 0.15s ease;
+}
+
+.tx-out-half:hover:not(:disabled) {
+    filter: brightness(1.25);
+}
+
+.tx-out-half:focus-visible {
+    outline: 2px solid #f8fafc;
+    outline-offset: -2px;
+}
+
+.tx-out-half:disabled {
+    cursor: progress;
+}
+
+.tx-out-dest {
+    border-radius: 9999px 0 0 9999px;
+    padding-left: 0.7rem;
+}
+
+.tx-out-file {
+    border-radius: 0 9999px 9999px 0;
+    border-left-width: 0;
+    padding-right: 0.7rem;
+}
+
+.tx-out-hw {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: #10b981;
+    color: #34d399;
+}
+
+.tx-out-sim {
+    background: rgba(56, 189, 248, 0.15);
+    border-color: #38bdf8;
+    color: #7dd3fc;
+}
+
+/* Divider between the halves takes the left half's colour */
+.tx-out-hw + .tx-out-file { box-shadow: inset 1px 0 0 #10b981; }
+.tx-out-sim + .tx-out-file { box-shadow: inset 1px 0 0 #38bdf8; }
+
+.tx-out-on {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: #10b981;
+    color: #34d399;
+}
+
+.tx-out-off {
+    background: rgba(100, 116, 139, 0.12);
+    border-color: #475569;
+    color: #64748b;
+}
+
+/* No HackRF: the plug marks the left half as "click to connect" */
+.tx-out-connect-hint {
+    font-size: 0.7rem;
+    opacity: 0.75;
+}
+
+.tx-out-connectable:hover:not(:disabled) .tx-out-connect-hint {
+    opacity: 1;
+}
+
+/* HackRF attached but deselected */
+.tx-out-hw-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 4px rgba(16, 185, 129, 0.8);
+}
+
+.tx-out-spinner {
+    width: 0.7rem;
+    height: 0.7rem;
+    border-width: 0.12em;
+}

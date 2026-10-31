@@ -61,45 +61,36 @@
     </div>
 
     <div class="tc-topbar-right">
-        <!-- Global TX Power -->
-        <div class="tc-control-group">
-            <label><i class="bi bi-reception-4 me-1"></i>TX Gain:</label>
-            <div class="tc-input-box tc-gain-input-box">
-                <input type="number" min="0" max="47" step="1" class="tc-bare-input font-monospace"
-                       @bind="StudioService.ActiveRemote!.DefaultTxPowerDb"
-                       @bind:event="oninput"
-                       @bind:after="OnTxGainChanged" />
-                <span class="tc-unit-tag font-monospace">dB</span>
+        @* Gain and amp only matter over RF; loopback ignores them *@
+        @if (!Radio.TxIsLoopback)
+        {
+            <!-- Global TX Power -->
+            <div class="tc-control-group">
+                <label><i class="bi bi-reception-4 me-1"></i>TX Gain:</label>
+                <div class="tc-input-box tc-gain-input-box">
+                    <input type="number" min="0" max="47" step="1" class="tc-bare-input font-monospace"
+                           @bind="StudioService.ActiveRemote!.DefaultTxPowerDb"
+                           @bind:event="oninput"
+                           @bind:after="OnTxGainChanged" />
+                    <span class="tc-unit-tag font-monospace">dB</span>
+                </div>
             </div>
-        </div>
 
-        <!-- RF Front-End Amp (+14 dB) Safety Toggle -->
-        <div class="tc-control-group">
-            <button type="button" 
-                    class="btn btn-sm @(StudioService.ActiveRemote?.EnableAmp == true ? "btn-warning" : "btn-outline-secondary")"
-                    style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
-                    @onclick="ToggleRfAmp"
-                    title="@(StudioService.ActiveRemote?.EnableAmp == true ? "RF Front-End Amp (+14 dB) is ON during TX. Caution: Use with matched antenna to avoid reflected power / burnout." : "RF Front-End Amp (+14 dB) is OFF (Bypassed). Safer for hardware, especially with short or mismatched antennas.")">
-                <i class="bi @(StudioService.ActiveRemote?.EnableAmp == true ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
-                AMP (+14 dB)
-            </button>
-        </div>
-
-        <!-- Hardware Status Pill -->
-        <div class="tc-badge-status @(Radio.IsHardwareConnected ? "tc-badge-hw" : "tc-badge-sim")"
-             title="@(Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : Radio.HardwareStatusMessage)">
-            <i class="bi @(Radio.IsHardwareConnected ? "bi-check-circle-fill" : "bi-cpu") me-1"></i>
-            <span>@(Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")</span>
-            @if (!Radio.IsHardwareConnected)
-            {
-                <button type="button" class="btn btn-sm btn-link p-0 ms-1 text-decoration-none tc-hw-connect-btn"
-                        @onclick="ReconnectHardware"
-                        @onclick:stopPropagation="true"
-                        title="Attempt to connect HackRF One via USB">
-                    Connect
+            <!-- RF Front-End Amp (+14 dB) Safety Toggle -->
+            <div class="tc-control-group">
+                <button type="button" 
+                        class="btn btn-sm @(StudioService.ActiveRemote?.EnableAmp == true ? "btn-warning" : "btn-outline-secondary")"
+                        style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
+                        @onclick="ToggleRfAmp"
+                        title="@(StudioService.ActiveRemote?.EnableAmp == true ? "RF Front-End Amp (+14 dB) is ON during TX. Caution: Use with matched antenna to avoid reflected power / burnout." : "RF Front-End Amp (+14 dB) is OFF (Bypassed). Safer for hardware, especially with short or mismatched antennas.")">
+                    <i class="bi @(StudioService.ActiveRemote?.EnableAmp == true ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
+                    AMP (+14 dB)
                 </button>
-            }
-        </div>
+            </div>
+        }
+
+        <!-- TX Output + hardware status: HackRF / Loopback (click to toggle or connect) | .cs8 recording -->
+        <TxOutputSelector ShowCompletionToasts="true" />
 
         <!-- Launch Deck in New Tab -->
         <a href="@GetDeckUrl()" target="_blank" class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1" title="Open Telecommand Deck in a new browser tab">
@@ -180,8 +171,11 @@
     protected override void OnInitialized()
     {
         StudioService.OnActiveRemoteChanged += HandleStateChanged;
+        Radio.TxOutputChanged += HandleTxOutputChanged;
         RefreshSavedRemotes();
     }
+
+    private void HandleTxOutputChanged() => InvokeAsync(StateHasChanged);
 
     private void HandleStateChanged()
     {
@@ -299,20 +293,6 @@
         }
     }
 
-    private void ReconnectHardware()
-    {
-        Radio.TryConnectHardware();
-        if (Radio.IsHardwareConnected)
-        {
-            ToastService.Show("HackRF One connected successfully.");
-        }
-        else
-        {
-            ToastService.Show(Radio.HardwareStatusMessage ?? "HackRF One not detected.");
-        }
-        StateHasChanged();
-    }
-
     private string GetDeckUrl()
     {
         string? name = StudioService.ActiveRemote?.Name;
@@ -324,5 +304,6 @@
     public void Dispose()
     {
         StudioService.OnActiveRemoteChanged -= HandleStateChanged;
+        Radio.TxOutputChanged -= HandleTxOutputChanged;
     }
 }
