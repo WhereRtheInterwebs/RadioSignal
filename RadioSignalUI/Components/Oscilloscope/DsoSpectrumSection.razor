@@ -13,34 +13,71 @@
     <div class="dso-section-header dso-spectrum-header">
         <div class="d-flex align-items-center flex-wrap gap-2">
             <span class="dso-section-title">RF Spectrum Analysis (FFT)</span>
-            <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
-                @Freq.ToString("F2") MHz | BW: @(radio.DsoSettings.ChannelBandwidthKHz) kHz | Offset: @(radio.DsoSettings.FrequencyOffsetKHz) kHz | Rate: @(radio.DsoSettings.EffectiveDecimatedSampleRateKHz) kSPS
-            </span>
+            <div class="btn-group btn-group-sm dso-view-btn-group" role="group" aria-label="Spectrum source" @onclick:stopPropagation="true">
+                <button type="button"
+                        class="btn btn-sm py-0 @(!IsSweepMode ? "dso-view-active-rf" : "")"
+                        @onclick="() => SetSweepModeAsync(false)"
+                        title="Live spectrum around the tuned frequency (normal RX streaming).">
+                    Live
+                </button>
+                <button type="button"
+                        class="btn btn-sm py-0 @(IsSweepMode ? "dso-view-active-sweep" : "")"
+                        @onclick="() => SetSweepModeAsync(true)"
+                        title="HackRF frequency sweep: scan a wide range in 20 MHz steps to find where a transmitter is broadcasting.">
+                    🔍 Sweep
+                </button>
+            </div>
+            @if (IsSweepMode)
+            {
+                <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
+                    @SweepStatusText
+                </span>
+            }
+            else
+            {
+                <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
+                    @Freq.ToString("F2") MHz | BW: @(radio.DsoSettings.ChannelBandwidthKHz) kHz | Offset: @(radio.DsoSettings.FrequencyOffsetKHz) kHz | Rate: @(radio.DsoSettings.EffectiveDecimatedSampleRateKHz) kSPS
+                </span>
+            }
         </div>
         <div class="dso-pane-header-actions d-flex align-items-center gap-1">
-            <button type="button" 
-                    class="btn btn-sm @((_widebandPeakHold || _channelPeakHold) ? "dso-btn-peak-header" : "btn-outline-secondary") py-0" 
-                    style="font-size: 0.74rem;" 
-                    @onclick="ToggleAllPeakHold" 
-                    @onclick:stopPropagation="true"
-                    title="@((_widebandPeakHold || _channelPeakHold) ? "Disable Peak Hold on both spectrum charts" : "Enable Peak Hold on both spectrum charts")">
-                <span>📈 Peak Hold: @((_widebandPeakHold || _channelPeakHold) ? "ON" : "OFF")</span>
-            </button>
-            @if (_widebandPeakHold || _channelPeakHold)
+            @if (!IsSweepMode)
+            {
+                <button type="button"
+                        class="btn btn-sm @((_widebandPeakHold || _channelPeakHold) ? "dso-btn-peak-header" : "btn-outline-secondary") py-0"
+                        style="font-size: 0.74rem;"
+                        @onclick="ToggleAllPeakHold"
+                        @onclick:stopPropagation="true"
+                        title="@((_widebandPeakHold || _channelPeakHold) ? "Disable Peak Hold on both spectrum charts" : "Enable Peak Hold on both spectrum charts")">
+                    <span>📈 Peak Hold: @((_widebandPeakHold || _channelPeakHold) ? "ON" : "OFF")</span>
+                </button>
+                @if (_widebandPeakHold || _channelPeakHold)
+                {
+                    <button type="button"
+                            class="btn btn-sm btn-outline-warning py-0"
+                            style="font-size: 0.74rem;"
+                            @onclick="ResetAllPeakHoldAsync"
+                            @onclick:stopPropagation="true"
+                            title="Reset held peaks on both spectrum charts">
+                        <span>↺ Reset</span>
+                    </button>
+                }
+            }
+            else
             {
                 <button type="button"
                         class="btn btn-sm btn-outline-warning py-0"
                         style="font-size: 0.74rem;"
-                        @onclick="ResetAllPeakHoldAsync"
+                        @onclick="ResetSweepHoldAsync"
                         @onclick:stopPropagation="true"
-                        title="Reset held peaks on both spectrum charts">
-                    <span>↺ Reset</span>
+                        title="Clear the sweep max-hold trace and the detected signal list">
+                    <span>↺ Reset Hold</span>
                 </button>
             }
-            <button type="button" 
-                    class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn" 
-                    style="font-size: 0.74rem;" 
-                    @onclick="ToggleCollapse" 
+            <button type="button"
+                    class="btn btn-sm @(IsCollapsed ? "btn-outline-info" : "btn-outline-secondary") py-0 dso-pane-chevron-btn"
+                    style="font-size: 0.74rem;"
+                    @onclick="ToggleCollapse"
                     @onclick:stopPropagation="true"
                     title="@(IsCollapsed ? "Expand Spectrum Analysis" : "Collapse Spectrum Analysis")">
                 <span>@(IsCollapsed ? "▼" : "▲")</span>
@@ -48,31 +85,110 @@
         </div>
     </div>
 
+    @if (!IsCollapsed && IsSweepMode)
+    {
+        <div class="dso-sweep-controls">
+            <label class="dso-sweep-field">
+                <span>Preset</span>
+                <select class="dso-sweep-input" value="" @onchange="ApplyPresetAsync">
+                    <option value="" disabled selected>Choose band…</option>
+                    @foreach (var preset in SweepPresets)
+                    {
+                        <option value="@preset.Label">@preset.Label</option>
+                    }
+                </select>
+            </label>
+            <label class="dso-sweep-field">
+                <span>Start MHz</span>
+                <input type="number" class="dso-sweep-input dso-sweep-num" min="1" max="5980" step="1"
+                       @bind="SweepSettings.StartMHz" @bind:culture="CultureInfo.InvariantCulture" />
+            </label>
+            <label class="dso-sweep-field">
+                <span>Stop MHz</span>
+                <input type="number" class="dso-sweep-input dso-sweep-num" min="2" max="6000" step="1"
+                       @bind="SweepSettings.StopMHz" @bind:culture="CultureInfo.InvariantCulture" />
+            </label>
+            <label class="dso-sweep-field" title="Resolution bandwidth: smaller bins separate close signals but add CPU load per pass.">
+                <span>RBW</span>
+                <select class="dso-sweep-input" @bind="SweepSettings.FftSize">
+                    @foreach (int size in Enumerable.Reverse(SweepSpectrumAssembler.SupportedFftSizes))
+                    {
+                        <option value="@size">@((SweepSpectrumAssembler.SweepSampleRateMHz * 1000.0 / size).ToString("0.##", CultureInfo.InvariantCulture)) kHz</option>
+                    }
+                </select>
+            </label>
+            @if (IsSweeping)
+            {
+                <button type="button" class="btn btn-sm btn-outline-info py-0" style="font-size: 0.74rem;" @onclick="StartSweepAsync"
+                        title="Restart the sweep with the range and RBW above">
+                    ↻ Apply
+                </button>
+                <button type="button" class="btn btn-sm btn-danger py-0" style="font-size: 0.74rem;" @onclick="StopSweepAsync">
+                    ■ Stop Sweep
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-sm btn-success py-0" style="font-size: 0.74rem;" @onclick="StartSweepAsync"
+                        title="Start a continuous HackRF sweep across this range (stops live streaming)">
+                    ▶ Start Sweep
+                </button>
+            }
+            <span class="dso-sweep-hint d-none d-lg-inline">
+                Each 20 MHz step listens ~0.4 ms per pass — keep Peak Hold on and trigger the transmitter a few times.
+            </span>
+        </div>
+    }
+
     @if (!IsCollapsed)
     {
+        var visiblePeaks = GetVisiblePeaks();
         <div class="dso-spectrum-split" @ref="_spectrumContainerRef" style="height: var(--dso-spectrum-chart-height, 240px); min-height: 235px;">
             <div class="dso-spectrum-left" @ref="_spectrumLeftRef" style="@($"flex: 0 0 calc({_spectrumSplitPercent.ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
-                <SignalChart @ref="_widebandChartRef"
-                             SignalData="@(CurrentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
-                             Title="Wideband RF Spectrum (FFT)"
-                             Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
-                             FillParent="true"
-                             HeightPx="220"
-                             MinY="0"
-                             MaxY="105"
-                             PrimaryColor="#38bdf8"
-                             PrimaryFill="rgba(56, 189, 248, 0.16)"
-                             EnablePeakHold="true"
-                             CenterMarkerX="@Freq"
-                             ShowFilterBand="true"
-                             FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
-                             FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
-                             IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
-                             BaseFrequencyMHz="@Freq"
-                             SampleRateMHz="@SampRate"
-                             OnFilterBandChanged="HandleFilterBandChanged"
-                             @bind-IsPeakHoldActive="_widebandPeakHold"
-                             XUnit="MHz" />
+                @if (IsSweepMode)
+                {
+                    <SignalChart @key="@("sweep-chart")"
+                                 @ref="_sweepChartRef"
+                                 SignalData="@(SweepFrame?.Spectrum ?? Array.Empty<ChartData>())"
+                                 Title="Swept RF Spectrum (HackRF Sweep)"
+                                 Subtitle="@(SweepFrame != null ? $"{SweepFrame.StartMHz:F0}–{SweepFrame.StopMHz:F0} MHz" : "Not sweeping")"
+                                 FillParent="true"
+                                 HeightPx="220"
+                                 MinY="0"
+                                 MaxY="105"
+                                 PrimaryColor="#22d3ee"
+                                 PrimaryFill="rgba(34, 211, 238, 0.14)"
+                                 EnablePeakHold="true"
+                                 @bind-IsPeakHoldActive="_sweepPeakHold"
+                                 Markers="@GetPeakMarkers(visiblePeaks)"
+                                 OnMarkerClicked="TuneToFrequencyAsync"
+                                 XUnit="MHz" />
+                }
+                else
+                {
+                    <SignalChart @key="@("wideband-chart")"
+                                 @ref="_widebandChartRef"
+                                 SignalData="@(CurrentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
+                                 Title="Wideband RF Spectrum (FFT)"
+                                 Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
+                                 FillParent="true"
+                                 HeightPx="220"
+                                 MinY="0"
+                                 MaxY="105"
+                                 PrimaryColor="#38bdf8"
+                                 PrimaryFill="rgba(56, 189, 248, 0.16)"
+                                 EnablePeakHold="true"
+                                 CenterMarkerX="@Freq"
+                                 ShowFilterBand="true"
+                                 FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
+                                 FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
+                                 IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
+                                 BaseFrequencyMHz="@Freq"
+                                 SampleRateMHz="@SampRate"
+                                 OnFilterBandChanged="HandleFilterBandChanged"
+                                 @bind-IsPeakHoldActive="_widebandPeakHold"
+                                 XUnit="MHz" />
+                }
             </div>
 
             <div class="dso-splitter-v" @ref="_splitterRef" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize spectrum charts (Double-click for 50/50)">
@@ -80,27 +196,124 @@
             </div>
 
             <div class="dso-spectrum-right" @ref="_spectrumRightRef" style="@($"flex: 1 1 calc({(100.0 - _spectrumSplitPercent).ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
-                <SignalChart @ref="_channelChartRef"
-                             SignalData="@(CurrentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
-                             Title="Channel Spectrum (FFT)"
-                             Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
-                             FillParent="true"
-                             HeightPx="220"
-                             MinY="0"
-                             MaxY="105"
-                             PrimaryColor="#a855f7"
-                             PrimaryFill="rgba(168, 85, 247, 0.16)"
-                             EnablePeakHold="true"
-                             CenterMarkerX="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
-                             ShowFilterBand="true"
-                             FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
-                             FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
-                             IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
-                             BaseFrequencyMHz="@Freq"
-                             SampleRateMHz="@(radio.DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
-                             OnFilterBandChanged="HandleFilterBandChanged"
-                             @bind-IsPeakHoldActive="_channelPeakHold"
-                             XUnit="MHz" />
+                @if (IsSweepMode)
+                {
+                    <div class="dso-sweep-peaks">
+                        <div class="dso-sweep-peaks-header">
+                            <span class="dso-sweep-peaks-title">Detected Signals</span>
+                            <span class="dso-sweep-peaks-subtitle">@visiblePeaks.Count of @(SweepFrame?.Peaks.Count ?? 0) shown</span>
+                        </div>
+                        <div class="dso-sweep-filter-bar">
+                            <div class="btn-group btn-group-sm dso-view-btn-group" role="group" aria-label="Signal type filter">
+                                <button type="button"
+                                        class="btn btn-sm py-0 @(_peakFilter == SweepPeakFilter.All ? "dso-view-active-rf" : "")"
+                                        @onclick="() => _peakFilter = SweepPeakFilter.All"
+                                        title="Show every detected signal">
+                                    All
+                                </button>
+                                <button type="button"
+                                        class="btn btn-sm py-0 @(_peakFilter == SweepPeakFilter.Bursts ? "dso-view-active-sweep" : "")"
+                                        @onclick="() => _peakFilter = SweepPeakFilter.Bursts"
+                                        title="Only short, intermittent signals (key fobs, sensors): present in under half of the passes over the last ~10 s">
+                                    ⚡ Bursts
+                                </button>
+                                <button type="button"
+                                        class="btn btn-sm py-0 @(_peakFilter == SweepPeakFilter.Steady ? "dso-view-active-rf" : "")"
+                                        @onclick="() => _peakFilter = SweepPeakFilter.Steady"
+                                        title="Only steady carriers that are on most of the time (broadcasts, beacons, interference)">
+                                    ━ Steady
+                                </button>
+                            </div>
+                            <label class="dso-sweep-snr-filter" title="Hide signals whose peak is less than this far above the noise floor">
+                                <span>Min SNR</span>
+                                <input type="range" min="10" max="50" step="1"
+                                       @bind="_minSnrDb" @bind:event="oninput" @bind:culture="CultureInfo.InvariantCulture" />
+                                <span class="dso-mono">@_minSnrDb.ToString("F0", CultureInfo.InvariantCulture) dB</span>
+                            </label>
+                        </div>
+                        @if (visiblePeaks.Count == 0)
+                        {
+                            <div class="dso-sweep-empty">
+                                @if (!IsSweeping && SweepFrame == null)
+                                {
+                                    @("Start a sweep to scan for transmitters.")
+                                }
+                                else if ((SweepFrame?.Peaks.Count ?? 0) > 0)
+                                {
+                                    @("No signals match the filter. Lower Min SNR or switch the type filter.")
+                                }
+                                else
+                                {
+                                    @("No signals above the noise floor yet. Keep the sweep running and press the transmitter's button a few times.")
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <table class="dso-sweep-peak-table dso-mono">
+                                <thead>
+                                    <tr>
+                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Frequency)">Frequency @SortArrow(PeakSortColumn.Frequency)</th>
+                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Type)" title="⚡ burst / ━ steady">Type @SortArrow(PeakSortColumn.Type)</th>
+                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Peak)">Peak @SortArrow(PeakSortColumn.Peak)</th>
+                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Snr)">SNR @SortArrow(PeakSortColumn.Snr)</th>
+                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.LastSeen)">Seen @SortArrow(PeakSortColumn.LastSeen)</th>
+                                        <th></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @{
+                                        double minPower = visiblePeaks.Min(p => p.PowerDb);
+                                        double maxPower = visiblePeaks.Max(p => p.PowerDb);
+                                    }
+                                    @foreach (var peak in visiblePeaks)
+                                    {
+                                        var status = GetSeenStatus(peak);
+                                        <tr @key="peak.FrequencyMHz">
+                                            <td class="dso-sweep-freq-@status">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)</td>
+                                            <td title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes">@(peak.IsBurst ? "⚡" : "━")</td>
+                                            <td style="@HeatStyle(peak.PowerDb, minPower, Math.Max(minPower + 1, maxPower))">@peak.PowerDb.ToString("F1", CultureInfo.InvariantCulture)</td>
+                                            <td style="@HeatStyle(peak.SnrDb, 10, 50)">@peak.SnrDb.ToString("F1", CultureInfo.InvariantCulture)</td>
+                                            <td class="dso-sweep-seen dso-sweep-seen-@status">@FormatLastSeen(peak)</td>
+                                            <td>
+                                                <button type="button"
+                                                        class="btn btn-sm btn-outline-info py-0 dso-sweep-tune-btn"
+                                                        @onclick="() => TuneToFrequencyAsync(peak.FrequencyMHz)"
+                                                        title="Stop sweeping, tune to @peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz and start live streaming">
+                                                    ▶
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <SignalChart @ref="_channelChartRef"
+                                 SignalData="@(CurrentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
+                                 Title="Channel Spectrum (FFT)"
+                                 Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
+                                 FillParent="true"
+                                 HeightPx="220"
+                                 MinY="0"
+                                 MaxY="105"
+                                 PrimaryColor="#a855f7"
+                                 PrimaryFill="rgba(168, 85, 247, 0.16)"
+                                 EnablePeakHold="true"
+                                 CenterMarkerX="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
+                                 ShowFilterBand="true"
+                                 FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
+                                 FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
+                                 IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
+                                 BaseFrequencyMHz="@Freq"
+                                 SampleRateMHz="@(radio.DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
+                                 OnFilterBandChanged="HandleFilterBandChanged"
+                                 @bind-IsPeakHoldActive="_channelPeakHold"
+                                 XUnit="MHz" />
+                }
             </div>
         </div>
     }
@@ -135,13 +348,68 @@
     [Parameter]
     public EventCallback OnDspParameterChanged { get; set; }
 
+    /// <summary>Shows the HackRF sweep spectrum and detected-signal list instead of the live charts.</summary>
+    [Parameter]
+    public bool IsSweepMode { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> IsSweepModeChanged { get; set; }
+
+    [Parameter]
+    public bool IsSweeping { get; set; }
+
+    [Parameter]
+    public SweepFrame? SweepFrame { get; set; }
+
+    [Parameter]
+    public SweepSettings SweepSettings { get; set; } = new();
+
+    /// <summary>Starts (or restarts with new settings) the sweep using <see cref="SweepSettings"/>.</summary>
+    [Parameter]
+    public EventCallback OnStartSweep { get; set; }
+
+    [Parameter]
+    public EventCallback OnStopSweep { get; set; }
+
+    [Parameter]
+    public EventCallback OnResetSweepHold { get; set; }
+
+    /// <summary>Raised with a detected peak's frequency (MHz) to stop sweeping and tune live RX to it.</summary>
+    [Parameter]
+    public EventCallback<double> OnTuneToFrequency { get; set; }
+
+    private static readonly (string Label, double StartMHz, double StopMHz)[] SweepPresets =
+    {
+        ("300–340 MHz (315 remotes)", 300, 340),
+        ("420–440 MHz (433.92 ISM)", 420, 440),
+        ("860–880 MHz (868 SRD)", 860, 880),
+        ("900–940 MHz (915 ISM)", 900, 940),
+        ("280–460 MHz (all sub-GHz remotes)", 280, 460),
+        ("88–108 MHz (FM broadcast)", 88, 108),
+        ("1–6000 MHz (full range)", 1, 6000)
+    };
+
     private double _spectrumSplitPercent = 50.0;
     private SignalChart? _widebandChartRef;
     private SignalChart? _channelChartRef;
+    private SignalChart? _sweepChartRef;
     private bool _widebandPeakHold = false;
     private bool _channelPeakHold = false;
+    private bool _sweepPeakHold = true;
     private double _lastFreq;
     private double _lastSampRate;
+
+    private string SweepStatusText
+    {
+        get
+        {
+            if (SweepFrame == null)
+                return IsSweeping ? "Waiting for first sweep pass..." : "Sweep stopped";
+
+            string state = IsSweeping ? $"Pass #{SweepFrame.PassCount:N0} @ {SweepFrame.PassesPerSecond:F1}/s" : "Stopped";
+            return $"{SweepFrame.StartMHz:F0}–{SweepFrame.StopMHz:F0} MHz | RBW: {SweepFrame.BinWidthKHz:F2} kHz | {state} | Floor: {SweepFrame.NoiseFloorDb:F1} dB | {SweepFrame.SourceLabel}";
+        }
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -167,6 +435,149 @@
             await _widebandChartRef.ResetPeakHoldAsync();
         if (_channelChartRef != null)
             await _channelChartRef.ResetPeakHoldAsync();
+    }
+
+    private async Task SetSweepModeAsync(bool sweep)
+    {
+        if (IsSweepMode == sweep)
+            return;
+
+        IsSweepMode = sweep;
+        if (IsSweepModeChanged.HasDelegate)
+            await IsSweepModeChanged.InvokeAsync(sweep);
+    }
+
+    private async Task ApplyPresetAsync(ChangeEventArgs e)
+    {
+        var preset = SweepPresets.FirstOrDefault(p => p.Label == e.Value?.ToString());
+        if (preset.Label == null)
+            return;
+
+        SweepSettings.StartMHz = preset.StartMHz;
+        SweepSettings.StopMHz = preset.StopMHz;
+        if (IsSweeping)
+            await StartSweepAsync();
+    }
+
+    private async Task StartSweepAsync()
+    {
+        if (OnStartSweep.HasDelegate)
+            await OnStartSweep.InvokeAsync();
+    }
+
+    private async Task StopSweepAsync()
+    {
+        if (OnStopSweep.HasDelegate)
+            await OnStopSweep.InvokeAsync();
+    }
+
+    private async Task ResetSweepHoldAsync()
+    {
+        if (_sweepChartRef != null)
+            await _sweepChartRef.ResetPeakHoldAsync();
+        if (OnResetSweepHold.HasDelegate)
+            await OnResetSweepHold.InvokeAsync();
+    }
+
+    private async Task TuneToFrequencyAsync(double frequencyMHz)
+    {
+        if (OnTuneToFrequency.HasDelegate)
+            await OnTuneToFrequency.InvokeAsync(frequencyMHz);
+    }
+
+    private enum SweepPeakFilter { All, Bursts, Steady }
+    private enum PeakSortColumn { Frequency, Type, Peak, Snr, LastSeen }
+
+    private SweepPeakFilter _peakFilter = SweepPeakFilter.All;
+    private double _minSnrDb = 15.0;
+    private PeakSortColumn _peakSortColumn = PeakSortColumn.Frequency;
+    private bool _peakSortAscending = true;
+
+    // "Seen" status thresholds: green while active, yellow shortly after, then red
+    private const double SeenNowSeconds = 2.0;
+    private const double SeenRecentSeconds = 10.0;
+
+    private List<SweepPeak> GetVisiblePeaks()
+    {
+        if (SweepFrame == null)
+            return new List<SweepPeak>();
+
+        IEnumerable<SweepPeak> peaks = SweepFrame.Peaks.Where(p => p.SnrDb >= _minSnrDb);
+        peaks = _peakFilter switch
+        {
+            SweepPeakFilter.Bursts => peaks.Where(p => p.IsBurst),
+            SweepPeakFilter.Steady => peaks.Where(p => !p.IsBurst),
+            _ => peaks
+        };
+
+        Func<SweepPeak, double> key = _peakSortColumn switch
+        {
+            PeakSortColumn.Type => p => p.DutyCycle,
+            PeakSortColumn.Peak => p => p.PowerDb,
+            PeakSortColumn.Snr => p => p.SnrDb,
+            PeakSortColumn.LastSeen => p => p.LastSeenUtc == default ? double.MaxValue : (DateTime.UtcNow - p.LastSeenUtc).TotalSeconds,
+            _ => p => p.FrequencyMHz
+        };
+        var sorted = _peakSortAscending ? peaks.OrderBy(key) : peaks.OrderByDescending(key);
+        return sorted.ThenBy(p => p.FrequencyMHz).ToList();
+    }
+
+    private void SortPeaksBy(PeakSortColumn column)
+    {
+        if (_peakSortColumn == column)
+        {
+            _peakSortAscending = !_peakSortAscending;
+            return;
+        }
+        _peakSortColumn = column;
+        // Strongest / most recent first is the useful default for the value columns
+        _peakSortAscending = column is PeakSortColumn.Frequency or PeakSortColumn.LastSeen or PeakSortColumn.Type;
+    }
+
+    private string SortArrow(PeakSortColumn column) =>
+        _peakSortColumn != column ? "" : (_peakSortAscending ? "▲" : "▼");
+
+    private static string GetSeenStatus(SweepPeak peak)
+    {
+        if (peak.LastSeenUtc == default)
+            return "stale";
+        double s = (DateTime.UtcNow - peak.LastSeenUtc).TotalSeconds;
+        if (s < SeenNowSeconds) return "now";
+        if (s < SeenRecentSeconds) return "recent";
+        return "stale";
+    }
+
+    private static string GetSeenColor(string status) => status switch
+    {
+        "now" => "#34d399",
+        "recent" => "#fbbf24",
+        _ => "#f87171"
+    };
+
+    private static List<ChartMarker> GetPeakMarkers(List<SweepPeak> peaks) =>
+        peaks.Select(p =>
+        {
+            string status = GetSeenStatus(p);
+            string label = $"Tune {p.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)} MHz · {(p.IsBurst ? "⚡ burst" : "━ steady")} · {FormatLastSeen(p)}";
+            return new ChartMarker(p.FrequencyMHz, p.PowerDb, label, GetSeenColor(status));
+        }).ToList();
+
+    /// <summary>Cool-to-hot (blue → red) cell background for a value within [min, max].</summary>
+    private static string HeatStyle(double value, double min, double max)
+    {
+        double t = Math.Clamp((value - min) / Math.Max(1e-9, max - min), 0.0, 1.0);
+        double hue = 220.0 * (1.0 - t);
+        return FormattableString.Invariant($"background: hsla({hue:F0}, 85%, 50%, {0.12 + t * 0.3:F2});");
+    }
+
+    private static string FormatLastSeen(SweepPeak peak)
+    {
+        if (peak.LastSeenUtc == default)
+            return "—";
+        double s = (DateTime.UtcNow - peak.LastSeenUtc).TotalSeconds;
+        if (s < SeenNowSeconds) return "now";
+        if (s < 120.0) return $"{s:F0} s";
+        return $"{s / 60.0:F0} min";
     }
 
     private ElementReference _spectrumContainerRef;

@@ -79,6 +79,10 @@
             this.peakHoldMaxStat = null;
             this.lastProcessedSignalData = null;
 
+            // Clickable data markers: hit boxes are rebuilt on every render
+            this.markerHitBoxes = [];
+            this.hoveredMarkerX = null;
+
             this.boundEvents = [];
             this.initResizeObserver();
             this.initEvents();
@@ -1099,6 +1103,12 @@
                 ctx.restore();
             }
 
+            // 8b. Clickable Data Markers (e.g. "tune here" buttons above sweep peaks), drawn on top so they stay clickable
+            this.markerHitBoxes = [];
+            if (Array.isArray(this.config.markers) && this.config.markers.length > 0) {
+                this.renderMarkers(ctx, xToCanvas, yToCanvas);
+            }
+
             // 9. Render Box Zoom Marquee directly on canvas
             if (this.isSelecting && this.selectionBox && this.selectionBox.width > 0 && this.selectionBox.height > 0) {
                 const sb = this.selectionBox;
@@ -1114,6 +1124,103 @@
             }
 
             ctx.restore();
+        }
+
+        // ==========================================
+        // CLICKABLE DATA MARKERS (ICON BUTTONS ABOVE PEAKS)
+        // ==========================================
+        renderMarkers(ctx, xToCanvas, yToCanvas) {
+            const b = this.plotBounds;
+            const fs = this.getFontScale();
+            const r = Math.round(7 * fs);
+
+            // Strongest first, so when two markers would overlap the stronger one is drawn
+            const markers = this.config.markers.slice().sort((a, c) => c.y - a.y);
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(b.left, b.top, b.width, b.height);
+            ctx.clip();
+
+            for (const m of markers) {
+                const cx = xToCanvas(m.x);
+                if (cx < b.left + r || cx > b.right - r) continue;
+
+                const peakY = yToCanvas(m.y);
+                const cy = Math.max(b.top + r + 2, Math.min(b.bottom - r - 2, peakY - r - 8));
+                if (this.markerHitBoxes.some(h => Math.abs(h.cx - cx) < r * 2 + 2 && Math.abs(h.cy - cy) < r * 2 + 2)) continue;
+
+                const color = m.color || '#22d3ee';
+                const hovered = this.hoveredMarkerX !== null && this.hoveredMarkerX !== undefined && Math.abs(this.hoveredMarkerX - m.x) < 1e-9;
+
+                // Dotted stem down to the peak
+                if (peakY > cy + r + 1) {
+                    ctx.beginPath();
+                    ctx.strokeStyle = color;
+                    ctx.globalAlpha = 0.55;
+                    ctx.lineWidth = 1;
+                    ctx.setLineDash([2, 2]);
+                    ctx.moveTo(cx, cy + r);
+                    ctx.lineTo(cx, Math.min(b.bottom, peakY));
+                    ctx.stroke();
+                    ctx.globalAlpha = 1;
+                    ctx.setLineDash([]);
+                }
+
+                const radius = hovered ? r + 1.5 : r;
+                ctx.beginPath();
+                ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+                ctx.fillStyle = hovered ? color : 'rgba(8, 13, 22, 0.9)';
+                ctx.fill();
+                ctx.lineWidth = 1.5;
+                ctx.strokeStyle = color;
+                ctx.stroke();
+
+                // Play-triangle "tune" icon
+                const t = radius * 0.45;
+                ctx.beginPath();
+                ctx.moveTo(cx - t * 0.7, cy - t);
+                ctx.lineTo(cx + t, cy);
+                ctx.lineTo(cx - t * 0.7, cy + t);
+                ctx.closePath();
+                ctx.fillStyle = hovered ? '#080d16' : color;
+                ctx.fill();
+
+                this.markerHitBoxes.push({ cx, cy, r: r + 3, x: m.x, label: m.label, color });
+            }
+
+            // Hovered marker label pill
+            const hovered = this.markerHitBoxes.find(h => this.hoveredMarkerX !== null && this.hoveredMarkerX !== undefined && Math.abs(h.x - this.hoveredMarkerX) < 1e-9);
+            if (hovered && hovered.label) {
+                ctx.font = this.scaledFont(11, '600');
+                const tw = ctx.measureText(hovered.label).width + 12;
+                const th = Math.round(18 * fs);
+                const lx = Math.max(b.left + 2, Math.min(b.right - tw - 2, hovered.cx - tw / 2));
+                let ly = hovered.cy - hovered.r - th - 2;
+                if (ly < b.top + 2) ly = hovered.cy + hovered.r + 2;
+
+                ctx.fillStyle = 'rgba(8, 13, 22, 0.95)';
+                ctx.fillRect(lx, ly, tw, th);
+                ctx.strokeStyle = hovered.color;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(lx, ly, tw, th);
+                ctx.fillStyle = '#f8fafc';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(hovered.label, lx + 6, ly + th / 2);
+            }
+
+            ctx.restore();
+        }
+
+        hitTestMarker(cx, cy) {
+            if (!this.markerHitBoxes) return null;
+            for (const h of this.markerHitBoxes) {
+                const dx = cx - h.cx;
+                const dy = cy - h.cy;
+                if (dx * dx + dy * dy <= h.r * h.r) return h;
+            }
+            return null;
         }
 
         // ==========================================
@@ -1871,6 +1978,16 @@
                 const clientRelX = e.clientX - rect.left;
                 const clientRelY = e.clientY - rect.top;
 
+                // Clickable data markers (e.g. sweep "tune" buttons) take priority over panning
+                const markerHit = this.hitTestMarker(clientRelX, clientRelY);
+                if (markerHit) {
+                    e.preventDefault();
+                    if (this.dotNet) {
+                        this.dotNet.invokeMethodAsync('MarkerClicked', markerHit.x).catch(() => { });
+                    }
+                    return;
+                }
+
                 // Check if user clicked an annotation badge to delete it
                 for (let i = this.annotations.length - 1; i >= 0; i--) {
                     const hb = this.annotations[i].closeHitBox;
@@ -2092,8 +2209,12 @@
                 } else {
                     const hit = hitTestInteractive(curCanvasX, curCanvasY);
                     this.hoveredInteractive = hit;
+                    const markerHit = this.hitTestMarker(curCanvasX, curCanvasY);
+                    this.hoveredMarkerX = markerHit ? markerHit.x : null;
                     if (this.canvas) {
-                        if (hit === 't1' || hit === 't2' || hit === 'filterBandLeft' || hit === 'filterBandRight') {
+                        if (markerHit) {
+                            this.canvas.style.cursor = 'pointer';
+                        } else if (hit === 't1' || hit === 't2' || hit === 'filterBandLeft' || hit === 'filterBandRight') {
                             this.canvas.style.cursor = 'ew-resize';
                         } else if (hit === 'filterBandBody') {
                             this.canvas.style.cursor = 'move';
@@ -2217,6 +2338,7 @@
             const onPointerLeave = () => {
                 this.hoverPos = null;
                 this.hoveredInteractive = null;
+                this.hoveredMarkerX = null;
                 if (!isSelecting && !isPanning && !this.draggingInteractive) {
                     this.renderCanvas();
                 }

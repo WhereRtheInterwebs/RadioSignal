@@ -98,7 +98,16 @@
                                 Freq="@Freq"
                                 SampRate="@SampRate"
                                 OnDspParameterChanged="OnDspParameterChanged"
-                                OnToggleCollapse="RecheckSnapFitAsync" />
+                                OnToggleCollapse="RecheckSnapFitAsync"
+                                IsSweepMode="@_isSweepMode"
+                                IsSweepModeChanged="OnSweepModeChanged"
+                                IsSweeping="@_isSweeping"
+                                SweepFrame="@_sweepFrame"
+                                SweepSettings="@_sweepSettings"
+                                OnStartSweep="StartSweepAsync"
+                                OnStopSweep="StopSweepAsync"
+                                OnResetSweepHold="() => radio.RequestSweepMaxHoldReset()"
+                                OnTuneToFrequency="TuneToSweepPeakAsync" />
 
             <!-- RF Envelope & Logic Slicer Oscilloscope Section Component -->
             <DsoEnvelopeSection @ref="_envelopeSectionRef"
@@ -245,6 +254,17 @@
     private bool _loopReplay = true;
     private bool _pauseReplayOnDecode = false;
     private bool _isDvrTimeshifted = false;
+
+    // HackRF Frequency Sweep State (owns the radio while running; mutually exclusive with live RX / replay)
+    private bool _isSweepMode = false;
+    private bool _isSweeping = false;
+    private SweepFrame? _sweepFrame;
+    private readonly SweepSettings _sweepSettings = new();
+    private CancellationTokenSource? _sweepCts;
+    private Task? _sweepTask;
+
+    // Tune slightly below a sweep peak so the signal sits in the channel filter, clear of the DC spike
+    private const double SweepTuneOffsetKHz = 200.0;
 
     [JSInvokable]
     public void OnSnapFitChanged(bool canSnap)
@@ -476,9 +496,108 @@
         }
     }
 
+    private async Task OnSweepModeChanged(bool sweepMode)
+    {
+        _isSweepMode = sweepMode;
+        if (sweepMode)
+        {
+            if (_sweepTask == null)
+                await StartSweepAsync();
+        }
+        else
+        {
+            await StopSweepAsync();
+        }
+        _ = RecheckSnapFitAsync();
+    }
+
+    private async Task StartSweepAsync()
+    {
+        await StopSweepAsync();
+        if (_isStreaming)
+            await StopStreaming();
+        if (_isReplaying)
+            StopReplay();
+
+        _isSweepMode = true;
+        _sweepFrame = null;
+        _sweepCts = new CancellationTokenSource();
+        _sweepTask = RunSweepAsync(_sweepCts.Token);
+    }
+
+    private async Task RunSweepAsync(CancellationToken token)
+    {
+        _isSweeping = true;
+        var (startMHz, stopMHz) = SweepSpectrumAssembler.NormalizeRange(_sweepSettings.StartMHz, _sweepSettings.StopMHz);
+        _sweepSettings.StartMHz = startMHz;
+        _sweepSettings.StopMHz = stopMHz;
+        _sweepSettings.FftSize = SweepSpectrumAssembler.NormalizeFftSize(_sweepSettings.FftSize);
+        ToastService.Show($"Sweeping {startMHz}–{stopMHz} MHz{(radio.IsHardwareConnected ? "" : " (simulated — no HackRF connected)")}. Trigger the transmitter a few times so peak hold catches it.");
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            await foreach (var frame in radio.StreamSweepAsync(startMHz, stopMHz, _sweepSettings.FftSize, token, enableAmp: _enableAmp))
+            {
+                _sweepFrame = frame;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Sweep error: {ex.Message}");
+        }
+        finally
+        {
+            _isSweeping = false;
+            // CRITICAL HARDWARE SAFETY: Ensure front-end RF amplifier is always switched off when the sweep ends
+            radio.AMPEnable = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task StopSweepAsync()
+    {
+        if (_sweepTask == null) return;
+
+        _sweepCts?.Cancel();
+        try
+        {
+            await _sweepTask;
+        }
+        catch
+        {
+            // RunSweepAsync reports its own errors
+        }
+        _sweepTask = null;
+        _sweepCts?.Dispose();
+        _sweepCts = null;
+    }
+
+    private async Task TuneToSweepPeakAsync(double peakMHz)
+    {
+        await StopSweepAsync();
+        _isSweepMode = false;
+
+        radio.DsoSettings.FrequencyOffsetKHz = SweepTuneOffsetKHz;
+        Freq = Math.Round(peakMHz - SweepTuneOffsetKHz / 1000.0, 4);
+        ToastService.Show($"Tuned to sweep peak {peakMHz:F3} MHz (centre {Freq:F3} MHz, channel offset +{SweepTuneOffsetKHz:F0} kHz). Starting live stream...");
+        _ = RecheckSnapFitAsync();
+        _ = StartStreaming();
+    }
+
     private async Task StartStreaming()
     {
         if (_isStreaming) return;
+
+        if (_sweepTask != null)
+        {
+            await StopSweepAsync();
+        }
+        _isSweepMode = false;
 
         if (_isReplaying)
         {
@@ -710,6 +829,9 @@
         if (string.IsNullOrEmpty(_selectedCapturePath) || !File.Exists(_selectedCapturePath))
             return;
 
+        await StopSweepAsync();
+        _isSweepMode = false;
+
         if (_isStreaming)
         {
             _cts?.Cancel();
@@ -872,6 +994,9 @@
             _replayCts?.Cancel();
             await Task.Delay(30);
         }
+
+        await StopSweepAsync();
+        _isSweepMode = false;
 
         _isLoadingCapture = true;
         _isDvrTimeshifted = false;
@@ -1275,6 +1400,7 @@
             _ = _layout.DisposeAsync();
         }
         _recordingTimer?.Dispose();
+        _sweepCts?.Cancel();
         _replayCts?.Cancel();
         _replayCts?.Dispose();
         _cts?.Cancel();

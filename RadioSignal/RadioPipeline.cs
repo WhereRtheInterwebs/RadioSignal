@@ -673,6 +673,189 @@ namespace RadioSignal
             }
         }
 
+        private volatile bool _sweepResetRequested;
+
+        /// <summary>
+        /// Clears the running sweep's max-hold trace (used for peak detection) on its next display update.
+        /// </summary>
+        public void RequestSweepMaxHoldReset() => _sweepResetRequested = true;
+
+        /// <summary>
+        /// Runs the HackRF firmware frequency sweep (hackrf_sweep style) across [startMHz, stopMHz] continuously
+        /// and yields a stitched full-span spectrum roughly every <paramref name="frameIntervalMs"/>.
+        /// Each frame is the max of every pass completed since the previous frame, so short bursts are not lost
+        /// between UI updates. Sweep mode owns the radio: it cannot run alongside live RX streaming.
+        /// </summary>
+        public async IAsyncEnumerable<SweepFrame> StreamSweepAsync(
+            double startMHz,
+            double stopMHz,
+            int fftSize,
+            [EnumeratorCancellation] CancellationToken cancellationToken,
+            bool enableAmp = false,
+            int frameIntervalMs = 66)
+        {
+            var assembler = new SweepSpectrumAssembler(startMHz, stopMHz, fftSize);
+            _sweepResetRequested = false;
+            var emitTimer = Stopwatch.StartNew();
+            bool lockTaken = false;
+            try
+            {
+                await TxRxLock.WaitAsync(cancellationToken);
+                lockTaken = true;
+
+                if (device != null)
+                {
+                    HackRFStream? rxStream = null;
+                    try
+                    {
+                        await WaitFinishStreaming();
+                        device.SampleFrequencyMHz = SweepSpectrumAssembler.SweepSampleRateMHz;
+                        device.FilterBandwidthMHz = 15.0;
+                        device.LNAGainDb = _LNAGainDb;
+                        device.VGAGainDb = _VGAGainDb;
+                        try { device.AMPEnable = enableAmp; } catch { }
+                        _AMPEnable = enableAmp;
+
+                        device.sweepInfo.ResetRanges();
+                        device.sweepInfo.rangesMHz.Add(Tuple.Create((double)assembler.StartMHz, (double)assembler.StopMHz));
+                        device.sweepInfo.stepMHz = SweepSpectrumAssembler.TuneStepMHz;
+                        device.sweepInfo.offsetMHz = SweepSpectrumAssembler.TuneOffsetMHz;
+                        device.sweepInfo.interpolating = true;
+                        device.sweepInfo.StepSamples = SweepSpectrumAssembler.SamplesPerBlock;
+
+                        rxStream = device.StartSweepRX();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] HackRF sweep setup failed: {ex.Message}");
+                        DisconnectHardware($"Sweep setup failed: {ex.Message}");
+                    }
+
+                    if (rxStream != null)
+                    {
+                        // 16 firmware blocks = one 256 KiB libhackrf USB transfer
+                        var buffer = new byte[SweepSpectrumAssembler.BytesPerBlock * 16];
+                        try
+                        {
+                            while (!cancellationToken.IsCancellationRequested)
+                            {
+                                Exception? readException = null;
+                                var readTask = Task.Run(() =>
+                                {
+                                    try
+                                    {
+                                        rxStream.Read(buffer, 0, buffer.Length);
+                                        assembler.ProcessBuffer(buffer, DateTime.UtcNow);
+                                        return true;
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        readException = ex;
+                                        return false;
+                                    }
+                                });
+
+                                try
+                                {
+                                    var timeoutTask = Task.Delay(2500, cancellationToken);
+                                    // ~150 reads/s at 20 MSPS: stay off the UI sync context between frames
+                                    var completedTask = await Task.WhenAny(readTask, timeoutTask).ConfigureAwait(false);
+                                    if (completedTask != readTask)
+                                    {
+                                        if (cancellationToken.IsCancellationRequested)
+                                            break;
+                                        readException ??= new TimeoutException("HackRF sweep read stalled (hardware glitch / USB lockup)");
+                                    }
+                                    else if (!await readTask.ConfigureAwait(false))
+                                    {
+                                        readException ??= new IOException("HackRF sweep read failed");
+                                    }
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    break;
+                                }
+
+                                if (readException != null)
+                                {
+                                    Console.WriteLine($"[RadioPipeline] HackRF sweep read failure: {readException.Message}");
+                                    DisconnectHardware(readException.Message);
+                                    break;
+                                }
+
+                                if (emitTimer.ElapsedMilliseconds < frameIntervalMs)
+                                    continue;
+
+                                if (_sweepResetRequested)
+                                {
+                                    _sweepResetRequested = false;
+                                    assembler.ResetMaxHold();
+                                }
+
+                                var frame = assembler.TakeFrame("Live HackRF Sweep");
+                                if (frame == null)
+                                    continue;
+
+                                emitTimer.Restart();
+                                yield return frame;
+                            }
+                        }
+                        finally
+                        {
+                            try { rxStream.Dispose(); } catch { }
+                        }
+                    }
+                }
+                else
+                {
+                    // Hardware not connected: feed synthetic firmware blocks through the same assembler
+                    var simulator = new SweepSignalSimulator();
+                    var tunings = simulator.TuningOrder(assembler.StartMHz, assembler.StopMHz).ToArray();
+                    while (!cancellationToken.IsCancellationRequested)
+                    {
+                        await Task.Run(() =>
+                        {
+                            // Two passes per batch: the second start-frequency block completes the first pass
+                            for (int pass = 0; pass < 2; pass++)
+                            {
+                                foreach (var tuning in tunings)
+                                    assembler.ProcessBlock(simulator.GenerateBlock(tuning, DateTime.UtcNow), DateTime.UtcNow);
+                            }
+                        }, cancellationToken);
+
+                        if (_sweepResetRequested)
+                        {
+                            _sweepResetRequested = false;
+                            assembler.ResetMaxHold();
+                        }
+
+                        var frame = assembler.TakeFrame("Simulated Sweep");
+                        if (frame != null)
+                            yield return frame;
+
+                        await Task.Delay(frameIntervalMs, cancellationToken);
+                    }
+                }
+            }
+            finally
+            {
+                // CRITICAL HARDWARE SAFETY: Always disable the RF amplifier when the sweep stops,
+                // and put the radio back on the normal RX tuning so live streaming resumes cleanly.
+                if (device != null)
+                {
+                    try { device.AMPEnable = false; } catch { }
+                    try
+                    {
+                        device.SampleFrequencyMHz = _sampleRateMHz;
+                        device.CarrierFrequencyMHz = _centerFrequencyMHz;
+                    }
+                    catch { }
+                }
+                _AMPEnable = false;
+                if (lockTaken) TxRxLock.Release();
+            }
+        }
+
         public async Task<string> StartRecordingAsync(CaptureRecordingMode mode, string? customName = null)
         {
             double targetRate = mode == CaptureRecordingMode.FullRaw
