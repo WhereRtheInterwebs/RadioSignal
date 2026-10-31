@@ -38,10 +38,8 @@ namespace RadioSignal
                 return;
             }
 
-            await pipeline.TransmitCode(GenerateCameTimings(0xbb8));
-            await pipeline.TransmitCode(GeneratePrincetonTimings(0xCC24C1));
-
-            //await pipeline.ReceiveCode();
+            // No default action: nothing is transmitted unless explicitly requested.
+            Console.WriteLine("Usage: RadioSignal [--benchmark | --self-test]");
         }
 
         private static async Task RunSelfTestAsync(RadioPipeline pipeline)
