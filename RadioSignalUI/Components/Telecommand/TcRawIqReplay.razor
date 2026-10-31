@@ -255,11 +255,11 @@
                 ActionSummary = $"Raw IQ replay: {_selectedFile} ({start:F1}–{end:F1} ms)",
                 FrequencyMHz = freq,
                 TotalBursts = repeats,
-                IsSimulated = !Radio.IsHardwareConnected,
+                IsSimulated = Radio.LastTxSession?.IsLoopback ?? Radio.TxIsLoopback,
                 Status = "Success"
             });
 
-            string hwInfo = Radio.IsHardwareConnected ? "via HackRF" : "(Simulated)";
+            string hwInfo = TxOutputSelector.Describe(Radio.LastTxSession);
             ToastService.Show($"Replayed {_selectedFile} x{repeats} on {freq:F4} MHz @ {txGain:F0} dB, Amp: {(ampOn ? "+14dB ON" : "Bypassed")} {hwInfo}.");
         }
         catch (Exception ex)
