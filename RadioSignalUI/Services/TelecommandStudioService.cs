@@ -258,12 +258,11 @@ public class TelecommandStudioService
                             if (resolvedPath!.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
                             {
                                 var sub = CaptureManager.ImportFlipperSubFile(resolvedPath);
-                                var subMeta = CaptureManager.TryLoadMetadata(resolvedPath);
                                 action.TimingsUs = sub.AlternatingTimingsUs;
                                 action.IsFsk = sub.IsFsk;
                                 if (sub.FskDeviationKHz > 0)
                                     action.FskDeviationKHz = sub.FskDeviationKHz;
-                                action.InvertFsk = sub.InvertFsk || (subMeta?.GeneratorOptions?.InvertFsk ?? false);
+                                action.InvertFsk = sub.InvertFsk;
                                 if (!action.FrequencyMHz.HasValue && sub.FrequencyMHz > 0)
                                     action.FrequencyMHz = sub.FrequencyMHz;
                             }
@@ -392,7 +391,7 @@ public class TelecommandStudioService
                         TimingsUs = sub.AlternatingTimingsUs,
                         IsFsk = sub.IsFsk,
                         FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
-                        InvertFsk = sub.InvertFsk || (meta?.GeneratorOptions?.InvertFsk ?? false),
+                        InvertFsk = sub.InvertFsk,
                         DefaultRepeats = 5,
                         GeneratorOptions = meta?.GeneratorOptions
                     });

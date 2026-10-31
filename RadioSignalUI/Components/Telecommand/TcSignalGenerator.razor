@@ -365,7 +365,8 @@
 
         <!-- Scrollable / Resizable Body containing untouched DsoEnvelopeSection -->
         <div class="tc-floating-body">
-            <DsoEnvelopeSection CurrentFrame="_previewFrame"
+            <DsoEnvelopeSection @ref="_envelopeSectionRef"
+                                CurrentFrame="_previewFrame"
                                 CanSnapToFit="true"
                                 ShowBitAnnotations="@_showBitAnnotations"
                                 ShowBitAnnotationsChanged="@(v => _showBitAnnotations = v)"
@@ -459,6 +460,7 @@
     private ElementReference _floatingWindowRef;
     private ElementReference _floatingHeaderRef;
     private IJSObjectReference? _draggableJs;
+    private DsoEnvelopeSection? _envelopeSectionRef;
 
     private string _selectedPresetId = "Princeton";
     private double _frequencyMHz = 433.92;
@@ -909,6 +911,7 @@
             Radio.DsoSettings.ZoomWindowMs = 60.0;
 
         SynthesizePreviewFrame();
+        _envelopeSectionRef?.ResetZoom();
         _isPreviewModalOpen = true;
     }
 
@@ -996,7 +999,7 @@
             double freq = sig.FrequencyMHz ?? _frequencyMHz;
             bool isFsk = sig.IsFsk;
             double fskDev = sig.FskDeviationKHz > 0 ? sig.FskDeviationKHz : 30.0;
-            bool invertFsk = sig.InvertFsk || (sig.GeneratorOptions?.InvertFsk ?? false);
+            bool invertFsk = sig.InvertFsk;
             string label = !string.IsNullOrEmpty(sig.SourceFileName) ? sig.SourceFileName : sig.Title;
 
             _lastInspectedTimings = timings;
@@ -1021,7 +1024,11 @@
 
             SynthesizePreviewFrame();
             _isPreviewModalOpen = true;
-            InvokeAsync(StateHasChanged);
+            InvokeAsync(() =>
+            {
+                _envelopeSectionRef?.ResetZoom();
+                StateHasChanged();
+            });
         }
         catch (Exception ex)
         {

@@ -155,6 +155,11 @@
         }
     }
 
+    /// <summary>
+    /// Clears any user zoom on the chart, e.g. when the host swaps in a different signal.
+    /// </summary>
+    public void ResetZoom() => _chartRef?.ResetZoom();
+
     private async Task SetFullCapture()
     {
         ShowFullCaptureOverview = true;

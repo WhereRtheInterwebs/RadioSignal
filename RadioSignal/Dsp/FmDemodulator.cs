@@ -124,6 +124,14 @@ namespace RadioSignal.Dsp
                         continue;
                     }
 
+                    // The smoothed gate lags the real carrier edges, so its last few samples can be pure noise,
+                    // whose phase step reads as a random +/- hundreds of kHz spike. Hold the last good frequency instead.
+                    if (rawPowerDb[i] < squelchThresholdDb || rawPowerDb[i - 1] < squelchThresholdDb)
+                    {
+                        rawFreqKHz[i] = rawFreqKHz[i - 1];
+                        continue;
+                    }
+
                     ComplexF cur = decimatedSamples[i];
                     ComplexF prev = decimatedSamples[i - 1];
                     float re = (cur.Real * prev.Real) + (cur.Imag * prev.Imag);

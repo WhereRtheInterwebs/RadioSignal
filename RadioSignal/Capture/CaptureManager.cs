@@ -18,6 +18,10 @@ namespace RadioSignal.Capture
         public double FrequencyMHz { get; set; } = 433.92;
         public bool IsFsk { get; set; }
         public double FskDeviationKHz { get; set; } = 30.0;
+        /// <summary>
+        /// The generator's invert toggle, used only when Edit reloads the signal into the Signal Generator.
+        /// The saved timings already contain the inversion, so playback and analysis must ignore this flag.
+        /// </summary>
         public bool InvertFsk { get; set; } = false;
 
         // Custom timing matrix parameters (µs)
@@ -1208,7 +1212,8 @@ namespace RadioSignal.Capture
             string subPath = WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory, isFsk, fskDeviationKHz);
             if (generatorOptions != null)
             {
-                if (isFsk && invertFsk) generatorOptions.InvertFsk = true;
+                // Inversion is baked into the saved timings, which are the source of truth everywhere else.
+                // GeneratorOptions.InvertFsk is only the Signal Generator's recipe for rebuilding the signal in Edit.
                 SaveSubMetadata(subPath, frequencyMHz, generatorOptions, alternatingTimingsUs, description);
             }
             return subPath;
@@ -1269,7 +1274,16 @@ namespace RadioSignal.Capture
         public static FlipperSubData ImportFlipperSubFile(string filePath)
         {
             string[] lines = File.ReadAllLines(filePath);
-            return ParseFlipperSubContent(lines);
+            var result = ParseFlipperSubContent(lines);
+
+            // Flipper presets only encode 2.38 or 47.6 kHz deviation, so a file saved by the Signal Generator
+            // at any other deviation would come back wrong. Prefer the exact value from its metadata sidecar.
+            if (result.IsFsk && TryLoadMetadata(filePath)?.GeneratorOptions is { IsFsk: true, FskDeviationKHz: > 0 } opts)
+            {
+                result.FskDeviationKHz = opts.FskDeviationKHz;
+            }
+
+            return result;
         }
 
         public static FlipperSubData ParseFlipperSubContent(IEnumerable<string> lines)

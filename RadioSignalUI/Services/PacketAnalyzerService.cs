@@ -287,7 +287,7 @@ public class PacketAnalyzerService
                         TimingsUs = sub.AlternatingTimingsUs,
                         IsFsk = sub.IsFsk,
                         FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
-                        InvertFsk = sub.InvertFsk || (meta?.GeneratorOptions?.InvertFsk ?? false),
+                        InvertFsk = sub.InvertFsk,
                         DefaultRepeats = 5,
                         GeneratorOptions = meta?.GeneratorOptions,
                         CreatedAt = file.CreatedAt

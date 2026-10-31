@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using RadioSignal;
 using RadioSignal.Capture;
@@ -238,5 +239,112 @@ public class CustomFskTests
         Assert.True(meta.InvertFsk);
         Assert.True(meta.IsFsk);
         Assert.Equal(40.0, meta.FskDeviationKHz);
+    }
+
+    [Fact]
+    public void FskTraceHasNoSpikeWhereCarrierDrops()
+    {
+        var prep = SignalGeneratorHelper.PrepareSignal("FSK_Manchester", "0xA5C30F");
+
+        var pipeline = new RadioPipeline(433.92);
+        pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
+        pipeline.DsoSettings.ZoomWindowMs = 30.0;
+        var frame = pipeline.InjectSyntheticBurst(
+            prep.Timings,
+            "2-FSK Manchester",
+            carrierOffsetKHz: 0.0,
+            noiseStdDev: 0.8,
+            repeats: 1,
+            isFsk: true,
+            fskDeviationKHz: 30.0,
+            leadInMs: 1.0,
+            leadOutMs: 50.0);
+
+        // Noise samples just past the carrier's end used to read as a -124 kHz spike
+        foreach (var trace in new[] { frame.Slicer.BurstWindowEnvelope, frame.Slicer.FullCaptureEnvelope })
+        {
+            Assert.InRange(trace.Min(p => p.y), -40.0, -20.0);
+            Assert.InRange(trace.Max(p => p.y), 20.0, 40.0);
+        }
+    }
+
+    [Fact]
+    public void GeneratedSubFileKeepsExactFskDeviation()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "rs_fskdev_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var prep = SignalGeneratorHelper.PrepareSignal("FSK_Manchester", "0xA5C30F");
+            string path = CaptureManager.ExportFlipperSubFileFromAlternating(
+                prep.Timings,
+                433.92,
+                repeats: 1,
+                customName: "fsk30",
+                directory: dir,
+                isFsk: true,
+                fskDeviationKHz: 30.0,
+                generatorOptions: new TcGeneratorMetadata { PresetId = "FSK_Manchester", IsFsk = true, FskDeviationKHz = 30.0 });
+
+            // The Flipper preset can only say 47.6 kHz; the sidecar carries the real 30 kHz
+            Assert.Contains("FuriHalSubGhzPreset2FSKDev476Async", File.ReadAllText(path));
+            var sub = CaptureManager.ImportFlipperSubFile(path);
+            Assert.True(sub.IsFsk);
+            Assert.Equal(30.0, sub.FskDeviationKHz);
+
+            // Without a sidecar (e.g. a file from a real Flipper) the preset value still applies
+            File.Delete(path + ".json");
+            Assert.Equal(47.6, CaptureManager.ImportFlipperSubFile(path).FskDeviationKHz);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void InvertedFskSaveBakesInversionIntoTimings()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "rs_fskinv_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var prep = SignalGeneratorHelper.PrepareSignal("FSK_Manchester", "0xA5C30F");
+            string path = CaptureManager.ExportFlipperSubFileFromAlternating(
+                prep.Timings,
+                433.92,
+                repeats: 1,
+                customName: "fskinv",
+                directory: dir,
+                isFsk: true,
+                fskDeviationKHz: 30.0,
+                invertFsk: true,
+                generatorOptions: new TcGeneratorMetadata { PresetId = "FSK_Manchester", IsFsk = true, FskDeviationKHz = 30.0, InvertFsk = true });
+
+            // The generator's toggle is kept so Edit can rebuild the same signal
+            Assert.True(CaptureManager.TryLoadMetadata(path)!.GeneratorOptions!.InvertFsk);
+
+            var pipeline = new RadioPipeline(433.92);
+            pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
+            var onScreen = pipeline.InjectSyntheticBurst(
+                prep.Timings, "on screen", 0.0, 0.1, 1, isFsk: true, fskDeviationKHz: 30.0, invertFsk: true, leadInMs: 1.0, leadOutMs: 10.0);
+
+            var sub = CaptureManager.ImportFlipperSubFile(path);
+            Assert.False(sub.InvertFsk);
+            var reloaded = pipeline.InjectSyntheticBurst(
+                sub.AlternatingTimingsUs, "reloaded", 0.0, 0.1, 1, isFsk: true, fskDeviationKHz: sub.FskDeviationKHz, invertFsk: false, leadInMs: 1.0, leadOutMs: 10.0);
+
+            // Played back without inversion, the file reproduces the inverted waveform that was on screen
+            var expected = onScreen.Slicer.Pulses;
+            var actual = reloaded.Slicer.Pulses;
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.Equal(expected[i].IsHigh, actual[i].IsHigh);
+                Assert.InRange(actual[i].DurationUs, expected[i].DurationUs - 20, expected[i].DurationUs + 20);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 }
