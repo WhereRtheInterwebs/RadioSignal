@@ -120,6 +120,48 @@
     box-shadow: 0 0 8px rgba(139, 92, 246, 0.4);
 }
 
+/* Track View Segmented Button Group (RF Power / FSK Dev) */
+.dso-view-btn-group {
+    display: inline-flex;
+    border-radius: 4px;
+}
+
+.dso-view-btn-group .btn {
+    border-color: #334155;
+    background: #1e293b;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    height: 25px;
+    padding: 0 0.55rem;
+    line-height: 23px;
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+.dso-view-btn-group .btn:hover {
+    border-color: #38bdf8;
+    color: #f8fafc;
+    z-index: 1;
+}
+
+.dso-view-btn-group .btn.dso-view-active-rf {
+    background: rgba(14, 165, 233, 0.22);
+    border-color: #0ea5e9;
+    color: #38bdf8;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+}
+
+.dso-view-btn-group .btn.dso-view-active-fsk {
+    background: rgba(168, 85, 247, 0.22);
+    border-color: #a855f7;
+    color: #c084fc;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+}
+
 .dso-transport-sep {
     width: 1px;
     height: 18px;
