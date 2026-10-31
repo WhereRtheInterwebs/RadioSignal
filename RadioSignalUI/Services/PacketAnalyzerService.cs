@@ -1182,6 +1182,10 @@ public class PacketAnalyzerService
         bool isFsk = ActiveTopPacket?.IsFrequencyModulated ?? false;
         double fskDev = ActiveTopPacket != null ? PacketInspectionHelper.GetFskDevOrDefault(ActiveTopPacket) : 30.0;
 
+        // IR-carrier repeaters swing the full dip depth between rest tone and IR-on, so the two FSK levels sit ±dip/2 apart
+        if (sig.HasIrCarrier && sig.IrCarrierDipKHz > 0)
+            fskDev = sig.IrCarrierDipKHz / 2.0;
+
         return (sig, bin, hex, timings, isFsk, fskDev);
     }
 

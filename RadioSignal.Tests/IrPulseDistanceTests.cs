@@ -238,4 +238,104 @@ public class IrPulseDistanceTests
         Assert.Equal(110_000, sig.RepeatFramePeriodUs);
         Assert.True(sig.MarkIsLow);
     }
+
+    // Samsung32 IR-over-RF repeater as measured: 37.95 kHz IR carrier, ~29% duty, ~85 kHz FM dip while the IR LED is on
+    private static ProtocolSignature WithCarrier(ProtocolSignature sig) => sig with
+    {
+        IrCarrierKHz = 37.95,
+        IrCarrierDutyPercent = 29,
+        IrCarrierDipKHz = 85
+    };
+
+    [Fact]
+    public void Carrier_ChopsMarksIntoCarrierCycles()
+    {
+        var plain = PacketDissectorEngine.SynthesizeTimingsForSignature(Samsung32Repeater("IrTest-Plain"), Payload, repeats: 1);
+        var chopped = PacketDissectorEngine.SynthesizeTimingsForSignature(WithCarrier(Samsung32Repeater("IrTest-Chop")), Payload, repeats: 1);
+
+        // Same overall frame length, every segment positive
+        Assert.Equal(plain.Sum(), chopped.Sum());
+        Assert.All(chopped, t => Assert.True(t > 0));
+
+        // The 4.5 ms header mark becomes ~171 carrier cycles of ~7.6 µs on / ~18.7 µs off
+        Assert.InRange(chopped[0], 6, 9);
+        Assert.InRange(chopped[1], 17, 21);
+        int headerCycles = 0, k = 0;
+        for (double t = 0; t < 4500; k += 2) { t += chopped[k] + chopped[k + 1]; headerCycles++; }
+        Assert.InRange(headerCycles, 168, 173);
+    }
+
+    [Fact]
+    public void Carrier_DecodesThroughBridgedMarks_WithRepeats()
+    {
+        var sig = WithCarrier(Samsung32Repeater("IrTest-CarrierDecode"));
+        var timings = PacketDissectorEngine.SynthesizeTimingsForSignature(sig, Payload, repeats: 3);
+
+        var pkt = DecodeWith(sig, timings);
+
+        Assert.NotNull(pkt);
+        Assert.Equal(Payload, pkt!.Binary);
+        Assert.Equal(3, pkt.RepeatCount);
+    }
+
+    [Fact]
+    public void Carrier_GoldenValidationPasses()
+    {
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PA_IrCarrier_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var repo = new ProtocolRepository(dir);
+            var sig = WithCarrier(Samsung32Repeater("IrTest-CarrierGolden"));
+            var vector = new GoldenTestVector { Name = "carrier", ExpectedHex = "0x8181609F", ExpectedBinary = RepeaterBinary };
+
+            Assert.True(repo.ValidateCandidate(sig, new[] { vector }).Single().Passed);
+        }
+        finally
+        {
+            ProtocolDecoderEngine.RemoveSignature("IrTest-CarrierGolden");
+            if (System.IO.Directory.Exists(dir))
+                System.IO.Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Carrier_RadioRoundTrip_LooksLikeTheRealRepeater()
+    {
+        // Transmit model: space (rest) tone at +151.1 kHz, ±dip/2 swing, as Packet Dissector TX builds it
+        var sig = WithCarrier(Samsung32Repeater("IrTest-CarrierRadio"));
+        var timings = PacketDissectorEngine.SynthesizeTimingsForSignature(sig, RepeaterBinary, repeats: 1);
+        double dev = sig.IrCarrierDipKHz / 2.0;
+        byte[] iq = RadioPipeline.GenerateTxBuffer(timings, 8_000_000.0, isFsk: true, fskDeviationKHz: dev, interBurstGapMs: 0, out _);
+        // shift so the rest tone sits at +151.1 kHz like the real remote (rest - dip/2 = centre)
+        double shiftKHz = 151.1 - dev;
+        double w = 2 * Math.PI * shiftKHz * 1000 / 8_000_000.0;
+        for (int i = 0; i < iq.Length / 2; i++)
+        {
+            double re = (sbyte)iq[2 * i], im = (sbyte)iq[2 * i + 1], c = Math.Cos(w * i), s = Math.Sin(w * i);
+            iq[2 * i] = (byte)(sbyte)Math.Clamp(Math.Round((re * c - im * s) * 0.6), -127, 127);
+            iq[2 * i + 1] = (byte)(sbyte)Math.Clamp(Math.Round((re * s + im * c) * 0.6), -127, 127);
+        }
+
+        // The carrier-averaged "tones" match what the estimator reads from the real capture (+140.4 kHz, ±10.7 kHz)
+        var tones = RadioSignal.Dsp.FskCarrierEstimator.Estimate(iq, 8_000_000.0);
+        Assert.NotNull(tones);
+        Assert.InRange(tones!.Value.CenterOffsetKHz + tones.Value.DeviationKHz, 148.0, 154.0); // rest tone
+
+        // And the app's own FSK receive chain decodes it
+        try
+        {
+            ProtocolDecoderEngine.RegisterSignature(sig);
+            var p = new RadioPipeline(915.0);
+            p.DsoSettings.SampleRateMHz = 8;
+            p.DsoSettings.CenterFrequencyMHz = 915;
+            p.DsoSettings.DemodulationMode = RadioSignal.Dsp.DemodulationMode.FmFsk;
+            p.DsoSettings.DecimationFactor = 8;
+            var frame = p.LoadAndProcessRawBuffer(iq, "carrier round trip");
+            Assert.Contains(frame.Analysis.DecodedPackets, d => d.ProtocolName.StartsWith(sig.Name) && d.Hex == "0x8181609F");
+        }
+        finally
+        {
+            ProtocolDecoderEngine.RemoveSignature(sig.Name);
+        }
+    }
 }

@@ -344,28 +344,49 @@ namespace RadioSignal.Protocols
                 segs.Add((!markLevel, Math.Max(minIdleUs, periodUs - frameUs)));
             }
 
+            // A mark is either one steady level or, with an IR carrier, carrier cycles of [mark level for the duty
+            // fraction, space level for the rest]. Cycle edges are rounded cumulatively so the carrier period stays exact.
+            double carrierPeriodUs = sig.HasIrCarrier ? 1000.0 / sig.IrCarrierKHz : 0;
+            double carrierOnUs = carrierPeriodUs * Math.Clamp(sig.IrCarrierDutyPercent, 5, 95) / 100.0;
+            void AddMark(int us)
+            {
+                if (carrierPeriodUs <= 0)
+                {
+                    segs.Add((markLevel, us));
+                    return;
+                }
+                for (double t = 0; t < us; t += carrierPeriodUs)
+                {
+                    int onStart = (int)Math.Round(t);
+                    int onEnd = (int)Math.Round(Math.Min(us, t + carrierOnUs));
+                    int offEnd = (int)Math.Round(Math.Min(us, t + carrierPeriodUs));
+                    if (onEnd > onStart) segs.Add((markLevel, onEnd - onStart));
+                    if (offEnd > onEnd) segs.Add((!markLevel, offEnd - onEnd));
+                }
+            }
+
             // The alternating convention starts OFF: a HIGH mark needs a leading idle, a LOW mark starts the burst directly
             if (markLevel)
                 segs.Add((false, minIdleUs));
 
             int frameUs = hdrMarkUs + hdrSpaceUs;
-            segs.Add((markLevel, hdrMarkUs));
+            AddMark(hdrMarkUs);
             segs.Add((!markLevel, hdrSpaceUs));
             foreach (char c in binary)
             {
                 int space = c == '1' ? space1 : space0;
-                segs.Add((markLevel, markUs));
+                AddMark(markUs);
                 segs.Add((!markLevel, space));
                 frameUs += markUs + space;
             }
-            segs.Add((markLevel, markUs));
+            AddMark(markUs);
             AddIdle(frameUs + markUs);
 
             for (int r = 1; r < repeats; r++)
             {
-                segs.Add((markLevel, hdrMarkUs));
+                AddMark(hdrMarkUs);
                 segs.Add((!markLevel, repSpaceUs));
-                segs.Add((markLevel, markUs));
+                AddMark(markUs);
                 AddIdle(hdrMarkUs + repSpaceUs + markUs);
             }
 

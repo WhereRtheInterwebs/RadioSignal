@@ -1783,8 +1783,6 @@ else
                 await OnSynthesizedToBottom.InvokeAsync();
 
             var (sig, bin, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
-            if (isFsk && _measuredFskTones is { DeviationKHz: > 0 } tones)
-                fskDev = tones.DeviationKHz;
             if (timings == null || timings.Length == 0)
             {
                 ToastService.Show("No synthesized timings available to transmit.");
@@ -1794,6 +1792,21 @@ else
             double freq = _txFrequencyMHz > 0
                 ? _txFrequencyMHz
                 : (Packet?.CaptureCenterFrequencyMHz > 0 ? Packet.CaptureCenterFrequencyMHz : 433.92);
+
+            if (isFsk && _measuredFskTones is { DeviationKHz: > 0 } tones)
+            {
+                if (sig.HasIrCarrier && sig.IrCarrierDipKHz > 0)
+                {
+                    // The Freq box holds the measured (carrier-averaged) tone centre. The rest tone is one measured deviation
+                    // beyond it on the space side; centre the ±dip/2 swing so its space level lands exactly on that rest tone.
+                    double towardSpaceKHz = sig.MarkIsLow ? 1.0 : -1.0;
+                    freq += towardSpaceKHz * (tones.DeviationKHz - fskDev) / 1000.0;
+                }
+                else
+                {
+                    fskDev = tones.DeviationKHz;
+                }
+            }
             double power = Math.Clamp(_txPowerDb, 0.0, 47.0);
             int bursts = Math.Clamp(_txBurstRepeats, 1, 100);
 
@@ -1807,10 +1820,10 @@ else
                            interBurstGapMs: 0,
                            enableAmp: _txEnableAmp);
 
-            string modInfo = isFsk ? $" (2-FSK ±{fskDev:F1} kHz)" : " (OOK)";
+            string modInfo = (isFsk ? $" (2-FSK ±{fskDev:F1} kHz)" : " (OOK)") + (sig.HasIrCarrier ? $" with {sig.IrCarrierKHz:0.##} kHz IR carrier" : "");
             string ampInfo = _txEnableAmp ? " +14dB Amp" : "";
             string hwInfo = Radio.IsHardwareConnected ? "via HackRF" : "(Simulated)";
-            ToastService.Show($"Transmitted {bursts}x burst(s) of {sig.Name} ({hex}) on {freq:F3} MHz @ {power:F0} dB{modInfo}{ampInfo} {hwInfo}.");
+            ToastService.Show($"Transmitted {bursts}x burst(s) of {sig.Name} ({hex}) on {freq:F4} MHz @ {power:F0} dB{modInfo}{ampInfo} {hwInfo}.");
         }
         catch (Exception ex)
         {

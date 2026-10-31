@@ -139,6 +139,14 @@ namespace RadioSignal.Protocols
         public double RepeatFramePeriodUs { get; init; } = 108_000;
         public bool MarkIsLow { get; init; }
 
+        // Optional IR carrier inside each mark (e.g. 37.95 kHz). IR-over-RF repeaters that FM-modulate the raw IR LED drive
+        // dip the frequency by IrCarrierDipKHz for IrCarrierDutyPercent of every carrier cycle instead of holding one tone.
+        public double IrCarrierKHz { get; init; }
+        public double IrCarrierDutyPercent { get; init; } = 30;
+        public double IrCarrierDipKHz { get; init; } = 85;
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool HasIrCarrier =>FramingStyle == PhysicalFramingStyle.IrPulseDistance && IrCarrierKHz > 0;
+
         public double SyncMinUs { get; init; }
         public double SyncMaxUs { get; init; }
         public int[] ValidBitLengths { get; init; } = Array.Empty<int>();
@@ -2815,15 +2823,57 @@ namespace RadioSignal.Protocols
         /// Shorter "button still held" repeat bursts that follow a decoded frame within ~1.5 frame periods are
         /// folded into that frame's RepeatCount and annotated with REPEAT symbols instead of decoding as noise.
         /// </summary>
+        /// <summary>
+        /// Merges runs of [mark, short space-level gap, mark, ...] separated by gaps no longer than <paramref name="maxGapUs"/>
+        /// (IR carrier cycles) into a single mark spanning the first to the last mark pulse.
+        /// </summary>
+        internal static PulseSymbol[] BridgeIrCarrierCycles(ReadOnlySpan<PulseSymbol> pulses, bool markLevel, double maxGapUs)
+        {
+            var bridged = new List<PulseSymbol>(pulses.Length);
+            int i = 0;
+            while (i < pulses.Length)
+            {
+                var first = pulses[i];
+                if (first.IsHigh == markLevel)
+                {
+                    int j = i;
+                    int samples = first.SampleCount;
+                    while (j + 2 < pulses.Length &&
+                           pulses[j + 1].IsHigh != markLevel && pulses[j + 1].DurationUs <= maxGapUs &&
+                           pulses[j + 2].IsHigh == markLevel)
+                    {
+                        samples += pulses[j + 1].SampleCount + pulses[j + 2].SampleCount;
+                        j += 2;
+                    }
+                    if (j > i)
+                    {
+                        var last = pulses[j];
+                        bridged.Add(new PulseSymbol(markLevel, (last.EndTimeMs - first.StartTimeMs) * 1000.0, first.StartTimeMs, last.EndTimeMs, samples));
+                        i = j + 1;
+                        continue;
+                    }
+                }
+                bridged.Add(first);
+                i++;
+            }
+            return bridged.ToArray();
+        }
+
         private static List<DecodedPacket> TryDecodeIrPulseDistanceWithSignature(ReadOnlySpan<PulseSymbol> pulses, ProtocolSignature sig)
         {
             var results = new List<DecodedPacket>();
             if (sig.ValidBitLengths.Length == 0 || sig.HeaderMarkUs <= 0 || sig.HeaderSpaceUs <= 0)
                 return results;
 
+            bool markLevel = !sig.MarkIsLow;
+            if (sig.HasIrCarrier)
+            {
+                // Carrier cycles arrive as a burst of short mark pulses; fold each burst back into one mark
+                pulses = BridgeIrCarrierCycles(pulses, markLevel, maxGapUs: 3000.0 / sig.IrCarrierKHz);
+            }
+
             int maxBits = sig.ValidBitLengths.Max();
             int n = pulses.Length;
-            bool markLevel = !sig.MarkIsLow;
             double tol = sig.ToleranceRatio;
             double hdrTol = Math.Max(0.25, tol);
 
