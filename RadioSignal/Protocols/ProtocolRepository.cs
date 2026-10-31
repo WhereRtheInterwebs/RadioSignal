@@ -360,11 +360,18 @@ namespace RadioSignal.Protocols
 
                     if (matched == null)
                     {
+                        // Distinguish a vector recorded with the opposite mark polarity from a genuine timing mismatch.
+                        var invertedPulses = pulses.Select(p => p with { IsHigh = !p.IsHigh }).ToArray();
+                        bool decodesInverted = engine.Analyze(invertedPulses).DecodedPackets.Any(p =>
+                            p.ProtocolName.StartsWith(candidate.Name, StringComparison.OrdinalIgnoreCase));
+
                         results.Add(new GoldenVectorValidationResult
                         {
                             VectorName = vec.Name,
                             Passed = false,
-                            Message = $"Candidate failed to decode pulses for '{vec.Name}' (expected {vec.ExpectedHex})."
+                            Message = decodesInverted
+                                ? $"'{vec.Name}' only decodes with HIGH/LOW swapped: it was recorded with the opposite polarity setting (e.g. 'Marks are LOW'). Delete it and re-add the vector from the current packet."
+                                : $"Candidate failed to decode pulses for '{vec.Name}' (expected {vec.ExpectedHex})."
                         });
                         continue;
                     }

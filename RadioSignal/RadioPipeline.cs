@@ -1121,6 +1121,23 @@ namespace RadioSignal
             return TransmitSequenceInternal(new[] { step }, defaultFrequencyMHz: FrequencyMHz, enableAmp: enableAmp);
         }
 
+        /// <summary>
+        /// Replays a raw interleaved int8 I/Q buffer (8 MSPS) unmodified, tuned to <paramref name="frequencyMHz"/>.
+        /// Tuning to the capture's original centre frequency puts every tone exactly where it was recorded.
+        /// </summary>
+        public Task<RadioPipeline> TransmitRawIq(byte[] iq, double frequencyMHz, int repeats = 1, bool enableAmp = false, string? label = null)
+        {
+            var step = new TxSequenceStep
+            {
+                StepType = TxSequenceStepType.Signal,
+                RawIqBytes = iq,
+                Repeats = repeats,
+                FrequencyMHz = frequencyMHz,
+                Label = label
+            };
+            return TransmitSequenceInternal(new[] { step }, defaultFrequencyMHz: frequencyMHz, enableAmp: enableAmp);
+        }
+
         public Task<RadioPipeline> TransmitSequence(
             IEnumerable<TxSequenceStep> steps,
             double? defaultFrequencyMHz = null,
@@ -1144,7 +1161,7 @@ namespace RadioSignal
                 return this;
 
             var validSteps = steps.Where(s =>
-                (s.StepType == TxSequenceStepType.Signal && s.TimingsUs != null && s.TimingsUs.Length > 0) ||
+                (s.StepType == TxSequenceStepType.Signal && s.HasSignalData) ||
                 (s.StepType == TxSequenceStepType.Delay && s.DelayMs > 0)
             ).ToList();
 
@@ -1161,7 +1178,11 @@ namespace RadioSignal
                         cancellationToken.ThrowIfCancellationRequested();
                         var step = validSteps[i];
                         onStepStarting?.Invoke(i, step);
-                        if (step.StepType == TxSequenceStepType.Signal && step.TimingsUs != null)
+                        if (step.StepType == TxSequenceStepType.Signal && step.RawIqBytes is { Length: > 0 } rawIq)
+                        {
+                            LoadAndProcessRawBuffer(rawIq, $"Loopback Raw IQ TX ({step.Label ?? $"Step {i + 1}"})");
+                        }
+                        else if (step.StepType == TxSequenceStepType.Signal && step.TimingsUs != null)
                         {
                             int safeRepeats = Math.Clamp(step.Repeats, 1, 500);
                             string lbl = !string.IsNullOrWhiteSpace(step.Label) ? step.Label : $"Step {i + 1}";
@@ -1212,7 +1233,11 @@ namespace RadioSignal
                 for (int i = 0; i < validSteps.Count; i++)
                 {
                     var s = validSteps[i];
-                    if (s.StepType == TxSequenceStepType.Signal && s.TimingsUs != null && s.TimingsUs.Length > 0)
+                    if (s.StepType == TxSequenceStepType.Signal && s.RawIqBytes is { Length: > 0 } rawIq)
+                    {
+                        prebuiltSteps[i] = (rawIq, rawIq.Length / 2 / sampleRate * 1000.0, Math.Clamp(s.Repeats, 1, 500));
+                    }
+                    else if (s.StepType == TxSequenceStepType.Signal && s.TimingsUs != null && s.TimingsUs.Length > 0)
                     {
                         byte[] buf = GenerateTxBuffer(
                             s.TimingsUs,

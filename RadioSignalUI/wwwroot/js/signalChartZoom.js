@@ -1377,6 +1377,10 @@
                     bgFill = 'rgba(168, 85, 247, 0.26)';
                     borderCol = '#a855f7';
                     textCol = '#e9d5ff';
+                } else if (sym.kind === 5) { // Repeat (held-button IR repeat burst)
+                    bgFill = 'rgba(244, 114, 182, 0.22)';
+                    borderCol = '#f472b6';
+                    textCol = '#fbcfe8';
                 } else if (sym.kind === 3) { // Bit '1'
                     bgFill = 'rgba(16, 185, 129, 0.28)';
                     borderCol = '#10b981';
@@ -1409,6 +1413,8 @@
                         candidates = ['PILOT', 'P'];
                     } else if (sym.kind === 4) {
                         candidates = ['STOP', 'S'];
+                    } else if (sym.kind === 5) {
+                        candidates = ['REPEAT', 'RPT', 'R'];
                     } else if (sym.kind === 2 || sym.kind === 3) {
                         candidates = [
                             `${sym.label} (#${sym.bitIndex}) ${Math.round(sym.firstPhaseUs)}/${Math.round(sym.secondPhaseUs)}µs`,

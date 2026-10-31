@@ -16,7 +16,8 @@ namespace RadioSignal.Protocols
         Pilot,
         BitZero,
         BitOne,
-        Stop
+        Stop,
+        Repeat
     }
 
     /// <summary>
@@ -130,6 +131,14 @@ namespace RadioSignal.Protocols
         public double TeLongUs { get; init; }
         public double PpmMarkUs { get; init; } = 800;
         public bool RequireTrailerStopPulse { get; init; }
+
+        // IR pulse-distance framing (NEC / Samsung style, e.g. IR-over-RF repeaters)
+        public double HeaderMarkUs { get; init; } = 4500;
+        public double HeaderSpaceUs { get; init; } = 4500;
+        public double RepeatHeaderSpaceUs { get; init; } = 2250;
+        public double RepeatFramePeriodUs { get; init; } = 108_000;
+        public bool MarkIsLow { get; init; }
+
         public double SyncMinUs { get; init; }
         public double SyncMaxUs { get; init; }
         public int[] ValidBitLengths { get; init; } = Array.Empty<int>();
@@ -863,9 +872,21 @@ namespace RadioSignal.Protocols
                 if (sig.ValidBitLengths.Length > 0 && pulses.Length < sig.ValidBitLengths.Min() * 2)
                     continue;
 
+                if (sig.FramingStyle == PhysicalFramingStyle.IrPulseDistance)
+                {
+                    // IR-over-RF repeaters may ride on either OOK or FSK, so run regardless of isFsk.
+                    foreach (var irm in TryDecodeIrPulseDistanceWithSignature(pulses, sig))
+                    {
+                        var tagged = TagPacketModulation(irm, isFsk, fskDeviationKHz);
+                        allMatchedInstances.Add(tagged);
+                        AddOrIncrementPacket(signatureCandidates, tagged);
+                    }
+                    continue;
+                }
+
                 if (sig.FramingStyle == PhysicalFramingStyle.Ppm)
                 {
-                    if (!isFsk && !string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
+                    if (!isFsk &&!string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
                     {
                         var ppmMatches = TryDecodePpmWithSignature(pulses, sig);
                         foreach (var pm in ppmMatches)
@@ -1037,7 +1058,8 @@ namespace RadioSignal.Protocols
 
             if (existing != null)
             {
-                existing.RepeatCount++;
+                // Candidates normally carry RepeatCount = 1; IR pulse-distance frames also fold in their held-button repeat frames.
+                existing.RepeatCount += Math.Max(1, candidate.RepeatCount);
             }
             else
             {
@@ -2573,6 +2595,14 @@ namespace RadioSignal.Protocols
                 return ComputeNibbleSum4(dataSlice, checksum.InitialValue, checksum.FinalXor);
             }
 
+            if (checksum.Algorithm == PacketChecksumAlgorithm.InvertedCopy)
+            {
+                // Digest is the bitwise NOT of the data bits (e.g. NEC command / ~command); bit order does not matter.
+                int n = Math.Min(8, len);
+                ulong data = Convert.ToUInt64(dataSlice.Substring(0, n), 2);
+                return (byte)(~data & ((1UL << n) - 1UL));
+            }
+
             int byteCount = (len + 7) / 8;
             Span<byte> bytes = stackalloc byte[byteCount];
             bytes.Clear();
@@ -2776,6 +2806,250 @@ namespace RadioSignal.Protocols
                 i = endIdx;
             }
 
+            return results;
+        }
+
+        /// <summary>
+        /// Data-driven IR pulse-distance decoder (NEC / Samsung32 style), e.g. for IR-over-RF repeaters:
+        /// [header mark][header space] then N x ([fixed mark][short/long space]) and a trailing stop mark.
+        /// Shorter "button still held" repeat bursts that follow a decoded frame within ~1.5 frame periods are
+        /// folded into that frame's RepeatCount and annotated with REPEAT symbols instead of decoding as noise.
+        /// </summary>
+        private static List<DecodedPacket> TryDecodeIrPulseDistanceWithSignature(ReadOnlySpan<PulseSymbol> pulses, ProtocolSignature sig)
+        {
+            var results = new List<DecodedPacket>();
+            if (sig.ValidBitLengths.Length == 0 || sig.HeaderMarkUs <= 0 || sig.HeaderSpaceUs <= 0)
+                return results;
+
+            int maxBits = sig.ValidBitLengths.Max();
+            int n = pulses.Length;
+            bool markLevel = !sig.MarkIsLow;
+            double tol = sig.ToleranceRatio;
+            double hdrTol = Math.Max(0.25, tol);
+
+            double hdrMarkMin = sig.HeaderMarkUs * (1.0 - hdrTol);
+            double hdrMarkMax = sig.HeaderMarkUs * (1.0 + hdrTol);
+            double hdrSpaceMin = sig.HeaderSpaceUs * (1.0 - hdrTol);
+            double hdrSpaceMax = sig.HeaderSpaceUs * (1.0 + hdrTol);
+
+            double markUs = sig.PpmMarkUs > 0 ? sig.PpmMarkUs : 560.0;
+            double markMin = markUs * (1.0 - tol);
+            double markMax = markUs * (1.0 + tol + 0.25);
+
+            double midPoint = (sig.TeShortUs + sig.TeLongUs) * 0.5;
+            double shortMin = sig.TeShortUs * (1.0 - tol);
+            double shortMax = Math.Min(midPoint, sig.TeShortUs * (1.0 + tol));
+            double longMin = Math.Max(midPoint, sig.TeLongUs * (1.0 - tol));
+            double longMax = sig.TeLongUs * (1.0 + tol);
+
+            double repeatWindowMs = (sig.RepeatFramePeriodUs > 0 ? sig.RepeatFramePeriodUs * 1.5 : 250_000) / 1000.0;
+            double repeatGapLimitUs = Math.Max(sig.HeaderSpaceUs, sig.TeLongUs) * 1.6;
+            char shortBit = sig.LongHighIsOne ? '0' : '1';
+            char longBit = sig.LongHighIsOne ? '1' : '0';
+
+            // Frame awaiting finalization so trailing repeat bursts can be attached to it.
+            DecodedPacket? pending = null;
+            List<DecodedSymbolSpan>? pendingSymbols = null;
+            int pendingRepeats = 0;
+            double lastBurstStartMs = double.NegativeInfinity;
+
+            void FlushPending()
+            {
+                if (pending == null) return;
+                results.Add(new DecodedPacket
+                {
+                    ProtocolName = pending.ProtocolName,
+                    IsKnownSignature = true,
+                    Binary = pending.Binary,
+                    Hex = pending.Hex,
+                    RawValue = pending.RawValue,
+                    BitCount = pending.BitCount,
+                    MeasuredTeShortUs = pending.MeasuredTeShortUs,
+                    MeasuredTeLongUs = pending.MeasuredTeLongUs,
+                    MeasuredSyncUs = pending.MeasuredSyncUs,
+                    RepeatCount = 1 + pendingRepeats,
+                    Confidence = pending.Confidence,
+                    ModulationSummary = pending.ModulationSummary,
+                    ReplayTimingsUs = pending.ReplayTimingsUs,
+                    Symbols = pendingSymbols!.ToArray(),
+                    BurstStartTimeMs = pending.BurstStartTimeMs,
+                    BurstEndTimeMs = pending.BurstEndTimeMs
+                });
+                pending = null;
+                pendingSymbols = null;
+                pendingRepeats = 0;
+            }
+
+            for (int i = 0; i < n - 1; i++)
+            {
+                ref readonly var hdrMark = ref pulses[i];
+                if (hdrMark.IsHigh != markLevel || hdrMark.DurationUs < hdrMarkMin || hdrMark.DurationUs > hdrMarkMax)
+                    continue;
+
+                ref readonly var hdrSpace = ref pulses[i + 1];
+                if (hdrSpace.IsHigh == markLevel)
+                    continue;
+
+                // 1. Full data frame: header space matches, then (mark, space) bit pairs and a stop mark
+                if (hdrSpace.DurationUs >= hdrSpaceMin && hdrSpace.DurationUs <= hdrSpaceMax)
+                {
+                    int k = i + 2;
+                    var sb = new StringBuilder(maxBits);
+                    double sumShort = 0; int countShort = 0;
+                    double sumLong = 0; int countLong = 0;
+                    int b = 0;
+
+                    while (b < maxBits && (k + b * 2 + 1) < n)
+                    {
+                        ref readonly var markP = ref pulses[k + b * 2];
+                        ref readonly var spaceP = ref pulses[k + b * 2 + 1];
+
+                        if (markP.IsHigh != markLevel || markP.DurationUs < markMin || markP.DurationUs > markMax || spaceP.IsHigh == markLevel)
+                            break;
+
+                        double spaceDur = spaceP.DurationUs;
+                        if (spaceDur >= shortMin && spaceDur <= shortMax)
+                        {
+                            sb.Append(shortBit);
+                            sumShort += spaceDur;
+                            countShort++;
+                            b++;
+                        }
+                        else if (spaceDur > longMin && spaceDur <= longMax)
+                        {
+                            sb.Append(longBit);
+                            sumLong += spaceDur;
+                            countLong++;
+                            b++;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+
+                    int stopIdx = k + b * 2;
+                    // A real stop mark is followed by idle; another bit-sized space means the frame was cut short at maxBits.
+                    bool hasStop = stopIdx < n && pulses[stopIdx].IsHigh == markLevel &&
+                                   pulses[stopIdx].DurationUs >= markMin && pulses[stopIdx].DurationUs <= markMax &&
+                                   (stopIdx + 1 >= n || pulses[stopIdx + 1].DurationUs > longMax);
+                    bool endsAtIdle = hasStop || stopIdx >= n || pulses[stopIdx].DurationUs > longMax;
+
+                    string bin = sb.ToString();
+                    bool valid = sig.ValidBitLengths.Contains(b) &&
+                                 (sig.RequireTrailerStopPulse ? hasStop : endsAtIdle) &&
+                                 (sig.Checksum == null || sig.Checksum.Algorithm == PacketChecksumAlgorithm.None ||
+                                  VerifySignatureChecksum(bin, sig.Checksum));
+
+                    if (valid)
+                    {
+                        FlushPending();
+
+                        int endIdx = hasStop ? stopIdx : k + b * 2 - 1;
+                        ulong rawVal = b <= 64 ? Convert.ToUInt64(bin, 2) : 0UL;
+                        int hexDigits = (b + 3) / 4;
+                        string hexStr = $"0x{rawVal.ToString($"X{hexDigits}")}";
+                        double avgShort = countShort > 0 ? sumShort / countShort : sig.TeShortUs;
+                        double avgLong = countLong > 0 ? sumLong / countLong : sig.TeLongUs;
+
+                        var symbols = new List<DecodedSymbolSpan>(b + 4)
+                        {
+                            new DecodedSymbolSpan(
+                                Kind: DecodedSymbolKind.Sync,
+                                Label: "HDR",
+                                BitIndex: -1,
+                                StartTimeMs: hdrMark.StartTimeMs,
+                                EndTimeMs: hdrSpace.EndTimeMs,
+                                FirstPhaseUs: Math.Round(hdrMark.DurationUs, 1),
+                                SecondPhaseUs: Math.Round(hdrSpace.DurationUs, 1),
+                                ProtocolName: sig.Name,
+                                PacketHex: hexStr)
+                        };
+
+                        for (int bitIdx = 0; bitIdx < b; bitIdx++)
+                        {
+                            int markIdx = k + bitIdx * 2;
+                            char bitChar = bin[bitIdx];
+                            symbols.Add(new DecodedSymbolSpan(
+                                Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                                Label: bitChar.ToString(),
+                                BitIndex: bitIdx,
+                                StartTimeMs: pulses[markIdx].StartTimeMs,
+                                EndTimeMs: pulses[markIdx + 1].EndTimeMs,
+                                FirstPhaseUs: Math.Round(pulses[markIdx].DurationUs, 1),
+                                SecondPhaseUs: Math.Round(pulses[markIdx + 1].DurationUs, 1),
+                                ProtocolName: sig.Name,
+                                PacketHex: hexStr));
+                        }
+
+                        if (hasStop)
+                        {
+                            var sp = pulses[stopIdx];
+                            symbols.Add(new DecodedSymbolSpan(
+                                Kind: DecodedSymbolKind.Stop,
+                                Label: "STOP",
+                                BitIndex: -1,
+                                StartTimeMs: sp.StartTimeMs,
+                                EndTimeMs: sp.EndTimeMs,
+                                FirstPhaseUs: Math.Round(sp.DurationUs, 1),
+                                SecondPhaseUs: 0,
+                                ProtocolName: sig.Name,
+                                PacketHex: hexStr));
+                        }
+
+                        pending = new DecodedPacket
+                        {
+                            ProtocolName = sig.Name,
+                            IsKnownSignature = true,
+                            Binary = bin,
+                            Hex = hexStr,
+                            RawValue = rawVal,
+                            BitCount = b,
+                            MeasuredTeShortUs = Math.Round(avgShort, 1),
+                            MeasuredTeLongUs = Math.Round(avgLong, 1),
+                            MeasuredSyncUs = Math.Round(hdrMark.DurationUs, 0),
+                            Confidence = 0.94,
+                            ModulationSummary = $"IR Pulse-Distance ({sig.Name}, Hdr={hdrMark.DurationUs:F0}/{hdrSpace.DurationUs:F0}µs, Mark={markUs:F0}µs, T0={avgShort:F0}µs, T1={avgLong:F0}µs)",
+                            ReplayTimingsUs = BuildReplayTimings(pulses, i, endIdx),
+                            BurstStartTimeMs = hdrMark.StartTimeMs,
+                            BurstEndTimeMs = pulses[endIdx].EndTimeMs
+                        };
+                        pendingSymbols = symbols;
+                        lastBurstStartMs = hdrMark.StartTimeMs;
+                        i = endIdx;
+                        continue;
+                    }
+                }
+
+                // 2. Repeat burst: a header mark shortly after a decoded frame that does not carry a full payload
+                if (pending != null && hdrMark.StartTimeMs - lastBurstStartMs <= repeatWindowMs)
+                {
+                    int j = i + 1;
+                    while (j < n && pulses[j].DurationUs <= repeatGapLimitUs &&
+                           !(pulses[j].IsHigh == markLevel && pulses[j].DurationUs >= hdrMarkMin))
+                    {
+                        j++;
+                    }
+                    int repeatEnd = Math.Max(i + 1, j - 1);
+                    if (repeatEnd >= n) repeatEnd = n - 1;
+
+                    pendingSymbols!.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Repeat,
+                        Label: "REPEAT",
+                        BitIndex: -1,
+                        StartTimeMs: hdrMark.StartTimeMs,
+                        EndTimeMs: pulses[repeatEnd].EndTimeMs,
+                        FirstPhaseUs: Math.Round(hdrMark.DurationUs, 1),
+                        SecondPhaseUs: Math.Round(hdrSpace.DurationUs, 1),
+                        ProtocolName: sig.Name,
+                        PacketHex: pending.Hex));
+                    pendingRepeats++;
+                    lastBurstStartMs = hdrMark.StartTimeMs;
+                    i = repeatEnd;
+                }
+            }
+
+            FlushPending();
             return results;
         }
 

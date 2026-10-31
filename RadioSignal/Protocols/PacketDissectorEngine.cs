@@ -70,7 +70,8 @@ namespace RadioSignal.Protocols
                     continue;
 
                 int actualLen = Math.Min(def.BitLength, totalBits - def.BitOffset);
-                string bitSlice = binary.Substring(def.BitOffset, actualLen);
+                string wireSlice = binary.Substring(def.BitOffset, actualLen);
+                string bitSlice = def.LsbFirst ? ReverseBits(wireSlice) : wireSlice;
                 ulong rawUnsigned = actualLen <= 64 ? Convert.ToUInt64(bitSlice, 2) : 0UL;
                 long rawSigned = ConvertToTwoComplement(rawUnsigned, actualLen);
                 int hexDigits = Math.Max(1, (actualLen + 3) / 4);
@@ -190,6 +191,8 @@ namespace RadioSignal.Protocols
                     if (len <= 0) continue;
 
                     ulong encodedRaw = EncodeFieldToRawBits(def, userInput.Trim(), len);
+                    if (def.LsbFirst)
+                        encodedRaw = ReverseValueBits(encodedRaw, len);
                     WriteBits(bitBuffer, def.BitOffset, len, encodedRaw);
                 }
             }
@@ -225,6 +228,11 @@ namespace RadioSignal.Protocols
             int shortUs = Math.Max(40, (int)Math.Round(sig.TeShortUs > 0 ? sig.TeShortUs : 350));
             int longUs = Math.Max(shortUs + 20, (int)Math.Round(sig.TeLongUs > 0 ? sig.TeLongUs : shortUs * 3));
             int syncUs = Math.Max(2500, (int)Math.Round(sig.SyncMinUs > 0 ? (sig.SyncMinUs + sig.SyncMaxUs) * 0.45 : shortUs * 30));
+
+            if (sig.FramingStyle == PhysicalFramingStyle.IrPulseDistance)
+            {
+                return SynthesizeIrPulseDistanceTimings(sig, binary, shortUs, longUs, repeats);
+            }
 
             if (sig.FramingStyle == PhysicalFramingStyle.Ppm)
             {
@@ -310,6 +318,73 @@ namespace RadioSignal.Protocols
                 }
                 return pwmTimings.ToArray();
             }
+        }
+
+        /// <summary>
+        /// IR pulse-distance burst: one full frame (header, bits, stop mark) followed by (repeats - 1)
+        /// "button held" repeat bursts (header mark, repeat space, one mark), each padded to the frame period.
+        /// </summary>
+        private static int[] SynthesizeIrPulseDistanceTimings(ProtocolSignature sig, string binary, int shortUs, int longUs, int repeats)
+        {
+            bool markLevel = !sig.MarkIsLow;
+            int markUs = Math.Max(50, (int)Math.Round(sig.PpmMarkUs > 0 ? sig.PpmMarkUs : 560));
+            int hdrMarkUs = Math.Max(100, (int)Math.Round(sig.HeaderMarkUs > 0 ? sig.HeaderMarkUs : 4500));
+            int hdrSpaceUs = Math.Max(100, (int)Math.Round(sig.HeaderSpaceUs > 0 ? sig.HeaderSpaceUs : 4500));
+            int repSpaceUs = Math.Max(100, (int)Math.Round(sig.RepeatHeaderSpaceUs > 0 ? sig.RepeatHeaderSpaceUs : 2250));
+            int periodUs = (int)Math.Round(sig.RepeatFramePeriodUs > 0 ? sig.RepeatFramePeriodUs : 108_000);
+            int space0 = sig.LongHighIsOne ? shortUs : longUs;
+            int space1 = sig.LongHighIsOne ? longUs : shortUs;
+            int minIdleUs = Math.Max(10_000, longUs * 4);
+
+            // (level, µs) segments, later folded into the alternating [OFF, ON, ...] convention
+            var segs = new List<(bool High, int Us)>(binary.Length * 2 + repeats * 4 + 6);
+
+            void AddIdle(int frameUs)
+            {
+                segs.Add((!markLevel, Math.Max(minIdleUs, periodUs - frameUs)));
+            }
+
+            // The alternating convention starts OFF: a HIGH mark needs a leading idle, a LOW mark starts the burst directly
+            if (markLevel)
+                segs.Add((false, minIdleUs));
+
+            int frameUs = hdrMarkUs + hdrSpaceUs;
+            segs.Add((markLevel, hdrMarkUs));
+            segs.Add((!markLevel, hdrSpaceUs));
+            foreach (char c in binary)
+            {
+                int space = c == '1' ? space1 : space0;
+                segs.Add((markLevel, markUs));
+                segs.Add((!markLevel, space));
+                frameUs += markUs + space;
+            }
+            segs.Add((markLevel, markUs));
+            AddIdle(frameUs + markUs);
+
+            for (int r = 1; r < repeats; r++)
+            {
+                segs.Add((markLevel, hdrMarkUs));
+                segs.Add((!markLevel, repSpaceUs));
+                segs.Add((markLevel, markUs));
+                AddIdle(hdrMarkUs + repSpaceUs + markUs);
+            }
+
+            var timings = new List<int>(segs.Count);
+            bool level = true;
+            foreach (var (high, us) in segs)
+            {
+                if (timings.Count > 0 && high == level)
+                {
+                    timings[^1] += us; // same level: merge
+                }
+                else
+                {
+                    timings.Add(us);
+                    level = high;
+                }
+            }
+
+            return timings.ToArray();
         }
 
         /// <summary>
@@ -777,6 +852,23 @@ namespace RadioSignal.Protocols
             }
 
             return 0UL;
+        }
+
+        private static string ReverseBits(string bits)
+        {
+            var chars = bits.ToCharArray();
+            Array.Reverse(chars);
+            return new string(chars);
+        }
+
+        private static ulong ReverseValueBits(ulong value, int length)
+        {
+            ulong result = 0;
+            for (int i = 0; i < length; i++)
+            {
+                result = (result << 1) | ((value >> i) & 1UL);
+            }
+            return result;
         }
 
         private static void WriteBits(char[] bitBuffer, int offset, int length, ulong value)

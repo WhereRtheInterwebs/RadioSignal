@@ -89,7 +89,8 @@ public static class SignalGeneratorHelper
         int PilotSpaceUs = 0,
         string Category = "General",
         bool IsLowFirst = false,
-        bool InvertFsk = false
+        bool InvertFsk = false,
+        bool UsesSignatureSynthesis = false
     );
 
     public static IReadOnlyList<SignalTimingPreset> Presets => GetAllPresets();
@@ -98,6 +99,34 @@ public static class SignalGeneratorHelper
     {
         int shortUs = Math.Max(50, (int)Math.Round(sig.TeShortUs));
         int longUs = Math.Max(50, (int)Math.Round(sig.TeLongUs));
+
+        // Gap-encoded styles cannot be expressed as a PWM mark/space matrix: PrepareSignal synthesizes them from the signature itself.
+        if (sig.FramingStyle is PhysicalFramingStyle.IrPulseDistance or PhysicalFramingStyle.Ppm)
+        {
+            bool isIr = sig.FramingStyle == PhysicalFramingStyle.IrPulseDistance;
+            int bits = sig.ValidBitLengths.Length > 0 ? sig.ValidBitLengths[0] : 32;
+            int markUs = Math.Max(50, (int)Math.Round(sig.PpmMarkUs));
+            int space0 = isIr == sig.LongHighIsOne ? shortUs : longUs;
+            int space1 = isIr == sig.LongHighIsOne ? longUs : shortUs;
+
+            return new SignalTimingPreset(
+                Id: sig.Name,
+                DisplayName: $"{sig.Name} ({bits}b) [{(isIr ? "IR" : "PPM")}]",
+                DefaultFrequencyMHz: 433.92,
+                IsFsk: false,
+                FskDeviationKHz: 0,
+                SyncMarkUs: isIr ? (int)Math.Round(sig.HeaderMarkUs) : 0,
+                SyncSpaceUs: isIr ? (int)Math.Round(sig.HeaderSpaceUs) : (int)Math.Round(sig.SyncMinUs),
+                Bit0MarkUs: markUs,
+                Bit0SpaceUs: space0,
+                Bit1MarkUs: markUs,
+                Bit1SpaceUs: space1,
+                TrailingGapUs: 0,
+                DefaultBitLength: bits,
+                DefaultCodeHex: bits == 32 ? "0xDEADBEEF" : "0x123456",
+                Category: isIr ? "IR Remotes" : "Sensors & Home Automation",
+                UsesSignatureSynthesis: true);
+        }
         int syncSpaceUs = sig.Name.Contains("CAME", StringComparison.OrdinalIgnoreCase)
             ? 15000
             : (int)Math.Round(shortUs * 31.0);
@@ -522,6 +551,16 @@ public static class SignalGeneratorHelper
             ulong code = 0;
             try { code = Convert.ToUInt64(bitStr, 2); } catch { }
 
+            int hexDigits = Math.Max(1, (bitLength + 3) / 4);
+            string hexVal = (code > 0 || bitStr.Length <= 64) ? code.ToString($"X{hexDigits}") : codeInput.Replace("0x", "");
+            string label = $"{preset.Id} 0x{hexVal}";
+
+            if (preset.UsesSignatureSynthesis && ProtocolDecoderEngine.FindSignature(preset.Id) is { } sig)
+            {
+                // Same synthesizer as Protocol Studio / Packet Dissector TX (header, gap-coded bits, stop mark, frame-period padding)
+                return (PacketDissectorEngine.SynthesizeTimingsForSignature(sig, bitStr, repeats: 1), label, code, preset.IsFsk);
+            }
+
             int[] timings = GenerateCustomTimings(
                 bitStr,
                 preset.SyncMarkUs,
@@ -535,9 +574,6 @@ public static class SignalGeneratorHelper
                 pilotSpaceUs: preset.PilotSpaceUs,
                 isLowFirst: preset.IsLowFirst);
 
-            int hexDigits = Math.Max(1, (bitLength + 3) / 4);
-            string hexVal = (code > 0 || bitStr.Length <= 64) ? code.ToString($"X{hexDigits}") : codeInput.Replace("0x", "");
-            string label = $"{preset.Id} 0x{hexVal}";
             return (timings, label, code, preset.IsFsk);
         }
 

@@ -591,6 +591,51 @@ public class TelecommandStudioService
         return Task.CompletedTask;
     }
 
+    // Prepared raw-replay buffers keyed by capture path + last write time, so held / repeated presses skip re-processing
+    private readonly Dictionary<string, (DateTime WrittenUtc, byte[] Iq)> _rawReplayCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _rawReplayCacheLock = new();
+
+    /// <summary>
+    /// Loads a .cs8 capture as a replay-ready I/Q buffer: trimmed to its burst (±2 ms), DC removed, noise squelched and
+    /// level-normalized. Returns an error message instead when the capture cannot be replayed.
+    /// </summary>
+    public (byte[]? Iq, string? Error) GetRawReplayIq(string cs8Path)
+    {
+        try
+        {
+            DateTime written = File.GetLastWriteTimeUtc(cs8Path);
+            lock (_rawReplayCacheLock)
+            {
+                if (_rawReplayCache.TryGetValue(cs8Path, out var cached) && cached.WrittenUtc == written)
+                    return (cached.Iq, null);
+            }
+
+            var meta = CaptureManager.TryLoadMetadata(cs8Path);
+            if (meta == null)
+                return (null, "no .json metadata (sample rate unknown)");
+            if (Math.Abs(meta.SampleRateMHz - RawIqReplayBuilder.TxSampleRateMHz) > 1e-6)
+                return (null, $"recorded at {meta.SampleRateMHz:0.###} MSPS, replay needs {RawIqReplayBuilder.TxSampleRateMHz:0} MSPS");
+
+            byte[] raw = File.ReadAllBytes(cs8Path);
+            double durationMs = raw.Length / 2 / (meta.SampleRateMHz * 1000.0);
+            var burst = RawIqReplayBuilder.DetectBurst(raw, meta.SampleRateMHz);
+            double start = burst is { } b ? Math.Max(0, b.StartMs - 2.0) : 0;
+            double end = burst is { } b2 ? Math.Min(durationMs, b2.EndMs + 2.0) : durationMs;
+            byte[] iq = RawIqReplayBuilder.Prepare(raw, meta.SampleRateMHz, start, end).IqBytes;
+
+            lock (_rawReplayCacheLock)
+            {
+                if (_rawReplayCache.Count >= 8) _rawReplayCache.Clear();
+                _rawReplayCache[cs8Path] = (written, iq);
+            }
+            return (iq, null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
     public async Task QuickTestSignalAsync(DragTransferPayload sig)
     {
         try
@@ -598,6 +643,31 @@ public class TelecommandStudioService
             double freq = ActiveRemote.OverrideFrequency
                 ? ActiveRemote.DefaultFrequencyMHz
                 : (sig.FrequencyMHz ?? ActiveRemote.DefaultFrequencyMHz);
+
+            if (string.Equals(sig.FileFormat, "cs8", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(sig.FilePath))
+            {
+                string cs8Path = sig.FilePath;
+                var (iq, error) = await Task.Run(() => GetRawReplayIq(cs8Path));
+                if (iq == null)
+                {
+                    ShowToast($"Quick TX error: {error}");
+                    return;
+                }
+                await _radio.SetTXVGAGainDb(ActiveRemote.DefaultTxPowerDb)
+                    .TransmitRawIq(iq, freq, repeats: 1, enableAmp: ActiveRemote.EnableAmp, label: sig.Title);
+                AddLogEntry(new TxLogEntry
+                {
+                    ButtonName = "[Quick TX]",
+                    ActionSummary = $"Raw I/Q replay: {sig.Title}",
+                    FrequencyMHz = freq,
+                    TotalBursts = 1,
+                    IsSimulated = _radio.IsHardwareConnected == false,
+                    Status = "Success"
+                });
+                ShowToast($"Quick TX (raw I/Q): {sig.Title}");
+                return;
+            }
+
             await _radio.SetTXVGAGainDb(ActiveRemote.DefaultTxPowerDb)
                 .TransmitCode(
                     sig.TimingsUs,
@@ -2133,8 +2203,33 @@ public class TelecommandStudioService
                     continue;
                 }
 
+                // Raw .cs8 captures carry no timings: replay their recorded I/Q instead
+                byte[]? rawIq = null;
                 if (action.TimingsUs == null || action.TimingsUs.Length == 0)
-                    continue;
+                {
+                    string? rawPath = ResolveCaptureFilePath(action.SourceFilePath);
+                    if (rawPath != null && rawPath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var (iq, error) = await Task.Run(() => GetRawReplayIq(rawPath));
+                        if (iq == null)
+                        {
+                            AddLogEntry(new TxLogEntry
+                            {
+                                ButtonName = button.Label,
+                                ActionSummary = $"Raw replay unavailable for '{Path.GetFileName(rawPath)}': {error}",
+                                FrequencyMHz = action.FrequencyMHz ?? remote.DefaultFrequencyMHz,
+                                Status = "Error",
+                                IsSimulated = _radio.IsHardwareConnected == false
+                            });
+                            continue;
+                        }
+                        rawIq = iq;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
 
                 double freq = remote.OverrideFrequency
                     ? remote.DefaultFrequencyMHz
@@ -2148,6 +2243,7 @@ public class TelecommandStudioService
                 steps.Add(new TxSequenceStep
                 {
                     StepType = TxSequenceStepType.Signal,
+                    RawIqBytes = rawIq,
                     TimingsUs = action.TimingsUs,
                     IsFsk = action.IsFsk,
                     FskDeviationKHz = action.FskDeviationKHz,

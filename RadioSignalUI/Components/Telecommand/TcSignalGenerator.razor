@@ -68,13 +68,13 @@
             </div>
 
             <!-- Modulation & FSK Deviation Options (when Custom or FSK Preset) -->
-            @if (_selectedPresetId == "Custom" || _isFsk)
+            @if (CanEditModulation || _isFsk)
             {
                 <div class="row g-2 mb-2">
                     <div class="col-4">
                         <label class="tc-gen-label">Modulation</label>
                         <select class="form-select form-select-sm tc-gen-select"
-                                disabled="@(_selectedPresetId != "Custom")"
+                                disabled="@(!CanEditModulation)"
                                 value="@(_isFsk ? "FSK" : "OOK")"
                                 @onchange="OnCustomModulationChanged">
                             <option value="OOK">OOK / ASK</option>
@@ -539,6 +539,11 @@
     private string FskDevTooltip =>
         $"FSK deviation: the ± offset from the center frequency, not the total width. Mark (1) sits at +{_fskDeviationKHz:0.#} kHz and Space (0) at -{_fskDeviationKHz:0.#} kHz, so the total shift between tones is {_fskDeviationKHz * 2:0.#} kHz.";
 
+    // Saved IR / PPM protocols carry no RF settings, so their modulation is chosen here like a Custom signal.
+    private bool CanEditModulation =>
+        _selectedPresetId == "Custom" ||
+        (SignalGeneratorHelper.FindPreset(_selectedPresetId)?.UsesSignatureSynthesis ?? false);
+
     private string CodePlaceholder =>
         SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedPresetId);
 
@@ -714,10 +719,14 @@
         var preset = SignalGeneratorHelper.FindPreset(presetId);
         if (preset != null && preset.Id != "Custom")
         {
-            _frequencyMHz = preset.DefaultFrequencyMHz;
-            _isFsk = preset.IsFsk;
-            _fskDeviationKHz = preset.FskDeviationKHz > 0 ? preset.FskDeviationKHz : 30.0;
-            _invertFsk = preset.InvertFsk;
+            if (!preset.UsesSignatureSynthesis)
+            {
+                // Signature-synthesized presets keep the current frequency / modulation (the signature has no RF defaults)
+                _frequencyMHz = preset.DefaultFrequencyMHz;
+                _isFsk = preset.IsFsk;
+                _fskDeviationKHz = preset.FskDeviationKHz > 0 ? preset.FskDeviationKHz : 30.0;
+                _invertFsk = preset.InvertFsk;
+            }
             _syncMarkUs = preset.SyncMarkUs;
             _syncSpaceUs = preset.SyncSpaceUs;
             _bit0MarkUs = preset.Bit0MarkUs;
