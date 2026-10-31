@@ -3,10 +3,10 @@
     top: 0;
     z-index: 30;
     flex: 0 0 auto;
-    display: flex;
-    flex-wrap: nowrap;
+    /* Centre column stays centred while both sides fit; the right side never shrinks under it, the brand truncates instead */
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
     align-items: center;
-    justify-content: space-between;
     gap: 0.75rem;
     background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
     border: 1px solid #334155;
@@ -18,8 +18,8 @@
 .tc-topbar-left {
     display: flex;
     align-items: center;
-    flex: 1 1 0;
     min-width: 0;
+    overflow: hidden;
 }
 
 .tc-topbar-center {
@@ -27,7 +27,6 @@
     align-items: center;
     justify-content: center;
     gap: 0.65rem;
-    flex: 0 0 auto;
 }
 
 .tc-topbar-right {
@@ -35,14 +34,24 @@
     align-items: center;
     justify-content: flex-end;
     gap: 0.65rem;
-    flex: 1 1 0;
-    min-width: 0;
 }
 
 .tc-brand {
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-width: 0;
+}
+
+.tc-brand > div {
+    min-width: 0;
+}
+
+.tc-brand h4,
+.tc-subtitle {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .tc-brand-icon {
@@ -155,46 +164,6 @@
     margin-left: 0.25rem;
     user-select: none;
     letter-spacing: 0.02em;
-}
-
-.tc-badge-status {
-    display: inline-flex;
-    align-items: center;
-    font-size: 0.75rem;
-    font-weight: 600;
-    padding: 0.25rem 0.6rem;
-    border-radius: 9999px;
-    letter-spacing: 0.03em;
-}
-
-.tc-badge-hw {
-    background: rgba(16, 185, 129, 0.15);
-    border: 1px solid #10b981;
-    color: #34d399;
-}
-
-.tc-badge-sim {
-    background: rgba(56, 189, 248, 0.15);
-    border: 1px solid #38bdf8;
-    color: #7dd3fc;
-}
-
-.tc-hw-connect-btn {
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: #38bdf8 !important;
-    background: rgba(56, 189, 248, 0.15);
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    border-radius: 4px;
-    padding: 0.05rem 0.35rem;
-    line-height: 1.2;
-    transition: all 0.15s ease;
-}
-
-.tc-hw-connect-btn:hover {
-    background: rgba(56, 189, 248, 0.3);
-    color: #fff !important;
-    border-color: #38bdf8;
 }
 
 /* New Remote Modal Styles */
