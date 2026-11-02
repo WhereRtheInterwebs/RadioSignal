@@ -1,0 +1,69 @@
+{
+  "protocolSlug": "samsung32",
+  "version": 2,
+  "savedAtUtc": "2026-10-31T04:00:13.530636Z",
+  "authorNote": "Added A, C fields",
+  "isPinned": false,
+  "signature": {
+    "name": "Samsung32",
+    "version": 2,
+    "category": "IR Repeater",
+    "framingStyle": "IrPulseDistance",
+    "teShortUs": 560,
+    "teLongUs": 1690,
+    "ppmMarkUs": 560,
+    "requireTrailerStopPulse": true,
+    "headerMarkUs": 4500,
+    "headerSpaceUs": 4500,
+    "repeatHeaderSpaceUs": 2250,
+    "repeatFramePeriodUs": 108000,
+    "markIsLow": false,
+    "syncMinUs": 3552,
+    "syncMaxUs": 5328,
+    "validBitLengths": [
+      32
+    ],
+    "hasPilotPulseAfterSync": false,
+    "longHighIsOne": true,
+    "toleranceRatio": 0.3,
+    "fields": [
+      {
+        "name": "A",
+        "description": "",
+        "bitOffset": 0,
+        "bitLength": 8,
+        "fieldType": "Hex",
+        "colorHex": "#38bdf8",
+        "preOffset": 0,
+        "scale": 1,
+        "postOffset": 0,
+        "decimalPlaces": 1,
+        "unit": "",
+        "appendFahrenheit": false,
+        "customFormula": null,
+        "trueLabel": "OK",
+        "falseLabel": "LOW",
+        "enumMap": null
+      },
+      {
+        "name": "C",
+        "description": "",
+        "bitOffset": 16,
+        "bitLength": 5,
+        "fieldType": "Hex",
+        "colorHex": "#a855f7",
+        "preOffset": 0,
+        "scale": 1,
+        "postOffset": 0,
+        "decimalPlaces": 1,
+        "unit": "",
+        "appendFahrenheit": false,
+        "customFormula": null,
+        "trueLabel": "OK",
+        "falseLabel": "LOW",
+        "enumMap": null
+      }
+    ],
+    "checksum": null
+  }
+}
