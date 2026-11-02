@@ -1,0 +1,131 @@
+@using System.IO
+@using RadioSignal
+@using RadioSignal.Transmit
+@using RadioSignalUI.Services
+@inject RadioPipeline Radio
+@inject ToastService ToastService
+@implements IDisposable
+
+@* Shared TX destination badge. Left half: HackRF / Loopback (or connect). Right half: .cs8 recording on/off.
+   The pipeline is a singleton, so every instance (and every tab) stays in sync. *@
+<span class="tx-out @CssClass" style="@Style" role="group" aria-label="TX output">
+    <button type="button" class="tx-out-half tx-out-dest @DestClass" title="@DestTooltip" @onclick="OnDestinationClick" disabled="@_connecting">
+        @if (_connecting)
+        {
+            <span class="spinner-border spinner-border-sm tx-out-spinner" aria-hidden="true"></span>
+            <span>Connecting…</span>
+        }
+        else if (OnHardware)
+        {
+            <i class="bi bi-broadcast"></i>
+            <span>HackRF</span>
+        }
+        else
+        {
+            <i class="bi bi-arrow-repeat"></i>
+            <span>Loopback</span>
+            @if (Radio.IsHardwareConnected)
+            {
+                <span class="tx-out-hw-dot" aria-hidden="true"></span>
+            }
+            else
+            {
+                <i class="bi bi-plug tx-out-connect-hint" aria-hidden="true"></i>
+            }
+        }
+    </button>
+    <button type="button" class="tx-out-half tx-out-file @(Radio.TxRecordFile ? "tx-out-on" : "tx-out-off")" title="@FileTooltip"
+            aria-pressed="@(Radio.TxRecordFile ? "true" : "false")" @onclick="ToggleRecordFile">
+        <i class="bi @(Radio.TxRecordFile ? "bi-record-circle-fill" : "bi-circle")"></i>
+        <span>.cs8</span>
+    </button>
+</span>
+
+@code {
+    [Parameter] public string? CssClass { get; set; }
+    [Parameter] public string? Style { get; set; }
+
+    /// <summary>Toast a summary (file written, underruns) after each transmission from any page.</summary>
+    [Parameter] public bool ShowCompletionToasts { get; set; }
+
+    private bool _connecting;
+
+    private bool OnHardware => !Radio.TxIsLoopback;
+
+    private string DestClass => OnHardware ? "tx-out-hw" : Radio.IsHardwareConnected ? "tx-out-sim" : "tx-out-sim tx-out-connectable";
+
+    private string DestTooltip => OnHardware
+        ? "TX Output: HackRF (connected). Transmissions go out over RF.\nClick to switch to Loopback (no RF): TX I/Q is fed into the oscilloscope instead."
+        : Radio.IsHardwareConnected
+            ? "TX Output: Loopback (no RF). TX I/Q, with a 20 kHz offset and noise, is fed into the oscilloscope.\nThe HackRF is connected but idle (green dot). Click to transmit on the HackRF."
+            : "TX Output: Loopback (no RF). No HackRF is connected, so TX I/Q is fed into the oscilloscope.\nClick to try connecting the HackRF (plug icon).";
+
+    private string FileTooltip => Radio.TxRecordFile
+        ? "Recording ON: each transmission is also saved as a .cs8 file (exactly the bytes sent, paced in real time, with underrun gaps visible) in the capture library.\nClick to stop recording."
+        : "Recording OFF. Click to also save each transmission as a .cs8 file in the capture library, to inspect in the Oscilloscope.";
+
+    /// <summary>Short human summary of where a transmission went, e.g. for a completion toast.</summary>
+    public static string Describe(TxSessionResult? result)
+    {
+        if (result == null) return string.Empty;
+        string stats = result.Stats.Summarize();
+        if (result.FilePaths.Count > 0)
+        {
+            string files = string.Join(", ", result.FilePaths.Select(Path.GetFileName));
+            return $"via {result.SinkName} → {files} ({stats})";
+        }
+        return $"via {result.SinkName} ({stats})";
+    }
+
+    protected override void OnInitialized()
+    {
+        Radio.TxOutputChanged += HandleOutputChanged;
+        Radio.TransmissionCompleted += HandleTransmissionCompleted;
+    }
+
+    private async Task OnDestinationClick()
+    {
+        if (Radio.IsHardwareConnected)
+        {
+            Radio.TxUseHardware = !Radio.TxUseHardware;
+            return;
+        }
+
+        // Loopback is forced without a HackRF: clicking tries to connect one
+        _connecting = true;
+        try
+        {
+            bool connected = await Task.Run(() => Radio.TryConnectHardware() && Radio.IsHardwareConnected);
+            if (connected)
+            {
+                Radio.TxUseHardware = true;
+                ToastService.Show("HackRF One connected. TX Output: HackRF.");
+            }
+            else
+            {
+                ToastService.Show(Radio.HardwareStatusMessage ?? "HackRF One not detected.");
+            }
+        }
+        finally
+        {
+            _connecting = false;
+        }
+    }
+
+    private void ToggleRecordFile() => Radio.TxRecordFile = !Radio.TxRecordFile;
+
+    private void HandleOutputChanged() => InvokeAsync(StateHasChanged);
+
+    private void HandleTransmissionCompleted(TxSessionResult result)
+    {
+        if (!ShowCompletionToasts || result.Error != null) return;
+        if (result.FilePaths.Count == 0 && result.Stats.Underruns.Count == 0) return;
+        _ = InvokeAsync(() => ToastService.Show($"TX {Describe(result)}", 7000));
+    }
+
+    public void Dispose()
+    {
+        Radio.TxOutputChanged -= HandleOutputChanged;
+        Radio.TransmissionCompleted -= HandleTransmissionCompleted;
+    }
+}

@@ -661,7 +661,7 @@ public class TelecommandStudioService
                     ActionSummary = $"Raw I/Q replay: {sig.Title}",
                     FrequencyMHz = freq,
                     TotalBursts = 1,
-                    IsSimulated = _radio.IsHardwareConnected == false,
+                    IsSimulated = _radio.TxIsLoopback,
                     Status = "Success"
                 });
                 ShowToast($"Quick TX (raw I/Q): {sig.Title}");
@@ -685,7 +685,7 @@ public class TelecommandStudioService
                 ActionSummary = $"Fired single burst: {sig.Title}",
                 FrequencyMHz = freq,
                 TotalBursts = 5,
-                IsSimulated = _radio.IsHardwareConnected == false,
+                IsSimulated = _radio.TxIsLoopback,
                 Status = "Success"
             });
             ShowToast($"Quick TX: {sig.Title}");
@@ -2160,7 +2160,7 @@ public class TelecommandStudioService
                 ActionSummary = "No actions bound to button",
                 FrequencyMHz = remote.DefaultFrequencyMHz,
                 Status = "Warning",
-                IsSimulated = _radio.IsHardwareConnected == false
+                IsSimulated = _radio.TxIsLoopback
             });
             return;
         }
@@ -2198,7 +2198,7 @@ public class TelecommandStudioService
                         ActionSummary = $"Capture file missing: '{displayName}'",
                         FrequencyMHz = action.FrequencyMHz ?? remote.DefaultFrequencyMHz,
                         Status = "Error",
-                        IsSimulated = _radio.IsHardwareConnected == false
+                        IsSimulated = _radio.TxIsLoopback
                     });
                     continue;
                 }
@@ -2219,7 +2219,7 @@ public class TelecommandStudioService
                                 ActionSummary = $"Raw replay unavailable for '{Path.GetFileName(rawPath)}': {error}",
                                 FrequencyMHz = action.FrequencyMHz ?? remote.DefaultFrequencyMHz,
                                 Status = "Error",
-                                IsSimulated = _radio.IsHardwareConnected == false
+                                IsSimulated = _radio.TxIsLoopback
                             });
                             continue;
                         }
@@ -2305,7 +2305,7 @@ public class TelecommandStudioService
                 FrequencyMHz = primaryFreq,
                 TotalBursts = totalBurstsFired,
                 DurationMs = sw.ElapsedMilliseconds,
-                IsSimulated = _radio.IsHardwareConnected == false,
+                IsSimulated = _radio.TxIsLoopback,
                 Status = "Success"
             });
         }
@@ -2320,7 +2320,7 @@ public class TelecommandStudioService
                 FrequencyMHz = primaryFreq,
                 DurationMs = sw.ElapsedMilliseconds,
                 Status = "Cancelled",
-                IsSimulated = _radio.IsHardwareConnected == false
+                IsSimulated = _radio.TxIsLoopback
             });
         }
         catch (Exception ex)
@@ -2334,7 +2334,7 @@ public class TelecommandStudioService
                 FrequencyMHz = primaryFreq,
                 DurationMs = sw.ElapsedMilliseconds,
                 Status = "Error",
-                IsSimulated = _radio.IsHardwareConnected == false
+                IsSimulated = _radio.TxIsLoopback
             });
         }
     }

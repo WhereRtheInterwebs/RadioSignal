@@ -416,22 +416,31 @@ else
                                             </div>
                                         </div>
 
-                                        <div class="d-flex align-items-center justify-content-between gap-1">
-                                            <span class="pa-tx-label" style="min-width: 38px;">Pwr:</span>
-                                            <div class="dso-input-box flex-grow-1" style="height: 26px;" title="Transmit Power Gain (0 - 47 dB)">
-                                                <input type="number" step="1" min="0" max="47"
-                                                       class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
-                                                       value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
-                                                       @onchange="OnTxPowerChanged" />
-                                                <span class="dso-unit-tag">dB</span>
+                                        @* Power and amp only matter over RF; loopback ignores them *@
+                                        @if (!Radio.TxIsLoopback)
+                                        {
+                                            <div class="d-flex align-items-center justify-content-between gap-1">
+                                                <span class="pa-tx-label" style="min-width: 38px;">Pwr:</span>
+                                                <div class="dso-input-box flex-grow-1" style="height: 26px;" title="Transmit Power Gain (0 - 47 dB)">
+                                                    <input type="number" step="1" min="0" max="47"
+                                                           class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                           value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
+                                                           @onchange="OnTxPowerChanged" />
+                                                    <span class="dso-unit-tag">dB</span>
+                                                </div>
+                                                <button type="button"
+                                                        class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
+                                                        style="font-size: 0.7rem; height: 26px; white-space: nowrap;"
+                                                        @onclick="ToggleTxAmp"
+                                                        title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
+                                                    <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
+                                                </button>
                                             </div>
-                                            <button type="button" 
-                                                    class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
-                                                    style="font-size: 0.7rem; height: 26px; white-space: nowrap;"
-                                                    @onclick="ToggleTxAmp"
-                                                    title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
-                                                <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
-                                            </button>
+                                        }
+
+                                        <div class="d-flex align-items-center justify-content-between gap-1">
+                                            <span class="pa-tx-label" style="min-width: 38px;" title="Where transmissions go">Out:</span>
+                                            <TxOutputSelector />
                                         </div>
 
                                         <div class="d-flex align-items-center justify-content-between gap-2 pt-1 border-top border-secondary border-opacity-25">
@@ -499,30 +508,37 @@ else
                                                 <span class="dso-unit-tag">MHz</span>
                                             </div>
 
-                                            <!-- Power -->
-                                            <span class="pa-tx-label ms-1" title="Transmit Power Gain (0 to 47 dB)">Pwr:</span>
-                                            <div class="dso-input-box pa-tx-input-pwr" title="Transmit Power Gain (0 - 47 dB)">
-                                                <input type="number" step="1" min="0" max="47"
-                                                       class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
-                                                       value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
-                                                       @onchange="OnTxPowerChanged" />
-                                                <span class="dso-unit-tag">dB</span>
-                                            </div>
+                                            @* Power and amp only matter over RF; loopback ignores them *@
+                                            @if (!Radio.TxIsLoopback)
+                                            {
+                                                <!-- Power -->
+                                                <span class="pa-tx-label ms-1" title="Transmit Power Gain (0 to 47 dB)">Pwr:</span>
+                                                <div class="dso-input-box pa-tx-input-pwr" title="Transmit Power Gain (0 - 47 dB)">
+                                                    <input type="number" step="1" min="0" max="47"
+                                                           class="dso-bare-input pa-tx-bare-input text-end pe-1 font-monospace"
+                                                           value="@_txPowerDb.ToString("F0", CultureInfo.InvariantCulture)"
+                                                           @onchange="OnTxPowerChanged" />
+                                                    <span class="dso-unit-tag">dB</span>
+                                                </div>
 
-                                            <!-- AMP right beside Power -->
-                                            <button type="button" 
-                                                    class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
-                                                    style="font-size: 0.7rem; height: 28px;"
-                                                    @onclick="ToggleTxAmp"
-                                                    title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
-                                                <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
-                                            </button>
+                                                <!-- AMP right beside Power -->
+                                                <button type="button"
+                                                        class="btn btn-sm @(_txEnableAmp ? "btn-warning text-dark fw-bold" : "btn-outline-secondary") py-0 px-2 ms-1 pa-tx-amp-btn"
+                                                        style="font-size: 0.7rem; height: 28px;"
+                                                        @onclick="ToggleTxAmp"
+                                                        title="@(_txEnableAmp ? "RF Front-End Amp (+14 dB) is ON during TX" : "RF Front-End Amp (+14 dB) is OFF (Bypassed)")">
+                                                    <i class="bi @(_txEnableAmp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>AMP
+                                                </button>
+                                            }
 
                                             <!-- Compact Repeats Box -->
                                             <div class="pa-tx-burst-box font-monospace ms-1" title="Number of repeat bursts to transmit">
                                                 <span class="pa-tx-burst-label">x</span>
                                                 <input type="number" class="pa-tx-burst-input font-monospace" min="1" max="100" @bind="_txBurstRepeats" />
                                             </div>
+
+                                            <!-- TX Output: HackRF / Loopback (click to toggle or connect) | .cs8 recording -->
+                                            <TxOutputSelector CssClass="ms-1" />
 
                                             <!-- Save as .sub (uses the Freq and Repeats above) -->
                                             <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 ms-1 d-flex align-items-center"
@@ -1686,8 +1702,11 @@ else
         StudioState.OnStateChanged += HandleAnalyzerStateChanged;
         StudioState.OnPreviewToggled += HandleStudioPreviewToggled;
         StudioState.OnDraftUpdated += HandleStudioDraftUpdated;
+        Radio.TxOutputChanged += HandleTxOutputChanged;
         InitTxParametersFromPacket();
     }
+
+    private void HandleTxOutputChanged() => InvokeAsync(StateHasChanged);
 
     private void HandleStudioPreviewToggled()
     {
@@ -1782,7 +1801,16 @@ else
             if (OnSynthesizedToBottom.HasDelegate)
                 await OnSynthesizedToBottom.InvokeAsync();
 
+            int bursts = Math.Clamp(_txBurstRepeats, 1, 100);
             var (sig, bin, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
+            // IR protocols carry their own repeat structure (one frame, then "button held" bursts, key-up preamble once):
+            // synthesize the bursts into one transmission instead of replaying the whole frame
+            int txRepeats = bursts;
+            if (sig.FramingStyle == PhysicalFramingStyle.IrPulseDistance && bursts > 1)
+            {
+                (sig, bin, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket(bursts);
+                txRepeats = 1;
+            }
             if (timings == null || timings.Length == 0)
             {
                 ToastService.Show("No synthesized timings available to transmit.");
@@ -1808,7 +1836,6 @@ else
                 }
             }
             double power = Math.Clamp(_txPowerDb, 0.0, 47.0);
-            int bursts = Math.Clamp(_txBurstRepeats, 1, 100);
 
             await Radio.SetTXVGAGainDb(power)
                        .TransmitCode(
@@ -1816,14 +1843,22 @@ else
                            FrequencyMHz: freq,
                            isFsk: isFsk,
                            fskDeviationKHz: fskDev,
-                           repeats: bursts,
+                           repeats: txRepeats,
                            interBurstGapMs: 0,
                            enableAmp: _txEnableAmp);
 
-            string modInfo = (isFsk ? $" (2-FSK ±{fskDev:F1} kHz)" : " (OOK)") + (sig.HasIrCarrier ? $" with {sig.IrCarrierKHz:0.##} kHz IR carrier" : "");
-            string ampInfo = _txEnableAmp ? " +14dB Amp" : "";
-            string hwInfo = Radio.IsHardwareConnected ? "via HackRF" : "(Simulated)";
-            ToastService.Show($"Transmitted {bursts}x burst(s) of {sig.Name} ({hex}) on {freq:F4} MHz @ {power:F0} dB{modInfo}{ampInfo} {hwInfo}.");
+            string modInfo = (isFsk ? $" (2-FSK ±{fskDev:F1} kHz)" : " (OOK)");
+            if (sig.HasIrCarrier)
+            {
+                // Where the space (rest) tone actually landed: the number to compare with the real remote
+                double restMHz = freq + (isFsk ? (sig.MarkIsLow ? 1 : -1) * fskDev / 1000.0 : 0);
+                modInfo += $" with {sig.IrCarrierKHz:0.##} kHz IR carrier, rest tone {restMHz:F4} MHz" +
+                           (_measuredFskTones == null ? " (no measured tones: Freq box used as the swing centre)" : "");
+            }
+            // Power and amp mean nothing in loopback, where those controls are hidden
+            string rfInfo = Radio.LastTxSession?.IsLoopback == true ? "" : $" @ {power:F0} dB{(_txEnableAmp ? " +14dB Amp" : "")}";
+            string hwInfo = TxOutputSelector.Describe(Radio.LastTxSession);
+            ToastService.Show($"Transmitted {bursts}x burst(s) of {sig.Name} ({hex}) on {freq:F4} MHz{rfInfo}{modInfo} {hwInfo}.");
         }
         catch (Exception ex)
         {
@@ -1880,6 +1915,7 @@ else
         StudioState.OnStateChanged -= HandleAnalyzerStateChanged;
         StudioState.OnPreviewToggled -= HandleStudioPreviewToggled;
         StudioState.OnDraftUpdated -= HandleStudioDraftUpdated;
+        Radio.TxOutputChanged -= HandleTxOutputChanged;
     }
 
     private bool IsViewAVisible => _activeTab == DissectorPaneTab.Dissector || (!IsDockedRight && _activeTab == DissectorPaneTab.Studio);

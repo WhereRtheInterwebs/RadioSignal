@@ -1220,17 +1220,16 @@
 
     private async Task TransmitSignalOnly()
     {
-        if (!radio.IsHardwareConnected)
-        {
-            ToastService.Show("TX aborted: HackRF hardware is not connected.");
-            return;
-        }
-
+        // No HackRF falls back to loopback into the scope, so there is no hardware gate here
         var (timings, label, code, isFsk) = SignalGeneratorHelper.PrepareSignal(_selectedGeneratorProtocol, _generatorCodeInput);
         try
         {
             await radio.SetTXVGAGainDb(TxPower).TransmitCode(timings, isFsk: isFsk, fskDeviationKHz: _simFskDevKHz, enableAmp: EnableAmp);
-            ToastService.Show($"Transmitted {label} ({code}) over RF{(isFsk ? $" as 2-FSK ±{_simFskDevKHz:F0} kHz" : "")} ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain{(EnableAmp ? " +14dB Amp" : "")}).");
+            ToastService.Show($"Transmitted {label} ({code}){(isFsk ? $" as 2-FSK ±{_simFskDevKHz:F0} kHz" : "")} ({Freq:F2} MHz @ {TxPower:F0} dB TX Gain{(EnableAmp ? " +14dB Amp" : "")}) {TxOutputSelector.Describe(radio.LastTxSession)}.");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Transmit error: {ex.Message}");
         }
         finally
         {
