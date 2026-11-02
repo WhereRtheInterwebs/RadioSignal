@@ -136,6 +136,8 @@ namespace RadioSignal.Protocols
         public double HeaderMarkUs { get; init; } = 4500;
         public double HeaderSpaceUs { get; init; } = 4500;
         public double RepeatHeaderSpaceUs { get; init; } = 2250;
+        // Bits a "button held" repeat burst carries between its header and stop mark: "" for NEC, "0" for Samsung32
+        public string RepeatBurstBits { get; init; } = string.Empty;
         public double RepeatFramePeriodUs { get; init; } = 108_000;
         public bool MarkIsLow { get; init; }
 
@@ -146,6 +148,37 @@ namespace RadioSignal.Protocols
         public double IrCarrierDipKHz { get; init; } = 85;
         [System.Text.Json.Serialization.JsonIgnore]
         public bool HasIrCarrier =>FramingStyle == PhysicalFramingStyle.IrPulseDistance && IrCarrierKHz > 0;
+
+        // Optional key-up preamble that replaces the start of the first header mark, as solid mark/space pairs in µs:
+        // "15x10/10, 30/23, 177/13". The Samsung32 IR-over-RF repeater sends one whenever its carrier comes up, and its
+        // receiver ignores bursts without it.
+        public string IrPreamble { get; init; } = string.Empty;
+
+        /// <summary>
+        /// Parses <see cref="IrPreamble"/> ("[Nx]mark/space, ...") into (mark, space) pairs; malformed entries are skipped.
+        /// </summary>
+        public static List<(int MarkUs, int SpaceUs)> ParseIrPreamble(string? spec)
+        {
+            var pairs = new List<(int, int)>();
+            if (string.IsNullOrWhiteSpace(spec)) return pairs;
+            foreach (var raw in spec.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string item = raw.Trim();
+                int count = 1;
+                int x = item.IndexOfAny(new[] { 'x', 'X', '*' });
+                if (x > 0)
+                {
+                    if (!int.TryParse(item[..x].Trim(), out count)) continue;
+                    item = item[(x + 1)..].Trim();
+                }
+                var parts = item.Split('/');
+                if (parts.Length != 2
+                    || !int.TryParse(parts[0].Trim(), out int mark) || !int.TryParse(parts[1].Trim(), out int space)
+                    || mark <= 0 || space < 0) continue;
+                for (int i = 0; i < Math.Clamp(count, 1, 1000); i++) pairs.Add((mark, space));
+            }
+            return pairs;
+        }
 
         public double SyncMinUs { get; init; }
         public double SyncMaxUs { get; init; }

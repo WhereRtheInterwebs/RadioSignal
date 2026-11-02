@@ -369,8 +369,19 @@ namespace RadioSignal.Protocols
             if (markLevel)
                 segs.Add((false, minIdleUs));
 
+            // Key-up preamble: solid (never carrier-chopped) marks that replace the start of the first header mark,
+            // as the repeater does, so the header keeps its overall length
             int frameUs = hdrMarkUs + hdrSpaceUs;
-            AddMark(hdrMarkUs);
+            int preambleUs = 0;
+            foreach (var (pMark, pSpace) in ProtocolSignature.ParseIrPreamble(sig.IrPreamble))
+            {
+                segs.Add((markLevel, pMark));
+                if (pSpace > 0) segs.Add((!markLevel, pSpace));
+                preambleUs += pMark + pSpace;
+            }
+            if (preambleUs >= hdrMarkUs)
+                frameUs += preambleUs - hdrMarkUs + 1; // preamble longer than the header: it runs over, then one carrier µs
+            AddMark(Math.Max(1, hdrMarkUs - preambleUs));
             segs.Add((!markLevel, hdrSpaceUs));
             foreach (char c in binary)
             {
@@ -382,12 +393,22 @@ namespace RadioSignal.Protocols
             AddMark(markUs);
             AddIdle(frameUs + markUs);
 
+            // NEC repeats are header + short space + stop mark; Samsung32 also sends one '0' bit before the stop mark
+            string repeatBits = new string((sig.RepeatBurstBits ?? string.Empty).Where(c => c is '0' or '1').ToArray());
             for (int r = 1; r < repeats; r++)
             {
+                int burstUs = hdrMarkUs + repSpaceUs + markUs;
                 AddMark(hdrMarkUs);
                 segs.Add((!markLevel, repSpaceUs));
+                foreach (char c in repeatBits)
+                {
+                    int space = c == '1' ? space1 : space0;
+                    AddMark(markUs);
+                    segs.Add((!markLevel, space));
+                    burstUs += markUs + space;
+                }
                 AddMark(markUs);
-                AddIdle(hdrMarkUs + repSpaceUs + markUs);
+                AddIdle(burstUs);
             }
 
             var timings = new List<int>(segs.Count);

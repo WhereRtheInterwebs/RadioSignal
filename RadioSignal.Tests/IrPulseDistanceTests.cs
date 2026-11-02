@@ -338,4 +338,78 @@ public class IrPulseDistanceTests
             ProtocolDecoderEngine.RemoveSignature(sig.Name);
         }
     }
+
+    // The repeater's key-up preamble, as measured on every real press
+    private const string RepeaterPreamble = "15x10/10, 30/23, 177/13";
+
+    [Fact]
+    public void Preamble_Parses_CountsAndSkipsJunk()
+    {
+        var pairs = ProtocolSignature.ParseIrPreamble(RepeaterPreamble + ", bogus, 5/");
+        Assert.Equal(17, pairs.Count);
+        Assert.All(pairs.Take(15), p => Assert.Equal((10, 10), p));
+        Assert.Equal((30, 23), pairs[15]);
+        Assert.Equal((177, 13), pairs[16]);
+        Assert.Empty(ProtocolSignature.ParseIrPreamble(""));
+    }
+
+    [Fact]
+    public void Preamble_SentOnceAsSolidMarks_BeforeTheCarrierHeader()
+    {
+        var sig = WithCarrier(Samsung32Repeater("IrTest-Preamble")) with { IrPreamble = RepeaterPreamble };
+        var without = PacketDissectorEngine.SynthesizeTimingsForSignature(WithCarrier(Samsung32Repeater("IrTest-NoPreamble")), Payload, repeats: 3);
+        var with = PacketDissectorEngine.SynthesizeTimingsForSignature(sig, Payload, repeats: 3);
+
+        // MarkIsLow: timings start with the first (LOW) mark. Preamble marks are solid, not carrier-chopped
+        Assert.Equal(new[] { 10, 10, 10, 10 }, with.Take(4));
+        Assert.Equal(new[] { 30, 23, 177, 13 }, with.Skip(30).Take(4));
+        Assert.InRange(with[34], 6, 9); // then the header's first carrier cycle
+
+        // It replaces the start of the header mark: header length, frame period and repeat bursts are all unchanged
+        Assert.Equal(without.Sum(), with.Sum());
+        Assert.Equal(without.Skip(without.Length - 20), with.Skip(with.Length - 20));
+        int hdrUs = 0, idx = 0;
+        while (hdrUs < 4500) hdrUs += with[idx++];
+        Assert.Equal(4500, hdrUs);
+    }
+
+    [Fact]
+    public void RepeatBurstBits_SendSamsungStyleRepeats()
+    {
+        var sig = Samsung32Repeater("IrTest-SamsungRepeat") with { RepeatHeaderSpaceUs = 4500, RepeatBurstBits = "0", RepeatFramePeriodUs = 107_490 };
+        var t = PacketDissectorEngine.SynthesizeTimingsForSignature(sig, Payload, repeats: 3);
+
+        // MarkIsLow, no carrier: the tail is [hdr 4500, space 4500, mark 560, '0' space 560, stop 560, idle to the period]
+        int idle = 107_490 - (4500 + 4500 + 560 + 560 + 560);
+        Assert.Equal(new[] { 4500, 4500, 560, 560, 560, idle }, t.Skip(t.Length - 6));
+
+        var pkt = DecodeWith(sig, t);
+        Assert.NotNull(pkt);
+        Assert.Equal(Payload, pkt!.Binary);
+        Assert.Equal(3, pkt.RepeatCount);
+    }
+
+    [Fact]
+    public void Preamble_StillDecodesAndPassesGoldenValidation()
+    {
+        var sig = WithCarrier(Samsung32Repeater("IrTest-PreambleDecode")) with { IrPreamble = RepeaterPreamble };
+        var pkt = DecodeWith(sig, PacketDissectorEngine.SynthesizeTimingsForSignature(sig, Payload, repeats: 3));
+        Assert.NotNull(pkt);
+        Assert.Equal(Payload, pkt!.Binary);
+        Assert.Equal(3, pkt.RepeatCount);
+
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PA_IrPreamble_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var golden = sig with { Name = "IrTest-PreambleGolden" };
+            var vector = new GoldenTestVector { Name = "preamble", ExpectedHex = "0x8181609F", ExpectedBinary = RepeaterBinary };
+            Assert.True(new ProtocolRepository(dir).ValidateCandidate(golden, new[] { vector }).Single().Passed);
+        }
+        finally
+        {
+            ProtocolDecoderEngine.RemoveSignature("IrTest-PreambleGolden");
+            if (System.IO.Directory.Exists(dir))
+                System.IO.Directory.Delete(dir, recursive: true);
+        }
+    }
 }

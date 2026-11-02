@@ -213,6 +213,20 @@
                                    title="Frequency swing from the rest tone while the IR LED is on (TX deviation = dip/2)." />
                         </div>
                     </div>
+                    <div class="pa-form-grid-3" style="margin-top:0.55rem;">
+                        <div class="pa-form-field" style="grid-column: span 2;">
+                            <label title="Solid mark/space pairs (µs) that replace the start of the first header mark when the transmitter keys up, written as [count x]mark/space, comma separated. Blank = none.&#10;The Samsung32 IR-over-RF repeater sends 15x10/10, 30/23, 177/13 and its receiver ignores transmissions without it.">Key-up Preamble (mark/space µs)</label>
+                            <input type="text" class="pa-input" value="@State.IrPreamble" placeholder="e.g. 15x10/10, 30/23, 177/13"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); State.IrPreamble = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   title="Solid mark/space pairs (µs) that replace the start of the first header mark, e.g. 15x10/10, 30/23, 177/13. Blank = none." />
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Bits a 'button held' repeat burst carries between its header and stop mark. Blank for NEC (header, 2250 µs space, stop mark); 0 for Samsung32 (header, 4500 µs space, one '0' bit, stop mark).">Repeat Burst Bits</label>
+                            <input type="text" class="pa-input" value="@State.RepeatBurstBits" placeholder="blank = NEC, 0 = Samsung32"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); State.RepeatBurstBits = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   title="Bits sent between a repeat burst's header and stop mark: blank for NEC, 0 for Samsung32." />
+                        </div>
+                    </div>
                 }
 
                 <div class="pa-form-grid-3" style="margin-top:0.55rem;">
