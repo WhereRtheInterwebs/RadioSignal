@@ -43,6 +43,11 @@ public sealed class ProtocolStudioState
     public double RepeatHeaderSpaceUs { get; set; } = 2250;
     public double RepeatFramePeriodUs { get; set; } = 108_000;
     public bool MarkIsLow { get; set; } = false;
+    public double IrCarrierKHz { get; set; } = 0;
+    public double IrCarrierDutyPercent { get; set; } = 30;
+    public double IrCarrierDipKHz { get; set; } = 85;
+    public string IrPreamble { get; set; } = string.Empty;
+    public string RepeatBurstBits { get; set; } = string.Empty;
     public double ToleranceRatio { get; set; } = 0.25;
     public string RtlFlexSpec { get; set; } = string.Empty;
 
@@ -170,6 +175,11 @@ public sealed class ProtocolStudioState
             RepeatHeaderSpaceUs = RepeatHeaderSpaceUs,
             RepeatFramePeriodUs = RepeatFramePeriodUs,
             MarkIsLow = MarkIsLow,
+            IrCarrierKHz = IrCarrierKHz,
+            IrCarrierDutyPercent = IrCarrierDutyPercent,
+            IrCarrierDipKHz = IrCarrierDipKHz,
+            IrPreamble = IrPreamble,
+            RepeatBurstBits = RepeatBurstBits,
             ToleranceRatio = ToleranceRatio,
             RtlFlexSpec = RtlFlexSpec,
             Fields = Fields.Select(f => new EditableFieldModel
@@ -224,6 +234,11 @@ public sealed class ProtocolStudioState
         RepeatHeaderSpaceUs = snap.RepeatHeaderSpaceUs;
         RepeatFramePeriodUs = snap.RepeatFramePeriodUs;
         MarkIsLow = snap.MarkIsLow;
+        IrCarrierKHz = snap.IrCarrierKHz;
+        IrCarrierDutyPercent = snap.IrCarrierDutyPercent;
+        IrCarrierDipKHz = snap.IrCarrierDipKHz;
+        IrPreamble = snap.IrPreamble;
+        RepeatBurstBits = snap.RepeatBurstBits;
         ToleranceRatio = snap.ToleranceRatio;
         RtlFlexSpec = snap.RtlFlexSpec;
         Fields = snap.Fields.Select(f => new EditableFieldModel
@@ -277,6 +292,11 @@ public sealed class ProtocolStudioState
         public double RepeatHeaderSpaceUs { get; init; }
         public double RepeatFramePeriodUs { get; init; }
         public bool MarkIsLow { get; init; }
+        public double IrCarrierKHz { get; init; }
+        public double IrCarrierDutyPercent { get; init; }
+        public double IrCarrierDipKHz { get; init; }
+        public string IrPreamble { get; init; } = string.Empty;
+        public string RepeatBurstBits { get; init; } = string.Empty;
         public double ToleranceRatio { get; init; }
         public string RtlFlexSpec { get; init; } = string.Empty;
         public List<EditableFieldModel> Fields { get; init; } = new();
@@ -506,6 +526,11 @@ public sealed class ProtocolStudioState
         RepeatHeaderSpaceUs = sig.RepeatHeaderSpaceUs;
         RepeatFramePeriodUs = sig.RepeatFramePeriodUs;
         MarkIsLow = sig.MarkIsLow;
+        IrCarrierKHz = sig.IrCarrierKHz;
+        IrCarrierDutyPercent = sig.IrCarrierDutyPercent;
+        IrCarrierDipKHz = sig.IrCarrierDipKHz;
+        IrPreamble = sig.IrPreamble ?? string.Empty;
+        RepeatBurstBits = sig.RepeatBurstBits ?? string.Empty;
         ToleranceRatio = sig.ToleranceRatio;
 
         Fields = (sig.Fields ?? Array.Empty<PacketFieldDefinition>()).Select(f => new EditableFieldModel
@@ -579,6 +604,11 @@ public sealed class ProtocolStudioState
         RepeatHeaderSpaceUs = 2250;
         RepeatFramePeriodUs = 108_000;
         MarkIsLow = false;
+        IrCarrierKHz = 0;
+        IrCarrierDutyPercent = 30;
+        IrCarrierDipKHz = 85;
+        IrPreamble = string.Empty;
+        RepeatBurstBits = string.Empty;
         SyncMinUs = seedPacket?.MeasuredSyncUs > 0 ? Math.Round(seedPacket.MeasuredSyncUs * 0.8) : 4000;
         SyncMaxUs = seedPacket?.MeasuredSyncUs > 0 ? Math.Round(seedPacket.MeasuredSyncUs * 1.2) : 15000;
         ValidBitLengthsText = seedPacket?.BitCount > 0 ? seedPacket.BitCount.ToString() : "24, 32";
@@ -775,6 +805,11 @@ public sealed class ProtocolStudioState
             RepeatHeaderSpaceUs = Math.Max(0, RepeatHeaderSpaceUs),
             RepeatFramePeriodUs = Math.Max(0, RepeatFramePeriodUs),
             MarkIsLow = MarkIsLow,
+            IrCarrierKHz = Math.Max(0, IrCarrierKHz),
+            IrCarrierDutyPercent = Math.Clamp(IrCarrierDutyPercent, 5, 95),
+            IrCarrierDipKHz = Math.Max(0, IrCarrierDipKHz),
+            IrPreamble = (IrPreamble ?? string.Empty).Trim(),
+            RepeatBurstBits = new string((RepeatBurstBits ?? string.Empty).Where(c => c is '0' or '1').ToArray()),
             ToleranceRatio = Math.Clamp(ToleranceRatio, 0.05, 0.65),
             Fields = fieldDefs,
             Checksum = checksumDef
