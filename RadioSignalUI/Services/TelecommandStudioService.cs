@@ -599,6 +599,22 @@ public class TelecommandStudioService
     /// Loads a .cs8 capture as a replay-ready I/Q buffer: trimmed to its burst (±2 ms), DC removed, noise squelched and
     /// level-normalized. Returns an error message instead when the capture cannot be replayed.
     /// </summary>
+    /// <summary>
+    /// Burst length of a raw capture's trimmed replay buffer, or null if it hasn't been prepared (transmitted) yet.
+    /// Cheap enough to call while rendering: it only checks the cache, never reads the capture.
+    /// </summary>
+    public double? TryGetCachedRawReplayDurationMs(string? sourceFilePath)
+    {
+        string? cs8Path = ResolveCaptureFilePath(sourceFilePath);
+        if (cs8Path == null) return null;
+        lock (_rawReplayCacheLock)
+        {
+            if (_rawReplayCache.TryGetValue(cs8Path, out var cached))
+                return cached.Iq.Length / 2 / (RawIqReplayBuilder.TxSampleRateMHz * 1000.0);
+        }
+        return null;
+    }
+
     public (byte[]? Iq, string? Error) GetRawReplayIq(string cs8Path)
     {
         try

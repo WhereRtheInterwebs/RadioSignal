@@ -473,8 +473,16 @@
 
 .tc-burst-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr 1fr auto;
     gap: 0.65rem;
+    align-items: center;
+}
+
+.tc-burst-duration {
+    font-size: 0.72rem;
+    color: #38bdf8;
+    white-space: nowrap;
+    cursor: help;
 }
 
 .tc-burst-control {

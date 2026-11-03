@@ -1224,6 +1224,20 @@ namespace RadioSignal
                 recordToFile: mode == TxOutputMode.LoopbackWithFileTap, recordDirectory: TxCaptureDirectory)
         };
 
+        /// <summary>
+        /// Returns a copy of <paramref name="iq"/> followed by <paramref name="gapMs"/> of zero samples, matching the
+        /// trailing gap TxModulator appends to timing-based bursts. The input is left untouched (callers cache it).
+        /// </summary>
+        internal static byte[] AppendSilence(byte[] iq, int gapMs, double sampleRate)
+        {
+            if (gapMs <= 0) return iq;
+
+            long gapSamples = (long)(gapMs / 1000.0 * sampleRate);
+            var padded = new byte[iq.Length + gapSamples * 2];
+            Buffer.BlockCopy(iq, 0, padded, 0, iq.Length);
+            return padded;
+        }
+
         private static string DescribeTxSteps(IReadOnlyList<TxSequenceStep> steps, bool loopUntilCancelled)
         {
             var parts = steps.Select((s, i) => s.StepType == TxSequenceStepType.Delay
@@ -1299,7 +1313,8 @@ namespace RadioSignal
                     var s = validSteps[i];
                     if (s.StepType == TxSequenceStepType.Signal && s.RawIqBytes is { Length: > 0 } rawIq)
                     {
-                        prebuiltSteps[i] = (rawIq, rawIq.Length / 2 / sampleRate * 1000.0, Math.Clamp(s.Repeats, 1, 500));
+                        byte[] buf = AppendSilence(rawIq, s.InterBurstGapMs, sampleRate);
+                        prebuiltSteps[i] = (buf, buf.Length / 2 / sampleRate * 1000.0, Math.Clamp(s.Repeats, 1, 500));
                     }
                     else if (s.StepType == TxSequenceStepType.Signal && s.TimingsUs != null && s.TimingsUs.Length > 0)
                     {

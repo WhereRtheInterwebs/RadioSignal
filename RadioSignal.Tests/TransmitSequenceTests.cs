@@ -34,6 +34,21 @@ public class TransmitSequenceTests
     }
 
     [Fact]
+    public void AppendSilence_PadsRawIqWithGap_WithoutTouchingInput()
+    {
+        byte[] iq = { 10, 20, 30, 40 };
+
+        byte[] padded = RadioPipeline.AppendSilence(iq, gapMs: 2, sampleRate: 8_000_000.0);
+
+        // 2 ms * 8,000,000 samples/s * 2 bytes/sample = 32,000 bytes of silence after the 4 input bytes
+        Assert.Equal(4 + 32_000, padded.Length);
+        Assert.Equal(iq, padded[..4]);
+        Assert.All(padded[4..], b => Assert.Equal(0, b));
+        Assert.Equal(new byte[] { 10, 20, 30, 40 }, iq);
+        Assert.Same(iq, RadioPipeline.AppendSilence(iq, gapMs: 0, sampleRate: 8_000_000.0));
+    }
+
+    [Fact]
     public async Task TransmitSequence_Loopback_FiresProgressForEachStep()
     {
         var pipeline = new RadioPipeline(433.92);

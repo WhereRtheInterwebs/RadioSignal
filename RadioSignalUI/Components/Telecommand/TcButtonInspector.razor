@@ -470,6 +470,16 @@
                                                         <span class="tc-unit-tag">ms</span>
                                                     </div>
                                                 </div>
+                                                @{
+                                                    var burstMs = GetBurstDurationMs(action);
+                                                    int safeRepeats = Math.Clamp(action.RepeatCount, 1, 500);
+                                                }
+                                                <div class="tc-burst-duration font-monospace"
+                                                     title="@(burstMs.PerBurst.HasValue
+                                                         ? $"{safeRepeats} × ({burstMs.PerBurst.Value:0.#} ms burst + {action.InterBurstGapMs} ms gap)"
+                                                         : $"{safeRepeats} × (raw capture + {action.InterBurstGapMs} ms gap). The capture's length is known after its first transmission.")">
+                                                    <i class="bi bi-stopwatch me-1"></i>@(burstMs.PerBurst.HasValue ? "" : "≥ ")@($"{burstMs.Total:N0} ms")
+                                                </div>
                                             </div>
                                         }
                                     </div>
@@ -931,6 +941,26 @@
         {
             await StudioService.TriggerButtonAsync(StudioService.SelectedButton);
         }
+    }
+
+    // Mirrors TxModulator/TransmitSequence: each repeat is the burst plus the gap, repeats clamped to 1..500.
+    // PerBurst is null for a raw capture that hasn't been prepared yet; Total then counts only the gaps.
+    private (double? PerBurst, double Total) GetBurstDurationMs(RemoteActionBlock act)
+    {
+        double? perBurstMs;
+        if (act.TimingsUs != null && act.TimingsUs.Length > 0)
+        {
+            long pulseUs = 0;
+            foreach (var t in act.TimingsUs) pulseUs += Math.Abs(t);
+            perBurstMs = pulseUs / 1000.0;
+        }
+        else
+        {
+            perBurstMs = StudioService.TryGetCachedRawReplayDurationMs(act.SourceFilePath);
+        }
+
+        double totalMs = ((perBurstMs ?? 0) + act.InterBurstGapMs) * Math.Clamp(act.RepeatCount, 1, 500);
+        return (perBurstMs, totalMs);
     }
 
     private string GetActionTooltip(RemoteActionBlock act)
