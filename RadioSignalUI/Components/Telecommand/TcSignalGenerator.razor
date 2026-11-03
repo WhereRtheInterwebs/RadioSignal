@@ -385,7 +385,7 @@
                 <button type="button" class="btn btn-sm @(TargetFileExists ? "btn-warning" : "btn-info") flex-fill fw-bold"
                         @onclick="HandleSaveSubClicked"
                         title="@SaveButtonTooltip">
-                    <i class="bi bi-floppy me-1"></i>@(TargetFileExists ? "Overwrite" : "Save")@(_fileRepeats > 1 ? $" ×{_fileRepeats}" : "")
+                    <i class="bi bi-floppy me-1"></i>@(TargetFileExists ? "Overwrite" : "Save")
                 </button>
 
                 <button type="button" class="btn btn-sm btn-outline-info"
@@ -400,7 +400,7 @@
                     <i class="bi bi-broadcast me-1"></i>TX
                 </button>
 
-                <div class="input-group input-group-sm" style="width: auto;" title="Number of repeat bursts to transmit">
+                <div class="input-group input-group-sm" style="width: auto;" title="Number of repeat bursts to transmit and to write into the saved .sub">
                     <span class="input-group-text bg-dark border-secondary text-secondary py-0 px-1 font-monospace" style="font-size: 0.72rem;">x</span>
                     <input type="number" class="form-control form-control-sm bg-dark text-light border-secondary py-0 px-1 font-monospace text-center"
                            style="width: 44px; font-size: 0.75rem;" min="1" max="100" @bind="_burstRepeats" />
@@ -534,7 +534,7 @@
 
     private string _selectedPresetId = "Princeton";
     private double _frequencyMHz = 433.92;
-    private int _burstRepeats = 30;
+    private int _burstRepeats = 1;
     private bool _isFsk = false;
     private double _fskDeviationKHz = 30.0;
     private bool _invertFsk = false;
@@ -559,13 +559,12 @@
     private int _bitLength = 24;
     private string _customFileName = string.Empty;
 
-    // Frames written into the saved .sub. A new signal saves one clean frame; a file opened with Edit
-    // (e.g. one the Packet Analyzer saved ×3) keeps its count so re-saving doesn't change it.
-    private int _fileRepeats = 1;
+    // Frames written into the saved .sub follow the repeat box; a file opened with Edit loads its count into it.
+    private int FileRepeats => Math.Clamp(_burstRepeats, 1, 100);
 
     private string SaveButtonTooltip =>
         (TargetFileExists ? $"Overwrite existing file {EffectiveSaveFileName} in Captures" : $"Save signal {EffectiveSaveFileName} to Captures directory")
-        + (_fileRepeats > 1 ? $" ({_fileRepeats} frames, kept from the file opened with Edit)" : "");
+        + $" ({FileRepeats} frame{(FileRepeats == 1 ? "" : "s")})";
 
     // Protocol signature behind the selected preset, and the current payload dissected against it
     private ProtocolSignature? _activeSignature;
@@ -835,7 +834,6 @@
     {
         string presetId = e.Value?.ToString() ?? "Custom";
         _selectedPresetId = presetId;
-        _fileRepeats = 1;
 
         var preset = SignalGeneratorHelper.FindPreset(presetId);
         if (preset != null && preset.Id != "Custom")
@@ -958,13 +956,13 @@
                 CodeInput = _codeInput,
                 BitLength = _bitLength,
                 CustomFileName = Path.GetFileNameWithoutExtension(saveName),
-                Repeats = _fileRepeats
+                Repeats = FileRepeats
             };
 
             string path = CaptureManager.ExportFlipperSubFileFromAlternating(
                 timings,
                 _frequencyMHz,
-                repeats: _fileRepeats,
+                repeats: FileRepeats,
                 customName: saveName,
                 isFsk: _isFsk,
                 fskDeviationKHz: _fskDeviationKHz,
@@ -1232,7 +1230,7 @@
         _codeFormat = !string.IsNullOrEmpty(opts.CodeFormat) ? opts.CodeFormat : "HEX";
         _codeInput = opts.CodeInput;
         _bitLength = opts.BitLength > 0 ? opts.BitLength : 24;
-        _fileRepeats = Math.Max(1, opts.Repeats);
+        _burstRepeats = Math.Clamp(opts.Repeats, 1, 100);
         RefreshSignature();
         RefreshDissection();
 

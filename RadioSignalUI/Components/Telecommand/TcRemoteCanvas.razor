@@ -172,7 +172,7 @@ else
             <button type="button" class="btn btn-sm @(StudioService.HasUnsavedChanges ? "btn-success text-white fw-bold shadow-sm" : "btn-outline-secondary") tc-toolbar-btn"
                     @onclick="SaveRemoteAsync"
                     disabled="@(!StudioService.HasUnsavedChanges)"
-                    title="@(StudioService.HasUnsavedChanges ? "Save current remote to disk" : "No unsaved changes")">
+                    title="@(StudioService.HasUnsavedChanges ? "Save current remote to disk (Ctrl+S)" : "No unsaved changes")">
                 <i class="bi bi-floppy me-1"></i>Save
             </button>
 

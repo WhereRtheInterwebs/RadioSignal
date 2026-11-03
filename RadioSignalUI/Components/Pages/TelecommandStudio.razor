@@ -69,6 +69,7 @@
     private IJSObjectReference? _v2SplitterJs;
     private IJSObjectReference? _hSplitterJs;
     private IJSObjectReference? _keyBindingsJs;
+    private IJSObjectReference? _saveShortcutJs;
     private IJSObjectReference? _gamepadBindingsJs;
     private DotNetObjectReference<TelecommandStudio>? _dotNetHelper;
 
@@ -142,6 +143,10 @@
                     _dotNetHelper,
                     GetBoundKeyList());
 
+                _saveShortcutJs = await JS.InvokeAsync<IJSObjectReference>(
+                    "telecommandStudio.initSaveShortcut",
+                    _dotNetHelper);
+
                 _gamepadBindingsJs = await JS.InvokeAsync<IJSObjectReference>(
                     "telecommandStudio.initGamepadBindings",
                     _dotNetHelper,
@@ -212,6 +217,18 @@
     {
         StudioService.ReleaseButtonByKey(key);
         return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public async Task HandleSaveShortcut()
+    {
+        // Mirrors the canvas Save button, which is disabled when there is nothing to save
+        if (!StudioService.HasUnsavedChanges)
+        {
+            StudioService.ShowToast("No unsaved changes.");
+            return;
+        }
+        await StudioService.SaveActiveRemoteAsync();
     }
 
     [JSInvokable]
@@ -322,6 +339,10 @@
         if (_keyBindingsJs != null)
         {
             try { await _keyBindingsJs.InvokeVoidAsync("dispose"); } catch { }
+        }
+        if (_saveShortcutJs != null)
+        {
+            try { await _saveShortcutJs.InvokeVoidAsync("dispose"); } catch { }
         }
         if (_gamepadBindingsJs != null)
         {

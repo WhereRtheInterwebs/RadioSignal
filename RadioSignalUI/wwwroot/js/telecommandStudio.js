@@ -404,6 +404,36 @@
             return parts.join('+');
         },
 
+        // Ctrl+S (Cmd+S on Mac) saves the active remote via HandleSaveShortcut instead of the browser's Save Page dialog.
+        initSaveShortcut: function (dotNetHelper) {
+            function onKeyDown(e) {
+                if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return;
+
+                // Let the key-binding recorder capture Ctrl+S as a button shortcut
+                const target = e.target;
+                if (target && target.closest && target.closest('.tc-recording')) return;
+
+                e.preventDefault();
+
+                // Commit a field still being edited so its value is part of the save
+                if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+                    target.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+
+                if (!e.repeat) {
+                    dotNetHelper.invokeMethodAsync('HandleSaveShortcut')
+                        .catch(err => console.warn('[TelecommandStudio] Error in HandleSaveShortcut:', err));
+                }
+            }
+
+            window.addEventListener('keydown', onKeyDown, true);
+            return {
+                dispose: function () {
+                    window.removeEventListener('keydown', onKeyDown, true);
+                }
+            };
+        },
+
         initKeyBindings: function (dotNetHelper, initialBoundKeys) {
             let parsedChords = window.telecommandStudio.parseBoundChordList(initialBoundKeys);
             window.telecommandStudio._parsedChords = parsedChords;

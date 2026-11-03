@@ -365,7 +365,7 @@ public class TelecommandStudioService
                 IsFsk = sig.IsFsk,
                 FileFormat = "proto",
                 FrequencyMHz = p.Freq,
-                DefaultRepeats = 10
+                DefaultRepeats = 1
             });
         }
 
@@ -392,7 +392,7 @@ public class TelecommandStudioService
                         IsFsk = sub.IsFsk,
                         FskDeviationKHz = sub.FskDeviationKHz > 0 ? sub.FskDeviationKHz : 30.0,
                         InvertFsk = sub.InvertFsk,
-                        DefaultRepeats = 5,
+                        DefaultRepeats = 1,
                         GeneratorOptions = meta?.GeneratorOptions
                     });
                 }

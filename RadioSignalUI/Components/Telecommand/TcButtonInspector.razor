@@ -776,7 +776,8 @@
             return;
         }
 
-        if (e.Key is "Backspace" or "Delete")
+        // Delete clears; Backspace is recorded like any other key so it can be bound
+        if (e.Key is "Delete")
         {
             if (_recordedTokens.Count == 0 && !_recordHasCtrl && !_recordHasAlt && !_recordHasShift)
             {
