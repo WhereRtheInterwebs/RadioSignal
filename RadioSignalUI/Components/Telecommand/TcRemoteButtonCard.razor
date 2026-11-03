@@ -94,6 +94,9 @@ else
      @ondragstart:stopPropagation="true"
      @ondragend="HandleDragEnd"
      @onclick="() => StudioService.SelectButton(Button)"
+     @oncontextmenu="HandleContextMenu"
+     @oncontextmenu:preventDefault="true"
+     @oncontextmenu:stopPropagation="true"
      @ondrop="HandleDrop"
      @ondrop:stopPropagation="true"
      @ondragover="HandleDragOver"
@@ -396,6 +399,12 @@ else
     private void HandleDrop()
     {
         StudioService.DropOnButton(Button, Index, GroupId);
+    }
+
+    private void HandleContextMenu(MouseEventArgs e)
+    {
+        StudioService.SelectButton(Button);
+        StudioService.OpenContextMenu(new TcContextMenuState { ClientX = e.ClientX, ClientY = e.ClientY, Button = Button });
     }
 
     private void HandleDelete()

@@ -6,6 +6,12 @@
       "runtimeExecutable": "dotnet",
       "runtimeArgs": ["run", "--project", "RadioSignalUI", "--launch-profile", "http", "--urls", "http://localhost:5299"],
       "port": 5299
+    },
+    {
+      "name": "RadioSignalUI-claude",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "RadioSignalUI", "--launch-profile", "claude"],
+      "port": 5306
     }
   ]
 }

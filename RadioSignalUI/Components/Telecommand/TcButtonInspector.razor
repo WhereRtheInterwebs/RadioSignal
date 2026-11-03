@@ -329,7 +329,22 @@
                 <div class="tc-sequence-section">
                     <div class="d-flex align-items-center justify-content-between mb-2">
                         <strong class="tc-sequence-title"><i class="bi bi-stack me-1 text-info"></i>Action Pipeline</strong>
-                        <span class="badge bg-secondary">@(selected.Actions.Count) Steps</span>
+                        @{
+                            var pipelineMs = GetPipelineDurationMs(selected);
+                        }
+                        <div class="d-flex align-items-center gap-1">
+                            @if (selected.Actions.Count > 0)
+                            {
+                                <span class="badge bg-secondary font-monospace tc-pipeline-total"
+                                      title="@(pipelineMs.UncalculatedCount > 0
+                                          ? $"Estimated total sequence time. * Excludes the burst length of {pipelineMs.UncalculatedCount} raw .cs8 capture step(s) not yet measured; their length is known after their first transmission (their gaps are included)."
+                                          : "Estimated total sequence time")">
+                                    <i class="bi bi-stopwatch me-1"></i>@FormatDuration(pipelineMs.TotalMs)@if (pipelineMs.UncalculatedCount > 0)
+                                    {<span class="tc-pipeline-asterisk">*</span>}
+                                </span>
+                            }
+                            <span class="badge bg-secondary">@(selected.Actions.Count) Steps</span>
+                        </div>
                     </div>
 
                     @if (selected.HasMissingCapture)
@@ -962,6 +977,31 @@
         double totalMs = ((perBurstMs ?? 0) + act.InterBurstGapMs) * Math.Clamp(act.RepeatCount, 1, 500);
         return (perBurstMs, totalMs);
     }
+
+    // Sum of every step as ExecuteButtonSequenceAsync runs it: pauses plus bursts; missing-file steps are skipped at
+    // transmit time so they add nothing. Raw captures with no cached length count only their gaps.
+    private (double TotalMs, int UncalculatedCount) GetPipelineDurationMs(VirtualRemoteButton button)
+    {
+        double total = 0;
+        int uncalculated = 0;
+        foreach (var act in button.Actions)
+        {
+            if (act.ActionType == RemoteActionType.DelayPause)
+            {
+                total += Math.Max(0, act.DelayMs);
+            }
+            else if (!act.IsMissingFile)
+            {
+                var burst = GetBurstDurationMs(act);
+                total += burst.Total;
+                if (!burst.PerBurst.HasValue) uncalculated++;
+            }
+        }
+        return (total, uncalculated);
+    }
+
+    private static string FormatDuration(double ms)
+        => ms < 1000 ? $"{ms:N0} ms" : $"{ms / 1000.0:0.00} s";
 
     private string GetActionTooltip(RemoteActionBlock act)
     {

@@ -55,7 +55,10 @@ else
      @ondragenter="HandleDragEnter"
      @ondragleave="HandleDragLeave"
      @ondrop="HandleDrop"
-     @ondrop:stopPropagation="true">
+     @ondrop:stopPropagation="true"
+     @oncontextmenu="HandleGroupContextMenu"
+     @oncontextmenu:preventDefault="true"
+     @oncontextmenu:stopPropagation="true">
 
     <!-- Forbidden Group-in-Group Drop Indicator Overlay (Shown across entire group) -->
     @if (isForbiddenDrop)
@@ -151,6 +154,9 @@ else
                              @ondragleave="() => HandleSlotDragLeave(slotX, slotY)"
                              @ondrop="() => HandleDropOnSlot(slotX, slotY)"
                              @ondrop:stopPropagation="true"
+                             @oncontextmenu="e => HandleSlotContextMenu(e, slotX, slotY)"
+                             @oncontextmenu:preventDefault="true"
+                             @oncontextmenu:stopPropagation="true"
                              title="Drop button here in @Group.Name">
                             <div class="tc-slot-inner">
                                 <i class="bi bi-plus-lg tc-slot-plus"></i>
@@ -349,6 +355,16 @@ else
         }
 
         StudioService.DropOnGroup(Group, GroupIndex);
+    }
+
+    private void HandleGroupContextMenu(MouseEventArgs e)
+    {
+        StudioService.OpenContextMenu(new TcContextMenuState { ClientX = e.ClientX, ClientY = e.ClientY, Group = Group });
+    }
+
+    private void HandleSlotContextMenu(MouseEventArgs e, int x, int y)
+    {
+        StudioService.OpenContextMenu(new TcContextMenuState { ClientX = e.ClientX, ClientY = e.ClientY, Group = Group, SlotX = x, SlotY = y });
     }
 
     private void HandleSlotDragOver(int x, int y)

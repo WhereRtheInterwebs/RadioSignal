@@ -1,0 +1,68 @@
+.tc-ctx-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1990;
+}
+
+.tc-ctx-menu {
+    position: fixed;
+    z-index: 2000;
+    min-width: 170px;
+    max-width: 240px;
+    padding: 0.3rem;
+    background: #111827;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    font-size: 0.82rem;
+}
+
+.tc-ctx-header {
+    padding: 0.2rem 0.55rem 0.3rem;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    border-bottom: 1px solid #293548;
+    margin-bottom: 0.2rem;
+}
+
+.tc-ctx-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.32rem 0.55rem;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: #e2e8f0;
+    text-align: left;
+}
+
+.tc-ctx-item:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.15);
+    color: #38bdf8;
+}
+
+.tc-ctx-item:disabled {
+    color: #475569;
+    cursor: not-allowed;
+}
+
+.tc-ctx-item i {
+    width: 1rem;
+    text-align: center;
+}
+
+.tc-ctx-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.15);
+    color: #f87171;
+}
+
+.tc-ctx-sep {
+    height: 1px;
+    margin: 0.2rem 0;
+    background: #293548;
+}

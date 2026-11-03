@@ -1,0 +1,83 @@
+@using RadioSignalUI.Models
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+@implements IDisposable
+
+@if (StudioService.ContextMenu is { } menu)
+{
+    bool canPaste = StudioService.HasClipboardButton;
+    string pasteTitle = canPaste ? $"Paste '{StudioService.ClipboardButton!.Label}'" : "Nothing copied yet";
+
+    <div class="tc-ctx-backdrop"
+         @onclick="Close"
+         @oncontextmenu="Close"
+         @oncontextmenu:preventDefault="true"></div>
+    <div class="tc-ctx-menu"
+         role="menu"
+         style="left: @Px(menu.ClientX); top: @Px(menu.ClientY);"
+         @oncontextmenu:preventDefault="true">
+        @if (menu.Button != null)
+        {
+            <div class="tc-ctx-header text-truncate">@menu.Button.Label</div>
+            <button type="button" class="tc-ctx-item" role="menuitem" @onclick="() => Run(() => StudioService.CopyButton(menu.Button))">
+                <i class="bi bi-copy"></i>Copy
+            </button>
+            <button type="button" class="tc-ctx-item" role="menuitem" @onclick="() => Run(() => StudioService.DuplicateButton(menu.Button))">
+                <i class="bi bi-files"></i>Duplicate
+            </button>
+            <button type="button" class="tc-ctx-item" role="menuitem" disabled="@(!canPaste)" title="@pasteTitle"
+                    @onclick="() => Run(() => StudioService.PasteButtonNextTo(menu.Button))">
+                <i class="bi bi-clipboard"></i>Paste
+            </button>
+            <div class="tc-ctx-sep"></div>
+            <button type="button" class="tc-ctx-item tc-ctx-danger" role="menuitem" @onclick="() => Run(() => DeleteButton(menu.Button))">
+                <i class="bi bi-trash"></i>Delete
+            </button>
+        }
+        else
+        {
+            <div class="tc-ctx-header text-truncate">@(menu.Group != null ? menu.Group.Name : "Canvas")</div>
+            <button type="button" class="tc-ctx-item" role="menuitem" disabled="@(!canPaste)" title="@pasteTitle" @onclick="() => Run(() => Paste(menu))">
+                <i class="bi bi-clipboard"></i>@(menu.SlotX.HasValue ? "Paste Here" : "Paste")
+            </button>
+        }
+    </div>
+}
+
+@code {
+    protected override void OnInitialized()
+    {
+        StudioService.OnContextMenuChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+
+    private static string Px(double v) => v.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "px";
+
+    private void Close() => StudioService.CloseContextMenu();
+
+    private void Run(Action action)
+    {
+        StudioService.CloseContextMenu();
+        action();
+    }
+
+    private void Paste(TcContextMenuState menu)
+    {
+        if (menu.Group != null)
+            StudioService.PasteButtonToGroup(menu.Group, menu.SlotX, menu.SlotY);
+        else
+            StudioService.PasteButtonToCanvas(menu.SlotX, menu.SlotY);
+    }
+
+    private void DeleteButton(VirtualRemoteButton button)
+    {
+        StudioService.RemoveButtonFromActiveRemote(button);
+        StudioService.ShowToast($"Removed {button.Label}.");
+    }
+
+    public void Dispose()
+    {
+        StudioService.OnContextMenuChanged -= HandleStateChanged;
+    }
+}

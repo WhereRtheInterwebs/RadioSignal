@@ -2135,6 +2135,177 @@ public class TelecommandStudioService
         OnActiveRemoteChanged?.Invoke();
     }
 
+    // ---- Button clipboard (copy / paste via the canvas context menu) ----
+
+    public event Action? OnContextMenuChanged;
+
+    /// <summary>The open canvas context menu, or null when closed.</summary>
+    public TcContextMenuState? ContextMenu { get; private set; }
+
+    /// <summary>Snapshot of the last copied button. Pastes clone it again so it can be pasted repeatedly.</summary>
+    public VirtualRemoteButton? ClipboardButton { get; private set; }
+
+    public bool HasClipboardButton => ClipboardButton != null;
+
+    public void OpenContextMenu(TcContextMenuState state)
+    {
+        ContextMenu = state;
+        OnContextMenuChanged?.Invoke();
+    }
+
+    public void CloseContextMenu()
+    {
+        if (ContextMenu == null) return;
+        ContextMenu = null;
+        OnContextMenuChanged?.Invoke();
+    }
+
+    public void CopyButton(VirtualRemoteButton button)
+    {
+        ClipboardButton = CloneButton(button);
+        ShowToast($"Copied '{button.Label}'.");
+    }
+
+    /// <summary>
+    /// Pastes the clipboard button onto the canvas. When a slot is given, the copy goes there (shrinking to 1x1 if its
+    /// full size doesn't fit); otherwise it goes in the next free slot.
+    /// </summary>
+    public VirtualRemoteButton? PasteButtonToCanvas(int? slotX = null, int? slotY = null)
+    {
+        if (ClipboardButton == null) return null;
+        var btn = CloneButton(ClipboardButton);
+        int cols = ActiveRemote.CanvasColumns;
+        btn.Width = Math.Clamp(btn.Width, 1, cols);
+
+        if (slotX.HasValue && slotY.HasValue)
+        {
+            int x = Math.Clamp(slotX.Value, 1, Math.Max(1, cols - btn.Width + 1));
+            if (IsCanvasFootprintFree(x, slotY.Value, btn.Width, btn.Height))
+            {
+                btn.GridX = x;
+            }
+            else
+            {
+                btn.GridX = slotX.Value;
+                btn.Width = 1;
+                btn.Height = 1;
+            }
+            btn.GridY = slotY.Value;
+        }
+        else
+        {
+            (btn.GridX, btn.GridY) = FindNextAvailableCanvasSlot(btn.Width, btn.Height);
+        }
+
+        AddButtonToActiveRemote(btn);
+        ShowToast($"Pasted '{btn.Label}' at ({btn.GridX}, {btn.GridY}).");
+        return btn;
+    }
+
+    /// <summary>Pastes the clipboard button into a group, at a group-relative slot when given.</summary>
+    public VirtualRemoteButton? PasteButtonToGroup(VirtualRemoteGroup group, int? slotX = null, int? slotY = null)
+    {
+        if (ClipboardButton == null) return null;
+        var btn = CloneButton(ClipboardButton);
+        btn.Width = Math.Clamp(btn.Width, 1, group.Width);
+
+        if (slotX.HasValue && slotY.HasValue)
+        {
+            int x = Math.Clamp(slotX.Value, 1, Math.Max(1, group.Width - btn.Width + 1));
+            if (IsGroupFootprintFree(group, x, slotY.Value, btn.Width, btn.Height))
+            {
+                btn.GridX = x;
+            }
+            else
+            {
+                btn.GridX = slotX.Value;
+                btn.Width = 1;
+                btn.Height = 1;
+            }
+            btn.GridY = slotY.Value;
+            if (btn.GridY + btn.Height - 1 > group.Height)
+            {
+                ResizeGroup(group, group.Width, btn.GridY + btn.Height - 1, ActiveRemote.CanvasColumns);
+            }
+        }
+        else
+        {
+            (btn.GridX, btn.GridY) = FindNextAvailableGroupSlot(group, btn.Width, btn.Height);
+        }
+
+        AddButtonToGroup(group, btn);
+        ShowToast($"Pasted '{btn.Label}' into {group.Name} at ({btn.GridX}, {btn.GridY}).");
+        return btn;
+    }
+
+    /// <summary>Pastes the clipboard button into the same container (canvas or group) as the given button.</summary>
+    public VirtualRemoteButton? PasteButtonNextTo(VirtualRemoteButton anchor)
+    {
+        var group = ActiveRemote.Groups.FirstOrDefault(g => g.Buttons.Any(b => b.Id == anchor.Id));
+        return group != null ? PasteButtonToGroup(group) : PasteButtonToCanvas();
+    }
+
+    public void DuplicateButton(VirtualRemoteButton button)
+    {
+        var previous = ClipboardButton;
+        ClipboardButton = CloneButton(button);
+        PasteButtonNextTo(button);
+        ClipboardButton = previous;
+    }
+
+    private bool IsCanvasFootprintFree(int x, int y, int w, int h)
+    {
+        if (x < 1 || y < 1 || x + w - 1 > ActiveRemote.CanvasColumns) return false;
+        static bool Overlaps(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh)
+            => ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
+        foreach (var g in ActiveRemote.Groups)
+            if (Overlaps(x, y, w, h, g.GridX, g.GridY, g.Width, g.Height)) return false;
+        foreach (var b in ActiveRemote.Buttons)
+            if (Overlaps(x, y, w, h, b.GridX, b.GridY, b.Width, b.Height)) return false;
+        return true;
+    }
+
+    private static bool IsGroupFootprintFree(VirtualRemoteGroup group, int x, int y, int w, int h)
+    {
+        if (x < 1 || y < 1 || x + w - 1 > group.Width) return false;
+        foreach (var b in group.Buttons)
+            if (x < b.GridX + b.Width && b.GridX < x + w && y < b.GridY + b.Height && b.GridY < y + h) return false;
+        return true;
+    }
+
+    // Deep copy with fresh ids. Key / controller bindings are dropped so one press doesn't fire both buttons.
+    // (Not a JSON round-trip: TimingsUs is [JsonIgnore] and would be lost.)
+    private static VirtualRemoteButton CloneButton(VirtualRemoteButton src) => new()
+    {
+        Label = src.Label,
+        Icon = src.Icon,
+        ColorAccent = src.ColorAccent,
+        Mode = src.Mode,
+        GridX = src.GridX,
+        GridY = src.GridY,
+        Width = src.Width,
+        Height = src.Height,
+        HasMissingCapture = src.HasMissingCapture,
+        MissingCaptureFiles = new List<string>(src.MissingCaptureFiles),
+        Actions = src.Actions.Select(a => new RemoteActionBlock
+        {
+            ActionType = a.ActionType,
+            Label = a.Label,
+            SourceFilePath = a.SourceFilePath,
+            FrequencyMHz = a.FrequencyMHz,
+            ProtocolName = a.ProtocolName,
+            PayloadCode = a.PayloadCode,
+            TimingsUs = a.TimingsUs?.ToArray() ?? Array.Empty<int>(),
+            IsFsk = a.IsFsk,
+            FskDeviationKHz = a.FskDeviationKHz,
+            InvertFsk = a.InvertFsk,
+            RepeatCount = a.RepeatCount,
+            InterBurstGapMs = a.InterBurstGapMs,
+            DelayMs = a.DelayMs,
+            IsMissingFile = a.IsMissingFile
+        }).ToList()
+    };
+
     public void AddActionToButton(VirtualRemoteButton button, RemoteActionBlock action)
     {
         button.Actions.Add(action);

@@ -127,6 +127,19 @@ public class VirtualRemote
     public List<VirtualRemoteGroup> Groups { get; set; } = new();
 }
 
+/// <summary>
+/// Where the canvas context menu was opened: on a button, on an empty slot (canvas or group-relative), or on a group.
+/// </summary>
+public class TcContextMenuState
+{
+    public double ClientX { get; set; }
+    public double ClientY { get; set; }
+    public VirtualRemoteButton? Button { get; set; }
+    public VirtualRemoteGroup? Group { get; set; }
+    public int? SlotX { get; set; }
+    public int? SlotY { get; set; }
+}
+
 public class TxLogEntry
 {
     public DateTime Timestamp { get; set; } = DateTime.Now;

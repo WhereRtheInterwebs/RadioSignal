@@ -186,7 +186,9 @@ else
     </div>
 
     <!-- Interactive Grid Canvas Stage -->
-    <div class="tc-canvas-stage">
+    <div class="tc-canvas-stage"
+         @oncontextmenu="HandleCanvasContextMenu"
+         @oncontextmenu:preventDefault="true">
         @{
             int cols = Math.Clamp(StudioService.ActiveRemote.CanvasColumns, 1, 12);
             int maxRow = 1;
@@ -240,6 +242,9 @@ else
                                  @ondragleave="() => HandleSlotDragLeave(slotX, slotY)"
                                  @ondrop="() => HandleDropOnSlot(slotX, slotY)"
                                  @ondrop:stopPropagation="true"
+                                 @oncontextmenu="e => HandleSlotContextMenu(e, slotX, slotY)"
+                                 @oncontextmenu:preventDefault="true"
+                                 @oncontextmenu:stopPropagation="true"
                                  title="@(isSlotForbidden ? "Cannot place group over another group" : "Drop button or group here")">
                                 <div class="tc-slot-inner">
                                     <i class="bi @(isSlotForbidden ? "bi-slash-circle text-danger" : "bi-plus-lg") tc-slot-plus"></i>
@@ -315,6 +320,8 @@ else
             </div>
         </div>
     }
+
+    <TcCanvasContextMenu />
 </div>
 }
 
@@ -415,6 +422,16 @@ else
     }
 
     private void HandleDragOver() { }
+
+    private void HandleCanvasContextMenu(MouseEventArgs e)
+    {
+        StudioService.OpenContextMenu(new TcContextMenuState { ClientX = e.ClientX, ClientY = e.ClientY });
+    }
+
+    private void HandleSlotContextMenu(MouseEventArgs e, int x, int y)
+    {
+        StudioService.OpenContextMenu(new TcContextMenuState { ClientX = e.ClientX, ClientY = e.ClientY, SlotX = x, SlotY = y });
+    }
 
     private void HandleDropOnCanvas()
     {
