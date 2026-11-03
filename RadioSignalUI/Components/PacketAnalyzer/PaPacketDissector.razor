@@ -1875,7 +1875,7 @@ else
                 return;
             }
 
-            var (sig, _, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
+            var (sig, bin, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
             if (timings == null || timings.Length == 0)
             {
                 ToastService.Show("No synthesized timings available to save.");
@@ -1887,23 +1887,36 @@ else
                 : (Packet?.CaptureCenterFrequencyMHz > 0 ? Packet.CaptureCenterFrequencyMHz : 433.92);
             int repeats = Math.Clamp(_txBurstRepeats, 1, 100);
 
+            // Never reuse an existing name for Save As: pick the next free _v2, _v3...
+            string savePath = targetPath
+                ?? CaptureManager.GetNextVersionedFilePath(string.Empty, $"{sig.Name.Replace(' ', '_')}_{hex}.sub");
+
+            // The Signal Generator sidecar lets Edit rebuild this exact signal. A Studio draft's timings are not
+            // a Generator preset yet, so a recipe for it would rebuild with the saved protocol's timings instead.
+            TcGeneratorMetadata? generatorOptions = null;
+            string? noRecipeReason = null;
+            if (Analyzer.IsDraftPreviewActive)
+                noRecipeReason = "save the Studio draft to enable Edit in Signal Generator";
+            else if ((generatorOptions = SignalGeneratorHelper.BuildGeneratorMetadata(sig, bin, freq, isFsk, fskDev, repeats, savePath)) == null)
+                noRecipeReason = "no Signal Generator preset for this protocol";
+
             string path;
             if (targetPath != null)
             {
-                path = CaptureManager.OverwriteFlipperSubFromAlternating(targetPath, timings, freq, repeats, isFsk, fskDev);
+                path = CaptureManager.OverwriteFlipperSubFromAlternating(
+                    targetPath, timings, freq, repeats, isFsk, fskDev, generatorOptions: generatorOptions);
             }
             else
             {
-                // Never reuse an existing name: pick the next free _v2, _v3...
-                string newPath = CaptureManager.GetNextVersionedFilePath(string.Empty, $"{sig.Name.Replace(' ', '_')}_{hex}.sub");
                 path = CaptureManager.ExportFlipperSubFileFromAlternating(
                     timings,
                     freq,
                     repeats: repeats,
-                    customName: Path.GetFileName(newPath),
-                    directory: Path.GetDirectoryName(newPath),
+                    customName: Path.GetFileName(savePath),
+                    directory: Path.GetDirectoryName(savePath),
                     isFsk: isFsk,
-                    fskDeviationKHz: fskDev);
+                    fskDeviationKHz: fskDev,
+                    generatorOptions: generatorOptions);
             }
 
             if (string.IsNullOrEmpty(path))
@@ -1914,7 +1927,8 @@ else
 
             await OpenSavedFileAsync(path);
 
-            string summary = $"{Path.GetFileName(path)} ({freq:F3} MHz, ×{repeats}, {(isFsk ? "FSK" : "OOK")})";
+            string summary = $"{Path.GetFileName(path)} ({freq:F3} MHz, ×{repeats}, {(isFsk ? "FSK" : "OOK")})"
+                + (noRecipeReason != null ? $" — {noRecipeReason}" : "");
             if (targetPath != null)
             {
                 ToastService.Show($"Overwrote {summary}.", new ToastAction("Undo", () => UndoOverwriteAsync(path)));

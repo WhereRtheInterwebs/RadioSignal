@@ -43,6 +43,9 @@ namespace RadioSignal.Capture
         public string CodeInput { get; set; } = "0xCC24C1";
         public int BitLength { get; set; } = 24;
         public string CustomFileName { get; set; } = string.Empty;
+
+        /// <summary>Frames written into the file. Sidecars saved before this existed describe a single frame.</summary>
+        public int Repeats { get; set; } = 1;
     }
 
     public sealed class CaptureMetadata
@@ -1283,7 +1286,8 @@ namespace RadioSignal.Capture
 
         /// <summary>
         /// Replaces an existing .sub file's timings in place, backing up the version it replaces.
-        /// The metadata sidecar is dropped because its Signal Generator recipe no longer describes the file.
+        /// The old metadata sidecar is dropped because its Signal Generator recipe no longer describes the file;
+        /// a new one is written when generatorOptions describes the new timings.
         /// </summary>
         public static string OverwriteFlipperSubFromAlternating(
             string subFilePath,
@@ -1292,7 +1296,9 @@ namespace RadioSignal.Capture
             int repeats = 3,
             bool isFsk = false,
             double fskDeviationKHz = 0.0,
-            bool invertFsk = false)
+            bool invertFsk = false,
+            TcGeneratorMetadata? generatorOptions = null,
+            string? description = null)
         {
             if (!subFilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Only .sub files can be overwritten with synthesized timings.", nameof(subFilePath));
@@ -1307,7 +1313,12 @@ namespace RadioSignal.Capture
             DeleteSidecars(subFilePath);
 
             var signedTimings = BuildSignedSubTimings(alternatingTimingsUs, repeats, isFsk, invertFsk);
-            return WriteFlipperSubFile(signedTimings, frequencyMHz, Path.GetFileName(subFilePath), Path.GetDirectoryName(subFilePath), isFsk, fskDeviationKHz);
+            string subPath = WriteFlipperSubFile(signedTimings, frequencyMHz, Path.GetFileName(subFilePath), Path.GetDirectoryName(subFilePath), isFsk, fskDeviationKHz);
+            if (generatorOptions != null)
+            {
+                SaveSubMetadata(subPath, frequencyMHz, generatorOptions, alternatingTimingsUs, description);
+            }
+            return subPath;
         }
 
         /// <summary>

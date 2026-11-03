@@ -384,8 +384,8 @@
             <div class="d-flex align-items-center gap-2 mt-2 pt-1 border-top border-secondary border-opacity-25">
                 <button type="button" class="btn btn-sm @(TargetFileExists ? "btn-warning" : "btn-info") flex-fill fw-bold"
                         @onclick="HandleSaveSubClicked"
-                        title="@(TargetFileExists ? $"Overwrite existing file {EffectiveSaveFileName} in Captures" : $"Save signal {EffectiveSaveFileName} to Captures directory")">
-                    <i class="bi bi-floppy me-1"></i>@(TargetFileExists ? "Overwrite" : "Save")
+                        title="@SaveButtonTooltip">
+                    <i class="bi bi-floppy me-1"></i>@(TargetFileExists ? "Overwrite" : "Save")@(_fileRepeats > 1 ? $" ×{_fileRepeats}" : "")
                 </button>
 
                 <button type="button" class="btn btn-sm btn-outline-info"
@@ -558,6 +558,14 @@
     private string _codeInput = "0xCC24C1";
     private int _bitLength = 24;
     private string _customFileName = string.Empty;
+
+    // Frames written into the saved .sub. A new signal saves one clean frame; a file opened with Edit
+    // (e.g. one the Packet Analyzer saved ×3) keeps its count so re-saving doesn't change it.
+    private int _fileRepeats = 1;
+
+    private string SaveButtonTooltip =>
+        (TargetFileExists ? $"Overwrite existing file {EffectiveSaveFileName} in Captures" : $"Save signal {EffectiveSaveFileName} to Captures directory")
+        + (_fileRepeats > 1 ? $" ({_fileRepeats} frames, kept from the file opened with Edit)" : "");
 
     // Protocol signature behind the selected preset, and the current payload dissected against it
     private ProtocolSignature? _activeSignature;
@@ -827,6 +835,7 @@
     {
         string presetId = e.Value?.ToString() ?? "Custom";
         _selectedPresetId = presetId;
+        _fileRepeats = 1;
 
         var preset = SignalGeneratorHelper.FindPreset(presetId);
         if (preset != null && preset.Id != "Custom")
@@ -948,13 +957,14 @@
                 CodeFormat = _codeFormat,
                 CodeInput = _codeInput,
                 BitLength = _bitLength,
-                CustomFileName = Path.GetFileNameWithoutExtension(saveName)
+                CustomFileName = Path.GetFileNameWithoutExtension(saveName),
+                Repeats = _fileRepeats
             };
 
             string path = CaptureManager.ExportFlipperSubFileFromAlternating(
                 timings,
                 _frequencyMHz,
-                repeats: 1, // Clean single frame
+                repeats: _fileRepeats,
                 customName: saveName,
                 isFsk: _isFsk,
                 fskDeviationKHz: _fskDeviationKHz,
@@ -1222,6 +1232,7 @@
         _codeFormat = !string.IsNullOrEmpty(opts.CodeFormat) ? opts.CodeFormat : "HEX";
         _codeInput = opts.CodeInput;
         _bitLength = opts.BitLength > 0 ? opts.BitLength : 24;
+        _fileRepeats = Math.Max(1, opts.Repeats);
         RefreshSignature();
         RefreshDissection();
 

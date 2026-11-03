@@ -220,4 +220,30 @@ public class CaptureOverwriteBackupTests : IDisposable
 
         Assert.EndsWith("Princeton_CC24C1_v2.sub", next);
     }
+
+    [Fact]
+    public void Overwrite_WithGeneratorOptions_WritesFreshSidecar()
+    {
+        string sub = CreateSub("recipe", 433.92, new[] { 500, 1000 },
+            new TcGeneratorMetadata { PresetId = "Custom", CodeInput = "0x1" });
+
+        CaptureManager.OverwriteFlipperSubFromAlternating(sub, new[] { 400, 800 }, 433.92, repeats: 3,
+            generatorOptions: new TcGeneratorMetadata { PresetId = "Acurite606", CodeInput = "0x3E80771D", Repeats = 3 });
+
+        var opts = CaptureManager.TryLoadMetadata(sub)?.GeneratorOptions;
+        Assert.NotNull(opts);
+        Assert.Equal("Acurite606", opts!.PresetId);
+        Assert.Equal(3, opts.Repeats);
+
+        // Undo brings back the Signal Generator's own recipe
+        Assert.True(CaptureManager.TryUndoLastOverwrite(sub, out _));
+        Assert.Equal("Custom", CaptureManager.TryLoadMetadata(sub)?.GeneratorOptions?.PresetId);
+    }
+
+    [Fact]
+    public void GeneratorMetadata_WithoutRepeats_DescribesOneFrame()
+    {
+        var opts = System.Text.Json.JsonSerializer.Deserialize<TcGeneratorMetadata>("{\"PresetId\":\"Princeton\"}");
+        Assert.Equal(1, opts!.Repeats);
+    }
 }
