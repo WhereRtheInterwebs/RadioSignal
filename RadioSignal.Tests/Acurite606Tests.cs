@@ -40,16 +40,16 @@ public class Acurite606Tests
     {
         // 1. Single frame without wakeup pulse
         int[] singleTimings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true, repeats: 1, includeWakeup: false).ToArray();
-        // 1 lead-in + 1 sync gap + 32 bits (64 pulses) + 1 trailer mark + 1 trailing sync = 68 timings
-        Assert.Equal(68, singleTimings.Length);
-        Assert.Equal(1000, singleTimings[0]); // Lead-in space
-        Assert.Equal(8850, singleTimings[1]); // Sync space
-        Assert.Equal(800, singleTimings[2]);  // Bit 0 HIGH mark
-        Assert.Equal(1770, singleTimings[3]); // Bit 0 LOW space ('0')
-        Assert.Equal(800, singleTimings[4]);  // Bit 1 HIGH mark
-        Assert.Equal(1770, singleTimings[5]); // Bit 1 LOW space ('0')
-        Assert.Equal(800, singleTimings[6]);  // Bit 2 HIGH mark
-        Assert.Equal(3850, singleTimings[7]); // Bit 2 LOW space ('1')
+        // 1 merged lead-in/sync space + 32 bits (64 pulses) + 1 trailer mark + 1 trailing sync = 67 timings
+        // (the timings alternate OFF/ON from index 0, so every mark must sit at an odd index)
+        Assert.Equal(67, singleTimings.Length);
+        Assert.Equal(9850, singleTimings[0]); // Lead-in + sync space
+        Assert.Equal(800, singleTimings[1]);  // Bit 0 HIGH mark
+        Assert.Equal(1770, singleTimings[2]); // Bit 0 LOW space ('0')
+        Assert.Equal(800, singleTimings[3]);  // Bit 1 HIGH mark
+        Assert.Equal(1770, singleTimings[4]); // Bit 1 LOW space ('0')
+        Assert.Equal(800, singleTimings[5]);  // Bit 2 HIGH mark
+        Assert.Equal(3850, singleTimings[6]); // Bit 2 LOW space ('1')
 
         // 2. Full transmission with AGC wakeup pulse and 5 repeats (default)
         int[] burstTimings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true).ToArray();

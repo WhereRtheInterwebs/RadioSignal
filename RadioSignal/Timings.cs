@@ -309,19 +309,25 @@ namespace RadioSignal
         {
             string binary = GetBinaryStringFromUInt64(code32, 32);
 
-            // Lead-in silence (OFF)
-            yield return 1000;
-
-            // Initial AGC Wakeup pulse: ~800us ON, ~200us OFF, ~800us ON
             if (includeWakeup)
             {
+                // Lead-in silence (OFF)
+                yield return 1000;
+
+                // Initial AGC Wakeup pulse: ~800us ON, ~200us OFF, ~800us ON
                 yield return 800; // Wakeup High
                 yield return 200; // Notch Low
                 yield return 800; // Wakeup High
-            }
 
-            // Sync gap before first frame (OFF)
-            yield return 8850;
+                // Sync gap before first frame (OFF)
+                yield return 8850;
+            }
+            else
+            {
+                // Lead-in silence and sync gap merged into one OFF entry, so the
+                // alternating OFF/ON sequence does not flip the polarity of every bit
+                yield return 1000 + 8850;
+            }
 
             for (int r = 0; r < Math.Max(1, repeats); r++)
             {

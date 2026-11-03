@@ -330,6 +330,55 @@ namespace RadioSignal.Tests
         }
 
         [Fact]
+        public async Task PacketAnalyzerService_DissectorDemo_DecodesAcurite606Packet()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+            await svc.LoadAvailableSignalsAsync();
+
+            await svc.LaunchDissectorDemoAsync();
+
+            var pkt = svc.ActiveTopPacket;
+            Assert.NotNull(pkt);
+            Assert.Equal("AcuRite 606TX", pkt!.ProtocolName);
+            Assert.Equal(32, pkt.BitCount);
+            Assert.Equal(0x3E80771DUL, pkt.RawValue);
+            Assert.NotNull(svc.ActiveDissection);
+            Assert.True(svc.ActiveDissection!.HasChecksum);
+            Assert.True(svc.ActiveDissection.ChecksumValid);
+        }
+
+        [Fact]
+        public async Task PacketAnalyzerService_AcuriteLibraryEntries_DecodeToTheirPayloadCodes()
+        {
+            var history = new PacketHistoryManager();
+            var repo = new ProtocolRepository(Path.Combine(Path.GetTempPath(), "PA_TestRepo_" + Guid.NewGuid().ToString("N")[..8]));
+            var svc = new PacketAnalyzerService(history, repo);
+            await svc.LoadAvailableSignalsAsync();
+
+            var acurites = svc.AvailableSignals.Where(s => s.ProtocolName == "AcuRite 606TX").ToList();
+            Assert.Equal(3, acurites.Count);
+            foreach (var sig in acurites)
+            {
+                await svc.DissectSignalAsync(sig);
+                var pkt = svc.ActiveTopPacket!;
+                Assert.Equal("AcuRite 606TX", pkt.ProtocolName);
+                Assert.Equal(32, pkt.BitCount);
+                Assert.Equal(sig.PayloadCode, pkt.RawValue);
+                Assert.True(svc.ActiveDissection!.ChecksumValid);
+            }
+
+            // Slicer A and Bit Hunter demos run the same signals
+            svc.CloseDissector();
+            await svc.LaunchSlicerDemoAsync();
+            Assert.Equal(0x3E80771DUL, svc.ActiveTopPacket!.RawValue);
+            await svc.LaunchBitHunterDemoAsync();
+            Assert.Equal(3, svc.BitHunterPackets.Count);
+            Assert.All(svc.BitHunterPackets, p => Assert.Equal(32, p.BitCount));
+        }
+
+        [Fact]
         public async Task SignalLibrary_ButtonsReflectActiveSectionsAndSyncOnPaneCloseOrBitHunterRemoval()
         {
             var history = new PacketHistoryManager();
@@ -341,7 +390,7 @@ namespace RadioSignal.Tests
             var acuriteCold = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
             Assert.NotNull(acuriteCold);
 
-            var acuriteWarm = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D4UL);
+            var acuriteWarm = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D443UL);
             Assert.NotNull(acuriteWarm);
 
             // Default state: all panes hidden and no signals active
