@@ -1,0 +1,63 @@
+/* Same look as the Packet Dissector's inputs, so the editor renders identically on pages without its global styles. */
+.dso-select-box {
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    box-sizing: border-box;
+    background: #090d14;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    color: #f8fafc;
+    padding: 0.15rem 0.4rem;
+    font-size: 0.75rem;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dso-select-box:focus {
+    outline: none;
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px #38bdf8;
+}
+
+.dso-input-box {
+    display: flex;
+    align-items: center;
+    background: #090d14;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    height: 26px;
+    padding: 0 0.45rem;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    width: 100%;
+    min-width: 0;
+}
+
+.dso-input-box:focus-within {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px #38bdf8;
+}
+
+.dso-bare-input {
+    width: 100% !important;
+    min-width: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    color: #f8fafc !important;
+    font-size: 0.75rem !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace !important;
+}
+
+.dso-unit-tag {
+    font-size: 0.72rem;
+    color: #64748b;
+    margin-left: 0.25rem;
+    white-space: nowrap;
+    user-select: none;
+    pointer-events: none;
+}

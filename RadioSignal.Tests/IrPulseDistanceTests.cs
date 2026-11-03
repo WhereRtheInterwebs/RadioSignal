@@ -171,7 +171,7 @@ public class IrPulseDistanceTests
 
             var preset = SignalGeneratorHelper.FindPreset(sig.Name);
             Assert.NotNull(preset);
-            Assert.True(preset!.UsesSignatureSynthesis);
+            Assert.True(preset!.HasNoRfDefaults);
             Assert.Contains("[IR]", preset.DisplayName);
 
             var prep = SignalGeneratorHelper.PrepareSignal(sig.Name, "0x8181609F");
