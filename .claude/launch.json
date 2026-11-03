@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "RadioSignalUI",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "RadioSignalUI", "--launch-profile", "http", "--urls", "http://localhost:5299"],
+      "port": 5299
+    }
+  ]
+}

@@ -188,7 +188,7 @@ else
             <div class="pa-tree-body">
                 <!-- Node 1: Frame Summary -->
                 <div class="pa-tree-node">
-                    <div class="pa-tree-row pa-tree-branch" @onclick="() => _expandFrame = !_expandFrame">
+                    <div class="pa-tree-row pa-tree-branch" @onmousedown="OnTreeRowMouseDown" @onclick="e => { if (!WasTreeRowDrag(e)) _expandFrame = !_expandFrame; }">
                         <span class="pa-tree-chevron">@(_expandFrame ? "▾" : "▸")</span>
                         <span class="pa-tree-layer-title">Frame:</span>
                         <span class="pa-tree-summary">@Packet.BitCount bits (@Packet.Hex) on @Packet.CaptureCenterFrequencyMHz.ToString("F2") MHz, SNR @Packet.CaptureSnrDb.ToString("F1") dB</span>
@@ -205,7 +205,7 @@ else
 
                 <!-- Node 2: Physical & Link Layer -->
                 <div class="pa-tree-node">
-                    <div class="pa-tree-row pa-tree-branch" @onclick="() => _expandPhysical = !_expandPhysical">
+                    <div class="pa-tree-row pa-tree-branch" @onmousedown="OnTreeRowMouseDown" @onclick="e => { if (!WasTreeRowDrag(e)) _expandPhysical = !_expandPhysical; }">
                         <span class="pa-tree-chevron">@(_expandPhysical ? "▾" : "▸")</span>
                         <span class="pa-tree-layer-title">Physical &amp; Framing Layer:</span>
                         <span class="pa-tree-summary">@Dissection.FramingSummary</span>
@@ -222,7 +222,7 @@ else
 
                 <!-- Node 3: Decoded Protocol Payload Fields -->
                 <div class="pa-tree-node">
-                    <div class="pa-tree-row pa-tree-branch" @onclick="() => _expandPayload = !_expandPayload">
+                    <div class="pa-tree-row pa-tree-branch" @onmousedown="OnTreeRowMouseDown" @onclick="e => { if (!WasTreeRowDrag(e)) _expandPayload = !_expandPayload; }">
                         <span class="pa-tree-chevron">@(_expandPayload ? "▾" : "▸")</span>
                         <span class="pa-tree-layer-title pa-tree-title-truncate" title="@Dissection.ProtocolName Payload:">@Dissection.ProtocolName Payload:</span>
                         <span class="pa-tree-summary" style="color: #34d399;" title="@Dissection.PayloadSummary">@Dissection.PayloadSummary</span>
@@ -1227,7 +1227,7 @@ else
         gap: 0.45rem;
         padding: 0.42rem 0.65rem;
         cursor: pointer;
-        user-select: none;
+        user-select: text;
         background: rgba(30, 41, 59, 0.55);
         transition: background 0.12s ease;
         font-size: 0.8rem;
@@ -1679,6 +1679,13 @@ else
     }
 
     // Tree nodes collapsed by default per user request
+    private double _treeRowDownX, _treeRowDownY;
+
+    private void OnTreeRowMouseDown(MouseEventArgs e) { _treeRowDownX = e.ClientX; _treeRowDownY = e.ClientY; }
+
+    // A mouse drag (text selection) ends in a click event; ignore it so selecting header text does not toggle the node.
+    private bool WasTreeRowDrag(MouseEventArgs e) => Math.Abs(e.ClientX - _treeRowDownX) > 3 || Math.Abs(e.ClientY - _treeRowDownY) > 3;
+
     private bool _expandFrame = false;
     private bool _expandPhysical = false;
     private bool _expandPayload = false;
