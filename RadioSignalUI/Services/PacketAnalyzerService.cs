@@ -1242,6 +1242,57 @@ public class PacketAnalyzerService
     }
 
     private bool _isApplyingDraftPreview = false;
+    private string? _draftDecodeKey;
+
+    /// <summary>
+    /// Re-runs protocol decoding on both slicers' captures with the current signatures (e.g. after a protocol is saved).
+    /// </summary>
+    public void RedecodeSlicers()
+    {
+        RedecodeSlicerBuffers();
+        RefreshDissection();
+        if (IsDraftPreviewActive && _activeDraftSignature != null && ActiveTopPacket != null)
+            ActiveDraftDissection = PacketDissectorEngine.Dissect(ActiveTopPacket, _activeDraftSignature);
+        UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+        NotifyStateChanged();
+    }
+
+    /// <summary>Returns true when Slicer A's decoded packets changed.</summary>
+    private bool RedecodeSlicerBuffers()
+    {
+        bool topChanged = false;
+        if (TopFrame != null && _topRawBuffer.Length > 0)
+        {
+            var frame = _topProcessor.ProcessFrame(_topRawBuffer, TopSettings, TopFrame.SourceLabel);
+            if (!HasSameDecodes(TopFrame, frame))
+            {
+                TopFrame = frame;
+                ActiveTopPacket = EnsurePacketForFrame(TopFrame, ActiveTopPacket?.ProtocolName ?? "Capture", ActiveTopPacket?.ReplayTimingsUs);
+                topChanged = true;
+            }
+        }
+
+        // A synthesized Slicer B is rebuilt from the signature itself; only loaded captures need re-decoding
+        if (BottomFrame != null && _bottomRawBuffer.Length > 0 && !ReferenceEquals(BottomFrame, _editSynthesizedBottomFrame))
+        {
+            var frame = _bottomProcessor.ProcessFrame(_bottomRawBuffer, BottomSettings, BottomFrame.SourceLabel);
+            if (!HasSameDecodes(BottomFrame, frame))
+            {
+                BottomFrame = frame;
+                ActiveBottomPacket = EnsurePacketForFrame(BottomFrame, ActiveBottomPacket?.ProtocolName ?? "Capture", ActiveBottomPacket?.ReplayTimingsUs);
+            }
+        }
+        return topChanged;
+    }
+
+    // Keeps the existing frame (and the packet/dissection built from it) when a re-decode finds exactly the same packets.
+    private static bool HasSameDecodes(DsoFrameResult current, DsoFrameResult redecoded) =>
+        current.Analysis.DecodedPackets.Select(p => (p.ProtocolName, p.Hex, p.RepeatCount))
+            .SequenceEqual(redecoded.Analysis.DecodedPackets.Select(p => (p.ProtocolName, p.Hex, p.RepeatCount)));
+
+    // Everything except the field layout affects whether the decoder matches a capture.
+    private static string BuildDraftDecodeKey(ProtocolSignature sig) =>
+        System.Text.Json.JsonSerializer.Serialize(sig with { Fields = Array.Empty<PacketFieldDefinition>() });
 
     /// <summary>
     /// Applies a candidate protocol signature from Protocol Studio as a live draft preview.
@@ -1257,6 +1308,16 @@ public class PacketAnalyzerService
         {
             _isApplyingDraftPreview = true;
             _activeDraftSignature = draftSig;
+
+            // Field edits only re-dissect; timing/framing/checksum edits must re-run the slicer decoder so the draft can match
+            string decodeKey = BuildDraftDecodeKey(draftSig);
+            _topProcessor.DraftSignatureOverride = draftSig;
+            _bottomProcessor.DraftSignatureOverride = draftSig;
+            if (decodeKey != _draftDecodeKey)
+            {
+                _draftDecodeKey = decodeKey;
+                RedecodeSlicerBuffers();
+            }
 
             var packetToDissect = ActiveTopPacket ?? ActiveBottomPacket;
             if (packetToDissect == null && !string.IsNullOrEmpty(binaryOverride))
@@ -1319,6 +1380,12 @@ public class PacketAnalyzerService
         IsBottomSlicerDraftPreview = false;
         IsDraftPreviewActive = false;
         _activeDraftSignature = null;
+
+        _topProcessor.DraftSignatureOverride = null;
+        _bottomProcessor.DraftSignatureOverride = null;
+        _draftDecodeKey = null;
+        if (RedecodeSlicerBuffers())
+            RefreshDissection();
 
         if (ShowSlicerB && BottomFrame != null && ReferenceEquals(BottomFrame, _editSynthesizedBottomFrame))
         {

@@ -123,6 +123,13 @@ namespace RadioSignal.Dsp
         private readonly FmDemodulator _fmDemodulator = new();
         private readonly ProtocolDecoderEngine _decoder = new();
 
+        /// <summary>Draft signature decoded in place of its saved namesake (Protocol Studio live preview).</summary>
+        public ProtocolSignature? DraftSignatureOverride
+        {
+            get => _decoder.DraftSignatureOverride;
+            set => _decoder.DraftSignatureOverride = value;
+        }
+
         public void ResetPeakHold()
         {
             _widebandFft.ResetPeakHold();

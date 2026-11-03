@@ -1669,7 +1669,8 @@ else
 
     private async Task HandleStudioProtocolSaved(ProtocolSignature sig)
     {
-        Analyzer.RefreshDissection();
+        // The saved signature is now registered with the decoder, so re-decode the captures rather than just re-dissect
+        Analyzer.RedecodeSlicers();
         await Analyzer.LoadAvailableSignalsAsync();
         if (OnSynthesizedToBottom.HasDelegate)
         {

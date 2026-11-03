@@ -412,4 +412,35 @@ public class IrPulseDistanceTests
                 System.IO.Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void DraftSignatureOverride_DecodesWithDraftTimingsInPlaceOfSavedVersion()
+    {
+        const string necPayload = "00100000110111110001000011101111"; // NEC LG power 0x20DF10EF
+        var saved = Samsung32Repeater("IrTest-NecDraft"); // 4.5 ms header copied from Samsung32
+        var draft = saved with { HeaderMarkUs = 9000 };
+        var timings = PacketDissectorEngine.SynthesizeTimingsForSignature(draft, necPayload, repeats: 2);
+        var pulses = ProtocolRepository.ConvertTimingsToPulseSymbols(timings);
+
+        try
+        {
+            ProtocolDecoderEngine.RegisterSignature(saved);
+
+            var savedDecode = new ProtocolDecoderEngine().Analyze(pulses);
+            Assert.DoesNotContain(savedDecode.DecodedPackets, p => p.ProtocolName == "IrTest-NecDraft");
+
+            var engine = new ProtocolDecoderEngine { DraftSignatureOverride = draft };
+            var pkt = engine.Analyze(pulses).DecodedPackets.FirstOrDefault(p => p.ProtocolName == "IrTest-NecDraft");
+            Assert.NotNull(pkt);
+            Assert.Equal("0x20DF10EF", pkt!.Hex);
+            Assert.Equal(2, pkt.RepeatCount);
+
+            // The draft only applies to the engine it was set on; the registered signature is unchanged
+            Assert.Equal(4500, ProtocolDecoderEngine.FindSignature("IrTest-NecDraft")!.HeaderMarkUs);
+        }
+        finally
+        {
+            ProtocolDecoderEngine.RemoveSignature("IrTest-NecDraft");
+        }
+    }
 }

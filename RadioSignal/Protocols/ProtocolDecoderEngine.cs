@@ -890,6 +890,38 @@ namespace RadioSignal.Protocols
         };
 
         /// <summary>
+        /// Unsaved draft signature (e.g. a Protocol Studio live preview) this engine instance decodes with,
+        /// in place of the registered signature of the same name.
+        /// </summary>
+        public ProtocolSignature? DraftSignatureOverride { get; set; }
+
+        private IReadOnlyList<ProtocolSignature> GetActiveSignatures()
+        {
+            var known = KnownSignatures;
+            var draft = DraftSignatureOverride;
+            if (draft == null)
+                return known;
+
+            var active = new List<ProtocolSignature>(known.Count + 1);
+            bool replaced = false;
+            foreach (var sig in known)
+            {
+                if (!replaced && string.Equals(sig.Name, draft.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    active.Add(draft);
+                    replaced = true;
+                }
+                else
+                {
+                    active.Add(sig);
+                }
+            }
+            if (!replaced)
+                active.Add(draft);
+            return active;
+        }
+
+        /// <summary>
         /// Analyzes a sliced pulse stream using Known Signature Matching, Universal PWM Histogram Clustering,
         /// Manchester Bi-Phase Decoding, and FSK/NRZ Preamble+Sync Packet Decoding.
         /// </summary>
@@ -908,7 +940,7 @@ namespace RadioSignal.Protocols
 
             // 2. Try matching against all Known Signatures first (validates bit period, duty ratio, and sync boundaries!)
             var signatureCandidates = new List<DecodedPacket>();
-            foreach (var sig in KnownSignatures)
+            foreach (var sig in GetActiveSignatures())
             {
                 if (sig.ValidBitLengths.Length > 0 && pulses.Length < sig.ValidBitLengths.Min() * 2)
                     continue;
