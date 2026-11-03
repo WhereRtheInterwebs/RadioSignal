@@ -344,7 +344,7 @@ public class PacketAnalyzerService
             Title = "AcuRite 606TX (22.4°C, Ch A, Batt OK)",
             SourceFileName = "AcuRite 606TX (22.4°C)",
             ProtocolName = "AcuRite 606TX",
-            PayloadCode = 0x3E82D4UL,
+            PayloadCode = 0x3E82D443UL,
             TimingsUs = acuriteWarm,
             IsFsk = false,
             FileFormat = "proto",
@@ -358,7 +358,7 @@ public class PacketAnalyzerService
             Title = "AcuRite 606TX (18.5°C, Ch B, Batt LOW)",
             SourceFileName = "AcuRite 606TX (18.5°C LowBatt)",
             ProtocolName = "AcuRite 606TX",
-            PayloadCode = 0x3E12ADUL,
+            PayloadCode = 0x3E12ADCAUL,
             TimingsUs = acuriteLowBatt,
             IsFsk = false,
             FileFormat = "proto",
@@ -561,8 +561,8 @@ public class PacketAnalyzerService
     public async Task<string> LaunchBitHunterDemoAsync()
     {
         var cold = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
-        var warm = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D4UL);
-        var lowBatt = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E12ADUL);
+        var warm = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D443UL);
+        var lowBatt = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E12ADCAUL);
 
         int added = 0;
         if (cold != null && !IsSignalActiveInBitHunter(cold)) { await AddSignalToBitHunterAsync(cold); added++; }
