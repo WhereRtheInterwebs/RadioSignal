@@ -262,38 +262,9 @@ else
                                                 </div>
 
                                                 <div class="pa-card-edit-control" @onclick:stopPropagation="true">
-                                                    @if (field.IsChecksumField)
-                                                    {
-                                                        <span class="badge bg-secondary" style="font-size: 0.65rem;" title="Automatically recalculated during synthesis">Auto-CRC</span>
-                                                    }
-                                                    else if (field.Definition.FieldType == PacketFieldType.Boolean)
-                                                    {
-                                                        <select class="dso-select-box" style="height: 24px; font-size: 0.72rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
-                                                            <option value="1">@field.Definition.TrueLabel (1)</option>
-                                                            <option value="0">@field.Definition.FalseLabel (0)</option>
-                                                        </select>
-                                                    }
-                                                    else if (field.Definition.FieldType == PacketFieldType.Enum && field.Definition.EnumMap is { Count: > 0 })
-                                                    {
-                                                        <select class="dso-select-box" style="height: 24px; font-size: 0.72rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
-                                                            @foreach (var kvp in field.Definition.EnumMap)
-                                                            {
-                                                                <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
-                                                            }
-                                                        </select>
-                                                    }
-                                                    else
-                                                    {
-                                                        <div class="dso-input-box" style="height: 24px;">
-                                                            <input type="text" class="dso-bare-input font-monospace"
-                                                                   value="@GetEditValue(field)"
-                                                                   @onchange="e => SetEditValue(field.Name, e.Value?.ToString())" />
-                                                            @if (!string.IsNullOrEmpty(field.Definition.Unit))
-                                                            {
-                                                                <span class="dso-unit-tag">@field.Definition.Unit</span>
-                                                            }
-                                                        </div>
-                                                    }
+                                                    <PacketFieldInput Field="field" Compact="true"
+                                                                      Value="@GetEditValue(field)"
+                                                                      ValueChanged="v => SetEditValue(field.Name, v)" />
                                                 </div>
                                             </div>
                                         </div>
@@ -349,38 +320,9 @@ else
                                                     @field.RawHex
                                                 </td>
                                                 <td @onclick:stopPropagation="true">
-                                                    @if (field.IsChecksumField)
-                                                    {
-                                                        <span class="badge bg-secondary" style="font-size: 0.68rem;" title="Automatically recalculated during synthesis">Auto-CRC</span>
-                                                    }
-                                                    else if (field.Definition.FieldType == PacketFieldType.Boolean)
-                                                    {
-                                                        <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
-                                                            <option value="1">@field.Definition.TrueLabel (1)</option>
-                                                            <option value="0">@field.Definition.FalseLabel (0)</option>
-                                                        </select>
-                                                    }
-                                                    else if (field.Definition.FieldType == PacketFieldType.Enum && field.Definition.EnumMap is { Count: > 0 })
-                                                    {
-                                                        <select class="dso-select-box" style="height: 26px; font-size: 0.75rem;" value="@GetEditValue(field)" @onchange="e => SetEditValue(field.Name, e.Value?.ToString())">
-                                                            @foreach (var kvp in field.Definition.EnumMap)
-                                                            {
-                                                                <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
-                                                            }
-                                                        </select>
-                                                    }
-                                                    else
-                                                    {
-                                                        <div class="dso-input-box" style="height: 26px;">
-                                                            <input type="text" class="dso-bare-input"
-                                                                   value="@GetEditValue(field)"
-                                                                   @onchange="e => SetEditValue(field.Name, e.Value?.ToString())" />
-                                                            @if (!string.IsNullOrEmpty(field.Definition.Unit))
-                                                            {
-                                                                <span class="dso-unit-tag">@field.Definition.Unit</span>
-                                                            }
-                                                        </div>
-                                                    }
+                                                    <PacketFieldInput Field="field"
+                                                                      Value="@GetEditValue(field)"
+                                                                      ValueChanged="v => SetEditValue(field.Name, v)" />
                                                 </td>
                                             </tr>
                                         }

@@ -5,6 +5,8 @@
 @using RadioSignal.Capture
 @using RadioSignal.Dsp
 @using RadioSignal.Models
+@using RadioSignal.Protocols
+@using RadioSignalUI.Components.PacketAnalyzer
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject RadioPipeline Radio
@@ -259,41 +261,109 @@
                                 @onclick='() => SetCodeFormat("BIN")'>
                             BIN
                         </button>
+                        <button type="button"
+                                class="btn btn-sm @(_codeFormat == "FIELDS" ? "btn-info" : "btn-outline-secondary") py-0 px-2"
+                                style="font-size: 0.68rem;"
+                                disabled="@(!CanEditFields)"
+                                title="@(CanEditFields ? $"Build the {_activeSignature!.Name} payload field by field (checksum recalculated automatically)" : "This protocol has no field layout yet. Define one in Packet Analyzer → Protocol Studio.")"
+                                @onclick='() => SetCodeFormat("FIELDS")'>
+                            FIELDS
+                        </button>
                     </div>
                 </div>
 
-                <div class="row g-2">
-                    <div class="col-8">
-                        <input type="text"
-                               class="form-control form-control-sm tc-gen-code-input font-monospace"
-                               placeholder="@CodePlaceholder"
-                               value="@_codeInput"
-                               @oninput="OnCodeInputChanged" />
-                    </div>
-                    <div class="col-4">
-                        <div class="tc-input-box font-monospace" title="Explicit Bit Length">
-                            <input type="number" min="1" max="128" step="1"
-                                   class="tc-bare-input"
-                                   value="@_bitLength"
-                                   @onchange="OnBitLengthChanged" />
-                            <span class="tc-unit-tag">bits</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Reciprocal Preview: If HEX show Bits, if BIN show HEX -->
-                @if (_codeFormat == "HEX")
+                @if (_codeFormat == "FIELDS" && _dissection != null)
                 {
-                    <div class="tc-bitstring-preview mt-1 font-monospace text-truncate" title="@ActiveBitString">
-                        <span class="text-muted me-1">Bits (@ActiveBitString.Length):</span>
-                        <span class="text-light">@ActiveBitString</span>
+                    <div class="tc-field-list">
+                        @foreach (var field in _dissection.Fields)
+                        {
+                            <div class="tc-field-row" style="--field-color: @field.Definition.ColorHex;" title="@field.Definition.Description">
+                                <div class="tc-field-meta">
+                                    <div class="tc-field-name text-truncate">
+                                        <span class="tc-field-dot"></span>@field.Name
+                                    </div>
+                                    <div class="tc-field-sub font-monospace text-truncate">
+                                        @(field.BitLength == 1 ? $"[{field.StartBit}]" : $"[{field.StartBit}..{field.EndBit}]")
+                                        <span class="tc-field-decoded">@field.FormattedValue</span>
+                                    </div>
+                                </div>
+                                <div class="tc-field-control">
+                                    <PacketFieldInput Field="field" Compact="true"
+                                                      Value="@GetFieldValue(field)"
+                                                      ValueChanged="v => OnFieldValueChanged(field.Name, v)" />
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="tc-bitstring-preview mt-1 font-monospace text-truncate" title="@ActiveHexCode">
+                        <span class="text-muted me-1">HEX (@ActiveBitString.Length bits):</span>
+                        <span class="text-info fw-bold">@ActiveHexCode</span>
                     </div>
                 }
                 else
                 {
-                    <div class="tc-bitstring-preview mt-1 font-monospace text-truncate" title="@ActiveHexCode">
-                        <span class="text-muted me-1">HEX (@ActiveBitString.Length bits):</span>
-                        <span class="text-info fw-bold">@ActiveHexCode</span>
+                    <div class="row g-2">
+                        <div class="col-8">
+                            <input type="text"
+                                   class="form-control form-control-sm tc-gen-code-input font-monospace"
+                                   placeholder="@CodePlaceholder"
+                                   value="@_codeInput"
+                                   @oninput="OnCodeInputChanged" />
+                        </div>
+                        <div class="col-4">
+                            <div class="tc-input-box font-monospace" title="Explicit Bit Length">
+                                <input type="number" min="1" max="128" step="1"
+                                       class="tc-bare-input"
+                                       value="@_bitLength"
+                                       @onchange="OnBitLengthChanged" />
+                                <span class="tc-unit-tag">bits</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Reciprocal Preview: If HEX show Bits, if BIN show HEX -->
+                    @if (_codeFormat == "HEX")
+                    {
+                        <div class="tc-bitstring-preview mt-1 font-monospace text-truncate" title="@ActiveBitString">
+                            <span class="text-muted me-1">Bits (@ActiveBitString.Length):</span>
+                            <span class="text-light">@ActiveBitString</span>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="tc-bitstring-preview mt-1 font-monospace text-truncate" title="@ActiveHexCode">
+                            <span class="text-muted me-1">HEX (@ActiveBitString.Length bits):</span>
+                            <span class="text-info fw-bold">@ActiveHexCode</span>
+                        </div>
+                    }
+                }
+
+                @if (HasChecksumCheck)
+                {
+                    <div class="tc-checksum-line mt-1">
+                        @if (_dissection!.ChecksumValid)
+                        {
+                            <span class="tc-crc-badge tc-crc-ok"
+                                  title="@($"{_dissection.ChecksumAlgorithm} checksum {_dissection.ActualChecksumHex} matches the payload data")">
+                                <i class="bi bi-check-circle-fill me-1"></i>@_dissection.ChecksumAlgorithm @_dissection.ActualChecksumHex
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="tc-crc-badge tc-crc-bad"
+                                  title="@($"The payload carries {_dissection.ActualChecksumHex}, but {_dissection.ChecksumAlgorithm} over its data gives {_dissection.ExpectedChecksumHex}. A real receiver will likely ignore it.")">
+                                <i class="bi bi-x-circle-fill me-1"></i>@_dissection.ChecksumAlgorithm @_dissection.ActualChecksumHex &ne; @_dissection.ExpectedChecksumHex
+                            </span>
+                            @if (CanFixChecksum)
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-warning py-0 px-2 tc-crc-fix-btn"
+                                        @onclick="FixChecksum"
+                                        title="@($"Rewrite the checksum field to {_dissection.ExpectedChecksumHex}")">
+                                    <i class="bi bi-wrench me-1"></i>Fix
+                                </button>
+                            }
+                        }
                     </div>
                 }
             </div>
@@ -483,11 +553,25 @@
     private int _pilotMarkUs = 0;
     private int _pilotSpaceUs = 0;
 
-    // Data payload
+    // Data payload ("HEX" / "BIN" / "FIELDS"; FIELDS keeps _codeInput as hex)
     private string _codeFormat = "HEX";
     private string _codeInput = "0xCC24C1";
     private int _bitLength = 24;
     private string _customFileName = string.Empty;
+
+    // Protocol signature behind the selected preset, and the current payload dissected against it
+    private ProtocolSignature? _activeSignature;
+    private DissectedPacketResult? _dissection;
+    private readonly Dictionary<string, string> _fieldValues = new();
+
+    private bool CanEditFields => SignalGeneratorHelper.HasFieldSchema(_activeSignature);
+
+    private bool HasChecksumCheck =>
+        _dissection is { HasChecksum: true } && !string.IsNullOrEmpty(_dissection.ExpectedChecksumHex);
+
+    // Packing at a length the signature rejects would reset the payload, so only offer Fix at a valid length.
+    private bool CanFixChecksum =>
+        _activeSignature != null && _activeSignature.ValidBitLengths.Contains(ActiveBitString.Length);
 
     private string EffectiveSaveFileName
     {
@@ -542,7 +626,7 @@
     // Saved IR / PPM protocols carry no RF settings, so their modulation is chosen here like a Custom signal.
     private bool CanEditModulation =>
         _selectedPresetId == "Custom" ||
-        (SignalGeneratorHelper.FindPreset(_selectedPresetId)?.UsesSignatureSynthesis ?? false);
+        (SignalGeneratorHelper.FindPreset(_selectedPresetId)?.HasNoRfDefaults ?? false);
 
     private string CodePlaceholder =>
         SignalGeneratorHelper.GetGeneratorPlaceholder(_selectedPresetId);
@@ -560,35 +644,55 @@
     private string ActiveBitString =>
         SignalGeneratorHelper.ConvertToBitString(_codeInput, _codeFormat, _bitLength);
 
-    private string ActiveHexCode
+    private string ActiveHexCode => SignalGeneratorHelper.BinaryToHex(ActiveBitString);
+
+    private void RefreshSignature()
     {
-        get
+        _activeSignature = SignalGeneratorHelper.FindSignatureForPreset(_selectedPresetId);
+        if (_codeFormat == "FIELDS" && !CanEditFields)
+            _codeFormat = "HEX";
+    }
+
+    /// <summary>Re-dissects the payload; field values are reloaded from it so they always show what is actually encoded.</summary>
+    private void RefreshDissection()
+    {
+        _fieldValues.Clear();
+        string bits = ActiveBitString;
+        _dissection = _activeSignature != null && bits.Length > 0
+            ? SignalGeneratorHelper.DissectBits(_activeSignature, bits)
+            : null;
+
+        if (_dissection == null) return;
+        foreach (var f in _dissection.Fields)
         {
-            string bits = ActiveBitString;
-            if (string.IsNullOrEmpty(bits)) return "0x0";
-            try
-            {
-                ulong val = Convert.ToUInt64(bits, 2);
-                int hexNibbles = Math.Max(1, (int)Math.Ceiling(bits.Length / 4.0));
-                return "0x" + val.ToString($"X{hexNibbles}");
-            }
-            catch
-            {
-                var sb = new StringBuilder("0x");
-                int rem = bits.Length % 4;
-                int offset = 0;
-                if (rem > 0)
-                {
-                    sb.Append(Convert.ToByte(bits[..rem], 2).ToString("X"));
-                    offset = rem;
-                }
-                for (int i = offset; i < bits.Length; i += 4)
-                {
-                    sb.Append(Convert.ToByte(bits.Substring(i, 4), 2).ToString("X"));
-                }
-                return sb.ToString();
-            }
+            if (!f.IsChecksumField)
+                _fieldValues[f.Name] = f.EditableValue;
         }
+    }
+
+    private string GetFieldValue(DissectedFieldValue field) =>
+        _fieldValues.TryGetValue(field.Name, out var v) ? v : field.EditableValue;
+
+    private void OnFieldValueChanged(string fieldName, string value)
+    {
+        if (_activeSignature == null) return;
+        _fieldValues[fieldName] = value;
+        ApplyPackedBits(SignalGeneratorHelper.PackFields(_activeSignature, _fieldValues, ActiveBitString));
+    }
+
+    private void FixChecksum()
+    {
+        if (_activeSignature == null || !CanFixChecksum) return;
+        ApplyPackedBits(SignalGeneratorHelper.PackFields(_activeSignature, new Dictionary<string, string>(), ActiveBitString));
+        ToastService.Show($"Checksum rewritten to {_dissection?.ActualChecksumHex}.");
+    }
+
+    private void ApplyPackedBits(string bits)
+    {
+        _bitLength = bits.Length;
+        _codeInput = _codeFormat == "BIN" ? bits : SignalGeneratorHelper.BinaryToHex(bits);
+        RefreshDissection();
+        RefreshPreviewIfOpen();
     }
 
     protected override void OnInitialized()
@@ -610,6 +714,8 @@
             _bitLength = initPreset.DefaultBitLength;
             _codeInput = initPreset.DefaultCodeHex;
         }
+        RefreshSignature();
+        RefreshDissection();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -683,6 +789,7 @@
     private void OnCodeInputChanged(ChangeEventArgs e)
     {
         _codeInput = e.Value?.ToString() ?? string.Empty;
+        RefreshDissection();
         RefreshPreviewIfOpen();
     }
 
@@ -691,6 +798,7 @@
         if (int.TryParse(e.Value?.ToString(), out var bl) && bl > 0)
         {
             _bitLength = bl;
+            RefreshDissection();
             RefreshPreviewIfOpen();
         }
     }
@@ -698,16 +806,20 @@
     private void SetCodeFormat(string format)
     {
         if (_codeFormat == format) return;
+        if (format == "FIELDS" && !CanEditFields) return;
 
-        if (format == "BIN")
-        {
-            _codeInput = ActiveBitString;
-        }
-        else if (format == "HEX")
-        {
-            _codeInput = ActiveHexCode;
-        }
+        // HEX and FIELDS both keep the payload as hex
+        _codeInput = format == "BIN" ? ActiveBitString : ActiveHexCode;
         _codeFormat = format;
+
+        // The field schema only lines up with a payload length the protocol accepts
+        if (format == "FIELDS" && _activeSignature!.ValidBitLengths.Length > 0 &&
+            !_activeSignature.ValidBitLengths.Contains(_bitLength))
+        {
+            _bitLength = _activeSignature.ValidBitLengths[0];
+        }
+
+        RefreshDissection();
         RefreshPreviewIfOpen();
     }
 
@@ -719,7 +831,7 @@
         var preset = SignalGeneratorHelper.FindPreset(presetId);
         if (preset != null && preset.Id != "Custom")
         {
-            if (!preset.UsesSignatureSynthesis)
+            if (!preset.HasNoRfDefaults)
             {
                 // Signature-synthesized presets keep the current frequency / modulation (the signature has no RF defaults)
                 _frequencyMHz = preset.DefaultFrequencyMHz;
@@ -738,8 +850,12 @@
             _pilotSpaceUs = preset.PilotSpaceUs;
             _bitLength = preset.DefaultBitLength;
             _codeInput = preset.DefaultCodeHex;
-            _codeFormat = "HEX";
+            if (_codeFormat == "BIN")
+                _codeFormat = "HEX";
         }
+        // FIELDS mode carries over when the new protocol has a field layout too
+        RefreshSignature();
+        RefreshDissection();
         RefreshPreviewIfOpen();
     }
 
@@ -792,7 +908,7 @@
         }
         else
         {
-            var prep = SignalGeneratorHelper.PrepareSignal(_selectedPresetId, _codeInput);
+            var prep = SignalGeneratorHelper.PrepareSignal(_selectedPresetId, ActiveHexCode, _bitLength);
             return prep.Timings;
         }
     }
@@ -1106,6 +1222,8 @@
         _codeFormat = !string.IsNullOrEmpty(opts.CodeFormat) ? opts.CodeFormat : "HEX";
         _codeInput = opts.CodeInput;
         _bitLength = opts.BitLength > 0 ? opts.BitLength : 24;
+        RefreshSignature();
+        RefreshDissection();
 
         _customFileName = !string.IsNullOrWhiteSpace(opts.CustomFileName)
             ? opts.CustomFileName

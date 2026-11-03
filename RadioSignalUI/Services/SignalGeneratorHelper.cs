@@ -90,7 +90,8 @@ public static class SignalGeneratorHelper
         string Category = "General",
         bool IsLowFirst = false,
         bool InvertFsk = false,
-        bool UsesSignatureSynthesis = false
+        bool HasNoRfDefaults = false,
+        string? SignatureName = null
     );
 
     public static IReadOnlyList<SignalTimingPreset> Presets => GetAllPresets();
@@ -125,7 +126,8 @@ public static class SignalGeneratorHelper
                 DefaultBitLength: bits,
                 DefaultCodeHex: bits == 32 ? "0xDEADBEEF" : "0x123456",
                 Category: isIr ? "IR Remotes" : "Sensors & Home Automation",
-                UsesSignatureSynthesis: true);
+                HasNoRfDefaults: true,
+                SignatureName: sig.Name);
         }
         int syncSpaceUs = sig.Name.Contains("CAME", StringComparison.OrdinalIgnoreCase)
             ? 15000
@@ -244,7 +246,8 @@ public static class SignalGeneratorHelper
             PilotMarkUs: pilotMarkUs,
             PilotSpaceUs: pilotSpaceUs,
             Category: category,
-            IsLowFirst: isLowFirst
+            IsLowFirst: isLowFirst,
+            SignatureName: sig.Name
         );
     }
 
@@ -304,7 +307,8 @@ public static class SignalGeneratorHelper
             TrailingGapUs: 8850,
             DefaultBitLength: 32,
             DefaultCodeHex: "0x3E80771D",
-            Category: "Digital FSK & Weather"
+            Category: "Digital FSK & Weather",
+            SignatureName: "AcuRite 606TX"
         ));
 
         // 2. Dynamic Presets from Ingested Signatures
@@ -380,6 +384,16 @@ public static class SignalGeneratorHelper
             if (bitLength.HasValue && pure.Length < bitLength.Value)
                 pure = pure.PadLeft(bitLength.Value, '0');
             return pure;
+        }
+
+        // Hex wider than 64 bits: expand nibble by nibble
+        string digits = trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? trimmed[2..] : trimmed;
+        if (digits.Length > 16 && digits.All(Uri.IsHexDigit))
+        {
+            string wide = string.Concat(digits.Select(c => Convert.ToString(Convert.ToInt32(c.ToString(), 16), 2).PadLeft(4, '0')));
+            int wideLen = bitLength ?? wide.Length;
+            wide = wide.PadLeft(wideLen, '0');
+            return wide.Length > wideLen ? wide[^wideLen..] : wide;
         }
 
         // Hex or integer
@@ -502,14 +516,55 @@ public static class SignalGeneratorHelper
         return timings.ToArray();
     }
 
-    public static (int[] Timings, string Label, ulong Code, bool IsFsk) PrepareSignal(string protocol, string codeInput)
+    /// <summary>The protocol signature (with its dissector field schema) a preset synthesizes from; null for the FSK demos and Custom.</summary>
+    public static ProtocolSignature? FindSignatureForPreset(string presetId)
+    {
+        var preset = FindPreset(presetId);
+        if (preset?.SignatureName == null)
+            return null;
+        var sig = ProtocolDecoderEngine.FindSignature(preset.SignatureName);
+        return sig != null ? ProtocolDecoderEngine.EnsureDefaultDissectorSchema(sig) : null;
+    }
+
+    /// <summary>True when the signature carries an editable field schema that PackAndSynthesize can write.</summary>
+    public static bool HasFieldSchema(ProtocolSignature? sig) => sig?.Fields is { Length: > 0 };
+
+    /// <summary>Dissects a raw payload bitstring against a signature (fields, checksum validity) without a capture.</summary>
+    public static DissectedPacketResult DissectBits(ProtocolSignature sig, string bits) =>
+        PacketDissectorEngine.Dissect(new DecodedPacket
+        {
+            ProtocolName = sig.Name,
+            IsKnownSignature = true,
+            Binary = bits,
+            Hex = BinaryToHex(bits),
+            BitCount = bits.Length
+        }, sig);
+
+    /// <summary>
+    /// Writes edited field values into a payload and recomputes its checksum, using the Packet Dissector's synthesis engine.
+    /// A payload whose length the signature does not accept is packed at the signature's default length.
+    /// </summary>
+    public static string PackFields(ProtocolSignature sig, IReadOnlyDictionary<string, string> fieldValues, string baseBits) =>
+        PacketDissectorEngine.PackAndSynthesize(sig, fieldValues, baseBits).Binary;
+
+    /// <summary>Converts a bitstring of any length into a left-padded 0x-prefixed hex string.</summary>
+    public static string BinaryToHex(string bits)
+    {
+        if (string.IsNullOrEmpty(bits)) return "0x0";
+        string padded = bits.PadLeft((bits.Length + 3) / 4 * 4, '0');
+        var sb = new System.Text.StringBuilder("0x", 2 + padded.Length / 4);
+        for (int i = 0; i < padded.Length; i += 4)
+            sb.Append(Convert.ToByte(padded.Substring(i, 4), 2).ToString("X"));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Synthesizes a preset's code verbatim (no checksum fix-up). Signature-backed presets use the same
+    /// synthesizer as the Packet Dissector; bitLength overrides the preset's default payload length.
+    /// </summary>
+    public static (int[] Timings, string Label, ulong Code, bool IsFsk) PrepareSignal(string protocol, string codeInput, int? bitLength = null)
     {
         // 1. Specialized protocols
-        if (string.Equals(protocol, "Acurite606", StringComparison.OrdinalIgnoreCase))
-        {
-            ulong code = ParseHexOrUlong(codeInput, 0x3E80771DUL);
-            return (GenerateAcurite606RawTimings(code).ToArray(), $"AcuRite 606TX 0x{code:X8}", code, false);
-        }
         if (string.Equals(protocol, "FSK_Manchester", StringComparison.OrdinalIgnoreCase))
         {
             ulong code = ParseHexOrUlong(codeInput, 0xA5C30FUL);
@@ -526,17 +581,19 @@ public static class SignalGeneratorHelper
             return (GenerateCameTimings((int)code).ToArray(), $"2-FSK CAME 0x{code:X3}", code, true);
         }
 
-        // Direct Level1 proven timings for core remotes
-        if (string.Equals(protocol, "CAME", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(protocol, "CAME (12b) [OOK]", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(protocol, "CAME 12bit", StringComparison.OrdinalIgnoreCase))
+        // Direct Level1 proven timings for core remotes (only at their native payload length)
+        if ((bitLength is null or 12) &&
+            (string.Equals(protocol, "CAME", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(protocol, "CAME (12b) [OOK]", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(protocol, "CAME 12bit", StringComparison.OrdinalIgnoreCase)))
         {
             ulong code = ParseHexOrUlong(codeInput, 0xBB8UL);
             return (GenerateCameTimings((int)code).ToArray(), $"CAME 0x{code:X3}", code, false);
         }
-        if (string.Equals(protocol, "Princeton", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(protocol, "Princeton (24b) [OOK]", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(protocol, "Princeton (PT2262)", StringComparison.OrdinalIgnoreCase))
+        if ((bitLength is null or 24) &&
+            (string.Equals(protocol, "Princeton", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(protocol, "Princeton (24b) [OOK]", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(protocol, "Princeton (PT2262)", StringComparison.OrdinalIgnoreCase)))
         {
             ulong code = ParseHexOrUlong(codeInput, 0xCC24C1UL);
             return (GeneratePrincetonTimings((int)code).ToArray(), $"Princeton 0x{code:X6}", code, false);
@@ -546,18 +603,18 @@ public static class SignalGeneratorHelper
         var preset = FindPreset(protocol);
         if (preset != null && preset.Id != "Custom")
         {
-            int bitLength = preset.DefaultBitLength;
-            string bitStr = ConvertToBitString(codeInput, "HEX", bitLength);
+            int bits = bitLength is > 0 ? bitLength.Value : preset.DefaultBitLength;
+            string bitStr = ConvertToBitString(codeInput, "HEX", bits);
             ulong code = 0;
             try { code = Convert.ToUInt64(bitStr, 2); } catch { }
 
-            int hexDigits = Math.Max(1, (bitLength + 3) / 4);
+            int hexDigits = Math.Max(1, (bits + 3) / 4);
             string hexVal = (code > 0 || bitStr.Length <= 64) ? code.ToString($"X{hexDigits}") : codeInput.Replace("0x", "");
             string label = $"{preset.Id} 0x{hexVal}";
 
-            if (preset.UsesSignatureSynthesis && ProtocolDecoderEngine.FindSignature(preset.Id) is { } sig)
+            if (preset.SignatureName != null && ProtocolDecoderEngine.FindSignature(preset.SignatureName) is { } sig)
             {
-                // Same synthesizer as Protocol Studio / Packet Dissector TX (header, gap-coded bits, stop mark, frame-period padding)
+                // Same synthesizer as Protocol Studio / Packet Dissector TX (sync, pilot, stop mark, gap-coded bits)
                 return (PacketDissectorEngine.SynthesizeTimingsForSignature(sig, bitStr, repeats: 1), label, code, preset.IsFsk);
             }
 

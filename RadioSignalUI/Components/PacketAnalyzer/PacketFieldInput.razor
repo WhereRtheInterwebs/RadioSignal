@@ -1,0 +1,48 @@
+@using RadioSignal.Protocols
+
+@* Editor for one dissected protocol field, shared by the Packet Dissector and the Telecommand Signal Generator. *@
+@if (Field.IsChecksumField)
+{
+    <span class="badge bg-secondary" style="font-size: @(Compact ? "0.65rem" : "0.68rem");" title="Automatically recalculated during synthesis">Auto-CRC</span>
+}
+else if (Field.Definition.FieldType == PacketFieldType.Boolean)
+{
+    <select class="dso-select-box" style="@ControlStyle" value="@Value" @onchange="OnChanged">
+        <option value="1">@Field.Definition.TrueLabel (1)</option>
+        <option value="0">@Field.Definition.FalseLabel (0)</option>
+    </select>
+}
+else if (Field.Definition.FieldType == PacketFieldType.Enum && Field.Definition.EnumMap is { Count: > 0 })
+{
+    <select class="dso-select-box" style="@ControlStyle" value="@Value" @onchange="OnChanged">
+        @foreach (var kvp in Field.Definition.EnumMap)
+        {
+            <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
+        }
+    </select>
+}
+else
+{
+    <div class="dso-input-box" style="height: @(Compact ? "24px" : "26px");">
+        <input type="text" class="dso-bare-input font-monospace"
+               value="@Value"
+               @onchange="OnChanged" />
+        @if (!string.IsNullOrEmpty(Field.Definition.Unit))
+        {
+            <span class="dso-unit-tag">@Field.Definition.Unit</span>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public DissectedFieldValue Field { get; set; } = default!;
+    [Parameter] public string Value { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>24px controls for narrow card layouts; 26px otherwise.</summary>
+    [Parameter] public bool Compact { get; set; }
+
+    private string ControlStyle => Compact ? "height: 24px; font-size: 0.72rem;" : "height: 26px; font-size: 0.75rem;";
+
+    private Task OnChanged(ChangeEventArgs e) => ValueChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty);
+}
