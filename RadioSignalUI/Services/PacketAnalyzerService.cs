@@ -230,6 +230,21 @@ public class PacketAnalyzerService
 
     // Signal Library & Ordered Bit Hunter State
     public List<DragTransferPayload> AvailableSignals { get; } = new();
+
+    /// <summary>The .sub file the Dissector's signal came from, or null for presets, synthesized signals and raw I/Q captures.</summary>
+    public string? DissectorSourceSubPath
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(ActiveDissectorSignalId)) return null;
+            var sig = AvailableSignals.FirstOrDefault(s => s.GetSignalId() == ActiveDissectorSignalId);
+            string? path = sig?.FilePath;
+            return !string.IsNullOrEmpty(path) && path.EndsWith(".sub", StringComparison.OrdinalIgnoreCase) && File.Exists(path)
+                ? path
+                : null;
+        }
+    }
+
     public List<DecodedPacket> BitHunterPackets { get; } = new();
     public bool ShowBitHunter => BitHunterPackets.Count > 0;
 

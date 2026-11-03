@@ -21,6 +21,8 @@
 <NavigationLock ConfirmExternalNavigation="@StudioState.IsDirty"
                 OnBeforeInternalNavigation="HandleBeforeInternalNavigation" />
 
+<DsoToast />
+
 <div class="pa-workbench">
     <!-- Top Command & Telemetry Bar -->
     <div class="pa-topbar">
@@ -271,6 +273,11 @@
         {
             _lastLoadedFilePath = FilePath;
             _lastLoadedStartMs = StartMs;
+
+            // A Dissector save loads the saved file itself before pointing the URL at it
+            if (StartMs == null && string.Equals(PaService.ActiveSlicerASignalId, Path.GetFullPath(safePath).ToLowerInvariant(), StringComparison.Ordinal))
+                return;
+
             PaService.ShowSlicerA = true;
             PaService.IsSlicerACollapsed = false;
             string msg = await PaService.LoadCaptureFileAsync(safePath, intoBottomSlicer: false, StartMs);
@@ -523,7 +530,10 @@
 
     private async Task HandleBeforeInternalNavigation(LocationChangingContext context)
     {
-        if (StudioState.IsDirty)
+        // Switching files within the Packet Analyzer (e.g. after a Dissector save) keeps the Studio draft
+        bool staysOnPage = Uri.TryCreate(context.TargetLocation, UriKind.Absolute, out var target) &&
+                           target.AbsolutePath.TrimEnd('/').Equals("/packet-analyzer", StringComparison.OrdinalIgnoreCase);
+        if (StudioState.IsDirty && !staysOnPage)
         {
             bool proceed = await JS.InvokeAsync<bool>("confirm", "You have unsaved changes in Protocol Studio. Are you sure you want to navigate away and discard changes?");
             if (!proceed)

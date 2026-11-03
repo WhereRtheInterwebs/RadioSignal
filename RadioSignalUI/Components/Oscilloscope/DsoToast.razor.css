@@ -54,6 +54,25 @@
     word-break: break-word;
 }
 
+.dso-toast-action {
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid rgba(56, 189, 248, 0.5);
+    color: #38bdf8;
+    cursor: pointer;
+    padding: 0.2rem 0.6rem;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.2;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+}
+
+.dso-toast-action:hover {
+    background: rgba(56, 189, 248, 0.28);
+    color: #f1f5f9;
+}
+
 .dso-toast-close {
     background: transparent;
     border: none;

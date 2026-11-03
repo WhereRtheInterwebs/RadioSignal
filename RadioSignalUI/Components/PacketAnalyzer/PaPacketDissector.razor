@@ -11,6 +11,7 @@
 @inject ProtocolStudioState StudioState
 @inject ProtocolRepository Repo
 @inject IJSRuntime JS
+@inject NavigationManager Navigation
 @implements IDisposable
 
 @if (!IsDockedRight && IsCollapsed)
@@ -452,11 +453,20 @@ else
                                                 </div>
                                             </div>
 
+                                            <span class="d-inline-flex" title="@SaveTooltip">
+                                                <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 d-flex align-items-center justify-content-center"
+                                                        style="font-size: 0.74rem; height: 26px;"
+                                                        disabled="@(Analyzer.DissectorSourceSubPath == null)"
+                                                        @onclick="() => SaveSynthesizedAsync(overwrite: true)">
+                                                    <i class="bi bi-floppy"></i>
+                                                </button>
+                                            </span>
+
                                             <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 d-flex align-items-center justify-content-center"
                                                     style="font-size: 0.74rem; height: 26px;"
-                                                    @onclick="SaveSynthesizedSubAsync"
-                                                    title="Save synthesized signal as a Flipper .sub file at @_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz">
-                                                <i class="bi bi-save"></i>
+                                                    @onclick="() => SaveSynthesizedAsync(overwrite: false)"
+                                                    title="@SaveAsTooltip">
+                                                <span class="pa-save-as-icon"><i class="bi bi-floppy"></i><i class="bi bi-pencil-fill pa-save-as-pencil"></i></span>
                                             </button>
 
                                             <button type="button" class="btn btn-sm btn-outline-warning py-0 px-3 flex-grow-1 d-flex align-items-center justify-content-center gap-1 pa-tx-btn"
@@ -540,12 +550,20 @@ else
                                             <!-- TX Output: HackRF / Loopback (click to toggle or connect) | .cs8 recording -->
                                             <TxOutputSelector CssClass="ms-1" />
 
-                                            <!-- Save as .sub (uses the Freq and Repeats above) -->
+                                            <!-- Save over the source .sub / Save as a new .sub (both use the Freq and Repeats above) -->
+                                            <span class="d-inline-flex ms-1" title="@SaveTooltip">
+                                                <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 d-flex align-items-center"
+                                                        style="font-size: 0.74rem; height: 28px;"
+                                                        disabled="@(Analyzer.DissectorSourceSubPath == null)"
+                                                        @onclick="() => SaveSynthesizedAsync(overwrite: true)">
+                                                    <i class="bi bi-floppy"></i>
+                                                </button>
+                                            </span>
                                             <button type="button" class="btn btn-sm btn-outline-info py-0 px-2 ms-1 d-flex align-items-center"
                                                     style="font-size: 0.74rem; height: 28px;"
-                                                    @onclick="SaveSynthesizedSubAsync"
-                                                    title="Save synthesized signal as a Flipper .sub file at @_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz">
-                                                <i class="bi bi-save"></i>
+                                                    @onclick="() => SaveSynthesizedAsync(overwrite: false)"
+                                                    title="@SaveAsTooltip">
+                                                <span class="pa-save-as-icon"><i class="bi bi-floppy"></i><i class="bi bi-pencil-fill pa-save-as-pencil"></i></span>
                                             </button>
 
                                             <!-- Transmit Button -->
@@ -1611,6 +1629,20 @@ else
     .pa-tx-btn {
         transition: all 0.15s ease;
     }
+
+    /* Save As: floppy with a small pencil on its lower-right corner */
+    .pa-save-as-icon {
+        position: relative;
+        display: inline-flex;
+    }
+
+    .pa-save-as-pencil {
+        position: absolute;
+        right: -0.4em;
+        bottom: -0.3em;
+        font-size: 0.62em;
+        filter: drop-shadow(0 0 1px #0f172a) drop-shadow(0 0 1px #0f172a);
+    }
 </style>
 
 @code {
@@ -1879,10 +1911,28 @@ else
         }
     }
 
-    private async Task SaveSynthesizedSubAsync()
+    private string SaveTooltip => Analyzer.DissectorSourceSubPath is { } path
+        ? $"Overwrite {Path.GetFileName(path)} with the synthesized signal at {_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)} MHz, ×{_txBurstRepeats} (previous version kept for Undo)"
+        : "Save is only available when the signal was loaded from a .sub file. Use Save As to create a new file.";
+
+    private string SaveAsTooltip =>
+        $"Save synthesized signal as a new Flipper .sub file at {_txFrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)} MHz, ×{_txBurstRepeats}";
+
+    /// <summary>
+    /// Writes the synthesized signal to a .sub file, either over the Dissector's source file or as a new one,
+    /// then loads the saved file so the page shows what is on disk.
+    /// </summary>
+    private async Task SaveSynthesizedAsync(bool overwrite)
     {
         try
         {
+            string? targetPath = overwrite ? Analyzer.DissectorSourceSubPath : null;
+            if (overwrite && targetPath == null)
+            {
+                ToastService.Show("Save needs a signal loaded from a .sub file. Use Save As instead.");
+                return;
+            }
+
             var (sig, _, hex, timings, isFsk, fskDev) = Analyzer.BuildSynthesizedPacket();
             if (timings == null || timings.Length == 0)
             {
@@ -1893,14 +1943,26 @@ else
             double freq = _txFrequencyMHz > 0
                 ? _txFrequencyMHz
                 : (Packet?.CaptureCenterFrequencyMHz > 0 ? Packet.CaptureCenterFrequencyMHz : 433.92);
+            int repeats = Math.Clamp(_txBurstRepeats, 1, 100);
 
-            string path = CaptureManager.ExportFlipperSubFileFromAlternating(
-                timings,
-                freq,
-                repeats: Math.Clamp(_txBurstRepeats, 1, 100),
-                customName: $"{sig.Name.Replace(' ', '_')}_{hex}",
-                isFsk: isFsk,
-                fskDeviationKHz: fskDev);
+            string path;
+            if (targetPath != null)
+            {
+                path = CaptureManager.OverwriteFlipperSubFromAlternating(targetPath, timings, freq, repeats, isFsk, fskDev);
+            }
+            else
+            {
+                // Never reuse an existing name: pick the next free _v2, _v3...
+                string newPath = CaptureManager.GetNextVersionedFilePath(string.Empty, $"{sig.Name.Replace(' ', '_')}_{hex}.sub");
+                path = CaptureManager.ExportFlipperSubFileFromAlternating(
+                    timings,
+                    freq,
+                    repeats: repeats,
+                    customName: Path.GetFileName(newPath),
+                    directory: Path.GetDirectoryName(newPath),
+                    isFsk: isFsk,
+                    fskDeviationKHz: fskDev);
+            }
 
             if (string.IsNullOrEmpty(path))
             {
@@ -1908,13 +1970,45 @@ else
                 return;
             }
 
-            await Analyzer.LoadAvailableSignalsAsync();
-            ToastService.Show($"Saved {Path.GetFileName(path)} ({freq:F3} MHz, {(isFsk ? "FSK" : "OOK")}).");
+            await OpenSavedFileAsync(path);
+
+            string summary = $"{Path.GetFileName(path)} ({freq:F3} MHz, ×{repeats}, {(isFsk ? "FSK" : "OOK")})";
+            if (targetPath != null)
+            {
+                ToastService.Show($"Overwrote {summary}.", new ToastAction("Undo", () => UndoOverwriteAsync(path)));
+            }
+            else
+            {
+                ToastService.Show($"Saved {summary}.");
+            }
         }
         catch (Exception ex)
         {
             ToastService.Show($"Save error: {ex.Message}");
         }
+    }
+
+    private async Task UndoOverwriteAsync(string path)
+    {
+        if (!CaptureManager.TryUndoLastOverwrite(path, out string error))
+        {
+            ToastService.Show($"Undo failed: {error}");
+            return;
+        }
+
+        await OpenSavedFileAsync(path);
+        ToastService.Show($"Restored previous version of {Path.GetFileName(path)}.", new ToastAction("Redo", () => UndoOverwriteAsync(path)));
+    }
+
+    /// <summary>
+    /// Loads a just-written file into Slicer A and the Dissector, and points the page URL at it.
+    /// Loading here covers overwrites, where the URL does not change and so would not trigger a reload.
+    /// </summary>
+    private async Task OpenSavedFileAsync(string path)
+    {
+        await Analyzer.LoadAvailableSignalsAsync();
+        await Analyzer.LoadCaptureFileAsync(path, intoBottomSlicer: false);
+        Navigation.NavigateTo($"/packet-analyzer?file={Uri.EscapeDataString(Path.GetFileName(path))}", replace: true);
     }
 
     public void Dispose()

@@ -11,14 +11,20 @@
                 <span class="dso-toast-icon">&#x2139;</span>
                 <span class="dso-toast-message">@_toastMessage</span>
             </div>
+            @if (_toastAction != null)
+            {
+                <button type="button" class="dso-toast-action" @onclick="RunActionAsync">@_toastAction.Label</button>
+            }
             <button type="button" class="dso-toast-close" @onclick="DismissToast" aria-label="Close" title="Dismiss notification">&#10005;</button>
-            <div class="dso-toast-progress"></div>
+            <div class="dso-toast-progress" style="animation-duration: @(_toastDurationMs)ms;"></div>
         </div>
     }
 </div>
 
 @code {
     private string _toastMessage = string.Empty;
+    private ToastAction? _toastAction;
+    private int _toastDurationMs = 4000;
     private int _toastId = 0;
     private CancellationTokenSource? _toastCts;
     private readonly object _toastLock = new();
@@ -29,7 +35,7 @@
         ToastService.OnDismiss += HandleDismiss;
     }
 
-    private void HandleShow(string message, int durationMs)
+    private void HandleShow(string message, int durationMs, ToastAction? action)
     {
         lock (_toastLock)
         {
@@ -38,6 +44,8 @@
             _toastCts = null;
 
             _toastMessage = message ?? string.Empty;
+            _toastAction = action;
+            _toastDurationMs = durationMs;
             if (string.IsNullOrWhiteSpace(_toastMessage))
             {
                 _ = InvokeAsync(StateHasChanged);
@@ -80,6 +88,16 @@
         ToastService.Dismiss();
     }
 
+    private async Task RunActionAsync()
+    {
+        var action = _toastAction;
+        ToastService.Dismiss();
+        if (action != null)
+        {
+            await action.Callback();
+        }
+    }
+
     private void HandleDismiss()
     {
         lock (_toastLock)
@@ -88,6 +106,7 @@
             _toastCts?.Dispose();
             _toastCts = null;
             _toastMessage = string.Empty;
+            _toastAction = null;
         }
         _ = InvokeAsync(StateHasChanged);
     }

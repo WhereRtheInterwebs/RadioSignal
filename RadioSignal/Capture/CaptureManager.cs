@@ -163,26 +163,13 @@ namespace RadioSignal.Capture
 
         public static bool DeleteCapture(string filePath)
         {
-            bool deleted = false;
-            if (File.Exists(filePath))
-            {
-                try { File.Delete(filePath); deleted = true; } catch { }
-            }
-            string metaPath = filePath + ".json";
-            if (File.Exists(metaPath))
-            {
-                try { File.Delete(metaPath); } catch { }
-            }
-            string altMeta = Path.ChangeExtension(filePath, ".json");
-            if (!string.Equals(metaPath, altMeta, StringComparison.OrdinalIgnoreCase) && File.Exists(altMeta))
-            {
-                try { File.Delete(altMeta); } catch { }
-            }
+            bool deleted = DeleteCaptureFiles(filePath);
+            DeleteBackups(filePath);
             return deleted;
         }
 
         /// <summary>
-        /// Renames a capture file (and its .json metadata sidecar) within its current directory.
+        /// Renames a capture file (and its .json metadata sidecar and overwrite backups) within its current directory.
         /// The original extension is preserved if the new name omits one.
         /// </summary>
         public static bool TryRenameCapture(string filePath, string newName, out string newPath, out string error)
@@ -255,6 +242,7 @@ namespace RadioSignal.Capture
                     string altNewMeta = Path.ChangeExtension(target, ".json");
                     try { File.Move(altOldMeta, altNewMeta); } catch { }
                 }
+                try { MoveBackups(filePath, target); } catch { }
 
                 newPath = target;
                 return true;
@@ -1193,22 +1181,7 @@ namespace RadioSignal.Capture
             TcGeneratorMetadata? generatorOptions = null,
             string? description = null)
         {
-            var signedTimings = new List<int>(alternatingTimingsUs.Count * repeats);
-            for (int r = 0; r < Math.Max(1, repeats); r++)
-            {
-                bool isOn = false;
-                for (int i = 0; i < alternatingTimingsUs.Count; i++)
-                {
-                    int dur = alternatingTimingsUs[i];
-                    if (dur > 0)
-                    {
-                        bool effectiveOn = isOn ^ (isFsk && invertFsk);
-                        signedTimings.Add(effectiveOn ? dur : -dur);
-                    }
-                    isOn = !isOn;
-                }
-            }
-
+            var signedTimings = BuildSignedSubTimings(alternatingTimingsUs, repeats, isFsk, invertFsk);
             string subPath = WriteFlipperSubFile(signedTimings, frequencyMHz, customName, directory, isFsk, fskDeviationKHz);
             if (generatorOptions != null)
             {
@@ -1266,6 +1239,211 @@ namespace RadioSignal.Capture
 
             File.WriteAllText(subPath, sb.ToString());
             return subPath;
+        }
+
+        private static List<int> BuildSignedSubTimings(IReadOnlyList<int> alternatingTimingsUs, int repeats, bool isFsk, bool invertFsk)
+        {
+            var signedTimings = new List<int>(alternatingTimingsUs.Count * Math.Max(1, repeats));
+            for (int r = 0; r < Math.Max(1, repeats); r++)
+            {
+                bool isOn = false;
+                for (int i = 0; i < alternatingTimingsUs.Count; i++)
+                {
+                    int dur = alternatingTimingsUs[i];
+                    if (dur > 0)
+                    {
+                        bool effectiveOn = isOn ^ (isFsk && invertFsk);
+                        signedTimings.Add(effectiveOn ? dur : -dur);
+                    }
+                    isOn = !isOn;
+                }
+            }
+            return signedTimings;
+        }
+
+        // --- Overwrite backups -------------------------------------------------------------------
+        // Overwriting a capture keeps at most two backups in a .backup folder beside it:
+        //   <name>.original<ext>  the capture before its first overwrite, kept for good
+        //   <name>.prev<ext>      the version before the latest overwrite, used for a single undo
+        // ListSavedCapturesDetailed only scans the top level, so backups never show in the library.
+
+        public const string BackupDirectoryName = ".backup";
+
+        public static (string OriginalPath, string PreviousPath) GetBackupPaths(string capturePath)
+        {
+            string dir = Path.Combine(Path.GetDirectoryName(capturePath) ?? DefaultCaptureDirectory, BackupDirectoryName);
+            string baseName = Path.GetFileNameWithoutExtension(capturePath);
+            string ext = Path.GetExtension(capturePath);
+            return (Path.Combine(dir, $"{baseName}.original{ext}"), Path.Combine(dir, $"{baseName}.prev{ext}"));
+        }
+
+        public static bool HasOriginalBackup(string capturePath) => File.Exists(GetBackupPaths(capturePath).OriginalPath);
+
+        public static bool HasPreviousBackup(string capturePath) => File.Exists(GetBackupPaths(capturePath).PreviousPath);
+
+        /// <summary>
+        /// Replaces an existing .sub file's timings in place, backing up the version it replaces.
+        /// The metadata sidecar is dropped because its Signal Generator recipe no longer describes the file.
+        /// </summary>
+        public static string OverwriteFlipperSubFromAlternating(
+            string subFilePath,
+            IReadOnlyList<int> alternatingTimingsUs,
+            double frequencyMHz,
+            int repeats = 3,
+            bool isFsk = false,
+            double fskDeviationKHz = 0.0,
+            bool invertFsk = false)
+        {
+            if (!subFilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Only .sub files can be overwritten with synthesized timings.", nameof(subFilePath));
+            if (!File.Exists(subFilePath))
+                throw new FileNotFoundException("Capture file not found.", subFilePath);
+
+            var (originalPath, previousPath) = GetBackupPaths(subFilePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(originalPath)!);
+            if (!File.Exists(originalPath))
+                CopyCaptureWithSidecars(subFilePath, originalPath);
+            CopyCaptureWithSidecars(subFilePath, previousPath);
+            DeleteSidecars(subFilePath);
+
+            var signedTimings = BuildSignedSubTimings(alternatingTimingsUs, repeats, isFsk, invertFsk);
+            return WriteFlipperSubFile(signedTimings, frequencyMHz, Path.GetFileName(subFilePath), Path.GetDirectoryName(subFilePath), isFsk, fskDeviationKHz);
+        }
+
+        /// <summary>
+        /// Swaps a capture with its .prev backup, so undoing twice puts the overwrite back.
+        /// </summary>
+        public static bool TryUndoLastOverwrite(string capturePath, out string error)
+        {
+            error = string.Empty;
+            var (_, previousPath) = GetBackupPaths(capturePath);
+            if (!File.Exists(capturePath) || !File.Exists(previousPath))
+            {
+                error = "No previous version to restore.";
+                return false;
+            }
+
+            string swapPath = Path.Combine(Path.GetDirectoryName(previousPath)!,
+                $"{Path.GetFileNameWithoutExtension(capturePath)}.swap{Path.GetExtension(capturePath)}");
+            try
+            {
+                CopyCaptureWithSidecars(capturePath, swapPath);
+                CopyCaptureWithSidecars(previousPath, capturePath);
+                CopyCaptureWithSidecars(swapPath, previousPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                DeleteCaptureFiles(swapPath);
+            }
+        }
+
+        /// <summary>
+        /// Puts the capture back to how it was before its first overwrite. The replaced version goes to .prev,
+        /// so the restore itself can be undone, and the .original backup is kept.
+        /// </summary>
+        public static bool TryRestoreOriginal(string capturePath, out string error)
+        {
+            error = string.Empty;
+            var (originalPath, previousPath) = GetBackupPaths(capturePath);
+            if (!File.Exists(originalPath))
+            {
+                error = "No original version is preserved for this capture.";
+                return false;
+            }
+
+            try
+            {
+                if (File.Exists(capturePath))
+                    CopyCaptureWithSidecars(capturePath, previousPath);
+                CopyCaptureWithSidecars(originalPath, capturePath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static void MoveBackups(string oldCapturePath, string newCapturePath)
+        {
+            var (oldOriginal, oldPrevious) = GetBackupPaths(oldCapturePath);
+            var (newOriginal, newPrevious) = GetBackupPaths(newCapturePath);
+            MoveCaptureWithSidecars(oldOriginal, newOriginal);
+            MoveCaptureWithSidecars(oldPrevious, newPrevious);
+        }
+
+        private static void DeleteBackups(string capturePath)
+        {
+            var (originalPath, previousPath) = GetBackupPaths(capturePath);
+            DeleteCaptureFiles(originalPath);
+            DeleteCaptureFiles(previousPath);
+        }
+
+        // A capture's sidecar is either <file>.json or <name>.json; each maps to the same form on the destination.
+        private static IEnumerable<(string Source, string Destination)> SidecarPairs(string sourcePath, string destinationPath)
+        {
+            yield return (sourcePath + ".json", destinationPath + ".json");
+            string altSource = Path.ChangeExtension(sourcePath, ".json");
+            if (!string.Equals(altSource, sourcePath + ".json", StringComparison.OrdinalIgnoreCase))
+                yield return (altSource, Path.ChangeExtension(destinationPath, ".json"));
+        }
+
+        private static void CopyCaptureWithSidecars(string sourcePath, string destinationPath)
+        {
+            File.Copy(sourcePath, destinationPath, overwrite: true);
+            foreach (var (src, dst) in SidecarPairs(sourcePath, destinationPath))
+            {
+                if (File.Exists(src))
+                    File.Copy(src, dst, overwrite: true);
+                else if (File.Exists(dst))
+                    File.Delete(dst);
+            }
+        }
+
+        private static void MoveCaptureWithSidecars(string sourcePath, string destinationPath)
+        {
+            if (!File.Exists(sourcePath))
+                return;
+            DeleteCaptureFiles(destinationPath);
+            File.Move(sourcePath, destinationPath);
+            foreach (var (src, dst) in SidecarPairs(sourcePath, destinationPath))
+            {
+                if (File.Exists(src))
+                    File.Move(src, dst);
+            }
+        }
+
+        private static void DeleteSidecars(string capturePath)
+        {
+            foreach (var (sidecar, _) in SidecarPairs(capturePath, capturePath))
+            {
+                if (File.Exists(sidecar))
+                    File.Delete(sidecar);
+            }
+        }
+
+        private static bool DeleteCaptureFiles(string capturePath)
+        {
+            bool deleted = false;
+            if (File.Exists(capturePath))
+            {
+                try { File.Delete(capturePath); deleted = true; } catch { }
+            }
+            foreach (var (sidecar, _) in SidecarPairs(capturePath, capturePath))
+            {
+                if (File.Exists(sidecar))
+                {
+                    try { File.Delete(sidecar); } catch { }
+                }
+            }
+            return deleted;
         }
 
         /// <summary>
