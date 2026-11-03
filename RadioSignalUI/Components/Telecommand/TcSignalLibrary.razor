@@ -9,7 +9,15 @@
 <div class="tc-panel-box tc-library-section">
     <div class="tc-section-header">
         <h6><i class="bi bi-folder2-open me-1 text-info"></i>Signal Library</h6>
-        <span class="badge bg-dark border border-secondary text-info">@FilteredSignals.Count</span>
+        <div class="d-flex align-items-center gap-1">
+            <span class="badge bg-dark border border-secondary text-info">@FilteredSignals.Count</span>
+            <button type="button"
+                    class="dso-pane-chevron-btn"
+                    title="Refresh saved captures and protocol presets"
+                    @onclick="RefreshSignalsAsync">
+                ↻
+            </button>
+        </div>
     </div>
 
     <!-- Search Filter -->
@@ -285,6 +293,12 @@
         _selectedTab = tab;
         if (tab == "captures") _fileSubFilter = "all";
         if (tab == "protocols") _protocolSubFilter = "all";
+    }
+
+    private async Task RefreshSignalsAsync()
+    {
+        await StudioService.LoadAvailableSignalsAsync();
+        ToastService.Show("Signal Library refreshed.");
     }
 
     private void HandleDragStartSignal(DragTransferPayload sig)
