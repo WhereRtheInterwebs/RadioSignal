@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using RadioSignal.Capture;
 using RadioSignal.Protocols;
 using static RadioSignal.Timings;
 
@@ -524,6 +525,60 @@ public static class SignalGeneratorHelper
             return null;
         var sig = ProtocolDecoderEngine.FindSignature(preset.SignatureName);
         return sig != null ? ProtocolDecoderEngine.EnsureDefaultDissectorSchema(sig) : null;
+    }
+
+    /// <summary>The preset that synthesizes from the named signature; null when the Signal Generator has none (drafts, unmatched packets).</summary>
+    public static SignalTimingPreset? FindPresetForSignature(string? signatureName)
+    {
+        if (string.IsNullOrWhiteSpace(signatureName))
+            return null;
+        var matches = Presets
+            .Where(p => string.Equals(p.SignatureName, signatureName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return matches.FirstOrDefault(p => string.Equals(p.Id, signatureName, StringComparison.OrdinalIgnoreCase))
+            ?? matches.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Describes a signature-synthesized payload as a Signal Generator recipe, so a .sub saved by the Packet Analyzer
+    /// can be opened with Edit in the Signal Generator. Null when no preset synthesizes from this signature.
+    /// </summary>
+    public static TcGeneratorMetadata? BuildGeneratorMetadata(
+        ProtocolSignature sig,
+        string bits,
+        double frequencyMHz,
+        bool isFsk,
+        double fskDeviationKHz,
+        int repeats,
+        string fileName)
+    {
+        var preset = FindPresetForSignature(sig.Name);
+        if (preset == null || string.IsNullOrEmpty(bits))
+            return null;
+
+        return new TcGeneratorMetadata
+        {
+            PresetId = preset.Id,
+            FrequencyMHz = frequencyMHz,
+            IsFsk = isFsk,
+            FskDeviationKHz = fskDeviationKHz,
+            InvertFsk = false,
+            SyncMarkUs = preset.SyncMarkUs,
+            SyncSpaceUs = preset.SyncSpaceUs,
+            Bit0MarkUs = preset.Bit0MarkUs,
+            Bit0SpaceUs = preset.Bit0SpaceUs,
+            Bit1MarkUs = preset.Bit1MarkUs,
+            Bit1SpaceUs = preset.Bit1SpaceUs,
+            TrailingGapUs = preset.TrailingGapUs,
+            PilotMarkUs = preset.PilotMarkUs,
+            PilotSpaceUs = preset.PilotSpaceUs,
+            // FIELDS keeps the payload as hex, like HEX
+            CodeFormat = HasFieldSchema(FindSignatureForPreset(preset.Id)) ? "FIELDS" : "HEX",
+            CodeInput = BinaryToHex(bits),
+            BitLength = bits.Length,
+            CustomFileName = System.IO.Path.GetFileNameWithoutExtension(fileName),
+            Repeats = Math.Max(1, repeats)
+        };
     }
 
     /// <summary>True when the signature carries an editable field schema that PackAndSynthesize can write.</summary>

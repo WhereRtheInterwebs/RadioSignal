@@ -81,4 +81,40 @@ public class SignalGeneratorSynthesisTests
         Assert.Equal(66, bits.Length);
         Assert.Equal(hex, SignalGeneratorHelper.BinaryToHex(bits));
     }
+
+    /// <summary>
+    /// A .sub saved by the Packet Analyzer carries a Signal Generator recipe; Edit + Save in the Generator must rebuild the same frame.
+    /// </summary>
+    [Theory]
+    [InlineData("AcuRite 606TX", AcuRiteHex)]
+    [InlineData("rc-switch 1 (SC2260)", "0x123456")]
+    [InlineData("Nice FLO", "0xABC")]
+    public void BuildGeneratorMetadata_RoundTripsAnalyzerSynthesis(string signatureName, string hex)
+    {
+        var sig = ProtocolDecoderEngine.EnsureDefaultDissectorSchema(ProtocolDecoderEngine.FindSignature(signatureName)!);
+        int bitLength = sig.ValidBitLengths.Length > 0 ? sig.ValidBitLengths[0] : 24;
+        string baseBits = SignalGeneratorHelper.ConvertToBitString(hex, "HEX", bitLength);
+        var (bin, _, _, analyzerTimings) = PacketDissectorEngine.PackAndSynthesize(sig, new Dictionary<string, string>(), baseBits);
+
+        var meta = SignalGeneratorHelper.BuildGeneratorMetadata(sig, bin, 433.92, false, 0, repeats: 3, "Captures/saved.sub");
+
+        Assert.NotNull(meta);
+        Assert.Equal(sig.Name, SignalGeneratorHelper.FindPreset(meta!.PresetId)!.SignatureName);
+        Assert.Equal(3, meta.Repeats);
+        Assert.Equal(bin.Length, meta.BitLength);
+        Assert.Equal("saved", meta.CustomFileName);
+        Assert.Equal(SignalGeneratorHelper.HasFieldSchema(sig) ? "FIELDS" : "HEX", meta.CodeFormat);
+        Assert.Equal(bin, SignalGeneratorHelper.ConvertToBitString(meta.CodeInput, "HEX", meta.BitLength));
+        Assert.Equal(analyzerTimings, SignalGeneratorHelper.PrepareSignal(meta.PresetId, meta.CodeInput, meta.BitLength).Timings);
+    }
+
+    [Fact]
+    public void BuildGeneratorMetadata_UnknownSignature_ReturnsNull()
+    {
+        var sig = new ProtocolSignature(
+            Name: "Unmatched stand-in", TeShortUs: 350, TeLongUs: 1050, SyncMinUs: 7000, SyncMaxUs: 16000,
+            ValidBitLengths: new[] { 24 }, HasPilotPulseAfterSync: false, LongHighIsOne: true);
+
+        Assert.Null(SignalGeneratorHelper.BuildGeneratorMetadata(sig, "101", 433.92, false, 0, 1, "x.sub"));
+    }
 }
