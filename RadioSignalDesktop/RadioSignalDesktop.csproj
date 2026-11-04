@@ -1,0 +1,44 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Thin Windows desktop shell for RadioSignalUI: attaches to a RadioSignalUI server already listening on the
+    configured port, or launches the built RadioSignalUI.exe as a child process, then shows it in WebView2 windows.
+    RadioSignalUI itself is unchanged and still runs standalone in any browser.
+  -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>AnyCPU;x64</Platforms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+  </ItemGroup>
+
+  <!-- Build-order dependency only: make sure RadioSignalUI.exe is built and current, without referencing its code. -->
+  <ItemGroup>
+    <ProjectReference Include="..\RadioSignalUI\RadioSignalUI.csproj" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+
+  <!-- Where to find the server project at runtime during development (probed for a built RadioSignalUI.exe). -->
+  <ItemGroup>
+    <AssemblyMetadata Include="RadioSignalUIProjectDir" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\RadioSignalUI'))" />
+    <AssemblyMetadata Include="RadioSignalUIConfiguration" Value="$(Configuration)" />
+  </ItemGroup>
+
+  <!-- The WebView2 package also references its WPF control, which drags in WindowsBase 5.0 and a MSB3277 warning. WinForms only here. -->
+  <Target Name="RemoveWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\RadioSignalUI\wwwroot\favicon.png" LogicalName="favicon.png" />
+  </ItemGroup>
+
+</Project>

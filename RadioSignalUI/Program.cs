@@ -69,4 +69,11 @@ app.MapGet("/api/captures/download", (string? file) =>
     return Results.File(filePath, contentType, fileDownloadName: fileName, enableRangeProcessing: true);
 });
 
+// Optional "app window" mode: open the UI in a chromeless browser window (Chrome/Edge --app) instead of a tab.
+// Enable with AppWindow=true (env var, appsettings, or --AppWindow=true); AppWindow:Browser picks the executable.
+if (app.Configuration.GetValue<bool>("AppWindow"))
+{
+    app.Lifetime.ApplicationStarted.Register(() => AppWindowLauncher.Launch(app));
+}
+
 app.Run();
