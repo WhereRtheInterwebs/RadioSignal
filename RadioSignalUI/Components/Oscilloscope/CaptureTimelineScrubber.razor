@@ -1137,32 +1137,43 @@
         return $"{ts.Seconds:00}.{ts.Milliseconds:000}s";
     }
 
+    // Blazor does not serialize OnAfterRenderAsync calls: several quick re-renders (e.g. tuning from a sweep
+    // clears Overview and re-renders repeatedly) can run these concurrently. Detach the field *before* the
+    // first await so a second caller sees null instead of re-disposing a reference the first caller nulls
+    // out mid-flight (which threw a NullReferenceException on DisposeAsync).
     private async Task DisposeJsScrubberAsync()
     {
-        if (_scrubberJs != null)
-        {
-            try
-            {
-                await _scrubberJs.InvokeVoidAsync("dispose");
-                await _scrubberJs.DisposeAsync();
-            }
-            catch { }
-            _scrubberJs = null;
-        }
+        var js = _scrubberJs;
+        if (js == null) return;
+        _scrubberJs = null;
+        _boundTrackId = null;
+        await DisposeJsObjectAsync(js);
     }
 
     private async Task DisposeJsSplitterAsync()
     {
-        if (_splitterHJs != null)
+        var js = _splitterHJs;
+        if (js == null) return;
+        _splitterHJs = null;
+        _boundSplitterId = null;
+        await DisposeJsObjectAsync(js);
+    }
+
+    private static async Task DisposeJsObjectAsync(IJSObjectReference js)
+    {
+        try
         {
-            try
-            {
-                await _splitterHJs.InvokeVoidAsync("dispose");
-                await _splitterHJs.DisposeAsync();
-            }
-            catch { }
-            _splitterHJs = null;
+            await js.InvokeVoidAsync("dispose");
         }
+        catch
+        {
+            // Element may already be detached or the circuit gone; still release the reference below
+        }
+        try
+        {
+            await js.DisposeAsync();
+        }
+        catch { }
     }
 
     [JSInvokable]
