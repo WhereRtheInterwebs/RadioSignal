@@ -12,6 +12,12 @@
       "runtimeExecutable": "dotnet",
       "runtimeArgs": ["run", "--project", "RadioSignalUI", "--launch-profile", "claude"],
       "port": 5306
+    },
+    {
+      "name": "RadioSignalUI-claude-app",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "RadioSignalUI", "--launch-profile", "claude-app"],
+      "port": 5306
     }
   ]
 }

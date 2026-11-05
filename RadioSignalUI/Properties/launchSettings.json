@@ -27,6 +27,26 @@
           "ASPNETCORE_ENVIRONMENT": "Development"
         }
       },
+      "app": {
+        "commandName": "Project",
+        "dotnetRunMessages": true,
+        "launchBrowser": false,
+        "applicationUrl": "http://localhost:5206",
+        "environmentVariables": {
+          "ASPNETCORE_ENVIRONMENT": "Development",
+          "AppWindow": "true"
+        }
+      },
+      "claude-app": {
+        "commandName": "Project",
+        "dotnetRunMessages": true,
+        "launchBrowser": false,
+        "applicationUrl": "http://localhost:5306",
+        "environmentVariables": {
+          "ASPNETCORE_ENVIRONMENT": "Development",
+          "AppWindow": "true"
+        }
+      },
       "claude": {
         "commandName": "Project",
         "dotnetRunMessages": true,
