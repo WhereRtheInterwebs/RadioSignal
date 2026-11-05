@@ -409,3 +409,48 @@
         width: 100% !important;
     }
 }
+
+/* Hopper filter toggle on the Detected Signals list */
+.dso-hopper-toggle {
+    font-size: 0.7rem;
+    height: 25px;
+    line-height: 23px;
+    padding: 0 0.5rem;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #94a3b8;
+}
+
+.dso-hopper-toggle:hover {
+    border-color: #f59e0b;
+    color: #fde68a;
+}
+
+.dso-hopper-toggle.dso-hopper-toggle-on {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.6);
+    color: #fbbf24;
+}
+
+/* Sweep mode: the scrubber and envelope panes are hidden, so the spectrum fills the rest of the main column */
+.dso-spectrum-section.dso-spectrum-fill {
+    flex: 1 1 0;
+    min-height: 360px;
+}
+
+/* Basis 0 + min-height 0 all the way down: the split takes the space that is left, never the size of its content */
+.dso-spectrum-fill .dso-spectrum-split {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+}
+
+.dso-spectrum-fill .dso-spectrum-left,
+.dso-spectrum-fill .dso-spectrum-right {
+    min-height: 0;
+}
+
+.dso-sweep-peak-table {
+    flex: 1 1 auto;
+    min-height: 0;
+}

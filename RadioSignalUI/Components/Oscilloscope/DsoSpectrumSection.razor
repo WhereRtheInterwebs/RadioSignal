@@ -4,10 +4,11 @@
 @using RadioSignal.Models
 @inject RadioPipeline radio
 @inject IJSRuntime JS
+@inject RadioSignalUI.Services.ToastService ToastService
 @implements IDisposable
 
 <!-- Row 1: Wideband FFT Spectrum & Filtered Channel FFT Spectrum -->
-<div class="dso-spectrum-section @(IsCollapsed ? "dso-section-collapsed" : "")"
+<div class="dso-spectrum-section @(IsCollapsed ? "dso-section-collapsed" : "") @(IsSweepMode && !IsCollapsed ? "dso-spectrum-fill" : "")"
      @onclick="OnSectionClicked"
      title="@(IsCollapsed ? "Click to expand Spectrum Analysis" : null)">
     <div class="dso-section-header dso-spectrum-header">
@@ -134,6 +135,20 @@
                     ▶ Start Sweep
                 </button>
             }
+            <button type="button"
+                    class="btn btn-sm py-0 dso-hopper-toggle @(_showWaterfall ? "dso-hopper-toggle-on" : "")"
+                    @onclick="() => _showWaterfall = !_showWaterfall"
+                    title="@(_showWaterfall ? "Hide the waterfall strip under the spectrum" : "Show a waterfall of recent bursts (frequency across, time down) under the spectrum; it follows the spectrum's pan and zoom")">
+                🌊 Waterfall: @(_showWaterfall ? "ON" : "OFF")
+            </button>
+            <button type="button"
+                    class="btn btn-sm py-0 dso-hopper-toggle @(radio.SweepHopDetection ? "dso-hopper-toggle-on" : "")"
+                    @onclick="ToggleHopDetection"
+                    title="@(radio.SweepHopDetection
+                        ? "Hopper detection is on: learning channel grid, timing and hop order (see the Hoppers tab; the waterfall colours bursts by hopper). Click to turn off and save CPU."
+                        : "Learn frequency hoppers from the sweep: channel grid, timing, hop order, next-hop prediction and quiet windows. Uses extra CPU while on.")">
+                📡 Hopper detection: @(radio.SweepHopDetection ? "ON" : "OFF")
+            </button>
             <span class="dso-sweep-hint d-none d-lg-inline">
                 Each 20 MHz step listens ~0.4 ms per pass — keep Peak Hold on and trigger the transmitter a few times.
             </span>
@@ -143,7 +158,7 @@
     @if (!IsCollapsed)
     {
         var visiblePeaks = GetVisiblePeaks();
-        <div class="dso-spectrum-split" @ref="_spectrumContainerRef" style="height: var(--dso-spectrum-chart-height, 240px); min-height: 235px;">
+        <div class="dso-spectrum-split" @ref="_spectrumContainerRef" style="@(IsSweepMode ? "min-height: 235px;" : "height: var(--dso-spectrum-chart-height, 240px); min-height: 235px;")">
             <div class="dso-spectrum-left" @ref="_spectrumLeftRef" style="@($"flex: 0 0 calc({_spectrumSplitPercent.ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
                 @if (IsSweepMode)
                 {
@@ -161,6 +176,7 @@
                                  EnablePeakHold="true"
                                  @bind-IsPeakHoldActive="_sweepPeakHold"
                                  Markers="@GetPeakMarkers(visiblePeaks)"
+                                 Waterfall="@CurrentWaterfall"
                                  OnMarkerClicked="TuneToFrequencyAsync"
                                  XUnit="MHz" />
                 }
@@ -198,11 +214,43 @@
             <div class="dso-spectrum-right" @ref="_spectrumRightRef" style="@($"flex: 1 1 calc({(100.0 - _spectrumSplitPercent).ToString("F1", CultureInfo.InvariantCulture)}% - 6px);")">
                 @if (IsSweepMode)
                 {
+                    var hopperCount = SweepFrame?.Hopping.Hoppers.Count ?? 0;
+                    var hiddenHopperPeaks = _hideHopper ? (SweepFrame?.Peaks.Count(p => p.IsHopperChannel && !p.IsHopperAnomaly) ?? 0) : 0;
+                    bool showHoppersTab = radio.SweepHopDetection && _sweepTab == SweepPanelTab.Hoppers;
                     <div class="dso-sweep-peaks">
                         <div class="dso-sweep-peaks-header">
-                            <span class="dso-sweep-peaks-title">Detected Signals</span>
-                            <span class="dso-sweep-peaks-subtitle">@visiblePeaks.Count of @(SweepFrame?.Peaks.Count ?? 0) shown</span>
+                            <div class="btn-group btn-group-sm dso-view-btn-group" role="group" aria-label="Sweep panel">
+                                <button type="button"
+                                        class="btn btn-sm py-0 @(!showHoppersTab ? "dso-view-active-rf" : "")"
+                                        @onclick="() => _sweepTab = SweepPanelTab.Signals"
+                                        title="Strongest signals in the max-hold trace">
+                                    Detected Signals
+                                </button>
+                                @if (radio.SweepHopDetection)
+                                {
+                                    <button type="button"
+                                            class="btn btn-sm py-0 @(showHoppersTab ? "dso-view-active-sweep" : "")"
+                                            @onclick="() => _sweepTab = SweepPanelTab.Hoppers"
+                                            title="Learned frequency hoppers (grid, timing, hop order, next hop, quiet windows) and the signals they can't explain">
+                                        📡 Hoppers@(hopperCount > 0 ? $" ({hopperCount})" : "")
+                                    </button>
+                                }
+                            </div>
+                            @if (!showHoppersTab)
+                            {
+                                <span class="dso-sweep-peaks-subtitle">
+                                    @visiblePeaks.Count of @(SweepFrame?.Peaks.Count ?? 0) shown@(hiddenHopperPeaks > 0 ? $" · {hiddenHopperPeaks} hopper channels hidden" : "")
+                                </span>
+                            }
                         </div>
+                        @if (showHoppersTab)
+                        {
+                            <SweepHopPanel Analysis="@SweepFrame?.Hopping"
+                                           OnTuneToFrequency="TuneToFrequencyAsync"
+                                           OnExportEvents="ExportHopEvents" />
+                        }
+                        else
+                        {
                         <div class="dso-sweep-filter-bar">
                             <div class="btn-group btn-group-sm dso-view-btn-group" role="group" aria-label="Signal type filter">
                                 <button type="button"
@@ -224,7 +272,16 @@
                                     ━ Steady
                                 </button>
                             </div>
-                            <label class="dso-sweep-snr-filter" title="Hide signals whose peak is less than this far above the noise floor">
+                            @if (radio.SweepHopDetection)
+                            {
+                                <button type="button"
+                                        class="btn btn-sm py-0 dso-hopper-toggle @(_hideHopper ? "dso-hopper-toggle-on" : "")"
+                                        @onclick="() => _hideHopper = !_hideHopper"
+                                        title="Hide peaks that sit on a detected frequency hopper's channels (channels where something else also appears stay visible, marked ⚠)">
+                                    📡 @(_hideHopper ? "Hopper hidden" : "Hide hopper")
+                                </button>
+                            }
+                            <label class="dso-sweep-snr-filter" title="Hide signals whose peak is less than this far above the noise floor (does not affect hopper detection or hopper channels)">
                                 <span>Min SNR</span>
                                 <input type="range" min="10" max="50" step="1"
                                        @bind="_minSnrDb" @bind:event="oninput" @bind:culture="CultureInfo.InvariantCulture" />
@@ -271,7 +328,9 @@
                                         var status = GetSeenStatus(peak);
                                         <tr @key="peak.FrequencyMHz">
                                             <td class="dso-sweep-freq-@status">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)</td>
-                                            <td title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes">@(peak.IsBurst ? "⚡" : "━")</td>
+                                            <td title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes@(peak.IsHopperAnomaly ? " · on a hopper channel, but something else is there too" : peak.IsHopperChannel ? " · hopper channel" : "")">
+                                                @(peak.IsHopperAnomaly ? "⚠" : peak.IsHopperChannel ? "📡" : peak.IsBurst ? "⚡" : "━")
+                                            </td>
                                             <td style="@HeatStyle(peak.PowerDb, minPower, Math.Max(minPower + 1, maxPower))">@peak.PowerDb.ToString("F1", CultureInfo.InvariantCulture)</td>
                                             <td style="@HeatStyle(peak.SnrDb, 10, 50)">@peak.SnrDb.ToString("F1", CultureInfo.InvariantCulture)</td>
                                             <td class="dso-sweep-seen dso-sweep-seen-@status">@FormatLastSeen(peak)</td>
@@ -287,6 +346,7 @@
                                     }
                                 </tbody>
                             </table>
+                        }
                         }
                     </div>
                 }
@@ -319,7 +379,7 @@
     }
 </div>
 
-@if (!IsCollapsed)
+@if (!IsCollapsed && !IsSweepMode)
 {
     <div class="dso-splitter-h" @ref="_splitterH1Ref" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize spectrum height (Double-click to reset)">
         <div class="dso-splitter-handle"></div>
@@ -411,8 +471,18 @@
         }
     }
 
+    private bool _lastSweepMode;
+
     protected override async Task OnParametersSetAsync()
     {
+        // Sweep mode drops the height splitter and lets the section fill the viewport; re-attach the splitter JS
+        // to the freshly rendered elements whenever the mode flips
+        if (_lastSweepMode != IsSweepMode)
+        {
+            _lastSweepMode = IsSweepMode;
+            DisposeSplitters();
+        }
+
         if (Math.Abs(_lastFreq - Freq) > 1e-6 || Math.Abs(_lastSampRate - SampRate) > 1e-6)
         {
             _lastFreq = Freq;
@@ -479,6 +549,24 @@
             await OnResetSweepHold.InvokeAsync();
     }
 
+    private void ToggleHopDetection()
+    {
+        radio.SweepHopDetection = !radio.SweepHopDetection;
+        if (radio.SweepHopDetection)
+            _sweepTab = SweepPanelTab.Hoppers;
+    }
+
+    private void ExportHopEvents()
+    {
+        if (!IsSweeping)
+        {
+            ToastService.Show("Start the sweep first: hop events are exported from the running sweep.");
+            return;
+        }
+        string path = radio.RequestSweepHopEventExport();
+        ToastService.Show($"Saving the last ~20 s of hop events to {path}", 8000);
+    }
+
     private async Task TuneToFrequencyAsync(double frequencyMHz)
     {
         if (OnTuneToFrequency.HasDelegate)
@@ -488,6 +576,30 @@
     private enum SweepPeakFilter { All, Bursts, Steady }
     private enum PeakSortColumn { Frequency, Type, Peak, Snr, LastSeen }
 
+    private enum SweepPanelTab { Signals, Hoppers }
+
+    private bool _showWaterfall = true;
+    private HopAnalysis? _waterfallSource;
+    private ChartWaterfall? _waterfall;
+
+    /// <summary>Waterfall strip for the sweep chart, rebuilt only when the sweep produced a new analysis.</summary>
+    private ChartWaterfall? CurrentWaterfall
+    {
+        get
+        {
+            if (!_showWaterfall || SweepFrame == null)
+                return null;
+            if (!ReferenceEquals(_waterfallSource, SweepFrame.Hopping))
+            {
+                _waterfallSource = SweepFrame.Hopping;
+                _waterfall = ChartWaterfall.From(_waterfallSource);
+            }
+            return _waterfall;
+        }
+    }
+
+    private SweepPanelTab _sweepTab = SweepPanelTab.Signals;
+    private bool _hideHopper = true;
     private SweepPeakFilter _peakFilter = SweepPeakFilter.All;
     private double _minSnrDb = 15.0;
     private PeakSortColumn _peakSortColumn = PeakSortColumn.Frequency;
@@ -502,7 +614,11 @@
         if (SweepFrame == null)
             return new List<SweepPeak>();
 
-        IEnumerable<SweepPeak> peaks = SweepFrame.Peaks.Where(p => p.SnrDb >= _minSnrDb);
+        // Min SNR is for ordinary signals only: peaks the hopper detection tagged (hopper channels and the
+        // anomalies on them) are found by their own threshold, so they are never hidden by the slider
+        IEnumerable<SweepPeak> peaks = SweepFrame.Peaks.Where(p => p.IsHopperChannel || p.SnrDb >= _minSnrDb);
+        if (_hideHopper)
+            peaks = peaks.Where(p => !p.IsHopperChannel || p.IsHopperAnomaly);
         peaks = _peakFilter switch
         {
             SweepPeakFilter.Bursts => peaks.Where(p => p.IsBurst),
@@ -658,7 +774,7 @@
             }
         }
 
-        if (!IsCollapsed && _splitterH1Js == null)
+        if (!IsCollapsed && !IsSweepMode && _splitterH1Js == null)
         {
             try
             {

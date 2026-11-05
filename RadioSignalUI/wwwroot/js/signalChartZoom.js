@@ -64,6 +64,13 @@
 
             this.hoverPos = null;
             this.plotBounds = { left: 52, right: 450, top: 14, bottom: 200, width: 398, height: 186 };
+            // Spectrum / waterfall divider: the user's dragged split wins over the component's default
+            this.waterfallLayout = null;
+            this.userWaterfallFraction = null;
+            try {
+                const saved = parseFloat(localStorage.getItem('signalChart.waterfallFraction'));
+                if (Number.isFinite(saved)) this.userWaterfallFraction = saved;
+            } catch { }
 
             // Interactive Drawing & Measurement Tool State
             this.cursors = { t1: null, t2: null, y1: null, y2: null };
@@ -92,6 +99,8 @@
         }
 
         update(newConfig, signalData, secondaryData) {
+            // The waterfall payload is only sent when it changes; null means "keep the previous one"
+            if (newConfig && newConfig.waterfall === null) delete newConfig.waterfall;
             const prevMinX = this.config.dataMinX;
             const prevMaxX = this.config.dataMaxX;
             if (this.draggingInteractive === 'filterBandLeft' ||
@@ -409,7 +418,14 @@
             const plotLeft = Math.round(52 * Math.max(1, (fs - 1) * 0.35 + 1));
             const plotRight = Math.max(plotLeft + 50, width - 16);
             const plotTop = 14;
-            const plotBottom = Math.max(plotTop + 30, height - Math.round(24 * Math.max(1, (fs - 1) * 0.4 + 1)));
+            // Optional waterfall strip under the frequency axis: the spectrum keeps the top part of the canvas
+            const waterfallOn = !!this.config.waterfallEnabled;
+            const waterfallFrac = Math.min(0.75, Math.max(0.15, this.userWaterfallFraction ?? (this.config.waterfallFraction || 0.45)));
+            const spectrumHeight = waterfallOn ? Math.round(height * (1 - waterfallFrac)) : height;
+            this.waterfallLayout = waterfallOn
+                ? { splitY: spectrumHeight, top: spectrumHeight + 2, bottom: height - 6, left: plotLeft, right: plotRight, height }
+                : null;
+            const plotBottom = Math.max(plotTop + 30, spectrumHeight - Math.round(24 * Math.max(1, (fs - 1) * 0.4 + 1)));
             const plotWidth = plotRight - plotLeft;
             const plotHeight = plotBottom - plotTop;
 
@@ -1103,6 +1119,12 @@
                 ctx.restore();
             }
 
+            // 8a. Waterfall strip (shares the spectrum's X mapping, so pan / box zoom apply to both)
+            if (waterfallOn) {
+                this.renderWaterfall(ctx, plotLeft, plotRight, spectrumHeight + 2, height - 6, minX, maxX, fs);
+                this.renderWaterfallHandle(ctx, plotLeft, plotRight, spectrumHeight);
+            }
+
             // 8b. Clickable Data Markers (e.g. "tune here" buttons above sweep peaks), drawn on top so they stay clickable
             this.markerHitBoxes = [];
             if (Array.isArray(this.config.markers) && this.config.markers.length > 0) {
@@ -1123,6 +1145,152 @@
                 ctx.restore();
             }
 
+            ctx.restore();
+        }
+
+        // ==========================================
+        // WATERFALL STRIP (BURSTS: FREQUENCY ACROSS, TIME DOWN)
+        // ==========================================
+        // config.waterfall = { points: [freqMHz, bwKHz, ageMs, powerDb, cls, ...], spanMs, rowMs, grid: [MHz...],
+        //                      powerMin, powerMax }. cls: 0 other, 1 hopper, 2 not-the-hopper, 3 steady/spur.
+        // Drag grip on the spectrum / waterfall divider (drag to resize, double-click to reset)
+        renderWaterfallHandle(ctx, left, right, y) {
+            const hot = this.hoveredInteractive === 'wfSplit' || this.draggingInteractive === 'wfSplit';
+            const cy = Math.round(y) + 0.5;
+            ctx.save();
+            ctx.setLineDash([]);
+            if (hot) {
+                ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(left, cy);
+                ctx.lineTo(right, cy);
+                ctx.stroke();
+            }
+            const gw = hot ? 48 : 36;
+            const mid = (left + right) / 2;
+            ctx.fillStyle = hot ? '#38bdf8' : '#475569';
+            if (hot) { ctx.shadowColor = 'rgba(56, 189, 248, 0.5)'; ctx.shadowBlur = 8; }
+            ctx.beginPath();
+            ctx.roundRect(mid - gw / 2, cy - 2, gw, 4, 2);
+            ctx.fill();
+            ctx.restore();
+        }
+
+        setWaterfallFraction(frac, persist) {
+            this.userWaterfallFraction = frac === null ? null : Math.min(0.75, Math.max(0.15, frac));
+            if (!persist) return;
+            try {
+                if (this.userWaterfallFraction === null) localStorage.removeItem('signalChart.waterfallFraction');
+                else localStorage.setItem('signalChart.waterfallFraction', this.userWaterfallFraction.toFixed(3));
+            } catch { }
+        }
+
+        renderWaterfall(ctx, left, right, top, bottom, minX, maxX, fs) {
+            const w = right - left;
+            const h = bottom - top;
+            if (w <= 0 || h < 12) return;
+
+            ctx.save();
+            ctx.setLineDash([]);
+            ctx.fillStyle = '#05080f';
+            ctx.fillRect(left, top, w, h);
+
+            const wf = this.config.waterfall;
+            const spanX = Math.max(1e-9, maxX - minX);
+            const xTo = (x) => left + ((x - minX) / spanX) * w;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(left, top, w, h);
+            ctx.clip();
+
+            if (wf && Array.isArray(wf.points)) {
+                const spanMs = wf.spanMs || 8000;
+                const rowH = Math.max(1.5, ((wf.rowMs || 5) / spanMs) * h);
+
+                if (Array.isArray(wf.grid) && wf.grid.length > 0) {
+                    ctx.strokeStyle = 'rgba(245, 158, 11, 0.13)';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    for (const g of wf.grid) {
+                        if (g < minX || g > maxX) continue;
+                        const gx = Math.round(xTo(g)) + 0.5;
+                        ctx.moveTo(gx, top);
+                        ctx.lineTo(gx, bottom);
+                    }
+                    ctx.stroke();
+                }
+
+                const rgb = ['34, 211, 238', '245, 158, 11', '236, 72, 153', '100, 116, 139'];
+                const pMin = Number.isFinite(wf.powerMin) ? wf.powerMin : 0;
+                const pRange = Math.max(1, (Number.isFinite(wf.powerMax) ? wf.powerMax : pMin + 40) - pMin);
+                const pts = wf.points;
+                for (let i = 0; i + 4 < pts.length; i += 5) {
+                    const halfBw = pts[i + 1] / 2000.0;
+                    const x0 = xTo(pts[i] - halfBw);
+                    const x1 = xTo(pts[i] + halfBw);
+                    if (x1 < left || x0 > right) continue;
+                    const y = top + (pts[i + 2] / spanMs) * h;
+                    // Stronger bursts are brighter
+                    const a = 0.3 + 0.7 * Math.min(1, Math.max(0, (pts[i + 3] - pMin) / pRange));
+                    ctx.fillStyle = `rgba(${rgb[pts[i + 4]] || rgb[0]}, ${a.toFixed(2)})`;
+                    ctx.fillRect(x0, y, Math.max(1.5, x1 - x0), rowH);
+                }
+            }
+
+            // Follow the spectrum's hover crosshair down into the waterfall
+            if (this.hoverPos && this.hoverPos.x >= left && this.hoverPos.x <= right) {
+                ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath();
+                ctx.moveTo(Math.round(this.hoverPos.x) + 0.5, top);
+                ctx.lineTo(Math.round(this.hoverPos.x) + 0.5, bottom);
+                ctx.stroke();
+            }
+
+            // T1 / T2 cursors continue down through the waterfall (same colours and band as in the spectrum)
+            const c = this.cursors;
+            if (this.config.areCursorsVisible && c && c.t1 !== null && c.t2 !== null) {
+                const cx1 = xTo(c.t1);
+                const cx2 = xTo(c.t2);
+                const bandL = Math.max(left, Math.min(cx1, cx2));
+                const bandR = Math.min(right, Math.max(cx1, cx2));
+                if (bandR > bandL) {
+                    ctx.fillStyle = 'rgba(34, 211, 238, 0.05)';
+                    ctx.fillRect(bandL, top, bandR - bandL, h);
+                }
+                const drawLine = (cx, color, key) => {
+                    if (cx < left || cx > right) return;
+                    const hot = this.hoveredInteractive === key || this.draggingInteractive === key;
+                    ctx.strokeStyle = color;
+                    ctx.globalAlpha = hot ? 1 : 0.8;
+                    ctx.lineWidth = hot ? 2.4 : 1.6;
+                    ctx.setLineDash([]);
+                    ctx.beginPath();
+                    ctx.moveTo(cx, top);
+                    ctx.lineTo(cx, bottom);
+                    ctx.stroke();
+                    ctx.globalAlpha = 1;
+                };
+                drawLine(cx1, '#22d3ee', 't1');
+                drawLine(cx2, '#f472b6', 't2');
+            }
+            ctx.restore();
+
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(left + 0.5, top + 0.5, w - 1, h - 1);
+
+            // Time axis: newest at the top
+            ctx.font = this.scaledFont(9);
+            ctx.fillStyle = '#64748b';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'top';
+            ctx.fillText('now', left - 6, top + 1);
+            ctx.textBaseline = 'bottom';
+            const spanS = ((wf && wf.spanMs) || 8000) / 1000;
+            ctx.fillText(`-${spanS.toFixed(0)} s`, left - 6, bottom - 1);
             ctx.restore();
         }
 
@@ -1878,6 +2046,19 @@
 
             const hitTestInteractive = (cx, cy) => {
                 const b = this.plotBounds;
+                const wl = this.waterfallLayout;
+                if (wl && cx >= wl.left && cx <= wl.right) {
+                    // Divider between the spectrum and the waterfall
+                    if (Math.abs(cy - wl.splitY) <= 5) return 'wfSplit';
+                    // T1 / T2 can be grabbed in the waterfall too
+                    if (cy > wl.splitY && cy <= wl.bottom) {
+                        if (this.config.areCursorsVisible && this.cursors.t1 !== null && this.cursors.t2 !== null) {
+                            if (Math.abs(cx - xToCanvas(this.cursors.t1)) <= 7) return 't1';
+                            if (Math.abs(cx - xToCanvas(this.cursors.t2)) <= 7) return 't2';
+                        }
+                        return null;
+                    }
+                }
                 if (cx < b.left - 6 || cx > b.right + 6 || cy < b.top - 6 || cy > b.bottom + 6) return null;
 
                 // 1. Check Dual Cursors first when visible
@@ -2007,7 +2188,7 @@
 
                 // Check if grabbing a cursor or trigger line
                 const hit = hitTestInteractive(clientRelX, clientRelY);
-                if (hit && !e.shiftKey && !this.config.isBoxZoomActive) {
+                if (hit && (hit === 'wfSplit' || (!e.shiftKey && !this.config.isBoxZoomActive))) {
                     e.preventDefault();
                     this.draggingInteractive = hit;
                     if (hit === 'filterBandLeft' || hit === 'filterBandRight' || hit === 'filterBandBody') {
@@ -2097,7 +2278,10 @@
                 if (this.draggingInteractive) {
                     e.preventDefault();
                     const mode = this.draggingInteractive;
-                    if (mode === 't1' || mode === 't2') {
+                    if (mode === 'wfSplit') {
+                        const wl = this.waterfallLayout;
+                        if (wl && wl.height > 0) this.setWaterfallFraction(1 - curCanvasY / wl.height, false);
+                    } else if (mode === 't1' || mode === 't2') {
                         const rawX = canvasToDataX(curCanvasX);
                         const snapped = this.snapToPulseEdge(rawX, 8, e.altKey);
                         this.cursors[mode] = Number(snapped.x.toFixed(4));
@@ -2218,7 +2402,7 @@
                             this.canvas.style.cursor = 'ew-resize';
                         } else if (hit === 'filterBandBody') {
                             this.canvas.style.cursor = 'move';
-                        } else if (hit === 'y1' || hit === 'y2' || hit === 'trigHigh' || hit === 'trigLow') {
+                        } else if (hit === 'wfSplit' || hit === 'y1' || hit === 'y2' || hit === 'trigHigh' || hit === 'trigLow') {
                             this.canvas.style.cursor = 'ns-resize';
                         } else if (this.config.activeTool === 'ruler' || this.config.activeTool === 'annotate' || this.config.isBoxZoomActive) {
                             this.canvas.style.cursor = 'crosshair';
@@ -2235,6 +2419,7 @@
                     const dragged = this.draggingInteractive;
                     this.draggingInteractive = null;
                     try { this.canvas.releasePointerCapture(e.pointerId); } catch { }
+                    if (dragged === 'wfSplit') this.setWaterfallFraction(this.userWaterfallFraction, true);
                     this.renderCanvas();
 
                     if ((dragged === 'trigHigh' || dragged === 'trigLow') && this.dotNet) {
@@ -2376,7 +2561,13 @@
                 this.dotNet.invokeMethodAsync('ApplyZoom', newMinX, newMaxX, newMinY, newMaxY);
             };
 
-            const onDblClick = () => {
+            const onDblClick = (e) => {
+                const rect = this.canvas.getBoundingClientRect();
+                if (hitTestInteractive(e.clientX - rect.left, e.clientY - rect.top) === 'wfSplit') {
+                    this.setWaterfallFraction(null, true);
+                    this.renderCanvas();
+                    return;
+                }
                 this.dotNet.invokeMethodAsync('ResetZoom');
             };
 

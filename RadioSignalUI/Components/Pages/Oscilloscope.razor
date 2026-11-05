@@ -26,7 +26,7 @@
                IsReplaying="@_isReplaying"
                OnReconnectHardware="ReconnectHardware" />
 
-    <div class="dso-workspace-body @(_dockDecoderRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "")">
+    <div class="dso-workspace-body @(_dockDecoderRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "") @(_isSweepMode ? "dso-sweep-active" : "")">
         <div class="dso-main-column">
             <!-- 3-Column RF Control Deck Component -->
             <RfControlDeck @bind-IsCollapsed="_isControlDeckCollapsed"
@@ -69,7 +69,9 @@
                            OnFileUploaded="OnFileUploaded"
                            OnInjectBurst="HandleInjectBurst" />
 
-            <!-- Audacity-Style Raw Capture Activity Timeline & Scrubber Component -->
+            <!-- Audacity-Style Raw Capture Activity Timeline & Scrubber Component (not used while sweeping) -->
+            @if (!_isSweepMode)
+            {
             <CaptureTimelineScrubber Overview="@_timelineOverview"
                                      @bind-CurrentTimeMs="_scrubTimeMs"
                                      @bind-WindowDurationMs="_scrubWindowMs"
@@ -91,6 +93,7 @@
                                      OnReturnToLive="ReturnToLiveFromDvr"
                                      OnCropSelection="HandleCropSelection"
                                      OnDeleteSelection="HandleDeleteSelection" />
+            }
 
             <!-- Wideband & Channel FFT Spectrum Analysis Section Component -->
             <DsoSpectrumSection @bind-IsCollapsed="_isSpectrumCollapsed"
@@ -109,16 +112,19 @@
                                 OnResetSweepHold="() => radio.RequestSweepMaxHoldReset()"
                                 OnTuneToFrequency="TuneToSweepPeakAsync" />
 
-            <!-- RF Envelope & Logic Slicer Oscilloscope Section Component -->
-            <DsoEnvelopeSection @ref="_envelopeSectionRef"
-                                CurrentFrame="@_currentFrame"
-                                DockDecoderRight="@_dockDecoderRight"
-                                CanSnapToFit="@_canSnapToFit"
-                                ShowBitAnnotations="@_showBitAnnotations"
-                                ShowBitAnnotationsChanged="OnShowBitAnnotationsChanged"
-                                ShowFullCaptureOverview="@_showFullCaptureOverview"
-                                ShowFullCaptureOverviewChanged="OnShowFullCaptureOverviewChanged"
-                                OnDspParameterChanged="OnDspParameterChanged" />
+            <!-- RF Envelope & Logic Slicer Oscilloscope Section Component (not used while sweeping) -->
+            @if (!_isSweepMode)
+            {
+                <DsoEnvelopeSection @ref="_envelopeSectionRef"
+                                    CurrentFrame="@_currentFrame"
+                                    DockDecoderRight="@_dockDecoderRight"
+                                    CanSnapToFit="@_canSnapToFit"
+                                    ShowBitAnnotations="@_showBitAnnotations"
+                                    ShowBitAnnotationsChanged="OnShowBitAnnotationsChanged"
+                                    ShowFullCaptureOverview="@_showFullCaptureOverview"
+                                    ShowFullCaptureOverviewChanged="OnShowFullCaptureOverviewChanged"
+                                    OnDspParameterChanged="OnDspParameterChanged" />
+            }
         </div>
 
         @if (_dockDecoderRight)
@@ -514,6 +520,7 @@
         _isSweepMode = sweepMode;
         if (sweepMode)
         {
+            _envelopeSectionRef = null; // the envelope pane is not rendered while sweeping
             if (_sweepTask == null)
                 await StartSweepAsync();
         }
@@ -533,6 +540,7 @@
             StopReplay();
 
         _isSweepMode = true;
+        _envelopeSectionRef = null; // the envelope pane is not rendered while sweeping
         _sweepFrame = null;
         _sweepCts = new CancellationTokenSource();
         _sweepTask = RunSweepAsync(_sweepCts.Token);

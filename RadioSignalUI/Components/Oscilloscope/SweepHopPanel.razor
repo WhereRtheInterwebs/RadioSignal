@@ -1,0 +1,210 @@
+@using System.Globalization
+@using RadioSignal.Dsp
+
+@* Hopper detection results for sweep mode: the learned hoppers and the signals they do not explain.
+   (The waterfall itself is drawn inside the spectrum chart.) *@
+<div class="hop-panel">
+    @if (Analysis == null)
+    {
+        <div class="hop-empty">Start a sweep to look for frequency hoppers.</div>
+    }
+    else if (!Analysis.HopDetection)
+    {
+        <div class="hop-empty"><span class="hop-pulse"></span> Starting hopper detection…</div>
+    }
+    else
+    {
+        @* Fixed-height strip: hopper cards change size as they learn, so they scroll here instead of shifting the list below *@
+        <div class="hop-summary">
+            @if (Analysis.Hoppers.Count == 0)
+            {
+                <div class="hop-learning">
+                    <span class="hop-pulse"></span>
+                    Listening for hoppers — @Analysis.EventCount.ToString("N0", CultureInfo.InvariantCulture) bursts in the last @Analysis.WindowSeconds.ToString("F0", CultureInfo.InvariantCulture) s
+                    (@Analysis.ArtifactCount.ToString("N0", CultureInfo.InvariantCulture) receiver artifacts ignored).
+                    <span class="hop-hint">A hopper shows up as 6+ channels on an even grid at similar power, never two at once. Slow hoppers (one hop per second) take ~10–20 s to learn.</span>
+                </div>
+            }
+            @foreach (var h in Analysis.Hoppers)
+            {
+                var anomalies = h.Channels.Where(c => c.IsAnomalous).ToList();
+                <div class="hop-card" style="--hop-color: @HopperColor(h.Index)">
+                    <div class="hop-card-title">
+                        <span class="hop-badge">📡 Hopper @(h.Index + 1)</span>
+                        @if (h.ActiveNow)
+                        {
+                            <span class="hop-state hop-state-on" title="The hopper is transmitting right now">● ON AIR</span>
+                        }
+                        else if (h.QuietForMs is double quiet)
+                        {
+                            <span class="hop-state hop-state-quiet" title="The hopper is silent; predicted to transmit again in this long. A clean moment to capture something else.">
+                                ○ QUIET · next in @quiet.ToString("F0", CultureInfo.InvariantCulture) ms
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="hop-state" title="Not transmitting; next hop time not predictable yet">○ off air</span>
+                        }
+                        <span title="Channels seen so far (of @h.GridSlots grid slots spanned)"><b>@h.ChannelCount</b> ch × @h.SpacingKHz.ToString("F1", CultureInfo.InvariantCulture) kHz</span>
+                        <span class="dso-mono">@h.FirstChannelMHz.ToString("F3", CultureInfo.InvariantCulture)–@h.LastChannelMHz.ToString("F3", CultureInfo.InvariantCulture) MHz</span>
+                        <span title="Occupied width of one hop">~@h.ChannelBandwidthKHz.ToString("F0", CultureInfo.InvariantCulture) kHz wide</span>
+                        <span title="Median peak power">@h.MeanPowerDb.ToString("F0", CultureInfo.InvariantCulture) dB</span>
+                    </div>
+                    <div class="hop-card-stats">
+                        <span title="Median start-to-start time between hops">
+                            Hop every <b>@(h.HopPeriodMs is double p ? $"{p:F0} ms" : "…")</b>
+                        </span>
+                        <span title="Median time on air per hop. Resolution is one sweep pass (@Analysis.PassIntervalMs.ToString("F1", CultureInfo.InvariantCulture) ms).">
+                            On air <b>@DwellText(h)</b>
+                        </span>
+                        <span title="Hops (channel visits) in the analysis window">Hops <b>@h.HopCount</b></span>
+                        <span title="Share of hops that did not overlap another of its hops — one radio can only be on one channel">
+                            One-at-a-time <b>@h.Exclusivity.ToString("P0", CultureInfo.InvariantCulture)</b>
+                        </span>
+                        <span title="@SequenceTooltip(h)">Order <b class="hop-seq-@h.Sequence.ToString().ToLowerInvariant()">@SequenceText(h)</b></span>
+                        @if (h.Next != null)
+                        {
+                            <span class="hop-next" title="Predicted from the learned hop order and period">
+                                Next ▸ <b>@(h.Next.FrequencyMHz is double f ? f.ToString("F3", CultureInfo.InvariantCulture) + " MHz" : "?")</b>
+                                in @h.Next.EtaMs.ToString("F0", CultureInfo.InvariantCulture) ms
+                                @if (h.Next.FrequencyMHz != null)
+                                {
+                                    <span class="hop-conf">(@h.Next.Confidence.ToString("P0", CultureInfo.InvariantCulture))</span>
+                                }
+                            </span>
+                        }
+                    </div>
+                    @if (anomalies.Count > 0)
+                    {
+                        <div class="hop-anomalies">
+                            @foreach (var ch in anomalies)
+                            {
+                                <button type="button" class="hop-anomaly" @onclick="() => TuneAsync(ch.FrequencyMHz)"
+                                        title="Something else shares this hopper channel: @ch.AnomalyReason. Click to stop sweeping and tune here.">
+                                    ⚠ @ch.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) — @ch.AnomalyReason
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+
+        <div class="hop-residuals">
+            <div class="hop-residuals-header">
+                <span class="hop-residuals-title" title="Bursts the detected hoppers cannot explain. Trigger your device and watch for a row to light up.">
+                    Not the hopper
+                </span>
+                <span class="hop-legend">
+                    <i class="hop-dot hop-dot-hopper"></i>hopper <i class="hop-dot hop-dot-suspect"></i>not the hopper <i class="hop-dot hop-dot-other"></i>other <i class="hop-dot hop-dot-steady"></i>steady
+                </span>
+                <button type="button" class="btn btn-sm py-0 hop-fit-btn" @onclick="ExportAsync"
+                        title="Save the last ~30 s of raw detected bursts (pass, time, frequency, width, power) as CSV in the Captures folder">
+                    ⬇ Events CSV
+                </button>
+            </div>
+            @if (Analysis.Residuals.Count == 0)
+            {
+                <div class="hop-empty">Nothing unexplained in the last @Analysis.WindowSeconds.ToString("F0", CultureInfo.InvariantCulture) s. Trigger your device now.</div>
+            }
+            else
+            {
+                <table class="dso-sweep-peak-table dso-mono hop-res-table">
+                    <thead>
+                        <tr>
+                            <th>Frequency</th>
+                            <th title="Separate bursts seen in the analysis window">Bursts</th>
+                            <th>Peak</th>
+                            <th title="Occupied width">BW</th>
+                            <th>Seen</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var r in Analysis.Residuals)
+                        {
+                            double ago = (Analysis.LatestPassUtc - r.LastSeenUtc).TotalSeconds;
+                            <tr @key="r.FrequencyMHz" class="@(r.OnHopperChannel ? "hop-res-onhopper" : "")">
+                                <td title="@(r.OnHopperChannel ? "Shares a hopper channel — only visible because the hopper can't explain it" : "")">
+                                    @(r.OnHopperChannel ? "⚠ " : "")@r.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)
+                                </td>
+                                <td>@r.Hits</td>
+                                <td>@r.MaxPowerDb.ToString("F1", CultureInfo.InvariantCulture)</td>
+                                <td>@r.BandwidthKHz.ToString("F0", CultureInfo.InvariantCulture)k</td>
+                                <td class="dso-sweep-seen @(ago < 2 ? "dso-sweep-seen-now" : ago < 10 ? "dso-sweep-seen-recent" : "dso-sweep-seen-stale")">
+                                    @(ago < 2 ? "now" : $"{ago:F0} s")
+                                </td>
+                                <td>
+                                    <button type="button" class="btn btn-sm btn-outline-info py-0 dso-sweep-tune-btn"
+                                            @onclick="() => TuneAsync(r.FrequencyMHz)"
+                                            title="Stop sweeping, tune to @r.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz and start live streaming">
+                                        ▶
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            @if (Analysis.Steady.Count > 0)
+            {
+                <div class="hop-steady" title="Present in a large share of passes: steady carriers or the receiver's own spurs (HackRF clock harmonics sit on multiples of 5/10 MHz). Ignored by the hop analysis.">
+                    Steady / spurs (ignored):
+                    @string.Join(", ", Analysis.Steady.Select(s => s.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)))
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter]
+    public HopAnalysis? Analysis { get; set; }
+
+    [Parameter]
+    public EventCallback<double> OnTuneToFrequency { get; set; }
+
+    [Parameter]
+    public EventCallback OnExportEvents { get; set; }
+
+    private async Task ExportAsync()
+    {
+        if (OnExportEvents.HasDelegate)
+            await OnExportEvents.InvokeAsync();
+    }
+
+    private async Task TuneAsync(double frequencyMHz)
+    {
+        if (OnTuneToFrequency.HasDelegate)
+            await OnTuneToFrequency.InvokeAsync(frequencyMHz);
+    }
+
+    private static string HopperColor(int index) => index switch
+    {
+        0 => "#f59e0b",
+        1 => "#a78bfa",
+        _ => "#34d399"
+    };
+
+    private static string DwellText(HopperInfo h)
+    {
+        if (h.DwellMs is not double d)
+            return "learning…";
+        if (h.DwellBelowResolution)
+            return $"< {d:F0} ms";
+        return $"≈ {d:F0} ms";
+    }
+
+    private static string SequenceText(HopperInfo h) => h.Sequence switch
+    {
+        HopSequenceKind.Fixed when h.StepChannels is int step =>
+            $"{(step > 0 ? "+" : "")}{step} ch per hop" + (h.WrapChannels is int n ? $", wraps at {n}" : ""),
+        HopSequenceKind.Fixed => h.CycleLength is int c ? $"fixed table, repeats every {c}" : "fixed table",
+        HopSequenceKind.Random => "random",
+        _ => "learning…"
+    };
+
+    private static string SequenceTooltip(HopperInfo h) =>
+        $"{h.TransitionCount} consecutive hop-to-hop transitions seen; the learned order explains {h.SequenceDeterminism:P0} of them." +
+        (h.CycleLength is int c ? $" The order repeats every {c} hops." : "");
+}

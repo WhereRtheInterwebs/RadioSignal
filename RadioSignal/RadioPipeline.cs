@@ -752,6 +752,41 @@ namespace RadioSignal
         /// </summary>
         public void RequestSweepMaxHoldReset() => _sweepResetRequested = true;
 
+        private string? _sweepHopExportPath;
+
+        /// <summary>
+        /// Asks the running sweep to save its recent hop-analysis burst events (~20 s) as CSV on its next display update.
+        /// Returns the file path that will be written.
+        /// </summary>
+        public string RequestSweepHopEventExport()
+        {
+            string path = Path.Combine(CaptureManager.DefaultCaptureDirectory, $"hop_events_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+            Interlocked.Exchange(ref _sweepHopExportPath, path);
+            return path;
+        }
+
+        /// <summary>
+        /// Learn frequency hoppers during sweeps (shown on the waterfall). Off by default since it costs CPU;
+        /// takes effect on the running sweep's next display update.
+        /// </summary>
+        public bool SweepHopDetection { get; set; }
+
+        private void HandleSweepRequests(SweepSpectrumAssembler assembler)
+        {
+            assembler.HopDetectionEnabled = SweepHopDetection;
+            if (_sweepResetRequested)
+            {
+                _sweepResetRequested = false;
+                assembler.ResetMaxHold();
+            }
+            var exportPath = Interlocked.Exchange(ref _sweepHopExportPath, null);
+            if (exportPath != null)
+            {
+                try { assembler.ExportHopEventsCsv(exportPath); }
+                catch (Exception ex) { Console.WriteLine($"[RadioPipeline] Hop event export failed: {ex.Message}"); }
+            }
+        }
+
         /// <summary>
         /// Runs the HackRF firmware frequency sweep (hackrf_sweep style) across [startMHz, stopMHz] continuously
         /// and yields a stitched full-span spectrum roughly every <paramref name="frameIntervalMs"/>.
@@ -766,7 +801,7 @@ namespace RadioSignal
             bool enableAmp = false,
             int frameIntervalMs = 66)
         {
-            var assembler = new SweepSpectrumAssembler(startMHz, stopMHz, fftSize);
+            var assembler = new SweepSpectrumAssembler(startMHz, stopMHz, fftSize) { BackgroundHopAnalysis = true };
             _sweepResetRequested = false;
             var emitTimer = Stopwatch.StartNew();
             bool lockTaken = false;
@@ -858,11 +893,7 @@ namespace RadioSignal
                                 if (emitTimer.ElapsedMilliseconds < frameIntervalMs)
                                     continue;
 
-                                if (_sweepResetRequested)
-                                {
-                                    _sweepResetRequested = false;
-                                    assembler.ResetMaxHold();
-                                }
+                                HandleSweepRequests(assembler);
 
                                 var frame = assembler.TakeFrame("Live HackRF Sweep");
                                 if (frame == null)
@@ -883,23 +914,28 @@ namespace RadioSignal
                     // Hardware not connected: feed synthetic firmware blocks through the same assembler
                     var simulator = new SweepSignalSimulator();
                     var tunings = simulator.TuningOrder(assembler.StartMHz, assembler.StopMHz).ToArray();
+                    // Simulated time advances one nominal block period per block, like the real firmware, so hop timing
+                    // (dwell, sequence) is realistic. It catches up with the wall clock each batch and skips ahead if it falls behind.
+                    var simClock = DateTime.UtcNow;
+                    int tuningIndex = 0;
                     while (!cancellationToken.IsCancellationRequested)
                     {
                         await Task.Run(() =>
                         {
-                            // Two passes per batch: the second start-frequency block completes the first pass
-                            for (int pass = 0; pass < 2; pass++)
+                            var wallNow = DateTime.UtcNow;
+                            if ((wallNow - simClock).TotalMilliseconds > 250)
+                                simClock = wallNow.AddMilliseconds(-SweepSpectrumAssembler.NominalBlockMs);
+                            int blocks = Math.Clamp((int)((wallNow - simClock).TotalMilliseconds / SweepSpectrumAssembler.NominalBlockMs), 1, 200);
+                            for (int b = 0; b < blocks; b++)
                             {
-                                foreach (var tuning in tunings)
-                                    assembler.ProcessBlock(simulator.GenerateBlock(tuning, DateTime.UtcNow), DateTime.UtcNow);
+                                simClock = simClock.AddMilliseconds(SweepSpectrumAssembler.NominalBlockMs);
+                                var tuning = tunings[tuningIndex];
+                                tuningIndex = (tuningIndex + 1) % tunings.Length;
+                                assembler.ProcessBlock(simulator.GenerateBlock(tuning, simClock), simClock);
                             }
                         }, cancellationToken);
 
-                        if (_sweepResetRequested)
-                        {
-                            _sweepResetRequested = false;
-                            assembler.ResetMaxHold();
-                        }
+                        HandleSweepRequests(assembler);
 
                         var frame = assembler.TakeFrame("Simulated Sweep");
                         if (frame != null)

@@ -1085,3 +1085,16 @@
     justify-content: space-between;
 }
 
+
+/* Sweep mode: the main column is exactly one screen tall, so the spectrum section fills down to the bottom of the
+   viewport and long lists scroll inside it instead of stretching the page */
+/* Sweep mode: the spectrum takes the rest of the column, also in snap-fit layout (which otherwise sizes it to its content) */
+.dso-workbench .dso-workspace-body.dso-sweep-active ::deep .dso-spectrum-section.dso-spectrum-fill:not(.dso-section-collapsed) {
+    flex: 1 1 0;
+}
+
+.dso-workspace-body.dso-sweep-active .dso-main-column {
+    height: calc(100vh - var(--dso-topbar-height, 54px) - 2rem);
+    height: calc(100dvh - var(--dso-topbar-height, 54px) - 2rem);
+    min-height: 0;
+}

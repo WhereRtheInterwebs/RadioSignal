@@ -424,6 +424,25 @@
     [Parameter]
     public int MaxY { get; set; } = 60;
 
+    /// <summary>Optional waterfall drawn as a strip under the frequency axis (null hides it).</summary>
+    [Parameter]
+    public ChartWaterfall? Waterfall { get; set; }
+
+    /// <summary>Share of the chart height given to the waterfall strip.</summary>
+    [Parameter]
+    public double WaterfallFraction { get; set; } = 0.45;
+
+    private ChartWaterfall? _lastSentWaterfall;
+
+    /// <summary>The waterfall is only re-sent to JS when it changed; null tells the chart to keep the previous one.</summary>
+    private ChartWaterfall? WaterfallPayload()
+    {
+        if (Waterfall == null || ReferenceEquals(Waterfall, _lastSentWaterfall))
+            return null;
+        _lastSentWaterfall = Waterfall;
+        return Waterfall;
+    }
+
     [Parameter]
     public double? MinX { get; set; }
 
@@ -864,7 +883,10 @@
         annotationColor = SelectedAnnotationColor,
         pulses = Pulses,
         decodedSymbols = DecodedSymbols,
-        decodedPacketSpans = DecodedPacketSpans
+        decodedPacketSpans = DecodedPacketSpans,
+        waterfallEnabled = Waterfall != null,
+        waterfallFraction = WaterfallFraction,
+        waterfall = WaterfallPayload()
     };
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
