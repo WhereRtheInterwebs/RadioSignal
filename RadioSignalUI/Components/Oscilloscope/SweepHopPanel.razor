@@ -1,8 +1,9 @@
 @using System.Globalization
 @using RadioSignal.Dsp
+@inject IJSRuntime JS
 
-@* Hopper detection results for sweep mode: the learned hoppers and the signals they do not explain.
-   (The waterfall itself is drawn inside the spectrum chart.) *@
+@* Hoppers tab: only the learnt hoppers, their channels listed in hop order with the current and next hop highlighted.
+   (Signals the hopper does not explain are in Detected Signals; the waterfall and the now/next bands are in the chart.) *@
 <div class="hop-panel">
     @if (Analysis == null)
     {
@@ -12,148 +13,133 @@
     {
         <div class="hop-empty"><span class="hop-pulse"></span> Starting hopper detection…</div>
     }
+    else if (Analysis.Hoppers.Count == 0)
+    {
+        <div class="hop-learning">
+            <span class="hop-pulse"></span>
+            Listening for hoppers — @Analysis.EventCount.ToString("N0", CultureInfo.InvariantCulture) bursts in the last @Analysis.WindowSeconds.ToString("F0", CultureInfo.InvariantCulture) s
+            (@Analysis.ArtifactCount.ToString("N0", CultureInfo.InvariantCulture) receiver artifacts ignored).
+            <span class="hop-hint">A hopper shows up as 6+ channels on an even grid at similar power, never two at once. Slow hoppers (one hop per second) take ~10–20 s to learn.</span>
+        </div>
+        <div class="hop-footer">
+            <button type="button" class="btn btn-sm py-0 hop-small-btn" @onclick="ExportAsync"
+                    title="Save the last ~30 s of raw detected bursts (pass, time, frequency, width, power) as CSV in the Captures folder">
+                ⬇ Events CSV
+            </button>
+        </div>
+    }
     else
     {
-        @* Fixed-height strip: hopper cards change size as they learn, so they scroll here instead of shifting the list below *@
-        <div class="hop-summary">
-            @if (Analysis.Hoppers.Count == 0)
-            {
-                <div class="hop-learning">
-                    <span class="hop-pulse"></span>
-                    Listening for hoppers — @Analysis.EventCount.ToString("N0", CultureInfo.InvariantCulture) bursts in the last @Analysis.WindowSeconds.ToString("F0", CultureInfo.InvariantCulture) s
-                    (@Analysis.ArtifactCount.ToString("N0", CultureInfo.InvariantCulture) receiver artifacts ignored).
-                    <span class="hop-hint">A hopper shows up as 6+ channels on an even grid at similar power, never two at once. Slow hoppers (one hop per second) take ~10–20 s to learn.</span>
-                </div>
-            }
-            @foreach (var h in Analysis.Hoppers)
-            {
-                var anomalies = h.Channels.Where(c => c.IsAnomalous).ToList();
-                <div class="hop-card" style="--hop-color: @HopperColor(h.Index)">
-                    <div class="hop-card-title">
-                        <span class="hop-badge">📡 Hopper @(h.Index + 1)</span>
-                        @if (h.ActiveNow)
+        var h = Analysis.Hoppers[Math.Min(_selected, Analysis.Hoppers.Count - 1)];
+        var state = StateOf(h);
+        var rows = RowsOf(h);
+        <div class="hop-head" style="--hop-color: @ChartHopTrack.HopperColor(h.Index)">
+            <div class="hop-head-title">
+                @if (Analysis.Hoppers.Count > 1)
+                {
+                    <div class="btn-group btn-group-sm" role="group" aria-label="Hopper">
+                        @foreach (var other in Analysis.Hoppers)
                         {
-                            <span class="hop-state hop-state-on" title="The hopper is transmitting right now">● ON AIR</span>
-                        }
-                        else if (h.QuietForMs is double quiet)
-                        {
-                            <span class="hop-state hop-state-quiet" title="The hopper is silent; predicted to transmit again in this long. A clean moment to capture something else.">
-                                ○ QUIET · next in @quiet.ToString("F0", CultureInfo.InvariantCulture) ms
-                            </span>
-                        }
-                        else
-                        {
-                            <span class="hop-state" title="Not transmitting; next hop time not predictable yet">○ off air</span>
-                        }
-                        <span title="Channels seen so far (of @h.GridSlots grid slots spanned)"><b>@h.ChannelCount</b> ch × @h.SpacingKHz.ToString("F1", CultureInfo.InvariantCulture) kHz</span>
-                        <span class="dso-mono">@h.FirstChannelMHz.ToString("F3", CultureInfo.InvariantCulture)–@h.LastChannelMHz.ToString("F3", CultureInfo.InvariantCulture) MHz</span>
-                        <span title="Occupied width of one hop">~@h.ChannelBandwidthKHz.ToString("F0", CultureInfo.InvariantCulture) kHz wide</span>
-                        <span title="Median peak power">@h.MeanPowerDb.ToString("F0", CultureInfo.InvariantCulture) dB</span>
-                    </div>
-                    <div class="hop-card-stats">
-                        <span title="Median start-to-start time between hops">
-                            Hop every <b>@(h.HopPeriodMs is double p ? $"{p:F0} ms" : "…")</b>
-                        </span>
-                        <span title="Median time on air per hop. Resolution is one sweep pass (@Analysis.PassIntervalMs.ToString("F1", CultureInfo.InvariantCulture) ms).">
-                            On air <b>@DwellText(h)</b>
-                        </span>
-                        <span title="Hops (channel visits) in the analysis window">Hops <b>@h.HopCount</b></span>
-                        <span title="Share of hops that did not overlap another of its hops — one radio can only be on one channel">
-                            One-at-a-time <b>@h.Exclusivity.ToString("P0", CultureInfo.InvariantCulture)</b>
-                        </span>
-                        <span title="@SequenceTooltip(h)">Order <b class="hop-seq-@h.Sequence.ToString().ToLowerInvariant()">@SequenceText(h)</b></span>
-                        @if (h.Next != null)
-                        {
-                            <span class="hop-next" title="Predicted from the learned hop order and period">
-                                Next ▸ <b>@(h.Next.FrequencyMHz is double f ? f.ToString("F3", CultureInfo.InvariantCulture) + " MHz" : "?")</b>
-                                in @h.Next.EtaMs.ToString("F0", CultureInfo.InvariantCulture) ms
-                                @if (h.Next.FrequencyMHz != null)
-                                {
-                                    <span class="hop-conf">(@h.Next.Confidence.ToString("P0", CultureInfo.InvariantCulture))</span>
-                                }
-                            </span>
+                            var idx = other.Index;
+                            <button type="button" class="btn btn-sm py-0 hop-pick @(other.Index == h.Index ? "hop-pick-on" : "")"
+                                    style="--hop-color: @ChartHopTrack.HopperColor(other.Index)" @onclick="() => _selected = idx">
+                                📡 @(other.Index + 1)
+                            </button>
                         }
                     </div>
-                    @if (anomalies.Count > 0)
-                    {
-                        <div class="hop-anomalies">
-                            @foreach (var ch in anomalies)
-                            {
-                                <button type="button" class="hop-anomaly" @onclick="() => TuneAsync(ch.FrequencyMHz)"
-                                        title="Something else shares this hopper channel: @ch.AnomalyReason. Click to stop sweeping and tune here.">
-                                    ⚠ @ch.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) — @ch.AnomalyReason
-                                </button>
-                            }
-                        </div>
-                    }
-                </div>
-            }
-        </div>
-
-        <div class="hop-residuals">
-            <div class="hop-residuals-header">
-                <span class="hop-residuals-title" title="Bursts the detected hoppers cannot explain. Trigger your device and watch for a row to light up.">
-                    Not the hopper
-                </span>
-                <span class="hop-legend">
-                    <i class="hop-dot hop-dot-hopper"></i>hopper <i class="hop-dot hop-dot-suspect"></i>not the hopper <i class="hop-dot hop-dot-other"></i>other <i class="hop-dot hop-dot-steady"></i>steady
-                </span>
-                <button type="button" class="btn btn-sm py-0 hop-fit-btn" @onclick="ExportAsync"
+                }
+                else
+                {
+                    <span class="hop-badge">📡 Hopper @(h.Index + 1)</span>
+                }
+                @if (FrozenAtUtc != null)
+                {
+                    <span class="hop-state" title="The sweep is stopped: the list shows the moment it stopped">■ STOPPED</span>
+                }
+                else if (state.Now != null)
+                {
+                    <span class="hop-state hop-state-on" title="The hopper is transmitting right now">● ON AIR</span>
+                }
+                else if (state.Next != null)
+                {
+                    <span class="hop-state hop-state-quiet" title="The hopper is silent: a clean moment to capture something else">
+                        ○ QUIET · @Math.Max(0, state.Next.StartMs - state.Elapsed).ToString("F0", CultureInfo.InvariantCulture) ms
+                    </span>
+                }
+                else
+                {
+                    <span class="hop-state" title="Not transmitting; next hop time not predictable yet">○ off air</span>
+                }
+                <span class="hop-lock hop-lock-@h.Lock.ToString().ToLowerInvariant()" title="@LockTooltip(h)">@LockText(h)</span>
+                <button type="button" class="btn btn-sm py-0 hop-small-btn ms-auto" @onclick="ExportAsync"
                         title="Save the last ~30 s of raw detected bursts (pass, time, frequency, width, power) as CSV in the Captures folder">
-                    ⬇ Events CSV
+                    ⬇ CSV
                 </button>
             </div>
-            @if (Analysis.Residuals.Count == 0)
-            {
-                <div class="hop-empty">Nothing unexplained in the last @Analysis.WindowSeconds.ToString("F0", CultureInfo.InvariantCulture) s. Trigger your device now.</div>
-            }
-            else
-            {
-                <table class="dso-sweep-peak-table dso-mono hop-res-table">
-                    <thead>
-                        <tr>
-                            <th>Frequency</th>
-                            <th title="Separate bursts seen in the analysis window">Bursts</th>
-                            <th>Peak</th>
-                            <th title="Occupied width">BW</th>
-                            <th>Seen</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var r in Analysis.Residuals)
-                        {
-                            double ago = (Analysis.LatestPassUtc - r.LastSeenUtc).TotalSeconds;
-                            <tr @key="r.FrequencyMHz" class="@(r.OnHopperChannel ? "hop-res-onhopper" : "")">
-                                <td title="@(r.OnHopperChannel ? "Shares a hopper channel — only visible because the hopper can't explain it" : "")">
-                                    @(r.OnHopperChannel ? "⚠ " : "")@r.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)
-                                </td>
-                                <td>@r.Hits</td>
-                                <td>@r.MaxPowerDb.ToString("F1", CultureInfo.InvariantCulture)</td>
-                                <td>@r.BandwidthKHz.ToString("F0", CultureInfo.InvariantCulture)k</td>
-                                <td class="dso-sweep-seen @(ago < 2 ? "dso-sweep-seen-now" : ago < 10 ? "dso-sweep-seen-recent" : "dso-sweep-seen-stale")">
-                                    @(ago < 2 ? "now" : $"{ago:F0} s")
-                                </td>
-                                <td>
-                                    <button type="button" class="btn btn-sm btn-outline-info py-0 dso-sweep-tune-btn"
-                                            @onclick="() => TuneAsync(r.FrequencyMHz)"
-                                            title="Stop sweeping, tune to @r.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz and start live streaming">
-                                        ▶
-                                    </button>
-                                </td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-            }
-            @if (Analysis.Steady.Count > 0)
-            {
-                <div class="hop-steady" title="Present in a large share of passes: steady carriers or the receiver's own spurs (HackRF clock harmonics sit on multiples of 5/10 MHz). Ignored by the hop analysis.">
-                    Steady / spurs (ignored):
-                    @string.Join(", ", Analysis.Steady.Select(s => s.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)))
-                </div>
-            }
+            <div class="hop-head-stats">
+                <span class="hop-stat hop-stat-ch" title="Channels seen (of @h.GridSlots grid slots spanned)"><b>@h.ChannelCount</b> ch × @h.SpacingKHz.ToString("F1", CultureInfo.InvariantCulture) kHz</span>
+                <span class="hop-stat hop-stat-range dso-mono">@h.FirstChannelMHz.ToString("F3", CultureInfo.InvariantCulture)–@h.LastChannelMHz.ToString("F3", CultureInfo.InvariantCulture)</span>
+                <span class="hop-stat hop-stat-period" title="Median start-to-start time between hops">hop every <b>@(h.HopPeriodMs is double p ? $"{p:F0} ms" : "…")</b></span>
+                <span class="hop-stat hop-stat-dwell" title="Median time on air per hop (resolution: one sweep pass, @Analysis.PassIntervalMs.ToString("F1", CultureInfo.InvariantCulture) ms)">on air <b>@DwellText(h)</b></span>
+                <span class="hop-stat hop-stat-order" title="@SequenceTooltip(h)">order <b class="hop-seq-@h.Sequence.ToString().ToLowerInvariant()">@SequenceText(h)</b></span>
+                <span class="hop-stat hop-stat-db" title="Median peak power">@h.MeanPowerDb.ToString("F0", CultureInfo.InvariantCulture) dB</span>
+            </div>
         </div>
+
+        <div class="hop-order-wrap" @ref="_tableWrap">
+            <table class="dso-sweep-peak-table dso-mono hop-order-table">
+                <colgroup>
+                    <col class="hop-col-pos" />
+                    <col class="hop-col-freq" />
+                    <col class="hop-col-time" />
+                    <col class="hop-col-time" />
+                    <col class="hop-col-actions" />
+                </colgroup>
+                <thead>
+                    <tr>
+                        <th title="Position in the hop order">#</th>
+                        <th>Frequency</th>
+                        <th class="hop-num" title="How long ago the hopper was last on this channel">Seen</th>
+                        <th class="hop-num" title="When the hopper is predicted to come back to this channel (from the learnt order and hop period)">Next</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        var f = h.GridFrequencyMHz(row.Grid);
+                        string cls = RowClass(row, state);
+                        bool watched = WatchMHz is double w && Math.Abs(w - f) <= Math.Max(h.ChannelBandwidthKHz / 2000.0, h.SpacingKHz / 3000.0);
+                        <tr @key="row.Grid" class="@cls @(row.Channel == null ? "hop-row-unseen" : "") @(watched ? "hop-row-watched" : "")">
+                            <td class="hop-pos">@(row.Position is int pos ? (pos + 1).ToString(CultureInfo.InvariantCulture) : "·")</td>
+                            <td title="@FreqTooltip(row)">
+                                @(row.Channel?.IsAnomalous == true ? "⚠ " : "")@f.ToString("F3", CultureInfo.InvariantCulture)@(watched ? " 👁" : "")
+                            </td>
+                            <td class="hop-num">@SeenText(row, state)</td>
+                            <td class="hop-num hop-next">@NextText(row, h, state)</td>
+                            <td class="hop-actions">
+                                <button type="button" class="btn btn-sm btn-outline-success py-0 dso-sweep-tune-btn" @onclick="() => WatchAsync(f)"
+                                        title="Watch @f.ToString("F3", CultureInfo.InvariantCulture) MHz: marked on the chart with a clear / on-air readout and alerts">
+                                    👁
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-info py-0 dso-sweep-tune-btn" @onclick="() => TuneAsync(f)"
+                                        title="Stop sweeping, tune to @f.ToString("F3", CultureInfo.InvariantCulture) MHz and start live streaming">
+                                    ▶
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (h.HopOrder.Count == 0)
+        {
+            <div class="hop-footer hop-hint-line">
+                @(h.Sequence == HopSequenceKind.Random
+                    ? "The channel order is random, so channels are listed by frequency; only the timing can be predicted."
+                    : "Listed by frequency until the hop order is learnt.")
+            </div>
+        }
     }
 </div>
 
@@ -162,10 +148,133 @@
     public HopAnalysis? Analysis { get; set; }
 
     [Parameter]
+    public double? WatchMHz { get; set; }
+
+    /// <summary>When the sweep stopped: the list holds still at that moment (null while sweeping).</summary>
+    [Parameter]
+    public DateTime? FrozenAtUtc { get; set; }
+
+    [Parameter]
     public EventCallback<double> OnTuneToFrequency { get; set; }
 
     [Parameter]
+    public EventCallback<double> OnWatchFrequency { get; set; }
+
+    [Parameter]
     public EventCallback OnExportEvents { get; set; }
+
+    private int _selected;
+    private ElementReference _tableWrap;
+    private int? _scrolledGrid;
+    private int? _currentGrid;
+
+    private sealed record HopState(HopScheduleEntry? Now, HopScheduleEntry? Last, HopScheduleEntry? Next, List<HopScheduleEntry> Upcoming, double Elapsed);
+
+    private readonly record struct Row(int Grid, int? Position, HopperChannel? Channel);
+
+    /// <summary>The hop on air, the last one seen and the next ones due, at this moment (same rules as the chart's bands).</summary>
+    private HopState StateOf(HopperInfo h)
+    {
+        double elapsed = ((FrozenAtUtc ?? DateTime.UtcNow) - Analysis!.LatestPassUtc).TotalMilliseconds;
+        HopScheduleEntry? now = null, last = null;
+        var upcoming = new List<HopScheduleEntry>();
+        foreach (var e in h.Schedule)
+        {
+            if (e.StartMs <= elapsed && elapsed < e.StartMs + e.DurationMs) now = e;
+            else if (e.StartMs <= elapsed) { if (e.GridIndex != null) last = e; }
+            else upcoming.Add(e);
+        }
+        var state = new HopState(now, now?.GridIndex != null ? now : last, upcoming.FirstOrDefault(), upcoming, elapsed);
+        _currentGrid = state.Last?.GridIndex ?? h.LastGridIndex;
+        return state;
+    }
+
+    private static List<Row> RowsOf(HopperInfo h)
+    {
+        var rows = new List<Row>();
+        var seen = new HashSet<int>();
+        for (int i = 0; i < h.HopOrder.Count; i++)
+        {
+            int g = h.HopOrder[i];
+            if (seen.Add(g))
+                rows.Add(new Row(g, i, h.Channels.FirstOrDefault(c => c.GridIndex == g)));
+        }
+        // Channels not (yet) placed in the order go after it, by frequency
+        foreach (var c in h.Channels.OrderBy(c => c.GridIndex))
+            if (seen.Add(c.GridIndex))
+                rows.Add(new Row(c.GridIndex, null, c));
+        return rows;
+    }
+
+    /// <summary>
+    /// Hops until the hopper is next on this row's channel (0 = on it now) and how long until then, from the learnt
+    /// order and hop period counted on from the latest hop. Null when the order or period is unknown.
+    /// </summary>
+    private (int Steps, double EtaMs)? NextVisit(Row row, HopperInfo h, HopState s)
+    {
+        int n = h.HopOrder.Count;
+        if (row.Position is not int pos || n == 0 || h.HopPeriodMs is not double period || period <= 0
+            || h.Lock == HopLockState.Lost || s.Last?.GridIndex is not int lastGrid)
+            return null;
+        int cur = -1;
+        for (int i = 0; i < n && cur < 0; i++)
+            if (h.HopOrder[i] == lastGrid)
+                cur = i;
+        if (cur < 0)
+            return null;
+        int steps = ((pos - cur) % n + n) % n;
+        if (steps == 0 && s.Now?.GridIndex == row.Grid)
+            return (0, 0);
+        if (steps == 0)
+            steps = n;
+        double eta = s.Last.StartMs + steps * period - s.Elapsed;
+        // Hopper quiet for a while: count on whole cycles until the visit is in the future
+        for (int guard = 0; eta < 0 && guard < 4; guard++)
+        {
+            steps += n;
+            eta += n * period;
+        }
+        return eta < 0 ? null : (steps, eta);
+    }
+
+    private string RowClass(Row row, HopState s)
+    {
+        if (s.Now?.GridIndex == row.Grid)
+            return "hop-row-now";
+        if (s.Now == null && s.Last?.GridIndex == row.Grid)
+            return "hop-row-last";
+        var h = Analysis!.Hoppers[Math.Min(_selected, Analysis.Hoppers.Count - 1)];
+        return NextVisit(row, h, s) is { } v ? v.Steps switch { 1 => "hop-row-next", <= 4 => "hop-row-soon", _ => "" } : "";
+    }
+
+    private string NextText(Row row, HopperInfo h, HopState s)
+    {
+        if (NextVisit(row, h, s) is not { } v)
+            return "—";
+        if (v.Steps == 0)
+            return "on air";
+        return v.EtaMs < 1000 ? $"{v.EtaMs:F0} ms" : v.EtaMs < 60000 ? $"{v.EtaMs / 1000.0:F1} s" : $"{v.EtaMs / 60000.0:F1} min";
+    }
+
+    private string FreqTooltip(Row row)
+    {
+        if (row.Channel == null)
+            return $"Grid channel {row.Grid}: in the learnt order but not seen yet";
+        string hits = $"{row.Channel.Hits} visit{(row.Channel.Hits == 1 ? "" : "s")} in the last {Analysis!.WindowSeconds:F0} s";
+        return row.Channel.IsAnomalous
+            ? $"Something else shares this channel: {row.Channel.AnomalyReason} ({hits})"
+            : $"Grid channel {row.Grid} · {hits}";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Follow the current hop down the list (only when it moves, so manual scrolling is not fought)
+        if (_currentGrid != null && _currentGrid != _scrolledGrid)
+        {
+            _scrolledGrid = _currentGrid;
+            try { await JS.InvokeVoidAsync("hopUi.keepRowInView", _tableWrap); } catch { }
+        }
+    }
 
     private async Task ExportAsync()
     {
@@ -179,32 +288,57 @@
             await OnTuneToFrequency.InvokeAsync(frequencyMHz);
     }
 
-    private static string HopperColor(int index) => index switch
+    private async Task WatchAsync(double frequencyMHz)
     {
-        0 => "#f59e0b",
-        1 => "#a78bfa",
-        _ => "#34d399"
+        if (OnWatchFrequency.HasDelegate)
+            await OnWatchFrequency.InvokeAsync(frequencyMHz);
+    }
+
+    private string SeenText(Row row, HopState state)
+    {
+        if (state.Now?.GridIndex == row.Grid && state.Now.Observed)
+            return "now";
+        if (row.Channel == null)
+            return "never";
+        double s = (Analysis!.LatestPassUtc - row.Channel.LastSeenUtc).TotalMilliseconds + state.Elapsed;
+        return s < 1000 ? $"{s:F0} ms" : s < 60000 ? $"{s / 1000.0:F1} s" : $"{s / 60000.0:F1} min";
+    }
+
+    private static string LockText(HopperInfo h) => h.Lock switch
+    {
+        HopLockState.Locked => $"● LOCKED · {h.RecentHits}/{h.RecentChecked} hops predicted",
+        HopLockState.TimingOnly => "◐ TIMING ONLY · random channels",
+        HopLockState.Lost => h.SinceLastSeenMs > 2.0 * (h.HopPeriodMs ?? 1000)
+            ? $"✕ LOST · not seen for {h.SinceLastSeenMs / 1000.0:F1} s"
+            : $"✕ LOST · only {h.RecentHits}/{h.RecentChecked} predicted",
+        _ => $"◌ LEARNING · {h.TransitionCount} hops seen"
+    };
+
+    private static string LockTooltip(HopperInfo h) => h.Lock switch
+    {
+        HopLockState.Locked => "The learnt order and period predicted the hopper's latest hops: the now/next bands and the list can be trusted.",
+        HopLockState.TimingOnly => "The hop period is known, so the quiet windows are predictable, but the next channel is not.",
+        HopLockState.Lost => "The hopper stopped matching the learnt order or went quiet. Predictions are paused until it matches again.",
+        _ => "Collecting hops to learn the order. Slow hoppers (one hop per second) need ~10–20 s."
     };
 
     private static string DwellText(HopperInfo h)
     {
         if (h.DwellMs is not double d)
-            return "learning…";
-        if (h.DwellBelowResolution)
-            return $"< {d:F0} ms";
-        return $"≈ {d:F0} ms";
+            return "…";
+        return h.DwellBelowResolution ? $"< {d:F0} ms" : $"≈ {d:F0} ms";
     }
 
     private static string SequenceText(HopperInfo h) => h.Sequence switch
     {
         HopSequenceKind.Fixed when h.StepChannels is int step =>
-            $"{(step > 0 ? "+" : "")}{step} ch per hop" + (h.WrapChannels is int n ? $", wraps at {n}" : ""),
-        HopSequenceKind.Fixed => h.CycleLength is int c ? $"fixed table, repeats every {c}" : "fixed table",
+            $"{(step > 0 ? "+" : "")}{step} ch/hop" + (h.WrapChannels is int n ? $", wraps at {n}" : ""),
+        HopSequenceKind.Fixed => h.CycleLength is int c ? $"fixed, {c}-hop cycle" : "fixed table",
         HopSequenceKind.Random => "random",
         _ => "learning…"
     };
 
     private static string SequenceTooltip(HopperInfo h) =>
-        $"{h.TransitionCount} consecutive hop-to-hop transitions seen; the learned order explains {h.SequenceDeterminism:P0} of them." +
+        $"{h.TransitionCount} consecutive hop-to-hop transitions seen; the learnt order explains {h.SequenceDeterminism:P0} of them." +
         (h.CycleLength is int c ? $" The order repeats every {c} hops." : "");
 }

@@ -135,24 +135,88 @@
                     ▶ Start Sweep
                 </button>
             }
-            <button type="button"
-                    class="btn btn-sm py-0 dso-hopper-toggle @(_showWaterfall ? "dso-hopper-toggle-on" : "")"
-                    @onclick="() => _showWaterfall = !_showWaterfall"
-                    title="@(_showWaterfall ? "Hide the waterfall strip under the spectrum" : "Show a waterfall of recent bursts (frequency across, time down) under the spectrum; it follows the spectrum's pan and zoom")">
-                🌊 Waterfall: @(_showWaterfall ? "ON" : "OFF")
-            </button>
-            <button type="button"
-                    class="btn btn-sm py-0 dso-hopper-toggle @(radio.SweepHopDetection ? "dso-hopper-toggle-on" : "")"
-                    @onclick="ToggleHopDetection"
-                    title="@(radio.SweepHopDetection
-                        ? "Hopper detection is on: learning channel grid, timing and hop order (see the Hoppers tab; the waterfall colours bursts by hopper). Click to turn off and save CPU."
-                        : "Learn frequency hoppers from the sweep: channel grid, timing, hop order, next-hop prediction and quiet windows. Uses extra CPU while on.")">
-                📡 Hopper detection: @(radio.SweepHopDetection ? "ON" : "OFF")
-            </button>
+            <span class="dso-header-toggle dso-switch" @onclick="() => _showWaterfall = !_showWaterfall"
+                  title="@(_showWaterfall ? "Hide the waterfall strip under the spectrum" : "Show a waterfall of recent bursts (frequency across, time down) under the spectrum; it follows the spectrum's pan and zoom")">
+                <span class="dso-header-badge @(_showWaterfall ? "active-emerald" : "")">@(_showWaterfall ? "ON" : "OFF")</span>
+                <span class="@(_showWaterfall ? "text-emerald-active" : "")">Waterfall</span>
+            </span>
+            <span class="dso-header-toggle dso-switch" @onclick="ToggleHopDetection"
+                  title="@(radio.SweepHopDetection
+                      ? "Hopper detection is on: learning channel grid, timing and hop order (see the Hoppers tab; the waterfall colours bursts by hopper). Click to turn off and save CPU."
+                      : "Learn frequency hoppers from the sweep: channel grid, timing, hop order, next-hop prediction and quiet windows. Uses extra CPU while on.")">
+                <span class="dso-header-badge @(radio.SweepHopDetection ? "active-emerald" : "")">@(radio.SweepHopDetection ? "ON" : "OFF")</span>
+                <span class="@(radio.SweepHopDetection ? "text-emerald-active" : "")">Hopper detection</span>
+            </span>
+            @if (radio.SweepHopDetection)
+            {
+                <span class="dso-header-toggle dso-switch" @onclick="() => _focusHopper = !_focusHopper"
+                      title="Dim the hopper's channels in the spectrum and grey its bursts in the waterfall, so everything else stands out">
+                    <span class="dso-header-badge @(_focusHopper ? "active-emerald" : "")">@(_focusHopper ? "ON" : "OFF")</span>
+                    <span class="@(_focusHopper ? "text-emerald-active" : "")">Dim hopper</span>
+                </span>
+                <span class="dso-header-toggle dso-switch" @onclick="() => _alertsOn = !_alertsOn"
+                      title="Alerts when a burst the hopper doesn't explain appears on the watched frequency, or at a frequency not seen in the last minute (a toast, and a fading flash in the waterfall)">
+                    <span class="dso-header-badge @(_alertsOn ? "active-emerald" : "")">@(_alertsOn ? "ON" : "OFF")</span>
+                    <span class="@(_alertsOn ? "text-emerald-active" : "")">Alerts</span>
+                </span>
+                <span class="dso-watch-field @(_watchMHz != null ? "dso-watch-on" : "")"
+                      title="Watch a frequency: a green line on the chart says whether the hopper is near it (CLEAR / NEAR / HIT) and when it is next coming, and bursts here raise an alert. Also set with 👁 in the signal lists.">
+                    <span>👁 Watch</span>
+                    <input type="number" step="0.001" min="1" max="6000" placeholder="MHz" class="dso-sweep-input dso-watch-input"
+                           value="@(_watchMHz?.ToString("F3", CultureInfo.InvariantCulture) ?? "")"
+                           @onchange="OnWatchInput" />
+                    @if (_watchMHz != null)
+                    {
+                        <label class="dso-watch-near"
+                               title="N sets both: the hopper counts as near when it is within N channels either side of the watched frequency, and NEAR warns N hops before it gets there (dotted +N bands on the chart). Outside that the watch reads CLEAR.">
+                            <span>near ±</span>
+                            <input type="number" min="1" max="20" step="1" class="dso-sweep-input dso-watch-n"
+                                   value="@_nearN" @onchange="OnNearInput" />
+                            <span>ch</span>
+                        </label>
+                        <button type="button" class="btn btn-sm py-0 dso-watch-clear" @onclick="() => SetWatch(null)" title="Stop watching">✕</button>
+                    }
+                </span>
+            }
             <span class="dso-sweep-hint d-none d-lg-inline">
                 Each 20 MHz step listens ~0.4 ms per pass — keep Peak Hold on and trigger the transmitter a few times.
             </span>
         </div>
+        @if (radio.SweepHopDetection)
+        {
+            var legendHoppers = SweepFrame?.Hopping?.Hoppers ?? new List<HopperInfo>();
+            <div class="dso-hop-legend" title="What the coloured bands and dots on the chart mean">
+                @{ var lc = ChartHopTrack.HopperColor(0); }
+                <span class="dso-legend-item" style="--lg: @lc"><i class="dso-lg-band"></i>hopper on air now</span>
+                <span class="dso-legend-item" style="--lg: @lc"><i class="dso-lg-band dso-lg-faint"></i>its last hop</span>
+                <span class="dso-legend-item" style="--lg: @lc"><i class="dso-lg-band dso-lg-dashed"></i>next hop</span>
+                @if (_watchMHz != null)
+                {
+                    <span class="dso-legend-item" style="--lg: @lc" title="Where the hopper will land in the next @_nearN hops, numbered by how many hops until then">
+                        <i class="dso-lg-band dso-lg-ghost"></i>+N: coming in N hops
+                    </span>
+                }
+                @foreach (var lh in legendHoppers.Where(x => x.Index > 0).Take(2))
+                {
+                    <span class="dso-legend-item" style="--lg: @ChartHopTrack.HopperColor(lh.Index)" title="A second hopper was found; its bands use this colour">
+                        <i class="dso-lg-band"></i>hopper @(lh.Index + 1)
+                    </span>
+                }
+                @if (_watchMHz != null)
+                {
+                    <span class="dso-legend-item"><i class="dso-lg-line"></i>watched frequency</span>
+                }
+                <span class="dso-legend-sep">waterfall:</span>
+                <span class="dso-legend-item" style="--lg: #f59e0b"><i class="dso-lg-dot"></i>hopper</span>
+                <span class="dso-legend-item" style="--lg: #22d3ee"><i class="dso-lg-dot"></i>other burst</span>
+                <span class="dso-legend-item" style="--lg: #ec4899" title="A burst on one of the hopper's channels that doesn't fit the hopper (different width, power or timing): something else shares that channel"><i class="dso-lg-dot"></i>something else on a hopper channel</span>
+                <span class="dso-legend-item" style="--lg: #64748b"><i class="dso-lg-dot"></i>steady / spur</span>
+                @if (_alertsOn)
+                {
+                    <span class="dso-legend-item" style="--lg: #4ade80"><i class="dso-lg-dot"></i>alert flash</span>
+                }
+            </div>
+        }
     }
 
     @if (!IsCollapsed)
@@ -177,6 +241,7 @@
                                  @bind-IsPeakHoldActive="_sweepPeakHold"
                                  Markers="@GetPeakMarkers(visiblePeaks)"
                                  Waterfall="@CurrentWaterfall"
+                                 HopTrack="@CurrentHopTrack"
                                  OnMarkerClicked="TuneToFrequencyAsync"
                                  XUnit="MHz" />
                 }
@@ -246,6 +311,9 @@
                         @if (showHoppersTab)
                         {
                             <SweepHopPanel Analysis="@SweepFrame?.Hopping"
+                                           WatchMHz="@_watchMHz"
+                                           FrozenAtUtc="@_hopFrozenAtUtc"
+                                           OnWatchFrequency="f => SetWatch(f)"
                                            OnTuneToFrequency="TuneToFrequencyAsync"
                                            OnExportEvents="ExportHopEvents" />
                         }
@@ -326,15 +394,25 @@
                                     @foreach (var peak in visiblePeaks)
                                     {
                                         var status = GetSeenStatus(peak);
-                                        <tr @key="peak.FrequencyMHz">
-                                            <td class="dso-sweep-freq-@status">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)</td>
-                                            <td title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes@(peak.IsHopperAnomaly ? " · on a hopper channel, but something else is there too" : peak.IsHopperChannel ? " · hopper channel" : "")">
+                                        bool watched = _watchMHz is double wm && Math.Abs(wm - peak.FrequencyMHz) <= 0.1;
+                                        <tr @key="peak.FrequencyMHz" class="@(watched ? "dso-sweep-row-watched" : "")">
+                                            <td class="dso-sweep-freq-@status">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)@(watched ? " 👁" : "")</td>
+                                            <td title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes@(peak.IsHopperAnomaly ? " · on a hopper channel, but something else is there too: " + AnomalyReason(peak) : peak.IsHopperChannel ? " · hopper channel" : "")">
                                                 @(peak.IsHopperAnomaly ? "⚠" : peak.IsHopperChannel ? "📡" : peak.IsBurst ? "⚡" : "━")
                                             </td>
                                             <td style="@HeatStyle(peak.PowerDb, minPower, Math.Max(minPower + 1, maxPower))">@peak.PowerDb.ToString("F1", CultureInfo.InvariantCulture)</td>
                                             <td style="@HeatStyle(peak.SnrDb, 10, 50)">@peak.SnrDb.ToString("F1", CultureInfo.InvariantCulture)</td>
                                             <td class="dso-sweep-seen dso-sweep-seen-@status">@FormatLastSeen(peak)</td>
-                                            <td>
+                                            <td class="dso-sweep-actions">
+                                                @if (radio.SweepHopDetection)
+                                                {
+                                                    <button type="button"
+                                                            class="btn btn-sm btn-outline-success py-0 dso-sweep-tune-btn"
+                                                            @onclick="() => SetWatch(watched ? null : peak.FrequencyMHz)"
+                                                            title="@(watched ? "Stop watching" : $"Watch {peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)} MHz: marked on the chart with a clear / on-air readout and alerts")">
+                                                        👁
+                                                    </button>
+                                                }
                                                 <button type="button"
                                                         class="btn btn-sm btn-outline-info py-0 dso-sweep-tune-btn"
                                                         @onclick="() => TuneToFrequencyAsync(peak.FrequencyMHz)"
@@ -346,6 +424,13 @@
                                     }
                                 </tbody>
                             </table>
+                        }
+                        @if (radio.SweepHopDetection && SweepFrame?.Hopping.Steady.Count > 0)
+                        {
+                            <div class="dso-sweep-spurs" title="Present in a large share of passes: steady carriers or the receiver's own spurs (HackRF clock harmonics sit on multiples of 5/10 MHz). Hopper detection ignores them.">
+                                Steady / spurs ignored by hopper detection:
+                                @string.Join(", ", SweepFrame.Hopping.Steady.Select(s => s.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)))
+                            </div>
                         }
                         }
                     </div>
@@ -483,6 +568,14 @@
             DisposeSplitters();
         }
 
+        // Stopping the sweep holds the hopper overlay where it was instead of predicting hops nobody is measuring
+        if (IsSweeping)
+            _hopFrozenAtUtc = null;
+        else
+            _hopFrozenAtUtc ??= DateTime.UtcNow;
+
+        ProcessHopAlerts();
+
         if (Math.Abs(_lastFreq - Freq) > 1e-6 || Math.Abs(_lastSampRate - SampRate) > 1e-6)
         {
             _lastFreq = Freq;
@@ -552,6 +645,7 @@
     private void ToggleHopDetection()
     {
         radio.SweepHopDetection = !radio.SweepHopDetection;
+        _alertsArmedUtc = default; // re-learn what is already on the air before alerting again
         if (radio.SweepHopDetection)
             _sweepTab = SweepPanelTab.Hoppers;
     }
@@ -596,6 +690,130 @@
             }
             return _waterfall;
         }
+    }
+
+    // ---- Hopper overlay, focus, watch and alerts ----
+
+    private bool _focusHopper;
+    private double? _watchMHz;
+    private bool _alertsOn = true;
+    /// <summary>
+    /// One number for the watch: the hopper is "near" within this many channels either side of the watched frequency,
+    /// and NEAR warns this many hops before it gets there.
+    /// </summary>
+    private int _nearN = 3;
+    private readonly List<(double FrequencyMHz, DateTime Utc)> _flashes = new();
+    private ChartHopTrack? _hopTrack;
+    private HopAnalysis? _hopTrackSource;
+    private (bool Focus, double? Watch, int Near, DateTime? Frozen, int Flashes) _hopTrackKey;
+    /// <summary>When the sweep stopped: the hopper overlay and the Hoppers tab hold still at that moment.</summary>
+    private DateTime? _hopFrozenAtUtc;
+
+    // Alert bookkeeping: residual frequencies (100 kHz buckets) and when each was last seen
+    private HopAnalysis? _alertSource;
+    private readonly Dictionary<int, DateTime> _knownResiduals = new();
+    private DateTime _lastResidualSeenUtc;
+    private DateTime _alertsArmedUtc;
+    private DateTime _lastWatchAlertUtc;
+    private const double NewSignalForgetSeconds = 60.0;
+    private const double AlertWarmupSeconds = 5.0;
+
+    /// <summary>Live hopper overlay for the sweep chart, rebuilt when the analysis, focus, watch or flashes change.</summary>
+    private ChartHopTrack? CurrentHopTrack
+    {
+        get
+        {
+            var analysis = SweepFrame?.Hopping;
+            if (!radio.SweepHopDetection || analysis == null || !analysis.HopDetection)
+                return null;
+            _flashes.RemoveAll(f => (analysis.LatestPassUtc - f.Utc).TotalSeconds > 3.0);
+            var key = (_focusHopper, _watchMHz, _nearN, _hopFrozenAtUtc, _flashes.Count);
+            if (_hopTrack == null || !ReferenceEquals(_hopTrackSource, analysis) || key != _hopTrackKey)
+            {
+                _hopTrackSource = analysis;
+                _hopTrackKey = key;
+                _hopTrack = ChartHopTrack.From(analysis, _focusHopper, _watchMHz, _nearN, _nearN, _hopFrozenAtUtc, _flashes);
+            }
+            return _hopTrack;
+        }
+    }
+
+    private void SetWatch(double? frequencyMHz)
+    {
+        _watchMHz = frequencyMHz is double f && f > 0 ? Math.Round(f, 4) : null;
+        _lastWatchAlertUtc = default;
+    }
+
+    private void OnWatchInput(ChangeEventArgs e) =>
+        SetWatch(double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var f) ? f : null);
+
+    private void OnNearInput(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n))
+            _nearN = Math.Clamp(n, 1, 20);
+    }
+
+    /// <summary>
+    /// Raises an alert (toast and a flash in the waterfall) when a burst the hopper does not explain shows up on the
+    /// watched frequency, or anywhere at a frequency not seen in the last minute.
+    /// </summary>
+    private void ProcessHopAlerts()
+    {
+        var a = SweepFrame?.Hopping;
+        if (!IsSweepMode || !radio.SweepHopDetection || a == null || !a.HopDetection || ReferenceEquals(a, _alertSource))
+            return;
+        _alertSource = a;
+        bool clockWentBack = _lastResidualSeenUtc != default && a.LatestPassUtc < _lastResidualSeenUtc - TimeSpan.FromSeconds(5);
+        if (clockWentBack)
+            _lastResidualSeenUtc = default;
+        if (_alertsArmedUtc == default || clockWentBack)
+            _alertsArmedUtc = a.LatestPassUtc.AddSeconds(AlertWarmupSeconds); // (re)starting: learn what is already there first
+
+        DateTime newest = _lastResidualSeenUtc;
+        foreach (var r in a.Residuals.Where(r => !r.IsSteady).OrderBy(r => r.LastSeenUtc))
+        {
+            if (r.LastSeenUtc <= _lastResidualSeenUtc)
+                continue;
+            if (r.LastSeenUtc > newest)
+                newest = r.LastSeenUtc;
+
+            int bucket = (int)Math.Round(r.FrequencyMHz * 10.0);
+            bool known = false;
+            for (int b = bucket - 1; b <= bucket + 1; b++)
+                if (_knownResiduals.TryGetValue(b, out var seen) && (r.LastSeenUtc - seen).TotalSeconds < NewSignalForgetSeconds)
+                    known = true;
+            _knownResiduals[bucket] = r.LastSeenUtc;
+
+            if (!_alertsOn || a.LatestPassUtc < _alertsArmedUtc)
+                continue;
+
+            bool onWatch = _watchMHz is double w && Math.Abs(r.FrequencyMHz - w) <= Math.Max(0.1, r.BandwidthKHz / 2000.0 + 0.03);
+            string f = r.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture);
+            string p = r.MaxPowerDb.ToString("F0", CultureInfo.InvariantCulture);
+            if (onWatch)
+            {
+                if ((r.LastSeenUtc - _lastWatchAlertUtc).TotalSeconds < 2.0)
+                    continue;
+                _lastWatchAlertUtc = r.LastSeenUtc;
+                RaiseAlert(r, $"👁 Watch hit: burst at {f} MHz ({p} dB){(r.OnHopperChannel ? " on a hopper channel" : "")}");
+            }
+            else if (!known)
+            {
+                RaiseAlert(r, $"🔔 New signal at {f} MHz ({p} dB, {r.BandwidthKHz:F0} kHz wide){(r.OnHopperChannel ? " on a hopper channel" : "")}");
+            }
+        }
+        _lastResidualSeenUtc = newest;
+
+        // Forget old buckets so the dictionary stays small
+        if (_knownResiduals.Count > 512)
+            foreach (var k in _knownResiduals.Where(kv => (a.LatestPassUtc - kv.Value).TotalSeconds > NewSignalForgetSeconds).Select(kv => kv.Key).ToList())
+                _knownResiduals.Remove(k);
+    }
+
+    private void RaiseAlert(ResidualSignal r, string message)
+    {
+        _flashes.Add((r.FrequencyMHz, r.LastSeenUtc));
+        ToastService.Show(message, 5000);
     }
 
     private SweepPanelTab _sweepTab = SweepPanelTab.Signals;
@@ -685,6 +903,9 @@
         double hue = 220.0 * (1.0 - t);
         return FormattableString.Invariant($"background: hsla({hue:F0}, 85%, 50%, {0.12 + t * 0.3:F2});");
     }
+
+    private string AnomalyReason(SweepPeak peak) =>
+        SweepFrame?.Hopping.FindHopperChannel(peak.FrequencyMHz, 60)?.Channel.AnomalyReason ?? "";
 
     private static string FormatLastSeen(SweepPeak peak)
     {

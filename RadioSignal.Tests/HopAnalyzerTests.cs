@@ -93,6 +93,24 @@ public class HopAnalyzerTests
         Assert.NotNull(actual);
         Assert.Equal(actual!.Value, hopper.Next.FrequencyMHz!.Value, 2);
 
+        // Timetable: every predicted hop matches the simulator at its predicted time
+        Assert.Equal(HopLockState.Locked, hopper.Lock);
+        Assert.True(hopper.RecentHits >= hopper.RecentChecked - 1, $"{hopper.RecentHits}/{hopper.RecentChecked}");
+        Assert.True(hopper.Schedule[0].Observed);
+        var predicted = hopper.Schedule.Skip(1).ToList();
+        Assert.True(predicted.Count >= 6, $"{predicted.Count} predicted hops");
+        foreach (var e in predicted)
+        {
+            double at = (result.LatestPassUtc - T0).TotalMilliseconds + e.StartMs + 2.0;
+            Assert.Equal(SweepSignalSimulator.HopperFrequencyAt(at)!.Value, e.FrequencyMHz!.Value, 2);
+        }
+
+        // Hop order is one full cycle through every channel, consistent with the timetable
+        Assert.Equal(SweepSignalSimulator.HopperChannelCount, hopper.HopOrder.Count);
+        Assert.Equal(hopper.HopOrder.Count, hopper.HopOrder.Distinct().Count());
+        int pos = hopper.HopOrder.ToList().IndexOf(hopper.Schedule[0].GridIndex!.Value);
+        Assert.Equal(hopper.HopOrder[(pos + 1) % hopper.HopOrder.Count], predicted[0].GridIndex);
+
         Assert.All(hopper.Channels, c => Assert.False(c.IsAnomalous, $"{c.FrequencyMHz}: {c.AnomalyReason}"));
         Assert.Empty(result.Residuals);
     }
@@ -108,6 +126,9 @@ public class HopAnalyzerTests
         Assert.Null(hopper.CycleLength);
         if (hopper.Next != null)
             Assert.Null(hopper.Next.FrequencyMHz);
+        Assert.Equal(HopLockState.TimingOnly, hopper.Lock);
+        Assert.Empty(hopper.HopOrder);
+        Assert.All(hopper.Schedule.Skip(1), e => Assert.Null(e.FrequencyMHz));
     }
 
     [Fact]
@@ -164,6 +185,10 @@ public class HopAnalyzerTests
         Assert.Equal(6, hopper.StepChannels);
         Assert.Equal(53, hopper.WrapChannels);
         Assert.Equal(1.0, hopper.Exclusivity, 2);
+
+        // The mower's order: 53 channels stepping +6
+        Assert.Equal(53, hopper.HopOrder.Count);
+        Assert.Equal((hopper.HopOrder[0] + 6 - hopper.HopOrder.Min()) % 53 + hopper.HopOrder.Min(), hopper.HopOrder[1]);
     }
 
     [Fact]

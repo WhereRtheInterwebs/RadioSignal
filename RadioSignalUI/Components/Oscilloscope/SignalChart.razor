@@ -443,6 +443,21 @@
         return Waterfall;
     }
 
+    /// <summary>Optional live hopper overlay (now/next bands, focus dimming, watch line); null hides it.</summary>
+    [Parameter]
+    public ChartHopTrack? HopTrack { get; set; }
+
+    private ChartHopTrack? _lastSentHopTrack;
+
+    /// <summary>Like the waterfall, the hop overlay is only re-sent when it changed.</summary>
+    private ChartHopTrack? HopTrackPayload()
+    {
+        if (HopTrack == null || ReferenceEquals(HopTrack, _lastSentHopTrack))
+            return null;
+        _lastSentHopTrack = HopTrack;
+        return HopTrack;
+    }
+
     [Parameter]
     public double? MinX { get; set; }
 
@@ -886,7 +901,9 @@
         decodedPacketSpans = DecodedPacketSpans,
         waterfallEnabled = Waterfall != null,
         waterfallFraction = WaterfallFraction,
-        waterfall = WaterfallPayload()
+        waterfall = WaterfallPayload(),
+        hopTrackEnabled = HopTrack != null,
+        hopTrack = HopTrackPayload()
     };
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

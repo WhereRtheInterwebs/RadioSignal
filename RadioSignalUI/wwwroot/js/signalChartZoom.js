@@ -94,6 +94,8 @@
             this.initResizeObserver();
             this.initEvents();
             this.ensureCursorsInitialized();
+            this.hopTimer = null;
+            this.syncHopTrack(config && config.hopTrack);
             this.renderCanvas();
             this.syncDom();
         }
@@ -101,6 +103,8 @@
         update(newConfig, signalData, secondaryData) {
             // The waterfall payload is only sent when it changes; null means "keep the previous one"
             if (newConfig && newConfig.waterfall === null) delete newConfig.waterfall;
+            const freshHopTrack = newConfig ? newConfig.hopTrack : null;
+            if (newConfig && newConfig.hopTrack === null) delete newConfig.hopTrack;
             const prevMinX = this.config.dataMinX;
             const prevMaxX = this.config.dataMaxX;
             if (this.draggingInteractive === 'filterBandLeft' ||
@@ -114,6 +118,7 @@
             } else {
                 this.config = Object.assign(this.config, newConfig);
             }
+            this.syncHopTrack(freshHopTrack);
             const isNewSignalData = signalData !== undefined && signalData !== null && signalData !== this.lastProcessedSignalData;
             if (signalData !== undefined && signalData !== null) {
                 this.signalData = signalData;
@@ -869,7 +874,15 @@
                 ctx.stroke();
 
                 ctx.restore();
+            }
 
+            // 5c. Live hopper overlay, spectrum part: dims and marks the traces but stays under every label and readout
+            const hopTrackOn = !!(this.config.hopTrackEnabled && this.config.hopTrack);
+            if (hopTrackOn) {
+                this.renderHopTrack(ctx, plotLeft, plotRight, plotTop, plotBottom, minX, maxX, fs, 'spectrum');
+            }
+
+            if (this.config.enablePeakHold && this.config.isPeakHoldActive && this.peakHoldData && this.peakHoldData.length > 0) {
                 // Peak Hold Status Badge / Readout Pill
                 const modeLabel = this.config.peakHoldMode === 'decay' ? 'Decay' : 'Max';
                 const xUnit = this.config.xUnit || 'MHz';
@@ -1125,11 +1138,17 @@
                 this.renderWaterfallHandle(ctx, plotLeft, plotRight, spectrumHeight);
             }
 
+            // 8a'. Live hopper overlay, waterfall part: the bands continue down, plus the alert flashes
+            if (hopTrackOn && waterfallOn) {
+                this.renderHopTrack(ctx, plotLeft, plotRight, spectrumHeight + 2, height - 6, minX, maxX, fs, 'waterfall');
+            }
+
             // 8b. Clickable Data Markers (e.g. "tune here" buttons above sweep peaks), drawn on top so they stay clickable
             this.markerHitBoxes = [];
             if (Array.isArray(this.config.markers) && this.config.markers.length > 0) {
                 this.renderMarkers(ctx, xToCanvas, yToCanvas);
             }
+            this.renderHopLabels(ctx);
 
             // 9. Render Box Zoom Marquee directly on canvas
             if (this.isSelecting && this.selectionBox && this.selectionBox.width > 0 && this.selectionBox.height > 0) {
@@ -1153,6 +1172,303 @@
         // ==========================================
         // config.waterfall = { points: [freqMHz, bwKHz, ageMs, powerDb, cls, ...], spanMs, rowMs, grid: [MHz...],
         //                      powerMin, powerMax }. cls: 0 other, 1 hopper, 2 not-the-hopper, 3 steady/spur.
+        // ==========================================
+        // LIVE HOPPER OVERLAY
+        // ==========================================
+        // config.hopTrack = { ageMs, focus, watchMHz, flashes: [MHz, atMs, ...],
+        //   hoppers: [{ index, color, bandwidthKHz, spacingKHz, periodMs, schedule: [MHz|-1, startMs, durMs, conf, observed, ...],
+        //               order: [MHz...], channels: [MHz...], lock }] }
+        // Times are relative to the analysis anchor; the browser clock moves them on between server updates.
+        syncHopTrack(track) {
+            if (track) {
+                this.hopAnchorPerf = performance.now() - (track.ageMs || 0);
+                // Sweep stopped: hold the overlay at the moment it stopped instead of predicting on
+                this.hopFrozenElapsed = track.frozen ? (track.ageMs || 0) : null;
+            }
+            const t = this.config.hopTrack;
+            const live = !!(this.config.hopTrackEnabled && t && !t.frozen);
+            if (live && !this.hopTimer) {
+                // ~12 fps is plenty for countdowns and bands that change once per hop
+                this.hopTimer = setInterval(() => {
+                    if (!this.canvas || !this.canvas.isConnected) return;
+                    if (this.draggingInteractive || this.isSelecting) return;
+                    this.renderCanvas();
+                }, 80);
+            } else if (!live && this.hopTimer) {
+                clearInterval(this.hopTimer);
+                this.hopTimer = null;
+            }
+        }
+
+        hopElapsed() {
+            const t = this.config.hopTrack;
+            if (t && t.frozen && this.hopFrozenElapsed !== null && this.hopFrozenElapsed !== undefined) return this.hopFrozenElapsed;
+            return performance.now() - (this.hopAnchorPerf ?? performance.now());
+        }
+
+        // Where each hopper is relative to the current time: the hop on air, the last one seen, the next one due
+        hopStates(elapsed) {
+            const t = this.config.hopTrack;
+            const states = [];
+            for (const h of (t.hoppers || [])) {
+                const s = h.schedule || [];
+                let now = null, last = null, next = null;
+                for (let i = 0; i + 4 < s.length; i += 5) {
+                    const e = { freq: s[i] >= 0 ? s[i] : null, start: s[i + 1], dur: s[i + 2], conf: s[i + 3], observed: s[i + 4] === 1 };
+                    if (e.start <= elapsed && elapsed < e.start + e.dur) now = e;
+                    else if (e.start <= elapsed) { if (e.freq !== null) last = e; }
+                    else if (!next) next = e;
+                }
+                states.push({ h, now, last: (now && now.freq !== null) ? now : last, next });
+            }
+            return states;
+        }
+
+        // The hopper's coming hops, 1 = the next one: from the learnt order and period counted on from the latest hop,
+        // or (no order) from the predicted timetable. [{ freq, steps, eta }]
+        hopUpcoming(st, elapsed, maxSteps) {
+            const h = st.h;
+            const out = [];
+            const order = h.order || [];
+            const tol = Math.max((h.bandwidthKHz || 0) / 2000, ((h.spacingKHz || 0) / 1000) * 0.3, 1e-6);
+            if (order.length > 0 && h.periodMs > 0 && st.last && st.last.freq !== null) {
+                const cur = order.findIndex(f => Math.abs(f - st.last.freq) <= tol);
+                if (cur >= 0) {
+                    for (let k = 1; k <= maxSteps; k++) {
+                        const eta = st.last.start + k * h.periodMs - elapsed;
+                        out.push({ freq: order[(cur + k) % order.length], steps: k, eta });
+                    }
+                    return out;
+                }
+            }
+            const s = h.schedule || [];
+            let k = 0;
+            for (let i = 0; i + 4 < s.length && k < maxSteps; i += 5) {
+                if (s[i + 1] <= elapsed) continue;
+                k++;
+                if (s[i] >= 0) out.push({ freq: s[i], steps: k, eta: s[i + 1] - elapsed });
+            }
+            return out;
+        }
+
+        // region 'spectrum': focus dimming, bands, ghosts, watch line (drawn under the chart's labels);
+        // region 'waterfall': the same bands continued down the waterfall, plus the alert flashes.
+        renderHopTrack(ctx, left, right, top, bottom, minX, maxX, fs, region) {
+            const t = this.config.hopTrack;
+            const elapsed = this.hopElapsed();
+            const spanX = Math.max(1e-9, maxX - minX);
+            const xTo = (x) => left + ((x - minX) / spanX) * (right - left);
+            const halfPx = (bwKHz) => Math.max(1.5, ((bwKHz / 1000) / spanX) * (right - left) / 2);
+            const states = this.hopStates(elapsed);
+            const spectrum = region === 'spectrum';
+            const warnHops = Math.max(1, t.warnHops || 5);
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(left, top, right - left, bottom - top);
+            ctx.clip();
+            ctx.setLineDash([]);
+
+            // 1. Focus: dim every hopper channel in the spectrum so other signals stand out
+            if (spectrum && t.focus) {
+                // Only the channels' own width: the gaps between channels stay bright (other devices live there)
+                ctx.fillStyle = 'rgba(8, 13, 22, 0.8)';
+                for (const { h } of states) {
+                    const sp = h.spacingKHz || 1e9;
+                    const hp = halfPx(Math.min(Math.max(h.bandwidthKHz * 1.6, sp * 0.5, 30), sp * 0.85));
+                    for (const f of (h.channels || [])) {
+                        if (f < minX - 1 || f > maxX + 1) continue;
+                        const cx = xTo(f);
+                        ctx.fillRect(cx - hp, top, hp * 2, bottom - top);
+                    }
+                }
+            }
+
+            // 2. Bands: solid = on air now, faint = last seen, dashed = next predicted, dotted = further hops ahead
+            const labels = [];
+            for (const st of states) {
+                const color = st.h.color || '#f59e0b';
+                const hp = halfPx(Math.max(st.h.bandwidthKHz, 30));
+
+                // Ghosts (watch mode only): hops 2..warnHops ahead that land in view, numbered, so a zoomed-in view sees it coming
+                if (Number.isFinite(t.watchMHz)) {
+                    const upcoming = this.hopUpcoming(st, elapsed, warnHops);
+                    for (let i = upcoming.length - 1; i >= 0; i--) {
+                        const u = upcoming[i];
+                        if (u.steps < 2 || u.freq < minX - 1 || u.freq > maxX + 1) continue;
+                        const cx = xTo(u.freq);
+                        const a = 0.75 - 0.45 * ((u.steps - 2) / Math.max(1, warnHops - 1));
+                        ctx.globalAlpha = Math.max(0.25, a);
+                        ctx.strokeStyle = color;
+                        ctx.lineWidth = 1;
+                        ctx.setLineDash([2, 3]);
+                        ctx.strokeRect(Math.round(cx - hp) + 0.5, top + 0.5, Math.round(hp * 2), bottom - top - 1);
+                        ctx.setLineDash([]);
+                        if (spectrum) {
+                            ctx.font = this.scaledFont(9, 'bold');
+                            ctx.fillStyle = color;
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'bottom';
+                            ctx.fillText(`+${u.steps}`, cx, bottom - 3);
+                        }
+                        ctx.globalAlpha = 1;
+                    }
+                }
+
+                if (st.last && st.last.freq !== null) {
+                    const cx = xTo(st.last.freq);
+                    const on = st.now === st.last;
+                    ctx.globalAlpha = on ? (spectrum ? 0.26 : 0.18) : 0.09;
+                    ctx.fillStyle = color;
+                    ctx.fillRect(cx - hp, top, hp * 2, bottom - top);
+                    ctx.globalAlpha = on ? 0.95 : 0.35;
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = on ? 1.6 : 1;
+                    ctx.strokeRect(Math.round(cx - hp) + 0.5, top + 0.5, Math.round(hp * 2), bottom - top - 1);
+                    ctx.globalAlpha = 1;
+                    if (spectrum)
+                        labels.push({ x: cx, row: 0, color, solid: on,
+                            text: `${on ? 'NOW' : 'LAST'} ${st.last.freq.toFixed(3)}${on ? ` · ${Math.max(0, st.now.start + st.now.dur - elapsed).toFixed(0)} ms left` : ''}` });
+                }
+                if (st.next) {
+                    const eta = Math.max(0, st.next.start - elapsed);
+                    if (st.next.freq !== null) {
+                        const cx = xTo(st.next.freq);
+                        ctx.globalAlpha = 0.07 + 0.08 * (st.next.conf || 0);
+                        ctx.fillStyle = color;
+                        ctx.fillRect(cx - hp, top, hp * 2, bottom - top);
+                        ctx.globalAlpha = 0.85;
+                        ctx.strokeStyle = color;
+                        ctx.lineWidth = 1.4;
+                        ctx.setLineDash([5, 4]);
+                        ctx.strokeRect(Math.round(cx - hp) + 0.5, top + 0.5, Math.round(hp * 2), bottom - top - 1);
+                        ctx.setLineDash([]);
+                        ctx.globalAlpha = 1;
+                        if (spectrum)
+                            labels.push({ x: cx, row: 1, color, solid: false, text: `NEXT ${st.next.freq.toFixed(3)} · ${eta.toFixed(0)} ms` });
+                    } else if (spectrum) {
+                        labels.push({ x: right - 4, row: 1, color, solid: false, anchorRight: true,
+                            text: `H${st.h.index + 1} next hop in ${eta.toFixed(0)} ms (channel unpredictable)` });
+                    }
+                }
+            }
+
+            // 3. Watch line with the "is it clear?" readout
+            const watch = Number.isFinite(t.watchMHz) ? t.watchMHz : null;
+            if (watch !== null && watch >= minX && watch <= maxX) {
+                const wx = Math.round(xTo(watch)) + 0.5;
+                ctx.strokeStyle = '#4ade80';
+                ctx.lineWidth = 1.4;
+                ctx.setLineDash([6, 3]);
+                ctx.beginPath();
+                ctx.moveTo(wx, top);
+                ctx.lineTo(wx, bottom);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                if (spectrum)
+                    labels.push(Object.assign({ x: wx, row: 2, outline: true }, this.watchReadout(watch, states, elapsed)));
+            }
+
+            // 4. Alert flashes (waterfall only): a thin column where something new just appeared, fading out
+            if (!spectrum) {
+                const fl = t.flashes || [];
+                for (let i = 0; i + 1 < fl.length; i += 2) {
+                    const age = elapsed - fl[i + 1];
+                    if (age < 0 || age > 2500 || fl[i] < minX || fl[i] > maxX) continue;
+                    const a = 1 - age / 2500;
+                    const fx = xTo(fl[i]);
+                    ctx.fillStyle = `rgba(74, 222, 128, ${(0.3 * a).toFixed(3)})`;
+                    ctx.fillRect(fx - 4, top, 8, bottom - top);
+                }
+            }
+            ctx.restore();
+            // Labels are drawn after the chart's markers (renderHopLabels), so a tune marker never hides them
+            if (spectrum)
+                this.hopLabels = { labels, left, right, plotTop: top, fs };
+        }
+
+        // Now / next / watch pills, one row each so they never overlap each other
+        renderHopLabels(ctx) {
+            const pending = this.hopLabels;
+            this.hopLabels = null;
+            if (!pending) return;
+            const { labels, left, right, plotTop, fs } = pending;
+            ctx.save();
+            ctx.font = this.scaledFont(9, 'bold');
+            const pillH = Math.round(15 * fs);
+            for (const l of labels) {
+                const tw = ctx.measureText(l.text).width + Math.round(10 * fs);
+                const y = plotTop + 4 + l.row * (pillH + 3);
+                let x = l.anchorRight ? l.x - tw : l.x - tw / 2;
+                x = Math.max(left + 2, Math.min(right - tw - 2, x));
+                ctx.fillStyle = l.solid ? l.color : 'rgba(9, 14, 23, 0.85)';
+                ctx.strokeStyle = l.color;
+                ctx.lineWidth = l.strong ? 2 : 1.2;
+                ctx.setLineDash(l.dashed || (!l.solid && l.row === 1) ? [3, 2] : []);
+                ctx.beginPath();
+                ctx.roundRect(x, y, tw, pillH, 3);
+                ctx.fill();
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.fillStyle = l.solid ? '#0b1120' : l.color;
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(l.text, x + Math.round(5 * fs), y + pillH / 2 + 0.5);
+            }
+            ctx.restore();
+        }
+
+        // "Can I take the picture now?" for the watched frequency. Fixed-width text (monospace, padded fields) so the
+        // pill never changes size: WATCH f │ CLEAR / NEAR / HIT │ detail
+        watchReadout(watch, states, elapsed) {
+            const t = this.config.hopTrack;
+            const guard = Number.isFinite(t.guardChannels) ? t.guardChannels : 1;
+            const warnHops = Math.max(1, t.warnHops || 5);
+            const secs = (ms) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+            const hops = (n) => `${n} hop${n === 1 ? ' ' : 's'}`;
+            const DETAIL = 26;
+            const make = (state, detail, color, extra) => Object.assign({
+                color,
+                text: `WATCH ${watch.toFixed(3)} │ ${state.padEnd(5)} │ ${(detail.length > DETAIL ? detail.slice(0, DETAIL - 1) + '…' : detail).padEnd(DETAIL)}`
+            }, extra || {});
+
+            if (states.length === 0) return make('CLEAR', 'no hopper found', '#4ade80');
+
+            let hit = null, near = null, later = null, unknown = false, quiet = null;
+            for (const s of states) {
+                const h = s.h;
+                const spacing = (h.spacingKHz || 0) / 1000;
+                const tol = guard < 0 ? Infinity : Math.max((guard + 0.5) * spacing, (h.bandwidthKHz || 0) / 2000);
+                const isNear = (f) => f !== null && Math.abs(f - watch) <= tol;
+                if (s.now && (guard < 0 || isNear(s.now.freq))) {
+                    const leftMs = s.now.start + s.now.dur - elapsed;
+                    if (!hit || leftMs > hit.leftMs) hit = { leftMs, h };
+                }
+                if (guard < 0) {
+                    // Any channel counts: between hops it is clear until the next hop starts
+                    if (s.next) {
+                        const eta = s.next.start - elapsed;
+                        if (quiet === null || eta < quiet) quiet = eta;
+                    }
+                    continue;
+                }
+                const ahead = this.hopUpcoming(s, elapsed, Math.max(warnHops, (h.order || []).length || 0, 1));
+                if (ahead.length === 0) { unknown = true; continue; }
+                const first = ahead.find(u => isNear(u.freq));
+                if (!first) continue;
+                if (first.steps <= warnHops) { if (!near || first.eta < near.eta) near = first; }
+                else if (!later || first.eta < later.eta) later = first;
+            }
+
+            const amber = '#fbbf24';
+            if (hit) return make('HIT', `hopper here · ${Math.max(0, hit.leftMs).toFixed(0)} ms left`, amber, { strong: true });
+            if (guard < 0) return make('CLEAR', quiet !== null ? `quiet · next hop in ${secs(quiet)}` : 'quiet', '#4ade80');
+            if (near) return make('NEAR', `in ${hops(near.steps)} · ${secs(near.eta)}`, amber, { dashed: true });
+            if (later) return make('CLEAR', `near in ${hops(later.steps)} · ${secs(later.eta)}`, '#4ade80');
+            if (unknown) return make('CLEAR', 'hop order not learnt', '#4ade80');
+            return make('CLEAR', 'hopper never comes near', '#4ade80');
+        }
+
         // Drag grip on the spectrum / waterfall divider (drag to resize, double-click to reset)
         renderWaterfallHandle(ctx, left, right, y) {
             const hot = this.hoveredInteractive === 'wfSplit' || this.draggingInteractive === 'wfSplit';
@@ -1226,7 +1542,17 @@
                 const pMin = Number.isFinite(wf.powerMin) ? wf.powerMin : 0;
                 const pRange = Math.max(1, (Number.isFinite(wf.powerMax) ? wf.powerMax : pMin + 40) - pMin);
                 const pts = wf.points;
+                // Focus mode: the hopper's own bursts fade to grey so everything else stands out
+                const focus = !!(this.config.hopTrackEnabled && this.config.hopTrack && this.config.hopTrack.focus);
                 for (let i = 0; i + 4 < pts.length; i += 5) {
+                    if (focus && pts[i + 4] === 1) {
+                        const fx0 = xTo(pts[i] - pts[i + 1] / 2000.0);
+                        const fx1 = xTo(pts[i] + pts[i + 1] / 2000.0);
+                        if (fx1 < left || fx0 > right) continue;
+                        ctx.fillStyle = 'rgba(71, 85, 105, 0.22)';
+                        ctx.fillRect(fx0, top + (pts[i + 2] / spanMs) * h, Math.max(1.5, fx1 - fx0), rowH);
+                        continue;
+                    }
                     const halfBw = pts[i + 1] / 2000.0;
                     const x0 = xTo(pts[i] - halfBw);
                     const x1 = xTo(pts[i] + halfBw);
@@ -2899,6 +3225,10 @@
         }
 
         destroy() {
+            if (this.hopTimer) {
+                clearInterval(this.hopTimer);
+                this.hopTimer = null;
+            }
             if (this.resizeObserver) {
                 this.resizeObserver.disconnect();
                 this.resizeObserver = null;
@@ -3734,4 +4064,24 @@
             }
         }
     }
+})();
+
+// Small helper for the sweep hopper panel: keeping the current hop in view
+window.hopUi = (function () {
+    return {
+        // Scrolls the hop-order list so the current hop sits one row below the top, unless the user is
+        // scrolling the list themselves (pointer over it)
+        keepRowInView(container) {
+            try {
+                if (!container || container.matches(':hover')) return;
+                const row = container.querySelector('tr.hop-row-now, tr.hop-row-last') || container.querySelector('tr.hop-row-next');
+                if (!row) return;
+                const head = container.querySelector('thead');
+                const headH = head ? head.getBoundingClientRect().height : 0;
+                const target = row.offsetTop - headH - row.getBoundingClientRect().height;
+                if (Math.abs(container.scrollTop - target) > 2)
+                    container.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+            } catch { }
+        }
+    };
 })();

@@ -29,6 +29,15 @@ namespace RadioSignal.Dsp
     /// <summary>Where and when the hopper is expected next. <see cref="FrequencyMHz"/> is null when only the timing is predictable.</summary>
     public sealed record HopPrediction(double? FrequencyMHz, double EtaMs, double Confidence);
 
+    /// <summary>
+    /// One hop in a hopper's timetable. <see cref="StartMs"/> is relative to <see cref="HopAnalysis.LatestPassUtc"/>
+    /// (negative for the hop already seen). Channel is null when only the timing is predictable (random order).
+    /// </summary>
+    public sealed record HopScheduleEntry(int? GridIndex, double? FrequencyMHz, double StartMs, double DurationMs, double Confidence, bool Observed);
+
+    /// <summary>How far the hopper can be followed: the order is being learnt, it predicts hops, only the timing is known, or it stopped matching.</summary>
+    public enum HopLockState { Learning, Locked, TimingOnly, Lost }
+
     public sealed class HopperChannel
     {
         public int GridIndex { get; init; }
@@ -85,6 +94,21 @@ namespace RadioSignal.Dsp
         /// <summary>When off air: predicted time until it transmits again (a clean window for capturing something else).</summary>
         public double? QuietForMs { get; init; }
         public IReadOnlyList<HopperChannel> Channels { get; init; } = Array.Empty<HopperChannel>();
+
+        /// <summary>The last hop seen plus the next predicted hops (empty until the hop period is known; then at least the last hop).</summary>
+        public IReadOnlyList<HopScheduleEntry> Schedule { get; init; } = Array.Empty<HopScheduleEntry>();
+        /// <summary>Grid indices in the order the hopper visits them (one full cycle), or empty when the order is not known.</summary>
+        public IReadOnlyList<int> HopOrder { get; init; } = Array.Empty<int>();
+        /// <summary>Grid index of the most recent hop.</summary>
+        public int? LastGridIndex { get; init; }
+        /// <summary>Recent hop-to-hop transitions checked against the learnt order, and how many it predicted.</summary>
+        public int RecentChecked { get; init; }
+        public int RecentHits { get; init; }
+        public HopLockState Lock { get; init; }
+        /// <summary>Time since the last hop was seen.</summary>
+        public double SinceLastSeenMs { get; init; }
+
+        public double GridFrequencyMHz(int gridIndex) => Math.Round(OriginMHz + gridIndex * SpacingKHz / 1000.0, 4);
 
         internal double ToleranceMHz { get; init; }
         internal Dictionary<int, HopperChannel> ByGridIndex { get; init; } = new();
@@ -197,6 +221,12 @@ namespace RadioSignal.Dsp
         private const int MaxResiduals = 16;
         // One radio is on one channel at a time; unrelated bursts that merely line up overlap far more often
         private const double MinExclusivity = 0.85;
+        // Predicted hops published per hopper, recent transitions used to judge the lock, longest hop order listed
+        private const int ScheduleHops = 8;
+        private const double ScheduleHorizonMs = 2500.0;
+        private const int MaxScheduleHops = 400;
+        private const int RecentTransitions = 12;
+        private const int MaxOrderLength = 512;
         private const double WidthMismatchFactor = 2.5;
         private const double PowerMismatchDb = 15.0;
 
@@ -899,6 +929,63 @@ namespace RadioSignal.Dsp
                 }
             }
 
+            // Timetable: the last hop seen, then the predicted hops after it
+            var schedule = new List<HopScheduleEntry>();
+            int recentChecked = 0, recentHits = 0;
+            double sinceLastMs = 0;
+            var lockState = HopLockState.Learning;
+            if (sequence.Count > 0)
+            {
+                var last = sequence[^1];
+                double lastStartMs = (last.Start - now).TotalMilliseconds;
+                double seenMs = (last.End - last.Start).TotalMilliseconds + passIntervalMs;
+                double dwellMs = Math.Max(passIntervalMs, timing.DwellMs ?? seenMs);
+                sinceLastMs = Math.Max(0, (now - last.End).TotalMilliseconds);
+                schedule.Add(new HopScheduleEntry(last.Grid, Math.Round(originMHz + last.Grid * spacingMHz, 4), lastStartMs,
+                    activeNow ? Math.Max(seenMs, dwellMs) : seenMs, 1.0, true));
+
+                if (timing.PeriodMs is double period && period > 0 && sinceLastMs < 4.0 * period + dwellMs)
+                {
+                    // At least a few hops, and enough to reach past the next analysis (fast hoppers need many)
+                    for (int s = 1, added = 0; s <= MaxScheduleHops; s++)
+                    {
+                        double start = lastStartMs + s * period;
+                        if (added >= ScheduleHops && start > ScheduleHorizonMs)
+                            break;
+                        if (start + dwellMs < 0)
+                            continue; // already over (missed by the sweep, or not there)
+                        var (grid, confidence) = order.Predict(last.Grid, s);
+                        schedule.Add(new HopScheduleEntry(grid, grid is int g ? Math.Round(originMHz + g * spacingMHz, 4) : null,
+                            start, dwellMs, grid is null ? 0.0 : confidence, false));
+                        added++;
+                    }
+                }
+
+                // How well the learnt order explains the latest hops (missed hops are stepped over using the period)
+                if (order.Kind == HopSequenceKind.Fixed)
+                {
+                    for (int i = Math.Max(1, sequence.Count - RecentTransitions); i < sequence.Count; i++)
+                    {
+                        int steps = 1;
+                        if (timing.PeriodMs is double p && p > 0)
+                            steps = Math.Max(1, (int)Math.Round((sequence[i].Start - sequence[i - 1].Start).TotalMilliseconds / p));
+                        if (steps > 6)
+                            continue;
+                        recentChecked++;
+                        if (order.Predict(sequence[i - 1].Grid, steps).Grid == sequence[i].Grid)
+                            recentHits++;
+                    }
+                }
+
+                bool gone = timing.PeriodMs is double per && per > 0 && sinceLastMs > 3.0 * per + dwellMs;
+                if (gone || (recentChecked >= 4 && recentHits < 0.6 * recentChecked))
+                    lockState = HopLockState.Lost;
+                else if (order.Kind == HopSequenceKind.Fixed && recentChecked >= 4 && recentHits >= 0.8 * recentChecked)
+                    lockState = HopLockState.Locked;
+                else if (order.Kind == HopSequenceKind.Random && timing.PeriodMs != null)
+                    lockState = HopLockState.TimingOnly;
+            }
+
             int firstGrid = channels.Min(c => c.GridIndex);
             int lastGrid = channels.Max(c => c.GridIndex);
             double spanSeconds = Math.Max(1e-3, (members.Max(h => h.End) - members.Min(h => h.Start)).TotalSeconds);
@@ -928,9 +1015,59 @@ namespace RadioSignal.Dsp
                 ActiveNow = activeNow,
                 QuietForMs = quietForMs,
                 Channels = channels,
+                Schedule = schedule,
+                HopOrder = BuildHopOrder(order, channels.Count),
+                LastGridIndex = sequence.Count > 0 ? sequence[^1].Grid : null,
+                RecentChecked = recentChecked,
+                RecentHits = recentHits,
+                Lock = lockState,
+                SinceLastSeenMs = sinceLastMs,
                 ToleranceMHz = tol,
                 ByGridIndex = channelByGrid
             };
+        }
+
+        /// <summary>
+        /// One full cycle of the learnt order. An arithmetic step needs its wrap length; a table is followed from its
+        /// most-used channel until it comes back round. Empty when the order is unknown or covers too few channels.
+        /// </summary>
+        private static List<int> BuildHopOrder(OrderModel order, int channelCount)
+        {
+            var result = new List<int>();
+            if (order.Kind != HopSequenceKind.Fixed)
+                return result;
+
+            if (order.Step is int)
+            {
+                if (order.Cycle is not int cycle || order.Wrap is null)
+                    return result;
+                int cur = order.MinGrid;
+                for (int i = 0; i < Math.Min(cycle, MaxOrderLength); i++)
+                {
+                    result.Add(cur);
+                    if (order.Predict(cur, 1).Grid is not int next)
+                        break;
+                    cur = next;
+                }
+                return result;
+            }
+
+            if (order.Table.Count == 0)
+                return result;
+            int start = order.Table.OrderByDescending(kv => kv.Value.Values.Sum()).First().Key;
+            var seen = new HashSet<int>();
+            int c = start;
+            while (result.Count < MaxOrderLength && seen.Add(c))
+            {
+                result.Add(c);
+                if (order.Predict(c, 1).Grid is not int next)
+                    break;
+                c = next;
+            }
+            // A chain that only covers a few channels is not a usable order yet
+            if (result.Count < Math.Max(3, channelCount / 2))
+                result.Clear();
+            return result;
         }
 
         private static bool IsOddWidth(double widthKHz, double familyKHz) =>
