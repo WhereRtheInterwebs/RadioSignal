@@ -667,7 +667,7 @@ public class PacketAnalyzerService
     /// </summary>
     public async Task<(DsoFrameResult Frame, byte[] RawBytes, DecodedPacket Packet)> ProbeSignalPacketAsync(DragTransferPayload sig)
     {
-        return await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor);
+        return await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor, window: null, TopRawWindowMs);
     }
 
     /// <summary>
@@ -683,8 +683,8 @@ public class PacketAnalyzerService
                               string.Equals(TopCaptureWindow.FilePath, sig.FilePath, StringComparison.OrdinalIgnoreCase)
             ? TopCaptureWindow.StartMs
             : null;
-        var window = await ResolveCaptureWindowAsync(sig, prebuilt == null ? keepStartMs : null);
-        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor, window);
+        var window = await ResolveCaptureWindowAsync(sig, prebuilt == null ? keepStartMs : null, TopRawWindowMs);
+        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor, window, TopRawWindowMs);
         if (ShowSlicerA)
         {
             if (window != null && TopCaptureWindow?.FilePath == window.FilePath && TopCaptureWindow.StartMs == window.StartMs)
@@ -718,8 +718,8 @@ public class PacketAnalyzerService
         ActiveSlicerASignalId = sig.GetSignalId();
 
         // A prebuilt frame was probed with the default window, so resolve the same one
-        var window = await ResolveCaptureWindowAsync(sig, prebuilt == null ? windowStartMs : null);
-        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor, window);
+        var window = await ResolveCaptureWindowAsync(sig, prebuilt == null ? windowStartMs : null, TopRawWindowMs);
+        var (frame, rawBytes, pkt) = prebuilt ?? await BuildFrameAndPacketForSignalAsync(sig, TopSettings, _topProcessor, window, TopRawWindowMs);
         TopCaptureWindow = window;
         _topRawBuffer = rawBytes;
         TopFrame = frame;
@@ -1551,6 +1551,61 @@ public class PacketAnalyzerService
     /// </summary>
     public const int RawIqWindowSamples = 800_000;
 
+    /// <summary>
+    /// Largest raw I/Q slice a custom Slicer A length may load (5 s at 8 MSPS, 80 MB of cs8).
+    /// </summary>
+    public const int MaxRawIqWindowSamples = 40_000_000;
+
+    /// <summary>
+    /// Custom Slicer A window length (ms) chosen in the slicer header, or null for the default
+    /// <see cref="RawIqWindowSamples"/> window. Long raw captures are read in slices of at least this length.
+    /// </summary>
+    public double? TopRawWindowMs { get; private set; }
+
+    /// <summary>Drops a custom Slicer A length so later loads use the default window (the loaded slice is kept).</summary>
+    public void ClearTopRawWindowOverride() => TopRawWindowMs = null;
+
+    private static int GetWindowSamples(double? windowMs, double sampleRateMHz)
+    {
+        if (windowMs is not > 0 || sampleRateMHz <= 0)
+            return RawIqWindowSamples;
+        double samples = Math.Ceiling(windowMs.Value * sampleRateMHz * 1000.0);
+        return (int)Math.Clamp(samples, RawIqWindowSamples, MaxRawIqWindowSamples);
+    }
+
+    /// <summary>
+    /// Sets Slicer A's view length to <paramref name="ms"/>. When Slicer A shows a slice of a long raw capture that is
+    /// shorter than the requested length, a longer slice is re-read from the file at the same start.
+    /// </summary>
+    public async Task<string> SetTopWindowLengthAsync(double ms)
+    {
+        if (double.IsNaN(ms) || ms <= 0)
+            return "Enter a window length in milliseconds.";
+
+        ms = Math.Min(ms, DsoSettings.MaxZoomWindowMs);
+        TopSettings.ZoomWindowMs = ms;
+        TopRawWindowMs = ms;
+
+        double loadedMs = TopFrame?.CaptureDurationMs ?? 0;
+        var win = TopCaptureWindow;
+        bool needsLongerSlice = win != null && ms > win.DurationMs + 0.05 && win.DurationMs < win.TotalDurationMs - 0.05;
+        if (!needsLongerSlice)
+        {
+            ReprocessTopSlicer();
+            return loadedMs > 0 && ms > loadedMs + 0.05
+                ? $"Window set to {ms:0.#} ms; the whole signal is only {loadedMs:0.#} ms."
+                : $"Window set to {ms:0.#} ms.";
+        }
+
+        await InspectSignalInSlicerAAsync(CreateCapturePayload(win!.FilePath), windowStartMs: win.StartMs);
+        var loaded = TopCaptureWindow;
+        if (loaded == null)
+            return $"Loaded the whole capture ({TopFrame?.CaptureDurationMs ?? 0:0.#} ms).";
+        return loaded.DurationMs + 0.05 < Math.Min(ms, loaded.TotalDurationMs)
+            ? $"Loaded {loaded.DurationMs:0.#} ms from {loaded.StartMs / 1000.0:F2} s (capped at {MaxRawIqWindowSamples / 1_000_000} M samples)."
+            : $"Loaded {loaded.DurationMs:0.#} ms from {loaded.StartMs / 1000.0:F2} s.";
+    }
+
     private readonly Dictionary<string, (DateTime WriteUtc, long Length, CaptureTimelineOverview Overview)> _overviewCache =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -1578,24 +1633,27 @@ public class PacketAnalyzerService
     }
 
     /// <summary>
-    /// For a raw .cs8 / .iq capture longer than <see cref="RawIqWindowSamples"/>, picks the window to load:
+    /// For a raw .cs8 / .iq capture longer than one window, picks the window to load:
     /// <paramref name="requestedStartMs"/> when given, otherwise centred on the strongest detected burst.
+    /// The window is <see cref="RawIqWindowSamples"/> long, or <paramref name="windowMsOverride"/> when that is longer.
     /// Returns null for short captures, .sub files and synthesized signals, which are loaded whole.
     /// </summary>
-    private async Task<CaptureWindowInfo?> ResolveCaptureWindowAsync(DragTransferPayload sig, double? requestedStartMs)
+    private async Task<CaptureWindowInfo?> ResolveCaptureWindowAsync(DragTransferPayload sig, double? requestedStartMs, double? windowMsOverride = null)
     {
         if (string.IsNullOrWhiteSpace(sig.FilePath) || !File.Exists(sig.FilePath) ||
             sig.FilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        long totalSamples = new FileInfo(sig.FilePath).Length / 2;
-        if (totalSamples <= RawIqWindowSamples)
-            return null;
-
         var meta = CaptureManager.TryLoadMetadata(sig.FilePath);
         double sampleRate = meta?.SampleRateMHz > 0 ? meta.SampleRateMHz : 8.0;
         double centerFreq = meta?.CenterFrequencyMHz > 0 ? meta.CenterFrequencyMHz : 433.92;
-        double windowMs = RawIqWindowSamples / (sampleRate * 1000.0);
+
+        long totalSamples = new FileInfo(sig.FilePath).Length / 2;
+        int windowSamples = GetWindowSamples(windowMsOverride, sampleRate);
+        if (totalSamples <= windowSamples)
+            return null;
+
+        double windowMs = windowSamples / (sampleRate * 1000.0);
 
         var overview = await GetCaptureOverviewAsync(sig.FilePath, centerFreq, sampleRate);
         var bursts = overview.Markers;
@@ -1651,7 +1709,8 @@ public class PacketAnalyzerService
         DragTransferPayload sig,
         DsoSettings settings,
         DsoFrameProcessor processor,
-        CaptureWindowInfo? window)
+        CaptureWindowInfo? window,
+        double? rawWindowMs = null)
     {
         if (!string.IsNullOrWhiteSpace(sig.FilePath) && File.Exists(sig.FilePath))
         {
@@ -1688,7 +1747,7 @@ public class PacketAnalyzerService
 
                 byte[] rawBytes;
                 string label = $"File: {Path.GetFileName(sig.FilePath)}";
-                window ??= await ResolveCaptureWindowAsync(sig, null);
+                window ??= await ResolveCaptureWindowAsync(sig, null, rawWindowMs);
                 if (window != null)
                 {
                     // Long capture: read one window around a burst instead of the head of the file
@@ -1696,12 +1755,14 @@ public class PacketAnalyzerService
                     double startMs = window.StartMs;
                     double durationMs = window.DurationMs;
                     rawBytes = await Task.Run(() => CaptureManager.ReadRawIqSlice(
-                        path, startMs, durationMs, centerFreq, sampleRate, out _, out _, out _));
+                        path, startMs, durationMs, centerFreq, sampleRate, out _, out _, out _,
+                        maxWindowSamples: MaxRawIqWindowSamples));
                     label += $" @ {window.StartMs / 1000.0:F2} s";
                 }
                 else
                 {
-                    (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(sig.FilePath, maxSamples: RawIqWindowSamples));
+                    int maxSamples = GetWindowSamples(rawWindowMs, sampleRate > 0 ? sampleRate : 8.0);
+                    (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(sig.FilePath, maxSamples: maxSamples));
                 }
 
                 var frame = await Task.Run(() => processor.ProcessFrame(rawBytes, settings, label));

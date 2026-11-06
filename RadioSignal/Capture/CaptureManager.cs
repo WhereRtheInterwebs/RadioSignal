@@ -706,6 +706,9 @@ namespace RadioSignal.Capture
         /// Reads a random-access time slice [startTimeMs .. startTimeMs + durationMs] from a .cs8 / .iq file.
         /// Uses FileShare.ReadWrite so it works even while RawCaptureRecorder is actively writing to the file.
         /// </summary>
+        /// <summary>Default largest slice <see cref="ReadRawIqSlice"/> reads (1 s at 8 MSPS).</summary>
+        public const long DefaultMaxSliceSamples = 8_000_000;
+
         public static byte[] ReadRawIqSlice(
             string filePath,
             double startTimeMs,
@@ -714,7 +717,8 @@ namespace RadioSignal.Capture
             double fallbackSampleRateMHz,
             out CaptureMetadata metadata,
             out double actualStartTimeMs,
-            out double totalFileDurationMs)
+            out double totalFileDurationMs,
+            long maxWindowSamples = DefaultMaxSliceSamples)
         {
             var meta = TryLoadMetadata(filePath);
             var fi = new FileInfo(filePath);
@@ -741,7 +745,7 @@ namespace RadioSignal.Capture
                 return Array.Empty<byte>();
             }
 
-            long requestedWindowSamples = (long)Math.Clamp(Math.Round(Math.Max(1.0, durationMs) * samplesPerMs), 1024, 8_000_000);
+            long requestedWindowSamples = (long)Math.Clamp(Math.Round(Math.Max(1.0, durationMs) * samplesPerMs), 1024, Math.Max(1024, maxWindowSamples));
             long actualWindowSamples = Math.Min(totalSamples, requestedWindowSamples);
 
             long maxStartSample = Math.Max(0, totalSamples - actualWindowSamples);

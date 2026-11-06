@@ -72,8 +72,11 @@ namespace RadioSignal.Dsp
         public double ZoomWindowMs
         {
             get => _zoomWindowMs;
-            set => _zoomWindowMs = Math.Clamp(value, 1.0, 500.0);
+            set => _zoomWindowMs = Math.Clamp(value, 1.0, MaxZoomWindowMs);
         }
+
+        /// <summary>Upper bound for <see cref="ZoomWindowMs"/> (60 s), large enough for custom Packet Analyzer windows.</summary>
+        public const double MaxZoomWindowMs = 60_000.0;
 
         public bool FftPeakHold { get; set; } = true;
         public int ChartPointCount { get; set; } = 600;

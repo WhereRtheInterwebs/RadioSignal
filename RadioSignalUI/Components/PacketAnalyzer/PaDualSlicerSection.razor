@@ -104,6 +104,26 @@
                             <button class="btn btn-sm @(!_showFullCapture && Math.Abs(Analyzer.TopSettings.ZoomWindowMs - 30) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="() => SetZoomWindow(30)">30 ms</button>
                             <button class="btn btn-sm @(!_showFullCapture && Math.Abs(Analyzer.TopSettings.ZoomWindowMs - 60) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="() => SetZoomWindow(60)">60 ms</button>
                             <button class="btn btn-sm @(!_showFullCapture && Math.Abs(Analyzer.TopSettings.ZoomWindowMs - 150) < 0.5 ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="() => SetZoomWindow(150)">150 ms</button>
+                            <div class="input-group input-group-sm d-inline-flex flex-nowrap align-items-stretch" style="width: auto;"
+                                 title="Custom window length in ms. Longer than the loaded slice of a raw capture re-reads that much from the file (max @(PacketAnalyzerService.MaxRawIqWindowSamples / 1_000_000) M samples).">
+                                <input type="number"
+                                       class="form-control form-control-sm py-0 px-1 @(IsCustomZoomActive ? "border-info text-info" : "")"
+                                       style="width: 5.2rem; font-size: 0.72rem; line-height: 1.5; height: auto; min-height: 0;"
+                                       min="1" max="@DsoSettings.MaxZoomWindowMs" step="any"
+                                       placeholder="Custom"
+                                       aria-label="Custom window length in milliseconds"
+                                       @bind="_customWindowMs"
+                                       @bind:event="oninput"
+                                       @onkeydown="HandleCustomWindowKeyDown"
+                                       disabled="@_isApplyingCustomWindow" />
+                                <button type="button"
+                                        class="btn btn-sm @(IsCustomZoomActive ? "btn-info" : "btn-outline-info") py-0"
+                                        style="font-size: 0.72rem;"
+                                        disabled="@(_isApplyingCustomWindow || _customWindowMs is not > 0)"
+                                        @onclick="ApplyCustomWindow">
+                                    @(_isApplyingCustomWindow ? "…" : "ms")
+                                </button>
+                            </div>
                             <button class="btn btn-sm @(_showFullCapture ? "btn-info" : "btn-outline-info") py-0" style="font-size: 0.72rem;" @onclick="SetFullCapture">
                                 Full (@(TopFrame?.CaptureDurationMs ?? 0) ms)
                             </button>
@@ -703,6 +723,7 @@
     {
         _lastTopFrame = Analyzer.TopFrame;
         _lastBottomFrame = Analyzer.BottomFrame;
+        _customWindowMs = Analyzer.TopRawWindowMs;
         Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
     }
 
@@ -710,6 +731,9 @@
     {
         InvokeAsync(() =>
         {
+            if (!_isApplyingCustomWindow && Analyzer.TopRawWindowMs is > 0 && _customWindowMs is not > 0)
+                _customWindowMs = Analyzer.TopRawWindowMs;
+
             if (!ReferenceEquals(_lastTopFrame, Analyzer.TopFrame))
             {
                 _lastTopFrame = Analyzer.TopFrame;
@@ -846,9 +870,59 @@
         }
     }
 
+    private static readonly double[] PresetZoomWindowsMs = { 30, 60, 150 };
+    private double? _customWindowMs;
+    private bool _isApplyingCustomWindow;
+
+    private bool IsCustomZoomActive =>
+        !_showFullCapture && !PresetZoomWindowsMs.Any(p => Math.Abs(Analyzer.TopSettings.ZoomWindowMs - p) < 0.5);
+
+    private async Task HandleCustomWindowKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" || e.Key == "NumpadEnter")
+            await ApplyCustomWindow();
+    }
+
+    private async Task ApplyCustomWindow()
+    {
+        if (_isApplyingCustomWindow || _customWindowMs is not > 0)
+            return;
+
+        double ms = Math.Min(_customWindowMs.Value, DsoSettings.MaxZoomWindowMs);
+        _customWindowMs = ms;
+        _isApplyingCustomWindow = true;
+        _showFullCapture = false;
+        StateHasChanged();
+        try
+        {
+            string msg = await Analyzer.SetTopWindowLengthAsync(ms);
+            _topChartRef?.ResetZoom();
+
+            if (Analyzer.ShowSlicerB && Analyzer.LockSlicerZoom)
+            {
+                Analyzer.BottomSettings.ZoomWindowMs = ms;
+                Analyzer.ReprocessBottomSlicer();
+                _bottomChartRef?.ResetZoom();
+            }
+            ToastService.Show(msg);
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Could not apply {ms:0.#} ms window: {ex.Message}");
+        }
+        finally
+        {
+            _isApplyingCustomWindow = false;
+        }
+
+        if (OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
     private async Task SetZoomWindow(double ms)
     {
         _showFullCapture = false;
+        Analyzer.ClearTopRawWindowOverride();
         Analyzer.TopSettings.ZoomWindowMs = ms;
         Analyzer.ReprocessTopSlicer();
         _topChartRef?.ResetZoom();
