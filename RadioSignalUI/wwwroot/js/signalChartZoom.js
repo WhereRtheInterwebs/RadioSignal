@@ -57,6 +57,13 @@
             this.handleN = containerEl.querySelector('.dso-handle-n');
             this.handleS = containerEl.querySelector('.dso-handle-s');
             this.tooltipV = containerEl.querySelector('.dso-scrub-tooltip-v');
+            this.scrubPathH = containerEl.querySelector('.dso-scrub-path-h');
+            this.scrubPathV = containerEl.querySelector('.dso-scrub-path-v');
+            this.scrubPathKeyH = null;
+            this.scrubPathKeyV = null;
+            this.localZoom = null;
+            this.serverZoom = null;
+            this.recordServerZoom(this.config);
 
             this.boxOverlay = containerEl.querySelector('.dso-box-zoom-overlay');
             this.boxRect = containerEl.querySelector('.dso-box-zoom-rect');
@@ -118,6 +125,8 @@
             } else {
                 this.config = Object.assign(this.config, newConfig);
             }
+            this.recordServerZoom(newConfig);
+            this.applyLocalZoomHold();
             this.syncHopTrack(freshHopTrack);
             const isNewSignalData = signalData !== undefined && signalData !== null && signalData !== this.lastProcessedSignalData;
             if (signalData !== undefined && signalData !== null) {
@@ -386,7 +395,147 @@
         // ==========================================
         // CANVAS RENDERING ENGINE (Oscilloscope UI)
         // ==========================================
+        // ==========================================
+        // SCRUBBER WAVEFORM PREVIEWS
+        // ==========================================
+        // Draws the miniature waveforms in the X and Y zoom bars from the chart's own data. The horizontal bar is
+        // scaled to the visible Y range and the vertical bar shows only the visible X window, so both follow live
+        // drags; the cache key skips rebuilding when nothing they depend on changed (renderCanvas runs on hover too).
+        syncScrubberPaths() {
+            if (!this.scrubPathH && !this.scrubPathV) return;
+            const c = this.config;
+            const pts = this.signalData;
+            const len = pts ? pts.length : 0;
+            const same = (a, b) => a && a.length === b.length && a.every((v, i) => v === b[i]);
+            // Each preview depends on different inputs, so an X drag never rebuilds the X bar and a Y drag never the Y bar
+            const keyH = [pts, len, c.currentMinY, c.currentMaxY];
+            const keyV = [pts, len, c.currentMinX, c.currentMaxX, c.nominalMinY, c.nominalMaxY];
+            const doH = !!this.scrubPathH && !same(this.scrubPathKeyH, keyH);
+            const doV = !!this.scrubPathV && !same(this.scrubPathKeyV, keyV);
+            if (!doH && !doV) return;
+            if (doH) this.scrubPathKeyH = keyH;
+            if (doV) this.scrubPathKeyV = keyV;
+
+            if (len === 0) {
+                if (doH) this.scrubPathH.setAttribute('d', '');
+                if (doV) this.scrubPathV.setAttribute('d', '');
+                return;
+            }
+            const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+            if (doH) {
+                // 500 x 36 viewBox; per-bucket peak so narrow carriers and pulses stand out above the noise floor
+                const dataMinX = pts[0].x;
+                const spanX = Math.max(1e-9, pts[len - 1].x - dataMinX);
+                const minY = c.currentMinY;
+                const spanY = Math.max(1, c.currentMaxY - c.currentMinY);
+                const target = Math.min(300, len);
+                const bucket = len / target;
+                const parts = ['M 0,35'];
+                for (let i = 0; i < target; i++) {
+                    const start = Math.floor(i * bucket);
+                    const end = Math.min(len, Math.floor((i + 1) * bucket));
+                    if (start >= len) break;
+                    let maxVal = -Infinity;
+                    for (let j = start; j < end; j++) {
+                        if (pts[j].y > maxVal) maxVal = pts[j].y;
+                    }
+                    if (maxVal === -Infinity) maxVal = pts[start].y;
+                    const sx = clamp(((pts[start].x - dataMinX) / spanX) * 500, 0, 500);
+                    const sy = clamp(33 - ((maxVal - minY) / spanY) * 30, 2, 34);
+                    parts.push(`L ${sx.toFixed(1)},${sy.toFixed(1)}`);
+                }
+                parts.push('L 500,35 Z');
+                this.scrubPathH.setAttribute('d', parts.join(' '));
+            }
+
+            if (doV) {
+                // 32 x 200 viewBox: sample progression across the visible X window, amplitude on the full nominal Y range
+                let lo = 0;
+                let hi = len;
+                const minX = c.currentMinX;
+                const maxX = c.currentMaxX;
+                if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+                    while (lo < len && pts[lo].x < minX) lo++;
+                    hi = lo;
+                    while (hi < len && pts[hi].x <= maxX) hi++;
+                    if (hi <= lo) { lo = 0; hi = len; }
+                }
+                const count = hi - lo;
+                const target = Math.min(120, count);
+                const step = count / target;
+                const nomMin = c.nominalMinY;
+                const spanY = Math.max(1, c.nominalMaxY - c.nominalMinY);
+                const parts = [];
+                for (let i = 0; i < target; i++) {
+                    const y = pts[lo + Math.min(count - 1, Math.floor(i * step))].y;
+                    const sx = 2 + (i / target) * 28;
+                    const sy = clamp(196 - ((y - nomMin) / spanY) * 192, 4, 196);
+                    parts.push(`${i === 0 ? 'M' : 'L'} ${sx.toFixed(1)},${sy.toFixed(1)}`);
+                }
+                this.scrubPathV.setAttribute('d', parts.join(' '));
+            }
+        }
+
+        // ==========================================
+        // DRAG RENDERING & LOCAL ZOOM OWNERSHIP
+        // ==========================================
+        // Pointer moves can fire far faster than a frame (and a sweep chart with its waterfall is costly to draw),
+        // so drags coalesce their redraws into one per animation frame instead of queueing a full render per event.
+        scheduleRender(withDom) {
+            if (withDom) this.renderPendingDom = true;
+            if (this.renderFrame) return;
+            this.renderFrame = requestAnimationFrame(() => {
+                this.renderFrame = null;
+                const dom = this.renderPendingDom;
+                this.renderPendingDom = false;
+                this.renderCanvas();
+                if (dom) this.syncDom();
+            });
+        }
+
+        // While the user drags a zoom (and briefly after, until .NET echoes the result back), the range being dragged
+        // belongs to the browser: live frames (sweeps arrive continuously) carry the server's older range and would
+        // otherwise snap the window back mid-drag. Pass the axes being dragged: 'x', 'y' or 'xy'.
+        holdLocalZoom(axes) {
+            const c = this.config;
+            const prev = this.localZoom;
+            // The server's range when this drag began: frames still carrying it are stale and get overridden
+            const from = prev && prev.until === Infinity ? prev.from : this.serverZoom;
+            this.localZoom = { axes, from, minX: c.currentMinX, maxX: c.currentMaxX, minY: c.currentMinY, maxY: c.currentMaxY, until: Infinity };
+        }
+
+        // Drag finished: keep overriding stale frames until the server sends any other range (its echo of the
+        // zoom, or a clamp / reset of it), or at most graceMs
+        releaseLocalZoom(graceMs = 750) {
+            if (this.localZoom) this.localZoom.until = performance.now() + graceMs;
+        }
+
+        recordServerZoom(cfg) {
+            if (cfg && cfg.currentMinX !== undefined) {
+                this.serverZoom = { minX: cfg.currentMinX, maxX: cfg.currentMaxX, minY: cfg.currentMinY, maxY: cfg.currentMaxY };
+            }
+        }
+
+        applyLocalZoomHold() {
+            const z = this.localZoom;
+            if (!z) return;
+            if (z.until !== Infinity) {
+                const s = this.serverZoom;
+                const f = z.from;
+                const stale = s && f && s.minX === f.minX && s.maxX === f.maxX && s.minY === f.minY && s.maxY === f.maxY;
+                if (!stale || performance.now() > z.until) {
+                    this.localZoom = null;
+                    return;
+                }
+            }
+            const c = this.config;
+            if (z.axes.includes('x')) { c.currentMinX = z.minX; c.currentMaxX = z.maxX; }
+            if (z.axes.includes('y')) { c.currentMinY = z.minY; c.currentMaxY = z.maxY; }
+        }
+
         renderCanvas() {
+            this.syncScrubberPaths();
             if (!this.canvas || !this.ctx) return;
             const ctx = this.ctx;
 
@@ -2723,8 +2872,8 @@
                     this.config.currentMinY = origMinY + dataDeltaY;
                     this.config.currentMaxY = origMaxY + dataDeltaY;
 
-                    this.renderCanvas();
-                    this.syncDom();
+                    this.holdLocalZoom('xy');
+                    this.scheduleRender(true);
                 } else {
                     const hit = hitTestInteractive(curCanvasX, curCanvasY);
                     this.hoveredInteractive = hit;
@@ -2851,6 +3000,9 @@
                     const finalMinY = Math.round(this.config.currentMinY);
                     const finalMaxY = Math.round(this.config.currentMaxY);
 
+                    Object.assign(this.config, { currentMinX: finalMinX, currentMaxX: finalMaxX, currentMinY: finalMinY, currentMaxY: finalMaxY });
+                    this.holdLocalZoom('xy');
+                    this.releaseLocalZoom();
                     this.dotNet.invokeMethodAsync('ApplyZoom', finalMinX, finalMaxX, finalMinY, finalMaxY);
                 }
             };
@@ -2984,10 +3136,11 @@
 
                 this.currentDragX = { min: newMin, max: newMax };
 
-                // Live canvas preview while scrubbing
+                // Live canvas preview while scrubbing (one redraw per frame; the browser owns X until .NET catches up)
                 this.config.currentMinX = newMin;
                 this.config.currentMaxX = newMax;
-                this.renderCanvas();
+                this.holdLocalZoom('x');
+                this.scheduleRender();
             };
 
             const onPointerUp = (e) => {
@@ -3001,6 +3154,10 @@
                     const finalMin = Number(this.currentDragX.min.toFixed(4));
                     const finalMax = Number(this.currentDragX.max.toFixed(4));
                     this.currentDragX = null;
+                    this.config.currentMinX = finalMin;
+                    this.config.currentMaxX = finalMax;
+                    this.holdLocalZoom('x');
+                    this.releaseLocalZoom();
                     this.dotNet.invokeMethodAsync('ApplyXZoom', finalMin, finalMax);
                 }
             };
@@ -3014,12 +3171,14 @@
                 this.addEventListenerWithCleanup(this.handleW, 'pointerdown', (e) => onPointerDown(e, 'left'));
                 this.addEventListenerWithCleanup(this.handleW, 'pointermove', onPointerMove);
                 this.addEventListenerWithCleanup(this.handleW, 'pointerup', onPointerUp);
+                this.addEventListenerWithCleanup(this.handleW, 'pointercancel', onPointerUp);
             }
 
             if (this.handleE) {
                 this.addEventListenerWithCleanup(this.handleE, 'pointerdown', (e) => onPointerDown(e, 'right'));
                 this.addEventListenerWithCleanup(this.handleE, 'pointermove', onPointerMove);
                 this.addEventListenerWithCleanup(this.handleE, 'pointerup', onPointerUp);
+                this.addEventListenerWithCleanup(this.handleE, 'pointercancel', onPointerUp);
             }
 
             // Click track to center window, or drag track to brush
@@ -3117,10 +3276,11 @@
 
                 this.currentDragY = { min: newMin, max: newMax };
 
-                // Live canvas preview while scrubbing
+                // Live canvas preview while scrubbing (one redraw per frame; the browser owns Y until .NET catches up)
                 this.config.currentMinY = newMin;
                 this.config.currentMaxY = newMax;
-                this.renderCanvas();
+                this.holdLocalZoom('y');
+                this.scheduleRender();
             };
 
             const onPointerUp = (e) => {
@@ -3134,6 +3294,10 @@
                     const finalMin = Math.round(this.currentDragY.min);
                     const finalMax = Math.round(this.currentDragY.max);
                     this.currentDragY = null;
+                    this.config.currentMinY = finalMin;
+                    this.config.currentMaxY = finalMax;
+                    this.holdLocalZoom('y');
+                    this.releaseLocalZoom();
                     this.dotNet.invokeMethodAsync('ApplyYZoom', finalMin, finalMax);
                 }
             };
@@ -3147,12 +3311,14 @@
                 this.addEventListenerWithCleanup(this.handleN, 'pointerdown', (e) => onPointerDown(e, 'top'));
                 this.addEventListenerWithCleanup(this.handleN, 'pointermove', onPointerMove);
                 this.addEventListenerWithCleanup(this.handleN, 'pointerup', onPointerUp);
+                this.addEventListenerWithCleanup(this.handleN, 'pointercancel', onPointerUp);
             }
 
             if (this.handleS) {
                 this.addEventListenerWithCleanup(this.handleS, 'pointerdown', (e) => onPointerDown(e, 'bottom'));
                 this.addEventListenerWithCleanup(this.handleS, 'pointermove', onPointerMove);
                 this.addEventListenerWithCleanup(this.handleS, 'pointerup', onPointerUp);
+                this.addEventListenerWithCleanup(this.handleS, 'pointercancel', onPointerUp);
             }
 
             this.addEventListenerWithCleanup(this.trackV, 'pointerdown', (e) => {
@@ -3234,6 +3400,10 @@
         }
 
         destroy() {
+            if (this.renderFrame) {
+                cancelAnimationFrame(this.renderFrame);
+                this.renderFrame = null;
+            }
             if (this.hopTimer) {
                 clearInterval(this.hopTimer);
                 this.hopTimer = null;
@@ -3249,22 +3419,39 @@
         }
     }
 
+    // Unpacks ChartDataPacker's binary block (Uint8Array): N float64 X values, then N float32 Y values.
+    // null / undefined pass through; plain arrays of {x, y} are accepted as-is.
+    function decodeChartData(bytes) {
+        if (bytes == null || Array.isArray(bytes)) return bytes;
+        const n = Math.floor(bytes.byteLength / 12);
+        // Copy so the typed-array views start aligned whatever offset Blazor's buffer used
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + n * 12);
+        const xs = new Float64Array(buf, 0, n);
+        const ys = new Float32Array(buf, n * 8, n);
+        const out = new Array(n);
+        for (let i = 0; i < n; i++) {
+            out[i] = { x: xs[i], y: ys[i] };
+        }
+        return out;
+    }
+
     window.signalChartZoom = {
-        init: function (containerEl, dotNetHelper, config, signalData, secondaryData) {
+        init: function (containerEl, dotNetHelper, config, signalBytes, secondaryBytes) {
             if (!containerEl) return;
             if (instances.has(containerEl)) {
                 instances.get(containerEl).destroy();
                 instances.delete(containerEl);
             }
-            const handler = new ChartZoomHandler(containerEl, dotNetHelper, config, signalData, secondaryData);
+            const handler = new ChartZoomHandler(containerEl, dotNetHelper, config, decodeChartData(signalBytes), decodeChartData(secondaryBytes));
             instances.set(containerEl, handler);
         },
 
-        update: function (containerEl, newConfig, signalData, secondaryData) {
+        // signalBytes null = keep the current trace (unchanged); secondaryBytes null clears it unless keepSecondary
+        update: function (containerEl, newConfig, signalBytes, secondaryBytes, keepSecondary) {
             if (!containerEl) return;
             const handler = instances.get(containerEl);
             if (handler) {
-                handler.update(newConfig, signalData, secondaryData);
+                handler.update(newConfig, decodeChartData(signalBytes), keepSecondary ? undefined : (decodeChartData(secondaryBytes) ?? null));
             }
         },
 

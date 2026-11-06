@@ -181,10 +181,8 @@
         <div class="dso-zoom-bar-v" title="Y-Axis Zoom: Drag window to pan, drag top/bottom handles to zoom, double-click to reset">
             <div class="dso-scrub-track-v">
                 <svg class="dso-scrub-svg" viewBox="0 0 32 200" preserveAspectRatio="none">
-                    @if (!string.IsNullOrEmpty(VerticalWaveformPath))
-                    {
-                        <path d="@VerticalWaveformPath" stroke="@PrimaryColor" stroke-width="1.2" fill="none" opacity="0.65" />
-                    }
+                    @* d is drawn client side by signalChartZoom.js (syncScrubberPaths) from the chart's own data *@
+                    <path class="dso-scrub-path-v" stroke="@PrimaryColor" stroke-width="1.2" fill="none" opacity="0.65" />
                     @if (ShowTriggerLines && Trigger >= NominalMinY && Trigger <= NominalMaxY)
                     {
                         var trigY = (196.0 - (((Trigger - NominalMinY) / (double)Math.Max(1, NominalMaxY - NominalMinY)) * 192.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
@@ -215,10 +213,8 @@
                             <stop offset="100%" stop-color="@PrimaryColor" stop-opacity="0.05" />
                         </linearGradient>
                     </defs>
-                    @if (!string.IsNullOrEmpty(HorizontalWaveformPath))
-                    {
-                        <path d="@HorizontalWaveformPath" fill="@($"url(#grad-h-{ComponentId})")" stroke="@PrimaryColor" stroke-width="1.2" opacity="0.8" />
-                    }
+                    @* d is drawn client side by signalChartZoom.js (syncScrubberPaths) from the chart's own data *@
+                    <path class="dso-scrub-path-h" fill="@($"url(#grad-h-{ComponentId})")" stroke="@PrimaryColor" stroke-width="1.2" opacity="0.8" />
                 </svg>
 
                 <div class="dso-scrub-window-h" style="left: @(LeftXPct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture))%; width: @(WidthXPct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture))%;">
@@ -370,7 +366,7 @@
         {
             await IsPeakHoldActiveChanged.InvokeAsync(IsPeakHoldActive);
         }
-        await JS.InvokeVoidAsync("signalChartZoom.update", chartCardRef, GetZoomConfig(), SignalData, SecondaryData);
+        await PushUpdateAsync();
         StateHasChanged();
     }
 
@@ -385,7 +381,7 @@
 
     private async Task OnPeakHoldModeChanged()
     {
-        await JS.InvokeVoidAsync("signalChartZoom.update", chartCardRef, GetZoomConfig(), SignalData, SecondaryData);
+        await PushUpdateAsync();
     }
 
     [Parameter]
@@ -707,100 +703,6 @@
     private double TopYPct => Math.Clamp(((NominalMaxY - EffectiveMaxY) / (double)Math.Max(1, NominalMaxY - NominalMinY)) * 100.0, 0.0, 100.0);
     private double HeightYPct => Math.Clamp(((EffectiveMaxY - EffectiveMinY) / (double)Math.Max(1, NominalMaxY - NominalMinY)) * 100.0, 2.0, 100.0);
 
-    private string HorizontalWaveformPath => GenerateHorizontalWaveformPath();
-    private string VerticalWaveformPath => GenerateVerticalWaveformPath();
-
-    private string GenerateHorizontalWaveformPath()
-    {
-        if (SignalData == null || SignalData.Length == 0) return "";
-        int len = SignalData.Length;
-        int targetPoints = Math.Min(300, len);
-        double spanX = Math.Max(1e-9, DataMaxX - DataMinX);
-        
-        // Vertically zoom the horizontal bar according to the main chart's visible Y range:
-        double spanY = Math.Max(1.0, EffectiveMaxY - EffectiveMinY);
-        double minY = EffectiveMinY;
-
-        var sb = new System.Text.StringBuilder(targetPoints * 24);
-        sb.Append("M 0,35 ");
-
-        double bucketSize = (double)len / targetPoints;
-        for (int i = 0; i < targetPoints; i++)
-        {
-            int startIdx = (int)(i * bucketSize);
-            int endIdx = Math.Min(len, (int)((i + 1) * bucketSize));
-            if (startIdx >= len) break;
-
-            double maxVal = double.MinValue;
-            double sumY = 0;
-            int count = 0;
-            for (int j = startIdx; j < endIdx; j++)
-            {
-                double val = SignalData[j].y;
-                if (val > maxVal) maxVal = val;
-                sumY += val;
-                count++;
-            }
-            // Use peak-preserving value so narrow RF carrier peaks and pulses stand out clearly above the noise floor
-            double representativeY = maxVal > double.MinValue ? maxVal : (sumY / Math.Max(1, count));
-            double dataX = SignalData[startIdx].x;
-
-            double svgX = Math.Clamp(((dataX - DataMinX) / spanX) * 500.0, 0.0, 500.0);
-            double normY = (representativeY - minY) / spanY;
-            double svgY = Math.Clamp(33.0 - (normY * 30.0), 2.0, 34.0);
-
-            sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", svgX, svgY);
-        }
-
-        sb.Append("L 500,35 Z");
-        return sb.ToString();
-    }
-
-    private string GenerateVerticalWaveformPath()
-    {
-        if (SignalData == null || SignalData.Length == 0) return "";
-
-        // Horizontally zoom the side bar according to the active horizontal zoom window:
-        double activeMinX = EffectiveMinX;
-        double activeMaxX = EffectiveMaxX;
-
-        var pointsInWindow = new List<ChartData>();
-        for (int i = 0; i < SignalData.Length; i++)
-        {
-            var pt = SignalData[i];
-            if (pt.x >= activeMinX && pt.x <= activeMaxX)
-            {
-                pointsInWindow.Add(pt);
-            }
-        }
-
-        var dataToRender = pointsInWindow.Count > 0 ? (IReadOnlyList<ChartData>)pointsInWindow : SignalData;
-        int len = dataToRender.Count;
-        int targetPoints = Math.Min(120, len);
-        double spanY = Math.Max(1.0, NominalMaxY - NominalMinY);
-
-        var sb = new System.Text.StringBuilder(targetPoints * 20);
-        double step = (double)len / targetPoints;
-
-        for (int i = 0; i < targetPoints; i++)
-        {
-            int idx = Math.Min(len - 1, (int)(i * step));
-            double yVal = dataToRender[idx].y;
-
-            // X in vertical bar is sample progression across the zoomed segment: 2 to 30
-            double svgX = 2.0 + ((double)i / targetPoints) * 28.0;
-            // Y is amplitude: 196 (NominalMinY) down to 4 (NominalMaxY)
-            double svgY = Math.Clamp(196.0 - (((yVal - NominalMinY) / spanY) * 192.0), 4.0, 196.0);
-
-            if (i == 0)
-                sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "M {0:F1},{1:F1} ", svgX, svgY);
-            else
-                sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "L {0:F1},{1:F1} ", svgX, svgY);
-        }
-
-        return sb.ToString();
-    }
-
     private static string FormatNum(double val)
     {
         if (Math.Abs(val) >= 1000) return val.ToString("F0");
@@ -911,12 +813,42 @@
         if (firstRender)
         {
             dotNetRef = DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("signalChartZoom.init", chartCardRef, dotNetRef, GetZoomConfig(), SignalData, SecondaryData);
+            _lastSentSignal = SignalData;
+            _lastSentSecondary = SecondaryData;
+            await JS.InvokeVoidAsync("signalChartZoom.init", chartCardRef, dotNetRef, GetZoomConfig(),
+                ChartDataPacker.Pack(SignalData ?? Array.Empty<ChartData>()),
+                SecondaryData == null ? null : ChartDataPacker.Pack(SecondaryData));
         }
         else
         {
-            await JS.InvokeVoidAsync("signalChartZoom.update", chartCardRef, GetZoomConfig(), SignalData, SecondaryData);
+            await PushUpdateAsync();
         }
+    }
+
+    // The data arrays last sent to JS. Like the waterfall, each is only re-sent (as packed binary) when the parent hands
+    // the chart a new array, so zoom / tool / toolbar re-renders do not re-ship thousands of points.
+    private ChartData[]? _lastSentSignal;
+    private ChartData[]? _lastSentSecondary;
+
+    private ValueTask PushUpdateAsync()
+    {
+        byte[]? signalBytes = null;
+        if (SignalData != null && !ReferenceEquals(SignalData, _lastSentSignal))
+        {
+            signalBytes = ChartDataPacker.Pack(SignalData);
+            _lastSentSignal = SignalData;
+        }
+
+        // null secondary bytes clears the trace in JS, so an unchanged one is flagged as "keep" instead
+        bool keepSecondary = ReferenceEquals(SecondaryData, _lastSentSecondary);
+        byte[]? secondaryBytes = null;
+        if (!keepSecondary)
+        {
+            secondaryBytes = SecondaryData == null ? null : ChartDataPacker.Pack(SecondaryData);
+            _lastSentSecondary = SecondaryData;
+        }
+
+        return JS.InvokeVoidAsync("signalChartZoom.update", chartCardRef, GetZoomConfig(), signalBytes, secondaryBytes, keepSecondary);
     }
 
     [JSInvokable]
