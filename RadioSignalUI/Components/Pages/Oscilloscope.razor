@@ -251,6 +251,10 @@
     private System.Threading.Timer? _recordingTimer;
     private bool _isRendering = false;
 
+    // Live streaming renders at most this often unless a frame triggered or decoded something
+    private const int LiveRenderIntervalMs = 33;
+    private readonly System.Diagnostics.Stopwatch _liveRenderClock = System.Diagnostics.Stopwatch.StartNew();
+
     // Audacity-Style Timeline Scrubber & DVR Timeshift State
     private readonly LiveTimelineAggregator _timelineAggregator = new();
     private CaptureTimelineOverview? _timelineOverview;
@@ -708,7 +712,7 @@
                 {
                     var burstResult = _unknownAccumulator.ProcessFrame(
                         frame,
-                        radio.RawBuffer,
+                        frame.RawIqBytes,
                         radio.FrameProcessor,
                         radio.DsoSettings,
                         _unknownCaptureWindowMs,
@@ -719,7 +723,7 @@
                         if (_accumulateBurst)
                         {
                             PacketHistory.AddOrUpdatePackets(new[] { burstResult.Packet }, forceUpdateRawCapture: true);
-                            ToastService.Show($"Captured {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex}, {burstResult.Packet.BitCount} pulses, {_unknownCaptureWindowMs:F0} ms window).");
+                            ToastService.Show($"Captured {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex}, {burstResult.Packet.BitCount} pulses, {_unknownCaptureWindowMs:F0} ms window){(frame.SamplesDroppedBefore ? " — cut short: the radio dropped samples" : "")}.");
                             await InvokeAsync(StateHasChanged);
                         }
 
@@ -741,24 +745,24 @@
                     }
                 }
 
-                if (_isRendering) continue;
-                _isRendering = true;
-                try
+                // Render only the newest frame: when more are already queued, skip straight to them (every frame still
+                // got the per-frame work above, and its packets still reach the history). Quiet frames are also held
+                // to ~30 fps so chart pushes cannot saturate the Blazor circuit.
+                bool hasPackets = frame.Analysis?.DecodedPackets != null && frame.Analysis.DecodedPackets.Count > 0;
+                bool skipRender = radio.PendingLiveFrameCount > 0
+                    || (!frame.Slicer.Triggered && !hasPackets && _liveRenderClock.ElapsedMilliseconds < LiveRenderIntervalMs);
+
+                if (!_isDvrTimeshifted && !skipRender)
                 {
-                    if (!_isDvrTimeshifted)
-                    {
-                        UpdateFrame(frame);
-                    }
-                    else if (frame.Analysis?.DecodedPackets != null && frame.Analysis.DecodedPackets.Count > 0)
-                    {
-                        // Still capture decoded packets to history even while user is DVR-inspecting an earlier burst
-                        PacketHistory.AddOrUpdatePackets(frame.Analysis.DecodedPackets, false);
-                    }
+                    UpdateFrame(frame);
+                    _liveRenderClock.Restart();
                     await InvokeAsync(StateHasChanged);
                 }
-                finally
+                else if (hasPackets)
                 {
-                    _isRendering = false;
+                    // Still capture decoded packets to history while skipping the render, or while the user is
+                    // DVR-inspecting an earlier burst
+                    PacketHistory.AddOrUpdatePackets(frame.Analysis!.DecodedPackets, false);
                 }
 
                 if (!radio.Recorder.IsRecording && _autoFreezeOnDecode && frame.Analysis.DecodedPackets.Count > 0)
@@ -933,7 +937,7 @@
                     {
                         burstResult = _unknownAccumulator.ProcessFrame(
                             frame,
-                            radio.RawBuffer,
+                            frame.RawIqBytes,
                             radio.FrameProcessor,
                             radio.DsoSettings,
                             _unknownCaptureWindowMs,

@@ -96,6 +96,12 @@ namespace RadioSignal.Dsp
 
         public double SampleResolutionUs =>
             Math.Round(1000.0 / Math.Max(0.001, EffectiveDecimatedSampleRateKHz), 2);
+
+        /// <summary>
+        /// Independent copy of every setting. Snapshot the live settings once per frame so UI edits made while
+        /// a frame is being processed never change its parameters halfway through.
+        /// </summary>
+        public DsoSettings Clone() => (DsoSettings)MemberwiseClone();
     }
 
     public sealed class DsoFrameResult
@@ -112,6 +118,21 @@ namespace RadioSignal.Dsp
         public byte[] DecimatedIqBytes { get; init; } = Array.Empty<byte>();
         public SlicerResult Slicer { get; init; } = new();
         public BurstAnalysisSummary Analysis { get; init; } = new();
+
+        /// <summary>
+        /// The raw interleaved I/Q bytes this frame was processed from. Owned by the frame and never written
+        /// after it is published, so consumers can keep a reference without copying. Empty when not attached.
+        /// </summary>
+        public byte[] RawIqBytes { get; internal set; } = Array.Empty<byte>();
+
+        /// <summary>Position of the frame in its stream (1, 2, 3, ...); 0 for one-off frames.</summary>
+        public long Sequence { get; internal set; }
+
+        /// <summary>
+        /// True when samples were lost between the previous frame of the stream and this one (HackRF ring-buffer
+        /// overrun, or the frame queue dropping a frame), so this frame is not contiguous with the one before it.
+        /// </summary>
+        public bool SamplesDroppedBefore { get; internal set; }
     }
 
     /// <summary>
@@ -133,18 +154,42 @@ namespace RadioSignal.Dsp
             set => _decoder.DraftSignatureOverride = value;
         }
 
+        // The FIR tap cache, FFT peak-hold state and decoder are per-instance, so frames are processed one at a time.
+        // Work that must run concurrently (the live RX reader vs. offline/DVR processing) uses separate instances.
+        private readonly object _gate = new();
+
         public void ResetPeakHold()
         {
-            _widebandFft.ResetPeakHold();
-            _channelFft.ResetPeakHold();
+            lock (_gate)
+            {
+                _widebandFft.ResetPeakHold();
+                _channelFft.ResetPeakHold();
+            }
         }
 
+        /// <summary>
+        /// Runs one raw I/Q buffer through the DSP + slicer + decoder pipeline. Thread-safe: concurrent callers on
+        /// the same instance are serialized.
+        /// </summary>
         public DsoFrameResult ProcessFrame(
             ReadOnlySpan<byte> rawIqBytes,
             DsoSettings settings,
             string sourceLabel = "Live HackRF",
             bool captureDecimatedIq = false,
             double captureOffsetMs = 0.0)
+        {
+            lock (_gate)
+            {
+                return ProcessFrameCore(rawIqBytes, settings, sourceLabel, captureDecimatedIq, captureOffsetMs);
+            }
+        }
+
+        private DsoFrameResult ProcessFrameCore(
+            ReadOnlySpan<byte> rawIqBytes,
+            DsoSettings settings,
+            string sourceLabel,
+            bool captureDecimatedIq,
+            double captureOffsetMs)
         {
             var sw = Stopwatch.StartNew();
             int sampleCount = rawIqBytes.Length / 2;

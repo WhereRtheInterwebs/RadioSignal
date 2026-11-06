@@ -53,6 +53,19 @@
             <span>Decimated Rate: <strong>@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs)</strong></span>
             <span>Noise / Peak: <strong>@CurrentFrame.Slicer.NoiseFloorDb dB / @CurrentFrame.Slicer.PeakPowerDb dB (SNR: @CurrentFrame.Slicer.SnrDb.ToString("F1") dB)</strong></span>
             <span>Trigger: <strong style="color: @(CurrentFrame.Slicer.Triggered ? "#34d399" : "#fbbf24")">@(CurrentFrame.Slicer.Triggered ? "LOCKED" : "WAITING (NOISE)")</strong></span>
+            @if (radio.IsLiveStreaming)
+            {
+                long overruns = radio.LiveSampleOverruns;
+                long dropped = radio.LiveFramesDropped;
+                double ringFill = radio.LiveRxRingFill;
+                bool lossy = overruns > 0 || dropped > 0;
+                <span title="Live RX health. Ring: unread samples queued in the HackRF receive buffer (10 MB). Overruns: times the ring filled and its queued samples were discarded. Dropped: frames skipped because the display fell more than ~1 s behind.">
+                    RX:
+                    <strong style="color: @(lossy ? "#f87171" : "#34d399")">
+                        @(double.IsNaN(ringFill) ? "" : $"ring {ringFill * 100:F0}% · ")overruns @overruns · dropped @dropped
+                    </strong>
+                </span>
+            }
         }
         else
         {

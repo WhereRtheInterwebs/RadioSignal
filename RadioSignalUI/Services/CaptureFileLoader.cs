@@ -107,7 +107,7 @@ public class CaptureFileLoader
                 {
                     burstResult = accumulator.ProcessFrame(
                         frame,
-                        _radio.RawBuffer,
+                        frame.RawIqBytes,
                         _radio.FrameProcessor,
                         _radio.DsoSettings,
                         _radio.DsoSettings.UnknownCaptureWindowMs,
