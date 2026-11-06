@@ -35,8 +35,12 @@ namespace RadioSignal.Dsp
     /// </summary>
     public sealed record HopScheduleEntry(int? GridIndex, double? FrequencyMHz, double StartMs, double DurationMs, double Confidence, bool Observed);
 
-    /// <summary>How far the hopper can be followed: the order is being learnt, it predicts hops, only the timing is known, or it stopped matching.</summary>
-    public enum HopLockState { Learning, Locked, TimingOnly, Lost }
+    /// <summary>
+    /// How far the hopper can be followed: the order is being learned, it predicts hops, only the timing is known, or it
+    /// stopped matching. Out of sweep mode (<see cref="HopTracker"/>): <see cref="Tracking"/> = recently re-synced from the
+    /// live stream, <see cref="Coasting"/> = running on the learned clock alone with a growing timing uncertainty.
+    /// </summary>
+    public enum HopLockState { Learning, Locked, TimingOnly, Lost, Tracking, Coasting }
 
     public sealed class HopperChannel
     {
@@ -83,6 +87,8 @@ namespace RadioSignal.Dsp
         public int? StepChannels { get; init; }
         /// <summary>For an arithmetic sequence: the channel count it wraps at, once a wrap has been seen.</summary>
         public int? WrapChannels { get; init; }
+        /// <summary>For an arithmetic sequence: slots on it the hopper jumps over (never uses).</summary>
+        public int SkippedSlots { get; init; }
         /// <summary>Fraction of observed hop-to-hop transitions the learned order explains.</summary>
         public double SequenceDeterminism { get; init; }
         public int TransitionCount { get; init; }
@@ -101,12 +107,20 @@ namespace RadioSignal.Dsp
         public IReadOnlyList<int> HopOrder { get; init; } = Array.Empty<int>();
         /// <summary>Grid index of the most recent hop.</summary>
         public int? LastGridIndex { get; init; }
-        /// <summary>Recent hop-to-hop transitions checked against the learnt order, and how many it predicted.</summary>
+        /// <summary>Recent hop-to-hop transitions checked against the learned order, and how many it predicted.</summary>
         public int RecentChecked { get; init; }
         public int RecentHits { get; init; }
         public HopLockState Lock { get; init; }
         /// <summary>Time since the last hop was seen.</summary>
         public double SinceLastSeenMs { get; init; }
+        /// <summary>Tracked out of sweep mode: one-sigma uncertainty of the predicted hop times right now.</summary>
+        public double? TimingUncertaintyMs { get; init; }
+        /// <summary>Tracked out of sweep mode: when a live hop last corrected the clock (null = not yet).</summary>
+        public DateTime? LastSyncUtc { get; init; }
+        /// <summary>Tracked out of sweep mode: live hops used to correct the clock.</summary>
+        public int LiveSyncs { get; init; }
+        /// <summary>Tracked out of sweep mode: hops recorded for learning the channel pattern in the receive window.</summary>
+        public int LivePatternHops { get; init; }
 
         public double GridFrequencyMHz(int gridIndex) => Math.Round(OriginMHz + gridIndex * SpacingKHz / 1000.0, 4);
 
@@ -183,7 +197,7 @@ namespace RadioSignal.Dsp
     ///    (a chirp or wide FSK signal wanders across its channel from pass to pass).
     /// 3. Fit an evenly spaced channel grid to the hop centres.
     /// 4. Confirm it is one radio: hops on its channels are similar in width/power and rarely overlap in time.
-    /// 5. Learn timing (on-air time, hop period) and order: an arithmetic step (+N channels, wrapping at M) is learnt after a
+    /// 5. Learn timing (on-air time, hop period) and order: an arithmetic step (+N channels, wrapping at M) is learned after a
     ///    handful of hops; an arbitrary fixed table once each channel has been seen a few times.
     /// 6. Predict the next hop and the quiet window before it, and flag anything on its channels it cannot explain.
     ///
@@ -235,6 +249,58 @@ namespace RadioSignal.Dsp
         private readonly Queue<(long Pass, DateTime TimeUtc, SweepEvent[] Events)> _passes = new();
         private int _eventCount;
         private DateTime _latestPassUtc;
+        // Shared with snapshots (analysis runs on a copy in the background), so what one analysis learns the next one keeps
+        private BarredSlotMemory _barred = new();
+
+        /// <summary>
+        /// Channel slots a hopper was seen jumping over, by frequency, remembered for a few minutes across analyses.
+        /// Forgotten as soon as the hopper is seen using one.
+        /// </summary>
+        private sealed class BarredSlotMemory
+        {
+            private const double ForgetMinutes = 5.0;
+            private readonly object _gate = new();
+            private readonly Dictionary<long, DateTime> _slots = new();
+
+            private static long Key(double mhz) => (long)Math.Round(mhz * 100.0);
+
+            public void Remember(DateTime now, IEnumerable<double> barredMHz, IEnumerable<double> usedMHz, double spacingMHz)
+            {
+                lock (_gate)
+                {
+                    foreach (double f in barredMHz)
+                        _slots[Key(f)] = now;
+                    foreach (double f in usedMHz)
+                        foreach (var k in _slots.Keys.Where(k => Math.Abs(k / 100.0 - f) < 0.3 * spacingMHz).ToList())
+                            _slots.Remove(k);
+                    foreach (var k in _slots.Where(kv => (now - kv.Value).TotalMinutes > ForgetMinutes || kv.Value > now.AddMinutes(1)).Select(kv => kv.Key).ToList())
+                        _slots.Remove(k);
+                }
+            }
+
+            public List<int> Recall(DateTime now, Func<double, int> gridOf, Func<int, double> frequencyOf, double spacingMHz)
+            {
+                lock (_gate)
+                {
+                    var grids = new List<int>();
+                    foreach (var (k, seen) in _slots)
+                    {
+                        if ((now - seen).TotalMinutes > ForgetMinutes || seen > now.AddMinutes(1))
+                            continue;
+                        double f = k / 100.0;
+                        int g = gridOf(f);
+                        if (Math.Abs(frequencyOf(g) - f) < 0.3 * spacingMHz)
+                            grids.Add(g);
+                    }
+                    return grids;
+                }
+            }
+
+            public void Clear()
+            {
+                lock (_gate) _slots.Clear();
+            }
+        }
 
         public HopAnalyzer(double binWidthKHz, double windowSeconds = DefaultWindowSeconds)
         {
@@ -323,6 +389,7 @@ namespace RadioSignal.Dsp
                 copy._passes.Enqueue(p);
             copy._eventCount = _eventCount;
             copy._latestPassUtc = _latestPassUtc;
+            copy._barred = _barred;
             return copy;
         }
 
@@ -331,6 +398,7 @@ namespace RadioSignal.Dsp
             _passes.Clear();
             _eventCount = 0;
             _latestPassUtc = default;
+            _barred.Clear();
         }
 
         /// <summary>Matching tolerance for "same frequency": a few FFT bins, but never tighter than 30 kHz.</summary>
@@ -904,7 +972,13 @@ namespace RadioSignal.Dsp
             }
 
             var timing = AnalyzeTiming(sequence, passIntervalMs);
-            var order = LearnOrder(sequence, timing.PeriodMs);
+            // Barred slots seen in earlier windows: one cycle can be longer than the analysis window, so each window
+            // only shows some of the jumps over them
+            var usedGrids = sequence.Select(s => s.Grid).ToHashSet();
+            var remembered = _barred.Recall(now, f => GridIndexOf(f), g => originMHz + g * spacingMHz, spacingMHz)
+                .Where(g => !usedGrids.Contains(g)).ToList();
+            var order = LearnOrder(sequence, timing.PeriodMs, remembered);
+            _barred.Remember(now, order.Skipped.Select(g => originMHz + g * spacingMHz), usedGrids.Select(g => originMHz + g * spacingMHz), spacingMHz);
 
             HopPrediction? next = null;
             bool activeNow = false;
@@ -961,7 +1035,7 @@ namespace RadioSignal.Dsp
                     }
                 }
 
-                // How well the learnt order explains the latest hops (missed hops are stepped over using the period)
+                // How well the learned order explains the latest hops (missed hops are stepped over using the period)
                 if (order.Kind == HopSequenceKind.Fixed)
                 {
                     for (int i = Math.Max(1, sequence.Count - RecentTransitions); i < sequence.Count; i++)
@@ -1008,6 +1082,7 @@ namespace RadioSignal.Dsp
                 Sequence = order.Kind,
                 StepChannels = order.Step,
                 WrapChannels = order.Wrap,
+                SkippedSlots = order.Step != null ? order.Skipped.Count : 0,
                 SequenceDeterminism = order.Determinism,
                 TransitionCount = order.Transitions,
                 CycleLength = order.Cycle,
@@ -1028,7 +1103,7 @@ namespace RadioSignal.Dsp
         }
 
         /// <summary>
-        /// One full cycle of the learnt order. An arithmetic step needs its wrap length; a table is followed from its
+        /// One full cycle of the learned order. An arithmetic step needs its wrap length; a table is followed from its
         /// most-used channel until it comes back round. Empty when the order is unknown or covers too few channels.
         /// </summary>
         private static List<int> BuildHopOrder(OrderModel order, int channelCount)
@@ -1125,7 +1200,7 @@ namespace RadioSignal.Dsp
             return new Timing(dwell, below, period > 0 ? period : null);
         }
 
-        /// <summary>A learnt hop order that can step forward from a channel.</summary>
+        /// <summary>A learned hop order that can step forward from a channel.</summary>
         private sealed class OrderModel
         {
             public HopSequenceKind Kind = HopSequenceKind.Learning;
@@ -1136,6 +1211,8 @@ namespace RadioSignal.Dsp
             public int? Cycle;
             public int MinGrid;
             public int MaxGrid;
+            /// <summary>Slots on the arithmetic sequence the hopper jumps over (seen skipped, never seen in use).</summary>
+            public HashSet<int> Skipped = new();
             public Dictionary<int, Dictionary<int, int>> Table = new();
 
             public (int? Grid, double Confidence) Predict(int fromGrid, int steps)
@@ -1149,11 +1226,17 @@ namespace RadioSignal.Dsp
                 {
                     if (Step is int d)
                     {
-                        cur += d;
-                        if (Wrap is int n)
+                        // Barred slots are jumped over within the same hop
+                        for (int guard = 0; guard < 64; guard++)
                         {
-                            if (cur > MinGrid + n - 1) cur -= n;
-                            else if (cur < MinGrid) cur += n;
+                            cur += d;
+                            if (Wrap is int n)
+                            {
+                                if (cur > MinGrid + n - 1) cur -= n;
+                                else if (cur < MinGrid) cur += n;
+                            }
+                            if (!Skipped.Contains(cur))
+                                break;
                         }
                         confidence *= Determinism;
                         // A channel never seen in use may not exist (e.g. past the band edge): the step rule is a guess there
@@ -1177,7 +1260,7 @@ namespace RadioSignal.Dsp
         /// Learns the channel order from consecutive hops. Tries an arithmetic step first (k → k + d, wrapping at N:
         /// learnable from a handful of hops), then a successor table (any fixed pseudo-random order, needs repeats).
         /// </summary>
-        private static OrderModel LearnOrder(List<(int Grid, DateTime Start, DateTime End)> sequence, double? periodMs)
+        private static OrderModel LearnOrder(List<(int Grid, DateTime Start, DateTime End)> sequence, double? periodMs, IReadOnlyCollection<int>? rememberedBarred = null)
         {
             var model = new OrderModel();
             if (sequence.Count == 0)
@@ -1198,32 +1281,78 @@ namespace RadioSignal.Dsp
             if (transitions.Count < 4)
                 return model;
 
-            // Arithmetic step: one dominant delta; other deltas d - N reveal the wrap length N
+            // Arithmetic step: one dominant delta d; other deltas reveal the wrap length N (d − N) and channel slots the
+            // hopper never uses: it jumps straight over them (2d, or 2d − N across the wrap). E.g. a radio stepping +6
+            // around 53 slots with 3 of them barred repeats every 50 hops, and falls one hop behind a plain +6 rule at
+            // every barred slot (a skip at the wrap also looks like a 47-slot wrap).
             var deltas = transitions.Select(t => t.To - t.From).ToList();
             var dominant = deltas.GroupBy(d => d).MaxBy(g => g.Count())!;
             int step = dominant.Key;
             int stepCount = dominant.Count();
             int? wrap = null;
-            int wrapCount = 0;
-            var wrapCandidates = deltas.Where(d => d != step)
-                .Select(d => step > 0 ? step - d : step - d)
-                .Where(n => Math.Abs(n) >= Math.Abs(step) + 1)
-                .GroupBy(n => n)
+            // The wrap length can't be shorter than the span of channels actually used (a hop missed at the wrap, or a
+            // stray burst on a hopper channel, otherwise yields a too-short wrap that mispredicts every later wrap)
+            int usedSpan = model.MaxGrid - model.MinGrid + 1;
+            var wrapCandidates = deltas.Where(d => d != step && d != 2 * step)
+                .SelectMany(d => new[] { step - d, 2 * step - d })
+                .Where(n => Math.Abs(n) >= Math.Abs(step) + 1 && Math.Abs(n) >= usedSpan)
+                .GroupBy(n => Math.Abs(n))
                 .OrderByDescending(g => g.Count())
+                .ThenBy(g => g.Key)
                 .FirstOrDefault();
             if (wrapCandidates != null && step != 0)
+                wrap = wrapCandidates.Key;
+
+            // Classify every transition: a step, a wrap, or a step over an unused slot (which then is barred)
+            var used = sequence.Select(s => s.Grid).ToHashSet();
+            int WrapGrid(int g) => wrap is int n ? (g > model.MinGrid + n - 1 ? g - n : g < model.MinGrid ? g + n : g) : g;
+            int explained = 0;
+            var skipped = new HashSet<int>();
+            if (step != 0)
             {
-                wrap = Math.Abs(wrapCandidates.Key);
-                wrapCount = wrapCandidates.Count();
+                int signedWrap = wrap is int w ? (step > 0 ? w : -w) : 0;
+                foreach (var (from, to) in transitions)
+                {
+                    int d = to - from;
+                    if (d == step || (wrap != null && d == step - signedWrap))
+                    {
+                        explained++;
+                    }
+                    else if (d == 2 * step || (wrap != null && d == 2 * step - signedWrap))
+                    {
+                        int slot = WrapGrid(from + step);
+                        if (!used.Contains(slot))
+                        {
+                            skipped.Add(slot);
+                            explained++;
+                        }
+                    }
+                }
             }
-            double arithmetic = (stepCount + wrapCount) / (double)transitions.Count;
+            if (rememberedBarred != null)
+                foreach (int g in rememberedBarred)
+                    if (!used.Contains(g) && g >= model.MinGrid && (wrap is not int wn || g <= model.MinGrid + wn - 1))
+                        skipped.Add(g);
+            double arithmetic = explained / (double)transitions.Count;
             if (step != 0 && arithmetic >= 0.75 && stepCount >= 3)
             {
                 model.Kind = HopSequenceKind.Fixed;
                 model.Step = step;
                 model.Wrap = wrap;
+                model.Skipped = skipped;
                 model.Determinism = arithmetic;
-                model.Cycle = wrap is int n ? n / Gcd(n, Math.Abs(step)) : null;
+                if (wrap is int n)
+                {
+                    // Hops until the order repeats: the step's orbit through the wrap, minus the barred slots on it
+                    int cycle = n / Gcd(n, Math.Abs(step));
+                    int onOrbit = 0, g = model.MinGrid;
+                    for (int i = 0; i < cycle; i++)
+                    {
+                        g = WrapGrid(g + step);
+                        if (skipped.Contains(g)) onOrbit++;
+                    }
+                    model.Cycle = cycle - onOrbit;
+                }
                 return model;
             }
 

@@ -370,6 +370,14 @@ else
                                 {
                                     <span class="dso-packet-meta-pill" style="color: #c084fc; border-color: rgba(168, 85, 247, 0.5);" title="Frequency-modulated (2-FSK) packet">FSK &plusmn;@pkt.MeasuredFskDeviationKHz.ToString("F0") kHz</span>
                                 }
+                                @if (pkt.HopperState == "HIT")
+                                {
+                                    <span class="dso-packet-meta-pill" style="color: #fbbf24; border-color: rgba(245, 158, 11, 0.6);" title="The tracked frequency hopper was on (or next to) this channel while the packet was on the air: it may have stepped on it">📡 HOPPER HIT</span>
+                                }
+                                else if (pkt.HopperState == "CLEAR")
+                                {
+                                    <span class="dso-packet-meta-pill" style="color: #4ade80; border-color: rgba(74, 222, 128, 0.5);" title="The tracked frequency hopper was more than one channel away while this packet was on the air">📡 clear</span>
+                                }
                             </td>
                             <td><span class="dso-hex-pill">@pkt.Hex</span></td>
                             <td class="dso-mono" style="color: #cbd5e1; word-break: break-all;">@pkt.Binary</td>
