@@ -7,6 +7,12 @@
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
     <Platforms>AnyCPU;x64</Platforms>
+    <!-- Direct libhackrf binding (Hardware/) uses pointers and unmanaged function pointers -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Always JIT-optimize the DSP library, even in Debug: unoptimized loops run ~3-5x slower and cause live RX
+         overruns at 20 MSPS when launched from Visual Studio. The UI project still builds Debug as usual; only
+         stepping through code inside this library is less precise (locals may show as optimized away). -->
+    <Optimize>true</Optimize>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,12 +25,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="NetHackrf">
-      <HintPath>NetHackrf.dll</HintPath>
-    </Reference>
-  </ItemGroup>
-
-  <ItemGroup>
     <None Update="hackrf.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -32,9 +32,6 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="libusb-1.0.dll">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
-    <None Update="NetHackrf.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="pthreadVC3.dll">

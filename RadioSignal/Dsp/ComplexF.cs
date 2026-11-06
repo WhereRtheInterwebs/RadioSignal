@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace RadioSignal.Dsp
 {
@@ -147,11 +148,34 @@ namespace RadioSignal.Dsp
                 }
             }
 
-            for (int i = 0; i < sampleCount; i++)
+            int n = 0;
+            if (Vector256.IsHardwareAccelerated && sampleCount >= 16)
             {
-                float r = lut[rawIqBytes[2 * i]] - dcI;
-                float q = lut[rawIqBytes[2 * i + 1]] - dcQ;
-                destination[i] = new ComplexF(r, q);
+                // 32 bytes (16 IQ pairs) per step: sign-extend sbyte -> int -> float and subtract the interleaved
+                // (dcI, dcQ) offset. Exact: every sbyte is representable in float, so results match the LUT path bit-for-bit.
+                var dc = Vector256.Create(dcI, dcQ, dcI, dcQ, dcI, dcQ, dcI, dcQ);
+                ref sbyte src = ref Unsafe.As<byte, sbyte>(ref MemoryMarshal.GetReference(rawIqBytes));
+                ref float dst = ref Unsafe.As<ComplexF, float>(ref MemoryMarshal.GetReference(destination));
+                int vecSamples = sampleCount & ~15;
+                for (; n < vecSamples; n += 16)
+                {
+                    var bytes = Vector256.LoadUnsafe(ref src, (nuint)(2 * n));
+                    var (s0, s1) = Vector256.Widen(bytes);
+                    var (i0, i1) = Vector256.Widen(s0);
+                    var (i2, i3) = Vector256.Widen(s1);
+                    nuint o = (nuint)(2 * n);
+                    (Vector256.ConvertToSingle(i0) - dc).StoreUnsafe(ref dst, o);
+                    (Vector256.ConvertToSingle(i1) - dc).StoreUnsafe(ref dst, o + 8);
+                    (Vector256.ConvertToSingle(i2) - dc).StoreUnsafe(ref dst, o + 16);
+                    (Vector256.ConvertToSingle(i3) - dc).StoreUnsafe(ref dst, o + 24);
+                }
+            }
+
+            for (; n < sampleCount; n++)
+            {
+                float r = lut[rawIqBytes[2 * n]] - dcI;
+                float q = lut[rawIqBytes[2 * n + 1]] - dcQ;
+                destination[n] = new ComplexF(r, q);
             }
 
             return sampleCount;

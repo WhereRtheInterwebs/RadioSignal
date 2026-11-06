@@ -1,28 +1,29 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using nethackrf;
+using RadioSignal.Hardware;
 
 namespace RadioSignal.Transmit
 {
     /// <summary>
-    /// Streams to the HackRF TX ring. Device configuration (frequency, rate, gain, amp) and the hardware lock
-    /// stay with <see cref="RadioPipeline"/>; this sink owns the stream lifetime and the drain-to-silence rule.
+    /// Streams to the HackRF TX ring. Device configuration (frequency, rate, gain) and the hardware lock stay with
+    /// <see cref="RadioPipeline"/>; this sink owns the stream lifetime and the drain-to-silence rule. The RF
+    /// amplifier is applied by the stream itself, from <see cref="TxSessionInfo.EnableAmp"/>, at the moment the
+    /// radio starts transmitting.
     /// </summary>
     internal sealed class HackRfTxSink : ITxSink
     {
         // One libhackrf USB transfer; a ring shallower than this is one late write away from underrun
         private const long NearUnderrunBytes = 256 * 1024;
 
-        private readonly NetHackrf _device;
+        private readonly HackRfDevice _device;
         private readonly Action<double> _retune;
-        private Stream? _stream;
+        private HackRfTxStream? _stream;
         private bool _primed;
 
-        public HackRfTxSink(NetHackrf device, Action<double> retune)
+        public HackRfTxSink(HackRfDevice device, Action<double> retune)
         {
             _device = device;
             _retune = retune;
@@ -35,38 +36,43 @@ namespace RadioSignal.Transmit
 
         public void Open(TxSessionInfo info)
         {
-            _stream = _device.StartTX();
+            _stream = _device.StartTx(info.EnableAmp, info.SampleRateMHz);
         }
 
-        public long QueuedBytes => _stream?.Length ?? 0;
+        public long QueuedBytes => _stream?.QueuedBytes ?? 0;
 
         public void Write(byte[] buffer, int offset, int count)
         {
             var stream = _stream ?? throw new InvalidOperationException("HackRF TX stream is not open.");
             if (_primed)
-                Stats.ObserveQueueDepth(stream.Length, NearUnderrunBytes);
+                Stats.ObserveQueueDepth(stream.QueuedBytes, NearUnderrunBytes);
+            // Signal again: from here a dry ring is an underrun, not the silence of a drain
+            stream.IdleExpected = false;
             stream.Write(buffer, offset, count);
             Stats.BytesWritten += count;
             _primed = true;
         }
 
         // Appends a silence cushion and waits for the ring to empty, so the radio is radiating zeros.
-        // Never cancellable: stopping or retuning with signal still queued is what we are avoiding.
+        // Never cancellable: retuning or finishing with signal still queued is what we are avoiding.
+        // The stream keeps transmitting (zeros) afterwards, so a following write or retune needs no restart.
         public async Task DrainToSilenceAsync()
         {
             if (_stream == null) return;
             byte[] zeros = new byte[256 * 1024];
             try
             {
-                // 1 MB of zeros covers the USB transfers libhackrf keeps in flight
+                // 1 MB of zeros covers the USB transfers libhackrf keeps in flight (4 x 256 KB)
                 for (int z = 0; z < 4; z++)
                 {
                     _stream.Write(zeros, 0, zeros.Length);
                     Stats.BytesWritten += zeros.Length;
                 }
+                // Everything after the cushion is intended silence
+                _stream.IdleExpected = true;
 
                 var drainSw = Stopwatch.StartNew();
-                while (_stream.Length > 0 && drainSw.ElapsedMilliseconds < 1000)
+                while (_stream.QueuedBytes > 0 && drainSw.ElapsedMilliseconds < 1000)
                     await Task.Delay(5, CancellationToken.None);
             }
             catch { }
@@ -78,8 +84,20 @@ namespace RadioSignal.Transmit
 
         public ValueTask DisposeAsync()
         {
-            try { _stream?.Dispose(); } catch { }
+            var stream = _stream;
             _stream = null;
+            if (stream != null)
+            {
+                // Finishes with libhackrf's TX flush, then returns the radio to idle (amplifier off)
+                try { stream.Dispose(); } catch { }
+
+                double bytesPerMs = stream.SampleRateMHz * 2.0 * 1000.0;
+                if (bytesPerMs > 0)
+                {
+                    foreach (var (atByte, bytes) in stream.TakeUnderruns())
+                        Stats.AddUnderrun(new TxUnderrun(atByte / bytesPerMs, bytes / bytesPerMs));
+                }
+            }
             return ValueTask.CompletedTask;
         }
     }

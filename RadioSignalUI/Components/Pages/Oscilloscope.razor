@@ -679,8 +679,14 @@
 
         await radio.SetFrequencyAsync(Freq);
         await radio.SetSampleRateAsync(SampRate);
-        if (radio.DsoSettings.DecimationFactor <= 1 && radio.SampleRateMHz >= 4.0)
+        if (radio.DsoSettings.AutoDecimation)
         {
+            // ~500 kSPS after the decimator whatever the sample rate (M = 16 at 8 MSPS, 40 at 20 MSPS)
+            radio.DsoSettings.ApplyAutoDecimation();
+        }
+        else if (radio.DsoSettings.DecimationFactor <= 1 && radio.SampleRateMHz >= 4.0)
+        {
+            // Manual mode: M = 1 is left over from a low-rate capture; undecimated live RX cannot keep up
             radio.DsoSettings.DecimationFactor = 16;
         }
 
@@ -765,9 +771,9 @@
                     PacketHistory.AddOrUpdatePackets(frame.Analysis!.DecodedPackets, false);
                 }
 
-                if (!radio.Recorder.IsRecording && _autoFreezeOnDecode && frame.Analysis.DecodedPackets.Count > 0)
+                if (!radio.Recorder.IsRecording && _autoFreezeOnDecode && hasPackets)
                 {
-                    ToastService.Show($"Auto-froze on decoded packet: {frame.Analysis.DecodedPackets[0].ProtocolName} ({frame.Analysis.DecodedPackets[0].Hex})");
+                    ToastService.Show($"Auto-froze on decoded packet: {frame.Analysis!.DecodedPackets[0].ProtocolName} ({frame.Analysis.DecodedPackets[0].Hex})");
                     break;
                 }
             }
