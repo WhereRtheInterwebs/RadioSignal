@@ -50,6 +50,8 @@ public class PacketHistoryManager
                 {
                     existing.RepeatCount += pkt.RepeatCount;
                     existing.Timestamp = DateTime.Now;
+                    if (pkt.HopperState != null)
+                        existing.HopperState = pkt.HopperState;
 
                     if (pkt.HasRawCapture)
                     {
@@ -85,6 +87,7 @@ public class PacketHistoryManager
                         MeasuredTeLongUs = pkt.MeasuredTeLongUs,
                         MeasuredSyncUs = pkt.MeasuredSyncUs,
                         RepeatCount = pkt.RepeatCount,
+                        HopperState = pkt.HopperState,
                         Confidence = pkt.Confidence,
                         ModulationSummary = pkt.ModulationSummary,
                         IsFrequencyModulated = pkt.IsFrequencyModulated,

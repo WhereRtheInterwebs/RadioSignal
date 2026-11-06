@@ -68,6 +68,11 @@ namespace RadioSignal.Protocols
             ? (int)Math.Round(1_000_000.0 / (MeasuredTeShortUs + MeasuredTeLongUs))
             : 0;
         public int RepeatCount { get; set; } = 1;
+        /// <summary>
+        /// Where the tracked frequency hopper was while this packet was on the air: "CLEAR", or "HIT" when it was on
+        /// (or next to) the packet's channel and may have stepped on it. Null when no hopper is being tracked.
+        /// </summary>
+        public string? HopperState { get; set; }
         public double Confidence { get; init; } = 1.0;
         public string ModulationSummary { get; init; } = string.Empty;
         public bool IsFrequencyModulated { get; init; }

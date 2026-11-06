@@ -105,6 +105,7 @@
                                 IsSweepMode="@_isSweepMode"
                                 IsSweepModeChanged="OnSweepModeChanged"
                                 IsSweeping="@_isSweeping"
+                                IsStreaming="@_isStreaming"
                                 SweepFrame="@_sweepFrame"
                                 SweepSettings="@_sweepSettings"
                                 OnStartSweep="StartSweepAsync"
@@ -598,6 +599,34 @@
         _sweepCts = null;
     }
 
+    /// <summary>
+    /// Marks each decoded packet with where the tracked hopper was while it was on the air (on / next to its channel = HIT),
+    /// so the history shows which captures the hopper may have stepped on.
+    /// </summary>
+    private void TagHopperState(DsoFrameResult frame)
+    {
+        var packets = frame.Analysis?.DecodedPackets;
+        if (packets == null || packets.Count == 0 || !radio.SweepHopDetection || !radio.HopTracker.HasModel)
+            return;
+        double channelMHz = radio.CenterFrequencyMHz + radio.DsoSettings.FrequencyOffsetKHz / 1000.0;
+        // The frame's samples end about when it was processed
+        var frameStartUtc = frame.Timestamp.ToUniversalTime().AddMilliseconds(-frame.CaptureDurationMs - frame.ProcessingTimeMs);
+        foreach (var pkt in packets)
+        {
+            double t0 = Math.Clamp(pkt.BurstStartTimeMs, 0, frame.CaptureDurationMs);
+            double t1 = Math.Clamp(Math.Max(pkt.BurstEndTimeMs, t0), 0, frame.CaptureDurationMs);
+            bool? hit = null;
+            int steps = Math.Clamp((int)((t1 - t0) / 5.0), 1, 40);
+            for (int i = 0; i <= steps; i++)
+            {
+                var r = radio.HopTracker.NearAt(frameStartUtc.AddMilliseconds(t0 + (t1 - t0) * i / steps), channelMHz, 1);
+                if (r == null) { hit = null; break; }
+                hit = (hit ?? false) || r.Value.Near;
+            }
+            pkt.HopperState = hit switch { true => "HIT", false => "CLEAR", _ => null };
+        }
+    }
+
     private async Task TuneToSweepPeakAsync(double peakMHz)
     {
         await StopSweepAsync();
@@ -666,6 +695,8 @@
         {
             await foreach (var frame in radio.StreamDsoFramesAsync(_cts.Token, samplesPerFrame: 500_000, enableAmp: _enableAmp))
             {
+                TagHopperState(frame);
+
                 if (radio.Recorder.IsRecording)
                 {
                     AppendLiveRecordingTimelineFrame(frame);

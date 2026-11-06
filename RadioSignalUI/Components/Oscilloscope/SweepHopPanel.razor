@@ -2,7 +2,7 @@
 @using RadioSignal.Dsp
 @inject IJSRuntime JS
 
-@* Hoppers tab: only the learnt hoppers, their channels listed in hop order with the current and next hop highlighted.
+@* Hoppers tab: only the learned hoppers, their channels listed in hop order with the current and next hop highlighted.
    (Signals the hopper does not explain are in Detected Signals; the waterfall and the now/next bands are in the chart.) *@
 <div class="hop-panel">
     @if (Analysis == null)
@@ -100,7 +100,7 @@
                         <th title="Position in the hop order">#</th>
                         <th>Frequency</th>
                         <th class="hop-num" title="How long ago the hopper was last on this channel">Seen</th>
-                        <th class="hop-num" title="When the hopper is predicted to come back to this channel (from the learnt order and hop period)">Next</th>
+                        <th class="hop-num" title="When the hopper is predicted to come back to this channel (from the learned order and hop period)">Next</th>
                         <th></th>
                     </tr>
                 </thead>
@@ -137,7 +137,7 @@
             <div class="hop-footer hop-hint-line">
                 @(h.Sequence == HopSequenceKind.Random
                     ? "The channel order is random, so channels are listed by frequency; only the timing can be predicted."
-                    : "Listed by frequency until the hop order is learnt.")
+                    : "Listed by frequency until the hop order is learned.")
             </div>
         }
     }
@@ -207,7 +207,7 @@
     }
 
     /// <summary>
-    /// Hops until the hopper is next on this row's channel (0 = on it now) and how long until then, from the learnt
+    /// Hops until the hopper is next on this row's channel (0 = on it now) and how long until then, from the learned
     /// order and hop period counted on from the latest hop. Null when the order or period is unknown.
     /// </summary>
     private (int Steps, double EtaMs)? NextVisit(Row row, HopperInfo h, HopState s)
@@ -259,7 +259,7 @@
     private string FreqTooltip(Row row)
     {
         if (row.Channel == null)
-            return $"Grid channel {row.Grid}: in the learnt order but not seen yet";
+            return $"Grid channel {row.Grid}: in the learned order but not seen yet";
         string hits = $"{row.Channel.Hits} visit{(row.Channel.Hits == 1 ? "" : "s")} in the last {Analysis!.WindowSeconds:F0} s";
         return row.Channel.IsAnomalous
             ? $"Something else shares this channel: {row.Channel.AnomalyReason} ({hits})"
@@ -316,9 +316,9 @@
 
     private static string LockTooltip(HopperInfo h) => h.Lock switch
     {
-        HopLockState.Locked => "The learnt order and period predicted the hopper's latest hops: the now/next bands and the list can be trusted.",
+        HopLockState.Locked => "The learned order and period predicted the hopper's latest hops: the now/next bands and the list can be trusted.",
         HopLockState.TimingOnly => "The hop period is known, so the quiet windows are predictable, but the next channel is not.",
-        HopLockState.Lost => "The hopper stopped matching the learnt order or went quiet. Predictions are paused until it matches again.",
+        HopLockState.Lost => "The hopper stopped matching the learned order or went quiet. Predictions are paused until it matches again.",
         _ => "Collecting hops to learn the order. Slow hoppers (one hop per second) need ~10–20 s."
     };
 
@@ -332,13 +332,14 @@
     private static string SequenceText(HopperInfo h) => h.Sequence switch
     {
         HopSequenceKind.Fixed when h.StepChannels is int step =>
-            $"{(step > 0 ? "+" : "")}{step} ch/hop" + (h.WrapChannels is int n ? $", wraps at {n}" : ""),
+            $"{(step > 0 ? "+" : "")}{step} ch/hop" + (h.WrapChannels is int n ? $", wraps at {n}" : "")
+                + (h.SkippedSlots > 0 ? $", skips {h.SkippedSlots}" : ""),
         HopSequenceKind.Fixed => h.CycleLength is int c ? $"fixed, {c}-hop cycle" : "fixed table",
         HopSequenceKind.Random => "random",
         _ => "learning…"
     };
 
     private static string SequenceTooltip(HopperInfo h) =>
-        $"{h.TransitionCount} consecutive hop-to-hop transitions seen; the learnt order explains {h.SequenceDeterminism:P0} of them." +
+        $"{h.TransitionCount} consecutive hop-to-hop transitions seen; the learned order explains {h.SequenceDeterminism:P0} of them." +
         (h.CycleLength is int c ? $" The order repeats every {c} hops." : "");
 }

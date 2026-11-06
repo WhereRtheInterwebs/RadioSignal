@@ -778,6 +778,46 @@ namespace RadioSignal.Dsp
             return HopperFirstChannelMHz + ch * HopperSpacingMHz;
         }
 
+        /// <summary>
+        /// Adds the simulated hopper (and probe) to a live I/Q frame (interleaved signed 8-bit) tuned to
+        /// <paramref name="centerMHz"/>, whose last sample is at <paramref name="endUtc"/>, so tuned mode sees the same air as the sweep.
+        /// </summary>
+        public static void AddToLiveFrame(byte[] iq, double centerMHz, double sampleRateMHz, DateTime endUtc, double amplitude = 40.0)
+        {
+            int samples = iq.Length / 2;
+            double fs = sampleRateMHz * 1e6;
+            double half = sampleRateMHz / 2.0;
+            if (HopperFirstChannelMHz + HopperChannelCount * HopperSpacingMHz < centerMHz - half || HopperFirstChannelMHz > centerMHz + half)
+                return;
+            double endMs = endUtc.TimeOfDay.TotalMilliseconds;
+            var rng = new Random(samples ^ (int)endMs);
+            double phase = 0, probePhase = 0, devMHz = 0;
+            int samplesPerSymbol = Math.Max(1, (int)(fs / 100_000));
+            for (int n = 0; n < samples; n++)
+            {
+                double tMs = endMs - (samples - n) / fs * 1000.0;
+                double i = 0, q = 0;
+                if (HopperFrequencyAt(tMs) is double hop && Math.Abs(hop - centerMHz) < half)
+                {
+                    if (n % samplesPerSymbol == 0 || devMHz == 0)
+                        devMHz = rng.Next(2) == 0 ? -HopperDeviationMHz : HopperDeviationMHz;
+                    phase += 2 * Math.PI * (hop - centerMHz + devMHz) * 1e6 / fs;
+                    i += amplitude * Math.Cos(phase);
+                    q += amplitude * Math.Sin(phase);
+                }
+                if (((tMs % ProbePeriodMs) + ProbePeriodMs) % ProbePeriodMs < ProbeBurstMs && Math.Abs(ProbeMHz - centerMHz) < half)
+                {
+                    probePhase += 2 * Math.PI * (ProbeMHz - centerMHz) * 1e6 / fs;
+                    i += 0.5 * amplitude * Math.Cos(probePhase);
+                    q += 0.5 * amplitude * Math.Sin(probePhase);
+                }
+                if (i == 0 && q == 0)
+                    continue;
+                iq[2 * n] = unchecked((byte)(sbyte)Math.Clamp(Math.Round((sbyte)iq[2 * n] + i), -127, 127));
+                iq[2 * n + 1] = unchecked((byte)(sbyte)Math.Clamp(Math.Round((sbyte)iq[2 * n + 1] + q), -127, 127));
+            }
+        }
+
         public IEnumerable<ulong> TuningOrder(int startMHz, int stopMHz)
         {
             for (long f = startMHz * 1_000_000L; f < stopMHz * 1_000_000L; f += (long)(SweepSpectrumAssembler.TuneStepMHz * 1_000_000))

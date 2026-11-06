@@ -115,6 +115,90 @@ public class HopAnalyzerTests
         Assert.Empty(result.Residuals);
     }
 
+    // Like the Lymow mower: +6 slots per hop around 53 slots, but 3 slots are barred and jumped over, so the order
+    // repeats every 50 hops and a plain "+6, wrap at 53" rule falls one hop behind at every barred slot
+    private static readonly int[] BarredSlots = { 7, 20, 41 };
+    private const double SkipPeriodMs = 300.0;
+
+    private static int SkipHopperSlot(long hop)
+    {
+        int k = 0;
+        for (long i = 0; i < hop % 50; i++)
+            do k = (k + 6) % 53; while (BarredSlots.Contains(k));
+        return k;
+    }
+
+    private static double? SkipHopper(double ms)
+    {
+        long hop = (long)Math.Floor(ms / SkipPeriodMs);
+        if (ms - hop * SkipPeriodMs >= 0.6 * SkipPeriodMs)
+            return null;
+        return 902.5 + SkipHopperSlot(hop) * 0.512;
+    }
+
+    [Fact]
+    public void ArithmeticHopper_JumpingOverBarredSlots_IsPredictedWithoutFallingBehind()
+    {
+        var result = Run(SkipHopper, seconds: 30.0);
+
+        var hopper = Assert.Single(result.Hoppers);
+        Assert.Equal(HopSequenceKind.Fixed, hopper.Sequence);
+        Assert.Equal(6, hopper.StepChannels);
+        Assert.Equal(53, hopper.WrapChannels);
+        Assert.Equal(50, hopper.CycleLength);
+        Assert.Equal(50, hopper.HopOrder.Count);
+        Assert.Equal(HopLockState.Locked, hopper.Lock);
+
+        // Every predicted hop (including ones across a barred slot) lands on the right channel
+        foreach (var e in hopper.Schedule.Skip(1))
+        {
+            double at = (result.LatestPassUtc - T0).TotalMilliseconds + e.StartMs + 5.0;
+            Assert.Equal(SkipHopper(at)!.Value, e.FrequencyMHz!.Value, 2);
+        }
+        // ...and the order, walked a whole cycle from the current hop, matches the hopper's own sequence
+        int pos = hopper.HopOrder.ToList().IndexOf(hopper.Schedule[0].GridIndex!.Value);
+        long hopNow = (long)Math.Floor(((result.LatestPassUtc - T0).TotalMilliseconds + hopper.Schedule[0].StartMs + 5.0) / SkipPeriodMs);
+        for (int i = 0; i < 50; i++)
+            Assert.Equal(902.5 + SkipHopperSlot(hopNow + i) * 0.512, hopper.GridFrequencyMHz(hopper.HopOrder[(pos + i) % 50]), 2);
+    }
+
+    [Fact]
+    public void BarredSlots_AreRememberedAcrossAnalyses_WhenTheCycleIsLongerThanTheWindow()
+    {
+        // One hop per second like the mower: the 50-hop cycle (50 s) is longer than the 30 s analysis window, so no single
+        // window shows all three jumps over barred slots
+        const double periodMs = 1000.0;
+        double? Hopper(double ms)
+        {
+            long hop = (long)Math.Floor(ms / periodMs);
+            return ms - hop * periodMs < 0.35 * periodMs ? 902.5 + SkipHopperSlot(hop) * 0.512 : null;
+        }
+
+        var analyzer = new HopAnalyzer(BinKHz);
+        var rng = new Random(3);
+        HopAnalysis result = HopAnalysis.Empty;
+        long pass = 0;
+        for (double t = 0; t < 130_000; t += 5.0, pass++)
+        {
+            var time = T0.AddMilliseconds(t);
+            var events = Hopper(t) is double f
+                ? new[] { new SweepEvent(pass, time, f + (rng.NextDouble() - 0.5) * 0.004, 180, 80) }
+                : Array.Empty<SweepEvent>();
+            analyzer.AddPass(pass, time, events);
+            if (pass % 2000 == 0 && t > 0)
+                result = analyzer.Analyze(); // the sweep re-analyses every few seconds
+        }
+        result = analyzer.Analyze();
+
+        var hopper = Assert.Single(result.Hoppers);
+        Assert.Equal(50, hopper.CycleLength);
+        Assert.Equal(50, hopper.HopOrder.Count);
+        int pos = hopper.HopOrder.ToList().IndexOf(hopper.Schedule[0].GridIndex!.Value);
+        long hopNow = (long)Math.Floor(((result.LatestPassUtc - T0).TotalMilliseconds + hopper.Schedule[0].StartMs + 5.0) / periodMs);
+        for (int i = 0; i < 50; i++)
+            Assert.Equal(902.5 + SkipHopperSlot(hopNow + i) * 0.512, hopper.GridFrequencyMHz(hopper.HopOrder[(pos + i) % 50]), 2);
+    }
+
     [Fact]
     public void RandomSequenceHopper_IsDetectedButOnlyTimingIsPredictable()
     {
@@ -170,10 +254,10 @@ public class HopAnalyzerTests
 
     /// <summary>
     /// A second, 30 s live capture with busier activity elsewhere (936–939 MHz, and weaker ~84 dB bursts that may be a
-    /// second device). The mower must still be the first, fully learnt hopper.
+    /// second device). The mower must still be the first, fully learned hopper.
     /// </summary>
     [Fact]
-    public void RealLymowCapture2_MowerIsFoundFirstAndFullyLearnt()
+    public void RealLymowCapture2_MowerIsFoundFirstAndFullylearned()
     {
         var result = AnalyzeCapture("lymow_915_sweep_events_2.csv");
 

@@ -1224,7 +1224,7 @@
             return states;
         }
 
-        // The hopper's coming hops, 1 = the next one: from the learnt order and period counted on from the latest hop,
+        // The hopper's coming hops, 1 = the next one: from the learned order and period counted on from the latest hop,
         // or (no order) from the predicted timetable. [{ freq, steps, eta }]
         hopUpcoming(st, elapsed, maxSteps) {
             const h = st.h;
@@ -1327,8 +1327,8 @@
                     ctx.strokeRect(Math.round(cx - hp) + 0.5, top + 0.5, Math.round(hp * 2), bottom - top - 1);
                     ctx.globalAlpha = 1;
                     if (spectrum)
-                        labels.push({ x: cx, row: 0, color, solid: on,
-                            text: `${on ? 'NOW' : 'LAST'} ${st.last.freq.toFixed(3)}${on ? ` · ${Math.max(0, st.now.start + st.now.dur - elapsed).toFixed(0)} ms left` : ''}` });
+                        labels.push(this.edgeLabel(st.last.freq, minX, maxX, left, right, { x: cx, row: 0, color, solid: on,
+                            text: `${on ? 'NOW' : 'LAST'} ${st.last.freq.toFixed(3)}${on ? ` · ${Math.max(0, st.now.start + st.now.dur - elapsed).toFixed(0)} ms left` : ''}` }));
                 }
                 if (st.next) {
                     const eta = Math.max(0, st.next.start - elapsed);
@@ -1345,7 +1345,8 @@
                         ctx.setLineDash([]);
                         ctx.globalAlpha = 1;
                         if (spectrum)
-                            labels.push({ x: cx, row: 1, color, solid: false, text: `NEXT ${st.next.freq.toFixed(3)} · ${eta.toFixed(0)} ms` });
+                            labels.push(this.edgeLabel(st.next.freq, minX, maxX, left, right,
+                                { x: cx, row: 1, color, solid: false, text: `NEXT ${st.next.freq.toFixed(3)} · ${eta.toFixed(0)} ms` }));
                     } else if (spectrum) {
                         labels.push({ x: right - 4, row: 1, color, solid: false, anchorRight: true,
                             text: `H${st.h.index + 1} next hop in ${eta.toFixed(0)} ms (channel unpredictable)` });
@@ -1387,6 +1388,13 @@
                 this.hopLabels = { labels, left, right, plotTop: top, fs };
         }
 
+        // A hop outside the visible span (zoomed in, or outside the live receive window): pin its pill to that edge with an arrow
+        edgeLabel(freq, minX, maxX, left, right, label) {
+            if (freq < minX) return Object.assign(label, { x: left + 2, text: `◀ ${label.text}`, anchorLeft: true });
+            if (freq > maxX) return Object.assign(label, { x: right - 2, text: `${label.text} ▶`, anchorRight: true });
+            return label;
+        }
+
         // Now / next / watch pills, one row each so they never overlap each other
         renderHopLabels(ctx) {
             const pending = this.hopLabels;
@@ -1399,7 +1407,7 @@
             for (const l of labels) {
                 const tw = ctx.measureText(l.text).width + Math.round(10 * fs);
                 const y = plotTop + 4 + l.row * (pillH + 3);
-                let x = l.anchorRight ? l.x - tw : l.x - tw / 2;
+                let x = l.anchorRight ? l.x - tw : l.anchorLeft ? l.x : l.x - tw / 2;
                 x = Math.max(left + 2, Math.min(right - tw - 2, x));
                 ctx.fillStyle = l.solid ? l.color : 'rgba(9, 14, 23, 0.85)';
                 ctx.strokeStyle = l.color;
@@ -1452,7 +1460,8 @@
                     }
                     continue;
                 }
-                const ahead = this.hopUpcoming(s, elapsed, Math.max(warnHops, (h.order || []).length || 0, 1));
+                // Look a whole cycle ahead: through the order, or (learned live, no order) the whole timetable
+                const ahead = this.hopUpcoming(s, elapsed, Math.max(warnHops, (h.order || []).length || 0, Math.floor((h.schedule || []).length / 5), 1));
                 if (ahead.length === 0) { unknown = true; continue; }
                 const first = ahead.find(u => isNear(u.freq));
                 if (!first) continue;
@@ -1465,7 +1474,7 @@
             if (guard < 0) return make('CLEAR', quiet !== null ? `quiet · next hop in ${secs(quiet)}` : 'quiet', '#4ade80');
             if (near) return make('NEAR', `in ${hops(near.steps)} · ${secs(near.eta)}`, amber, { dashed: true });
             if (later) return make('CLEAR', `near in ${hops(later.steps)} · ${secs(later.eta)}`, '#4ade80');
-            if (unknown) return make('CLEAR', 'hop order not learnt', '#4ade80');
+            if (unknown) return make('CLEAR', 'hop order not learned', '#4ade80');
             return make('CLEAR', 'hopper never comes near', '#4ade80');
         }
 

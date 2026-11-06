@@ -518,7 +518,10 @@ namespace RadioSignal
                                     try
                                     {
                                         rxStream.Read(RawBuffer, 0, RawBuffer.Length);
-                                        return FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF", captureDecimatedIq: recordDecimated);
+                                        var readUtc = DateTime.UtcNow;
+                                        var processed = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF", captureDecimatedIq: recordDecimated);
+                                        ObserveLiveHoppers(RawBuffer, readUtc);
+                                        return processed;
                                     }
                                     catch (Exception ex)
                                     {
@@ -664,7 +667,13 @@ namespace RadioSignal
                             }
 
                             bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
+                            // The simulated 915 MHz hopper and probe are on the air in tuned mode too (same clock as the simulated sweep)
+                            var simEndUtc = DateTime.UtcNow;
+                            if (frameSettings == null)
+                                SweepSignalSimulator.AddToLiveFrame(RawBuffer, DsoSettings.CenterFrequencyMHz, DsoSettings.SampleRateMHz, simEndUtc);
                             var frame = FrameProcessor.ProcessFrame(RawBuffer, frameSettings ?? DsoSettings, LastCaptureSourceLabel, captureDecimatedIq: recordDecimated);
+                            if (frameSettings == null)
+                                ObserveLiveHoppers(RawBuffer, simEndUtc);
 
                             if (Recorder.IsRecording)
                             {
@@ -770,6 +779,20 @@ namespace RadioSignal
         /// takes effect on the running sweep's next display update.
         /// </summary>
         public bool SweepHopDetection { get; set; }
+
+        /// <summary>
+        /// Follows the hoppers the sweep learned after it stops: while tuned, live frames re-sync its clock
+        /// (see <see cref="HopTracker"/>). Fed only while <see cref="SweepHopDetection"/> is on.
+        /// </summary>
+        public HopTracker HopTracker { get; } = new();
+
+        private void ObserveLiveHoppers(byte[] rawBuffer, DateTime endUtc)
+        {
+            if (!SweepHopDetection || !HopTracker.HasModel)
+                return;
+            try { HopTracker.ObserveLive(rawBuffer, DsoSettings.CenterFrequencyMHz, DsoSettings.SampleRateMHz, endUtc); }
+            catch (Exception ex) { Console.WriteLine($"[RadioPipeline] Hop tracking failed: {ex.Message}"); }
+        }
 
         private void HandleSweepRequests(SweepSpectrumAssembler assembler)
         {
@@ -898,6 +921,8 @@ namespace RadioSignal
                                 var frame = assembler.TakeFrame("Live HackRF Sweep");
                                 if (frame == null)
                                     continue;
+                                if (SweepHopDetection)
+                                    HopTracker.LearnFromSweep(frame.Hopping);
 
                                 emitTimer.Restart();
                                 yield return frame;
@@ -939,7 +964,11 @@ namespace RadioSignal
 
                         var frame = assembler.TakeFrame("Simulated Sweep");
                         if (frame != null)
+                        {
+                            if (SweepHopDetection)
+                                HopTracker.LearnFromSweep(frame.Hopping);
                             yield return frame;
+                        }
 
                         await Task.Delay(frameIntervalMs, cancellationToken);
                     }
