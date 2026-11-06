@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using nethackrf;
 using RadioSignal.Capture;
@@ -341,45 +343,28 @@ namespace RadioSignal
                 DsoSettings.DecimationFactor = 1;
             }
 
-            var sliceSettings = new DsoSettings
-            {
-                CenterFrequencyMHz = fileCenterFreqMHz,
-                SampleRateMHz = fileSampleRateMHz,
-                DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : Math.Clamp(DsoSettings.DecimationFactor, 1, 500),
-                EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
-                ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
-                FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
-                TriggerMode = DsoSettings.TriggerMode,
-                UseManualTrigger = DsoSettings.UseManualTrigger,
-                ManualTriggerDb = DsoSettings.ManualTriggerDb,
-                HysteresisDb = DsoSettings.HysteresisDb,
-                MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
-                ZoomWindowMs = DsoSettings.ZoomWindowMs,
-                FftPeakHold = DsoSettings.FftPeakHold,
-                ChartPointCount = DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow,
-                DemodulationMode = DsoSettings.DemodulationMode,
-                InvertFskPolarity = DsoSettings.InvertFskPolarity
-            };
+            var sliceSettings = FileDsoSettings(fileCenterFreqMHz, fileSampleRateMHz);
 
             RawBuffer = sliceBytes;
             string baseName = Path.GetFileName(filePath);
             LastCaptureSourceLabel = $"Scrub: {baseName} @ {actualStartMs:F1} ms";
 
-            LatestFrame = FrameProcessor.ProcessFrame(
+            var frame = FrameProcessor.ProcessFrame(
                 sliceBytes,
                 sliceSettings,
                 LastCaptureSourceLabel,
                 captureDecimatedIq: false,
                 captureOffsetMs: actualStartMs);
+            frame.RawIqBytes = sliceBytes; // read fresh from the file and never modified
+            LatestFrame = frame;
 
-            if (LatestFrame.Slicer.Triggered || LatestFrame.Analysis.DecodedPackets.Count > 0)
+            if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
             {
-                LastTriggeredFrame = LatestFrame;
-                LastTriggeredRawBuffer = (byte[])sliceBytes.Clone();
+                LastTriggeredFrame = frame;
+                LastTriggeredRawBuffer = sliceBytes;
             }
 
-            return LatestFrame;
+            return frame;
         }
 
         /// <summary>
@@ -429,30 +414,80 @@ namespace RadioSignal
         /// <summary>
         /// Copy of the live DSO settings at a given sample rate, for buffers not captured at the current rate.
         /// </summary>
-        private DsoSettings CloneDsoSettings(double sampleRateMHz, int decimationFactor) => new DsoSettings
+        private DsoSettings CloneDsoSettings(double sampleRateMHz, int decimationFactor)
         {
-            CenterFrequencyMHz = DsoSettings.CenterFrequencyMHz,
-            SampleRateMHz = sampleRateMHz,
-            DecimationFactor = decimationFactor,
-            EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
-            ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
-            FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
-            TriggerMode = DsoSettings.TriggerMode,
-            UseManualTrigger = DsoSettings.UseManualTrigger,
-            ManualTriggerDb = DsoSettings.ManualTriggerDb,
-            HysteresisDb = DsoSettings.HysteresisDb,
-            MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
-            ZoomWindowMs = DsoSettings.ZoomWindowMs,
-            FftPeakHold = DsoSettings.FftPeakHold,
-            ChartPointCount = DsoSettings.ChartPointCount,
-            CaptureDecodedPacketRawWindow = false,
-            DemodulationMode = DsoSettings.DemodulationMode,
-            InvertFskPolarity = DsoSettings.InvertFskPolarity
-        };
+            var settings = DsoSettings.Clone();
+            settings.SampleRateMHz = sampleRateMHz;
+            settings.DecimationFactor = decimationFactor;
+            settings.CaptureDecodedPacketRawWindow = false;
+            return settings;
+        }
+
+        /// <summary>
+        /// Copy of the live DSO settings for a capture file recorded at its own centre frequency and sample rate.
+        /// Files at or below 1 MSPS are already narrowband, so they are not decimated further.
+        /// </summary>
+        private DsoSettings FileDsoSettings(double fileCenterFreqMHz, double fileSampleRateMHz)
+        {
+            var settings = DsoSettings.Clone();
+            settings.CenterFrequencyMHz = fileCenterFreqMHz;
+            settings.SampleRateMHz = fileSampleRateMHz;
+            settings.DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : Math.Clamp(DsoSettings.DecimationFactor, 1, 500);
+            return settings;
+        }
+
+        #region Live RX engine
+        /// <summary>Frames the live reader may queue ahead of the consumer (~1 s at 8 MSPS) before the oldest is dropped.</summary>
+        private const int LiveFrameQueueCapacity = 16;
+
+        /// <summary>No frame from the HackRF for this long means its USB stream has stalled.</summary>
+        private const int LiveStallTimeoutMs = 2500;
+
+        // The live reader has its own processor so offline work on FrameProcessor (DVR scrubbing, reprocessing,
+        // burst stitching) never shares DSP state with it. One live stream at a time (TxRxLock).
+        private readonly DsoFrameProcessor _liveFrameProcessor = new();
+        private ChannelReader<DsoFrameResult>? _liveFrames;
+        private ILiveRxSource? _liveSource;
+        private long _liveOverruns;
+        private long _liveFramesDropped;
+
+        /// <summary>True while <see cref="StreamDsoFramesAsync"/> is running (hardware or simulated).</summary>
+        public bool IsLiveStreaming => _liveFrames != null;
+
+        /// <summary>
+        /// Frames already received and waiting for the consumer. Above zero the consumer is behind, so it can skip
+        /// rendering the frame in hand and catch up instead.
+        /// </summary>
+        public int PendingLiveFrameCount
+        {
+            get
+            {
+                var reader = _liveFrames;
+                return reader is { CanCount: true } ? reader.Count : 0;
+            }
+        }
+
+        /// <summary>
+        /// HackRF receive ring-buffer overruns during the current stream. Each one discarded the samples that were
+        /// queued in the ring (up to ~640 ms at 8 MSPS) because frames were not read fast enough.
+        /// </summary>
+        public long LiveSampleOverruns => Interlocked.Read(ref _liveOverruns);
+
+        /// <summary>Frames dropped during the current stream because the consumer fell more than ~1 s behind.</summary>
+        public long LiveFramesDropped => Interlocked.Read(ref _liveFramesDropped);
+
+        /// <summary>How full the HackRF receive ring is (0..1); NaN when not streaming from hardware.</summary>
+        public double LiveRxRingFill => _liveSource?.RingFill ?? double.NaN;
+
+        /// <summary>Test hook: replaces the HackRF as the live RX sample source.</summary>
+        internal Func<ILiveRxSource>? RxSourceFactory { get; set; }
 
         /// <summary>
         /// Streams frames from HackRF hardware (or falls back to synthetic frames if in Simulation mode)
         /// and yields fully processed DsoFrameResults with Auto / Normal / Single trigger support.
+        /// A dedicated reader thread reads and processes every frame (and records it), so the radio is drained at
+        /// full rate however long the consumer takes per frame. Each frame owns its raw buffer (<see cref="DsoFrameResult.RawIqBytes"/>);
+        /// frames that follow lost samples are flagged with <see cref="DsoFrameResult.SamplesDroppedBefore"/>.
         /// </summary>
         public async IAsyncEnumerable<DsoFrameResult> StreamDsoFramesAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken,
@@ -460,247 +495,119 @@ namespace RadioSignal
             bool enableAmp = false)
         {
             bool lockTaken = false;
+            bool simulated = false;
+            bool readerStalled = false;
+            Task? producer = null;
+            ILiveRxSource? source = null;
+            using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
                 await TxRxLock.WaitAsync(cancellationToken);
                 lockTaken = true;
 
                 int byteLen = samplesPerFrame * 2;
-                if (RawBuffer.Length != byteLen)
-                    RawBuffer = new byte[byteLen];
+                var channel = Channel.CreateBounded<DsoFrameResult>(
+                    new BoundedChannelOptions(LiveFrameQueueCapacity)
+                    {
+                        FullMode = BoundedChannelFullMode.DropOldest,
+                        SingleReader = true,
+                        SingleWriter = true
+                    },
+                    _ => Interlocked.Increment(ref _liveFramesDropped));
+                Interlocked.Exchange(ref _liveOverruns, 0);
+                Interlocked.Exchange(ref _liveFramesDropped, 0);
 
-                if (device != null)
+                if (RxSourceFactory != null || device != null)
                 {
-                    HackRFStream? rxStream = null;
                     try
                     {
-                        await WaitFinishStreaming();
-                        if (enableAmp)
-                        {
-                            try { device.AMPEnable = true; } catch { }
-                            _AMPEnable = true;
-                        }
-                        else
-                        {
-                            try { device.AMPEnable = false; } catch { }
-                            _AMPEnable = false;
-                        }
-
-                        rxStream = device.StartRX();
-
-                        if (enableAmp)
-                        {
-                            try { device.AMPEnable = true; } catch { }
-                            _AMPEnable = true;
-                        }
+                        source = RxSourceFactory != null ? RxSourceFactory() : await StartHardwareRxAsync(enableAmp);
                     }
                     catch (Exception ex)
                     {
                         Console.WriteLine($"[RadioPipeline] HackRF RX setup failed: {ex.Message}");
                         DisconnectHardware($"Streaming setup failed: {ex.Message}");
                     }
+                    if (source == null)
+                        yield break;
 
-                    if (rxStream != null)
-                    {
-                        try
-                        {
-                            while (!cancellationToken.IsCancellationRequested)
-                            {
-                                // IMPORTANT: NetHackrf's HackRFStream.Read(byte[], int, int) blocks until all `count` bytes
-                                // are copied into RawBuffer, and then hardcoded-returns 0!
-                                // Run on background thread with internal try/catch so exceptions never escape Task.Run.
-                                bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
-                                Exception? readException = null;
-                                DsoFrameResult? frame = null;
-
-                                var readTask = Task.Run(() =>
-                                {
-                                    try
-                                    {
-                                        rxStream.Read(RawBuffer, 0, RawBuffer.Length);
-                                        var readUtc = DateTime.UtcNow;
-                                        var processed = FrameProcessor.ProcessFrame(RawBuffer, DsoSettings, "Live HackRF", captureDecimatedIq: recordDecimated);
-                                        ObserveLiveHoppers(RawBuffer, readUtc);
-                                        return processed;
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        Console.WriteLine($"[RadioPipeline] Exception caught inside Task.Run during rxStream.Read: {ex.Message}");
-                                        readException = ex;
-                                        return null;
-                                    }
-                                });
-
-                                try
-                                {
-                                    // Normally 500,000 samples @ 2-20 MSPS takes 25-250 ms.
-                                    // If reading takes longer than 2.5s, the HackRF USB stream has stalled/glitched.
-                                    var timeoutTask = Task.Delay(2500, cancellationToken);
-                                    var completedTask = await Task.WhenAny(readTask, timeoutTask);
-
-                                    if (completedTask == readTask)
-                                    {
-                                        frame = await readTask;
-                                    }
-                                    else
-                                    {
-                                        if (cancellationToken.IsCancellationRequested)
-                                            break;
-
-                                        readException ??= new TimeoutException("HackRF read stalled (hardware glitch / USB lockup)");
-                                    }
-                                }
-                                catch (OperationCanceledException)
-                                {
-                                    break;
-                                }
-                                catch (Exception ex)
-                                {
-                                    readException = ex;
-                                }
-
-                                if (readException != null || frame == null)
-                                {
-                                    Console.WriteLine($"[RadioPipeline] HackRF stream read failure: {readException?.Message ?? "Frame was null"}");
-                                    DisconnectHardware(readException?.Message ?? "Hardware read fault");
-                                    break;
-                                }
-
-                                LastCaptureSourceLabel = "Live HackRF";
-
-                                if (Recorder.IsRecording)
-                                {
-                                    if (Recorder.Mode == CaptureRecordingMode.FullRaw)
-                                        Recorder.WriteChunk(RawBuffer);
-                                    else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
-                                        Recorder.WriteChunk(frame.DecimatedIqBytes);
-                                }
-
-                                if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
-                                {
-                                    LastTriggeredFrame = frame;
-                                    LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
-                                }
-
-                                // In Normal or Single trigger mode, only update display when a valid burst triggers
-                                if (DsoSettings.TriggerMode == TriggerMode.Normal && !frame.Slicer.Triggered)
-                                    continue;
-
-                                if (DsoSettings.TriggerMode == TriggerMode.Single && !frame.Slicer.Triggered)
-                                    continue;
-
-                                LatestFrame = frame;
-                                yield return frame;
-
-                                // Give Blazor Server circuit time to push chart updates
-                                await Task.Delay(15, cancellationToken);
-
-                                // Single trigger automatically stops and freezes after locking onto a burst!
-                                if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
-                                    break;
-                            }
-                        }
-                        finally
-                        {
-                            try { rxStream.Dispose(); } catch { }
-                        }
-                    }
+                    _liveSource = source;
+                    var rxSource = source;
+                    producer = Task.Factory.StartNew(
+                        () => RunLiveRxReader(rxSource, byteLen, channel.Writer, producerCts.Token),
+                        CancellationToken.None,
+                        TaskCreationOptions.LongRunning,
+                        TaskScheduler.Default);
                 }
                 else
                 {
                     // Hardware not connected: simulate periodic RF bursts so live streaming can still be tested.
                     // Loopback transmissions take over the simulated air while they are radiating.
-                    var rng = new Random();
-                    int frameCounter = 0;
+                    simulated = true;
                     TxLoopback.HasConsumer = true;
-                    try
+                    producer = Task.Run(() => RunSimulatedRxAsync(byteLen, channel.Writer, producerCts.Token));
+                }
+                _liveFrames = channel.Reader;
+
+                long lastSequence = 0;
+                while (true)
+                {
+                    var (frame, error, cancelled) = await ReceiveLiveFrameAsync(
+                        channel.Reader, simulated ? Timeout.Infinite : LiveStallTimeoutMs, cancellationToken);
+                    if (cancelled)
+                        break;
+                    if (error != null)
                     {
-                        while (!cancellationToken.IsCancellationRequested)
-                        {
-                            DsoSettings? frameSettings = null;
-                            if (TxLoopback.IsActive || TxLoopback.HasPending || _loopbackCarry != null)
-                            {
-                                RawBuffer = await ReadLoopbackFrameAsync(byteLen, cancellationToken);
-                                LastCaptureSourceLabel = "Loopback TX";
-                                if (Math.Abs(DsoSettings.SampleRateMHz - TxSampleRateMHz) > 1e-9)
-                                    frameSettings = CloneDsoSettings(TxSampleRateMHz, LoopbackDecimationFactor());
-                            }
-                            else
-                            {
-                                await Task.Delay(75, cancellationToken);
-                                frameCounter++;
-
-                                bool simFsk = DsoSettings.DemodulationMode == DemodulationMode.FmFsk;
-                                int[] timings;
-                                string proto;
-                                if (simFsk)
-                                {
-                                    timings = (frameCounter % 2 == 0)
-                                        ? Timings.GenerateManchesterTimings(0xA5C30F, 24).ToArray()
-                                        : Timings.GenerateCameTimings(0xBB8).ToArray();
-                                    proto = (frameCounter % 2 == 0) ? "2-FSK Manchester 0xA5C30F" : "2-FSK CAME 0xBB8";
-                                    RawBuffer = CaptureManager.SynthesizeFskRawIqBurst(
-                                        timings,
-                                        sampleRateMHz: DsoSettings.SampleRateMHz,
-                                        carrierOffsetKHz: 15.0,
-                                        fskDeviationKHz: 30.0,
-                                        signalAmplitude: 92.0,
-                                        noiseStdDev: 2.5 + rng.NextDouble(),
-                                        repeats: 3);
-                                }
-                                else
-                                {
-                                    timings = (frameCounter % 2 == 0)
-                                        ? Timings.GenerateCameTimings(0xBB8).ToArray()
-                                        : Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
-                                    proto = (frameCounter % 2 == 0) ? "CAME 0xBB8" : "Princeton 0xCC24C1";
-                                    RawBuffer = CaptureManager.SynthesizeRawIqBurst(
-                                        timings,
-                                        sampleRateMHz: DsoSettings.SampleRateMHz,
-                                        carrierOffsetKHz: 15.0,
-                                        signalAmplitude: 92.0,
-                                        noiseStdDev: 2.5 + rng.NextDouble(),
-                                        repeats: 3);
-                                }
-
-                                LastCaptureSourceLabel = $"Simulated ({proto})";
-                            }
-
-                            bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
-                            // The simulated 915 MHz hopper and probe are on the air in tuned mode too (same clock as the simulated sweep)
-                            var simEndUtc = DateTime.UtcNow;
-                            if (frameSettings == null)
-                                SweepSignalSimulator.AddToLiveFrame(RawBuffer, DsoSettings.CenterFrequencyMHz, DsoSettings.SampleRateMHz, simEndUtc);
-                            var frame = FrameProcessor.ProcessFrame(RawBuffer, frameSettings ?? DsoSettings, LastCaptureSourceLabel, captureDecimatedIq: recordDecimated);
-                            if (frameSettings == null)
-                                ObserveLiveHoppers(RawBuffer, simEndUtc);
-
-                            if (Recorder.IsRecording)
-                            {
-                                if (Recorder.Mode == CaptureRecordingMode.FullRaw)
-                                    Recorder.WriteChunk(RawBuffer);
-                                else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
-                                    Recorder.WriteChunk(frame.DecimatedIqBytes);
-                            }
-
-                            LatestFrame = frame;
-                            LastTriggeredFrame = frame;
-                            LastTriggeredRawBuffer = (byte[])RawBuffer.Clone();
-                            yield return frame;
-
-                            if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
-                                break;
-                        }
+                        readerStalled = error is TimeoutException;
+                        Console.WriteLine($"[RadioPipeline] {(simulated ? "Simulated" : "HackRF")} stream read failure: {error.Message}");
+                        if (!simulated)
+                            DisconnectHardware(error.Message);
+                        break;
                     }
-                    finally
-                    {
-                        TxLoopback.HasConsumer = false;
-                        _loopbackCarry = null;
-                    }
+                    if (frame == null)
+                        break; // reader finished
+
+                    // A gap in the sequence means the queue dropped frames while the consumer was behind
+                    if (lastSequence != 0 && frame.Sequence != lastSequence + 1)
+                        frame.SamplesDroppedBefore = true;
+                    lastSequence = frame.Sequence;
+                    RawBuffer = frame.RawIqBytes;
+                    LastCaptureSourceLabel = frame.SourceLabel;
+
+                    // In Normal or Single trigger mode, only update display when a valid burst triggers
+                    if (!simulated && DsoSettings.TriggerMode is TriggerMode.Normal or TriggerMode.Single && !frame.Slicer.Triggered)
+                        continue;
+
+                    LatestFrame = frame;
+                    yield return frame;
+
+                    // Single trigger automatically stops and freezes after locking onto a burst!
+                    if (DsoSettings.TriggerMode == TriggerMode.Single && frame.Slicer.Triggered)
+                        break;
+
+                    // Let the consumer's context run queued work (UI events) even when frames are already waiting
+                    await Task.Yield();
                 }
             }
             finally
             {
+                _liveFrames = null;
+                producerCts.Cancel();
+                // The reader leaves within one frame time once cancelled, so the stream is not disposed under a
+                // read in progress. A stalled HackRF read never returns: don't wait for that one.
+                if (producer != null && !readerStalled)
+                    await Task.WhenAny(producer, Task.Delay(LiveStallTimeoutMs));
+                if (simulated)
+                {
+                    TxLoopback.HasConsumer = false;
+                    _loopbackCarry = null;
+                }
+                if (source != null)
+                {
+                    _liveSource = null;
+                    try { source.Dispose(); } catch { }
+                }
+
                 // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
                 // after RX streaming stops to protect the amplifier and prevent thermal burnout.
                 if (device != null)
@@ -711,6 +618,286 @@ namespace RadioSignal
                 if (lockTaken) TxRxLock.Release();
             }
         }
+
+        private async Task<ILiveRxSource?> StartHardwareRxAsync(bool enableAmp)
+        {
+            var dev = device;
+            if (dev == null)
+                return null;
+
+            await WaitFinishStreaming();
+            try { dev.AMPEnable = enableAmp; } catch { }
+            _AMPEnable = enableAmp;
+
+            var stream = dev.StartRX();
+
+            if (enableAmp)
+            {
+                try { dev.AMPEnable = true; } catch { }
+            }
+            return new HackRfRxSource(stream);
+        }
+
+        /// <summary>
+        /// Waits for the next frame from the reader. A frame, or the reader's error (a stall past
+        /// <paramref name="stallTimeoutMs"/> counts as one), or cancellation, or (all null) the reader finishing.
+        /// </summary>
+        private static async Task<(DsoFrameResult? Frame, Exception? Error, bool Cancelled)> ReceiveLiveFrameAsync(
+            ChannelReader<DsoFrameResult> reader,
+            int stallTimeoutMs,
+            CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return (null, null, true);
+            if (reader.TryRead(out var ready))
+                return (ready, null, false);
+
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (stallTimeoutMs != Timeout.Infinite)
+                waitCts.CancelAfter(stallTimeoutMs);
+            try
+            {
+                return (await reader.ReadAsync(waitCts.Token).ConfigureAwait(false), null, false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return (null, null, true);
+            }
+            catch (OperationCanceledException)
+            {
+                return (null, new TimeoutException("HackRF read stalled (hardware glitch / USB lockup)"), false);
+            }
+            catch (ChannelClosedException ex)
+            {
+                return (null, ex.InnerException, false);
+            }
+        }
+
+        /// <summary>
+        /// Reader thread: reads frames back to back, processes and records each one, and queues it for the consumer.
+        /// Never waits on the consumer, so a slow UI cannot back samples up into the HackRF ring.
+        /// </summary>
+        private void RunLiveRxReader(ILiveRxSource source, int byteLen, ChannelWriter<DsoFrameResult> writer, CancellationToken ct)
+        {
+            try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+            long sequence = 0;
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    // Overruns since the previous read discarded the samples that would have come before this frame
+                    int overruns = source.TakeOverruns();
+                    if (overruns > 0)
+                    {
+                        Interlocked.Add(ref _liveOverruns, overruns);
+                        Console.WriteLine("[RadioPipeline] HackRF RX ring overrun: queued samples were discarded");
+                    }
+
+                    // A fresh buffer per frame: frames own their samples, so nothing downstream ever sees them change
+                    var buffer = GC.AllocateUninitializedArray<byte>(byteLen);
+                    source.Read(buffer); // blocks until the whole buffer is filled
+                    var readUtc = DateTime.UtcNow;
+                    if (ct.IsCancellationRequested)
+                        break;
+
+                    var frame = ProcessLiveFrame(buffer, "Live HackRF", DsoSettings.Clone(), observeHoppers: true, readUtc);
+                    frame.Sequence = ++sequence;
+                    frame.SamplesDroppedBefore = overruns > 0;
+                    writer.TryWrite(frame);
+                }
+                writer.TryComplete();
+            }
+            catch (Exception ex)
+            {
+                writer.TryComplete(ex);
+            }
+        }
+
+        /// <summary>Simulated air (no HackRF): synthetic bursts, or loopback TX while it is radiating.</summary>
+        private async Task RunSimulatedRxAsync(int byteLen, ChannelWriter<DsoFrameResult> writer, CancellationToken ct)
+        {
+            var rng = new Random();
+            int frameCounter = 0;
+            long sequence = 0;
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    byte[] raw;
+                    string label;
+                    DsoSettings settings;
+                    bool onLiveAir = true;
+                    if (TxLoopback.IsActive || TxLoopback.HasPending || _loopbackCarry != null)
+                    {
+                        raw = await ReadLoopbackFrameAsync(byteLen, ct);
+                        label = "Loopback TX";
+                        onLiveAir = Math.Abs(DsoSettings.SampleRateMHz - TxSampleRateMHz) <= 1e-9;
+                        settings = onLiveAir ? DsoSettings.Clone() : CloneDsoSettings(TxSampleRateMHz, LoopbackDecimationFactor());
+                    }
+                    else
+                    {
+                        await Task.Delay(75, ct);
+                        frameCounter++;
+                        settings = DsoSettings.Clone();
+
+                        if (settings.DemodulationMode == DemodulationMode.FmFsk)
+                        {
+                            var timings = (frameCounter % 2 == 0)
+                                ? Timings.GenerateManchesterTimings(0xA5C30F, 24).ToArray()
+                                : Timings.GenerateCameTimings(0xBB8).ToArray();
+                            label = $"Simulated ({((frameCounter % 2 == 0) ? "2-FSK Manchester 0xA5C30F" : "2-FSK CAME 0xBB8")})";
+                            raw = CaptureManager.SynthesizeFskRawIqBurst(
+                                timings,
+                                sampleRateMHz: settings.SampleRateMHz,
+                                carrierOffsetKHz: 15.0,
+                                fskDeviationKHz: 30.0,
+                                signalAmplitude: 92.0,
+                                noiseStdDev: 2.5 + rng.NextDouble(),
+                                repeats: 3);
+                        }
+                        else
+                        {
+                            var timings = (frameCounter % 2 == 0)
+                                ? Timings.GenerateCameTimings(0xBB8).ToArray()
+                                : Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
+                            label = $"Simulated ({((frameCounter % 2 == 0) ? "CAME 0xBB8" : "Princeton 0xCC24C1")})";
+                            raw = CaptureManager.SynthesizeRawIqBurst(
+                                timings,
+                                sampleRateMHz: settings.SampleRateMHz,
+                                carrierOffsetKHz: 15.0,
+                                signalAmplitude: 92.0,
+                                noiseStdDev: 2.5 + rng.NextDouble(),
+                                repeats: 3);
+                        }
+                    }
+
+                    // The simulated 915 MHz hopper and probe are on the air in tuned mode too (same clock as the simulated sweep)
+                    var endUtc = DateTime.UtcNow;
+                    if (onLiveAir)
+                        SweepSignalSimulator.AddToLiveFrame(raw, settings.CenterFrequencyMHz, settings.SampleRateMHz, endUtc);
+                    var frame = ProcessLiveFrame(raw, label, settings, observeHoppers: onLiveAir, endUtc);
+                    frame.Sequence = ++sequence;
+                    writer.TryWrite(frame);
+                }
+                writer.TryComplete();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                writer.TryComplete();
+            }
+            catch (Exception ex)
+            {
+                writer.TryComplete(ex);
+            }
+        }
+
+        /// <summary>Runs on the reader: DSP, hopper tracking, recording and trigger capture for one live frame.</summary>
+        private DsoFrameResult ProcessLiveFrame(byte[] raw, string label, DsoSettings settings, bool observeHoppers, DateTime endUtc)
+        {
+            bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
+            _liveFrameProcessor.DraftSignatureOverride = FrameProcessor.DraftSignatureOverride;
+            var frame = _liveFrameProcessor.ProcessFrame(raw, settings, label, captureDecimatedIq: recordDecimated);
+            frame.RawIqBytes = raw;
+
+            if (observeHoppers)
+                ObserveLiveHoppers(raw, settings, endUtc);
+
+            if (Recorder.IsRecording)
+            {
+                if (Recorder.Mode == CaptureRecordingMode.FullRaw)
+                    Recorder.WriteChunk(raw);
+                else if (Recorder.Mode == CaptureRecordingMode.FilteredChannel && frame.DecimatedIqBytes.Length > 0)
+                    Recorder.WriteChunk(frame.DecimatedIqBytes);
+            }
+
+            if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
+            {
+                LastTriggeredFrame = frame;
+                LastTriggeredRawBuffer = raw; // frames never modify their buffer, so no copy is needed
+            }
+            return frame;
+        }
+
+        /// <summary>A live raw I/Q sample source: the HackRF RX stream, or a test fake.</summary>
+        internal interface ILiveRxSource : IDisposable
+        {
+            /// <summary>Blocks until <paramref name="buffer"/> is completely filled with the next samples.</summary>
+            void Read(byte[] buffer);
+
+            /// <summary>Ring-buffer overruns (samples discarded) since the previous call.</summary>
+            int TakeOverruns();
+
+            /// <summary>Fraction of the receive ring holding unread samples (0..1), or NaN when unknown.</summary>
+            double RingFill { get; }
+        }
+
+        /// <summary>
+        /// Wraps NetHackrf's RX stream. Its USB callback copies into a 10 MB ring; when the ring fills, write catches
+        /// up with read and everything queued is lost. The library only exposes a sticky OverrunError flag with a
+        /// private setter, so the flag is cleared by reflection to count each overrun (falling back to reporting the
+        /// first one if a different NetHackrf build lacks the members).
+        /// </summary>
+        private sealed class HackRfRxSource : ILiveRxSource
+        {
+            private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+            private static readonly MethodInfo? OverrunSetter = typeof(HackRFStream).GetProperty("OverrunError")?.GetSetMethod(nonPublic: true);
+            private static readonly FieldInfo? ReadPosField = typeof(HackRFStream).GetField("read_pos", Private);
+            private static readonly FieldInfo? WritePosField = typeof(HackRFStream).GetField("write_pos", Private);
+            private static readonly FieldInfo? RingField = typeof(HackRFStream).GetField("stream_buffer", Private);
+
+            private readonly HackRFStream _stream;
+            private bool _canResetOverrun = OverrunSetter != null;
+            private bool _stickyOverrunReported;
+
+            public HackRfRxSource(HackRFStream stream) => _stream = stream;
+
+            // NetHackrf's Read blocks until all `count` bytes are copied, then always returns 0
+            public void Read(byte[] buffer) => _stream.Read(buffer, 0, buffer.Length);
+
+            public int TakeOverruns()
+            {
+                if (!_stream.OverrunError)
+                    return 0;
+                if (_canResetOverrun)
+                {
+                    try
+                    {
+                        OverrunSetter!.Invoke(_stream, new object[] { false });
+                        return 1;
+                    }
+                    catch
+                    {
+                        _canResetOverrun = false;
+                    }
+                }
+                if (_stickyOverrunReported)
+                    return 0;
+                _stickyOverrunReported = true;
+                return 1;
+            }
+
+            public double RingFill
+            {
+                get
+                {
+                    try
+                    {
+                        if (ReadPosField == null || WritePosField == null || RingField?.GetValue(_stream) is not byte[] ring || ring.Length == 0)
+                            return double.NaN;
+                        int used = (int)WritePosField.GetValue(_stream)! - (int)ReadPosField.GetValue(_stream)!;
+                        if (used < 0) used += ring.Length;
+                        return (double)used / ring.Length;
+                    }
+                    catch
+                    {
+                        return double.NaN;
+                    }
+                }
+            }
+
+            public void Dispose() => _stream.Dispose();
+        }
+        #endregion
 
         private byte[]? _loopbackCarry;
         private int _loopbackCarryOffset;
@@ -786,11 +973,11 @@ namespace RadioSignal
         /// </summary>
         public HopTracker HopTracker { get; } = new();
 
-        private void ObserveLiveHoppers(byte[] rawBuffer, DateTime endUtc)
+        private void ObserveLiveHoppers(byte[] rawBuffer, DsoSettings settings, DateTime endUtc)
         {
             if (!SweepHopDetection || !HopTracker.HasModel)
                 return;
-            try { HopTracker.ObserveLive(rawBuffer, DsoSettings.CenterFrequencyMHz, DsoSettings.SampleRateMHz, endUtc); }
+            try { HopTracker.ObserveLive(rawBuffer, settings.CenterFrequencyMHz, settings.SampleRateMHz, endUtc); }
             catch (Exception ex) { Console.WriteLine($"[RadioPipeline] Hop tracking failed: {ex.Message}"); }
         }
 
@@ -1048,7 +1235,6 @@ namespace RadioSignal
                 : samplesPerFrame;
 
             int byteLen = effectiveSamples * 2;
-            byte[] frameBuffer = new byte[byteLen];
 
             await using var fs = new FileStream(
                 filePath,
@@ -1091,6 +1277,8 @@ namespace RadioSignal
 
             while (!cancellationToken.IsCancellationRequested)
             {
+                // A fresh buffer per frame: each frame owns its samples (see DsoFrameResult.RawIqBytes)
+                byte[] frameBuffer = GC.AllocateUninitializedArray<byte>(byteLen);
                 int totalRead = 0;
                 while (totalRead < byteLen)
                 {
@@ -1111,29 +1299,7 @@ namespace RadioSignal
                 LastCaptureSourceLabel = $"Replay: {baseName} @ {currentOffsetMs:F0} ms";
 
                 // Dynamically read live DsoSettings filter/trigger tweaks while keeping file RF freq & rate
-                var replaySettings = new DsoSettings
-                {
-                    CenterFrequencyMHz = fileCenterFreqMHz,
-                    SampleRateMHz = fileSampleRateMHz,
-                    DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : Math.Clamp(DsoSettings.DecimationFactor, 1, 500),
-                    EnableNarrowbandFirFilter = DsoSettings.EnableNarrowbandFirFilter,
-                    ChannelBandwidthKHz = DsoSettings.ChannelBandwidthKHz,
-                    FrequencyOffsetKHz = DsoSettings.FrequencyOffsetKHz,
-                    TriggerMode = DsoSettings.TriggerMode,
-                    UseManualTrigger = DsoSettings.UseManualTrigger,
-                    ManualTriggerDb = DsoSettings.ManualTriggerDb,
-                    HysteresisDb = DsoSettings.HysteresisDb,
-                    MinPulseWidthUs = DsoSettings.MinPulseWidthUs,
-                    ZoomWindowMs = DsoSettings.ZoomWindowMs,
-                    FftPeakHold = DsoSettings.FftPeakHold,
-                    ChartPointCount = DsoSettings.ChartPointCount,
-                    CaptureDecodedPacketRawWindow = DsoSettings.CaptureDecodedPacketRawWindow,
-                    DemodulationMode = DsoSettings.DemodulationMode,
-                    InvertFskPolarity = DsoSettings.InvertFskPolarity,
-                    AccumulateBurst = DsoSettings.AccumulateBurst,
-                    AutoFreezeOnPulse = DsoSettings.AutoFreezeOnPulse,
-                    UnknownCaptureWindowMs = DsoSettings.UnknownCaptureWindowMs
-                };
+                var replaySettings = FileDsoSettings(fileCenterFreqMHz, fileSampleRateMHz);
 
                 var frame = FrameProcessor.ProcessFrame(
                     chunk,
@@ -1141,12 +1307,14 @@ namespace RadioSignal
                     LastCaptureSourceLabel,
                     captureDecimatedIq: false,
                     captureOffsetMs: currentOffsetMs);
+                frame.RawIqBytes = chunk;
+                frame.Sequence = frameNumber;
                 LatestFrame = frame;
 
                 if (frame.Slicer.Triggered || frame.Analysis.DecodedPackets.Count > 0)
                 {
                     LastTriggeredFrame = frame;
-                    LastTriggeredRawBuffer = (byte[])chunk.Clone();
+                    LastTriggeredRawBuffer = chunk;
                 }
 
                 yield return frame;

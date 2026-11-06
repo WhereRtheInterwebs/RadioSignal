@@ -15,6 +15,7 @@ namespace RadioSignal.Dsp
     {
         private int _fftSize;
         private float[] _window = Array.Empty<float>();
+        private Complex[] _fftScratch = Array.Empty<Complex>(); // exact-length buffer MathNet transforms in place
         private double[] _persistentPeakDb = Array.Empty<double>();
         private double _cachedCenterFreqMHz;
         private double _cachedSampleRateMHz;
@@ -37,6 +38,7 @@ namespace RadioSignal.Dsp
 
             _fftSize = fftSize;
             _window = new float[fftSize];
+            _fftScratch = new Complex[fftSize];
             _persistentPeakDb = new double[fftSize];
             Array.Fill(_persistentPeakDb, -120.0);
 
@@ -90,7 +92,7 @@ namespace RadioSignal.Dsp
             }
 
             var magSqMax = ArrayPool<double>.Shared.Rent(n);
-            var fftBuf = ArrayPool<Complex>.Shared.Rent(n);
+            var fftBuf = _fftScratch;
 
             try
             {
@@ -118,15 +120,13 @@ namespace RadioSignal.Dsp
                         fftBuf[i] = Complex.Zero;
                     }
 
-                    // MathNet Fourier.Forward requires exact length array if not power-of-2, so use exact n-array
-                    var exactBuf = new Complex[n];
-                    Array.Copy(fftBuf, 0, exactBuf, 0, n);
-                    Fourier.Forward(exactBuf, FourierOptions.NoScaling);
+                    // MathNet Fourier.Forward transforms the whole array, so it gets the exact-length scratch buffer
+                    Fourier.Forward(fftBuf, FourierOptions.NoScaling);
 
                     for (int i = 0; i < n; i++)
                     {
-                        double re = exactBuf[i].Real;
-                        double im = exactBuf[i].Imaginary;
+                        double re = fftBuf[i].Real;
+                        double im = fftBuf[i].Imaginary;
                         double magSq = re * re + im * im;
                         if (magSq > magSqMax[i])
                             magSqMax[i] = magSq;
@@ -170,7 +170,6 @@ namespace RadioSignal.Dsp
             finally
             {
                 ArrayPool<double>.Shared.Return(magSqMax);
-                ArrayPool<Complex>.Shared.Return(fftBuf);
             }
         }
     }

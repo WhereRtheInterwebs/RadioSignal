@@ -66,6 +66,20 @@ namespace RadioSignal.Capture
         {
             _targetWindowMs = Math.Clamp(targetWindowMs, 50.0, 3000.0);
 
+            // Samples were lost before this frame (radio overrun / dropped frame): it does not follow on from what
+            // was collected. Stitching across the gap would splice two moments together, so finish with the
+            // contiguous part, and never use the stale pre-trigger chunk as a lead-in.
+            if (frame.SamplesDroppedBefore)
+            {
+                _preTriggerChunk = null;
+                if (IsAccumulating)
+                {
+                    return _accumulatedChunks.Count > 0
+                        ? FinishAccumulation(frameProcessor, settings)
+                        : AbandonAccumulation();
+                }
+            }
+
             if (!IsAccumulating)
             {
                 if (!frame.Slicer.Triggered)
@@ -150,6 +164,12 @@ namespace RadioSignal.Capture
             }
         }
 
+        private BurstAccumulationResult? AbandonAccumulation()
+        {
+            Reset();
+            return null;
+        }
+
         private BurstAccumulationResult FinishAccumulation(DsoFrameProcessor frameProcessor, DsoSettings settings)
         {
             IsAccumulating = false;
@@ -172,26 +192,9 @@ namespace RadioSignal.Capture
             // Use auto-adaptive Schmitt trigger (UseManualTrigger = false) on the already-qualified burst
             // so the slicer places its thresholds at optimal 38% SNR rather than near the carrier peak where
             // AM ripple can notch ~800us marks into split sub-pulses.
-            var reprocessSettings = new DsoSettings
-            {
-                CenterFrequencyMHz = settings.CenterFrequencyMHz,
-                SampleRateMHz = settings.SampleRateMHz,
-                DecimationFactor = settings.DecimationFactor,
-                EnableNarrowbandFirFilter = settings.EnableNarrowbandFirFilter,
-                ChannelBandwidthKHz = settings.ChannelBandwidthKHz,
-                FrequencyOffsetKHz = settings.FrequencyOffsetKHz,
-                TriggerMode = settings.TriggerMode,
-                UseManualTrigger = false,
-                ManualTriggerDb = settings.ManualTriggerDb,
-                HysteresisDb = settings.HysteresisDb,
-                MinPulseWidthUs = settings.MinPulseWidthUs,
-                ZoomWindowMs = settings.ZoomWindowMs,
-                FftPeakHold = settings.FftPeakHold,
-                ChartPointCount = settings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = false,
-                DemodulationMode = settings.DemodulationMode,
-                InvertFskPolarity = settings.InvertFskPolarity
-            };
+            var reprocessSettings = settings.Clone();
+            reprocessSettings.UseManualTrigger = false;
+            reprocessSettings.CaptureDecodedPacketRawWindow = false;
 
             var stitchedFrame = frameProcessor.ProcessFrame(
                 stitchedBytes,
@@ -199,6 +202,7 @@ namespace RadioSignal.Capture
                 sourceLabel: $"Burst Capture ({_accumulatedMs:F0} ms)",
                 captureDecimatedIq: false,
                 captureOffsetMs: _burstStartOffsetMs);
+            stitchedFrame.RawIqBytes = stitchedBytes;
 
             DecodedPacket packet;
             if (stitchedFrame.Analysis?.DecodedPackets != null && stitchedFrame.Analysis.DecodedPackets.Count > 0)
