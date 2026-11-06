@@ -1,4 +1,4 @@
-using nethackrf;
+using RadioSignal.Hardware;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,8 +13,8 @@ namespace RadioSignal
         public static void RunFmDemodDemo(string[] args)
         {
 
-            var devices = NetHackrf.HackrfDeviceList(); // get list of all connected hackrf transceivers
-            if (devices.Length == 0) // if no hackrfs discovered
+            using var device = HackRfDevice.OpenFirst(); // connecting to the first transceiver (amp and antenna power off)
+            if (device == null) // if no hackrfs discovered
             {
                 System.Console.WriteLine("No hackrf devices were found");
                 System.Console.WriteLine("Press any key to close application");
@@ -22,15 +22,14 @@ namespace RadioSignal
                 return;
             }
             System.Console.WriteLine("Press any key to stop the application...");
-            NetHackrf device = devices[0].OpenDevice(); // connecting to the first transceiver in the list
             device.CarrierFrequencyMHz = 107.7;
             device.SampleFrequencyMHz = 2.016; // 48kHz * 42
             device.LNAGainDb = 40; // setting amlpifiers gain values
             device.VGAGainDb = 40;
-            device.FilterBandwidthMHz = 0.2;
+            device.FilterBandwidthMHz = 0.2; // rounded to the narrowest supported filter (1.75 MHz)
 
             FileStream output = new FileStream(@"c:\users\mark\desktop\test.wav", FileMode.OpenOrCreate); // opening wave file
-            Stream stream = device.StartRX();
+            var stream = device.StartRx(enableAmp: false);
 
             byte[] buffer = new byte[1000000];
 
@@ -44,7 +43,7 @@ namespace RadioSignal
             {
                 while (System.Console.KeyAvailable == false)
                 {
-                    stream.Read(buffer, 0, buffer.Length); // reading interpolated IQ data from stream
+                    stream.Read(buffer); // reading interpolated IQ data from stream
                     System.Console.WriteLine("demodulating...");
                     var IQ_data = ConvertToIQ(buffer); // converting interpolated IQ data to complex array
                     IQ_data = LPF1(IQ_data); // low pass filter to cutoff other frequencies
@@ -56,7 +55,7 @@ namespace RadioSignal
                     output.Write(bytes); // writing sound data to the file
                 }
 
-                stream.Close();
+                stream.Dispose();
                 output.Close(); // closing stream and file
 
                 output = new FileStream(@"c:\users\mark\desktop\test.wav", FileMode.Open); // changing length values in the header to correct ones
@@ -65,7 +64,7 @@ namespace RadioSignal
             }
             catch (Exception)
             {
-                device.Reset(); // reset hackRF if something goes wrong
+                stream.Dispose(); // stop streaming; disposing the device returns it to idle
             }
         }
 

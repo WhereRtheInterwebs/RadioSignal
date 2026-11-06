@@ -41,6 +41,28 @@ namespace RadioSignal.Dsp
             set => _decimationFactor = Math.Clamp(value, 1, 500);
         }
 
+        /// <summary>Decimated rate that <see cref="AutoDecimation"/> aims for: 500 kSPS (2 µs), M = 16 at 8 MSPS.</summary>
+        public const double AutoDecimatedRateKHz = 500.0;
+
+        /// <summary>
+        /// When true (the default), live streaming picks <see cref="DecimationFactor"/> from the sample rate so the
+        /// decimated rate stays near <see cref="AutoDecimatedRateKHz"/> (M = 16 at 8 MSPS, 40 at 20 MSPS). DSP cost after
+        /// the FIR scales with the decimated rate, so this keeps high sample rates within the real-time budget.
+        /// Entering a factor by hand turns it off.
+        /// </summary>
+        public bool AutoDecimation { get; set; } = true;
+
+        /// <summary>Decimation factor that brings <paramref name="sampleRateMHz"/> to ~<see cref="AutoDecimatedRateKHz"/>.</summary>
+        public static int AutoDecimationFor(double sampleRateMHz) =>
+            Math.Clamp((int)Math.Round(sampleRateMHz * 1000.0 / AutoDecimatedRateKHz), 1, 500);
+
+        /// <summary>Sets <see cref="DecimationFactor"/> from the sample rate when <see cref="AutoDecimation"/> is on.</summary>
+        public void ApplyAutoDecimation()
+        {
+            if (AutoDecimation)
+                DecimationFactor = AutoDecimationFor(SampleRateMHz);
+        }
+
         public DemodulationMode DemodulationMode { get; set; } = DemodulationMode.Auto;
         public bool InvertFskPolarity { get; set; } = false;
 
@@ -262,16 +284,18 @@ namespace RadioSignal.Dsp
                 {
                     // Wideband Incoherent Power Boxcar Decimation:
                     // Averages (I^2 + Q^2) over each M-sample block so carrier frequency offsets never cause phase cancellation!
-                    Parallel.For(0, decimatedCount, outIdx =>
+                    // Blocks of outputs per task: one task per output point spent more time scheduling than summing.
+                    const int EnvelopeBlock = 512;
+                    int blocks = (decimatedCount + EnvelopeBlock - 1) / EnvelopeBlock;
+                    Parallel.For(0, blocks, block =>
                     {
-                        int baseIdx = outIdx * decimation;
-                        float sumPower = 0f;
-                        for (int j = 0; j < decimation; j++)
+                        int end = Math.Min(decimatedCount, (block + 1) * EnvelopeBlock);
+                        for (int outIdx = block * EnvelopeBlock; outIdx < end; outIdx++)
                         {
-                            sumPower += rawComplex[baseIdx + j].MagnitudeSquared;
+                            float sumPower = SimdKernels.SumMagnitudeSquared(rawComplex.AsSpan(outIdx * decimation, decimation));
+                            float meanPower = sumPower / decimation;
+                            envelopeDb[outIdx] = 10f * MathF.Log10(meanPower + 1e-6f) + 20f;
                         }
-                        float meanPower = sumPower / decimation;
-                        envelopeDb[outIdx] = 10f * MathF.Log10(meanPower + 1e-6f) + 20f;
                     });
                 }
 

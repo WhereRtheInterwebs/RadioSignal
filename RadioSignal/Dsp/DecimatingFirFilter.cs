@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
 namespace RadioSignal.Dsp
@@ -16,6 +17,9 @@ namespace RadioSignal.Dsp
     {
         private float[] _taps = Array.Empty<float>();
         private ComplexF[] _ComplexTaps = Array.Empty<ComplexF>();
+        // SIMD layouts (see SimdKernels): real taps duplicated per I/Q lane, complex taps lane-swapped (hI, hR).
+        private float[] _tapPairs = Array.Empty<float>();
+        private float[] _complexTapsSwapped = Array.Empty<float>();
         private double _cachedSampleRateHz;
         private double _cachedCutoffHz;
         private double _cachedFreqOffsetHz;
@@ -89,6 +93,12 @@ namespace RadioSignal.Dsp
 
             _taps = DesignLowpassTaps(sampleRateHz, cutoffHz, numTaps);
             _ComplexTaps = new ComplexF[numTaps];
+            _tapPairs = new float[numTaps * 2];
+            for (int k = 0; k < numTaps; k++)
+            {
+                _tapPairs[2 * k] = _taps[k];
+                _tapPairs[2 * k + 1] = _taps[k];
+            }
 
             bool hasFreqShift = Math.Abs(freqOffsetHz) > 1.0;
             if (hasFreqShift)
@@ -100,6 +110,12 @@ namespace RadioSignal.Dsp
                     float tapPhase = (float)(omega * (k - halfTaps));
                     var (s, c) = MathF.SinCos(tapPhase);
                     _ComplexTaps[k] = new ComplexF(_taps[k] * c, _taps[k] * s);
+                }
+                _complexTapsSwapped = new float[numTaps * 2];
+                for (int k = 0; k < numTaps; k++)
+                {
+                    _complexTapsSwapped[2 * k] = _ComplexTaps[k].Imag;
+                    _complexTapsSwapped[2 * k + 1] = _ComplexTaps[k].Real;
                 }
             }
 
@@ -189,17 +205,16 @@ namespace RadioSignal.Dsp
             int outCount = Math.Min(inputLen / decimationFactor, outputArray.Length);
             if (outCount == 0) return 0;
 
-            float[] taps = _taps;
+            float[] tapPairs = _tapPairs;
             ComplexF[] cTaps = _ComplexTaps;
-            int tapLen = taps.Length;
+            float[] cTapsSwapped = _complexTapsSwapped;
+            int tapLen = _taps.Length;
             int halfTaps = tapLen / 2;
             double omegaPerSample = -2.0 * Math.PI * frequencyOffsetHz / inputSampleRateHz;
 
             Parallel.For(0, outCount, outIdx =>
             {
                 int centerSampleIdx = outIdx * decimationFactor;
-                float accR = 0f;
-                float accI = 0f;
 
                 int startTap = 0;
                 int endTap = tapLen - 1;
@@ -209,31 +224,20 @@ namespace RadioSignal.Dsp
                 if (centerSampleIdx - halfTaps + endTap >= inputLen)
                     endTap = inputLen - 1 - (centerSampleIdx - halfTaps);
 
+                int count = endTap - startTap + 1;
+                var window = new ReadOnlySpan<ComplexF>(inputArray, centerSampleIdx - halfTaps + startTap, count);
+
                 if (!hasFreqShift)
                 {
-                    for (int k = startTap; k <= endTap; k++)
-                    {
-                        int inIdx = centerSampleIdx - halfTaps + k;
-                        float h = taps[k];
-                        var s = inputArray[inIdx];
-                        accR += s.Real * h;
-                        accI += s.Imag * h;
-                    }
-                    outputArray[outIdx] = new ComplexF(accR, accI);
+                    outputArray[outIdx] = SimdKernels.DotRealTaps(window, tapPairs.AsSpan(2 * startTap, 2 * count));
                 }
                 else
                 {
-                    for (int k = startTap; k <= endTap; k++)
-                    {
-                        int inIdx = centerSampleIdx - halfTaps + k;
-                        var s = inputArray[inIdx];
-                        var h = cTaps[k];
-                        accR += s.Real * h.Real - s.Imag * h.Imag;
-                        accI += s.Real * h.Imag + s.Imag * h.Real;
-                    }
+                    var flatTaps = MemoryMarshal.Cast<ComplexF, float>(cTaps.AsSpan(startTap, count));
+                    var acc = SimdKernels.DotComplexTaps(window, flatTaps, cTapsSwapped.AsSpan(2 * startTap, 2 * count));
                     float outPhase = (float)(omegaPerSample * centerSampleIdx);
                     var (outSin, outCos) = MathF.SinCos(outPhase);
-                    outputArray[outIdx] = new ComplexF(accR * outCos - accI * outSin, accR * outSin + accI * outCos);
+                    outputArray[outIdx] = new ComplexF(acc.Real * outCos - acc.Imag * outSin, acc.Real * outSin + acc.Imag * outCos);
                 }
             });
 

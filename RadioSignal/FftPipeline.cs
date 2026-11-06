@@ -77,8 +77,8 @@ namespace RadioSignal
 
             // 4. Apply the PERSISTENT offset to every data point's magnitude.
             // This ensures the noise floor and all other signals move relative to the absolute strongest peak recorded.
-            foreach (var dataPoint in FftDataPoints)
-                dataPoint.y += _chartReferenceOffsetDb;
+            for (int i = 0; i < FftDataPoints.Length; i++)
+                FftDataPoints[i].y += _chartReferenceOffsetDb;
 
             return this;
         }
@@ -100,8 +100,8 @@ namespace RadioSignal
             }
 
             // Apply the calculated offset to the current frame. This offset is NOT stored.
-            foreach (var dataPoint in FftDataPoints)
-                dataPoint.y += requiredOffset;
+            for (int i = 0; i < FftDataPoints.Length; i++)
+                FftDataPoints[i].y += requiredOffset;
 
             return this;
         }

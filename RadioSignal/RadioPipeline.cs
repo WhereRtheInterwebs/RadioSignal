@@ -4,13 +4,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Numerics;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using nethackrf;
 using RadioSignal.Capture;
+using RadioSignal.Hardware;
 using RadioSignal.Dsp;
 using RadioSignal.Models;
 using RadioSignal.Transmit;
@@ -115,23 +114,42 @@ namespace RadioSignal
         }
 
         bool _AMPEnable;
+
+        /// <summary>
+        /// RF front-end amplifier. Turning it off always applies to the radio at once. Turning it on only applies to
+        /// a stream that is already running (a live toggle): an idle radio keeps the amplifier off, and each stream
+        /// sets it explicitly when it starts from its own enableAmp argument (HackRfDevice.StartRx / StartSweepRx /
+        /// StartTx), so a stale "on" can never carry into the next RX or TX session.
+        /// </summary>
         public bool AMPEnable
         {
             get => _AMPEnable;
             set
             {
-                _AMPEnable = value;
-                if (device != null)
+                var dev = device;
+                if (dev == null)
                 {
-                    try { device.AMPEnable = _AMPEnable; }
-                    catch (Exception ex) { DisconnectHardware($"Amp enable update error: {ex.Message}"); }
+                    _AMPEnable = value;
+                    return;
                 }
+                if (value && !dev.IsStreaming)
+                {
+                    // Idle: leave the hardware off; the next stream start applies its own setting
+                    _AMPEnable = false;
+                    return;
+                }
+                try
+                {
+                    dev.AMPEnable = value;
+                    _AMPEnable = value;
+                }
+                catch (Exception ex) { DisconnectHardware($"Amp enable update error: {ex.Message}"); }
             }
         }
         #endregion
 
         private readonly SemaphoreSlim TxRxLock = new(1);
-        private NetHackrf? device;
+        private HackRfDevice? device;
 
         public event Action<string>? HardwareDisconnected;
         public event Action<string>? HardwareConnected;
@@ -169,16 +187,15 @@ namespace RadioSignal
                 if (device != null)
                     return true;
 
-                var devices = NetHackrf.HackrfDeviceList();
-                if (devices == null || devices.Length == 0)
+                // Opening turns the RF amplifier and antenna port power off (HackRfDevice.EnterSafeState)
+                device = HackRfDevice.OpenFirst();
+                if (device == null)
                 {
                     HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
                     return false;
                 }
-
-                device = devices[0].OpenDevice();
-                try { device.AMPEnable = false; } catch { }
                 _AMPEnable = false;
+                Console.WriteLine($"[RadioPipeline] Opened {device} (USB API 0x{device.UsbApiVersion:X4}, libhackrf {HackRfDevice.LibraryRelease})");
                 CenterFrequencyMHz = _centerFrequencyMHz;
                 TXVGAGainDb = _TXVGAGainDb;
                 LNAGainDb = _LNAGainDb;
@@ -468,8 +485,8 @@ namespace RadioSignal
         }
 
         /// <summary>
-        /// HackRF receive ring-buffer overruns during the current stream. Each one discarded the samples that were
-        /// queued in the ring (up to ~640 ms at 8 MSPS) because frames were not read fast enough.
+        /// HackRF receive overruns during the current stream: USB transfers (256 KB, ~16 ms at 8 MSPS) dropped
+        /// because the receive ring was full (frames were not read fast enough). Samples already queued are kept.
         /// </summary>
         public long LiveSampleOverruns => Interlocked.Read(ref _liveOverruns);
 
@@ -626,15 +643,9 @@ namespace RadioSignal
                 return null;
 
             await WaitFinishStreaming();
-            try { dev.AMPEnable = enableAmp; } catch { }
+            // StartRx sets the amplifier to exactly enableAmp as the stream starts
+            var stream = dev.StartRx(enableAmp);
             _AMPEnable = enableAmp;
-
-            var stream = dev.StartRX();
-
-            if (enableAmp)
-            {
-                try { dev.AMPEnable = true; } catch { }
-            }
             return new HackRfRxSource(stream);
         }
 
@@ -681,6 +692,8 @@ namespace RadioSignal
         {
             try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
             long sequence = 0;
+            long unloggedOverruns = 0;
+            var overrunLogClock = Stopwatch.StartNew();
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -690,7 +703,14 @@ namespace RadioSignal
                     if (overruns > 0)
                     {
                         Interlocked.Add(ref _liveOverruns, overruns);
-                        Console.WriteLine("[RadioPipeline] HackRF RX ring overrun: queued samples were discarded");
+                        unloggedOverruns += overruns;
+                    }
+                    // At most one log line a second: a reader that cannot keep up drops transfers every frame
+                    if (unloggedOverruns > 0 && overrunLogClock.ElapsedMilliseconds >= 1000)
+                    {
+                        Console.WriteLine($"[RadioPipeline] HackRF RX overrun: {unloggedOverruns} USB transfer(s) of 256 KB dropped in the last {overrunLogClock.Elapsed.TotalSeconds:F1} s (reader fell behind)");
+                        unloggedOverruns = 0;
+                        overrunLogClock.Restart();
                     }
 
                     // A fresh buffer per frame: frames own their samples, so nothing downstream ever sees them change
@@ -832,68 +852,27 @@ namespace RadioSignal
         }
 
         /// <summary>
-        /// Wraps NetHackrf's RX stream. Its USB callback copies into a 10 MB ring; when the ring fills, write catches
-        /// up with read and everything queued is lost. The library only exposes a sticky OverrunError flag with a
-        /// private setter, so the flag is cleared by reflection to count each overrun (falling back to reporting the
-        /// first one if a different NetHackrf build lacks the members).
+        /// Adapts <see cref="HackRfRxStream"/> to the live reader. The stream drops a whole USB transfer (256 KB,
+        /// ~16 ms at 8 MSPS) when its ring is full and counts each one, so overruns are exact and cheap to read.
         /// </summary>
         private sealed class HackRfRxSource : ILiveRxSource
         {
-            private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-            private static readonly MethodInfo? OverrunSetter = typeof(HackRFStream).GetProperty("OverrunError")?.GetSetMethod(nonPublic: true);
-            private static readonly FieldInfo? ReadPosField = typeof(HackRFStream).GetField("read_pos", Private);
-            private static readonly FieldInfo? WritePosField = typeof(HackRFStream).GetField("write_pos", Private);
-            private static readonly FieldInfo? RingField = typeof(HackRFStream).GetField("stream_buffer", Private);
+            private readonly HackRfRxStream _stream;
+            private long _reportedDrops;
 
-            private readonly HackRFStream _stream;
-            private bool _canResetOverrun = OverrunSetter != null;
-            private bool _stickyOverrunReported;
+            public HackRfRxSource(HackRfRxStream stream) => _stream = stream;
 
-            public HackRfRxSource(HackRFStream stream) => _stream = stream;
-
-            // NetHackrf's Read blocks until all `count` bytes are copied, then always returns 0
-            public void Read(byte[] buffer) => _stream.Read(buffer, 0, buffer.Length);
+            public void Read(byte[] buffer) => _stream.Read(buffer);
 
             public int TakeOverruns()
             {
-                if (!_stream.OverrunError)
-                    return 0;
-                if (_canResetOverrun)
-                {
-                    try
-                    {
-                        OverrunSetter!.Invoke(_stream, new object[] { false });
-                        return 1;
-                    }
-                    catch
-                    {
-                        _canResetOverrun = false;
-                    }
-                }
-                if (_stickyOverrunReported)
-                    return 0;
-                _stickyOverrunReported = true;
-                return 1;
+                long drops = _stream.DroppedTransfers;
+                int fresh = (int)Math.Min(int.MaxValue, drops - _reportedDrops);
+                _reportedDrops = drops;
+                return fresh;
             }
 
-            public double RingFill
-            {
-                get
-                {
-                    try
-                    {
-                        if (ReadPosField == null || WritePosField == null || RingField?.GetValue(_stream) is not byte[] ring || ring.Length == 0)
-                            return double.NaN;
-                        int used = (int)WritePosField.GetValue(_stream)! - (int)ReadPosField.GetValue(_stream)!;
-                        if (used < 0) used += ring.Length;
-                        return (double)used / ring.Length;
-                    }
-                    catch
-                    {
-                        return double.NaN;
-                    }
-                }
-            }
+            public double RingFill => _stream.RingFill;
 
             public void Dispose() => _stream.Dispose();
         }
@@ -1022,7 +1001,7 @@ namespace RadioSignal
 
                 if (device != null)
                 {
-                    HackRFStream? rxStream = null;
+                    HackRfRxStream? rxStream = null;
                     try
                     {
                         await WaitFinishStreaming();
@@ -1030,17 +1009,17 @@ namespace RadioSignal
                         device.FilterBandwidthMHz = 15.0;
                         device.LNAGainDb = _LNAGainDb;
                         device.VGAGainDb = _VGAGainDb;
-                        try { device.AMPEnable = enableAmp; } catch { }
+
+                        // One block (8192 samples) per tuning, interleaved style, as hackrf_sweep does
+                        var sweep = new HackRfSweepConfig(
+                            new[] { (assembler.StartMHz, assembler.StopMHz) },
+                            BytesPerTuning: SweepSpectrumAssembler.BytesPerBlock,
+                            StepMHz: SweepSpectrumAssembler.TuneStepMHz,
+                            OffsetMHz: SweepSpectrumAssembler.TuneOffsetMHz,
+                            Interleaved: true);
+                        // StartSweepRx sets the amplifier to exactly enableAmp as the sweep starts
+                        rxStream = device.StartSweepRx(sweep, enableAmp);
                         _AMPEnable = enableAmp;
-
-                        device.sweepInfo.ResetRanges();
-                        device.sweepInfo.rangesMHz.Add(Tuple.Create((double)assembler.StartMHz, (double)assembler.StopMHz));
-                        device.sweepInfo.stepMHz = SweepSpectrumAssembler.TuneStepMHz;
-                        device.sweepInfo.offsetMHz = SweepSpectrumAssembler.TuneOffsetMHz;
-                        device.sweepInfo.interpolating = true;
-                        device.sweepInfo.StepSamples = SweepSpectrumAssembler.SamplesPerBlock;
-
-                        rxStream = device.StartSweepRX();
                     }
                     catch (Exception ex)
                     {
@@ -1061,7 +1040,7 @@ namespace RadioSignal
                                 {
                                     try
                                     {
-                                        rxStream.Read(buffer, 0, buffer.Length);
+                                        rxStream.Read(buffer);
                                         assembler.ProcessBuffer(buffer, DateTime.UtcNow);
                                         return true;
                                     }
@@ -1534,7 +1513,9 @@ namespace RadioSignal
                     if (Math.Abs(CenterFrequencyMHz - targetFreq) > 0.0005) CenterFrequencyMHz = targetFreq;
                     if (Math.Abs(SampleRateMHz - TxSampleRateMHz) > 1e-9) SampleRateMHz = TxSampleRateMHz;
                     if (Math.Abs(FilterBandwidthMHz - 1.75) > 1e-9) FilterBandwidthMHz = 1.75;
-                    if (AMPEnable != enableAmp) AMPEnable = enableAmp;
+                    // The amplifier stays off until the transmission actually starts: HackRfTxStream applies
+                    // sessionInfo.EnableAmp at that moment (first write, after the ring is primed)
+                    AMPEnable = false;
                 }
 
                 // Pre-generate all signal step buffers BEFORE starting TX stream.
@@ -1915,17 +1896,16 @@ namespace RadioSignal
 
                 SampleRateMHz = 8;
                 FilterBandwidthMHz = 1.75;
-                AMPEnable = false;
+                _AMPEnable = false;
 
-                using var rxStream = device!.StartRX();
+                using var rxStream = device!.StartRx(enableAmp: false);
                 byte[] buffer = new byte[500_000 * 2];
 
                 while (!Console.KeyAvailable)
                 {
-                    int bytesRead = rxStream.Read(buffer, 0, buffer.Length);
-                    if (bytesRead <= 0) { Thread.Sleep(50); continue; }
+                    rxStream.Read(buffer); // blocks until the buffer is full
 
-                    var frame = FrameProcessor.ProcessFrame(buffer.AsSpan(0, bytesRead), DsoSettings, "Console RX");
+                    var frame = FrameProcessor.ProcessFrame(buffer, DsoSettings, "Console RX");
                     foreach (var pkt in frame.Analysis.DecodedPackets)
                     {
                         Console.ForegroundColor = ConsoleColor.Green;
@@ -1966,10 +1946,11 @@ namespace RadioSignal
                 long bufferSize = buffer_size * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
-                HackRFStream? rxStream = null;
+                HackRfRxStream? rxStream = null;
                 try
                 {
-                    rxStream = device!.StartRX();
+                    rxStream = device!.StartRx(enableAmp: false);
+                    _AMPEnable = false;
                 }
                 catch (Exception ex)
                 {
@@ -1985,7 +1966,9 @@ namespace RadioSignal
                             bool readSuccess = false;
                             try
                             {
-                                await rxStream.ReadAsync(RawBuffer, 0, RawBuffer.Length, cancellationToken);
+                                var stream = rxStream;
+                                var target = RawBuffer;
+                                await Task.Run(() => stream.Read(target), cancellationToken);
                                 readSuccess = true;
                             }
                             catch (OperationCanceledException)

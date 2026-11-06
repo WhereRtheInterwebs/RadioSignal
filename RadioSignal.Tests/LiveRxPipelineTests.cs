@@ -225,7 +225,8 @@ public class LiveRxPipelineTests
             CaptureDecodedPacketRawWindow = false,
             AccumulateBurst = true,
             AutoFreezeOnPulse = true,
-            UnknownCaptureWindowMs = 1200.0
+            UnknownCaptureWindowMs = 1200.0,
+            AutoDecimation = false
         };
 
         var clone = original.Clone();
@@ -236,6 +237,30 @@ public class LiveRxPipelineTests
 
         clone.DecimationFactor = 4;
         Assert.Equal(25, original.DecimationFactor);
+    }
+
+    [Theory]
+    [InlineData(8.0, 16)]   // unchanged from the old fixed default at the usual rate
+    [InlineData(20.0, 40)]
+    [InlineData(10.0, 20)]
+    [InlineData(2.0, 4)]
+    [InlineData(0.25, 1)]
+    public void AutoDecimation_HoldsAbout500kSps(double sampleRateMHz, int expected)
+    {
+        Assert.Equal(expected, DsoSettings.AutoDecimationFor(sampleRateMHz));
+
+        var settings = new DsoSettings { SampleRateMHz = sampleRateMHz, DecimationFactor = 7 };
+        Assert.True(settings.AutoDecimation);
+        settings.ApplyAutoDecimation();
+        Assert.Equal(expected, settings.DecimationFactor);
+    }
+
+    [Fact]
+    public void AutoDecimation_Off_KeepsManualFactor()
+    {
+        var settings = new DsoSettings { SampleRateMHz = 20.0, DecimationFactor = 16, AutoDecimation = false };
+        settings.ApplyAutoDecimation();
+        Assert.Equal(16, settings.DecimationFactor);
     }
 
     [Fact]

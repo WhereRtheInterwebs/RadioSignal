@@ -217,7 +217,12 @@
                     </div>
 
                     <div class="dso-col-cell">
-                        <span class="dso-cell-label" title="Decimation downsampling factor M">Decimate (M)</span>
+                        <div class="dso-cell-label dso-header-toggle" @onclick="ToggleAutoDecimation" title="Decimation downsampling factor M. AUTO picks M from the sample rate to keep ~@(DsoSettings.AutoDecimatedRateKHz) kSPS after the decimator (M = 16 at 8 MSPS, 40 at 20 MSPS), which keeps live DSP within real time. Typing a value switches to MAN; click the badge to return to AUTO.">
+                            <span class="dso-header-badge @(radio.DsoSettings.AutoDecimation ? "active-cyan" : "")">
+                                @(radio.DsoSettings.AutoDecimation ? "AUTO" : "MAN")
+                            </span>
+                            <span class="@(radio.DsoSettings.AutoDecimation ? "text-cyan-active" : "")">Decimate (M)</span>
+                        </div>
                         <div class="dso-input-box">
                             <InputNumber @bind-Value="DecimationInput" @bind-Value:after="HandleDspParamChange" min="@MinDecimation" max="@MaxDecimation" step="1" class="dso-bare-input" />
                         </div>
@@ -970,6 +975,8 @@
         {
             SampRate = Math.Clamp(value, MinSampleRateMSPS, MaxSampleRateMSPS);
             radio.DsoSettings.SampleRateMHz = SampRate;
+            // Show the factor the next stream will use (a manual factor is kept)
+            radio.DsoSettings.ApplyAutoDecimation();
             ClampParameters();
             if (SampRateChanged.HasDelegate) _ = SampRateChanged.InvokeAsync(SampRate);
         }
@@ -1041,7 +1048,20 @@
     private int DecimationInput
     {
         get => radio.DsoSettings.DecimationFactor;
-        set => radio.DsoSettings.DecimationFactor = Math.Clamp(value, MinDecimation, MaxDecimation);
+        set
+        {
+            // A hand-entered factor overrides the automatic choice until AUTO is clicked again
+            radio.DsoSettings.AutoDecimation = false;
+            radio.DsoSettings.DecimationFactor = Math.Clamp(value, MinDecimation, MaxDecimation);
+        }
+    }
+
+    private async Task ToggleAutoDecimation()
+    {
+        radio.DsoSettings.AutoDecimation = !radio.DsoSettings.AutoDecimation;
+        if (radio.DsoSettings.AutoDecimation)
+            radio.DsoSettings.DecimationFactor = Math.Clamp(DsoSettings.AutoDecimationFor(ActiveSampleRate), MinDecimation, MaxDecimation);
+        await HandleDspParamChange();
     }
 
     private double ManualTriggerInput
