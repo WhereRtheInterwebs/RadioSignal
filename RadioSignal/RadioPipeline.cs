@@ -29,9 +29,11 @@ namespace RadioSignal
             {
                 _centerFrequencyMHz = value;
                 DsoSettings.CenterFrequencyMHz = value;
-                if (device != null)
+                var dev = device;
+                if (dev != null)
                 {
-                    try { device.CarrierFrequencyMHz = _centerFrequencyMHz; }
+                    try { dev.CarrierFrequencyMHz = _centerFrequencyMHz; }
+                    catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
                     catch (Exception ex) { DisconnectHardware($"Frequency update error: {ex.Message}"); }
                 }
             }
@@ -45,9 +47,11 @@ namespace RadioSignal
             {
                 _sampleRateMHz = value;
                 DsoSettings.SampleRateMHz = value;
-                if (device != null)
+                var dev = device;
+                if (dev != null)
                 {
-                    try { device.SampleFrequencyMHz = _sampleRateMHz; }
+                    try { dev.SampleFrequencyMHz = _sampleRateMHz; }
+                    catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
                     catch (Exception ex) { DisconnectHardware($"Sample rate update error: {ex.Message}"); }
                 }
             }
@@ -60,9 +64,11 @@ namespace RadioSignal
             set
             {
                 _filterBandwidthMHz = value;
-                if (device != null)
+                var dev = device;
+                if (dev != null)
                 {
-                    try { device.FilterBandwidthMHz = _filterBandwidthMHz; }
+                    try { dev.FilterBandwidthMHz = _filterBandwidthMHz; }
+                    catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
                     catch (Exception ex) { DisconnectHardware($"Bandwidth update error: {ex.Message}"); }
                 }
             }
@@ -75,9 +81,11 @@ namespace RadioSignal
             set
             {
                 _TXVGAGainDb = value;
-                if (device != null)
+                var dev = device;
+                if (dev != null)
                 {
-                    try { device.TXVGAGainDb = _TXVGAGainDb; }
+                    try { dev.TXVGAGainDb = _TXVGAGainDb; }
+                    catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
                     catch (Exception ex) { DisconnectHardware($"TX VGA update error: {ex.Message}"); }
                 }
             }
@@ -90,9 +98,11 @@ namespace RadioSignal
             set
             {
                 _LNAGainDb = value;
-                if (device != null)
+                var dev = device;
+                if (dev != null)
                 {
-                    try { device.LNAGainDb = _LNAGainDb; }
+                    try { dev.LNAGainDb = _LNAGainDb; }
+                    catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
                     catch (Exception ex) { DisconnectHardware($"LNA gain update error: {ex.Message}"); }
                 }
             }
@@ -105,9 +115,11 @@ namespace RadioSignal
             set
             {
                 _VGAGainDb = value;
-                if (device != null)
+                var dev = device;
+                if (dev != null)
                 {
-                    try { device.VGAGainDb = _VGAGainDb; }
+                    try { dev.VGAGainDb = _VGAGainDb; }
+                    catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
                     catch (Exception ex) { DisconnectHardware($"VGA gain update error: {ex.Message}"); }
                 }
             }
@@ -149,7 +161,14 @@ namespace RadioSignal
         #endregion
 
         private readonly SemaphoreSlim TxRxLock = new(1);
-        private HackRfDevice? device;
+
+        /// <summary>The connected radio, or a clear error if another thread disconnected it since the caller checked.</summary>
+        private HackRfDevice RequireDevice() =>
+            device ?? throw new InvalidOperationException("The HackRF was disconnected.");
+
+        // Volatile: other threads (the live reader, sweep, UI setters) read it while DisconnectHardware clears it.
+        // Read it once into a local before using it; HackRfDevice itself serializes the native calls.
+        private volatile HackRfDevice? device;
 
         public event Action<string>? HardwareDisconnected;
         public event Action<string>? HardwareConnected;
@@ -188,14 +207,15 @@ namespace RadioSignal
                     return true;
 
                 // Opening turns the RF amplifier and antenna port power off (HackRfDevice.EnterSafeState)
-                device = HackRfDevice.OpenFirst();
-                if (device == null)
+                var opened = HackRfDevice.OpenFirst();
+                if (opened == null)
                 {
                     HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
                     return false;
                 }
+                device = opened;
                 _AMPEnable = false;
-                Console.WriteLine($"[RadioPipeline] Opened {device} (USB API 0x{device.UsbApiVersion:X4}, libhackrf {HackRfDevice.LibraryRelease})");
+                Console.WriteLine($"[RadioPipeline] Opened {opened} (USB API 0x{opened.UsbApiVersion:X4}, libhackrf {HackRfDevice.LibraryRelease})");
                 CenterFrequencyMHz = _centerFrequencyMHz;
                 TXVGAGainDb = _TXVGAGainDb;
                 LNAGainDb = _LNAGainDb;
@@ -220,24 +240,19 @@ namespace RadioSignal
         /// </summary>
         public void DisconnectHardware(string reason = "Hardware glitch detected")
         {
-            if (device != null)
+            // Several threads can get here at once (a stalled reader, a failed setting, the UI). Take the device
+            // atomically so exactly one of them disposes it and the others see null from then on.
+            var dev = Interlocked.Exchange(ref device, null);
+            if (dev != null)
             {
                 try
                 {
-                    device.Dispose();
+                    dev.Dispose();
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine($"[RadioPipeline] Exception while disposing HackRF: {ex.Message}");
                 }
-                finally
-                {
-                    device = null;
-                }
-            }
-            else
-            {
-                device = null;
             }
 
             HardwareStatusMessage = $"HackRF disconnected ({reason}) — Simulation / Replay Mode active";
@@ -627,9 +642,10 @@ namespace RadioSignal
 
                 // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
                 // after RX streaming stops to protect the amplifier and prevent thermal burnout.
-                if (device != null)
+                var hw = device;
+                if (hw != null)
                 {
-                    try { device.AMPEnable = false; } catch { }
+                    try { hw.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
                 if (lockTaken) TxRxLock.Release();
@@ -999,16 +1015,17 @@ namespace RadioSignal
                 await TxRxLock.WaitAsync(cancellationToken);
                 lockTaken = true;
 
-                if (device != null)
+                var hw = device;
+                if (hw != null)
                 {
                     HackRfRxStream? rxStream = null;
                     try
                     {
                         await WaitFinishStreaming();
-                        device.SampleFrequencyMHz = SweepSpectrumAssembler.SweepSampleRateMHz;
-                        device.FilterBandwidthMHz = 15.0;
-                        device.LNAGainDb = _LNAGainDb;
-                        device.VGAGainDb = _VGAGainDb;
+                        hw.SampleFrequencyMHz = SweepSpectrumAssembler.SweepSampleRateMHz;
+                        hw.FilterBandwidthMHz = 15.0;
+                        hw.LNAGainDb = _LNAGainDb;
+                        hw.VGAGainDb = _VGAGainDb;
 
                         // One block (8192 samples) per tuning, interleaved style, as hackrf_sweep does
                         var sweep = new HackRfSweepConfig(
@@ -1018,7 +1035,7 @@ namespace RadioSignal
                             OffsetMHz: SweepSpectrumAssembler.TuneOffsetMHz,
                             Interleaved: true);
                         // StartSweepRx sets the amplifier to exactly enableAmp as the sweep starts
-                        rxStream = device.StartSweepRx(sweep, enableAmp);
+                        rxStream = hw.StartSweepRx(sweep, enableAmp);
                         _AMPEnable = enableAmp;
                     }
                     catch (Exception ex)
@@ -1144,13 +1161,14 @@ namespace RadioSignal
             {
                 // CRITICAL HARDWARE SAFETY: Always disable the RF amplifier when the sweep stops,
                 // and put the radio back on the normal RX tuning so live streaming resumes cleanly.
-                if (device != null)
+                var hw = device;
+                if (hw != null)
                 {
-                    try { device.AMPEnable = false; } catch { }
+                    try { hw.AMPEnable = false; } catch { }
                     try
                     {
-                        device.SampleFrequencyMHz = _sampleRateMHz;
-                        device.CarrierFrequencyMHz = _centerFrequencyMHz;
+                        hw.SampleFrequencyMHz = _sampleRateMHz;
+                        hw.CarrierFrequencyMHz = _centerFrequencyMHz;
                     }
                     catch { }
                 }
@@ -1430,8 +1448,8 @@ namespace RadioSignal
 
         private ITxSink CreateTxSink(TxOutputMode mode) => mode switch
         {
-            TxOutputMode.HackRf => new HackRfTxSink(device!, f => CenterFrequencyMHz = f),
-            TxOutputMode.HackRfWithFileTap => new TeeTxSink(new HackRfTxSink(device!, f => CenterFrequencyMHz = f), TxCaptureDirectory, TxSampleRateMHz),
+            TxOutputMode.HackRf => new HackRfTxSink(RequireDevice(), f => CenterFrequencyMHz = f),
+            TxOutputMode.HackRfWithFileTap => new TeeTxSink(new HackRfTxSink(RequireDevice(), f => CenterFrequencyMHz = f), TxCaptureDirectory, TxSampleRateMHz),
             _ => new LoopbackTxSink(TxLoopback, TxLoopbackOffsetKHz, TxLoopbackNoiseStdDev,
                 recordToFile: mode == TxOutputMode.LoopbackWithFileTap, recordDirectory: TxCaptureDirectory)
         };
@@ -1805,20 +1823,22 @@ namespace RadioSignal
                 if (usesHardware)
                 {
                     // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier after transmission
-                    if (device != null && enableAmp)
+                    var hw = device;
+                    if (hw != null && enableAmp)
                     {
                         try
                         {
                             Thread.Sleep(20);
-                            device.AMPEnable = false;
+                            hw.AMPEnable = false;
                         }
                         catch { }
                     }
                     _AMPEnable = false;
 
-                    if (device != null)
+                    hw = device;
+                    if (hw != null)
                     {
-                        try { device.AMPEnable = false; } catch { }
+                        try { hw.AMPEnable = false; } catch { }
                     }
 
                     // TX forces 8 MSPS / 1.75 MHz; hand the shared pipeline back the way RX left it
@@ -1898,7 +1918,7 @@ namespace RadioSignal
                 FilterBandwidthMHz = 1.75;
                 _AMPEnable = false;
 
-                using var rxStream = device!.StartRx(enableAmp: false);
+                using var rxStream = RequireDevice().StartRx(enableAmp: false);
                 byte[] buffer = new byte[500_000 * 2];
 
                 while (!Console.KeyAvailable)
@@ -1922,9 +1942,10 @@ namespace RadioSignal
             {
                 // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
                 // after RX streaming stops to protect the amplifier and prevent thermal burnout.
-                if (device != null)
+                var hw = device;
+                if (hw != null)
                 {
-                    try { device.AMPEnable = false; } catch { }
+                    try { hw.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
                 TxRxLock.Release();
@@ -1949,7 +1970,7 @@ namespace RadioSignal
                 HackRfRxStream? rxStream = null;
                 try
                 {
-                    rxStream = device!.StartRx(enableAmp: false);
+                    rxStream = RequireDevice().StartRx(enableAmp: false);
                     _AMPEnable = false;
                 }
                 catch (Exception ex)
@@ -1996,9 +2017,10 @@ namespace RadioSignal
             {
                 // CRITICAL HARDWARE SAFETY: Always disable front-end RF amplifier immediately
                 // after RX streaming stops to protect the amplifier and prevent thermal burnout.
-                if (device != null)
+                var hw = device;
+                if (hw != null)
                 {
-                    try { device.AMPEnable = false; } catch { }
+                    try { hw.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
                 if (lockTaken) TxRxLock.Release();
@@ -2057,7 +2079,7 @@ namespace RadioSignal
             try
             {
                 using var cts = new CancellationTokenSource(1500);
-                while (device != null && device.IsStreaming)
+                while (device is { } dev && dev.IsStreaming)
                 {
                     await Task.Delay(25, cts.Token);
                 }
@@ -2077,13 +2099,9 @@ namespace RadioSignal
             }
             try
             {
-                device?.Dispose();
+                Interlocked.Exchange(ref device, null)?.Dispose();
             }
             catch { }
-            finally
-            {
-                device = null;
-            }
         }
     }
 }

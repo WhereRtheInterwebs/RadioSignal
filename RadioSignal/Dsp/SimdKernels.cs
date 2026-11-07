@@ -44,6 +44,10 @@ namespace RadioSignal.Dsp
             return sum;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ThrowTapsTooShort() =>
+            throw new ArgumentException("The tap span must be at least as long as the interleaved sample span.");
+
         /// <summary>
         /// Real-tap FIR dot product: Σ s[k]·h[k] for complex s and real h. <paramref name="tapsPairs"/> holds each tap
         /// twice (h0, h0, h1, h1, ...) so it lines up with the interleaved samples.
@@ -53,8 +57,11 @@ namespace RadioSignal.Dsp
         {
             var s = MemoryMarshal.Cast<ComplexF, float>(samples);
             ref float ps = ref MemoryMarshal.GetReference(s);
-            ref float ph = ref MemoryMarshal.GetReference(tapsPairs);
             int n = s.Length;
+            // The loops below read the taps with unchecked offsets up to n, so a short tap span would read past it
+            if (tapsPairs.Length < n)
+                ThrowTapsTooShort();
+            ref float ph = ref MemoryMarshal.GetReference(tapsPairs);
             int i = 0;
             float accR = 0f, accI = 0f;
             if (Vector256.IsHardwareAccelerated && n >= 8)
@@ -93,9 +100,11 @@ namespace RadioSignal.Dsp
         {
             var s = MemoryMarshal.Cast<ComplexF, float>(samples);
             ref float ps = ref MemoryMarshal.GetReference(s);
+            int n = s.Length;
+            if (taps.Length < n || tapsSwapped.Length < n)
+                ThrowTapsTooShort();
             ref float ph = ref MemoryMarshal.GetReference(taps);
             ref float phs = ref MemoryMarshal.GetReference(tapsSwapped);
-            int n = s.Length;
             int i = 0;
             float accR = 0f, accI = 0f;
             if (Vector256.IsHardwareAccelerated && n >= 8)

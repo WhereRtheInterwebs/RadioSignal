@@ -320,7 +320,7 @@ namespace RadioSignal.Dsp
                         chartPoints: settings.ChartPointCount);
 
                     analysis = slicerResult.Pulses.Length >= 8
-                        ? _decoder.Analyze(slicerResult.Pulses, isFsk: false)
+                        ? SafeAnalyze(slicerResult.Pulses, isFsk: false)
                         : new BurstAnalysisSummary { TotalPulses = slicerResult.Pulses.Length, EncodingGuess = "Waiting for signal..." };
                 }
                 else
@@ -337,7 +337,7 @@ namespace RadioSignal.Dsp
                         chartPoints: settings.ChartPointCount);
 
                     var ookAnalysis = ookSlicer.Pulses.Length >= 8
-                        ? _decoder.Analyze(ookSlicer.Pulses, isFsk: false)
+                        ? SafeAnalyze(ookSlicer.Pulses, isFsk: false)
                         : new BurstAnalysisSummary { TotalPulses = ookSlicer.Pulses.Length, EncodingGuess = "Waiting for signal..." };
 
                     slicerResult = ookSlicer;
@@ -437,7 +437,7 @@ namespace RadioSignal.Dsp
                 chartPoints: settings.ChartPointCount);
 
             var fskAnalysis = fskSlicer.Pulses.Length >= 8
-                ? _decoder.Analyze(fskSlicer.Pulses, isFsk: true, fskDeviationKHz: fskSlicer.FskDeviationKHz)
+                ? SafeAnalyze(fskSlicer.Pulses, isFsk: true, fskDeviationKHz: fskSlicer.FskDeviationKHz)
                 : new BurstAnalysisSummary { TotalPulses = fskSlicer.Pulses.Length, EncodingGuess = "Waiting for FSK signal..." };
 
             // In Auto mode, if primary Mark/Space polarity produced no decoded packets, check inverted Mark/Space polarity
@@ -457,7 +457,7 @@ namespace RadioSignal.Dsp
 
                 if (invSlicer.Pulses.Length >= 8)
                 {
-                    var invAnalysis = _decoder.Analyze(invSlicer.Pulses, isFsk: true, fskDeviationKHz: invSlicer.FskDeviationKHz);
+                    var invAnalysis = SafeAnalyze(invSlicer.Pulses, isFsk: true, fskDeviationKHz: invSlicer.FskDeviationKHz);
                     if (invAnalysis.DecodedPackets.Count > 0)
                     {
                         return (invSlicer, invAnalysis);
@@ -466,6 +466,28 @@ namespace RadioSignal.Dsp
             }
 
             return (fskSlicer, fskAnalysis);
+        }
+
+        /// <summary>
+        /// Runs the protocol decoder on one frame's pulses. The pulse timings come straight from the air, so a decoder
+        /// bug triggered by a crafted (or just unusual) transmission must only lose that frame: letting the exception
+        /// escape would fault the live reader and disconnect the radio, and re-sending the frame would do it again.
+        /// </summary>
+        private BurstAnalysisSummary SafeAnalyze(ReadOnlySpan<PulseSymbol> pulses, bool isFsk, double fskDeviationKHz = 0.0)
+        {
+            try
+            {
+                return _decoder.Analyze(pulses, isFsk, fskDeviationKHz);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"[DsoFrameProcessor] Decoder failed on a {pulses.Length}-pulse frame: {ex}");
+                return new BurstAnalysisSummary
+                {
+                    TotalPulses = pulses.Length,
+                    EncodingGuess = $"Decoder error: {ex.GetType().Name}"
+                };
+            }
         }
 
         internal static byte[] ExtractPacketRawWindow(

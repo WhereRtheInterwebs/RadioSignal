@@ -1245,10 +1245,9 @@ namespace RadioSignal.Protocols
                             continue;
 
                         string bin = sb.ToString();
-                        ulong val = Convert.ToUInt64(bin, 2);
-                        int hexDigits = (bits + 3) / 4;
+                        ulong val = ParseBinaryValue(bin);
                         string protoName = $"{sig.Name} {bits}bit";
-                        string hexStr = $"0x{val.ToString($"X{hexDigits}")}";
+                        string hexStr = BinaryToHex(bin);
 
                         double avgBitPeriod = sumBitPeriod / bits;
                         double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
@@ -1474,10 +1473,9 @@ namespace RadioSignal.Protocols
                         continue;
 
                     string bin = sb.ToString();
-                    ulong val = Convert.ToUInt64(bin, 2);
-                    int hexDigits = (bits + 3) / 4;
+                    ulong val = ParseBinaryValue(bin);
                     string protoName = $"{sig.Name} {bits}bit";
-                    string hexStr = $"0x{val.ToString($"X{hexDigits}")}";
+                    string hexStr = BinaryToHex(bin);
 
                     double avgBitPeriod = sumBitPeriod / bits;
                     double periodErr = Math.Abs(avgBitPeriod - expectedBitPeriodUs) / expectedBitPeriodUs;
@@ -2710,14 +2708,61 @@ namespace RadioSignal.Protocols
             if (checksum == null || checksum.Algorithm == PacketChecksumAlgorithm.None)
                 return true;
 
-            if (binary.Length < checksum.ChecksumBitOffset + checksum.ChecksumBitLength)
+            // Definitions can come from hand-edited or imported protocols.json, so treat the field layout as untrusted:
+            // a bad offset/length must fail the match, never throw on every received packet.
+            int offset = checksum.ChecksumBitOffset;
+            int length = checksum.ChecksumBitLength;
+            if (offset < 0 || length < 1 || length > 64 || (long)offset + length > binary.Length)
                 return false;
 
             byte expected = ComputeChecksumValue(binary, checksum);
-            string actualSlice = binary.Substring(checksum.ChecksumBitOffset, checksum.ChecksumBitLength);
-            ulong actual = Convert.ToUInt64(actualSlice, 2);
-            ulong mask = (1UL << checksum.ChecksumBitLength) - 1UL;
+            ulong actual = ParseBinaryValue(binary.AsSpan(offset, length));
+            ulong mask = length >= 64 ? ulong.MaxValue : (1UL << length) - 1UL;
             return (expected & mask) == (actual & mask);
+        }
+
+        /// <summary>
+        /// Parses a '0'/'1' string as an unsigned big-endian value. Returns 0 when it is longer than 64 bits (the full
+        /// bits are still carried in <see cref="DecodedPacket.Binary"/> and <see cref="BinaryToHex"/>), so an over-long
+        /// frame received over the air can never throw an OverflowException out of the decoder.
+        /// </summary>
+        internal static ulong ParseBinaryValue(ReadOnlySpan<char> bin)
+        {
+            if (bin.Length == 0 || bin.Length > 64)
+                return 0UL;
+
+            ulong v = 0;
+            foreach (char c in bin)
+                v = (v << 1) | (c == '1' ? 1UL : 0UL);
+            return v;
+        }
+
+        /// <summary>
+        /// Formats a '0'/'1' string of any length as "0x" + hex, right-aligned exactly like
+        /// <c>value.ToString("X" + (bits + 3) / 4)</c> does for 64 bits or fewer.
+        /// </summary>
+        internal static string BinaryToHex(string bin)
+        {
+            int digits = (bin.Length + 3) / 4;
+            if (digits == 0)
+                return "0x0";
+
+            const string hex = "0123456789ABCDEF";
+            int pad = digits * 4 - bin.Length;
+            var chars = new char[digits + 2];
+            chars[0] = '0';
+            chars[1] = 'x';
+            for (int d = 0; d < digits; d++)
+            {
+                int nibble = 0;
+                for (int k = 0; k < 4; k++)
+                {
+                    int idx = d * 4 + k - pad;
+                    nibble = (nibble << 1) | (idx >= 0 && bin[idx] == '1' ? 1 : 0);
+                }
+                chars[d + 2] = hex[nibble];
+            }
+            return new string(chars);
         }
 
         /// <summary>
@@ -2808,9 +2853,8 @@ namespace RadioSignal.Protocols
                     continue;
                 }
 
-                ulong rawVal = b <= 64 ? Convert.ToUInt64(bin, 2) : 0UL;
-                int hexDigits = (b + 3) / 4;
-                string hexStr = $"0x{rawVal.ToString($"X{hexDigits}")}";
+                ulong rawVal = ParseBinaryValue(bin);
+                string hexStr = BinaryToHex(bin);
                 double avgShort = countShort > 0 ? sumShort / countShort : sig.TeShortUs;
                 double avgLong = countLong > 0 ? sumLong / countLong : sig.TeLongUs;
 
@@ -3066,9 +3110,8 @@ namespace RadioSignal.Protocols
                         FlushPending();
 
                         int endIdx = hasStop ? stopIdx : k + b * 2 - 1;
-                        ulong rawVal = b <= 64 ? Convert.ToUInt64(bin, 2) : 0UL;
-                        int hexDigits = (b + 3) / 4;
-                        string hexStr = $"0x{rawVal.ToString($"X{hexDigits}")}";
+                        ulong rawVal = ParseBinaryValue(bin);
+                        string hexStr = BinaryToHex(bin);
                         double avgShort = countShort > 0 ? sumShort / countShort : sig.TeShortUs;
                         double avgLong = countLong > 0 ? sumLong / countLong : sig.TeLongUs;
 
