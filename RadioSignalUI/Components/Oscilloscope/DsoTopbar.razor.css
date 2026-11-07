@@ -49,3 +49,36 @@
         gap: 0.45rem;
     }
 }
+
+/* Fixed-width live readouts: numbers change many times a second, so each value keeps a constant box
+   (tabular digits) and the strip never reflows or jumps */
+.dso-telemetry-strip > span {
+    white-space: nowrap;
+}
+
+.dso-telemetry-strip strong.dso-tm {
+    display: inline-block;
+    min-width: var(--w, auto);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.dso-badge-source {
+    gap: 0.4rem;
+    white-space: nowrap;
+}
+
+.dso-badge-source-label {
+    display: inline-block;
+    max-width: 22ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dso-badge-source-count {
+    display: inline-block;
+    min-width: 7ch;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+}

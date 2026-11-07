@@ -4,6 +4,18 @@
     const instances = new Map();
     const activeHorizontalSplitters = {};
 
+    // Sideways-scrolling lists (class dso-hscroll-wheel): a plain vertical mouse wheel scrolls them horizontally
+    window.addEventListener('wheel', (e) => {
+        if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        const el = e.target && e.target.closest ? e.target.closest('.dso-hscroll-wheel') : null;
+        if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const max = el.scrollWidth - el.clientWidth;
+        if ((delta < 0 && el.scrollLeft <= 0) || (delta > 0 && el.scrollLeft >= max - 1)) return;
+        e.preventDefault();
+        el.scrollLeft = Math.max(0, Math.min(max, el.scrollLeft + delta));
+    }, { passive: false });
+
     function formatNumber(val, decimals = 3) {
         if (val === null || val === undefined || isNaN(val)) return '';
         if (Math.abs(val) >= 1000) return val.toFixed(1);
@@ -3065,6 +3077,83 @@
             this.addEventListenerWithCleanup(this.canvas, 'pointerleave', onPointerLeave);
             this.addEventListenerWithCleanup(this.canvas, 'wheel', onWheel, { passive: false });
             this.addEventListenerWithCleanup(this.canvas, 'dblclick', onDblClick);
+
+            // Right-click "Tune here" menu (spectrum charts that set enableTuneHere)
+            const onContextMenu = (e) => {
+                if (!this.config.enableTuneHere) return;
+                const rect = this.canvas.getBoundingClientRect();
+                const cx = e.clientX - rect.left;
+                const cy = e.clientY - rect.top;
+                const b = this.plotBounds;
+                if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) return;
+                e.preventDefault();
+                this.showTuneMenu(e.clientX, e.clientY, canvasToDataX(cx));
+            };
+            this.addEventListenerWithCleanup(this.canvas, 'contextmenu', onContextMenu);
+        }
+
+        showTuneMenu(clientX, clientY, freq) {
+            this.hideTuneMenu();
+            const unit = this.config.xUnit || '';
+            const label = unit === 'MHz' ? `${freq.toFixed(4)} MHz` : `${Number(freq.toPrecision(7))} ${unit}`;
+            const menu = document.createElement('div');
+            menu.className = 'dso-chart-ctx-menu';
+            menu.setAttribute('role', 'menu');
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'dso-chart-ctx-item';
+            item.setAttribute('role', 'menuitem');
+            item.innerHTML = '<span class="dso-chart-ctx-icon">🎯</span>';
+            const text = document.createElement('span');
+            text.textContent = `Tune here (${label})`;
+            item.appendChild(text);
+            item.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                this.hideTuneMenu();
+                if (this.dotNet) this.dotNet.invokeMethodAsync('TuneHereClicked', freq).catch(() => { });
+            });
+            menu.appendChild(item);
+            document.body.appendChild(menu);
+
+            // Keep the menu on screen
+            const mw = menu.offsetWidth, mh = menu.offsetHeight;
+            const x = Math.min(clientX, window.innerWidth - mw - 4);
+            const y = Math.min(clientY, window.innerHeight - mh - 4);
+            menu.style.left = `${Math.max(4, x)}px`;
+            menu.style.top = `${Math.max(4, y)}px`;
+            this.tuneMenu = menu;
+
+            const close = (ev) => {
+                if (ev && ev.type === 'keydown' && ev.key !== 'Escape') return;
+                if (ev && ev.type === 'pointerdown' && menu.contains(ev.target)) return;
+                this.hideTuneMenu();
+            };
+            this.tuneMenuClose = close;
+            // Deferred so the right-click that opened it does not close it straight away
+            setTimeout(() => {
+                if (this.tuneMenu !== menu) return;
+                window.addEventListener('pointerdown', close, true);
+                window.addEventListener('keydown', close, true);
+                window.addEventListener('wheel', close, true);
+                window.addEventListener('blur', close);
+                window.addEventListener('resize', close);
+            }, 0);
+        }
+
+        hideTuneMenu() {
+            if (this.tuneMenuClose) {
+                const close = this.tuneMenuClose;
+                window.removeEventListener('pointerdown', close, true);
+                window.removeEventListener('keydown', close, true);
+                window.removeEventListener('wheel', close, true);
+                window.removeEventListener('blur', close);
+                window.removeEventListener('resize', close);
+                this.tuneMenuClose = null;
+            }
+            if (this.tuneMenu) {
+                this.tuneMenu.remove();
+                this.tuneMenu = null;
+            }
         }
 
         // ==========================================
@@ -3400,6 +3489,7 @@
         }
 
         destroy() {
+            this.hideTuneMenu();
             if (this.renderFrame) {
                 cancelAnimationFrame(this.renderFrame);
                 this.renderFrame = null;

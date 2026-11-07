@@ -285,41 +285,6 @@
     padding: 1rem 0.25rem;
 }
 
-.dso-sweep-peak-table {
-    width: 100%;
-    font-size: 0.76rem;
-    color: #cbd5e1;
-    border-collapse: collapse;
-    display: block;
-    overflow-y: auto;
-}
-
-.dso-sweep-peak-table th {
-    position: sticky;
-    top: 0;
-    background: #0f1520;
-    color: #64748b;
-    font-weight: 500;
-    text-align: left;
-    padding: 0.15rem 0.4rem 0.25rem;
-    border-bottom: 1px solid #293548;
-}
-
-.dso-sweep-peak-table td {
-    padding: 0.2rem 0.4rem;
-    border-bottom: 1px solid #1a2333;
-    white-space: nowrap;
-}
-
-.dso-sweep-peak-table th.dso-sortable {
-    cursor: pointer;
-    user-select: none;
-}
-
-.dso-sweep-peak-table th.dso-sortable:hover {
-    color: #e2e8f0;
-}
-
 /* Seen status: green while active, yellow shortly after, red once stale */
 .dso-sweep-freq-now {
     color: #6ee7b7;
@@ -447,11 +412,6 @@
 
 .dso-spectrum-fill .dso-spectrum-left,
 .dso-spectrum-fill .dso-spectrum-right {
-    min-height: 0;
-}
-
-.dso-sweep-peak-table {
-    flex: 1 1 auto;
     min-height: 0;
 }
 
@@ -687,7 +647,7 @@
     color: #fca5a5;
 }
 
-.dso-sweep-row-watched td:first-child {
+.dso-sweep-row-watched .dso-sweep-cell:first-child {
     color: #86efac !important;
     box-shadow: inset 3px 0 0 #4ade80;
 }
@@ -702,4 +662,95 @@
     margin-top: 0.3rem;
     font-size: 0.66rem;
     color: #64748b;
+}
+
+/* Detected Signals list: rows run down a column, then wrap into the next column to the right. The pane scrolls
+   sideways (the mouse wheel scrolls it too), so a busy band uses the pane's width instead of a long vertical list. */
+.dso-sweep-peak-head,
+.dso-sweep-peak-row {
+    display: grid;
+    grid-template-columns: 9.5ch 5.5ch 7ch 6.5ch 6.5ch 1.9rem;
+    align-items: center;
+    column-gap: 0.15rem;
+    width: calc(35ch + 2.6rem);
+}
+
+.dso-sweep-has-watch.dso-sweep-peak-head,
+.dso-sweep-has-watch .dso-sweep-peak-row {
+    grid-template-columns: 9.5ch 5.5ch 7ch 6.5ch 6.5ch 3.8rem;
+    width: calc(35ch + 4.5rem);
+}
+
+.dso-sweep-peak-head {
+    flex: 0 0 auto;
+    font-size: 0.76rem; /* same as the rows, so the ch-based columns line up */
+    color: #64748b;
+    padding: 0 0 0.2rem;
+    border-bottom: 1px solid #293548;
+    white-space: nowrap;
+}
+
+.dso-sweep-peak-head > span {
+    padding: 0 0.3rem;
+}
+
+.dso-sweep-peak-head .dso-sortable {
+    cursor: pointer;
+    user-select: none;
+}
+
+.dso-sweep-peak-head .dso-sortable:hover {
+    color: #e2e8f0;
+}
+
+.dso-sweep-peak-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    column-gap: 1.1rem;
+    overflow-x: auto;
+    overflow-y: hidden;
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    scrollbar-width: thin;
+}
+
+.dso-sweep-peak-row {
+    flex: 0 0 auto;
+    height: 1.55rem;
+    border-bottom: 1px solid #1a2333;
+}
+
+.dso-sweep-cell {
+    padding: 0.1rem 0.3rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dso-sweep-type {
+    text-align: center;
+}
+
+.dso-sweep-num-cell {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+
+.dso-sweep-peak-head > span {
+    overflow: hidden;
+    text-overflow: clip;
+}
+
+.dso-sweep-peak-head > span:nth-child(2) {
+    text-align: center;
+}
+
+.dso-sweep-peak-head > span:nth-child(3),
+.dso-sweep-peak-head > span:nth-child(4) {
+    text-align: right;
 }

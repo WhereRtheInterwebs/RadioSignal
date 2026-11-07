@@ -169,6 +169,8 @@ namespace RadioSignal.Dsp
         public int ArtifactCount { get; init; }
         public double WindowSeconds { get; init; }
         public double MapSeconds { get; init; }
+        /// <summary>Sweep passes merged into each <see cref="MapPoints"/> row (more than 1 when there were too many bursts to send one row per pass).</summary>
+        public int MapRowPasses { get; init; } = 1;
         /// <summary>Hopper detection ran (otherwise only the waterfall points are filled in, all as <see cref="HopEventClass.Other"/>).</summary>
         public bool HopDetection { get; init; }
         /// <summary>Time of the newest analysed pass (the "now" that ages and predictions are relative to).</summary>
@@ -530,7 +532,8 @@ namespace RadioSignal.Dsp
             return new HopAnalysis
             {
                 Hoppers = hoppers,
-                MapPoints = BuildMapPoints(events, classes, now),
+                MapPoints = BuildMapPoints(events, classes, now, out int mapRowPasses),
+                MapRowPasses = mapRowPasses,
                 Residuals = BuildResiduals(hops, tolMHz),
                 Steady = steadyClusters.Select(c => new ResidualSignal
                 {
@@ -582,7 +585,8 @@ namespace RadioSignal.Dsp
 
             return new HopAnalysis
             {
-                MapPoints = BuildMapPoints(events, new HopEventClass[events.Count], now),
+                MapPoints = BuildMapPoints(events, new HopEventClass[events.Count], now, out int mapRowPasses),
+                MapRowPasses = mapRowPasses,
                 PassIntervalMs = MedianPassIntervalMs(passes),
                 EventCount = _eventCount,
                 ArtifactCount = artifacts,
@@ -1399,17 +1403,82 @@ namespace RadioSignal.Dsp
             return Math.Max(1, Math.Abs(a));
         }
 
-        private static List<HopMapPoint> BuildMapPoints(List<SweepEvent> events, HopEventClass[] classes, DateTime now)
+        /// <summary>
+        /// The waterfall's bursts from the last <see cref="MapSeconds"/>, newest first. When there are more than
+        /// <see cref="MaxMapPoints"/> (narrow sweeps run many passes a second, and busy bands or steady spurs add a burst
+        /// to every pass), consecutive passes are merged into taller rows instead of dropping the oldest bursts, so the
+        /// waterfall always covers its whole time span. <paramref name="rowPasses"/> is the number of passes per row.
+        /// </summary>
+        private static List<HopMapPoint> BuildMapPoints(List<SweepEvent> events, HopEventClass[] classes, DateTime now, out int rowPasses)
         {
-            var points = new List<HopMapPoint>();
             double maxAge = MapSeconds * 1000.0;
-            for (int i = events.Count - 1; i >= 0 && points.Count < MaxMapPoints; i--)
+            int first = events.Count;
+            while (first > 0 && (now - events[first - 1].TimeUtc).TotalMilliseconds <= maxAge)
+                first--;
+            int count = events.Count - first;
+
+            rowPasses = 1;
+            if (count <= MaxMapPoints)
             {
-                double age = (now - events[i].TimeUtc).TotalMilliseconds;
-                if (age > maxAge)
-                    break;
+                var points = new List<HopMapPoint>(count);
+                for (int i = events.Count - 1; i >= first; i--)
+                {
+                    var e = events[i];
+                    points.Add(new HopMapPoint(e.FrequencyMHz, e.BandwidthKHz, Math.Max(0.0, (now - e.TimeUtc).TotalMilliseconds), e.PowerDb, classes[i]));
+                }
+                return points;
+            }
+
+            rowPasses = (int)Math.Ceiling(count / (double)MaxMapPoints);
+            while (true)
+            {
+                var merged = MergeMapRows(events, classes, first, now, rowPasses);
+                if (merged.Count <= MaxMapPoints || rowPasses >= 1 << 16)
+                    return merged.Count <= MaxMapPoints ? merged : merged.GetRange(0, MaxMapPoints);
+                rowPasses *= 2;
+            }
+        }
+
+        // Frequency cell for merging bursts within one waterfall row
+        private const double MapMergeCellMHz = 0.01;
+
+        /// <summary>Merges the bursts of every <paramref name="rowPasses"/> consecutive passes that share a frequency cell into one point.</summary>
+        private static List<HopMapPoint> MergeMapRows(List<SweepEvent> events, HopEventClass[] classes, int first, DateTime now, int rowPasses)
+        {
+            // Class shown when merged bursts disagree: anything the hopper can't explain stays visible
+            static int Rank(HopEventClass c) => c switch
+            {
+                HopEventClass.Suspect => 3,
+                HopEventClass.Other => 2,
+                HopEventClass.Hopper => 1,
+                _ => 0
+            };
+
+            long newestPass = events[^1].Pass;
+            var cells = new Dictionary<(long Row, long Col), int>();
+            var points = new List<HopMapPoint>();
+            for (int i = events.Count - 1; i >= first; i--)
+            {
                 var e = events[i];
-                points.Add(new HopMapPoint(e.FrequencyMHz, e.BandwidthKHz, Math.Max(0.0, age), e.PowerDb, classes[i]));
+                long row = Math.Max(0, newestPass - e.Pass) / rowPasses;
+                long col = (long)Math.Round(e.FrequencyMHz / MapMergeCellMHz);
+                double age = Math.Max(0.0, (now - e.TimeUtc).TotalMilliseconds);
+                if (!cells.TryGetValue((row, col), out int idx))
+                {
+                    cells[(row, col)] = points.Count;
+                    points.Add(new HopMapPoint(e.FrequencyMHz, e.BandwidthKHz, age, e.PowerDb, classes[i]));
+                    continue;
+                }
+
+                // Newest first, so the row keeps its newest age (its top edge)
+                var p = points[idx];
+                bool stronger = e.PowerDb > p.PowerDb;
+                points[idx] = new HopMapPoint(
+                    stronger ? e.FrequencyMHz : p.FrequencyMHz,
+                    Math.Max(p.BandwidthKHz, e.BandwidthKHz),
+                    Math.Min(p.AgeMs, age),
+                    Math.Max(p.PowerDb, e.PowerDb),
+                    Rank(classes[i]) > Rank(p.Class) ? classes[i] : p.Class);
             }
             return points;
         }

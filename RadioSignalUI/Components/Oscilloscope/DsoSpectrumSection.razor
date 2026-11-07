@@ -245,6 +245,7 @@
                                  SampleRateMHz="@SampRate"
                                  OnFilterBandChanged="HandleFilterBandChanged"
                                  @bind-IsPeakHoldActive="_widebandPeakHold"
+                                 OnTuneHere="TuneHereAsync"
                                  HopTrack="@CurrentHopTrack"
                                  XUnit="MHz" />
                 }
@@ -353,55 +354,52 @@
                         }
                         else
                         {
-                            <table class="dso-sweep-peak-table dso-mono">
-                                <thead>
-                                    <tr>
-                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Frequency)">Frequency @SortArrow(PeakSortColumn.Frequency)</th>
-                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Type)" title="⚡ burst / ━ steady">Type @SortArrow(PeakSortColumn.Type)</th>
-                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Peak)">Peak @SortArrow(PeakSortColumn.Peak)</th>
-                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Snr)">SNR @SortArrow(PeakSortColumn.Snr)</th>
-                                        <th class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.LastSeen)">Seen @SortArrow(PeakSortColumn.LastSeen)</th>
-                                        <th></th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @{
-                                        double minPower = visiblePeaks.Min(p => p.PowerDb);
-                                        double maxPower = visiblePeaks.Max(p => p.PowerDb);
-                                    }
-                                    @foreach (var peak in visiblePeaks)
-                                    {
-                                        var status = GetSeenStatus(peak);
-                                        bool watched = _watchMHz is double wm && Math.Abs(wm - peak.FrequencyMHz) <= 0.1;
-                                        <tr @key="peak.FrequencyMHz" class="@(watched ? "dso-sweep-row-watched" : "")">
-                                            <td class="dso-sweep-freq-@status">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)@(watched ? " 👁" : "")</td>
-                                            <td title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes@(peak.IsHopperAnomaly ? " · on a hopper channel, but something else is there too: " + AnomalyReason(peak) : peak.IsHopperChannel ? " · hopper channel" : "")">
-                                                @(peak.IsHopperAnomaly ? "⚠" : peak.IsHopperChannel ? "📡" : peak.IsBurst ? "⚡" : "━")
-                                            </td>
-                                            <td style="@HeatStyle(peak.PowerDb, minPower, Math.Max(minPower + 1, maxPower))">@peak.PowerDb.ToString("F1", CultureInfo.InvariantCulture)</td>
-                                            <td style="@HeatStyle(peak.SnrDb, 10, 50)">@peak.SnrDb.ToString("F1", CultureInfo.InvariantCulture)</td>
-                                            <td class="dso-sweep-seen dso-sweep-seen-@status">@FormatLastSeen(peak)</td>
-                                            <td class="dso-sweep-actions">
-                                                @if (radio.SweepHopDetection)
-                                                {
-                                                    <button type="button"
-                                                            class="btn btn-sm btn-outline-success py-0 dso-sweep-tune-btn"
-                                                            @onclick="() => SetWatch(watched ? null : peak.FrequencyMHz)"
-                                                            title="@(watched ? "Stop watching" : $"Watch {peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)} MHz: marked on the chart with a clear / on-air readout and alerts")">
-                                                        👁
-                                                    </button>
-                                                }
+                            @* Rows fill a column top to bottom, then wrap into the next column to the right; the list scrolls sideways *@
+                            <div class="dso-sweep-peak-head dso-mono @(radio.SweepHopDetection ? "dso-sweep-has-watch" : "")">
+                                <span class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Frequency)">MHz @SortArrow(PeakSortColumn.Frequency)</span>
+                                <span class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Type)" title="⚡ burst / ━ steady">Type @SortArrow(PeakSortColumn.Type)</span>
+                                <span class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Peak)" title="Peak power (dB)">Peak @SortArrow(PeakSortColumn.Peak)</span>
+                                <span class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.Snr)" title="Peak above the noise floor (dB)">SNR @SortArrow(PeakSortColumn.Snr)</span>
+                                <span class="dso-sortable" @onclick="() => SortPeaksBy(PeakSortColumn.LastSeen)">Seen @SortArrow(PeakSortColumn.LastSeen)</span>
+                                <span></span>
+                            </div>
+                            <div class="dso-sweep-peak-grid dso-mono dso-hscroll-wheel @(radio.SweepHopDetection ? "dso-sweep-has-watch" : "")">
+                                @{
+                                    double minPower = visiblePeaks.Min(p => p.PowerDb);
+                                    double maxPower = visiblePeaks.Max(p => p.PowerDb);
+                                }
+                                @foreach (var peak in visiblePeaks)
+                                {
+                                    var status = GetSeenStatus(peak);
+                                    bool watched = _watchMHz is double wm && Math.Abs(wm - peak.FrequencyMHz) <= 0.1;
+                                    <div @key="peak.FrequencyMHz" class="dso-sweep-peak-row @(watched ? "dso-sweep-row-watched" : "")">
+                                        <span class="dso-sweep-cell dso-sweep-freq-@status">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)@(watched ? " 👁" : "")</span>
+                                        <span class="dso-sweep-cell dso-sweep-type" title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes@(peak.IsHopperAnomaly ? " · on a hopper channel, but something else is there too: " + AnomalyReason(peak) : peak.IsHopperChannel ? " · hopper channel" : "")">
+                                            @(peak.IsHopperAnomaly ? "⚠" : peak.IsHopperChannel ? "📡" : peak.IsBurst ? "⚡" : "━")
+                                        </span>
+                                        <span class="dso-sweep-cell dso-sweep-num-cell" title="Peak power (dB)" style="@HeatStyle(peak.PowerDb, minPower, Math.Max(minPower + 1, maxPower))">@peak.PowerDb.ToString("F1", CultureInfo.InvariantCulture)</span>
+                                        <span class="dso-sweep-cell dso-sweep-num-cell" title="SNR (dB)" style="@HeatStyle(peak.SnrDb, 10, 50)">@peak.SnrDb.ToString("F1", CultureInfo.InvariantCulture)</span>
+                                        <span class="dso-sweep-cell dso-sweep-seen dso-sweep-seen-@status">@FormatLastSeen(peak)</span>
+                                        <span class="dso-sweep-actions">
+                                            @if (radio.SweepHopDetection)
+                                            {
                                                 <button type="button"
-                                                        class="btn btn-sm btn-outline-info py-0 dso-sweep-tune-btn"
-                                                        @onclick="() => TuneToFrequencyAsync(peak.FrequencyMHz)"
-                                                        title="Stop sweeping, tune to @peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz and start live streaming">
-                                                    ▶
+                                                        class="btn btn-sm btn-outline-success py-0 dso-sweep-tune-btn"
+                                                        @onclick="() => SetWatch(watched ? null : peak.FrequencyMHz)"
+                                                        title="@(watched ? "Stop watching" : $"Watch {peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)} MHz: marked on the chart with a clear / on-air readout and alerts")">
+                                                    👁
                                                 </button>
-                                            </td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
+                                            }
+                                            <button type="button"
+                                                    class="btn btn-sm btn-outline-info py-0 dso-sweep-tune-btn"
+                                                    @onclick="() => TuneToFrequencyAsync(peak.FrequencyMHz)"
+                                                    title="Stop sweeping, tune to @peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture) MHz and start live streaming">
+                                                ▶
+                                            </button>
+                                        </span>
+                                    </div>
+                                }
+                            </div>
                         }
                         @if (radio.SweepHopDetection && SweepFrame?.Hopping.Steady.Count > 0)
                         {
@@ -435,6 +433,7 @@
                                  SampleRateMHz="@(radio.DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
                                  OnFilterBandChanged="HandleFilterBandChanged"
                                  @bind-IsPeakHoldActive="_channelPeakHold"
+                                 OnTuneHere="TuneHereAsync"
                                  XUnit="MHz" />
                 }
             </div>
@@ -504,6 +503,16 @@
     /// <summary>Raised with a detected peak's frequency (MHz) to stop sweeping and tune live RX to it.</summary>
     [Parameter]
     public EventCallback<double> OnTuneToFrequency { get; set; }
+
+    /// <summary>Raised from the live charts' right-click "Tune here" with the frequency (MHz) to make the new centre.</summary>
+    [Parameter]
+    public EventCallback<double> OnTuneHere { get; set; }
+
+    private async Task TuneHereAsync(double frequencyMHz)
+    {
+        if (OnTuneHere.HasDelegate)
+            await OnTuneHere.InvokeAsync(frequencyMHz);
+    }
 
     private static readonly (string Label, double StartMHz, double StopMHz)[] SweepPresets =
     {
