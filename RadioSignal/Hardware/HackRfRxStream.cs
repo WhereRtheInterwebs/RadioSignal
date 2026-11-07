@@ -85,7 +85,9 @@ namespace RadioSignal.Hardware
             {
                 if (GCHandle.FromIntPtr(transfer->RxCtx).Target is not HackRfRxStream stream || stream._stopping)
                     return -1;
-                stream.Accept(transfer->Buffer, transfer->ValidLength);
+                // Never copy more than the buffer libhackrf actually owns, whatever valid_length claims
+                int length = Math.Min(transfer->ValidLength, transfer->BufferLength);
+                stream.Accept(transfer->Buffer, length);
                 return 0;
             }
             catch
@@ -108,6 +110,20 @@ namespace RadioSignal.Hardware
                 _ring.Write(data, length);
             }
             _dataReady.Set();
+        }
+
+        /// <summary>
+        /// Retires a stream whose start failed (the device has already forgotten it). The context handle, which
+        /// roots this stream and its pinned ring, is freed only when <paramref name="callbacksImpossible"/>: if
+        /// libhackrf may still have transfers in flight it must stay valid, so it is leaked like in Dispose.
+        /// </summary>
+        internal void AbandonAfterFailedStart(bool callbacksImpossible)
+        {
+            _stopping = true;
+            _disposed = true;
+            _dataReady.Set();
+            if (callbacksImpossible && _self.IsAllocated)
+                _self.Free();
         }
 
         public void Dispose()

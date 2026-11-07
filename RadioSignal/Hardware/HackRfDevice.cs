@@ -125,9 +125,25 @@ namespace RadioSignal.Hardware
         }
 
         #region Tuning and gain
+        // Every libhackrf call below runs under _gate. Dispose frees the native device inside the same lock, so no
+        // call can ever reach libhackrf with a handle that hackrf_close has already freed (another thread may be
+        // tuning, polling IsStreaming or reading M0 state while a stall or unplug disconnects the radio).
+
+        /// <summary>libhackrf's own tuning limit (FREQ_MAX_MHZ).</summary>
+        private const double MaxCarrierFrequencyMHz = 7250.0;
+
+        /// <summary>Generous bound on the sample rate (the hardware is specified to 20 MSPS).</summary>
+        private const double MaxSampleFrequencyMHz = 40.0;
+
         public double CarrierFrequencyMHz
         {
-            set => Check(LibHackrf.hackrf_set_freq(Handle, (ulong)Math.Round(value * 1_000_000.0)), "hackrf_set_freq");
+            set
+            {
+                if (!double.IsFinite(value) || value <= 0 || value > MaxCarrierFrequencyMHz)
+                    throw new ArgumentOutOfRangeException(nameof(value), value, $"Carrier frequency must be between 0 and {MaxCarrierFrequencyMHz} MHz.");
+                lock (_gate)
+                    Check(LibHackrf.hackrf_set_freq(Handle, (ulong)Math.Round(value * 1_000_000.0)), "hackrf_set_freq");
+            }
         }
 
         /// <summary>Also resets the baseband filter to its default (&lt;= 0.75 Fs), so set the filter afterwards.</summary>
@@ -136,8 +152,13 @@ namespace RadioSignal.Hardware
             get => _sampleRateMHz;
             set
             {
-                Check(LibHackrf.hackrf_set_sample_rate(Handle, value * 1_000_000.0), "hackrf_set_sample_rate");
-                _sampleRateMHz = value;
+                if (!double.IsFinite(value) || value <= 0 || value > MaxSampleFrequencyMHz)
+                    throw new ArgumentOutOfRangeException(nameof(value), value, $"Sample rate must be between 0 and {MaxSampleFrequencyMHz} MHz.");
+                lock (_gate)
+                {
+                    Check(LibHackrf.hackrf_set_sample_rate(Handle, value * 1_000_000.0), "hackrf_set_sample_rate");
+                    _sampleRateMHz = value;
+                }
             }
         }
 
@@ -146,28 +167,43 @@ namespace RadioSignal.Hardware
         {
             set
             {
+                if (double.IsNaN(value))
+                    throw new ArgumentOutOfRangeException(nameof(value), value, "Filter bandwidth must be a number.");
                 uint requested = (uint)Math.Clamp(Math.Round(value * 1_000_000.0), 0, uint.MaxValue);
                 uint bw = LibHackrf.hackrf_compute_baseband_filter_bw(requested);
-                Check(LibHackrf.hackrf_set_baseband_filter_bandwidth(Handle, bw), "hackrf_set_baseband_filter_bandwidth");
+                lock (_gate)
+                    Check(LibHackrf.hackrf_set_baseband_filter_bandwidth(Handle, bw), "hackrf_set_baseband_filter_bandwidth");
             }
         }
 
         /// <summary>RX IF gain, 0-40 dB in 8 dB steps (rounded down).</summary>
         public double LNAGainDb
         {
-            set => Check(LibHackrf.hackrf_set_lna_gain(Handle, (uint)Math.Clamp((int)value / 8 * 8, 0, 40)), "hackrf_set_lna_gain");
+            set
+            {
+                lock (_gate)
+                    Check(LibHackrf.hackrf_set_lna_gain(Handle, (uint)Math.Clamp((int)value / 8 * 8, 0, 40)), "hackrf_set_lna_gain");
+            }
         }
 
         /// <summary>RX baseband gain, 0-62 dB in 2 dB steps (rounded down).</summary>
         public double VGAGainDb
         {
-            set => Check(LibHackrf.hackrf_set_vga_gain(Handle, (uint)Math.Clamp((int)value / 2 * 2, 0, 62)), "hackrf_set_vga_gain");
+            set
+            {
+                lock (_gate)
+                    Check(LibHackrf.hackrf_set_vga_gain(Handle, (uint)Math.Clamp((int)value / 2 * 2, 0, 62)), "hackrf_set_vga_gain");
+            }
         }
 
         /// <summary>TX IF gain, 0-47 dB in 1 dB steps.</summary>
         public double TXVGAGainDb
         {
-            set => Check(LibHackrf.hackrf_set_txvga_gain(Handle, (uint)Math.Clamp((int)value, 0, 47)), "hackrf_set_txvga_gain");
+            set
+            {
+                lock (_gate)
+                    Check(LibHackrf.hackrf_set_txvga_gain(Handle, (uint)Math.Clamp((int)value, 0, 47)), "hackrf_set_txvga_gain");
+            }
         }
 
         /// <summary>
@@ -179,20 +215,35 @@ namespace RadioSignal.Hardware
             get => _amp;
             set
             {
-                Check(LibHackrf.hackrf_set_amp_enable(Handle, value ? (byte)1 : (byte)0), "hackrf_set_amp_enable");
-                _amp = value;
+                lock (_gate)
+                {
+                    Check(LibHackrf.hackrf_set_amp_enable(Handle, value ? (byte)1 : (byte)0), "hackrf_set_amp_enable");
+                    _amp = value;
+                }
             }
         }
 
-        public bool IsStreaming => _handle != IntPtr.Zero && LibHackrf.hackrf_is_streaming(_handle) == LibHackrf.True;
+        public bool IsStreaming
+        {
+            get
+            {
+                lock (_gate)
+                    return _handle != IntPtr.Zero && LibHackrf.hackrf_is_streaming(_handle) == LibHackrf.True;
+            }
+        }
 
         /// <summary>Firmware streaming-core state (sample shortfalls etc.); null if the firmware is too old.</summary>
         internal LibHackrf.HackrfM0State? TryGetM0State()
         {
-            if (UsbApiVersion < LibHackrf.UsbApiM0State || _handle == IntPtr.Zero)
+            if (UsbApiVersion < LibHackrf.UsbApiM0State)
                 return null;
-            LibHackrf.HackrfM0State state;
-            return LibHackrf.hackrf_get_m0_state(_handle, &state) == LibHackrf.Success ? state : null;
+            lock (_gate)
+            {
+                if (_handle == IntPtr.Zero)
+                    return null;
+                LibHackrf.HackrfM0State state;
+                return LibHackrf.hackrf_get_m0_state(_handle, &state) == LibHackrf.Success ? state : null;
+            }
         }
         #endregion
 
@@ -238,8 +289,7 @@ namespace RadioSignal.Hardware
                 }
                 catch
                 {
-                    _rx = null;
-                    TurnAmpOffQuietly();
+                    AbandonFailedRxStart(stream);
                     throw;
                 }
             }
@@ -286,11 +336,26 @@ namespace RadioSignal.Hardware
                 }
                 catch
                 {
-                    _rx = null;
-                    TurnAmpOffQuietly();
+                    AbandonFailedRxStart(stream);
                     throw;
                 }
             }
+        }
+
+        /// <summary>
+        /// Cleans up after a failed RX/sweep start (caller holds _gate). Without this the stream's GCHandle, and the
+        /// 16 MB pinned ring it roots, would leak on every failed start. A start that failed part-way may have
+        /// submitted transfers, so the radio is stopped first and the context is freed only if that succeeded.
+        /// </summary>
+        private void AbandonFailedRxStart(HackRfRxStream stream)
+        {
+            bool startAttempted = _rx == stream;
+            _rx = null;
+            bool callbacksImpossible = true;
+            if (startAttempted && _handle != IntPtr.Zero)
+                callbacksImpossible = LibHackrf.hackrf_stop_rx(_handle) == LibHackrf.Success;
+            TurnAmpOffQuietly();
+            stream.AbandonAfterFailedStart(callbacksImpossible);
         }
 
         /// <summary>Returns true when the radio was stopped cleanly (no further callbacks can run).</summary>
