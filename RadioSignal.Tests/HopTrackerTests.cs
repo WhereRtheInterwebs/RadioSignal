@@ -109,6 +109,18 @@ public class HopTrackerTests
     }
 
     [Fact]
+    public void ClockOffByWholeHops_IsRenumberedFromTheChannelsSeen()
+    {
+        var (tracker, end) = LearnFromSimulatedSweep();
+        // 40 ms = exactly two of the simulator's hops: the timing syncs perfectly, only the channels show the numbering is off
+        end = StreamLive(tracker, end, 1.5, 914.0, clockErrorMs: 40.0);
+
+        var h = Assert.Single(tracker.Snapshot(end.AddMilliseconds(40.0)).Hoppers);
+        Assert.Equal(HopLockState.Tracking, h.Lock);
+        AssertPredictionsMatch(h, end.AddMilliseconds(40.0), 40.0);
+    }
+
+    [Fact]
     public void DroppedSamples_DoNotCostTheLock()
     {
         var (tracker, end) = LearnFromSimulatedSweep();

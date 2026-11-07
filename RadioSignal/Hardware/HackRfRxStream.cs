@@ -49,6 +49,9 @@ namespace RadioSignal.Hardware
 
         public int RingCapacity => _ring.Capacity;
 
+        /// <summary>Arrival time of every transfer, for turning stream positions into air time.</summary>
+        public RxTransferLog TransferLog { get; } = new();
+
         /// <summary>
         /// Blocks until <paramref name="destination"/> is completely filled with the next samples. Throws
         /// <see cref="ObjectDisposedException"/> once the stream is disposed and <see cref="IOException"/> if the
@@ -100,14 +103,17 @@ namespace RadioSignal.Hardware
         {
             if (length <= 0)
                 return;
+            long ticks = System.Diagnostics.Stopwatch.GetTimestamp();
             if (length > _ring.Free)
             {
                 Interlocked.Increment(ref _droppedTransfers);
                 Interlocked.Add(ref _droppedBytes, length);
+                TransferLog.Record(0, length, ticks);
             }
             else
             {
                 _ring.Write(data, length);
+                TransferLog.Record(length, 0, ticks);
             }
             _dataReady.Set();
         }

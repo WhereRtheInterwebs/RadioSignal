@@ -37,7 +37,7 @@
             else
             {
                 <span class="dso-mono d-none d-md-inline" style="font-size: 0.75rem; color: #94a3b8; text-transform: none;">
-                    @Freq.ToString("F2") MHz | BW: @(radio.DsoSettings.ChannelBandwidthKHz) kHz | Offset: @(radio.DsoSettings.FrequencyOffsetKHz) kHz | Rate: @(radio.DsoSettings.EffectiveDecimatedSampleRateKHz) kSPS
+                    @ViewCenterMHz.ToString("F2") MHz | BW: @(ViewSettings.ChannelBandwidthKHz) kHz | Offset: @(ViewSettings.FrequencyOffsetKHz) kHz | Rate: @(ViewSettings.EffectiveDecimatedSampleRateKHz) kSPS
                 </span>
             }
         </div>
@@ -191,6 +191,22 @@
                 </span>
             }
             @DimSwitch
+            <span class="dso-header-toggle dso-switch" @onclick="ToggleFollowHopper"
+                  title="Focus on the hopper: the HackRF retunes between receive windows so every hop lands in view (the hopper may be wider than one window), and the channel filter jumps to the hopper's channel at each hop, so the decoder, burst capture and a Filtered-channel recording follow it. A few ms are skipped at each retune, between hops where possible.">
+                <span class="dso-header-badge @(radio.HopFollowEnabled ? "active-emerald" : "")">@(radio.HopFollowEnabled ? "ON" : "OFF")</span>
+                <span class="@(radio.HopFollowEnabled ? "text-emerald-active" : "")">Follow hopper</span>
+            </span>
+            @if (radio.HopFollowEnabled)
+            {
+                <span class="dso-live-hop-stat @(radio.HopFollowProblem.Length > 0 ? "dso-live-hop-loss" : "")" title="@FollowTooltip">@FollowStatusText</span>
+                <label class="dso-watch-near"
+                       title="Samples skipped after each retune while the HackRF's synthesizers lock and its filters settle. Smaller loses less of each hop; too small lets a few corrupted samples (from between the two frequencies) into the hop's frame. The retune is made this much (plus the timing uncertainty) before the hop starts.">
+                    <span>settle</span>
+                    <input type="number" min="0.2" max="20" step="0.1" class="dso-sweep-input dso-watch-n"
+                           value="@radio.HopFollow.SettleMs.ToString("0.0", CultureInfo.InvariantCulture)" @onchange="OnSettleInput" />
+                    <span>ms</span>
+                </label>
+            }
             @WatchControls
         </div>
         @HopLegend(liveHops, false)
@@ -227,9 +243,9 @@
                 {
                     <SignalChart @key="@("wideband-chart")"
                                  @ref="_widebandChartRef"
-                                 SignalData="@(CurrentFrame?.WidebandSpectrum ?? Array.Empty<ChartData>())"
+                                 SignalData="@WidebandData"
                                  Title="Wideband RF Spectrum (FFT)"
-                                 Subtitle="@($"{Freq:F3} MHz ± {(SampRate / 2.0):F2} MHz")"
+                                 Subtitle="@WidebandSubtitle"
                                  FillParent="true"
                                  HeightPx="220"
                                  MinY="0"
@@ -237,12 +253,12 @@
                                  PrimaryColor="#38bdf8"
                                  PrimaryFill="rgba(56, 189, 248, 0.16)"
                                  EnablePeakHold="true"
-                                 CenterMarkerX="@Freq"
+                                 CenterMarkerX="@ViewCenterMHz"
                                  ShowFilterBand="true"
-                                 FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
-                                 FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
-                                 IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
-                                 BaseFrequencyMHz="@Freq"
+                                 FilterBandCenter="@(ViewCenterMHz + ViewSettings.FrequencyOffsetKHz / 1000.0)"
+                                 FilterBandWidth="@(ViewSettings.ChannelBandwidthKHz / 1000.0)"
+                                 IsFilterBandActive="@ViewSettings.EnableNarrowbandFirFilter"
+                                 BaseFrequencyMHz="@ViewCenterMHz"
                                  SampleRateMHz="@SampRate"
                                  OnFilterBandChanged="HandleFilterBandChanged"
                                  OnFilterEnvelopeToggle="ToggleFilterEnvelopeAsync"
@@ -418,7 +434,7 @@
                     <SignalChart @ref="_channelChartRef"
                                  SignalData="@(CurrentFrame?.FilteredSpectrum ?? Array.Empty<ChartData>())"
                                  Title="Channel Spectrum (FFT)"
-                                 Subtitle="@($"BW: {radio.DsoSettings.ChannelBandwidthKHz} kHz | Offset: {radio.DsoSettings.FrequencyOffsetKHz} kHz | Rate: {radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
+                                 Subtitle="@($"BW: {ViewSettings.ChannelBandwidthKHz} kHz | Offset: {ViewSettings.FrequencyOffsetKHz} kHz | Rate: {ViewSettings.EffectiveDecimatedSampleRateKHz} kSPS")"
                                  FillParent="true"
                                  HeightPx="220"
                                  MinY="0"
@@ -426,13 +442,13 @@
                                  PrimaryColor="#a855f7"
                                  PrimaryFill="rgba(168, 85, 247, 0.16)"
                                  EnablePeakHold="true"
-                                 CenterMarkerX="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
+                                 CenterMarkerX="@(ViewCenterMHz + ViewSettings.FrequencyOffsetKHz / 1000.0)"
                                  ShowFilterBand="true"
-                                 FilterBandCenter="@(Freq + radio.DsoSettings.FrequencyOffsetKHz / 1000.0)"
-                                 FilterBandWidth="@(radio.DsoSettings.ChannelBandwidthKHz / 1000.0)"
-                                 IsFilterBandActive="@radio.DsoSettings.EnableNarrowbandFirFilter"
-                                 BaseFrequencyMHz="@Freq"
-                                 SampleRateMHz="@(radio.DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
+                                 FilterBandCenter="@(ViewCenterMHz + ViewSettings.FrequencyOffsetKHz / 1000.0)"
+                                 FilterBandWidth="@(ViewSettings.ChannelBandwidthKHz / 1000.0)"
+                                 IsFilterBandActive="@ViewSettings.EnableNarrowbandFirFilter"
+                                 BaseFrequencyMHz="@ViewCenterMHz"
+                                 SampleRateMHz="@(ViewSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
                                  OnFilterBandChanged="HandleFilterBandChanged"
                                  OnFilterEnvelopeToggle="ToggleFilterEnvelopeAsync"
                                  @bind-IsPeakHoldActive="_channelPeakHold"
@@ -747,11 +763,118 @@
                 _hopTrackSource = analysis;
                 _hopTrackKey = key;
                 _hopTrack = ChartHopTrack.From(analysis, _focusHopper, _watchMHz, _nearN, _nearN, _hopFrozenAtUtc,
-                    IsSweepMode ? _flashes : Array.Empty<(double, DateTime)>());
+                    IsSweepMode ? _flashes : Array.Empty<(double, DateTime)>(),
+                    !IsSweepMode && _focusHopper ? FrameImageMHz() : null);
             }
             return _hopTrack;
         }
     }
+
+    /// <summary>
+    /// Tuned in: where the hops on the air during the displayed frame show up mirrored about the centre frequency (the
+    /// HackRF's I/Q image, ~30–40 dB down: a strong hopper's image is easily visible), so dimming covers them as well.
+    /// </summary>
+    private IEnumerable<double> FrameImageMHz()
+    {
+        var frame = CurrentFrame;
+        if (frame?.SampleEndUtc is not DateTime end || frame.CaptureDurationMs <= 0)
+            return Array.Empty<double>();
+        double center = frame.Settings?.CenterFrequencyMHz ?? Freq;
+        double half = (frame.Settings?.SampleRateMHz ?? SampRate) / 2.0;
+        var focus = radio.HopTracker.Focus;
+        double minApart = focus != null ? 0.5 * focus.SpacingMHz : 0.1;
+        return radio.HopTracker.PredictHops(end.AddMilliseconds(-frame.CaptureDurationMs), end)
+            .Where(h => h.FrequencyMHz != null)
+            .Select(h => 2.0 * center - h.FrequencyMHz!.Value)
+            .Where(img => Math.Abs(img - center) < half && Math.Abs(img - (2.0 * center - img)) > minApart)
+            .Distinct()
+            .ToArray();
+    }
+
+    // ---- Hopper follow ----
+
+    /// <summary>The settings the shown frame was processed with (following the hopper, each frame has its own tuning).</summary>
+    private RadioSignal.Dsp.DsoSettings ViewSettings => CurrentFrame is { FollowingHopper: true, Settings: { } s } ? s : radio.DsoSettings;
+
+    private double ViewCenterMHz => CurrentFrame is { FollowingHopper: true, Settings: { } s } ? s.CenterFrequencyMHz : Freq;
+
+    private void ToggleFollowHopper()
+    {
+        radio.HopFollowEnabled = !radio.HopFollowEnabled;
+        if (radio.HopFollowEnabled)
+            ToastService.Show("Following the hopper: the radio retunes with it and the channel filter tracks each hop. The spectrum shows the receive windows side by side.", 7000);
+        _followSpectra.Clear();
+    }
+
+    private void OnSettleInput(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double ms))
+            radio.HopFollow.SettleMs = Math.Clamp(ms, 0.2, 20.0);
+    }
+
+    private string FollowStatusText
+    {
+        get
+        {
+            if (radio.HopFollowProblem.Length > 0)
+                return radio.HopFollowProblem;
+            var plan = radio.HopFollow.Plan;
+            if (!radio.HopFollowActive || plan == null)
+                return IsStreaming ? "waiting for the lock…" : "starts with the live stream";
+            string windows = string.Join(" / ", plan.CentersMHz.Select(c => c.ToString("F2", CultureInfo.InvariantCulture)));
+            double fs = plan.SampleRateMHz * 1e6;
+            double skippedMs = radio.HopFollow.DiscardedSamples / fs * 1000.0;
+            long retunes = radio.HopFollow.Retunes;
+            return $"{plan.CentersMHz.Count} window{(plan.CentersMHz.Count == 1 ? "" : "s")} {windows} MHz · {radio.HopFollow.FollowedHops:N0} hops · {retunes:N0} retunes"
+                + (retunes > 0 ? $" · {skippedMs / retunes:F1} ms skipped each" : "");
+        }
+    }
+
+    private string FollowTooltip =>
+        "Receive windows (centre frequencies) that together cover every hopper channel inside the HackRF's baseband filter, " +
+        "none of them on a window's DC spike. The radio moves to another window only when the next hop needs it, just before that hop starts; " +
+        "the samples received while it retunes and settles are skipped. Hops = hops received with the channel filter on the hopper's channel.";
+
+    // Latest wideband spectrum of each receive window, shown side by side while following
+    private readonly Dictionary<double, (ChartData[] Spectrum, DateTime Utc)> _followSpectra = new();
+    private DsoFrameResult? _followSpectraFrame;
+    private ChartData[] _followStitched = Array.Empty<ChartData>();
+
+    private ChartData[] WidebandData
+    {
+        get
+        {
+            var frame = CurrentFrame;
+            if (frame is not { FollowingHopper: true, Settings: { } s } || radio.HopFollow.Plan is not { } plan)
+            {
+                _followSpectra.Clear();
+                return frame?.WidebandSpectrum ?? Array.Empty<ChartData>();
+            }
+            if (!ReferenceEquals(frame, _followSpectraFrame))
+            {
+                _followSpectraFrame = frame;
+                var now = DateTime.UtcNow;
+                _followSpectra[Math.Round(s.CenterFrequencyMHz, 4)] = (frame.WidebandSpectrum, now);
+                foreach (var stale in _followSpectra.Where(kv => plan.WindowAt(kv.Key) == null || (now - kv.Value.Utc).TotalSeconds > 3).Select(kv => kv.Key).ToList())
+                    _followSpectra.Remove(stale);
+                // Each window shows up to half way to its neighbours
+                var centers = _followSpectra.Keys.OrderBy(c => c).ToArray();
+                var stitched = new List<ChartData>();
+                for (int i = 0; i < centers.Length; i++)
+                {
+                    double lo = i > 0 ? (centers[i - 1] + centers[i]) / 2 : double.MinValue;
+                    double hi = i < centers.Length - 1 ? (centers[i] + centers[i + 1]) / 2 : double.MaxValue;
+                    stitched.AddRange(_followSpectra[centers[i]].Spectrum.Where(p => p.x >= lo && p.x < hi));
+                }
+                _followStitched = stitched.ToArray();
+            }
+            return _followStitched;
+        }
+    }
+
+    private string WidebandSubtitle => CurrentFrame is { FollowingHopper: true } && radio.HopFollow.Plan is { } p && _followSpectra.Count > 1
+        ? $"Following hopper · {p.CentersMHz.Count} windows · now {ViewCenterMHz:F3} MHz"
+        : $"{ViewCenterMHz:F3} MHz ± {(SampRate / 2.0):F2} MHz";
 
     private HopAnalysis? _liveHopAnalysis;
     private DsoFrameResult? _liveHopFrame;

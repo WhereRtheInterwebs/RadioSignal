@@ -1445,6 +1445,17 @@
                         ctx.fillRect(cx - hp, top, hp * 2, bottom - top);
                     }
                 }
+                // Tuned in: the receiver's mirror image of the hops in the shown frame (same width as a channel)
+                const h0 = states.length > 0 ? states[0].h : null;
+                if (h0 && (t.imageMHz || []).length > 0) {
+                    const sp = h0.spacingKHz || 1e9;
+                    const hp = halfPx(Math.min(Math.max(h0.bandwidthKHz * 1.6, sp * 0.5, 30), sp * 0.85));
+                    for (const f of t.imageMHz) {
+                        if (f < minX - 1 || f > maxX + 1) continue;
+                        const cx = xTo(f);
+                        ctx.fillRect(cx - hp, top, hp * 2, bottom - top);
+                    }
+                }
             }
 
             // 2. Bands: solid = on air now, faint = last seen, dashed = next predicted, dotted = further hops ahead

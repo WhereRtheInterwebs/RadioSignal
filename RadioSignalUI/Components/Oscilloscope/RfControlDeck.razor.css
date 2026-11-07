@@ -184,6 +184,21 @@
     border-color: #1e293b;
 }
 
+.dso-input-box.is-following {
+    border-style: dashed;
+    border-color: #0e7490;
+}
+
+.dso-follow-tag {
+    margin-left: 0.35rem;
+    padding: 0 0.3rem;
+    border-radius: 3px;
+    font-size: 0.6rem;
+    letter-spacing: 0.04em;
+    color: #22d3ee;
+    border: 1px solid #0e7490;
+}
+
 ::deep .dso-bare-input {
     width: 100% !important;
     min-width: 0 !important;

@@ -155,6 +155,24 @@ namespace RadioSignal.Dsp
         /// overrun, or the frame queue dropping a frame), so this frame is not contiguous with the one before it.
         /// </summary>
         public bool SamplesDroppedBefore { get; internal set; }
+
+        /// <summary>The settings this frame was processed with (live frames only): its own centre frequency and channel offset.</summary>
+        public DsoSettings? Settings { get; internal set; }
+
+        /// <summary>
+        /// Following a hopper: the centre frequency or channel offset differs from the previous frame's, so its samples do not
+        /// continue the previous frame's channel.
+        /// </summary>
+        public bool TuningChangedBefore { get; internal set; }
+
+        /// <summary>Air time of the frame's last sample, when known (live frames while a hopper is tracked).</summary>
+        public DateTime? SampleEndUtc { get; internal set; }
+
+        /// <summary>The live stream was following a hopper (retuning with it) when this frame was received.</summary>
+        public bool FollowingHopper { get; internal set; }
+
+        /// <summary>While following: the hopper channel this frame was filtered on (null between hops, when the user's own filter applies).</summary>
+        public double? FollowChannelMHz { get; internal set; }
     }
 
     /// <summary>
