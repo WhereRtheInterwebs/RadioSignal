@@ -41,18 +41,21 @@
         }
         @if (CurrentFrame != null)
         {
-            <span class="dso-badge dso-badge-trig">@CurrentFrame.SourceLabel (#@FrameCounter)</span>
+            <span class="dso-badge dso-badge-trig dso-badge-source" title="@CurrentFrame.SourceLabel (#@FrameCounter)">
+                <span class="dso-badge-source-label">@CurrentFrame.SourceLabel</span>
+                <span class="dso-badge-source-count">#@FrameCounter</span>
+            </span>
         }
     </div>
 
     <div class="dso-telemetry-strip">
         @if (CurrentFrame != null)
         {
-            <span>DSP Time: <strong>@CurrentFrame.ProcessingTimeMs ms</strong></span>
-            <span>Samples: <strong>@CurrentFrame.RawSampleCount.ToString("N0") &rarr; @CurrentFrame.DecimatedSampleCount.ToString("N0")</strong></span>
-            <span>Decimated Rate: <strong>@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS (@radio.DsoSettings.SampleResolutionUs µs)</strong></span>
-            <span>Noise / Peak: <strong>@CurrentFrame.Slicer.NoiseFloorDb dB / @CurrentFrame.Slicer.PeakPowerDb dB (SNR: @CurrentFrame.Slicer.SnrDb.ToString("F1") dB)</strong></span>
-            <span>Trigger: <strong style="color: @(CurrentFrame.Slicer.Triggered ? "#34d399" : "#fbbf24")">@(CurrentFrame.Slicer.Triggered ? "LOCKED" : "WAITING (NOISE)")</strong></span>
+            <span>DSP Time: <strong class="dso-tm" style="--w: 9ch">@CurrentFrame.ProcessingTimeMs.ToString("F1") ms</strong></span>
+            <span>Samples: <strong class="dso-tm" style="--w: 20ch">@CurrentFrame.RawSampleCount.ToString("N0") &rarr; @CurrentFrame.DecimatedSampleCount.ToString("N0")</strong></span>
+            <span>Decimated Rate: <strong class="dso-tm" style="--w: 22ch">@radio.DsoSettings.EffectiveDecimatedSampleRateKHz.ToString("0.##") kSPS (@radio.DsoSettings.SampleResolutionUs.ToString("0.##") µs)</strong></span>
+            <span>Noise / Peak: <strong class="dso-tm" style="--w: 33ch">@CurrentFrame.Slicer.NoiseFloorDb.ToString("F1") dB / @CurrentFrame.Slicer.PeakPowerDb.ToString("F1") dB (SNR: @CurrentFrame.Slicer.SnrDb.ToString("F1") dB)</strong></span>
+            <span>Trigger: <strong class="dso-tm" style="--w: 15ch; color: @(CurrentFrame.Slicer.Triggered ? "#34d399" : "#fbbf24")">@(CurrentFrame.Slicer.Triggered ? "LOCKED" : "WAITING (NOISE)")</strong></span>
             @if (radio.IsLiveStreaming)
             {
                 long overruns = radio.LiveSampleOverruns;
@@ -61,7 +64,7 @@
                 bool lossy = overruns > 0 || dropped > 0;
                 <span title="Live RX health. Ring: unread samples queued in the HackRF receive buffer (16 MB). Overruns: USB transfers (256 KB each, ~16 ms at 8 MSPS) dropped because processing fell behind. Dropped: frames skipped because the display fell more than ~1 s behind.">
                     RX:
-                    <strong style="color: @(lossy ? "#f87171" : "#34d399")">
+                    <strong class="dso-tm" style="--w: 34ch; color: @(lossy ? "#f87171" : "#34d399")">
                         @(double.IsNaN(ringFill) ? "" : $"ring {ringFill * 100:F0}% · ")overruns @overruns · dropped @dropped
                     </strong>
                 </span>

@@ -43,7 +43,7 @@ namespace RadioSignalUI.Components.Oscilloscope
             {
                 Points = points,
                 SpanMs = analysis.MapSeconds * 1000.0,
-                RowMs = analysis.PassIntervalMs > 0 ? analysis.PassIntervalMs : 5.0,
+                RowMs = (analysis.PassIntervalMs > 0 ? analysis.PassIntervalMs : 5.0) * Math.Max(1, analysis.MapRowPasses),
                 Grid = analysis.Hoppers.SelectMany(h => h.Channels.Select(c => c.FrequencyMHz)).ToArray(),
                 PowerMin = src.Count > 0 ? pMin : 0,
                 PowerMax = src.Count > 0 ? pMax : 0

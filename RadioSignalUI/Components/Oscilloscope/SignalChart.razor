@@ -357,6 +357,32 @@
             await OnMarkerClicked.InvokeAsync(x);
     }
 
+    /// <summary>
+    /// When set, right-clicking the plot shows a "Tune here" menu; choosing it raises this with the X value under the cursor.
+    /// </summary>
+    [Parameter]
+    public EventCallback<double> OnTuneHere { get; set; }
+
+    [JSInvokable]
+    public async Task TuneHereClicked(double x)
+    {
+        if (OnTuneHere.HasDelegate)
+            await OnTuneHere.InvokeAsync(x);
+    }
+
+    /// <summary>
+    /// Raised when the filter band's title badge ("Wideband" / "FIR") is double-clicked.
+    /// </summary>
+    [Parameter]
+    public EventCallback OnFilterEnvelopeToggle { get; set; }
+
+    [JSInvokable]
+    public async Task ToggleFilterEnvelope()
+    {
+        if (OnFilterEnvelopeToggle.HasDelegate)
+            await OnFilterEnvelopeToggle.InvokeAsync();
+    }
+
     public string PeakHoldMode { get; set; } = "max";
 
     public async Task TogglePeakHold()
@@ -793,6 +819,7 @@
         baseFrequencyMHz = BaseFrequencyMHz,
         sampleRateMHz = SampleRateMHz,
         markers = Markers,
+        enableTuneHere = OnTuneHere.HasDelegate,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,

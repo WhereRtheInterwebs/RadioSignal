@@ -301,6 +301,28 @@ public class HopAnalyzerTests
     }
 
     [Fact]
+    public void Waterfall_WithManyBurstsPerPass_StillCoversTheWholeSpan()
+    {
+        // A narrow, busy sweep: 2 ms passes with 8 steady carriers is ~32,000 bursts in the 8 s map, far over the cap
+        var analyzer = new HopAnalyzer(BinKHz);
+        long pass = 0;
+        for (double t = 0; t < 12_000; t += 2.0, pass++)
+        {
+            var time = T0.AddMilliseconds(t);
+            var events = Enumerable.Range(0, 8).Select(i => new SweepEvent(pass, time, 865.0 + i * 0.5, 20, 60 + i)).ToArray();
+            analyzer.AddPass(pass, time, events);
+        }
+
+        var result = analyzer.AnalyzeWaterfallOnly();
+        Assert.True(result.MapPoints.Count <= 3000, $"{result.MapPoints.Count} points");
+        Assert.True(result.MapRowPasses > 1);
+        // Oldest row reaches (almost) the bottom of the map instead of stopping part way down
+        Assert.True(result.MapPoints.Max(p => p.AgeMs) > result.MapSeconds * 1000.0 * 0.95, $"oldest {result.MapPoints.Max(p => p.AgeMs)} ms");
+        // Every carrier is still in the newest row
+        Assert.Equal(8, result.MapPoints.Where(p => p.AgeMs < result.PassIntervalMs * result.MapRowPasses).Select(p => p.FrequencyMHz).Distinct().Count());
+    }
+
+    [Fact]
     public void Assembler_WithDetectionOff_OnlyFillsTheWaterfall()
     {
         var assembler = new SweepSpectrumAssembler(900, 940, 2048);

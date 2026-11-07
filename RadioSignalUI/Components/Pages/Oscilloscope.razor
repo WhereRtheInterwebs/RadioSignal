@@ -111,7 +111,8 @@
                                 OnStartSweep="StartSweepAsync"
                                 OnStopSweep="StopSweepAsync"
                                 OnResetSweepHold="() => radio.RequestSweepMaxHoldReset()"
-                                OnTuneToFrequency="TuneToSweepPeakAsync" />
+                                OnTuneToFrequency="TuneToSweepPeakAsync"
+                                OnTuneHere="TuneHereAsync" />
 
             <!-- RF Envelope & Logic Slicer Oscilloscope Section Component (not used while sweeping) -->
             @if (!_isSweepMode)
@@ -641,6 +642,24 @@
         ToastService.Show($"Tuned to sweep peak {peakMHz:F3} MHz (centre {Freq:F3} MHz, channel offset +{SweepTuneOffsetKHz:F0} kHz). Starting live stream...");
         _ = RecheckSnapFitAsync();
         _ = StartStreaming();
+    }
+
+    /// <summary>Right-click "Tune here" on a live FFT: makes the clicked frequency the new centre frequency.</summary>
+    private async Task TuneHereAsync(double frequencyMHz)
+    {
+        Freq = Math.Round(Math.Clamp(frequencyMHz, 1.0, 6000.0), 4);
+        radio.CenterFrequencyMHz = Freq;
+        try
+        {
+            if (radio.IsHardwareConnected || _isStreaming)
+                await radio.SetFrequencyAsync(Freq);
+            ToastService.Show($"Tuned centre frequency to {Freq:F4} MHz.");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Tune error: {ex.Message}");
+        }
+        StateHasChanged();
     }
 
     private async Task StartStreaming()
