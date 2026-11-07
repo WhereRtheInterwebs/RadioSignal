@@ -102,12 +102,12 @@
             <label class="dso-sweep-field">
                 <span>Start MHz</span>
                 <input type="number" class="dso-sweep-input dso-sweep-num" min="1" max="5980" step="1"
-                       @bind="SweepSettings.StartMHz" @bind:culture="CultureInfo.InvariantCulture" />
+                       @bind="SweepSettings.StartMHz" @bind:culture="CultureInfo.InvariantCulture" @onkeyup="SweepRangeKeyUpAsync" />
             </label>
             <label class="dso-sweep-field">
                 <span>Stop MHz</span>
                 <input type="number" class="dso-sweep-input dso-sweep-num" min="2" max="6000" step="1"
-                       @bind="SweepSettings.StopMHz" @bind:culture="CultureInfo.InvariantCulture" />
+                       @bind="SweepSettings.StopMHz" @bind:culture="CultureInfo.InvariantCulture" @onkeyup="SweepRangeKeyUpAsync" />
             </label>
             <label class="dso-sweep-field" title="Resolution bandwidth: smaller bins separate close signals but add CPU load per pass.">
                 <span>RBW</span>
@@ -220,6 +220,7 @@
                                  Waterfall="@CurrentWaterfall"
                                  HopTrack="@CurrentHopTrack"
                                  OnMarkerClicked="TuneToFrequencyAsync"
+                                 OnTuneHere="TuneToFrequencyAsync"
                                  XUnit="MHz" />
                 }
                 else
@@ -244,6 +245,7 @@
                                  BaseFrequencyMHz="@Freq"
                                  SampleRateMHz="@SampRate"
                                  OnFilterBandChanged="HandleFilterBandChanged"
+                                 OnFilterEnvelopeToggle="ToggleFilterEnvelopeAsync"
                                  @bind-IsPeakHoldActive="_widebandPeakHold"
                                  OnTuneHere="TuneHereAsync"
                                  HopTrack="@CurrentHopTrack"
@@ -432,6 +434,7 @@
                                  BaseFrequencyMHz="@Freq"
                                  SampleRateMHz="@(radio.DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0)"
                                  OnFilterBandChanged="HandleFilterBandChanged"
+                                 OnFilterEnvelopeToggle="ToggleFilterEnvelopeAsync"
                                  @bind-IsPeakHoldActive="_channelPeakHold"
                                  OnTuneHere="TuneHereAsync"
                                  XUnit="MHz" />
@@ -610,6 +613,13 @@
         SweepSettings.StartMHz = preset.StartMHz;
         SweepSettings.StopMHz = preset.StopMHz;
         if (IsSweeping)
+            await StartSweepAsync();
+    }
+
+    // Enter in Start / Stop MHz acts like the Apply button. On keyup, so the change event that Enter fires has already updated the bound value.
+    private async Task SweepRangeKeyUpAsync(KeyboardEventArgs e)
+    {
+        if (IsSweeping && (e.Key == "Enter" || e.Key == "NumpadEnter"))
             await StartSweepAsync();
     }
 
@@ -1127,6 +1137,14 @@
             }
             catch { }
         }
+    }
+
+    // Double-clicking the filter's "Wideband" / "FIR" badge flips the Filter Envelope switch on the channel filter card
+    private async Task ToggleFilterEnvelopeAsync()
+    {
+        radio.DsoSettings.EnableNarrowbandFirFilter = !radio.DsoSettings.EnableNarrowbandFirFilter;
+        if (OnDspParameterChanged.HasDelegate)
+            await OnDspParameterChanged.InvokeAsync();
     }
 
     private async Task HandleFilterBandChanged((double OffsetKHz, double BandwidthKHz) band)

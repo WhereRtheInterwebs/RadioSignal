@@ -370,6 +370,19 @@
             await OnTuneHere.InvokeAsync(x);
     }
 
+    /// <summary>
+    /// Raised when the filter band's title badge ("Wideband" / "FIR") is double-clicked.
+    /// </summary>
+    [Parameter]
+    public EventCallback OnFilterEnvelopeToggle { get; set; }
+
+    [JSInvokable]
+    public async Task ToggleFilterEnvelope()
+    {
+        if (OnFilterEnvelopeToggle.HasDelegate)
+            await OnFilterEnvelopeToggle.InvokeAsync();
+    }
+
     public string PeakHoldMode { get; set; } = "max";
 
     public async Task TogglePeakHold()

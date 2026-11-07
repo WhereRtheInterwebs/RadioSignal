@@ -676,6 +676,7 @@
             }
 
             // 3c. Interactive Channel FIR Filter Passband overlay (realistic windowed-sinc curve)
+            this.filterBadgeBox = null;
             if (this.config.showFilterBand &&
                 this.config.filterBandCenter !== null && this.config.filterBandCenter !== undefined &&
                 Number.isFinite(this.config.filterBandCenter) &&
@@ -836,6 +837,7 @@
                         const badgeH = 16 * fs;
                         const badgeX = Math.max(plotLeft + 2, Math.min(plotRight - badgeW - 2, cxCenter - badgeW / 2));
                         const badgeY = topY + 2;
+                        this.filterBadgeBox = { x: badgeX, y: badgeY, w: badgeW, h: badgeH };
 
                         ctx.fillStyle = isActive ? 'rgba(8, 145, 178, 0.92)' : 'rgba(51, 65, 85, 0.88)';
                         ctx.beginPath();
@@ -2923,12 +2925,8 @@
                         const lowDb = Number((this.config.lowTrigger ?? (highDb - 3)).toFixed(1));
                         const hystDb = Math.max(0.5, Number((highDb - lowDb).toFixed(1)));
                         this.dotNet.invokeMethodAsync('ApplyTriggerLevels', highDb, hystDb);
-                    } else if ((dragged === 'filterBandLeft' || dragged === 'filterBandRight' || dragged === 'filterBandBody') && this.dotNet) {
-                        const baseFreq = this.config.baseFrequencyMHz ?? 0;
-                        const center = this.config.filterBandCenter ?? baseFreq;
-                        const offsetKHz = Number(((center - baseFreq) * 1000.0).toFixed(1));
-                        const widthKHz = Number(((this.config.filterBandWidth ?? 0.5) * 1000.0).toFixed(1));
-                        this.dotNet.invokeMethodAsync('ApplyFilterBand', offsetKHz, widthKHz);
+                    } else if (dragged === 'filterBandLeft' || dragged === 'filterBandRight' || dragged === 'filterBandBody') {
+                        this.applyFilterBandToHost();
                     }
                     return;
                 }
@@ -3062,9 +3060,24 @@
 
             const onDblClick = (e) => {
                 const rect = this.canvas.getBoundingClientRect();
-                if (hitTestInteractive(e.clientX - rect.left, e.clientY - rect.top) === 'wfSplit') {
+                const dx = e.clientX - rect.left, dy = e.clientY - rect.top;
+                // Filter title badge ("Wideband" / "FIR"): toggles the channel filter envelope
+                const fb = this.filterBadgeBox;                if (fb && this.config.canDragFilterBand &&
+                    dx >= fb.x && dx <= fb.x + fb.w && dy >= fb.y && dy <= fb.y + fb.h) {
+                    if (this.dotNet) this.dotNet.invokeMethodAsync('ToggleFilterEnvelope').catch(() => { });
+                    return;
+                }
+                const hit = hitTestInteractive(dx, dy);
+                if (hit === 'wfSplit') {
                     this.setWaterfallFraction(null, true);
                     this.renderCanvas();
+                    return;
+                }
+                // Filter edge drag bars: reset the channel width to the 500 kHz default
+                if (hit === 'filterBandLeft' || hit === 'filterBandRight') {
+                    this.config.filterBandWidth = 0.5;
+                    this.renderCanvas();
+                    this.applyFilterBandToHost();
                     return;
                 }
                 this.dotNet.invokeMethodAsync('ResetZoom');
@@ -3099,20 +3112,34 @@
             const menu = document.createElement('div');
             menu.className = 'dso-chart-ctx-menu';
             menu.setAttribute('role', 'menu');
-            const item = document.createElement('button');
-            item.type = 'button';
-            item.className = 'dso-chart-ctx-item';
-            item.setAttribute('role', 'menuitem');
-            item.innerHTML = '<span class="dso-chart-ctx-icon">🎯</span>';
-            const text = document.createElement('span');
-            text.textContent = `Tune here (${label})`;
-            item.appendChild(text);
-            item.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                this.hideTuneMenu();
+            const addItem = (icon, caption, onPick) => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'dso-chart-ctx-item';
+                item.setAttribute('role', 'menuitem');
+                const iconEl = document.createElement('span');
+                iconEl.className = 'dso-chart-ctx-icon';
+                iconEl.textContent = icon;
+                const text = document.createElement('span');
+                text.textContent = caption;
+                item.append(iconEl, text);
+                item.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    this.hideTuneMenu();
+                    onPick();
+                });
+                menu.appendChild(item);
+            };
+            addItem('🎯', `Tune here (${label})`, () => {
                 if (this.dotNet) this.dotNet.invokeMethodAsync('TuneHereClicked', freq).catch(() => { });
             });
-            menu.appendChild(item);
+            if (this.config.canDragFilterBand) {
+                addItem('⊙', '0 offset', () => {
+                    this.config.filterBandCenter = this.config.baseFrequencyMHz ?? this.config.filterBandCenter;
+                    this.renderCanvas();
+                    this.applyFilterBandToHost();
+                });
+            }
             document.body.appendChild(menu);
 
             // Keep the menu on screen
@@ -3138,6 +3165,16 @@
                 window.addEventListener('blur', close);
                 window.addEventListener('resize', close);
             }, 0);
+        }
+
+        // Sends the filter band's current centre (as an offset from the base frequency) and width to C#
+        applyFilterBandToHost() {
+            if (!this.dotNet) return;
+            const baseFreq = this.config.baseFrequencyMHz ?? 0;
+            const center = this.config.filterBandCenter ?? baseFreq;
+            const offsetKHz = Number(((center - baseFreq) * 1000.0).toFixed(1));
+            const widthKHz = Number(((this.config.filterBandWidth ?? 0.5) * 1000.0).toFixed(1));
+            this.dotNet.invokeMethodAsync('ApplyFilterBand', offsetKHz, widthKHz).catch(() => { });
         }
 
         hideTuneMenu() {
