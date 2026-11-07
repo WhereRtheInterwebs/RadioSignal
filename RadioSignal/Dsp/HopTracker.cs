@@ -26,6 +26,8 @@ namespace RadioSignal.Dsp
         // A hop start needs this many active slots within the window after it (lone 0.5 ms blips are noise)
         private const int MinBurstSlots = 3;
         private const double BurstWindowMs = 20.0;
+        // A hop start counts only once this much quiet was received on its channel since the last gap or retune
+        private const double StartAfterGapMs = 2.0;
         // Smallest accepted clock correction window (the sweep's and the live stream's timestamps differ by ~10–20 ms)
         private const double MinGateMs = 30.0;
         // Live sample clock: frame times from the sample count, offset = the smallest (read time − sample time) recently
@@ -49,12 +51,17 @@ namespace RadioSignal.Dsp
         private const double SweepPeriodSigmaMs = 2.0;
         private const double LiveSigmaMs = 3.0;
         private const int MaxObservations = 60;
+        // Live hop starts after which the prior anchor no longer constrains the clock fit
+        private const int LiveAnchorObservations = 6;
         // Tracking = a live hop corrected the clock within this many hops
         private const int TrackingHops = 12;
         private const int RecentChecks = 12;
         private const double ScheduleHorizonMs = 2500.0;
         private const int ScheduleHops = 8;
         private const int MaxScheduleHops = 400;
+        // Hop renumbering: votes remembered, and how many must agree on a shift
+        private const int AlignVoteWindow = 8;
+        private const int AlignMinVotes = 3;
 
         private readonly object _gate = new();
         private readonly List<Model> _models = new();
@@ -82,13 +89,18 @@ namespace RadioSignal.Dsp
             public DateTime? LastSyncUtc;
             public int Syncs;
             public readonly Dictionary<int, DateTime> LiveSeen = new();
+            // Every channel this hopper is known to use: each sweep only lists the channels it saw in its analysis window
+            // (30 s), which for a long cycle is not all of them, so the channels of earlier sweeps and of the order are kept
+            public readonly HashSet<int> KnownGrids = new();
+            // Recent votes for how many hops the order is shifted from the clock's hop numbers (see AlignHopNumbers)
+            public readonly List<int> AlignVotes = new();
             public readonly Queue<bool> Checks = new();
             public readonly Queue<double> Residuals = new();
             // Live activity: last on-air time per channel, the span of continuous reception, hops being checked
             public readonly Dictionary<int, double> LastActiveAbs = new();
             public readonly Dictionary<int, List<double>> RecentActive = new();
             public readonly List<(double T, int Grid)> Candidates = new();
-            public double CoveredUntilAbs, CoverageStartAbs;
+            public double CoveredUntilAbs, CoverageStartAbs, LastGapEndAbs;
             public readonly Dictionary<long, (double CoveredMs, bool Active, double WindowMs)> HopChecks = new();
             // Live-learned pattern: per hop, the channel active in the receive window (NoChannel = none), and its cycle
             public readonly Dictionary<long, (double CoveredMs, Dictionary<int, int> Counts)> HopActivity = new();
@@ -174,11 +186,16 @@ namespace RadioSignal.Dsp
                     };
                     // The same hopper learned earlier (same spacing, channels on the same grid even if its origin moved as more
                     // channels were seen) is replaced; keep what the live stream saw of its channels
+                    foreach (var c in h.Channels)
+                        model.KnownGrids.Add(c.GridIndex);
+                    model.KnownGrids.UnionWith(order);
                     foreach (var old in _models.Where(m => SameGrid(m.Source, h)).ToList())
                     {
                         int shift = (int)Math.Round((old.Source.OriginMHz - h.OriginMHz) / (h.SpacingKHz / 1000.0));
                         foreach (var kv in old.LiveSeen)
                             model.LiveSeen[kv.Key + shift] = kv.Value;
+                        foreach (int g in old.KnownGrids)
+                            model.KnownGrids.Add(g + shift);
                         _models.Remove(old);
                     }
                     Fit(model);
@@ -272,21 +289,28 @@ namespace RadioSignal.Dsp
 
         /// <summary>
         /// Scans one live frame (interleaved signed 8-bit I/Q, the last sample received at <paramref name="endUtc"/>) for the
-        /// tracked hoppers' channels and corrects their clocks.
+        /// tracked hoppers' channels and corrects their clocks. <paramref name="sampleEndUtc"/>, when the caller knows it, is
+        /// the exact air time of the frame's last sample (used instead of the sample clock estimated from read times; the
+        /// stream may then retune between frames). Returns the time used for the frame's last sample (null = not scanned).
         /// </summary>
-        public void ObserveLive(ReadOnlySpan<byte> iq, double centerMHz, double sampleRateMHz, DateTime endUtc)
+        public DateTime? ObserveLive(ReadOnlySpan<byte> iq, double centerMHz, double sampleRateMHz, DateTime endUtc, DateTime? sampleEndUtc = null,
+            long skippedSamplesBefore = 0)
         {
             lock (_gate)
             {
                 if (_models.Count == 0 || sampleRateMHz <= 0)
-                    return;
+                    return null;
                 int samples = iq.Length / 2;
                 double fs = sampleRateMHz * 1e6;
-                endUtc = SampleClock(endUtc, samples, centerMHz, sampleRateMHz);
+                // The sample clock still runs with exact times: it measures the share of samples lost. Samples the caller
+                // skipped on purpose (while retuning) are not lost, and a retune is no new stream.
+                var clocked = SampleClock(endUtc, (int)Math.Min(int.MaxValue, samples + Math.Max(0, skippedSamplesBefore)),
+                    sampleEndUtc != null && _samplesTotal > 0 ? _streamCenterMHz : centerMHz, sampleRateMHz);
+                endUtc = sampleEndUtc ?? clocked;
                 int step = Math.Max(FftSize, (int)Math.Round(fs * SlotMs / 1000.0));
                 int slots = (samples - FftSize) / step + 1;
                 if (slots < 4)
-                    return;
+                    return endUtc;
                 double frameMs = samples / fs * 1000.0;
                 double binHz = fs / FftSize;
 
@@ -329,6 +353,61 @@ namespace RadioSignal.Dsp
 
                 foreach (var m in _models)
                     ObserveModel(m, power, slots, centerMHz, binHz, threshold, endUtc, frameMs, SlotTimeFromEndMs, step / fs * 1000.0);
+                return endUtc;
+            }
+        }
+
+        /// <summary>The model followed when focusing on one hopper: the one the live stream confirms most.</summary>
+        private Model? Primary() => _models.Count == 0 ? null : _models.MaxBy(m => m.Syncs);
+
+        /// <summary>
+        /// The tracked hopper to focus on (the best-confirmed one): every channel it is known to use, its grid spacing,
+        /// occupied width, hop period and time on air. Null without a model.
+        /// </summary>
+        public HopFocus? Focus
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    var m = Primary();
+                    if (m == null || m.KnownGrids.Count == 0)
+                        return null;
+                    return new HopFocus(
+                        m.KnownGrids.OrderBy(g => g).Select(m.Source.GridFrequencyMHz).ToArray(),
+                        m.Source.SpacingKHz / 1000.0,
+                        m.Source.ChannelBandwidthKHz,
+                        m.B,
+                        m.DwellMs);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The focused hopper's hops overlapping [<paramref name="fromUtc"/>, <paramref name="toUtc"/>): start, channel (null
+        /// when not predictable) and the timing uncertainty. Empty while the lock is lost (timing uncertainty beyond a hop).
+        /// </summary>
+        public IReadOnlyList<PredictedHop> PredictHops(DateTime fromUtc, DateTime toUtc, int maxHops = 400)
+        {
+            lock (_gate)
+            {
+                var result = new List<PredictedHop>();
+                var m = Primary();
+                if (m == null || m.B <= 0 || toUtc <= fromUtc)
+                    return result;
+                double t0 = (fromUtc - m.AnchorUtc).TotalMilliseconds;
+                double t1 = (toUtc - m.AnchorUtc).TotalMilliseconds;
+                // From the hop on the air at fromUtc
+                for (long n = (long)Math.Floor((t0 - m.A) / m.B); m.StartMs(n) < t1 && result.Count < maxHops; n++)
+                {
+                    double sigma = m.SigmaMs(n);
+                    if (sigma > m.LostSigmaMs)
+                        break;
+                    int? grid = GridAt(m, n);
+                    result.Add(new PredictedHop(n, m.AnchorUtc.AddTicks((long)Math.Round(m.StartMs(n) * TimeSpan.TicksPerMillisecond)),
+                        m.B, m.DwellMs, grid is int g ? m.Source.GridFrequencyMHz(g) : null, sigma));
+                }
+                return result;
             }
         }
 
@@ -341,7 +420,7 @@ namespace RadioSignal.Dsp
             double usableHz = binHz * FftSize * 0.42;
             var on = new Dictionary<int, bool[]>();
 
-            foreach (int grid in m.PositionOf.Keys)
+            foreach (int grid in m.KnownGrids)
             {
                 double offHz = (h.GridFrequencyMHz(grid) - centerMHz) * 1e6;
                 if (Math.Abs(offHz) > usableHz)
@@ -410,6 +489,8 @@ namespace RadioSignal.Dsp
             if (gapMs > maxGapMs || frameStartAbs < m.CoverageStartAbs)
                 m.CoverageStartAbs = frameStartAbs;
             bool gapBefore = gapMs > 2.0;
+            if (gapBefore || m.ViewCenterMHz != centerMHz)
+                m.LastGapEndAbs = frameStartAbs; // a gap, or a retune: what this channel did just before is unknown
             m.CoveredUntilAbs = Math.Max(m.CoveredUntilAbs, endAbs);
 
             // 2. Hop starts: the first activity on a channel after it has been quiet. Many hoppers do not hold a carrier for
@@ -430,8 +511,9 @@ namespace RadioSignal.Dsp
                     recent.Add(tAbs);
                     bool afterSilence = lastActive == 0 || tAbs - lastActive > quietMs;
                     bool silenceSeen = tAbs - m.CoverageStartAbs >= needObservedMs;
-                    // Active from the frame's first slots after a gap: it may have started unseen, inside the gap
-                    bool startSeen = !(gapBefore && s <= 1);
+                    // Active soon after a gap (or a retune): it may have started unseen, inside the gap. Taking the first
+                    // slot seen as the start would pull the clock late (and, following the hopper, later each retune)
+                    bool startSeen = tAbs - m.LastGapEndAbs >= StartAfterGapMs;
                     if (afterSilence && silenceSeen && startSeen)
                         m.Candidates.Add((tAbs, grid));
                     lastActive = tAbs;
@@ -514,6 +596,8 @@ namespace RadioSignal.Dsp
                     m.Seen[n] = seen;
                     if (m.Seen.Count > MaxSeenHops)
                         m.Seen.Remove(m.Seen.Keys.Min());
+                    if (seen != NoChannel && AlignHopNumbers(m, n, seen))
+                        break; // renumbered: the hops still being collected belong to the old numbering
                     var cycle = FindCycle(m);
                     if (cycle != m.LiveCycle)
                         m.Checks.Clear(); // judged against the sweep's order rule until now: start judging the learned pattern afresh
@@ -617,6 +701,39 @@ namespace RadioSignal.Dsp
             }
         }
 
+        /// <summary>
+        /// The sweep's anchor is only good to ~20 ms, so the clock can be right to the millisecond and still be a whole number
+        /// of hops off: timing alone cannot tell, but the channels can. Each hop seen on a channel votes for how many hops
+        /// the sweep's order is shifted from the clock's numbering; once several agree on the same nonzero shift, the hops are
+        /// renumbered (the live-learned pattern, recorded under the old numbering, starts afresh). Returns true when it did.
+        /// </summary>
+        private static bool AlignHopNumbers(Model m, long n, int grid)
+        {
+            if (!m.PositionOf.TryGetValue(grid, out int pos))
+                return false;
+            int len = m.Order.Length;
+            int cur = (int)(((m.P0 + n) % len + len) % len);
+            int k = ((pos - cur) % len + len) % len;
+            if (k > len / 2)
+                k -= len;
+            m.AlignVotes.Add(k);
+            while (m.AlignVotes.Count > AlignVoteWindow)
+                m.AlignVotes.RemoveAt(0);
+            var best = m.AlignVotes.GroupBy(v => v).MaxBy(g => g.Count())!;
+            int aligned = m.AlignVotes.Count(v => v == 0);
+            if (best.Key == 0 || best.Count() < AlignMinVotes || best.Count() < 2 * aligned)
+                return false;
+
+            m.P0 = ((m.P0 + best.Key) % len + len) % len;
+            m.AlignVotes.Clear();
+            m.Seen.Clear();
+            m.HopActivity.Clear();
+            m.Checks.Clear();
+            m.LiveCycle = null;
+            DumpLine($"R,{n},{best.Key},{m.P0}");
+            return true;
+        }
+
         private static bool InView(Model m, int grid) =>
             m.ViewHalfMHz > 0 && Math.Abs(m.Source.GridFrequencyMHz(grid) - m.ViewCenterMHz) <= m.ViewHalfMHz;
 
@@ -701,7 +818,11 @@ namespace RadioSignal.Dsp
         /// <summary>Line fit t = A + B·n with a Gaussian prior (A ≈ prior anchor ± its sigma, B ≈ period ± period sigma).</summary>
         private static void Fit(Model m)
         {
-            double paa = 1.0 / (m.PriorAnchorSigmaMs * m.PriorAnchorSigmaMs);
+            // Once the live stream has timed enough hops, they alone place the clock: the prior anchor sits at hop 0, possibly
+            // many hops back, where an error in the sweep's period has moved the hop numbering by a hop or two. Held tightly
+            // there, it would tilt the fitted period and leave the newest hops consistently mistimed.
+            double anchorSigma = m.Obs.Count >= LiveAnchorObservations ? Math.Max(m.PriorAnchorSigmaMs, 1000.0) : m.PriorAnchorSigmaMs;
+            double paa = 1.0 / (anchorSigma * anchorSigma);
             double pbb = 1.0 / (m.PriorPeriodSigmaMs * m.PriorPeriodSigmaMs);
             double l00 = paa, l01 = 0, l11 = pbb;
             double r0 = m.PriorAnchorMs * paa, r1 = m.PriorPeriodMs * pbb;
@@ -807,7 +928,14 @@ namespace RadioSignal.Dsp
                 }
             }
 
-            var channels = h.Channels.Select(c => m.LiveSeen.TryGetValue(c.GridIndex, out var seen) && seen > c.LastSeenUtc
+            // Channels the latest sweep did not list but an earlier one (or the order) did: still the hopper's
+            var listed = h.Channels.Select(c => c.GridIndex).ToHashSet();
+            var allChannels = h.Channels.Concat(m.KnownGrids.Where(g => !listed.Contains(g)).Select(g => new HopperChannel
+            {
+                GridIndex = g,
+                FrequencyMHz = h.GridFrequencyMHz(g)
+            })).OrderBy(c => c.GridIndex);
+            var channels = allChannels.Select(c => m.LiveSeen.TryGetValue(c.GridIndex, out var seen) && seen > c.LastSeenUtc
                 ? new HopperChannel
                 {
                     GridIndex = c.GridIndex,

@@ -108,7 +108,7 @@ namespace RadioSignal
             }
         }
 
-        double _VGAGainDb = 40;
+        double _VGAGainDb = 0;
         public double VGAGainDb
         {
             get => _VGAGainDb;
@@ -629,6 +629,7 @@ namespace RadioSignal
                 // read in progress. A stalled HackRF read never returns: don't wait for that one.
                 if (producer != null && !readerStalled)
                     await Task.WhenAny(producer, Task.Delay(LiveStallTimeoutMs));
+                _hopFollowActive = false;
                 if (simulated)
                 {
                     TxLoopback.HasConsumer = false;
@@ -710,6 +711,28 @@ namespace RadioSignal
             long sequence = 0;
             long unloggedOverruns = 0;
             var overrunLogClock = Stopwatch.StartNew();
+
+            // Hopper follow: one clock for the scheduler's waits and the stream's transfer times (Stopwatch ticks ↔ UTC)
+            var log = source.TransferLog;
+            long ticks0 = Stopwatch.GetTimestamp();
+            var utc0 = DateTime.UtcNow;
+            double utcTicksPerTick = TimeSpan.TicksPerSecond / (double)Stopwatch.Frequency;
+            DateTime UtcOfTicks(long t) => utc0.AddTicks((long)Math.Round((t - ticks0) * utcTicksPerTick));
+            long TicksOfUtc(DateTime u) => ticks0 + (long)Math.Round((u - utc0).Ticks / utcTicksPerTick);
+            DateTime UtcNow() => UtcOfTicks(Stopwatch.GetTimestamp());
+            long ringPos = 0; // bytes read from the source so far
+            CancellationTokenSource? followCts = null;
+            Task? followTask = null;
+            void StopFollowing()
+            {
+                followCts?.Cancel();
+                try { followTask?.Wait(500); } catch { }
+                followCts?.Dispose();
+                followCts = null;
+                followTask = null;
+                _hopFollowActive = false;
+            }
+
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -733,19 +756,64 @@ namespace RadioSignal
                     var buffer = GC.AllocateUninitializedArray<byte>(byteLen);
                     source.Read(buffer); // blocks until the whole buffer is filled
                     var readUtc = DateTime.UtcNow;
+                    long bufferPos = ringPos;
+                    ringPos += buffer.Length;
                     if (ct.IsCancellationRequested)
                         break;
 
-                    var frame = ProcessLiveFrame(buffer, "Live HackRF", DsoSettings.Clone(), observeHoppers: true, readUtc);
-                    frame.Sequence = ++sequence;
-                    frame.SamplesDroppedBefore = overruns > 0;
-                    writer.TryWrite(frame);
+                    var settings = DsoSettings.Clone();
+                    var retune = source.Retune ?? (device is { } dev ? c => dev.CarrierFrequencyMHz = c : null);
+                    bool follow = log != null && log.HasMarks && retune != null && HopFollowReady(settings.SampleRateMHz);
+                    if (!follow)
+                    {
+                        if (followTask != null)
+                            StopFollowing();
+                        var frame = ProcessLiveFrame(buffer, "Live HackRF", settings, observeHoppers: true, readUtc);
+                        frame.Sequence = ++sequence;
+                        frame.SamplesDroppedBefore = overruns > 0;
+                        writer.TryWrite(frame);
+                        continue;
+                    }
+
+                    if (followTask == null)
+                    {
+                        HopFollow.Begin(settings.CenterFrequencyMHz);
+                        followCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        var token = followCts.Token;
+                        followTask = Task.Factory.StartNew(() => RunHopFollowScheduler(UtcNow, retune!, token),
+                            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                        _hopFollowActive = true;
+                    }
+
+                    // Cut the buffer at the retunes and hop starts; each piece is its own frame with its own tuning
+                    double bytesPerSecond = settings.SampleRateMHz * 2e6;
+                    var pieces = HopFollow.Split(HopTracker, bufferPos / 2, buffer.Length / 2, settings.SampleRateMHz,
+                        s => UtcOfTicks(log!.TicksOfRingPosition(2 * s, bytesPerSecond)),
+                        u => log!.RingPositionAtTicks(TicksOfUtc(u), bytesPerSecond) / 2);
+                    bool first = true;
+                    foreach (var piece in pieces)
+                    {
+                        var raw = buffer.AsSpan(2 * piece.OffsetSamples, 2 * piece.LengthSamples).ToArray();
+                        var frame = ProcessLiveFrame(raw, "Live HackRF (following hopper)", HopFollowSettings(settings, piece),
+                            observeHoppers: true, readUtc, piece.EndUtc, piece.SkippedSamplesBefore);
+                        frame.Sequence = ++sequence;
+                        frame.SamplesDroppedBefore = (first && overruns > 0) || piece.SkippedSamplesBefore > 0;
+                        frame.TuningChangedBefore = piece.TuningChanged;
+                        frame.FollowingHopper = true;
+                        frame.FollowChannelMHz = piece.ChannelMHz;
+                        writer.TryWrite(frame);
+                        first = false;
+                    }
                 }
                 writer.TryComplete();
             }
             catch (Exception ex)
             {
                 writer.TryComplete(ex);
+            }
+            finally
+            {
+                StopFollowing();
             }
         }
 
@@ -755,6 +823,8 @@ namespace RadioSignal
             var rng = new Random();
             int frameCounter = 0;
             long sequence = 0;
+            bool simFollowing = false;
+            var simEpoch = DateTime.UtcNow.AddSeconds(-1);
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -809,6 +879,43 @@ namespace RadioSignal
 
                     // The simulated 915 MHz hopper and probe are on the air in tuned mode too (same clock as the simulated sweep)
                     var endUtc = DateTime.UtcNow;
+
+                    // Following the hopper: the simulated radio retunes instantly, so each hop's piece is simply received in
+                    // the window that covers it (stream positions count samples from a fixed epoch; frames have gaps between)
+                    if (onLiveAir && HopFollowReady(settings.SampleRateMHz))
+                    {
+                        if (!simFollowing)
+                        {
+                            HopFollow.Begin(settings.CenterFrequencyMHz);
+                            simFollowing = true;
+                            _hopFollowActive = true;
+                        }
+                        double fs = settings.SampleRateMHz * 1e6;
+                        int samples = raw.Length / 2;
+                        long PosOf(DateTime u) => (long)Math.Round((u - simEpoch).TotalSeconds * fs);
+                        DateTime TimeOf(long s) => simEpoch.AddTicks((long)Math.Round(s / fs * TimeSpan.TicksPerSecond));
+                        var pieces = HopFollow.Split(HopTracker, PosOf(endUtc) - samples, samples, settings.SampleRateMHz, TimeOf, PosOf,
+                            instantRetune: true);
+                        foreach (var piece in pieces)
+                        {
+                            var slice = raw.AsSpan(2 * piece.OffsetSamples, 2 * piece.LengthSamples).ToArray();
+                            SweepSignalSimulator.AddToLiveFrame(slice, piece.CenterMHz, settings.SampleRateMHz, piece.EndUtc);
+                            var pieceFrame = ProcessLiveFrame(slice, $"{label} (following hopper)", HopFollowSettings(settings, piece),
+                                observeHoppers: true, piece.EndUtc, piece.EndUtc, piece.SkippedSamplesBefore);
+                            pieceFrame.Sequence = ++sequence;
+                            pieceFrame.TuningChangedBefore = piece.TuningChanged;
+                            pieceFrame.FollowingHopper = true;
+                            pieceFrame.FollowChannelMHz = piece.ChannelMHz;
+                            writer.TryWrite(pieceFrame);
+                        }
+                        continue;
+                    }
+                    if (simFollowing)
+                    {
+                        simFollowing = false;
+                        _hopFollowActive = false;
+                    }
+
                     if (onLiveAir)
                         SweepSignalSimulator.AddToLiveFrame(raw, settings.CenterFrequencyMHz, settings.SampleRateMHz, endUtc);
                     var frame = ProcessLiveFrame(raw, label, settings, observeHoppers: onLiveAir, endUtc);
@@ -828,15 +935,17 @@ namespace RadioSignal
         }
 
         /// <summary>Runs on the reader: DSP, hopper tracking, recording and trigger capture for one live frame.</summary>
-        private DsoFrameResult ProcessLiveFrame(byte[] raw, string label, DsoSettings settings, bool observeHoppers, DateTime endUtc)
+        private DsoFrameResult ProcessLiveFrame(byte[] raw, string label, DsoSettings settings, bool observeHoppers, DateTime endUtc,
+            DateTime? sampleEndUtc = null, long skippedSamples = 0)
         {
             bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
             _liveFrameProcessor.DraftSignatureOverride = FrameProcessor.DraftSignatureOverride;
             var frame = _liveFrameProcessor.ProcessFrame(raw, settings, label, captureDecimatedIq: recordDecimated);
             frame.RawIqBytes = raw;
+            frame.Settings = settings;
 
             if (observeHoppers)
-                ObserveLiveHoppers(raw, settings, endUtc);
+                frame.SampleEndUtc = ObserveLiveHoppers(raw, settings, endUtc, sampleEndUtc, skippedSamples) ?? sampleEndUtc;
 
             if (Recorder.IsRecording)
             {
@@ -865,6 +974,12 @@ namespace RadioSignal
 
             /// <summary>Fraction of the receive ring holding unread samples (0..1), or NaN when unknown.</summary>
             double RingFill { get; }
+
+            /// <summary>Arrival times of the transfers (null when the source cannot tell): needed to follow a hopper.</summary>
+            RxTransferLog? TransferLog => null;
+
+            /// <summary>Retunes the receiver while it streams (null when the source cannot).</summary>
+            Action<double>? Retune => null;
         }
 
         /// <summary>
@@ -889,6 +1004,8 @@ namespace RadioSignal
             }
 
             public double RingFill => _stream.RingFill;
+
+            public RxTransferLog? TransferLog => _stream.TransferLog;
 
             public void Dispose() => _stream.Dispose();
         }
@@ -968,13 +1085,149 @@ namespace RadioSignal
         /// </summary>
         public HopTracker HopTracker { get; } = new();
 
-        private void ObserveLiveHoppers(byte[] rawBuffer, DsoSettings settings, DateTime endUtc)
+        private DateTime? ObserveLiveHoppers(byte[] rawBuffer, DsoSettings settings, DateTime endUtc, DateTime? sampleEndUtc, long skippedSamples)
         {
             if (!SweepHopDetection || !HopTracker.HasModel)
-                return;
-            try { HopTracker.ObserveLive(rawBuffer, settings.CenterFrequencyMHz, settings.SampleRateMHz, endUtc); }
-            catch (Exception ex) { Console.WriteLine($"[RadioPipeline] Hop tracking failed: {ex.Message}"); }
+                return null;
+            try { return HopTracker.ObserveLive(rawBuffer, settings.CenterFrequencyMHz, settings.SampleRateMHz, endUtc, sampleEndUtc, skippedSamples); }
+            catch (Exception ex) { Console.WriteLine($"[RadioPipeline] Hop tracking failed: {ex.Message}"); return null; }
         }
+
+        #region Hopper follow (retune with the tracked hopper)
+        private volatile bool _hopFollowEnabled;
+        private volatile bool _hopFollowActive;
+        private volatile string _hopFollowProblem = "";
+
+        /// <summary>
+        /// Focus on the tracked hopper instead of avoiding it: while live streaming, the radio retunes between receive windows
+        /// so every hop lands in view (the hopper may be wider than one window), and each hop's frame has the DSP channel
+        /// filter on the hopper's channel, so the decoder, burst capture and a filtered-channel recording follow it.
+        /// Needs hopper detection with a learned hopper (sweep first). Takes effect on the next received buffer.
+        /// </summary>
+        public bool HopFollowEnabled
+        {
+            get => _hopFollowEnabled;
+            set => _hopFollowEnabled = value;
+        }
+
+        /// <summary>The live stream is following the hopper right now (enabled, locked, and a window plan exists).</summary>
+        public bool HopFollowActive => _hopFollowActive;
+
+        /// <summary>Why following is enabled but not active (empty when it is active or off).</summary>
+        public string HopFollowProblem => _hopFollowProblem;
+
+        /// <summary>The window plan, retune counts and samples skipped while following.</summary>
+        public HopFollowController HopFollow { get; } = new();
+
+        /// <summary>Should this buffer be followed? Updates the window plan and the reason when not.</summary>
+        private bool HopFollowReady(double sampleRateMHz)
+        {
+            if (!_hopFollowEnabled)
+            {
+                _hopFollowProblem = "";
+                return false;
+            }
+            string problem = "";
+            if (!SweepHopDetection || !HopTracker.HasModel)
+                problem = "No hopper learned: sweep with hopper detection on first.";
+            else if (HopFollow.UpdatePlan(HopTracker.Focus, sampleRateMHz) == null)
+                problem = $"The hopper's channels need more receive windows than {sampleRateMHz:0.##} MSPS allows: raise the sample rate.";
+            _hopFollowProblem = problem;
+            return problem.Length == 0;
+        }
+
+        /// <summary>Settings for one followed piece: its own centre, and the channel filter on the hopper's channel when known.</summary>
+        private DsoSettings HopFollowSettings(DsoSettings frameSettings, HopFollowController.Piece piece)
+        {
+            var s = frameSettings.Clone();
+            s.CenterFrequencyMHz = piece.CenterMHz;
+            if (piece.ChannelMHz is double f)
+            {
+                s.FrequencyOffsetKHz = Math.Round((f - piece.CenterMHz) * 1000.0, 3);
+                s.EnableNarrowbandFirFilter = true;
+                if (HopTracker.Focus is { } focus)
+                    s.ChannelBandwidthKHz = Math.Clamp(Math.Round(focus.BandwidthKHz * 1.3), 25.0, Math.Max(25.0, 0.9 * focus.SpacingMHz * 1000.0));
+            }
+            return s;
+        }
+
+        /// <summary>
+        /// Retunes the radio ahead of each hop that falls outside the current window. Runs on its own thread while a hardware
+        /// stream follows the hopper; waits are timed to ~1 ms (raised Windows timer resolution, then a short spin).
+        /// </summary>
+        private void RunHopFollowScheduler(Func<DateTime> utcNow, Action<double> retune, CancellationToken ct)
+        {
+            try { Thread.CurrentThread.Priority = ThreadPriority.Highest; } catch { }
+            bool raised = OperatingSystem.IsWindows() && TimeBeginPeriod(1) == 0;
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var now = utcNow();
+                    var next = HopFollow.NextRetune(HopTracker, now, out var recheck);
+                    if (next == null)
+                    {
+                        WaitUntil(utcNow, recheck < now.AddMilliseconds(50) ? recheck : now.AddMilliseconds(50), ct);
+                        continue;
+                    }
+                    var (at, center) = next.Value;
+                    // Far ahead: come back closer to the time, with a fresher clock
+                    if ((at - now).TotalMilliseconds > 30.0)
+                    {
+                        WaitUntil(utcNow, at.AddMilliseconds(-20), ct);
+                        continue;
+                    }
+                    WaitUntil(utcNow, at, ct);
+                    if (ct.IsCancellationRequested)
+                        break;
+                    var issued = utcNow();
+                    try
+                    {
+                        retune(center);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] Hopper follow retune failed: {ex.Message}");
+                        break;
+                    }
+                    var done = utcNow();
+                    _centerFrequencyMHz = center;
+                    DsoSettings.CenterFrequencyMHz = center;
+                    HopFollow.OnRetuned(issued, done, center);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[RadioPipeline] Hopper follow scheduler stopped: {ex.Message}");
+            }
+            finally
+            {
+                if (raised)
+                    TimeEndPeriod(1);
+            }
+        }
+
+        /// <summary>Sleeps (1 ms steps) then spins until <paramref name="untilUtc"/>.</summary>
+        private static void WaitUntil(Func<DateTime> utcNow, DateTime untilUtc, CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                double left = (untilUtc - utcNow()).TotalMilliseconds;
+                if (left <= 0)
+                    return;
+                if (left > 2.5)
+                    Thread.Sleep(Math.Min(20, (int)(left - 2.0)));
+                else
+                    Thread.SpinWait(200);
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+        private static extern uint TimeBeginPeriod(uint milliseconds);
+
+        [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+        private static extern uint TimeEndPeriod(uint milliseconds);
+        #endregion
 
         private void HandleSweepRequests(SweepSpectrumAssembler assembler)
         {

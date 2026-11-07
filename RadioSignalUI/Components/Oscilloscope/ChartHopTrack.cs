@@ -35,6 +35,8 @@ namespace RadioSignalUI.Components.Oscilloscope
         public bool Frozen => FrozenAtUtc != null;
         /// <summary>Flat array, 2 values per flash: frequency MHz, time ms relative to the anchor.</summary>
         public double[] Flashes { get; init; } = Array.Empty<double>();
+        /// <summary>Tuned in: where the hopper's hops in the shown frame appear mirrored (the receiver's I/Q image), dimmed too.</summary>
+        public double[] ImageMHz { get; init; } = Array.Empty<double>();
 
         public sealed class Track
         {
@@ -60,7 +62,7 @@ namespace RadioSignalUI.Components.Oscilloscope
         };
 
         public static ChartHopTrack From(HopAnalysis analysis, bool focus, double? watchMHz, int guardChannels, int warnHops, DateTime? frozenAtUtc,
-            IEnumerable<(double FrequencyMHz, DateTime Utc)> flashes)
+            IEnumerable<(double FrequencyMHz, DateTime Utc)> flashes, IEnumerable<double>? imageMHz = null)
         {
             var tracks = analysis.Hoppers.Select(h =>
             {
@@ -98,6 +100,7 @@ namespace RadioSignalUI.Components.Oscilloscope
                 GuardChannels = guardChannels,
                 WarnHops = warnHops,
                 FrozenAtUtc = frozenAtUtc,
+                ImageMHz = imageMHz?.Select(f => Math.Round(f, 4)).ToArray() ?? Array.Empty<double>(),
                 Flashes = flashes.SelectMany(f => new[] { f.FrequencyMHz, Math.Round((f.Utc - analysis.LatestPassUtc).TotalMilliseconds, 1) }).ToArray()
             };
         }

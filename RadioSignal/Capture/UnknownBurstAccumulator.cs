@@ -21,6 +21,8 @@ namespace RadioSignal.Capture
         private byte[]? _preTriggerChunk;
         private bool _waitingForBurstSilence = false;
         private double _burstStartOffsetMs = 0.0;
+        // The settings the collected chunks were received with (following a hopper, each hop has its own)
+        private DsoSettings? _accumulatedSettings;
 
         public bool IsAccumulating { get; private set; }
 
@@ -32,6 +34,7 @@ namespace RadioSignal.Capture
             _accumulatedMs = 0.0;
             _preTriggerChunk = null;
             _burstStartOffsetMs = 0.0;
+            _accumulatedSettings = null;
         }
 
         /// <summary>
@@ -75,11 +78,38 @@ namespace RadioSignal.Capture
                 if (IsAccumulating)
                 {
                     return _accumulatedChunks.Count > 0
-                        ? FinishAccumulation(frameProcessor, settings)
+                        ? FinishAccumulation(frameProcessor, _accumulatedSettings ?? settings)
                         : AbandonAccumulation();
                 }
             }
+            else if (frame.TuningChangedBefore)
+            {
+                // Following a hopper, the channel moved on: the burst collected so far (the previous hop) is complete,
+                // and this frame may start the next one, which no silence separates from it
+                _preTriggerChunk = null;
+                BurstAccumulationResult? done = null;
+                if (IsAccumulating)
+                {
+                    if (_accumulatedChunks.Count > 0)
+                        done = FinishAccumulation(frameProcessor, _accumulatedSettings ?? settings);
+                    else
+                        AbandonAccumulation();
+                }
+                _waitingForBurstSilence = false;
+                var started = ProcessContiguousFrame(frame, rawIqBytes, frameProcessor, settings, allowKnownProtocols);
+                return done ?? started;
+            }
 
+            return ProcessContiguousFrame(frame, rawIqBytes, frameProcessor, settings, allowKnownProtocols);
+        }
+
+        private BurstAccumulationResult? ProcessContiguousFrame(
+            DsoFrameResult frame,
+            byte[] rawIqBytes,
+            DsoFrameProcessor frameProcessor,
+            DsoSettings settings,
+            bool allowKnownProtocols)
+        {
             if (!IsAccumulating)
             {
                 if (!frame.Slicer.Triggered)
@@ -115,6 +145,7 @@ namespace RadioSignal.Capture
 
                 // Start accumulation!
                 IsAccumulating = true;
+                _accumulatedSettings = settings;
                 _accumulatedChunks.Clear();
                 _accumulatedMs = 0.0;
                 _burstStartOffsetMs = frame.CaptureOffsetMs;
@@ -143,7 +174,7 @@ namespace RadioSignal.Capture
                 // If target window already covered by the current frame, finish immediately
                 if (_accumulatedMs >= _targetWindowMs)
                 {
-                    return FinishAccumulation(frameProcessor, settings);
+                    return FinishAccumulation(frameProcessor, _accumulatedSettings ?? settings);
                 }
 
                 return null;
@@ -157,7 +188,7 @@ namespace RadioSignal.Capture
                 // Also guard against runaway accumulation (> targetWindowMs + 500 ms)
                 if (_accumulatedMs >= _targetWindowMs || _accumulatedChunks.Count >= 60)
                 {
-                    return FinishAccumulation(frameProcessor, settings);
+                    return FinishAccumulation(frameProcessor, _accumulatedSettings ?? settings);
                 }
 
                 return null;
@@ -173,6 +204,7 @@ namespace RadioSignal.Capture
         private BurstAccumulationResult FinishAccumulation(DsoFrameProcessor frameProcessor, DsoSettings settings)
         {
             IsAccumulating = false;
+            _accumulatedSettings = null;
             _waitingForBurstSilence = true;
 
             // Stitch all chunks into one contiguous buffer

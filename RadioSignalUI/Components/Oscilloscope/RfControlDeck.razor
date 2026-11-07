@@ -195,6 +195,29 @@
             {
                 <!-- Row 1: Channel Filter & Decimation in 4 columns -->
                 <div class="dso-grid-4">
+                    @if (FollowSettings is { } follow)
+                    {
+                        <div class="dso-col-cell" title="Set by hopper follow for each hop. Your own filter settings are kept and come back when follow stops.">
+                            <div class="dso-cell-label">
+                                <span class="dso-header-badge @(follow.EnableNarrowbandFirFilter ? "active-cyan" : "")">@(follow.EnableNarrowbandFirFilter ? "ON" : "OFF")</span>
+                                <span class="@(follow.EnableNarrowbandFirFilter ? "text-cyan-active" : "")">Filter Envelope</span>
+                            </div>
+                            <div class="dso-input-box is-following">
+                                <input class="dso-bare-input" disabled value="@follow.ChannelBandwidthKHz.ToString("0.#")" />
+                                <span class="dso-unit-tag">kHz</span>
+                            </div>
+                        </div>
+
+                        <div class="dso-col-cell" title="Set by hopper follow: the offset of the hopper's current channel from the current window centre (@follow.CenterFrequencyMHz.ToString("F3") MHz). Your own offset (@radio.DsoSettings.FrequencyOffsetKHz.ToString("0.#") kHz) comes back when follow stops.">
+                            <span class="dso-cell-label">Channel Offset</span>
+                            <div class="dso-input-box is-following">
+                                <input class="dso-bare-input" disabled value="@follow.FrequencyOffsetKHz.ToString("0.#")" />
+                                <span class="dso-unit-tag">kHz</span>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
                     <div class="dso-col-cell">
                         <div class="dso-cell-label dso-header-toggle" @onclick="ToggleNarrowFir" title="Toggle FIR channel filter envelope. When ON, envelope slicer measures power strictly inside the FIR channel at the offset (rejects adjacent signals by ~92 dB). When OFF, measures wideband RF power across the full span.">
                             <span class="dso-header-badge @(radio.DsoSettings.EnableNarrowbandFirFilter ? "active-cyan" : "")">
@@ -215,6 +238,7 @@
                             <span class="dso-unit-tag">kHz</span>
                         </div>
                     </div>
+                    }
 
                     <div class="dso-col-cell">
                         <div class="dso-cell-label dso-header-toggle" @onclick="ToggleAutoDecimation" title="Decimation downsampling factor M. AUTO picks M from the sample rate to keep ~@(DsoSettings.AutoDecimatedRateKHz) kSPS after the decimator (M = 16 at 8 MSPS, 40 at 20 MSPS), which keeps live DSP within real time. Typing a value switches to MAN; click the badge to return to AUTO.">
@@ -826,7 +850,7 @@
     public EventCallback<double> LnaGainChanged { get; set; }
 
     [Parameter]
-    public double VgaGain { get; set; } = 40.0;
+    public double VgaGain { get; set; } = 0.0;
 
     [Parameter]
     public EventCallback<double> VgaGainChanged { get; set; }
@@ -1032,6 +1056,25 @@
         }
     }
 
+
+    /// <summary>
+    /// While hopper follow is driving the channel filter, the settings it applied to the latest frame (per-hop offset,
+    /// bandwidth, narrowband on). The user's own values in radio.DsoSettings are untouched and return when follow stops.
+    /// </summary>
+    private DsoSettings? FollowSettings
+    {
+        get
+        {
+            if (!IsStreaming || !radio.HopFollowActive || CurrentFrame is not { FollowingHopper: true } frame)
+                return _lastFollowSettings = null;
+            // Between hops the frame carries the user's own filter; hold the last hop's values so the card doesn't flicker.
+            if (frame.FollowChannelMHz != null && frame.Settings != null)
+                _lastFollowSettings = frame.Settings;
+            return _lastFollowSettings;
+        }
+    }
+
+    private DsoSettings? _lastFollowSettings;
 
     private double ChannelBandwidthInput
     {

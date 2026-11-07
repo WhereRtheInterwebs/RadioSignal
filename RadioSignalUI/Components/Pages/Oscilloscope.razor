@@ -199,7 +199,7 @@
     private double Freq = 315.0;
     private double SampRate = 8.0;
     private double LnaGain = 40.0;
-    private double VgaGain = 40.0;
+    private double VgaGain = 0.0;
     private double TxPower = 15.0;
     private double _simOffsetKHz = 20.0;
     private double _simNoiseStd = 2.5;
@@ -612,9 +612,12 @@
         var packets = frame.Analysis?.DecodedPackets;
         if (packets == null || packets.Count == 0 || !radio.SweepHopDetection || !radio.HopTracker.HasModel)
             return;
-        double channelMHz = radio.CenterFrequencyMHz + radio.DsoSettings.FrequencyOffsetKHz / 1000.0;
-        // The frame's samples end about when it was processed
-        var frameStartUtc = frame.Timestamp.ToUniversalTime().AddMilliseconds(-frame.CaptureDurationMs - frame.ProcessingTimeMs);
+        var settings = frame.Settings ?? radio.DsoSettings;
+        double channelMHz = settings.CenterFrequencyMHz + settings.FrequencyOffsetKHz / 1000.0;
+        // The frame's samples end at their sample-clock time when known, else about when it was processed
+        var frameStartUtc = frame.SampleEndUtc is DateTime end
+            ? end.AddMilliseconds(-frame.CaptureDurationMs)
+            : frame.Timestamp.ToUniversalTime().AddMilliseconds(-frame.CaptureDurationMs - frame.ProcessingTimeMs);
         foreach (var pkt in packets)
         {
             double t0 = Math.Clamp(pkt.BurstStartTimeMs, 0, frame.CaptureDurationMs);
@@ -720,7 +723,7 @@
                         frame,
                         frame.RawIqBytes,
                         radio.FrameProcessor,
-                        radio.DsoSettings,
+                        frame.Settings ?? radio.DsoSettings,
                         _unknownCaptureWindowMs,
                         allowKnownProtocols: _accumulateBurst);
 
@@ -729,7 +732,9 @@
                         if (_accumulateBurst)
                         {
                             PacketHistory.AddOrUpdatePackets(new[] { burstResult.Packet }, forceUpdateRawCapture: true);
-                            ToastService.Show($"Captured {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex}, {burstResult.Packet.BitCount} pulses, {_unknownCaptureWindowMs:F0} ms window){(frame.SamplesDroppedBefore ? " — cut short: the radio dropped samples" : "")}.");
+                            // Following a hopper, every hop can be a capture: don't toast each one
+                            if (!frame.FollowingHopper)
+                                ToastService.Show($"Captured {burstResult.Packet.ProtocolName} ({burstResult.Packet.Hex}, {burstResult.Packet.BitCount} pulses, {_unknownCaptureWindowMs:F0} ms window){(frame.SamplesDroppedBefore ? " — cut short: the radio dropped samples" : "")}.");
                             await InvokeAsync(StateHasChanged);
                         }
 
@@ -822,7 +827,9 @@
                 radio.Recorder.SampleRateMHz,
                 radio.DsoSettings.ManualTriggerDb);
 
-            ToastService.Show($"Recording ({_recordingMode}) started: {Path.GetFileName(path)} — Click any spike on the timeline to DVR-scrub!");
+            ToastService.Show(radio.HopFollowEnabled && _recordingMode == CaptureRecordingMode.FullRaw
+                ? $"Recording ({_recordingMode}) started: {Path.GetFileName(path)}. Following the hopper, raw samples from different receive windows follow each other in the file: use Filtered channel mode to record the hopper itself, de-hopped."
+                : $"Recording ({_recordingMode}) started: {Path.GetFileName(path)} — Click any spike on the timeline to DVR-scrub!", 8000);
             _recordingTimer?.Dispose();
             _recordingTimer = new System.Threading.Timer(_ => InvokeAsync(StateHasChanged), null, 500, 500);
 
