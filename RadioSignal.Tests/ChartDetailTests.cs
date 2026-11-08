@@ -58,6 +58,31 @@ public class ChartDetailTests
     }
 
     [Fact]
+    public void Splice_FollowsShiftedOverview()
+    {
+        // Like Packet Analyzer Slicer B: the overview is drawn 7.25 ms later than the trace's own time base
+        const double shiftMs = 7.25;
+        var trace = Square(100_000);
+        var overview = ChartDetail.BuildMinMaxChart(trace, 0, trace.Length - 1, RateHz, 4000, xOffsetMs: shiftMs);
+        Assert.Equal(shiftMs, overview[0].x, 6);
+
+        var spliced = ChartDetail.SpliceVisibleDetail(overview, trace, RateHz, 100.0, 103.5, xOffsetMs: shiftMs);
+
+        Assert.Equal(overview[0].x, spliced[0].x);
+        Assert.Equal(overview[^1].x, spliced[^1].x);
+        Assert.True(spliced.Zip(spliced.Skip(1)).All(p => p.Second.x >= p.First.x));
+        var inside = spliced.Where(p => p.x >= 100.0 && p.x <= 103.5).ToArray();
+        Assert.InRange(inside.Length, 1700, 1800);
+
+        // Each detail point sits at its sample's shifted time
+        foreach (var p in inside)
+        {
+            int idx = (int)Math.Round((p.x - shiftMs) / 0.002);
+            Assert.Equal(trace[idx], p.y);
+        }
+    }
+
+    [Fact]
     public void Splice_ReturnsOverview_WhenAlreadyFullResolution()
     {
         var trace = Square(2_000); // 4 ms: the overview already holds every sample

@@ -148,6 +148,7 @@
                 {
                     <SignalChart @ref="_topChartRef"
                                  SignalData="@GetTopEnvelope()"
+                                 DetailProvider="_topDetailProvider"
                                  SecondaryData="@(_showTopDigital ? (_showFullCapture ? TopFrame?.Slicer.FullDigitalSlicerTrace : TopFrame?.Slicer.DigitalSlicerTrace) : null)"
                                  SecondaryTitle="Slicer A Logic"
                                  Pulses="@(TopFrame?.Slicer.Pulses)"
@@ -293,6 +294,7 @@
                 {
                     <SignalChart @ref="_bottomChartRef"
                                  SignalData="@Analyzer.GetShiftedBottomEnvelope(_showFullCapture)"
+                                 DetailProvider="_bottomDetailProvider"
                                  SecondaryData="@Analyzer.GetShiftedBottomDigitalTrace(_showFullCapture, _showBottomDigital)"
                                  SecondaryTitle="Slicer B Logic"
                                  Pulses="@(BottomFrame?.Slicer.Pulses)"
@@ -719,8 +721,29 @@
         }
     }
 
+    private Func<ChartData[], double, double, ChartData[]>? _topDetailProvider;
+    private Func<ChartData[], double, double, ChartData[]>? _bottomDetailProvider;
+
     protected override void OnInitialized()
     {
+        // Zoomed in, each chart draws its frame's real decimated samples over the visible range instead of the
+        // fixed-budget overview (Slicer B's samples follow its alignment shift)
+        _topDetailProvider = (overview, minX, maxX) =>
+        {
+            var slicer = TopFrame?.Slicer;
+            return slicer == null
+                ? overview
+                : ChartDetail.SpliceVisibleDetail(overview, slicer.AnalogTrace, slicer.EffectiveSampleRateHz, minX, maxX);
+        };
+        _bottomDetailProvider = (overview, minX, maxX) =>
+        {
+            var slicer = BottomFrame?.Slicer;
+            return slicer == null
+                ? overview
+                : ChartDetail.SpliceVisibleDetail(overview, slicer.AnalogTrace, slicer.EffectiveSampleRateHz, minX, maxX,
+                    xOffsetMs: Math.Abs(Analyzer.BottomTimeShiftMs) < 1e-4 ? 0.0 : Analyzer.BottomTimeShiftMs);
+        };
+
         _lastTopFrame = Analyzer.TopFrame;
         _lastBottomFrame = Analyzer.BottomFrame;
         _customWindowMs = Analyzer.TopRawWindowMs;
