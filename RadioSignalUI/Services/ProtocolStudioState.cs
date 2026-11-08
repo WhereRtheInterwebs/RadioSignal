@@ -540,7 +540,9 @@ public sealed class ProtocolStudioState
         IrPreamble = sig.IrPreamble ?? string.Empty;
         RepeatBurstBits = sig.RepeatBurstBits ?? string.Empty;
         NrzSyncWord = sig.NrzSyncWord ?? string.Empty;
-        NrzMinPreambleBits = sig.NrzMinPreambleBits > 0 ? sig.NrzMinPreambleBits : 16;
+        NrzMinPreambleBits = sig.FramingStyle == PhysicalFramingStyle.Manchester
+            ? Math.Max(0, sig.NrzMinPreambleBits)
+            : (sig.NrzMinPreambleBits > 0 ? sig.NrzMinPreambleBits : 16);
         ToleranceRatio = sig.ToleranceRatio;
 
         Fields = (sig.Fields ?? Array.Empty<PacketFieldDefinition>()).Select(f => new EditableFieldModel
@@ -823,7 +825,7 @@ public sealed class ProtocolStudioState
             IrPreamble = (IrPreamble ?? string.Empty).Trim(),
             RepeatBurstBits = new string((RepeatBurstBits ?? string.Empty).Where(c => c is '0' or '1').ToArray()),
             NrzSyncWord = (NrzSyncWord ?? string.Empty).Trim(),
-            NrzMinPreambleBits = Math.Clamp(NrzMinPreambleBits, 4, 1024),
+            NrzMinPreambleBits = Math.Clamp(NrzMinPreambleBits, FramingStyle == PhysicalFramingStyle.Manchester ? 0 : 4, 1024),
             ToleranceRatio = Math.Clamp(ToleranceRatio, 0.05, 0.65),
             Fields = fieldDefs,
             Checksum = checksumDef
@@ -971,6 +973,7 @@ public sealed class ProtocolStudioState
             ToleranceRatio = parsed.ToleranceRatio;
             ValidBitLengthsText = string.Join(", ", parsed.ValidBitLengths);
             NrzSyncWord = parsed.NrzSyncWord;
+            NrzMinPreambleBits = parsed.NrzMinPreambleBits;
             StatusMessage = $"Imported rtl_433 flex spec '{parsed.Name}' ({parsed.FramingStyle}).";
             StatusIsError = false;
             IsDirty = true;

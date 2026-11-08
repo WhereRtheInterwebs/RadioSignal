@@ -188,6 +188,9 @@ namespace RadioSignal.Protocols
         // FSK NRZ framing: every bit is one fixed cell of TeShortUs. A frame is an alternating 1010... preamble of at least
         // NrzMinPreambleBits cells, then the optional sync word, then a payload of one of ValidBitLengths bits.
         // MarkIsLow inverts the bits (LOW level = '1'), for receivers that report the FSK tones the other way round.
+        // Manchester framing reuses both: TeShortUs is the half-bit, NrzSyncWord is matched on the decoded bits, and
+        // NrzMinPreambleBits counts decoded bits before the sync word (or, without one, the leading bits skipped).
+        // There MarkIsLow selects IEEE 802.3 ('1' = LOW then HIGH) instead of G.E. Thomas ('1' = HIGH then LOW).
         public string NrzSyncWord { get; init; } = string.Empty;
         public int NrzMinPreambleBits { get; init; } = 16;
 
@@ -373,6 +376,20 @@ namespace RadioSignal.Protocols
                 HasPilotPulseAfterSync: hasPilot,
                 LongHighIsOne: longHighIsOne,
                 ToleranceRatio: tolerance);
+
+            // rtl_433 Manchester (OOK_MC_ZEROBIT / FSK_MC_ZEROBIT): s = half-bit width, preamble = sync word
+            if (dict.TryGetValue("m", out var mcVal) && mcVal.Contains("_MC", StringComparison.OrdinalIgnoreCase))
+            {
+                double halfUs = Math.Round(shortUs, 1);
+                return sig with
+                {
+                    FramingStyle = PhysicalFramingStyle.Manchester,
+                    TeShortUs = halfUs,
+                    TeLongUs = halfUs * 2,
+                    NrzSyncWord = dict.TryGetValue("preamble", out var mcPre) ? mcPre.Trim() : string.Empty,
+                    NrzMinPreambleBits = 0
+                };
+            }
 
             // rtl_433 PCM modulations (FSK_PCM / OOK_PCM) are fixed-cell NRZ: s = l = bit width, preamble = sync word
             if (dict.TryGetValue("m", out var mVal) && mVal.Contains("PCM", StringComparison.OrdinalIgnoreCase))
@@ -1025,6 +1042,18 @@ namespace RadioSignal.Protocols
                     continue;
                 }
 
+                if (sig.FramingStyle == PhysicalFramingStyle.Manchester)
+                {
+                    // One or two pulses per bit, so the pulses-per-bit pre-check below does not apply either
+                    foreach (var mm in TryDecodeManchesterWithSignature(pulses, sig, fskDeviationKHz))
+                    {
+                        var tagged = TagPacketModulation(mm, isFsk, fskDeviationKHz);
+                        allMatchedInstances.Add(tagged);
+                        AddOrIncrementPacket(signatureCandidates, tagged);
+                    }
+                    continue;
+                }
+
                 if (sig.ValidBitLengths.Length > 0 && pulses.Length < sig.ValidBitLengths.Min() * 2)
                     continue;
 
@@ -1042,13 +1071,14 @@ namespace RadioSignal.Protocols
 
                 if (sig.FramingStyle == PhysicalFramingStyle.Ppm)
                 {
-                    if (!isFsk &&!string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
+                    // Runs on FSK too (gap-coded data on a 2-FSK link). AcuRite 606TX has its own decoder below.
+                    if (!string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
                     {
-                        var ppmMatches = TryDecodePpmWithSignature(pulses, sig);
-                        foreach (var pm in ppmMatches)
+                        foreach (var pm in TryDecodePpmWithSignature(pulses, sig))
                         {
-                            allMatchedInstances.Add(pm);
-                            AddOrIncrementPacket(signatureCandidates, pm);
+                            var tagged = TagPacketModulation(pm, isFsk, fskDeviationKHz);
+                            allMatchedInstances.Add(tagged);
+                            AddOrIncrementPacket(signatureCandidates, tagged);
                         }
                     }
                     continue;
@@ -2622,6 +2652,236 @@ namespace RadioSignal.Protocols
                 });
 
                 i = endPulseIdx + 1;
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// Signature-driven Manchester (bi-phase) decoder. A burst is a run of pulses that are one or two half-bits
+        /// (<see cref="ProtocolSignature.TeShortUs"/>) long; the half-bit and the HIGH/LOW duty skew are measured on the
+        /// burst itself. A first or last half-bit at the idle level merges into the gap around the burst and is restored.
+        /// Both pair alignments are tried; the one that decodes the most bits and yields a payload wins. Then the sync word
+        /// is located (at or after <see cref="ProtocolSignature.NrzMinPreambleBits"/> bits) or that many leading bits
+        /// are skipped, and the longest <see cref="ProtocolSignature.ValidBitLengths"/> that fits and checks out is taken.
+        /// </summary>
+        private static List<DecodedPacket> TryDecodeManchesterWithSignature(ReadOnlySpan<PulseSymbol> pulses, ProtocolSignature sig, double fskDevKHz)
+        {
+            var results = new List<DecodedPacket>();
+            double nominalTe = sig.TeShortUs;
+            if (nominalTe <= 0 || sig.ValidBitLengths.Length == 0)
+                return results;
+
+            int[] lengthsDesc = sig.ValidBitLengths.Where(l => l > 0).Distinct().OrderByDescending(l => l).ToArray();
+            if (lengthsDesc.Length == 0)
+                return results;
+
+            string sync = ProtocolSignature.ParseBitPattern(sig.NrzSyncWord);
+            int preambleBits = Math.Clamp(sig.NrzMinPreambleBits, 0, 1024);
+            double tol = Math.Clamp(sig.ToleranceRatio, 0.05, 0.65);
+            bool oneStartsHigh = !sig.MarkIsLow; // G.E. Thomas: '1' = HIGH then LOW; IEEE 802.3: '1' = LOW then HIGH
+            int minBurstPulses = Math.Max(4, lengthsDesc[^1] / 2);
+            double minChipUs = nominalTe * 0.5 * (1.0 - tol);
+            double maxChipUs = nominalTe * (2.0 * (1.0 + tol) + 0.5);
+            string syncHex = sync.Length > 0 ? BinaryToHex(sync) : string.Empty;
+            string convention = sig.MarkIsLow ? "IEEE 802.3" : "G.E. Thomas";
+
+            bool IsChipPulse(double d) => d >= minChipUs && d <= maxChipUs;
+
+            int n = pulses.Length;
+            int i = 0;
+            while (i < n)
+            {
+                // 1. Burst: consecutive pulses of one or two half-bits
+                while (i < n && !IsChipPulse(pulses[i].DurationUs)) i++;
+                if (i >= n) break;
+                int start = i;
+                while (i < n && IsChipPulse(pulses[i].DurationUs)) i++;
+                int end = i; // exclusive
+                if (end - start < minBurstPulses)
+                    continue;
+
+                // 2. Half-bit and duty skew, measured twice so the 1/2 half-bit split follows the measured half-bit
+                double te = nominalTe, skewUs = 0;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    double hSum = 0, lSum = 0;
+                    int hChips = 0, lChips = 0;
+                    for (int p = start; p < end; p++)
+                    {
+                        double d = pulses[p].DurationUs;
+                        int chips = d < te * 1.5 ? 1 : 2;
+                        if (pulses[p].IsHigh) { hSum += d; hChips += chips; }
+                        else { lSum += d; lChips += chips; }
+                    }
+                    if (hChips == 0 || lChips == 0) { te = -1; break; }
+                    double hMean = hSum / hChips, lMean = lSum / lChips;
+                    te = (hMean + lMean) / 2.0;
+                    skewUs = (hMean - lMean) / 2.0;
+                }
+                if (te <= 0 || Math.Abs(te - nominalTe) > nominalTe * tol)
+                    continue;
+
+                // 3. Half-bit chips with their times and source pulse
+                var level = new List<bool>((end - start) * 2 + 2);
+                var chipStartMs = new List<double>(level.Capacity);
+                var chipEndMs = new List<double>(level.Capacity);
+                var chipPulse = new List<int>(level.Capacity);
+                for (int p = start; p < end; p++)
+                {
+                    var pulse = pulses[p];
+                    double corrected = pulse.DurationUs + (pulse.IsHigh ? -skewUs : skewUs);
+                    int chips = (int)Math.Round(corrected / te);
+                    if (chips < 1 || chips > 2)
+                        break; // a pulse that is not one or two half-bits after all: the burst ends here
+                    double stepMs = (pulse.EndTimeMs - pulse.StartTimeMs) / chips;
+                    for (int c = 0; c < chips; c++)
+                    {
+                        level.Add(pulse.IsHigh);
+                        chipStartMs.Add(pulse.StartTimeMs + c * stepMs);
+                        chipEndMs.Add(c == chips - 1 ? pulse.EndTimeMs : pulse.StartTimeMs + (c + 1) * stepMs);
+                        chipPulse.Add(p);
+                    }
+                }
+                if (level.Count < 4)
+                    continue;
+
+                // A first half-bit at the idle level merged into the gap before the burst: restore it in front
+                double teMs = te / 1000.0;
+                level.Insert(0, !level[0]);
+                chipStartMs.Insert(0, chipStartMs[0] - teMs);
+                chipEndMs.Insert(0, chipStartMs[1]);
+                chipPulse.Insert(0, start > 0 ? start - 1 : start);
+
+                // 4. Decode both alignments: pairs from chip 1 (burst as received) or chip 0 (with the restored half-bit)
+                (string Bits, int FirstChip, string Payload, int PayloadStart, int SyncIdx, bool TailRestored)? best = null;
+                foreach (int firstChip in new[] { 1, 0 })
+                {
+                    var bits = new StringBuilder(level.Count / 2 + 1);
+                    int k = firstChip;
+                    while (k + 1 < level.Count && level[k] != level[k + 1])
+                    {
+                        bits.Append(level[k] == oneStartsHigh ? '1' : '0');
+                        k += 2;
+                    }
+                    // The last half-bit, at the idle level, merged into the gap after the burst
+                    bool tailRestored = false;
+                    if (k == level.Count - 1)
+                    {
+                        bits.Append(level[k] == oneStartsHigh ? '1' : '0');
+                        tailRestored = true;
+                    }
+
+                    string decoded = bits.ToString();
+                    int payloadStart, syncIdx = -1;
+                    if (sync.Length > 0)
+                    {
+                        syncIdx = decoded.IndexOf(sync, Math.Min(preambleBits, decoded.Length), StringComparison.Ordinal);
+                        if (syncIdx < 0) continue;
+                        payloadStart = syncIdx + sync.Length;
+                    }
+                    else
+                    {
+                        payloadStart = preambleBits;
+                    }
+
+                    string? payload = null;
+                    int available = decoded.Length - payloadStart;
+                    foreach (int len in lengthsDesc)
+                    {
+                        if (len > available) continue;
+                        string candidate = decoded.Substring(payloadStart, len);
+                        if (sig.Checksum != null && sig.Checksum.Algorithm != PacketChecksumAlgorithm.None &&
+                            !VerifySignatureChecksum(candidate, sig.Checksum))
+                            continue;
+                        payload = candidate;
+                        break;
+                    }
+                    if (payload == null) continue;
+
+                    if (best == null || decoded.Length > best.Value.Bits.Length)
+                        best = (decoded, firstChip, payload, payloadStart, syncIdx, tailRestored);
+                }
+                if (best == null)
+                    continue;
+
+                var (allBits, chip0, payloadBits, pStart, sIdx, tailRestoredBest) = best.Value;
+                if (tailRestoredBest)
+                {
+                    level.Add(!level[^1]);
+                    chipStartMs.Add(chipEndMs[^1]);
+                    chipEndMs.Add(chipEndMs[^1] + teMs);
+                    chipPulse.Add(end < n ? end : end - 1);
+                }
+                string hexStr = BinaryToHex(payloadBits);
+                int Chip(int bitIdx, int half) => chip0 + bitIdx * 2 + half;
+
+                var symbols = new List<DecodedSymbolSpan>(payloadBits.Length + 2);
+                int preambleEnd = sIdx >= 0 ? sIdx : pStart;
+                if (preambleEnd > 0)
+                {
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Pilot,
+                        Label: "PRE",
+                        BitIndex: -1,
+                        StartTimeMs: chipStartMs[Chip(0, 0)],
+                        EndTimeMs: chipEndMs[Chip(preambleEnd - 1, 1)],
+                        FirstPhaseUs: Math.Round(preambleEnd * 2 * te, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+                if (sIdx >= 0)
+                {
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Sync,
+                        Label: $"SYNC {syncHex}",
+                        BitIndex: -1,
+                        StartTimeMs: chipStartMs[Chip(sIdx, 0)],
+                        EndTimeMs: chipEndMs[Chip(pStart - 1, 1)],
+                        FirstPhaseUs: Math.Round(sync.Length * 2 * te, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+                for (int b = 0; b < payloadBits.Length; b++)
+                {
+                    int c0 = Chip(pStart + b, 0);
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: payloadBits[b] == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                        Label: payloadBits[b].ToString(),
+                        BitIndex: b,
+                        StartTimeMs: Math.Round(chipStartMs[c0], 4),
+                        EndTimeMs: Math.Round(chipEndMs[c0 + 1], 4),
+                        FirstPhaseUs: Math.Round(te, 1),
+                        SecondPhaseUs: Math.Round(te, 1),
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+
+                int lastChip = Chip(pStart + payloadBits.Length - 1, 1);
+                int endPulseIdx = Math.Min(n - 1, chipPulse[lastChip]);
+                int baud = (int)Math.Round(1_000_000.0 / (2 * te));
+                string syncInfo = sIdx >= 0 ? $", Sync={syncHex}" : "";
+                results.Add(new DecodedPacket
+                {
+                    ProtocolName = sig.Name,
+                    IsKnownSignature = true,
+                    Binary = payloadBits,
+                    Hex = hexStr,
+                    RawValue = ParseBinaryValue(payloadBits),
+                    BitCount = payloadBits.Length,
+                    MeasuredTeShortUs = Math.Round(te, 1),
+                    MeasuredTeLongUs = Math.Round(2 * te, 1),
+                    MeasuredSyncUs = start > 0 ? Math.Round(pulses[start - 1].DurationUs, 0) : 0,
+                    Confidence = sIdx >= 0 ? 0.96 : 0.88,
+                    ModulationSummary = $"Manchester ({sig.Name}, {convention}, {baud} bps, Te={te:F1}µs, Preamble={preambleEnd}b{syncInfo})",
+                    MeasuredFskDeviationKHz = Math.Round(fskDevKHz, 1),
+                    ReplayTimingsUs = BuildReplayTimings(pulses, start, Math.Max(start, endPulseIdx)),
+                    Symbols = symbols.ToArray(),
+                    BurstStartTimeMs = chipStartMs[Chip(0, 0)],
+                    BurstEndTimeMs = chipEndMs[lastChip]
+                });
             }
 
             return results;
