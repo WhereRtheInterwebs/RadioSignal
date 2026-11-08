@@ -228,6 +228,10 @@ namespace RadioSignal.Protocols
             {
                 return SynthesizeNrzTimings(sig, binary, repeats);
             }
+            if (sig.FramingStyle == PhysicalFramingStyle.Manchester)
+            {
+                return SynthesizeManchesterTimings(sig, binary, repeats);
+            }
 
             int shortUs = Math.Max(40, (int)Math.Round(sig.TeShortUs > 0 ? sig.TeShortUs : 350));
             int longUs = Math.Max(shortUs + 20, (int)Math.Round(sig.TeLongUs > 0 ? sig.TeLongUs : shortUs * 3));
@@ -353,19 +357,53 @@ namespace RadioSignal.Protocols
             string bits = frame.ToString();
 
             int idleUs = (int)Math.Max(1000, Math.Round(tb * (ProtocolDecoderEngine.NrzIdleBits + 16)));
-            var timings = new List<int>(repeats * (bits.Length + 2) + 1) { idleUs }; // leading OFF idle
+            return CellsToTimings(bits.Select(c => c == highBit).ToArray(), tb, idleUs, repeats);
+        }
+
+        /// <summary>
+        /// Manchester burst: per frame, NrzMinPreambleBits '1' bits, the sync word and the payload, each bit as two
+        /// half-bits of TeShortUs (G.E. Thomas '1' = HIGH,LOW; IEEE 802.3 when MarkIsLow), separated by idle.
+        /// Half-bits at the idle level next to the gaps merge into them, exactly as a real transmitter's do.
+        /// </summary>
+        private static int[] SynthesizeManchesterTimings(ProtocolSignature sig, string binary, int repeats)
+        {
+            double te = sig.TeShortUs > 0 ? sig.TeShortUs : 250;
+            string sync = ProtocolSignature.ParseBitPattern(sig.NrzSyncWord);
+            int preambleBits = Math.Clamp(sig.NrzMinPreambleBits, 0, 1024);
+            bool oneStartsHigh = !sig.MarkIsLow;
+
+            string bits = new string('1', preambleBits) + sync + binary;
+            var chips = new bool[bits.Length * 2];
+            for (int b = 0; b < bits.Length; b++)
+            {
+                bool firstHigh = bits[b] == '1' ? oneStartsHigh : !oneStartsHigh;
+                chips[2 * b] = firstHigh;
+                chips[2 * b + 1] = !firstHigh;
+            }
+
+            int idleUs = (int)Math.Max(1000, Math.Round(te * 24));
+            return CellsToTimings(chips, te, idleUs, repeats);
+        }
+
+        /// <summary>
+        /// Folds fixed-width cells (true = HIGH) into alternating [OFF, ON, ...] timings: a leading idle, then each frame
+        /// followed by idle. Cell edges are rounded cumulatively so a fractional cell width stays exact over long runs;
+        /// LOW runs next to an idle merge into it.
+        /// </summary>
+        private static int[] CellsToTimings(bool[] cells, double cellUs, int idleUs, int repeats)
+        {
+            var timings = new List<int>(repeats * (cells.Length + 2) + 1) { idleUs }; // leading OFF idle
 
             for (int r = 0; r < repeats; r++)
             {
                 int cell = 0;
-                while (cell < bits.Length)
+                while (cell < cells.Length)
                 {
                     int runEnd = cell;
-                    while (runEnd < bits.Length && bits[runEnd] == bits[cell]) runEnd++;
-                    int us = Math.Max(1, (int)Math.Round(runEnd * tb) - (int)Math.Round(cell * tb));
-                    bool high = bits[cell] == highBit;
-                    // The alternating convention has OFF at even indices; a LOW run after the trailing idle merges into it
-                    if (!high && timings.Count % 2 == 1)
+                    while (runEnd < cells.Length && cells[runEnd] == cells[cell]) runEnd++;
+                    int us = Math.Max(1, (int)Math.Round(runEnd * cellUs) - (int)Math.Round(cell * cellUs));
+                    // The alternating convention has OFF at even indices; a LOW run after an idle merges into it
+                    if (!cells[cell] && timings.Count % 2 == 1)
                         timings[^1] += us;
                     else
                         timings.Add(us);
