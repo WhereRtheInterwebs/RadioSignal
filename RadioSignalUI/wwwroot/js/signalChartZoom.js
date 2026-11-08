@@ -3343,6 +3343,48 @@
             this.addEventListenerWithCleanup(this.trackH, 'dblclick', () => {
                 this.dotNet.invokeMethodAsync('ApplyXZoom', null, null);
             });
+
+            // Wheel over the scrubber zooms X only, anchored on the data value under the mouse
+            this.addEventListenerWithCleanup(this.trackH, 'wheel', (e) => {
+                e.preventDefault();
+                if (dragType) return;
+                const c = this.config;
+                const rect = this.trackH.getBoundingClientRect();
+                const dataSpan = c.dataMaxX - c.dataMinX;
+                if (!(dataSpan > 0) || rect.width <= 0) return;
+
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                const anchor = c.dataMinX + ratio * dataSpan;
+                const zoomFactor = e.deltaY < 0 ? 0.85 : 1.18;
+                const curSpan = c.currentMaxX - c.currentMinX;
+                const newSpan = Math.max(c.minXSpan || 0.001, curSpan * zoomFactor);
+
+                if (newSpan >= dataSpan) {
+                    c.currentMinX = c.dataMinX;
+                    c.currentMaxX = c.dataMaxX;
+                    this.syncDom();
+                    this.holdLocalZoom('x');
+                    this.releaseLocalZoom();
+                    this.scheduleRender();
+                    this.dotNet.invokeMethodAsync('ApplyXZoom', null, null);
+                    return;
+                }
+
+                // Keep the anchor at the same relative spot inside the window
+                const frac = curSpan > 0 ? Math.max(0, Math.min(1, (anchor - c.currentMinX) / curSpan)) : 0.5;
+                let newMin = anchor - frac * newSpan;
+                let newMax = newMin + newSpan;
+                if (newMin < c.dataMinX) { newMin = c.dataMinX; newMax = newMin + newSpan; }
+                if (newMax > c.dataMaxX) { newMax = c.dataMaxX; newMin = newMax - newSpan; }
+
+                c.currentMinX = Number(newMin.toFixed(4));
+                c.currentMaxX = Number(newMax.toFixed(4));
+                this.syncDom();
+                this.holdLocalZoom('x');
+                this.releaseLocalZoom();
+                this.scheduleRender();
+                this.dotNet.invokeMethodAsync('ApplyXZoom', c.currentMinX, c.currentMaxX);
+            }, { passive: false });
         }
 
         // ==========================================
@@ -3482,6 +3524,49 @@
             this.addEventListenerWithCleanup(this.trackV, 'dblclick', () => {
                 this.dotNet.invokeMethodAsync('ApplyYZoom', null, null);
             });
+
+            // Wheel over the scrubber zooms Y only, anchored on the level under the mouse
+            this.addEventListenerWithCleanup(this.trackV, 'wheel', (e) => {
+                e.preventDefault();
+                if (dragType) return;
+                const c = this.config;
+                const rect = this.trackV.getBoundingClientRect();
+                const ySpan = c.nominalMaxY - c.nominalMinY;
+                if (!(ySpan > 0) || rect.height <= 0) return;
+
+                const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                const anchor = c.nominalMaxY - ratio * ySpan;
+                const zoomFactor = e.deltaY < 0 ? 0.85 : 1.18;
+                const curSpan = c.currentMaxY - c.currentMinY;
+                // Y is whole dB, so step at least 1 dB each notch or small spans would never change
+                let newSpan = Math.max(2, Math.round(curSpan * zoomFactor));
+                if (newSpan === curSpan) newSpan = Math.max(2, curSpan + (e.deltaY < 0 ? -1 : 1));
+
+                if (newSpan >= ySpan) {
+                    c.currentMinY = c.nominalMinY;
+                    c.currentMaxY = c.nominalMaxY;
+                    this.syncDom();
+                    this.holdLocalZoom('y');
+                    this.releaseLocalZoom();
+                    this.scheduleRender();
+                    this.dotNet.invokeMethodAsync('ApplyYZoom', null, null);
+                    return;
+                }
+
+                const frac = curSpan > 0 ? Math.max(0, Math.min(1, (anchor - c.currentMinY) / curSpan)) : 0.5;
+                let newMin = Math.round(anchor - frac * newSpan);
+                let newMax = newMin + newSpan;
+                if (newMin < c.nominalMinY) { newMin = c.nominalMinY; newMax = newMin + newSpan; }
+                if (newMax > c.nominalMaxY) { newMax = c.nominalMaxY; newMin = newMax - newSpan; }
+
+                c.currentMinY = newMin;
+                c.currentMaxY = newMax;
+                this.syncDom();
+                this.holdLocalZoom('y');
+                this.releaseLocalZoom();
+                this.scheduleRender();
+                this.dotNet.invokeMethodAsync('ApplyYZoom', newMin, newMax);
+            }, { passive: false });
         }
 
         syncDom() {
