@@ -124,6 +124,12 @@
             if (newConfig && newConfig.waterfall === null) delete newConfig.waterfall;
             const freshHopTrack = newConfig ? newConfig.hopTrack : null;
             if (newConfig && newConfig.hopTrack === null) delete newConfig.hopTrack;
+            // Pulse / symbol / packet overlays are only sent when the frame changed; otherwise keep the current ones
+            if (newConfig && newConfig.keepOverlays) {
+                delete newConfig.pulses;
+                delete newConfig.decodedSymbols;
+                delete newConfig.decodedPacketSpans;
+            }
             const prevMinX = this.config.dataMinX;
             const prevMaxX = this.config.dataMaxX;
             if (this.draggingInteractive === 'filterBandLeft' ||
@@ -198,8 +204,9 @@
             if (this.config.areCursorsVisible) {
                 this.ensureCursorsInitialized(prevMinX !== this.config.dataMinX && prevMaxX !== this.config.dataMaxX);
             }
-            this.renderCanvas();
-            this.syncDom();
+            // Coalesce into one draw per display frame: pushes can arrive faster than the screen refreshes, and an
+            // in-between frame would be drawn and immediately overwritten
+            this.scheduleRender(true);
         }
 
         resetPeakHold() {
@@ -384,12 +391,28 @@
                         if (w > 0 && h > 0 && (Math.abs(w - lastW) >= 1 || Math.abs(h - lastH) >= 1)) {
                             lastW = w;
                             lastH = h;
+                            // Layout is already up to date inside a ResizeObserver callback, so measuring here is free
+                            this.measureLayout();
                             this.renderCanvas();
                         }
                     }
                 });
                 this.resizeObserver.observe(this.chartWrapper);
             }
+        }
+
+        // The canvas size is measured only when the chart is resized (see initResizeObserver), not on every draw.
+        // Reading clientWidth / getBoundingClientRect in renderCanvas made the browser lay out the whole page
+        // synchronously right after Blazor had patched the DOM, on every live frame.
+        measureLayout() {
+            const wrap = this.chartWrapper;
+            const rect = this.canvas ? this.canvas.getBoundingClientRect() : null;
+            this.layoutSize = {
+                wrapperW: wrap ? wrap.clientWidth : 0,
+                wrapperH: wrap ? wrap.clientHeight : 0,
+                canvasW: rect ? Math.round(rect.width) : 0,
+                canvasH: rect ? Math.round(rect.height) : 0
+            };
         }
 
         addEventListenerWithCleanup(el, event, handler, options) {
@@ -551,15 +574,17 @@
             if (!this.canvas || !this.ctx) return;
             const ctx = this.ctx;
 
-            let width = this.chartWrapper ? this.chartWrapper.clientWidth : 0;
+            // Without a ResizeObserver there is nothing to keep the cached size current, so measure every draw
+            if (!this.layoutSize || !this.resizeObserver) this.measureLayout();
+            const size = this.layoutSize;
+            let width = size.wrapperW;
             let height = 0;
 
-            if (this.config.fillParent && this.chartWrapper && this.chartWrapper.clientHeight > 0) {
-                height = this.chartWrapper.clientHeight;
+            if (this.config.fillParent && size.wrapperH > 0) {
+                height = size.wrapperH;
             } else if (this.canvas) {
-                const rect = this.canvas.getBoundingClientRect();
-                if (!width) width = Math.round(rect.width);
-                height = Math.round(rect.height) || (this.config.heightPx || 220);
+                if (!width) width = size.canvasW;
+                height = size.canvasH || (this.config.heightPx || 220);
             }
 
             width = width || 500;
@@ -4132,11 +4157,22 @@
                 }
             };
 
+            // Each scrub makes the server read and DSP a whole lens-sized slice of the file, which can take far longer
+            // than a frame. Only one seek is in flight at a time: positions reached meanwhile collapse into the latest,
+            // which is sent as soon as the running seek completes (firing one per frame regardless piled up concurrent
+            // seeks until the circuit stalled and dropped).
+            let scrubInFlight = false;
             const flushScrub = () => {
                 rafPending = false;
-                if (dotNetHelper) {
-                    dotNetHelper.invokeMethodAsync('OnTrackScrubbedFraction', pendingFraction);
-                }
+                if (!dotNetHelper || scrubInFlight) return;
+                scrubInFlight = true;
+                const sent = pendingFraction;
+                dotNetHelper.invokeMethodAsync('OnTrackScrubbedFraction', sent)
+                    .catch(() => { })
+                    .finally(() => {
+                        scrubInFlight = false;
+                        if (pendingFraction !== sent) flushScrub();
+                    });
             };
 
             const scheduleScrub = (fraction) => {

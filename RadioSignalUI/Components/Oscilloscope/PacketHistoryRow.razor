@@ -1,0 +1,186 @@
+@using RadioSignal.Protocols
+
+@* One decoded-packet history row (table row or card). A row re-renders only when its own packet changed, so live
+   frames that leave a packet untouched cost nothing here, and its button handlers are not re-registered every frame. *@
+@if (AsCard)
+{
+    <div class="dso-packet-card">
+        <div class="dso-packet-card-top">
+            <div class="d-flex align-items-center flex-wrap gap-1">
+                <span class="dso-badge @(Packet.IsKnownSignature ? "dso-badge-ok" : "dso-badge-sim")">
+                    @Packet.ProtocolName
+                </span>
+                <span class="dso-hex-pill">@Packet.Hex</span>
+                <span class="dso-packet-meta-pill" title="Hit count">@Packet.RepeatCount&times;</span>
+                @if (Packet.IsFrequencyModulated)
+                {
+                    <span class="dso-packet-meta-pill" style="color: #c084fc; border-color: rgba(168, 85, 247, 0.5);" title="Frequency-modulated (2-FSK) packet">FSK &plusmn;@Packet.MeasuredFskDeviationKHz.ToString("F0") kHz</span>
+                }
+            </div>
+            <span class="dso-mono dso-packet-time">@Packet.Timestamp.ToString("HH:mm:ss")</span>
+        </div>
+
+        <div class="dso-packet-binary-row">
+            <span class="dso-mono dso-packet-binary">@Packet.Binary</span>
+            <span class="dso-mono dso-packet-bits">@Packet.BitCount b</span>
+        </div>
+
+        <div class="dso-packet-metrics dso-mono">
+            <span title="Short / Long / Sync pulse timings">T0/T1/Sync: <strong>@Packet.MeasuredTeShortUs</strong>/<strong>@Packet.MeasuredTeLongUs</strong>/<strong>@Packet.MeasuredSyncUs</strong> µs</span>
+            <span><strong>@Packet.EstimatedBaudRate</strong> bps</span>
+            <span>Conf: <strong>@((Packet.Confidence * 100).ToString("F0"))%</strong></span>
+        </div>
+
+        <div class="dso-packet-actions">
+            @if (Packet.ReplayTimingsUs.Length > 0 || Packet.HasRawCapture)
+            {
+                <button class="btn btn-sm btn-outline-primary py-0 d-inline-flex align-items-center justify-content-center" @onclick="View" title="@(Packet.HasRawCapture ? $"View raw RF capture window (SNR {Packet.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")" aria-label="View packet">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"/><path d="M0 8s3-5.5 8-5.5S16 8 16 8s-3 5.5-8 5.5S0 8 0 8m8 3.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7"/></svg>
+                </button>
+                <button class="btn btn-sm btn-outline-success py-0 d-inline-flex align-items-center justify-content-center" @onclick="Replay" disabled="@(Packet.ReplayTimingsUs.Length == 0)" title="Play this packet in real time through the DSO" aria-label="Replay packet through DSO">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                </button>
+                <button class="btn btn-sm btn-outline-warning py-0 d-inline-flex align-items-center gap-1" @onclick="SaveCs8" disabled="@(!Packet.HasRawCapture)" title="@(Packet.IsCs8Saved ? "Saved raw RF capture window (.cs8) to disk" : (Packet.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet"))">
+                    @if (Packet.IsCs8Saved)
+                    {
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425z"/></svg>
+                    }
+                    else
+                    {
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                    }
+                    <span>.cs8</span>
+                </button>
+                <button class="btn btn-sm btn-outline-info py-0 d-inline-flex align-items-center gap-1" @onclick="ExportSub" disabled="@(Packet.ReplayTimingsUs.Length == 0)" title="@(Packet.IsSubSaved ? "Exported to Flipper Zero .sub file" : "Export to Flipper Zero .sub file")">
+                    @if (Packet.IsSubSaved)
+                    {
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425z"/></svg>
+                    }
+                    else
+                    {
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                    }
+                    <span>.sub</span>
+                </button>
+            }
+            <button class="btn btn-sm btn-outline-danger py-0 ms-auto d-inline-flex align-items-center justify-content-center" @onclick="Remove" title="Remove this item from history" aria-label="Remove packet">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+            </button>
+        </div>
+    </div>
+}
+else
+{
+    <tr>
+        <td class="dso-mono" style="color: #94a3b8; font-size: 0.78rem; white-space: nowrap;">
+            @Packet.Timestamp.ToString("HH:mm:ss")
+        </td>
+        <td>
+            <span class="dso-badge @(Packet.IsKnownSignature ? "dso-badge-ok" : "dso-badge-sim")">
+                @Packet.ProtocolName
+            </span>
+            @if (Packet.IsFrequencyModulated)
+            {
+                <span class="dso-packet-meta-pill" style="color: #c084fc; border-color: rgba(168, 85, 247, 0.5);" title="Frequency-modulated (2-FSK) packet">FSK &plusmn;@Packet.MeasuredFskDeviationKHz.ToString("F0") kHz</span>
+            }
+            @if (Packet.HopperState == "HIT")
+            {
+                <span class="dso-packet-meta-pill" style="color: #fbbf24; border-color: rgba(245, 158, 11, 0.6);" title="The tracked frequency hopper was on (or next to) this channel while the packet was on the air: it may have stepped on it">📡 HOPPER HIT</span>
+            }
+            else if (Packet.HopperState == "CLEAR")
+            {
+                <span class="dso-packet-meta-pill" style="color: #4ade80; border-color: rgba(74, 222, 128, 0.5);" title="The tracked frequency hopper was more than one channel away while this packet was on the air">📡 clear</span>
+            }
+        </td>
+        <td><span class="dso-hex-pill">@Packet.Hex</span></td>
+        <td class="dso-mono" style="color: #cbd5e1; word-break: break-all;">@Packet.Binary</td>
+        <td class="dso-mono">@Packet.BitCount</td>
+        <td class="dso-mono">@Packet.RepeatCount&times;</td>
+        <td class="dso-mono">@Packet.MeasuredTeShortUs µs / @Packet.MeasuredTeLongUs µs / @Packet.MeasuredSyncUs µs</td>
+        <td class="dso-mono">@Packet.EstimatedBaudRate bps</td>
+        <td class="dso-mono">@((Packet.Confidence * 100).ToString("F0"))%</td>
+        <td>
+            <div class="d-flex gap-1">
+                @if (Packet.ReplayTimingsUs.Length > 0 || Packet.HasRawCapture)
+                {
+                    <button class="btn btn-sm btn-outline-primary py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="View" title="@(Packet.HasRawCapture ? $"View raw RF capture window (SNR {Packet.CaptureSnrDb:F1} dB) with decoder overlay" : "Load simulated reproduction into oscilloscope view")">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"/><path d="M0 8s3-5.5 8-5.5S16 8 16 8s-3 5.5-8 5.5S0 8 0 8m8 3.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7"/></svg>
+                        <span>View</span>
+                    </button>
+                    <button class="btn btn-sm btn-outline-success py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="Replay" disabled="@(Packet.ReplayTimingsUs.Length == 0)" title="Play this packet in real time through the DSO">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.05 3.05a7 7 0 0 0 0 9.9.5.5 0 0 1-.707.707 8 8 0 0 1 0-11.314.5.5 0 0 1 .707.707m2.122 2.122a4 4 0 0 0 0 5.656.5.5 0 1 1-.708.708 5 5 0 0 1 0-7.072.5.5 0 0 1 .708.708m5.656-.708a.5.5 0 0 1 .708 0 5 5 0 0 1 0 7.072.5.5 0 1 1-.708-.708 4 4 0 0 0 0-5.656.5.5 0 0 1 0-.708m2.122-2.12a.5.5 0 0 1 .707 0 8 8 0 0 1 0 11.313.5.5 0 0 1-.707-.707 7 7 0 0 0 0-9.9.5.5 0 0 1 0-.707zM6 8a2 2 0 0 0 2.5 1.937V15.5a.5.5 0 0 0 1 0V9.937A2 2 0 0 0 8 6c-.524 0-1 .2-1.354.555A2 2 0 0 0 6 8"/></svg>
+                        <span>TX</span>
+                    </button>
+                    <button class="btn btn-sm btn-outline-warning py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="SaveCs8" disabled="@(!Packet.HasRawCapture)" title="@(Packet.IsCs8Saved ? "Saved raw RF capture window (.cs8) to disk" : (Packet.HasRawCapture ? "Save raw RF capture window (.cs8) to disk" : "No raw capture window stored for this packet"))">
+                        @if (Packet.IsCs8Saved)
+                        {
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425z"/></svg>
+                        }
+                        else
+                        {
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                        }
+                        <span>Window (.cs8)</span>
+                    </button>
+                    <button class="btn btn-sm btn-outline-info py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="ExportSub" disabled="@(Packet.ReplayTimingsUs.Length == 0)" title="@(Packet.IsSubSaved ? "Exported to Flipper Zero .sub file" : "Export to Flipper Zero .sub file")">
+                        @if (Packet.IsSubSaved)
+                        {
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425z"/></svg>
+                        }
+                        else
+                        {
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                        }
+                        <span>.sub</span>
+                    </button>
+                }
+                <button class="btn btn-sm btn-outline-danger py-0 d-inline-flex align-items-center gap-1" style="font-size: 0.75rem;" @onclick="Remove" title="Remove this item from history">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.5v1h3.5a.5.5 0 0 1 0 1h-.538l-.853 10.66A2 2 0 0 1 11.115 16h-6.23a2 2 0 0 1-1.994-1.84L2.038 3.5H1.5a.5.5 0 0 1 0-1H5v-1A1.5 1.5 0 0 1 6.5 0h3A1.5 1.5 0 0 1 11 1.5m-5 0v1h4v-1a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5M4.5 5.029l.5 8.5a.5.5 0 1 0 .998-.06l-.5-8.5a.5.5 0 1 0-.998.06m6.53-.528a.5.5 0 0 0-.528.47l-.5 8.5a.5.5 0 0 0 .998.058l.5-8.5a.5.5 0 0 0-.47-.528M8 4.5a.5.5 0 0 0-.5.5v8.5a.5.5 0 0 0 1 0V5a.5.5 0 0 0-.5-.5"/></svg>
+                    <span>Remove</span>
+                </button>
+            </div>
+        </td>
+    </tr>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DecodedPacket Packet { get; set; } = default!;
+
+    /// <summary>Card layout (right sidebar / phone) instead of a table row.</summary>
+    [Parameter]
+    public bool AsCard { get; set; }
+
+    [Parameter] public EventCallback<DecodedPacket> OnViewPacket { get; set; }
+    [Parameter] public EventCallback<DecodedPacket> OnReplayPacket { get; set; }
+    [Parameter] public EventCallback<DecodedPacket> OnSavePacketCs8 { get; set; }
+    [Parameter] public EventCallback<DecodedPacket> OnExportPacketSub { get; set; }
+    [Parameter] public EventCallback<DecodedPacket> OnRemovePacket { get; set; }
+
+    // History packets are updated in place (repeat count, timestamp, saved flags...), so the row keeps a copy of
+    // everything it shows and compares that, not the packet reference
+    private object? _shown;
+    private bool _shownAsCard;
+
+    private object Snapshot() => (
+        (Packet.Timestamp, Packet.RepeatCount, Packet.HopperState, Packet.HasRawCapture, Packet.CaptureSnrDb,
+         Packet.IsCs8Saved, Packet.IsSubSaved, Packet.ReplayTimingsUs.Length, Packet.Hex, Packet.Binary),
+        (Packet.MeasuredTeShortUs, Packet.MeasuredTeLongUs, Packet.MeasuredSyncUs, Packet.EstimatedBaudRate, Packet.Confidence,
+         Packet.ProtocolName, Packet.IsKnownSignature, Packet.IsFrequencyModulated, Packet.MeasuredFskDeviationKHz, Packet.BitCount));
+
+    protected override bool ShouldRender()
+    {
+        var now = Snapshot();
+        if (_shown != null && _shownAsCard == AsCard && now.Equals(_shown))
+            return false;
+        _shown = now;
+        _shownAsCard = AsCard;
+        return true;
+    }
+
+    private Task View() => OnViewPacket.InvokeAsync(Packet);
+    private Task Replay() => OnReplayPacket.InvokeAsync(Packet);
+    private Task SaveCs8() => OnSavePacketCs8.InvokeAsync(Packet);
+    private Task ExportSub() => OnExportPacketSub.InvokeAsync(Packet);
+    private Task Remove() => OnRemovePacket.InvokeAsync(Packet);
+}

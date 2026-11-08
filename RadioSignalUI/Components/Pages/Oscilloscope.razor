@@ -456,7 +456,32 @@
         ToastService.Show("Returned to live RF stream.");
     }
 
+    // Seeks run one at a time (the shared FrameProcessor is not thread safe, and a wide lens takes a while to process);
+    // targets that arrive meanwhile collapse into the latest, which runs when the current one finishes
+    private double? _pendingSeekMs;
+    private bool _isSeeking;
+
     private async Task SeekCaptureToMsAsync(double targetMs)
+    {
+        _pendingSeekMs = targetMs;
+        if (_isSeeking) return;
+
+        _isSeeking = true;
+        try
+        {
+            while (_pendingSeekMs is double ms)
+            {
+                _pendingSeekMs = null;
+                await SeekCaptureOnceAsync(ms);
+            }
+        }
+        finally
+        {
+            _isSeeking = false;
+        }
+    }
+
+    private async Task SeekCaptureOnceAsync(double targetMs)
     {
         string? targetPath = radio.Recorder.IsRecording
             ? radio.Recorder.CurrentFilePath
@@ -483,6 +508,9 @@
         try
         {
             var frame = await Task.Run(() => radio.ReadAndProcessFileSlice(targetPath, targetMs, _scrubWindowMs));
+            // A newer target arrived while this one processed: skip rendering a frame that is already stale
+            if (_pendingSeekMs != null)
+                return;
             if (frame != null)
             {
                 Freq = radio.DsoSettings.CenterFrequencyMHz;
@@ -776,11 +804,13 @@
                 }
 
                 // Render only the newest frame: when more are already queued, skip straight to them (every frame still
-                // got the per-frame work above, and its packets still reach the history). Quiet frames are also held
-                // to ~30 fps so chart pushes cannot saturate the Blazor circuit.
+                // got the per-frame work above, and its packets still reach the history). Frames are also held to
+                // ~30 fps so chart pushes cannot saturate the Blazor circuit; only a frame that decoded a packet may
+                // jump the queue. (Triggered frames used to bypass the cap too, so a signal that triggers every frame,
+                // like a nearby hopper, re-rendered the whole page on every frame.)
                 bool hasPackets = frame.Analysis?.DecodedPackets != null && frame.Analysis.DecodedPackets.Count > 0;
                 bool skipRender = radio.PendingLiveFrameCount > 0
-                    || (!frame.Slicer.Triggered && !hasPackets && _liveRenderClock.ElapsedMilliseconds < LiveRenderIntervalMs);
+                    || (!hasPackets && _liveRenderClock.ElapsedMilliseconds < LiveRenderIntervalMs);
 
                 if (!_isDvrTimeshifted && !skipRender)
                 {
