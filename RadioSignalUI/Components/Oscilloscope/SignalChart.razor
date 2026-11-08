@@ -776,7 +776,34 @@
         catch { }
     }
 
-    private object GetZoomConfig() => new
+    // Overlay arrays last sent to JS. Pulses can number in the hundreds per frame and go as JSON, so like the data
+    // arrays they are only re-sent when the parent hands over new ones (keepOverlays tells JS to keep its copies).
+    private PulseSymbol[]? _lastSentPulses;
+    private DecodedSymbolSpan[]? _lastSentSymbols;
+    private DecodedPacketSpan[]? _lastSentPacketSpans;
+    private bool _overlaysSent;
+
+    private bool OverlaysUnchanged()
+    {
+        if (_overlaysSent &&
+            ReferenceEquals(Pulses, _lastSentPulses) &&
+            ReferenceEquals(DecodedSymbols, _lastSentSymbols) &&
+            ReferenceEquals(DecodedPacketSpans, _lastSentPacketSpans))
+            return true;
+        _lastSentPulses = Pulses;
+        _lastSentSymbols = DecodedSymbols;
+        _lastSentPacketSpans = DecodedPacketSpans;
+        _overlaysSent = true;
+        return false;
+    }
+
+    private object GetZoomConfig()
+    {
+        bool keepOverlays = OverlaysUnchanged();
+        return BuildZoomConfig(keepOverlays);
+    }
+
+    private object BuildZoomConfig(bool keepOverlays) => new
     {
         title = Title,
         subtitle = Subtitle,
@@ -825,9 +852,10 @@
         fontScale = FontScale,
         annotationLabel = string.IsNullOrWhiteSpace(SelectedAnnotationLabel) ? "Note" : SelectedAnnotationLabel,
         annotationColor = SelectedAnnotationColor,
-        pulses = Pulses,
-        decodedSymbols = DecodedSymbols,
-        decodedPacketSpans = DecodedPacketSpans,
+        keepOverlays,
+        pulses = keepOverlays ? null : Pulses,
+        decodedSymbols = keepOverlays ? null : DecodedSymbols,
+        decodedPacketSpans = keepOverlays ? null : DecodedPacketSpans,
         waterfallEnabled = Waterfall != null,
         waterfallFraction = WaterfallFraction,
         waterfall = WaterfallPayload(),
@@ -837,19 +865,40 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender)
+        try
         {
-            dotNetRef = DotNetObjectReference.Create(this);
-            _lastSentSignal = SignalData;
-            _lastSentSecondary = SecondaryData;
-            await JS.InvokeVoidAsync("signalChartZoom.init", chartCardRef, dotNetRef, GetZoomConfig(),
-                ChartDataPacker.Pack(SignalData ?? Array.Empty<ChartData>()),
-                SecondaryData == null ? null : ChartDataPacker.Pack(SecondaryData));
+            if (firstRender)
+            {
+                dotNetRef = DotNetObjectReference.Create(this);
+                _lastSentSignal = SignalData;
+                _lastSentSecondary = SecondaryData;
+                await JS.InvokeVoidAsync("signalChartZoom.init", chartCardRef, dotNetRef, GetZoomConfig(),
+                    ChartDataPacker.Pack(SignalData ?? Array.Empty<ChartData>()),
+                    SecondaryData == null ? null : ChartDataPacker.Pack(SecondaryData));
+            }
+            else
+            {
+                await PushUpdateAsync();
+            }
         }
-        else
+        catch (Exception ex) when (ex is JSDisconnectedException or OperationCanceledException)
         {
-            await PushUpdateAsync();
+            ForgetSentPayloads();
         }
+    }
+
+    /// <summary>
+    /// A push failed because the browser went away or the call timed out (it was too busy to answer). An exception
+    /// escaping a lifecycle method or event handler tears down the whole circuit, so the push is dropped instead;
+    /// forgetting what was sent makes the next push re-send the data in full.
+    /// </summary>
+    private void ForgetSentPayloads()
+    {
+        _lastSentSignal = null;
+        _lastSentSecondary = null;
+        _lastSentWaterfall = null;
+        _lastSentHopTrack = null;
+        _overlaysSent = false;
     }
 
     // The data arrays last sent to JS. Like the waterfall, each is only re-sent (as packed binary) when the parent hands
@@ -857,7 +906,19 @@
     private ChartData[]? _lastSentSignal;
     private ChartData[]? _lastSentSecondary;
 
-    private ValueTask PushUpdateAsync()
+    private async Task PushUpdateAsync()
+    {
+        try
+        {
+            await SendUpdateAsync();
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or OperationCanceledException)
+        {
+            ForgetSentPayloads();
+        }
+    }
+
+    private ValueTask SendUpdateAsync()
     {
         byte[]? signalBytes = null;
         if (SignalData != null && !ReferenceEquals(SignalData, _lastSentSignal))

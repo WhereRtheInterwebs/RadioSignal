@@ -99,7 +99,7 @@
     font-weight: 600;
 }
 
-.dso-table td {
+.dso-table ::deep td {
     padding: 0.45rem 0.6rem;
     border-bottom: 1px solid #1e293b;
     vertical-align: middle;
@@ -172,7 +172,7 @@
 }
 
 /* Packet Cards */
-.dso-packet-card {
+::deep .dso-packet-card {
     background: #0f172a;
     border: 1px solid #293548;
     border-radius: 6px;
@@ -183,11 +183,11 @@
     transition: border-color 0.15s ease;
 }
 
-.dso-packet-card:hover {
+::deep .dso-packet-card:hover {
     border-color: #38bdf8;
 }
 
-.dso-packet-card-top {
+::deep .dso-packet-card-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -195,7 +195,7 @@
     flex-wrap: wrap;
 }
 
-.dso-packet-meta-pill {
+::deep .dso-packet-meta-pill {
     font-size: 0.72rem;
     font-family: 'Cascadia Mono', 'Consolas', monospace;
     color: #cbd5e1;
@@ -206,13 +206,13 @@
     font-weight: 600;
 }
 
-.dso-packet-time {
+::deep .dso-packet-time {
     font-size: 0.73rem;
     color: #94a3b8;
     white-space: nowrap;
 }
 
-.dso-packet-binary-row {
+::deep .dso-packet-binary-row {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
@@ -223,7 +223,7 @@
     padding: 0.25rem 0.45rem;
 }
 
-.dso-packet-binary {
+::deep .dso-packet-binary {
     font-size: 0.76rem;
     color: #cbd5e1;
     word-break: break-all;
@@ -231,14 +231,14 @@
     flex: 1;
 }
 
-.dso-packet-bits {
+::deep .dso-packet-bits {
     font-size: 0.7rem;
     color: #38bdf8;
     white-space: nowrap;
     flex-shrink: 0;
 }
 
-.dso-packet-metrics {
+::deep .dso-packet-metrics {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -248,22 +248,22 @@
     color: #94a3b8;
 }
 
-.dso-packet-metrics strong {
+::deep .dso-packet-metrics strong {
     color: #e2e8f0;
     font-weight: 600;
 }
 
-.dso-btn-icon {
+::deep .dso-btn-icon {
     display: inline-block;
     vertical-align: -0.125em;
     flex-shrink: 0;
 }
 
-.dso-table td .btn {
+.dso-table ::deep td .btn {
     white-space: nowrap;
 }
 
-.dso-packet-actions {
+::deep .dso-packet-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -272,7 +272,7 @@
     border-top: 1px solid #1e293b;
 }
 
-.dso-packet-actions .btn {
+::deep .dso-packet-actions .btn {
     font-size: 0.72rem;
     padding: 0.15rem 0.45rem;
     min-height: 24px;
