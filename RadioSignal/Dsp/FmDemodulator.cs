@@ -140,37 +140,21 @@ namespace RadioSignal.Dsp
                 }
                 rawFreqKHz[0] = rawFreqKHz[1];
 
-                // 4. Matched post-discriminator low-pass filter (~18 µs) within active carrier regions
+                // 4. Matched post-discriminator low-pass filter (~18 µs) within active carrier regions.
+                // Fast FSK (bits shorter than the glitch filter allows, e.g. 80 kbit/s = 12.5 µs) would be flattened by
+                // 18 µs of smoothing and erased by the glitch filter, so when the bursts sit on a regular fast bit grid,
+                // both are scaled to that bit length instead.
                 int freqSmoothWin = Math.Clamp((int)Math.Round(effectiveSampleRateHz * 18e-6), 1, 16);
-                if (freqSmoothWin <= 1)
+                double effectiveMinPulseUs = minPulseUs;
+                double symbolUs = EstimateFastSymbolUs(
+                    rawFreqKHz.AsSpan(0, n), carrierGate.AsSpan(0, n), smoothedFreqKHz.AsSpan(0, n), effectiveSampleRateHz, minPulseUs);
+                if (symbolUs > 0)
                 {
-                    rawFreqKHz.AsSpan(0, n).CopyTo(smoothedFreqKHz);
+                    double symbolSamples = symbolUs * 1e-6 * effectiveSampleRateHz;
+                    freqSmoothWin = Math.Clamp((int)Math.Round(symbolSamples / 3.0), 1, 16);
+                    effectiveMinPulseUs = symbolUs * 0.5;
                 }
-                else
-                {
-                    double runSum = 0;
-                    int runCount = 0;
-                    for (int i = 0; i < n; i++)
-                    {
-                        if (!carrierGate[i])
-                        {
-                            runSum = 0;
-                            runCount = 0;
-                            smoothedFreqKHz[i] = 0f;
-                        }
-                        else
-                        {
-                            runSum += rawFreqKHz[i];
-                            runCount++;
-                            if (runCount > freqSmoothWin)
-                            {
-                                runSum -= rawFreqKHz[i - freqSmoothWin];
-                                runCount = freqSmoothWin;
-                            }
-                            smoothedFreqKHz[i] = (float)(runSum / runCount);
-                        }
-                    }
-                }
+                SmoothWithinGate(rawFreqKHz.AsSpan(0, n), carrierGate.AsSpan(0, n), smoothedFreqKHz.AsSpan(0, n), freqSmoothWin);
 
                 // 5. Estimate FSK Space (f_low), Mark (f_high), Center Offset (AFC), and Deviation (+/- kHz)
                 var (spaceFreqKHz, markFreqKHz, centerOffsetKHz, deviationKHz, clusterSpreadKHz) =
@@ -230,7 +214,7 @@ namespace RadioSignal.Dsp
                     digitalState[i] = state;
                 }
 
-                int minGlitchSamples = Math.Max(1, (int)Math.Round((minPulseUs * 1e-6) * effectiveSampleRateHz));
+                int minGlitchSamples = Math.Max(1, (int)Math.Round((effectiveMinPulseUs * 1e-6) * effectiveSampleRateHz));
                 EnvelopeSlicer.SuppressGlitches(digitalState.AsSpan(0, n), minGlitchSamples);
 
                 // Re-enforce carrier gate after glitch suppression so silence is always LOW
@@ -278,7 +262,7 @@ namespace RadioSignal.Dsp
                     : Array.Empty<PulseSymbol>();
 
                 // Suppress leading/trailing edge squelch transients (< minPulseUs * 0.5)
-                double minValidPulseUs = Math.Max(20.0, minPulseUs * 0.5);
+                double minValidPulseUs = symbolUs > 0 ? effectiveMinPulseUs : Math.Max(20.0, minPulseUs * 0.5);
                 var pulses = (rawPulses.Length > 0 && rawPulses[0].DurationUs < minValidPulseUs && !rawPulses[0].IsHigh)
                     ? rawPulses.Skip(1).ToArray()
                     : rawPulses;
@@ -326,19 +310,21 @@ namespace RadioSignal.Dsp
                     burstEndIdx = Math.Min(n - 1, burstStartIdx + zoomSamples);
                 }
 
-                var fullChart = BuildBipolarFrequencyChart(
+                // Min and max per bucket (twice the point budget, same bucket width): both the +Mark and -Space
+                // excursions inside a bucket are drawn, where keeping only the larger one drew a zigzag
+                var fullChart = ChartDetail.BuildMinMaxChart(
                     smoothedFreqKHz.AsSpan(0, n),
                     0,
                     n - 1,
                     effectiveSampleRateHz,
-                    EnvelopeSlicer.FullCaptureChartPoints);
+                    EnvelopeSlicer.FullCaptureChartPoints * 2);
 
-                var burstChart = BuildBipolarFrequencyChart(
+                var burstChart = ChartDetail.BuildMinMaxChart(
                     smoothedFreqKHz.AsSpan(0, n),
                     burstStartIdx,
                     burstEndIdx,
                     effectiveSampleRateHz,
-                    chartPoints);
+                    chartPoints * 2);
 
                 double slicerLowKHz = deviationKHz >= 1.0 ? -Math.Round(deviationKHz, 1) : -15.0;
                 double slicerHighKHz = deviationKHz >= 1.0 ? Math.Round(deviationKHz, 1) : 15.0;
@@ -378,6 +364,7 @@ namespace RadioSignal.Dsp
                     FskCenterOffsetKHz = Math.Round(centerOffsetKHz, 2),
                     FskMarkFreqKHz = Math.Round(markFreqKHz, 2),
                     FskSpaceFreqKHz = Math.Round(spaceFreqKHz, 2),
+                    FskSymbolUs = Math.Round(symbolUs, 2),
                     BurstStartMs = Math.Round(burstStartIdx * 1000.0 / effectiveSampleRateHz, 2),
                     BurstEndMs = Math.Round(burstEndIdx * 1000.0 / effectiveSampleRateHz, 2),
                     EffectiveSampleRateHz = effectiveSampleRateHz,
@@ -385,6 +372,7 @@ namespace RadioSignal.Dsp
                     FullDigitalSlicerTrace = fullDigitalTrace,
                     BurstWindowEnvelope = burstChart,
                     DigitalSlicerTrace = digitalTrace,
+                    AnalogTrace = SlicerResult.CopyAnalogTrace(smoothedFreqKHz.AsSpan(0, n)),
                     Pulses = pulses
                 };
             }
@@ -396,6 +384,171 @@ namespace RadioSignal.Dsp
                 ArrayPool<float>.Shared.Return(smoothedFreqKHz);
                 ArrayPool<bool>.Shared.Return(digitalState);
             }
+        }
+
+        /// <summary>Moving average of <paramref name="input"/> restarted at every carrier gap; 0 outside the gate.</summary>
+        private static void SmoothWithinGate(ReadOnlySpan<float> input, ReadOnlySpan<bool> gate, Span<float> output, int window)
+        {
+            int n = input.Length;
+            if (window <= 1)
+            {
+                input.CopyTo(output);
+                return;
+            }
+
+            double runSum = 0;
+            int runCount = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (!gate[i])
+                {
+                    runSum = 0;
+                    runCount = 0;
+                    output[i] = 0f;
+                    continue;
+                }
+
+                runSum += input[i];
+                runCount++;
+                if (runCount > window)
+                {
+                    runSum -= input[i - window];
+                    runCount = window;
+                }
+                output[i] = (float)(runSum / runCount);
+            }
+        }
+
+        // A burst needs this many complete mark/space runs before its bit grid is trusted
+        private const int MinRunsForSymbolEstimate = 24;
+        // Mean squared misfit (as a fraction of the bit) of run lengths to whole bits that still counts as a grid
+        private const double MaxSymbolGridError = 0.03;
+
+        /// <summary>
+        /// Detects FSK data faster than the slicer's default smoothing and <paramref name="minPulseUs"/> glitch filter
+        /// can follow: slices a lightly smoothed discriminator trace, and when its runs are mostly shorter than the glitch
+        /// filter and are whole multiples of one bit length (as NRZ data is; noise chatter is not), returns that bit
+        /// length in µs. Returns 0 when the signal is slow enough for the defaults or has no clear bit grid.
+        /// </summary>
+        /// <param name="scratch">Work buffer at least as long as <paramref name="rawFreqKHz"/>; overwritten.</param>
+        private static double EstimateFastSymbolUs(
+            ReadOnlySpan<float> rawFreqKHz,
+            ReadOnlySpan<bool> carrierGate,
+            Span<float> scratch,
+            double sampleRateHz,
+            double minPulseUs)
+        {
+            int n = rawFreqKHz.Length;
+            double samplesPerUs = sampleRateHz * 1e-6;
+            if (n < 64 || samplesPerUs <= 0) return 0;
+
+            // ~2 µs of smoothing: keeps bits down to a few µs while taming discriminator noise
+            int lightWin = Math.Clamp((int)Math.Round(sampleRateHz * 2e-6), 1, 4);
+            SmoothWithinGate(rawFreqKHz, carrierGate, scratch, lightWin);
+            var light = scratch.Slice(0, n);
+
+            var (_, _, centerKHz, deviationKHz, _) = EstimateFskClusters(light, carrierGate);
+            if (deviationKHz < 1.2) return 0;
+            double hyst = deviationKHz * 0.25;
+
+            // Complete runs only: a run cut by a carrier gap or the buffer edge is not a whole number of bits
+            var runs = new List<int>(256);
+            bool inCarrier = false, state = false, haveEdge = false;
+            int runStart = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (!carrierGate[i])
+                {
+                    inCarrier = false;
+                    continue;
+                }
+
+                double f = light[i] - centerKHz;
+                if (!inCarrier)
+                {
+                    inCarrier = true;
+                    haveEdge = false;
+                    state = f > 0;
+                    runStart = i;
+                    continue;
+                }
+
+                bool next = state ? f > -hyst : f > hyst;
+                if (next == state) continue;
+                if (haveEdge) runs.Add(i - runStart);
+                haveEdge = true;
+                state = next;
+                runStart = i;
+            }
+
+            if (runs.Count < MinRunsForSymbolEstimate) return 0;
+
+            var sorted = runs.ToArray();
+            Array.Sort(sorted);
+            double p25 = sorted[sorted.Length / 4];
+            // Slow data: the default glitch filter already passes its shortest runs
+            if (p25 / samplesPerUs >= minPulseUs * 0.6) return 0;
+
+            // Grid search for the bit length (in samples) that makes every run a whole number of bits
+            double GridError(double u, out double singleShare)
+            {
+                double err = 0;
+                int singles = 0;
+                foreach (int d in sorted)
+                {
+                    double k = Math.Max(1, Math.Round(d / u));
+                    if (k == 1) singles++;
+                    double r = (d - k * u) / u;
+                    err += r * r;
+                }
+                singleShare = singles / (double)sorted.Length;
+                return err / sorted.Length;
+            }
+
+            double lo = Math.Max(1.5, p25 * 0.5), hi = p25 * 1.5, step = Math.Max(0.01, p25 * 0.005);
+            double bestU = 0, bestErr = double.MaxValue;
+            for (double u = lo; u <= hi; u += step)
+            {
+                double e = GridError(u, out _);
+                if (e < bestErr) { bestErr = e; bestU = u; }
+            }
+            if (bestErr > MaxSymbolGridError) return 0;
+
+            // Half (or a third) of the true bit fits whole-number runs equally well: take the longest length that fits
+            double tolerance = Math.Max(bestErr * 1.5, bestErr + 0.004);
+            for (double u = hi; u >= bestU; u -= step)
+            {
+                if (GridError(u, out double share) <= tolerance && share >= 0.15)
+                {
+                    bestU = u;
+                    break;
+                }
+            }
+
+            // NRZ data has runs of 2-8 bits too. A carrier keyed on and off (an IR remote relayed as FSK) toggles in
+            // 1-unit steps inside its marks with long gaps between, and must keep the default smoothing that merges
+            // the toggling into marks.
+            int multiBit = 0;
+            foreach (int d in sorted)
+            {
+                double k = Math.Round(d / bestU);
+                if (k >= 2 && k <= 8) multiBit++;
+            }
+            if (multiBit < sorted.Length * 0.10) return 0;
+
+            // Least-squares refinement over all runs: each run is only a handful of samples long, so the grid step
+            // alone is a few % off; Σd·k / Σk² averages the per-run quantisation out
+            double sumDk = 0, sumKk = 0;
+            foreach (int d in sorted)
+            {
+                double k = Math.Max(1, Math.Round(d / bestU));
+                if (k > 16) continue; // long gaps carry little bit timing
+                sumDk += d * k;
+                sumKk += k * k;
+            }
+            if (sumKk > 0) bestU = sumDk / sumKk;
+
+            return bestU / samplesPerUs;
         }
 
         private static void BridgeCarrierDips(Span<bool> gate, int maxDipSamples)
@@ -516,55 +669,6 @@ namespace RadioSignal.Dsp
             {
                 ArrayPool<float>.Shared.Return(scratch);
             }
-        }
-
-        /// <summary>
-        /// Builds a bipolar extremum-preserving chart trace for instantaneous frequency (kHz vs ms)
-        /// so both positive (+Mark) and negative (-Space) frequency excursions are preserved without bucket averaging cancellation.
-        /// </summary>
-        private static ChartData[] BuildBipolarFrequencyChart(
-            ReadOnlySpan<float> freqValues,
-            int startIdx,
-            int endIdx,
-            double sampleRateHz,
-            int maxPoints)
-        {
-            int spanLen = endIdx - startIdx + 1;
-            if (spanLen <= 0) return Array.Empty<ChartData>();
-
-            int bucketSize = Math.Max(1, spanLen / maxPoints);
-            int outCount = spanLen / bucketSize;
-            if (outCount == 0) outCount = 1;
-
-            var chart = new ChartData[outCount];
-            double msPerSample = 1000.0 / sampleRateHz;
-
-            for (int i = 0; i < outCount; i++)
-            {
-                int bStart = startIdx + i * bucketSize;
-                int bEnd = Math.Min(endIdx, bStart + bucketSize - 1);
-
-                float bestVal = freqValues[bStart];
-                float maxAbs = MathF.Abs(bestVal);
-                for (int j = bStart + 1; j <= bEnd; j++)
-                {
-                    float v = freqValues[j];
-                    float absV = MathF.Abs(v);
-                    if (absV > maxAbs)
-                    {
-                        maxAbs = absV;
-                        bestVal = v;
-                    }
-                }
-
-                chart[i] = new ChartData
-                {
-                    x = Math.Round(bStart * msPerSample, 3),
-                    y = Math.Round(bestVal, 2)
-                };
-            }
-
-            return chart;
         }
     }
 }

@@ -274,6 +274,39 @@
     [Parameter]
     public ChartData[]? SecondaryData { get; set; }
 
+    /// <summary>
+    /// Optional: given <see cref="SignalData"/> and the visible X range while zoomed in, returns the trace to draw
+    /// (e.g. SignalData with full-resolution samples spliced in over that range). SignalData still sets the data range.
+    /// </summary>
+    [Parameter]
+    public Func<ChartData[], double, double, ChartData[]>? DetailProvider { get; set; }
+
+    // Last DetailProvider result, reused while neither the data nor the visible range changed
+    private ChartData[]? _detailSource;
+    private double _detailMinX, _detailMaxX;
+    private ChartData[]? _detailResult;
+
+    /// <summary>The trace to send: SignalData, or the provider's detailed version of it while zoomed in on X.</summary>
+    private ChartData[] DisplaySignalData()
+    {
+        var data = SignalData ?? Array.Empty<ChartData>();
+        if (DetailProvider == null || data.Length < 2 || (_userMinX == null && _userMaxX == null))
+            return data;
+
+        double minX = EffectiveMinX, maxX = EffectiveMaxX;
+        if (ReferenceEquals(data, _detailSource) && minX == _detailMinX && maxX == _detailMaxX && _detailResult != null)
+            return _detailResult;
+
+        ChartData[] result;
+        try { result = DetailProvider(data, minX, maxX) ?? data; }
+        catch { result = data; }
+        _detailSource = data;
+        _detailMinX = minX;
+        _detailMaxX = maxX;
+        _detailResult = result;
+        return result;
+    }
+
     [Parameter]
     public string SecondaryTitle { get; set; } = "Digital Slicer";
 
@@ -870,10 +903,11 @@
             if (firstRender)
             {
                 dotNetRef = DotNetObjectReference.Create(this);
-                _lastSentSignal = SignalData;
+                var signal = DisplaySignalData();
+                _lastSentSignal = signal;
                 _lastSentSecondary = SecondaryData;
                 await JS.InvokeVoidAsync("signalChartZoom.init", chartCardRef, dotNetRef, GetZoomConfig(),
-                    ChartDataPacker.Pack(SignalData ?? Array.Empty<ChartData>()),
+                    ChartDataPacker.Pack(signal),
                     SecondaryData == null ? null : ChartDataPacker.Pack(SecondaryData));
             }
             else
@@ -921,10 +955,14 @@
     private ValueTask SendUpdateAsync()
     {
         byte[]? signalBytes = null;
-        if (SignalData != null && !ReferenceEquals(SignalData, _lastSentSignal))
+        if (SignalData != null)
         {
-            signalBytes = ChartDataPacker.Pack(SignalData);
-            _lastSentSignal = SignalData;
+            var signal = DisplaySignalData();
+            if (!ReferenceEquals(signal, _lastSentSignal))
+            {
+                signalBytes = ChartDataPacker.Pack(signal);
+                _lastSentSignal = signal;
+            }
         }
 
         // null secondary bytes clears the trace in JS, so an unchanged one is flagged as "keep" instead

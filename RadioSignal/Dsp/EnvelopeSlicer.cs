@@ -46,6 +46,12 @@ namespace RadioSignal.Dsp
         public double FskCenterOffsetKHz { get; init; }
         public double FskMarkFreqKHz { get; init; }
         public double FskSpaceFreqKHz { get; init; }
+
+        /// <summary>
+        /// Bit length (µs) of fast FSK detected in the frame, whose slicing then follows it instead of the default
+        /// smoothing and glitch filter; 0 when none was detected.
+        /// </summary>
+        public double FskSymbolUs { get; init; }
         public double BurstStartMs { get; init; }
         public double BurstEndMs { get; init; }
         public double EffectiveSampleRateHz { get; init; }
@@ -69,6 +75,20 @@ namespace RadioSignal.Dsp
         /// Clean digital logic trace (High/Low levels mapped onto dB axis) synchronized with BurstWindowEnvelope.
         /// </summary>
         public ChartData[] DigitalSlicerTrace { get; init; } = Array.Empty<ChartData>();
+
+        /// <summary>
+        /// The analog trace the charts above are bucketed from, one value per decimated sample (smoothed envelope dB,
+        /// or AFC-centred FSK kHz), sample i at i / <see cref="EffectiveSampleRateHz"/>. Lets a zoomed chart show
+        /// real samples (<see cref="ChartDetail.SpliceVisibleDetail"/>). Null when the buffer is longer than
+        /// <see cref="MaxAnalogTraceSamples"/>.
+        /// </summary>
+        public float[]? AnalogTrace { get; init; }
+
+        /// <summary>Longest buffer whose <see cref="AnalogTrace"/> is kept (16 MB of floats).</summary>
+        public const int MaxAnalogTraceSamples = 4_000_000;
+
+        internal static float[]? CopyAnalogTrace(ReadOnlySpan<float> values) =>
+            values.Length is > 0 and <= MaxAnalogTraceSamples ? values.ToArray() : null;
 
         /// <summary>
         /// Full-resolution pulse and gap durations extracted from the decimated envelope.
@@ -322,6 +342,7 @@ namespace RadioSignal.Dsp
                         FullDigitalSlicerTrace = fullDigitalTrace,
                         BurstWindowEnvelope = burstChart,
                         DigitalSlicerTrace = digitalTrace,
+                        AnalogTrace = SlicerResult.CopyAnalogTrace(smoothedDb.AsSpan(0, n)),
                         Pulses = pulses
                     };
                 }
