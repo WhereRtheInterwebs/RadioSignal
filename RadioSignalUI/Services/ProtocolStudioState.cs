@@ -48,6 +48,8 @@ public sealed class ProtocolStudioState
     public double IrCarrierDipKHz { get; set; } = 85;
     public string IrPreamble { get; set; } = string.Empty;
     public string RepeatBurstBits { get; set; } = string.Empty;
+    public string NrzSyncWord { get; set; } = string.Empty;
+    public int NrzMinPreambleBits { get; set; } = 16;
     public double ToleranceRatio { get; set; } = 0.25;
     public string RtlFlexSpec { get; set; } = string.Empty;
 
@@ -180,6 +182,8 @@ public sealed class ProtocolStudioState
             IrCarrierDipKHz = IrCarrierDipKHz,
             IrPreamble = IrPreamble,
             RepeatBurstBits = RepeatBurstBits,
+            NrzSyncWord = NrzSyncWord,
+            NrzMinPreambleBits = NrzMinPreambleBits,
             ToleranceRatio = ToleranceRatio,
             RtlFlexSpec = RtlFlexSpec,
             Fields = Fields.Select(f => new EditableFieldModel
@@ -239,6 +243,8 @@ public sealed class ProtocolStudioState
         IrCarrierDipKHz = snap.IrCarrierDipKHz;
         IrPreamble = snap.IrPreamble;
         RepeatBurstBits = snap.RepeatBurstBits;
+        NrzSyncWord = snap.NrzSyncWord;
+        NrzMinPreambleBits = snap.NrzMinPreambleBits;
         ToleranceRatio = snap.ToleranceRatio;
         RtlFlexSpec = snap.RtlFlexSpec;
         Fields = snap.Fields.Select(f => new EditableFieldModel
@@ -297,6 +303,8 @@ public sealed class ProtocolStudioState
         public double IrCarrierDipKHz { get; init; }
         public string IrPreamble { get; init; } = string.Empty;
         public string RepeatBurstBits { get; init; } = string.Empty;
+        public string NrzSyncWord { get; init; } = string.Empty;
+        public int NrzMinPreambleBits { get; init; } = 16;
         public double ToleranceRatio { get; init; }
         public string RtlFlexSpec { get; init; } = string.Empty;
         public List<EditableFieldModel> Fields { get; init; } = new();
@@ -531,6 +539,8 @@ public sealed class ProtocolStudioState
         IrCarrierDipKHz = sig.IrCarrierDipKHz;
         IrPreamble = sig.IrPreamble ?? string.Empty;
         RepeatBurstBits = sig.RepeatBurstBits ?? string.Empty;
+        NrzSyncWord = sig.NrzSyncWord ?? string.Empty;
+        NrzMinPreambleBits = sig.NrzMinPreambleBits > 0 ? sig.NrzMinPreambleBits : 16;
         ToleranceRatio = sig.ToleranceRatio;
 
         Fields = (sig.Fields ?? Array.Empty<PacketFieldDefinition>()).Select(f => new EditableFieldModel
@@ -609,6 +619,8 @@ public sealed class ProtocolStudioState
         IrCarrierDipKHz = 85;
         IrPreamble = string.Empty;
         RepeatBurstBits = string.Empty;
+        NrzSyncWord = string.Empty;
+        NrzMinPreambleBits = 16;
         SyncMinUs = seedPacket?.MeasuredSyncUs > 0 ? Math.Round(seedPacket.MeasuredSyncUs * 0.8) : 4000;
         SyncMaxUs = seedPacket?.MeasuredSyncUs > 0 ? Math.Round(seedPacket.MeasuredSyncUs * 1.2) : 15000;
         ValidBitLengthsText = seedPacket?.BitCount > 0 ? seedPacket.BitCount.ToString() : "24, 32";
@@ -728,7 +740,7 @@ public sealed class ProtocolStudioState
         int maxLen = lengths.Length > 0 ? lengths.Max() : 32;
         if (Fields.Count > 0)
             maxLen = Math.Max(maxLen, Fields.Max(f => f.BitOffset + f.BitLength));
-        return Math.Clamp(maxLen, 8, 128);
+        return Math.Clamp(maxLen, 8, 512);
     }
 
     public ProtocolSignature BuildCandidateSignature()
@@ -810,6 +822,8 @@ public sealed class ProtocolStudioState
             IrCarrierDipKHz = Math.Max(0, IrCarrierDipKHz),
             IrPreamble = (IrPreamble ?? string.Empty).Trim(),
             RepeatBurstBits = new string((RepeatBurstBits ?? string.Empty).Where(c => c is '0' or '1').ToArray()),
+            NrzSyncWord = (NrzSyncWord ?? string.Empty).Trim(),
+            NrzMinPreambleBits = Math.Clamp(NrzMinPreambleBits, 4, 1024),
             ToleranceRatio = Math.Clamp(ToleranceRatio, 0.05, 0.65),
             Fields = fieldDefs,
             Checksum = checksumDef
@@ -956,6 +970,7 @@ public sealed class ProtocolStudioState
             SyncMaxUs = parsed.SyncMaxUs;
             ToleranceRatio = parsed.ToleranceRatio;
             ValidBitLengthsText = string.Join(", ", parsed.ValidBitLengths);
+            NrzSyncWord = parsed.NrzSyncWord;
             StatusMessage = $"Imported rtl_433 flex spec '{parsed.Name}' ({parsed.FramingStyle}).";
             StatusIsError = false;
             IsDirty = true;

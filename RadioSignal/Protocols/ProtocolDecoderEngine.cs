@@ -185,6 +185,56 @@ namespace RadioSignal.Protocols
             return pairs;
         }
 
+        // FSK NRZ framing: every bit is one fixed cell of TeShortUs. A frame is an alternating 1010... preamble of at least
+        // NrzMinPreambleBits cells, then the optional sync word, then a payload of one of ValidBitLengths bits.
+        // MarkIsLow inverts the bits (LOW level = '1'), for receivers that report the FSK tones the other way round.
+        public string NrzSyncWord { get; init; } = string.Empty;
+        public int NrzMinPreambleBits { get; init; } = 16;
+
+        /// <summary>
+        /// Parses a bit pattern written as hex ("0x2DD4", "2DD4"), binary ("0b0010", "0010110111010100") or the
+        /// rtl_433 "{bits}hex" form ("{12}2DD" = the first 12 bits of 0x2DD). Spaces and underscores are ignored.
+        /// Returns "" for blank or malformed input.
+        /// </summary>
+        public static string ParseBitPattern(string? spec)
+        {
+            if (string.IsNullOrWhiteSpace(spec)) return string.Empty;
+            string s = new string(spec.Where(c => !char.IsWhiteSpace(c) && c != '_').ToArray());
+
+            int? bitLimit = null;
+            if (s.StartsWith('{'))
+            {
+                int close = s.IndexOf('}');
+                if (close < 2 || !int.TryParse(s[1..close], out int lim) || lim < 1) return string.Empty;
+                bitLimit = lim;
+                s = s[(close + 1)..];
+            }
+
+            string bits;
+            if (s.StartsWith("0b", StringComparison.OrdinalIgnoreCase) && !bitLimit.HasValue)
+            {
+                bits = s[2..];
+                if (bits.Length == 0 || bits.Any(c => c is not ('0' or '1'))) return string.Empty;
+            }
+            else if (!bitLimit.HasValue && !s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && s.All(c => c is '0' or '1'))
+            {
+                bits = s;
+            }
+            else
+            {
+                if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s[2..];
+                if (s.Length == 0 || !s.All(Uri.IsHexDigit)) return string.Empty;
+                var sb = new StringBuilder(s.Length * 4);
+                foreach (char c in s)
+                    sb.Append(Convert.ToString(Convert.ToInt32(c.ToString(), 16), 2).PadLeft(4, '0'));
+                bits = sb.ToString();
+            }
+
+            if (bitLimit.HasValue)
+                bits = bitLimit.Value <= bits.Length ? bits[..bitLimit.Value] : string.Empty;
+            return bits.Length <= 256 ? bits : string.Empty;
+        }
+
         public double SyncMinUs { get; init; }
         public double SyncMaxUs { get; init; }
         public int[] ValidBitLengths { get; init; } = Array.Empty<int>();
@@ -313,7 +363,7 @@ namespace RadioSignal.Protocols
                     tolerance = Math.Clamp(parsedTol, 0.10, 0.60);
             }
 
-            return new ProtocolSignature(
+            var sig = new ProtocolSignature(
                 Name: name,
                 TeShortUs: Math.Round(shortUs, 1),
                 TeLongUs: Math.Round(longUs, 1),
@@ -323,6 +373,21 @@ namespace RadioSignal.Protocols
                 HasPilotPulseAfterSync: hasPilot,
                 LongHighIsOne: longHighIsOne,
                 ToleranceRatio: tolerance);
+
+            // rtl_433 PCM modulations (FSK_PCM / OOK_PCM) are fixed-cell NRZ: s = l = bit width, preamble = sync word
+            if (dict.TryGetValue("m", out var mVal) && mVal.Contains("PCM", StringComparison.OrdinalIgnoreCase))
+            {
+                double bitUs = Math.Round(shortUs, 1);
+                sig = sig with
+                {
+                    FramingStyle = PhysicalFramingStyle.FskNrz,
+                    TeShortUs = bitUs,
+                    TeLongUs = bitUs,
+                    NrzSyncWord = dict.TryGetValue("preamble", out var preVal) ? preVal.Trim() : string.Empty
+                };
+            }
+
+            return sig;
         }
 
         /// <summary>
@@ -947,6 +1012,19 @@ namespace RadioSignal.Protocols
             var signatureCandidates = new List<DecodedPacket>();
             foreach (var sig in GetActiveSignatures())
             {
+                if (sig.FramingStyle == PhysicalFramingStyle.FskNrz)
+                {
+                    // NRZ runs pack several bits into one pulse, so the pulses-per-bit pre-check below does not apply.
+                    // Runs regardless of isFsk: golden vectors and OOK PCM links arrive without the FSK flag.
+                    foreach (var nm in TryDecodeFskNrzWithSignature(pulses, sig, fskDeviationKHz))
+                    {
+                        var tagged = TagPacketModulation(nm, isFsk, fskDeviationKHz);
+                        allMatchedInstances.Add(tagged);
+                        AddOrIncrementPacket(signatureCandidates, tagged);
+                    }
+                    continue;
+                }
+
                 if (sig.ValidBitLengths.Length > 0 && pulses.Length < sig.ValidBitLengths.Min() * 2)
                     continue;
 
@@ -2274,6 +2352,276 @@ namespace RadioSignal.Protocols
                 });
 
                 i = Math.Max(i, p - 1);
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// Run length (in bit cells) above which an NRZ pulse is taken as idle, ending the frame.
+        /// </summary>
+        internal const int NrzIdleBits = 32;
+
+        /// <summary>
+        /// Signature-driven NRZ decoder (FSK or OOK PCM): fixed bit cell <see cref="ProtocolSignature.TeShortUs"/>,
+        /// an alternating preamble of at least <see cref="ProtocolSignature.NrzMinPreambleBits"/> cells, the optional
+        /// <see cref="ProtocolSignature.NrzSyncWord"/>, then a payload of the longest <see cref="ProtocolSignature.ValidBitLengths"/>
+        /// that fits before the burst goes idle (and passes the checksum, when one is configured).
+        /// The bit cell is re-measured on each preamble, so small clock offsets do not accumulate over long runs.
+        /// </summary>
+        private static List<DecodedPacket> TryDecodeFskNrzWithSignature(ReadOnlySpan<PulseSymbol> pulses, ProtocolSignature sig, double fskDevKHz)
+        {
+            var results = new List<DecodedPacket>();
+            double nominalTb = sig.TeShortUs;
+            if (nominalTb <= 0 || sig.ValidBitLengths.Length == 0)
+                return results;
+
+            string sync = ProtocolSignature.ParseBitPattern(sig.NrzSyncWord);
+            int minPreamble = Math.Clamp(sig.NrzMinPreambleBits, 4, 1024);
+            double tol = Math.Clamp(sig.ToleranceRatio, 0.05, 0.65);
+            int[] lengthsDesc = sig.ValidBitLengths.Where(l => l > 0).Distinct().OrderByDescending(l => l).ToArray();
+            if (lengthsDesc.Length == 0)
+                return results;
+            int maxPayload = lengthsDesc[0];
+            char highBit = sig.MarkIsLow ? '0' : '1';
+            char lowBit = sig.MarkIsLow ? '1' : '0';
+            string syncHex = sync.Length > 0 ? BinaryToHex(sync) : string.Empty;
+
+            int n = pulses.Length;
+            int i = 0;
+            while (i < n)
+            {
+                // 1. Preamble: at least minPreamble consecutive one-cell pulses. Each pulse only has to round to one
+                // cell: slicers commonly stretch one level and shrink the other by a sample or two, which can push a
+                // single 12 µs pulse well past the tolerance. The tolerance applies to the preamble's mean bit time.
+                // The pulse that ends the run starts with one more alternating cell: when the bit after the preamble
+                // repeats its last bit, the two merge into one longer pulse (e.g. preamble ...10 + sync 01... ends
+                // in a 3-cell LOW). That cell belongs to the preamble, so it is counted too.
+                int runStart = -1, runLen = 0;
+                bool tailMerged = false;
+                double highSumUs = 0, lowSumUs = 0;
+                int highCount = 0, lowCount = 0;
+                int k = i;
+                for (; k < n; k++)
+                {
+                    double d = pulses[k].DurationUs;
+                    if (d >= nominalTb * 0.5 && d < nominalTb * 1.5)
+                    {
+                        if (runLen == 0) runStart = k;
+                        runLen++;
+                        if (pulses[k].IsHigh) { highSumUs += d; highCount++; }
+                        else { lowSumUs += d; lowCount++; }
+                        continue;
+                    }
+
+                    bool merged = runLen > 0 && d >= nominalTb * 1.5 && d <= nominalTb * (NrzIdleBits + 0.5);
+                    if (runLen + (merged ? 1 : 0) >= minPreamble)
+                    {
+                        tailMerged = merged;
+                        break;
+                    }
+                    runLen = 0;
+                    highSumUs = lowSumUs = 0;
+                    highCount = lowCount = 0;
+                }
+                if (runLen + (tailMerged ? 1 : 0) < minPreamble)
+                    break;
+
+                double highMean = highSumUs / Math.Max(1, highCount);
+                double lowMean = lowSumUs / Math.Max(1, lowCount);
+                double tb = (highMean + lowMean) / 2.0;
+                if (highCount == 0 || lowCount == 0 || Math.Abs(tb - nominalTb) > nominalTb * tol)
+                {
+                    i = runStart + runLen; // a run of one-cell pulses, but at another bit rate
+                    continue;
+                }
+                // Duty skew: HIGH pulses come out (tb + skew) and LOW pulses (tb - skew); undo it before cutting cells
+                double skewUs = (highMean - lowMean) / 2.0;
+                double idleUs = tb * (NrzIdleBits + 0.5);
+
+                // 2. Cut every pulse from the preamble on into bit cells, up to idle or the longest possible frame
+                int maxBits = runLen + 1 + sync.Length + 8 + maxPayload;
+                var bits = new StringBuilder(maxBits);
+                var cellStartMs = new List<double>(maxBits);
+                var cellEndMs = new List<double>(maxBits);
+                var cellPulse = new List<int>(maxBits);
+                int idlePulseIdx = -1;
+                for (int p = runStart; p < n && bits.Length < maxBits; p++)
+                {
+                    var pulse = pulses[p];
+                    if (pulse.DurationUs > idleUs)
+                    {
+                        idlePulseIdx = p;
+                        break;
+                    }
+                    double correctedUs = pulse.DurationUs + (pulse.IsHigh ? -skewUs : skewUs);
+                    int cells = Math.Max(1, (int)Math.Round(correctedUs / tb));
+                    double stepMs = (pulse.EndTimeMs - pulse.StartTimeMs) / cells;
+                    char bit = pulse.IsHigh ? highBit : lowBit;
+                    for (int c = 0; c < cells; c++)
+                    {
+                        bits.Append(bit);
+                        cellStartMs.Add(pulse.StartTimeMs + c * stepMs);
+                        cellEndMs.Add(c == cells - 1 ? pulse.EndTimeMs : pulse.StartTimeMs + (c + 1) * stepMs);
+                        cellPulse.Add(p);
+                    }
+                }
+                string frameBits = bits.ToString();
+
+                // Preamble length in cells: the one-cell run plus the merged first cell of the pulse that ended it
+                int preambleCells = runLen;
+                if (tailMerged && frameBits.Length > runLen + 1 && cellPulse[runLen] == cellPulse[runLen + 1])
+                    preambleCells++;
+                if (preambleCells < minPreamble)
+                {
+                    i = runStart + runLen;
+                    continue;
+                }
+
+                // 3. Sync word: its first bits may overlap the end of the preamble, and allow a few bits of slack after it
+                int payloadStart;
+                int syncIdx = -1;
+                if (sync.Length > 0)
+                {
+                    int from = Math.Max(0, preambleCells - sync.Length);
+                    int to = Math.Min(frameBits.Length - sync.Length, preambleCells + 8);
+                    for (int s = from; s <= to; s++)
+                    {
+                        if (string.CompareOrdinal(frameBits, s, sync, 0, sync.Length) == 0)
+                        {
+                            syncIdx = s;
+                            break;
+                        }
+                    }
+                    if (syncIdx < 0)
+                    {
+                        i = runStart + runLen;
+                        continue;
+                    }
+                    payloadStart = syncIdx + sync.Length;
+                }
+                else
+                {
+                    payloadStart = preambleCells;
+                }
+
+                // 4. Payload: longest valid length that fits (and checks out). Trailing bits at the idle level run
+                // straight into the idle gap, so when nothing fits, borrow cells from the idle for the shortest length
+                // that then does.
+                int available = frameBits.Length - payloadStart;
+                bool Accept(string candidate) =>
+                    sig.Checksum == null || sig.Checksum.Algorithm == PacketChecksumAlgorithm.None ||
+                    VerifySignatureChecksum(candidate, sig.Checksum);
+
+                string? payload = null;
+                int paddedCells = 0;
+                foreach (int len in lengthsDesc)
+                {
+                    if (len > available) continue;
+                    string candidate = frameBits.Substring(payloadStart, len);
+                    if (!Accept(candidate)) continue;
+                    payload = candidate;
+                    break;
+                }
+                if (payload == null && idlePulseIdx >= 0 && available > 0)
+                {
+                    char idleBit = pulses[idlePulseIdx].IsHigh ? highBit : lowBit;
+                    int idleCells = (int)(pulses[idlePulseIdx].DurationUs / tb);
+                    foreach (int len in lengthsDesc.Reverse())
+                    {
+                        int pad = len - available;
+                        if (pad <= 0 || pad > idleCells) continue;
+                        string candidate = frameBits.Substring(payloadStart) + new string(idleBit, pad);
+                        if (!Accept(candidate)) continue;
+                        payload = candidate;
+                        paddedCells = pad;
+                        break;
+                    }
+                }
+                if (payload == null)
+                {
+                    i = runStart + runLen;
+                    continue;
+                }
+
+                for (int c = 0; c < paddedCells; c++)
+                {
+                    double startMs = cellEndMs[^1];
+                    cellStartMs.Add(startMs);
+                    cellEndMs.Add(startMs + tb / 1000.0);
+                    cellPulse.Add(idlePulseIdx);
+                }
+
+                int lastCell = payloadStart + payload.Length - 1;
+                int endPulseIdx = paddedCells > 0 ? idlePulseIdx : cellPulse[lastCell];
+                string hexStr = BinaryToHex(payload);
+                int baud = (int)Math.Round(1_000_000.0 / tb);
+                int preambleEnd = Math.Min(preambleCells, syncIdx >= 0 ? syncIdx : payloadStart); // exclusive; a sync word may overlap the preamble
+
+                var symbols = new List<DecodedSymbolSpan>(payload.Length + 2);
+                if (preambleEnd > 0)
+                {
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Pilot,
+                        Label: "PRE",
+                        BitIndex: -1,
+                        StartTimeMs: cellStartMs[0],
+                        EndTimeMs: cellEndMs[preambleEnd - 1],
+                        FirstPhaseUs: Math.Round(preambleEnd * tb, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+                if (syncIdx >= 0)
+                {
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: DecodedSymbolKind.Sync,
+                        Label: $"SYNC {syncHex}",
+                        BitIndex: -1,
+                        StartTimeMs: cellStartMs[syncIdx],
+                        EndTimeMs: cellEndMs[payloadStart - 1],
+                        FirstPhaseUs: Math.Round(sync.Length * tb, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+                for (int b = 0; b < payload.Length; b++)
+                {
+                    int cell = payloadStart + b;
+                    symbols.Add(new DecodedSymbolSpan(
+                        Kind: payload[b] == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
+                        Label: payload[b].ToString(),
+                        BitIndex: b,
+                        StartTimeMs: Math.Round(cellStartMs[cell], 4),
+                        EndTimeMs: Math.Round(cellEndMs[cell], 4),
+                        FirstPhaseUs: Math.Round(tb, 1),
+                        SecondPhaseUs: 0,
+                        ProtocolName: sig.Name,
+                        PacketHex: hexStr));
+                }
+
+                string syncInfo = syncIdx >= 0 ? $", Sync={syncHex}" : "";
+                results.Add(new DecodedPacket
+                {
+                    ProtocolName = sig.Name,
+                    IsKnownSignature = true,
+                    Binary = payload,
+                    Hex = hexStr,
+                    RawValue = ParseBinaryValue(payload),
+                    BitCount = payload.Length,
+                    MeasuredTeShortUs = Math.Round(tb, 1),
+                    MeasuredTeLongUs = Math.Round(tb, 1),
+                    MeasuredSyncUs = runStart > 0 ? Math.Round(pulses[runStart - 1].DurationUs, 0) : 0,
+                    Confidence = syncIdx >= 0 ? 0.96 : 0.85,
+                    ModulationSummary = $"NRZ ({sig.Name}, {baud} bps, Tb={tb:F1}µs, Preamble={preambleCells}b{syncInfo})",
+                    MeasuredFskDeviationKHz = Math.Round(fskDevKHz, 1),
+                    ReplayTimingsUs = BuildReplayTimings(pulses, runStart, endPulseIdx),
+                    Symbols = symbols.ToArray(),
+                    BurstStartTimeMs = pulses[runStart].StartTimeMs,
+                    BurstEndTimeMs = cellEndMs[lastCell]
+                });
+
+                i = endPulseIdx + 1;
             }
 
             return results;

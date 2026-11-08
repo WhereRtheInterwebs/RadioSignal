@@ -109,9 +109,9 @@
                                title="Classification group for this protocol (e.g. 'Weather Sensor', 'Remote Control', 'TPMS', 'Security'). Organizes protocols in dropdowns and library." />
                     </div>
                     <div class="pa-form-field">
-                        <label title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.&#10;• IR Pulse-Distance: NEC / Samsung-style header mark + space, fixed-width marks, bit value set by the space width, held-button repeat bursts (IR-over-RF repeaters).">Framing Style</label>
+                        <label title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Fixed-width bit cells (FSK or OOK PCM): a 1010... preamble, an optional sync word, then the payload.&#10;• IR Pulse-Distance: NEC / Samsung-style header mark + space, fixed-width marks, bit value set by the space width, held-button repeat bursts (IR-over-RF repeaters).">Framing Style</label>
                         <select class="pa-input" value="@State.FramingStyle" @onchange="OnFramingStyleChanged"
-                                title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Frequency shift keying with continuous bit stream.&#10;• IR Pulse-Distance: NEC / Samsung-style header mark + space, fixed-width marks, bit value set by the space width, held-button repeat bursts (IR-over-RF repeaters).">
+                                title="Physical layer modulation / bit encoding style:&#10;• PWM: Bit value is determined by pulse high width.&#10;• PPM: Bit value is determined by gap/low interval width.&#10;• Manchester: Phase transition (IEEE 802.3 / G.E. Thomas).&#10;• FSK NRZ: Fixed-width bit cells (FSK or OOK PCM): a 1010... preamble, an optional sync word, then the payload.&#10;• IR Pulse-Distance: NEC / Samsung-style header mark + space, fixed-width marks, bit value set by the space width, held-button repeat bursts (IR-over-RF repeaters).">
                             <option value="@PhysicalFramingStyle.Pwm">PWM (Pulse Width Modulation)</option>
                             <option value="@PhysicalFramingStyle.Ppm">PPM (Pulse Position / Gap Width)</option>
                             <option value="@PhysicalFramingStyle.Manchester">Manchester (IEEE / G.E. Thomas)</option>
@@ -125,6 +125,17 @@
             <div class="pa-studio-section">
                 <div class="pa-studio-section-title">Pulse &amp; Symbol Timings (µs)</div>
                 <div class="pa-form-grid-4">
+                    @if (State.FramingStyle == PhysicalFramingStyle.FskNrz)
+                    {
+                        <div class="pa-form-field">
+                            <label title="Width in microseconds of one NRZ bit cell (1,000,000 / bit rate). Every pulse is a run of whole bit cells; the decoder re-measures the cell on each preamble.">Bit Time (µs)@(State.TeShortUs > 0 ? $" ≈ {1_000_000.0 / State.TeShortUs:F0} bps" : "")</label>
+                            <input type="number" step="0.1" min="1" class="pa-input" value="@State.TeShortUs"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0) { State.TeShortUs = d; State.TeLongUs = d; NotifyFieldEdited(); } }"
+                                   title="Width in microseconds of one NRZ bit cell (1,000,000 / bit rate)." />
+                        </div>
+                    }
+                    else
+                    {
                     <div class="pa-form-field">
                         <label title="Duration in microseconds of the short pulse or gap element (typically representing Logic '0' in PWM/PPM or half-bit clock in Manchester).">@(State.FramingStyle == PhysicalFramingStyle.Ppm ? "Logic '0' Gap (TeShort µs)" : State.FramingStyle == PhysicalFramingStyle.IrPulseDistance ? "Short Space (TeShort µs)" : "Short Element (TeShort µs)")</label>
                         <input type="number" step="10" class="pa-input" value="@State.TeShortUs"
@@ -137,6 +148,7 @@
                                @onchange="e => { NotifyFieldBeforeEdit(); if (double.TryParse(e.Value?.ToString(), out var d)) { State.TeLongUs = d; NotifyFieldEdited(); } }"
                                title="Duration in microseconds of the long pulse or gap element (typically representing Logic '1' in PWM/PPM or full symbol width)." />
                     </div>
+                    }
                     @if (State.FramingStyle == PhysicalFramingStyle.Ppm)
                     {
                         <div class="pa-form-field">
@@ -229,8 +241,33 @@
                     </div>
                 }
 
+                @if (State.FramingStyle == PhysicalFramingStyle.FskNrz)
+                {
+                    <div class="pa-form-grid-3" style="margin-top:0.55rem;">
+                        <div class="pa-form-field">
+                            <label title="Bits that follow the 1010... preamble and mark the start of the payload, as hex (0x2DD4), binary (0b0010110111010100) or rtl_433 {bits}hex ({12}2DD). Blank = payload starts right after the preamble.">Sync Word (blank = none)</label>
+                            <input type="text" class="pa-input" value="@State.NrzSyncWord" placeholder="e.g. 0x2DD4 or {12}2DD"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); State.NrzSyncWord = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   title="Sync word after the preamble: hex (0x2DD4), binary (0b...) or {bits}hex. Blank = none." />
+                            @{ var syncBits = ProtocolSignature.ParseBitPattern(State.NrzSyncWord); }
+                            @if (!string.IsNullOrWhiteSpace(State.NrzSyncWord))
+                            {
+                                <span style="font-size:0.68rem; font-family:monospace; color:@(syncBits.Length > 0 ? "#94a3b8" : "#f87171");">
+                                    @(syncBits.Length > 0 ? $"{syncBits.Length} bits: {syncBits}" : "Not a valid hex / binary pattern")
+                                </span>
+                            }
+                        </div>
+                        <div class="pa-form-field">
+                            <label title="Fewest alternating single-bit cells that count as a preamble. Lower it for transmitters with short preambles; raise it to reject alternating patterns inside the payload.">Min Preamble Bits</label>
+                            <input type="number" step="1" min="4" max="1024" class="pa-input" value="@State.NrzMinPreambleBits"
+                                   @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.NrzMinPreambleBits = Math.Clamp(v, 4, 1024); NotifyFieldEdited(); } }"
+                                   title="Fewest alternating single-bit cells that count as a preamble." />
+                        </div>
+                    </div>
+                }
+
                 <div class="pa-form-grid-3" style="margin-top:0.55rem;">
-                    @if (State.FramingStyle != PhysicalFramingStyle.IrPulseDistance)
+                    @if (State.FramingStyle != PhysicalFramingStyle.IrPulseDistance && State.FramingStyle != PhysicalFramingStyle.FskNrz)
                     {
                     <div class="pa-form-field">
                         <label title="Minimum duration of the preamble sync pulse or inter-packet gap in microseconds. Pulse intervals shorter than this are treated as regular payload data.">Sync / Gap Min (µs)</label>
@@ -246,15 +283,22 @@
                     </div>
                     }
                     <div class="pa-form-field">
-                        <label title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator.">Valid Bit Lengths (comma-separated)</label>
+                        <label title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator. For FSK NRZ: payload bits after the sync word; the longest length that fits is used.">Valid Bit Lengths (comma-separated)</label>
                         <input type="text" class="pa-input" value="@State.ValidBitLengthsText"
                                @oninput="e => { NotifyFieldBeforeEdit(); State.ValidBitLengthsText = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
                                placeholder="e.g. 32 or 12, 24"
-                               title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator." />
+                               title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator. For FSK NRZ: payload bits after the sync word; the longest length that fits is used." />
                     </div>
                 </div>
 
                 <div class="pa-checkbox-row">
+                    @if (State.FramingStyle == PhysicalFramingStyle.FskNrz)
+                    {
+                        <label class="pa-checkbox-label" title="When checked, the LOW slicer level is read as '1' and HIGH as '0'. Use it when the sync word only matches with the bits inverted (the receiver reports the two FSK tones the other way round).">
+                            <input type="checkbox" checked="@State.MarkIsLow" @onchange="e => { NotifyFieldBeforeEdit(); State.MarkIsLow = (bool)(e.Value ?? false); NotifyFieldEdited(); }" />
+                            <span>Invert bits (LOW level = '1')</span>
+                        </label>
+                    }
                     @if (State.FramingStyle == PhysicalFramingStyle.Pwm)
                     {
                         <label class="pa-checkbox-label" title="When checked (standard PWM): Long HIGH pulse = '1', Short HIGH pulse = '0'.&#10;When unchecked (inverted PWM, like CAME or Nice remotes): Short HIGH pulse = '1', Long HIGH pulse = '0'.">
@@ -361,7 +405,7 @@
                                     </div>
                                     <div class="pa-form-field">
                                         <label title="Zero-based bit index where this field begins in the demodulated packet (0 = first bit received).">Start Bit</label>
-                                        <input type="number" min="0" max="255" class="pa-input" value="@fld.BitOffset"
+                                        <input type="number" min="0" max="511" class="pa-input" value="@fld.BitOffset"
                                                @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { fld.BitOffset = v; NotifyFieldEdited(); } }"
                                                title="Zero-based bit index where this field begins in the demodulated packet (0 = first bit received)." />
                                     </div>
