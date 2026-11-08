@@ -353,7 +353,7 @@ namespace RadioSignal.Protocols
                 try
                 {
                     ProtocolDecoderEngine.RegisterSignature(candidate);
-                    var engine = new ProtocolDecoderEngine();
+                    var engine = new ProtocolDecoderEngine { DraftSignatureOverride = candidate };
                     var analysis = engine.Analyze(pulses);
                     var matched = analysis.DecodedPackets.FirstOrDefault(p =>
                         p.ProtocolName.StartsWith(candidate.Name, StringComparison.OrdinalIgnoreCase));

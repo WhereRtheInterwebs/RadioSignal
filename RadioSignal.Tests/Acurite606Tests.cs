@@ -96,10 +96,11 @@ public class Acurite606Tests
         Assert.Equal(32, pkt.BitCount);
         Assert.Equal(5, pkt.RepeatCount); // All 5 repeats cleanly decoded!
         Assert.True(pkt.Confidence >= 0.90);
-        Assert.Contains("ID 0x3E", pkt.ModulationSummary);
-        Assert.Contains("Ch A", pkt.ModulationSummary);
-        Assert.Contains("-38.1°C", pkt.ModulationSummary);
-        Assert.Contains("Batt OK", pkt.ModulationSummary);
+        string fields = DissectedFields(pkt);
+        Assert.Contains("Sensor ID=0x3E", fields);
+        Assert.Contains("Channel=A", fields);
+        Assert.Contains("Temperature=-38.1 °C", fields);
+        Assert.Contains("Battery=OK", fields);
         Assert.True(pkt.Symbols.Length >= 33);
     }
 
@@ -141,10 +142,11 @@ public class Acurite606Tests
         Assert.Equal("0x3E80771D", pkt.Hex);
         Assert.Equal(0x3E80771DUL, pkt.RawValue);
         Assert.Equal(32, pkt.BitCount);
-        Assert.Contains("ID 0x3E", pkt.ModulationSummary);
-        Assert.Contains("Ch A", pkt.ModulationSummary);
-        Assert.Contains("-38.1°C", pkt.ModulationSummary);
-        Assert.Contains("Batt OK", pkt.ModulationSummary);
+        string fields = DissectedFields(pkt);
+        Assert.Contains("Sensor ID=0x3E", fields);
+        Assert.Contains("Channel=A", fields);
+        Assert.Contains("Temperature=-38.1 °C", fields);
+        Assert.Contains("Battery=OK", fields);
 
         // Verify decoded symbol annotations (Sync, Bits, Stop)
         Assert.Contains(pkt.Symbols, s => s.Kind == DecodedSymbolKind.Sync && s.Label == "SYNC");
@@ -206,8 +208,9 @@ public class Acurite606Tests
         Assert.Equal("AcuRite 606TX", pkt.ProtocolName);
         Assert.Equal("0x3E80E8C9", pkt.Hex);
         Assert.Equal(32, pkt.BitCount);
-        Assert.Contains("ID 0x3E", pkt.ModulationSummary);
-        Assert.Contains("-26.8°C", pkt.ModulationSummary);
+        string fields = DissectedFields(pkt);
+        Assert.Contains("Sensor ID=0x3E", fields);
+        Assert.Contains("Temperature=-26.8 °C", fields);
     }
 
     [Fact]
@@ -242,5 +245,51 @@ public class Acurite606Tests
         // Every ON (odd-index) element must be a mark or wakeup pulse, never a long gap.
         for (int i = 1; i < timings.Length; i += 2)
             Assert.True(timings[i] <= 800, $"ON element {i} is {timings[i]}us");
+    }
+
+    /// <summary>Telemetry as the Protocol Studio field definitions read it: "Name=Value | ...".</summary>
+    private static string DissectedFields(DecodedPacket pkt) =>
+        string.Join(" | ", PacketDissectorEngine.Dissect(pkt, ProtocolDecoderEngine.FindSignature("AcuRite 606TX"))
+            .Fields.Select(f => $"{f.Definition.Name}={f.FormattedValue}"));
+
+    /// <summary>
+    /// A real AcuRite capture whose every ~730 µs mark arrived split by a carrier dip (HIGH ~190, LOW ~340, HIGH ~190).
+    /// AcuRite decodes through its protocol signature like any PPM protocol; the PPM decoder rejoins notched marks.
+    /// </summary>
+    private static readonly string[] NotchedAcuriteSub =
+    {
+        "Filetype: Flipper SubGhz RAW File",
+        "Version: 1",
+        "Frequency: 433920000",
+        "Preset: FuriHalSubGhzPresetOok650Async",
+        "Protocol: RAW",
+        "RAW_Data: -13752 200 -316 188 -336 166 -346 234 -9054 182 -342 196 -1888 198 -324 188 -1902 164 -354 222 -3962 156 -364 216 -3994 172 -346 210 -3974 156 -362 218 -3966 168 -352 214 -3968 190 -332 180 -1934 164 -356 212 -3970 164 -356 212 -1876 174 -348 194 -1894 184 -338 200 -1914 182 -340 186 -1902 206 -316 180 -1906 186 -336 206 -1882 200 -322 182 -1934 174 -344 208 -3974 176 -346 192 -3990 158 -362 220 -3960 194 -330 186 -1926 188 -334 194 -3988 168 -352 222 -1866 174 -346 204 -1886 196 -326 182 -1932 192 -330 178 -4002 188 -334 184 -3996 180 -340 208 -1882 188 -332 190 -1926 184 -338 178 -4002 196 -326 190 -1896 184 -338 198 -1892 180 -338 200 -3976 180 -332 204 -9094"
+    };
+
+    [Fact]
+    public void NotchedMarks_DecodeThroughProtocolSignature()
+    {
+        var sub = CaptureManager.ParseFlipperSubContent(NotchedAcuriteSub);
+        var pipeline = new RadioPipeline(433.92);
+        pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
+        var frame = pipeline.InjectSyntheticBurst(sub.AlternatingTimingsUs, "Notched AcuRite", 20.0, 2.5, repeats: 2, isFsk: false, fskDeviationKHz: 0);
+
+        var pkt = Assert.Single(frame.Analysis.DecodedPackets, p => p.ProtocolName == "AcuRite 606TX");
+        Assert.Equal("0x3E80E8C9", pkt.Hex);
+        Assert.True(pkt.RepeatCount >= 2);
+    }
+
+    [Fact]
+    public void EditedSignature_ChangesHowAcuriteDecodes()
+    {
+        // AcuRite is driven by its signature: a draft with the long and short gaps swapped reads the inverse bits,
+        // which then fail the LFSR-8 check, so nothing decodes as AcuRite
+        var timings = Timings.GenerateAcurite606Timings(0x3E, 0, 22.4, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
+        var pulses = ProtocolRepository.ConvertTimingsToPulseSymbols(timings);
+        var sig = ProtocolDecoderEngine.FindSignature("AcuRite 606TX")!;
+
+        Assert.Contains(new ProtocolDecoderEngine().Analyze(pulses).DecodedPackets, p => p.ProtocolName == "AcuRite 606TX");
+        var swapped = new ProtocolDecoderEngine { DraftSignatureOverride = sig with { LongHighIsOne = !sig.LongHighIsOne } };
+        Assert.DoesNotContain(swapped.Analyze(pulses).DecodedPackets, p => p.ProtocolName == "AcuRite 606TX");
     }
 }

@@ -972,7 +972,18 @@ namespace RadioSignal.Protocols
                 HasPilotPulseAfterSync = false,
                 LongHighIsOne = false,
                 RequireTrailerStopPulse = true,
-                ToleranceRatio = 0.40
+                ToleranceRatio = 0.40,
+                Checksum = new PacketChecksumDefinition
+                {
+                    Algorithm = PacketChecksumAlgorithm.Lfsr8,
+                    DataStartBit = 0,
+                    DataBitLength = 24,
+                    ChecksumBitOffset = 24,
+                    ChecksumBitLength = 8,
+                    Polynomial = 0x98,
+                    InitialValue = 0xF1,
+                    FinalXor = 0x00
+                }
             }
         };
 
@@ -1071,15 +1082,12 @@ namespace RadioSignal.Protocols
 
                 if (sig.FramingStyle == PhysicalFramingStyle.Ppm)
                 {
-                    // Runs on FSK too (gap-coded data on a 2-FSK link). AcuRite 606TX has its own decoder below.
-                    if (!string.Equals(sig.Name, "AcuRite 606TX", StringComparison.OrdinalIgnoreCase))
+                    // Runs on FSK too (gap-coded data on a 2-FSK link)
+                    foreach (var pm in TryDecodePpmWithSignature(pulses, sig))
                     {
-                        foreach (var pm in TryDecodePpmWithSignature(pulses, sig))
-                        {
-                            var tagged = TagPacketModulation(pm, isFsk, fskDeviationKHz);
-                            allMatchedInstances.Add(tagged);
-                            AddOrIncrementPacket(signatureCandidates, tagged);
-                        }
+                        var tagged = TagPacketModulation(pm, isFsk, fskDeviationKHz);
+                        allMatchedInstances.Add(tagged);
+                        AddOrIncrementPacket(signatureCandidates, tagged);
                     }
                     continue;
                 }
@@ -1107,12 +1115,15 @@ namespace RadioSignal.Protocols
                 }
             }
 
-            // Deduplicate overlapping protocol signatures that decoded the exact same bit string by picking the closest timing match
+            // Deduplicate overlapping protocol signatures that decoded the exact same bit string by picking the closest timing match.
+            // On a tie the draft being edited / validated wins, so a renamed copy of a protocol is not shadowed by the original.
+            string? draftName = DraftSignatureOverride?.Name;
             foreach (var group in signatureCandidates.GroupBy(p => p.Binary))
             {
                 var best = group
                     .OrderByDescending(p => p.RepeatCount)
                     .ThenByDescending(p => p.Confidence)
+                    .ThenByDescending(p => draftName != null && p.ProtocolName.StartsWith(draftName, StringComparison.OrdinalIgnoreCase))
                     .First();
                 discoveredPackets.Add(best);
             }
@@ -1127,17 +1138,6 @@ namespace RadioSignal.Protocols
                     longPackets.Any(lp =>
                         shortPkt.BurstStartTimeMs >= lp.BurstStartTimeMs - 2.0 &&
                         shortPkt.BurstEndTimeMs <= lp.BurstEndTimeMs + 2.0));
-            }
-
-            // 2b. Try AcuRite 606TX / Technoline TX960 (32-bit PPM weather sensor with LFSR-8 CRC)
-            if (!isFsk && pulses.Length >= 65)
-            {
-                var acuritePackets = TryDecodeAcurite606(pulses);
-                foreach (var ap in acuritePackets)
-                {
-                    allMatchedInstances.Add(ap);
-                    AddOrIncrementPacket(discoveredPackets, ap);
-                }
             }
 
             // 3. Try Manchester (Bi-Phase) Decoding if no Known PWM signature matched
@@ -2949,260 +2949,6 @@ namespace RadioSignal.Protocols
         }
 
         /// <summary>
-        /// Decodes 32-bit Pulse Position Modulated (PPM) frames from AcuRite 606TX / Technoline TX960 weather sensors.
-        /// Frame structure:
-        /// - Leading Sync gap: >= 5000 µs LOW (nominal ~8850 µs)
-        /// - 32 bits: each bit is ~800 µs HIGH mark (sometimes split by a brief carrier dip/notch if manual trigger is set near pulse peak)
-        ///   followed by LOW space (Bit 0: ~1770 µs, Bit 1: ~3850 µs)
-        /// - Stop mark: ~800 µs HIGH trailer pulse
-        /// - Checksum: 8-bit LFSR digest (gen: 0x98, key: 0xF1) over bytes 0..2 matching byte 3.
-        /// </summary>
-        private static List<DecodedPacket> TryDecodeAcurite606(ReadOnlySpan<PulseSymbol> pulses)
-        {
-            var results = new List<DecodedPacket>();
-            if (pulses.Length < 65)
-                return results;
-
-            // Coalesce split HIGH marks where an ~800 µs mark was notched in the middle by a short carrier dip (<= 550 µs LOW)
-            // when manual trigger threshold is set near the top of the carrier envelope.
-            var mergedList = new List<PulseSymbol>(pulses.Length);
-            for (int k = 0; k < pulses.Length; k++)
-            {
-                var cur = pulses[k];
-                if (cur.IsHigh)
-                {
-                    while (k + 2 < pulses.Length &&
-                           !pulses[k + 1].IsHigh &&
-                           pulses[k + 1].DurationUs <= 550.0 &&
-                           pulses[k + 2].IsHigh &&
-                           (cur.DurationUs + pulses[k + 1].DurationUs + pulses[k + 2].DurationUs) <= 1350.0)
-                    {
-                        var gap = pulses[k + 1];
-                        var nextHigh = pulses[k + 2];
-                        cur = new PulseSymbol(
-                            IsHigh: true,
-                            DurationUs: cur.DurationUs + gap.DurationUs + nextHigh.DurationUs,
-                            StartTimeMs: cur.StartTimeMs,
-                            EndTimeMs: nextHigh.EndTimeMs,
-                            SampleCount: cur.SampleCount + gap.SampleCount + nextHigh.SampleCount);
-                        k += 2;
-                    }
-                }
-                mergedList.Add(cur);
-            }
-
-            ReadOnlySpan<PulseSymbol> normPulses = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(mergedList);
-            int n = normPulses.Length;
-            if (n < 65)
-                return results;
-
-            Span<byte> bytes = stackalloc byte[4];
-
-            for (int i = 0; i <= n - 65; i++)
-            {
-                if (!normPulses[i].IsHigh)
-                    continue;
-
-                // First HIGH pulse mark duration: nominal ~800 µs (allow 350 to 1350 µs)
-                if (normPulses[i].DurationUs < 350 || normPulses[i].DurationUs > 1350)
-                    continue;
-
-                // Must be preceded by sync gap or be at index 0
-                bool precededBySync = (i == 0) || (!normPulses[i - 1].IsHigh && normPulses[i - 1].DurationUs >= 5000);
-                if (!precededBySync)
-                    continue;
-
-                double syncUs = (i > 0 && !normPulses[i - 1].IsHigh && normPulses[i - 1].DurationUs >= 5000)
-                    ? normPulses[i - 1].DurationUs
-                    : 8850.0;
-
-                bytes.Clear();
-                var sb = new StringBuilder(32);
-                double sumShort = 0; int countShort = 0;
-                double sumLong = 0; int countLong = 0;
-                bool validFrame = true;
-
-                for (int b = 0; b < 32; b++)
-                {
-                    int highIdx = i + b * 2;
-                    int lowIdx = highIdx + 1;
-
-                    ref readonly var highP = ref normPulses[highIdx];
-                    ref readonly var lowP = ref normPulses[lowIdx];
-
-                    if (!highP.IsHigh || highP.DurationUs < 350 || highP.DurationUs > 1350)
-                    {
-                        validFrame = false;
-                        break;
-                    }
-
-                    if (lowP.IsHigh)
-                    {
-                        validFrame = false;
-                        break;
-                    }
-
-                    double lowDur = lowP.DurationUs;
-                    if (lowDur >= 1100 && lowDur <= 2550)
-                    {
-                        // Bit 0 (~1770 µs)
-                        sb.Append('0');
-                        sumShort += lowDur;
-                        countShort++;
-                    }
-                    else if (lowDur >= 2700 && lowDur <= 5100)
-                    {
-                        // Bit 1 (~3850 µs)
-                        sb.Append('1');
-                        sumLong += lowDur;
-                        countLong++;
-                        int byteIdx = b >> 3;
-                        int bitOffset = 7 - (b & 7);
-                        bytes[byteIdx] |= (byte)(1 << bitOffset);
-                    }
-                    else
-                    {
-                        validFrame = false;
-                        break;
-                    }
-                }
-
-                if (!validFrame)
-                    continue;
-
-                // Stop mark pulse: 65th pulse (index i + 64) must be HIGH
-                int trailerIdx = i + 64;
-                ref readonly var trailerP = ref normPulses[trailerIdx];
-                if (!trailerP.IsHigh || trailerP.DurationUs < 350 || trailerP.DurationUs > 1350)
-                    continue;
-
-                // Verify LFSR-8 Checksum
-                byte computedCrc = ComputeLfsr8(bytes[..3], 0x98, 0xF1);
-                if (computedCrc != bytes[3])
-                    continue;
-
-                // If trailing sync exists, capture its duration
-                if (trailerIdx + 1 < n && !normPulses[trailerIdx + 1].IsHigh && normPulses[trailerIdx + 1].DurationUs >= 5000)
-                {
-                    syncUs = normPulses[trailerIdx + 1].DurationUs;
-                }
-
-                // Extract telemetry
-                byte sensorId = bytes[0];
-                bool batteryOk = (bytes[1] & 0x80) != 0;
-                bool buttonPressed = (bytes[1] & 0x40) != 0;
-                int channelNum = (bytes[1] & 0x30) >> 4;
-                char channelLetter = channelNum switch
-                {
-                    0 => 'A',
-                    1 => 'B',
-                    2 => 'C',
-                    _ => 'D'
-                };
-
-                int tempRaw = ((bytes[1] & 0x0F) << 8) | bytes[2];
-                if ((tempRaw & 0x0800) != 0)
-                    tempRaw -= 0x1000;
-                double tempC = Math.Round((tempRaw - 500) * 0.1, 1);
-                double tempF = Math.Round(tempC * 1.8 + 32.0, 1);
-
-                string bin = sb.ToString();
-                string hexStr = $"0x{bytes[0]:X2}{bytes[1]:X2}{bytes[2]:X2}{bytes[3]:X2}";
-                ulong rawVal = ((ulong)bytes[0] << 24) | ((ulong)bytes[1] << 16) | ((ulong)bytes[2] << 8) | bytes[3];
-                double avgShort = countShort > 0 ? sumShort / countShort : 1770.0;
-                double avgLong = countLong > 0 ? sumLong / countLong : 3850.0;
-                string battStr = batteryOk ? "OK" : "LOW";
-                string btnStr = buttonPressed ? ", TX Button" : "";
-                string modSummary = $"PPM (AcuRite 606TX, ID 0x{sensorId:X2}, Ch {channelLetter}, {tempC:F1}°C/{tempF:F1}°F, Batt {battStr}{btnStr})";
-
-                var symbols = new List<DecodedSymbolSpan>(36);
-                if (i > 0 && !normPulses[i - 1].IsHigh)
-                {
-                    var syncPulse = normPulses[i - 1];
-                    symbols.Add(new DecodedSymbolSpan(
-                        Kind: DecodedSymbolKind.Sync,
-                        Label: "SYNC",
-                        BitIndex: -1,
-                        StartTimeMs: syncPulse.StartTimeMs,
-                        EndTimeMs: syncPulse.EndTimeMs,
-                        FirstPhaseUs: Math.Round(syncPulse.DurationUs, 1),
-                        SecondPhaseUs: 0,
-                        ProtocolName: "AcuRite 606TX",
-                        PacketHex: hexStr));
-                }
-
-                for (int b = 0; b < 32; b++)
-                {
-                    int highIdx = i + b * 2;
-                    int lowIdx = highIdx + 1;
-                    char bitChar = bin[b];
-                    symbols.Add(new DecodedSymbolSpan(
-                        Kind: bitChar == '1' ? DecodedSymbolKind.BitOne : DecodedSymbolKind.BitZero,
-                        Label: bitChar.ToString(),
-                        BitIndex: b,
-                        StartTimeMs: normPulses[highIdx].StartTimeMs,
-                        EndTimeMs: normPulses[lowIdx].EndTimeMs,
-                        FirstPhaseUs: Math.Round(normPulses[highIdx].DurationUs, 1),
-                        SecondPhaseUs: Math.Round(normPulses[lowIdx].DurationUs, 1),
-                        ProtocolName: "AcuRite 606TX",
-                        PacketHex: hexStr));
-                }
-
-                // Stop mark pulse
-                symbols.Add(new DecodedSymbolSpan(
-                    Kind: DecodedSymbolKind.Stop,
-                    Label: "STOP",
-                    BitIndex: -1,
-                    StartTimeMs: trailerP.StartTimeMs,
-                    EndTimeMs: trailerP.EndTimeMs,
-                    FirstPhaseUs: Math.Round(trailerP.DurationUs, 1),
-                    SecondPhaseUs: 0,
-                    ProtocolName: "AcuRite 606TX",
-                    PacketHex: hexStr));
-
-                if (trailerIdx + 1 < n && !normPulses[trailerIdx + 1].IsHigh && normPulses[trailerIdx + 1].DurationUs >= 5000)
-                {
-                    var postSync = normPulses[trailerIdx + 1];
-                    symbols.Add(new DecodedSymbolSpan(
-                        Kind: DecodedSymbolKind.Sync,
-                        Label: "SYNC",
-                        BitIndex: -1,
-                        StartTimeMs: postSync.StartTimeMs,
-                        EndTimeMs: postSync.EndTimeMs,
-                        FirstPhaseUs: Math.Round(postSync.DurationUs, 1),
-                        SecondPhaseUs: 0,
-                        ProtocolName: "AcuRite 606TX",
-                        PacketHex: hexStr));
-                }
-
-                double confidence = Math.Clamp(1.0 - (Math.Abs(avgShort - 1770.0) / 1770.0 * 0.4), 0.88, 0.99);
-
-                results.Add(new DecodedPacket
-                {
-                    ProtocolName = "AcuRite 606TX",
-                    IsKnownSignature = true,
-                    Binary = bin,
-                    Hex = hexStr,
-                    RawValue = rawVal,
-                    BitCount = 32,
-                    MeasuredTeShortUs = Math.Round(avgShort, 1),
-                    MeasuredTeLongUs = Math.Round(avgLong, 1),
-                    MeasuredSyncUs = Math.Round(syncUs, 0),
-                    Confidence = Math.Round(confidence, 3),
-                    ModulationSummary = modSummary,
-                    ReplayTimingsUs = BuildReplayTimings(normPulses, i, trailerIdx),
-                    Symbols = symbols.ToArray(),
-                    BurstStartTimeMs = normPulses[i].StartTimeMs,
-                    BurstEndTimeMs = trailerP.EndTimeMs
-                });
-
-                i = trailerIdx;
-            }
-
-            return results;
-        }
-
-        /// <summary>
         /// Computes a standard 8-bit CRC (e.g., polynomial 0x07 or 0x31) over a byte span.
         /// </summary>
         public static byte ComputeCrc8(ReadOnlySpan<byte> message, byte polynomial = 0x31, byte init = 0x00, byte finalXor = 0x00)
@@ -3374,7 +3120,51 @@ namespace RadioSignal.Protocols
         }
 
         /// <summary>
+        /// Rejoins marks that a carrier dip split in two (HIGH, short LOW, HIGH), e.g. when the trigger threshold sits
+        /// near the top of the envelope. A LOW shorter than <paramref name="maxNotchUs"/> cannot be a data gap, so a
+        /// HIGH-notch-HIGH run whose total still fits a mark (<= <paramref name="maxMarkUs"/>) is one mark.
+        /// Returns the input unchanged when there is nothing to repair.
+        /// </summary>
+        internal static ReadOnlySpan<PulseSymbol> RepairNotchedMarks(ReadOnlySpan<PulseSymbol> pulses, double maxNotchUs, double maxMarkUs)
+        {
+            bool IsNotch(ReadOnlySpan<PulseSymbol> p, int k) =>
+                k + 2 < p.Length && p[k].IsHigh && !p[k + 1].IsHigh && p[k + 1].DurationUs < maxNotchUs && p[k + 2].IsHigh &&
+                p[k].DurationUs + p[k + 1].DurationUs + p[k + 2].DurationUs <= maxMarkUs;
+
+            int first = -1;
+            for (int k = 0; k < pulses.Length; k++)
+            {
+                if (IsNotch(pulses, k)) { first = k; break; }
+            }
+            if (first < 0)
+                return pulses;
+
+            var merged = new List<PulseSymbol>(pulses.Length);
+            for (int k = 0; k < first; k++)
+                merged.Add(pulses[k]);
+            for (int k = first; k < pulses.Length; k++)
+            {
+                var cur = pulses[k];
+                while (cur.IsHigh && k + 2 < pulses.Length && !pulses[k + 1].IsHigh && pulses[k + 1].DurationUs < maxNotchUs &&
+                       pulses[k + 2].IsHigh && cur.DurationUs + pulses[k + 1].DurationUs + pulses[k + 2].DurationUs <= maxMarkUs)
+                {
+                    var next = pulses[k + 2];
+                    cur = new PulseSymbol(
+                        IsHigh: true,
+                        DurationUs: cur.DurationUs + pulses[k + 1].DurationUs + next.DurationUs,
+                        StartTimeMs: cur.StartTimeMs,
+                        EndTimeMs: next.EndTimeMs,
+                        SampleCount: cur.SampleCount + pulses[k + 1].SampleCount + next.SampleCount);
+                    k += 2;
+                }
+                merged.Add(cur);
+            }
+            return merged.ToArray();
+        }
+
+        /// <summary>
         /// Data-driven Pulse Position Modulation (PPM) decoder for custom or user-defined PPM protocols.
+        /// Notched marks are rejoined first (see <see cref="RepairNotchedMarks"/>).
         /// </summary>
         private static List<DecodedPacket> TryDecodePpmWithSignature(ReadOnlySpan<PulseSymbol> pulses, ProtocolSignature sig)
         {
@@ -3397,6 +3187,11 @@ namespace RadioSignal.Protocols
             double shortMax = Math.Min(midPoint, sig.TeShortUs * (1.0 + sig.ToleranceRatio));
             double longMin = Math.Max(midPoint, sig.TeLongUs * (1.0 - sig.ToleranceRatio));
             double longMax = sig.TeLongUs * (1.0 + sig.ToleranceRatio);
+
+            pulses = RepairNotchedMarks(pulses, shortMin, markMax);
+            n = pulses.Length;
+            if (n < minBits * 2)
+                return results;
 
             for (int i = 0; i <= n - minBits * 2; i++)
             {
