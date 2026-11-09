@@ -1,0 +1,973 @@
+@page "/capture-vault"
+@using System.IO
+@using System.Globalization
+@using System.Net
+@using System.Text
+@using System.Text.Json
+@using System.Text.RegularExpressions
+@using RadioSignal.Capture
+@using RadioSignalUI.Services
+@inject ToastService ToastService
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>Capture Vault — RadioSignal</PageTitle>
+
+<DsoToast />
+
+<div class="cv-workbench">
+    <!-- Topbar: brand | search and filters | totals -->
+    <header class="cv-topbar">
+        <div class="cv-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i>
+                <span>Tools</span>
+            </a>
+            <span class="cv-brand-icon"><i class="bi bi-safe2"></i></span>
+            <h4>Capture Vault</h4>
+        </div>
+
+        <div class="cv-filters">
+            <div class="cv-search">
+                <i class="bi bi-search"></i>
+                <input type="text" placeholder="Search name or protocol" @bind="_search" @bind:event="oninput" />
+                @if (!string.IsNullOrEmpty(_search))
+                {
+                    <button type="button" class="cv-search-clear" @onclick="() => _search = string.Empty" title="Clear search"><i class="bi bi-x"></i></button>
+                }
+            </div>
+
+            <div class="cv-segment" role="radiogroup" aria-label="File type">
+                <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.All)" class="@(_typeFilter == TypeFilter.All ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.All">All <span>@_all.Count</span></button>
+                <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.RawIq)" class="@(_typeFilter == TypeFilter.RawIq ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.RawIq" title=".cs8 and .iq raw I/Q captures">.cs8 / .iq <span>@_all.Count(r => !r.IsSub)</span></button>
+                <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.Sub)" class="@(_typeFilter == TypeFilter.Sub ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.Sub" title="Flipper Zero .sub files">.sub <span>@_all.Count(r => r.IsSub)</span></button>
+            </div>
+
+            <label class="cv-toggle @(_backupsOnly ? "on" : "")" title="Narrow the list to captures that have overwrite backups">
+                <input type="checkbox" @bind="_backupsOnly" />
+                <span class="cv-switch" aria-hidden="true"></span>
+                <i class="bi bi-clock-history"></i> Only with backups <span class="cv-toggle-count">@_all.Count(r => r.HasBackups)</span>
+            </label>
+        </div>
+
+        <div class="cv-topbar-stats">
+            <span title="@CaptureManager.DefaultCaptureDirectory">@_all.Count files · @CaptureManager.FormatFileSize(_all.Sum(r => r.SizeBytes))</span>
+            <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="Refresh" title="Rescan the capture folder">
+                <i class="bi bi-arrow-clockwise"></i>
+            </button>
+        </div>
+    </header>
+
+    <div class="cv-body" @ref="_bodyRef">
+        <!-- File table -->
+        <section class="cv-list">
+            @{
+                var rows = VisibleRows().ToList();
+            }
+            @if (_all.Count == 0)
+            {
+                <div class="cv-empty">
+                    <i class="bi bi-inbox"></i>
+                    <div>The capture folder is empty. Recordings and exports from the other tools show up here.</div>
+                </div>
+            }
+            else if (rows.Count == 0)
+            {
+                <div class="cv-empty">
+                    <i class="bi bi-funnel"></i>
+                    <div>No captures match the search or filters.</div>
+                </div>
+            }
+            else
+            {
+                <table class="cv-table">
+                    <thead>
+                        <tr>
+                            <th class="cv-col-type" @onclick="() => SortBy(SortColumn.Type)">Type@(SortIndicator(SortColumn.Type))</th>
+                            <th class="cv-col-mod" @onclick="() => SortBy(SortColumn.Modulation)" title="Modulation: OOK or 2-FSK">Mod@(SortIndicator(SortColumn.Modulation))</th>
+                            <th @onclick="() => SortBy(SortColumn.Name)">Name@(SortIndicator(SortColumn.Name))</th>
+                            <th class="cv-col-proto" @onclick="() => SortBy(SortColumn.Protocol)">Protocol@(SortIndicator(SortColumn.Protocol))</th>
+                            <th class="cv-col-code" @onclick="() => SortBy(SortColumn.Code)">Code@(SortIndicator(SortColumn.Code))</th>
+                            <th class="cv-col-num" @onclick="() => SortBy(SortColumn.Size)">Size@(SortIndicator(SortColumn.Size))</th>
+                            <th class="cv-col-num" @onclick="() => SortBy(SortColumn.Duration)">Duration@(SortIndicator(SortColumn.Duration))</th>
+                            <th class="cv-col-num" @onclick="() => SortBy(SortColumn.Frequency)">MHz@(SortIndicator(SortColumn.Frequency))</th>
+                            <th class="cv-col-date cv-col-created" @onclick="() => SortBy(SortColumn.Created)">Created@(SortIndicator(SortColumn.Created))</th>
+                            <th class="cv-col-date" @onclick="() => SortBy(SortColumn.Modified)">Modified@(SortIndicator(SortColumn.Modified))</th>
+                            <th class="cv-col-flag" title="Sidecar metadata file"><i class="bi bi-filetype-json"></i></th>
+                            <th class="cv-col-flag" title="Overwrite backups"><i class="bi bi-clock-history"></i></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in rows)
+                        {
+                            <tr class="@(IsSelected(row) ? "selected" : "")" @onclick="() => Select(row)">
+                                <td class="cv-col-type"><span class="cv-badge @TypeBadgeClass(row)">@row.Extension</span></td>
+                                <td class="cv-col-mod">
+                                    @if (row.IsFsk is bool fsk)
+                                    {
+                                        <span class="cv-badge @(fsk ? "cv-badge-fsk" : "cv-badge-ook")">@(fsk ? "2-FSK" : "OOK")</span>
+                                    }
+                                </td>
+                                <td class="cv-name" title="@NameTooltip(row)">@row.FileName</td>
+                                <td class="cv-col-proto">
+                                    @if (!string.IsNullOrEmpty(row.Protocol))
+                                    {
+                                        <span class="cv-proto-tag" title="@row.Protocol">@row.Protocol</span>
+                                    }
+                                </td>
+                                <td class="cv-col-code cv-mono" title="@row.CodeTooltip">@row.Code</td>
+                                <td class="cv-col-num">@CaptureManager.FormatFileSize(row.SizeBytes)</td>
+                                <td class="cv-col-num">@FormatDuration(row.DurationMs)</td>
+                                <td class="cv-col-num">@(row.FrequencyMHz is double f ? f.ToString("F2", CultureInfo.InvariantCulture) : "—")</td>
+                                <td class="cv-col-date cv-col-created" title="@row.Created.ToString("yyyy-MM-dd HH:mm:ss")">@row.Created.ToString("yyyy-MM-dd HH:mm")</td>
+                                <td class="cv-col-date" title="@row.Modified.ToString("yyyy-MM-dd HH:mm:ss")">@row.Modified.ToString("yyyy-MM-dd HH:mm")</td>
+                                <td class="cv-col-flag" title="@(row.SidecarCount > 0 ? $"{row.SidecarCount} sidecar file{(row.SidecarCount == 1 ? "" : "s")}" : "No sidecar")">
+                                    @if (row.SidecarCount > 0)
+                                    {
+                                        <i class="bi bi-filetype-json cv-flag-sidecar"></i>
+                                    }
+                                </td>
+                                <td class="cv-col-flag" title="@(row.BackupLabel ?? "No backups")">
+                                    @if (row.BackupLabel != null)
+                                    {
+                                        <i class="bi bi-clock-history cv-flag-backup"></i>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+
+        <div class="cv-splitter" @ref="_splitterRef" title="Drag to resize the details pane (double-click to reset)">
+            <div class="cv-splitter-handle"></div>
+        </div>
+
+        <!-- Details panel -->
+        <aside class="cv-details">
+            @if (_selected == null || _details == null)
+            {
+                <div class="cv-empty">
+                    <i class="bi bi-hand-index"></i>
+                    <div>Select a capture to see its files, sidecars and backups.</div>
+                </div>
+            }
+            else
+            {
+                var sel = _selected;
+                var d = _details;
+                <div class="cv-detail-head">
+                    <span class="cv-badge @TypeBadgeClass(sel)">@sel.Extension</span>
+                    @if (sel.IsFsk is bool selFsk)
+                    {
+                        <span class="cv-badge @(selFsk ? "cv-badge-fsk" : "cv-badge-ook")">@(selFsk ? "2-FSK" : "OOK")</span>
+                    }
+                    <h5 title="@sel.FileName">@sel.FileName</h5>
+                    @if (!string.IsNullOrEmpty(sel.Protocol))
+                    {
+                        <span class="cv-proto-tag">@sel.Protocol</span>
+                    }
+                </div>
+
+                <div class="cv-action-group">
+                    <div class="cv-action-label">Open in new window</div>
+                    <div class="cv-action-grid cv-grid-2">
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("oscilloscope", sel)" target="_blank" title="Open in RF Oscilloscope in a new window">
+                            <i class="bi bi-activity"></i> Oscilloscope <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("packet-analyzer", sel)" target="_blank" title="Open in Packet Analyzer in a new window">
+                            <i class="bi bi-cpu"></i> Packet Analyzer <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
+                    </div>
+                </div>
+
+                <div class="cv-action-group">
+                    <div class="cv-action-label">Manage file</div>
+                    <div class="cv-action-grid cv-grid-3">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => DownloadAsync(sel.FilePath)" title="Download this capture"><i class="bi bi-download"></i> Download</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="BeginRename" title="Rename the capture, its sidecars and its backups"><i class="bi bi-pencil"></i> Rename</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="BeginDelete" title="Delete the capture, its sidecars and its backups"><i class="bi bi-trash"></i> Delete</button>
+                    </div>
+                </div>
+
+                <div class="cv-section">
+                    <div class="cv-section-title">File</div>
+                    <dl class="cv-kv">
+                        <dt>Path</dt><dd class="cv-mono" title="@sel.FilePath">@sel.FilePath</dd>
+                        <dt>Size</dt><dd>@CaptureManager.FormatFileSize(sel.SizeBytes) <span class="cv-muted">(@sel.SizeBytes.ToString("N0") bytes)</span></dd>
+                        <dt>Created</dt><dd>@sel.Created.ToString("yyyy-MM-dd HH:mm:ss")</dd>
+                        <dt>Modified</dt><dd>@sel.Modified.ToString("yyyy-MM-dd HH:mm:ss")</dd>
+                        @if (sel.FrequencyMHz is double freq)
+                        {
+                            <dt>Frequency</dt><dd>@freq.ToString("F4", CultureInfo.InvariantCulture) MHz</dd>
+                        }
+                        @if (sel.Metadata is { } meta && !sel.IsSub)
+                        {
+                            <dt>Sample rate</dt><dd>@meta.SampleRateMHz.ToString("0.###", CultureInfo.InvariantCulture) MSPS</dd>
+                            <dt>Samples</dt><dd>@meta.SampleCount.ToString("N0")</dd>
+                        }
+                        @if (sel.DurationMs is double dur)
+                        {
+                            <dt>Duration</dt><dd>@FormatDuration(dur)</dd>
+                        }
+                        @if (!string.IsNullOrEmpty(d.ContentSummary))
+                        {
+                            <dt>Content</dt><dd>@d.ContentSummary</dd>
+                        }
+                    </dl>
+                </div>
+
+                <div class="cv-section">
+                    <div class="cv-section-title">Sidecars <span class="cv-count">@d.Sidecars.Count</span></div>
+                    @if (d.Sidecars.Count == 0)
+                    {
+                        <div class="cv-muted">No sidecar files. This capture has no saved metadata.</div>
+                    }
+                    else
+                    {
+                        @foreach (var sc in d.Sidecars)
+                        {
+                            <div class="cv-sidecar-row">
+                                <span class="cv-mono" title="@sc.FilePath"><i class="bi bi-filetype-json cv-flag-sidecar"></i> @sc.FileName</span>
+                                <span class="cv-muted">@sc.Kind · @CaptureManager.FormatFileSize(sc.SizeBytes) · @sc.LastModified.ToString("yyyy-MM-dd HH:mm")</span>
+                            </div>
+                        }
+                        @if (sel.Metadata is { } m)
+                        {
+                            <dl class="cv-kv cv-kv-meta">
+                                @if (m.CapturedAtUtc != default)
+                                {
+                                    <dt>Captured</dt><dd>@m.CapturedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</dd>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(m.FileName))
+                                {
+                                    <dt>File name</dt><dd class="cv-mono">@m.FileName</dd>
+                                }
+                                <dt>Center freq</dt><dd>@m.CenterFrequencyMHz.ToString("F4", CultureInfo.InvariantCulture) MHz</dd>
+                                @if (!sel.IsSub)
+                                {
+                                    <dt>Sample rate</dt><dd>@m.SampleRateMHz.ToString("0.###", CultureInfo.InvariantCulture) MSPS</dd>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(m.Description))
+                                {
+                                    <dt>Description</dt><dd>@m.Description</dd>
+                                }
+                                @if (m.GeneratorOptions is { } g)
+                                {
+                                    <dt>Generator</dt><dd>@g.PresetId@(g.IsFsk ? $" · FSK ±{g.FskDeviationKHz:0.#} kHz" : " · OOK")</dd>
+                                    <dt>Code</dt><dd class="cv-mono">@g.CodeInput <span class="cv-muted">(@g.CodeFormat, @g.BitLength bit)</span></dd>
+                                    <dt>Repeats</dt><dd>@g.Repeats</dd>
+                                }
+                            </dl>
+                        }
+                        <button type="button" class="cv-link-btn" @onclick="() => _showRawJson = !_showRawJson">
+                            <i class="bi @(_showRawJson ? "bi-chevron-down" : "bi-chevron-right")"></i> Raw JSON
+                        </button>
+                        @if (_showRawJson)
+                        {
+                            @foreach (var (name, json) in d.SidecarJson)
+                            {
+                                <div class="cv-muted cv-mono" style="margin-top: 0.35rem;">@name</div>
+                                <pre class="cv-json">@HighlightJson(json)</pre>
+                            }
+                        }
+                    }
+                </div>
+
+                <div class="cv-section">
+                    <div class="cv-section-title">Backups</div>
+                    @if (!d.Backups.HasAny)
+                    {
+                        <div class="cv-muted">No backups. Packet Analyzer keeps the original and the previous version when it saves over a .sub file.</div>
+                    }
+                    else
+                    {
+                        <div class="cv-backups">
+                            @foreach (var b in new[] { d.Backups.Original, d.Backups.Previous })
+                            {
+                                bool isOriginal = b.Kind == CaptureBackupKind.Original;
+                                <div class="cv-backup-card @(b.Exists ? "" : "missing")">
+                                    <div class="cv-backup-title">
+                                        <span>@(isOriginal ? "Original" : "Previous")</span>
+                                        <span class="cv-muted">@(isOriginal ? "before first overwrite" : "before last change")</span>
+                                    </div>
+                                    @if (b.Exists)
+                                    {
+                                        <div class="cv-backup-line"><i class="bi bi-calendar3"></i> @b.LastModified.ToString("yyyy-MM-dd HH:mm:ss")</div>
+                                        <div class="cv-backup-line"><i class="bi bi-hdd"></i> @CaptureManager.FormatFileSize(b.SizeBytes)@(b.Sidecars.Count > 0 ? " · with sidecar" : " · no sidecar")</div>
+                                        <div class="cv-backup-summary">@(string.IsNullOrEmpty(b.Summary) ? "—" : b.Summary)</div>
+                                        <div class="cv-backup-actions">
+                                            <button type="button" class="btn btn-sm btn-outline-warning cv-restore-btn" @onclick="() => BeginRestore(b.Kind)" title="Make this version the current capture"><i class="bi bi-arrow-counterclockwise"></i> Restore</button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => DownloadAsync(b.FilePath)" title="Download this version"><i class="bi bi-download"></i> Download</button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => BeginDiscardBackup(b.Kind)" title="Delete this backup"><i class="bi bi-trash"></i> Discard</button>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <div class="cv-backup-line cv-muted">No backup saved</div>
+                                        <div></div>
+                                        <div></div>
+                                        <div></div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="cv-section">
+                    <div class="cv-section-title">Used by remotes <span class="cv-count">@d.Remotes.Count</span></div>
+                    @if (d.Remotes.Count == 0)
+                    {
+                        <div class="cv-muted">No saved Telecommand remote uses this capture.</div>
+                    }
+                    else
+                    {
+                        @foreach (var r in d.Remotes)
+                        {
+                            <div class="cv-remote-row">
+                                <div class="cv-remote-info">
+                                    <span class="cv-remote-name"><i class="bi bi-broadcast-pin"></i> @r.RemoteName</span>
+                                    <span class="cv-muted">@r.ButtonCount button@(r.ButtonCount == 1 ? "" : "s") · @r.ActionCount action@(r.ActionCount == 1 ? "" : "s")</span>
+                                </div>
+                                <a class="btn btn-sm btn-outline-info cv-open-btn" href="@($"telecommand/{Uri.EscapeDataString(r.RemoteName)}")" target="_blank" title="Open this remote in Telecommand Studio in a new window">
+                                    <i class="bi bi-broadcast-pin"></i> Telecommand <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                                </a>
+                            </div>
+                        }
+                    }
+                </div>
+            }
+        </aside>
+    </div>
+</div>
+
+@if (_renameOpen && _selected != null)
+{
+    var renameError = RenameValidationError();
+    <div class="cv-modal-backdrop" @onclick="CancelRename">
+        <div class="cv-modal" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="cv-rename-title">
+            <h6 id="cv-rename-title">Rename capture</h6>
+            <input class="form-control form-control-sm cv-modal-input" @bind="_renameValue" @bind:event="oninput" @onkeydown="OnRenameKeyDown" autofocus />
+            <div class="cv-muted" style="margin-top: 0.25rem;">The @_selected.Extension extension is kept if you leave it off.</div>
+            @if (renameError != null)
+            {
+                <div class="cv-modal-error">@renameError</div>
+            }
+            <div class="cv-modal-subtitle">Files that move</div>
+            <ul class="cv-file-list">
+                @foreach (var f in _renameFiles)
+                {
+                    <li class="cv-mono">@RelativeToCaptureDir(f)</li>
+                }
+            </ul>
+            @if (_renameRemotes.Count > 0)
+            {
+                <div class="cv-modal-note"><i class="bi bi-broadcast-pin"></i> @_renameRemotes.Count remote(s) will be updated to the new name: @string.Join(", ", _renameRemotes.Select(r => r.RemoteName))</div>
+            }
+            <div class="cv-modal-footer">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelRename">Cancel</button>
+                <button type="button" class="btn btn-sm btn-info" disabled="@(renameError != null || IsUnchangedRename())" @onclick="CommitRename">Rename</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_confirm != null)
+{
+    var c = _confirm;
+    <div class="cv-modal-backdrop" @onclick="() => _confirm = null">
+        <div class="cv-modal" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="cv-confirm-title">
+            <h6 id="cv-confirm-title">@c.Title</h6>
+            <p class="cv-modal-body">@c.Message</p>
+            @if (c.Files.Count > 0)
+            {
+                <div class="cv-modal-subtitle">@c.FilesHeading</div>
+                <ul class="cv-file-list">
+                    @foreach (var f in c.Files)
+                    {
+                        <li class="cv-mono">@RelativeToCaptureDir(f)</li>
+                    }
+                </ul>
+            }
+            @if (c.Remotes.Count > 0)
+            {
+                <div class="cv-modal-note cv-modal-warn">
+                    <i class="bi bi-exclamation-triangle"></i>
+                    Used by @string.Join(", ", c.Remotes.Select(r => r.RemoteName)). Those buttons will show a missing capture.
+                </div>
+            }
+            <div class="cv-modal-footer">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = null">Cancel</button>
+                <button type="button" class="btn btn-sm @(c.Danger ? "btn-danger" : "btn-warning")" @onclick="RunConfirmAsync">@c.ConfirmLabel</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private enum TypeFilter { All, RawIq, Sub }
+    private enum SortColumn { Name, Protocol, Code, Modified, Created, Size, Duration, Frequency, Type, Modulation }
+
+    private sealed class CaptureRow
+    {
+        public string FilePath { get; init; } = string.Empty;
+        public string FileName { get; init; } = string.Empty;
+        public string Extension { get; init; } = string.Empty;
+        public bool IsSub { get; init; }
+        public long SizeBytes { get; init; }
+        public DateTime Created { get; init; }
+        public DateTime Modified { get; init; }
+        public double? DurationMs { get; init; }
+        public double? FrequencyMHz { get; init; }
+        /// <summary>Signal type from the sidecar's generator preset, or the .sub header when it names a decoded protocol.</summary>
+        public string? Protocol { get; init; }
+        /// <summary>Transmitted code from the sidecar's generator options, or the key in a decoded .sub header.</summary>
+        public string? Code { get; init; }
+        public string? CodeTooltip { get; init; }
+        /// <summary>True for 2-FSK, false for OOK, null when the file doesn't say (raw .cs8 / .iq).</summary>
+        public bool? IsFsk { get; init; }
+        public int SidecarCount { get; init; }
+        /// <summary>Which backups exist ("Original and Previous backups"), or null when there are none.</summary>
+        public string? BackupLabel { get; init; }
+        public bool HasBackups => BackupLabel != null;
+        public CaptureMetadata? Metadata { get; init; }
+    }
+
+    private const int DefaultDetailsWidth = 440;
+    private ElementReference _bodyRef;
+    private ElementReference _splitterRef;
+    private IJSObjectReference? _splitterHandle;
+
+    private sealed class CaptureDetails
+    {
+        public IReadOnlyList<CaptureSidecarInfo> Sidecars { get; init; } = Array.Empty<CaptureSidecarInfo>();
+        public List<(string Name, string Json)> SidecarJson { get; init; } = new();
+        public CaptureBackupInfo Backups { get; init; } = new();
+        public List<CaptureRemoteReference> Remotes { get; init; } = new();
+        public string ContentSummary { get; init; } = string.Empty;
+    }
+
+    private sealed class ConfirmState
+    {
+        public string Title { get; init; } = string.Empty;
+        public string Message { get; init; } = string.Empty;
+        public string FilesHeading { get; init; } = string.Empty;
+        public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
+        public List<CaptureRemoteReference> Remotes { get; init; } = new();
+        public string ConfirmLabel { get; init; } = "Confirm";
+        public bool Danger { get; init; }
+        public Func<Task> Action { get; init; } = () => Task.CompletedTask;
+    }
+
+    private List<CaptureRow> _all = new();
+    private CaptureRow? _selected;
+    private CaptureDetails? _details;
+    private bool _showRawJson;
+
+    private string _search = string.Empty;
+    private TypeFilter _typeFilter = TypeFilter.All;
+    private bool _backupsOnly;
+    private SortColumn _sortColumn = SortColumn.Modified;
+    private bool _sortDescending = true;
+
+    private bool _renameOpen;
+    private string _renameValue = string.Empty;
+    private IReadOnlyList<string> _renameFiles = Array.Empty<string>();
+    private List<CaptureRemoteReference> _renameRemotes = new();
+
+    private ConfirmState? _confirm;
+
+    protected override void OnInitialized() => Refresh();
+
+    private void Refresh()
+    {
+        string? selectedPath = _selected?.FilePath;
+        _all = CaptureManager.ListSavedCapturesDetailed().Select(BuildRow).ToList();
+        _selected = selectedPath == null ? null : _all.FirstOrDefault(r => SamePath(r.FilePath, selectedPath));
+        LoadDetails();
+    }
+
+    private static CaptureRow BuildRow(SavedCaptureInfo info)
+    {
+        var fi = new FileInfo(info.FilePath);
+        bool isSub = info.FilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase);
+        var meta = info.Metadata;
+
+        double? freq = meta?.CenterFrequencyMHz;
+        double? duration = meta != null && meta.DurationMs > 0 ? meta.DurationMs : null;
+        string? protocol = string.IsNullOrWhiteSpace(meta?.GeneratorOptions?.PresetId) ? null : meta.GeneratorOptions.PresetId.Trim();
+        var gen = meta?.GeneratorOptions;
+        bool? isFsk = gen?.IsFsk;
+        string? code = string.IsNullOrWhiteSpace(gen?.CodeInput) ? null : gen.CodeInput.Trim();
+        string? codeTooltip = code == null ? null : $"{code} ({gen!.CodeFormat}, {gen.BitLength} bit)";
+        if (isSub)
+        {
+            // A .sub carries its own frequency and timings; its sidecar (when any) has no sample count to time it by
+            try
+            {
+                var sub = CaptureManager.ImportFlipperSubFile(info.FilePath);
+                freq ??= sub.FrequencyMHz;
+                // The .sub preset header names the modulation the file is played back with
+                isFsk = sub.IsFsk;
+                if (protocol == null && !string.IsNullOrWhiteSpace(sub.Protocol) && !sub.Protocol.Equals("RAW", StringComparison.OrdinalIgnoreCase))
+                    protocol = sub.Protocol.Trim();
+                // A decoded .sub (not RAW) stores its key in the header
+                if (code == null && sub.KeyValue is ulong key)
+                {
+                    code = $"0x{key:X}";
+                    codeTooltip = sub.BitLength > 0 ? $"{code} (key from the .sub file, {sub.BitLength} bit)" : $"{code} (key from the .sub file)";
+                }
+                long totalUs = sub.AlternatingTimingsUs.Sum(t => (long)Math.Abs(t));
+                duration = totalUs > 0 ? totalUs / 1000.0 : null;
+            }
+            catch { }
+        }
+
+        return new CaptureRow
+        {
+            FilePath = info.FilePath,
+            FileName = info.FileName,
+            Extension = Path.GetExtension(info.FilePath).ToLowerInvariant(),
+            IsSub = isSub,
+            SizeBytes = info.FileSizeBytes,
+            Created = fi.Exists ? fi.CreationTime : info.CreatedAt,
+            Modified = fi.Exists ? fi.LastWriteTime : info.CreatedAt,
+            DurationMs = duration,
+            FrequencyMHz = freq,
+            Protocol = protocol,
+            Code = code,
+            IsFsk = isFsk,
+            CodeTooltip = codeTooltip,
+            SidecarCount = CaptureManager.GetSidecars(info.FilePath).Count,
+            BackupLabel = (CaptureManager.HasOriginalBackup(info.FilePath), CaptureManager.HasPreviousBackup(info.FilePath)) switch
+            {
+                (true, true) => "Original and Previous backups",
+                (true, false) => "Original backup",
+                (false, true) => "Previous backup",
+                _ => null
+            },
+            Metadata = meta
+        };
+    }
+
+    private static string TypeBadgeClass(CaptureRow row) => row.IsSub ? "cv-badge-sub" : "cv-badge-cs8";
+
+    private static string NameTooltip(CaptureRow row)
+    {
+        string? description = row.Metadata?.Description;
+        return string.IsNullOrWhiteSpace(description) ? row.FileName : $"{row.FileName}\n{description.Trim()}";
+    }
+
+    private IEnumerable<CaptureRow> VisibleRows()
+    {
+        IEnumerable<CaptureRow> rows = _all;
+        if (!string.IsNullOrWhiteSpace(_search))
+        {
+            string term = _search.Trim();
+            rows = rows.Where(r => r.FileName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                                   (r.Protocol?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+        }
+        rows = _typeFilter switch
+        {
+            TypeFilter.RawIq => rows.Where(r => !r.IsSub),
+            TypeFilter.Sub => rows.Where(r => r.IsSub),
+            _ => rows
+        };
+        if (_backupsOnly)
+            rows = rows.Where(r => r.HasBackups);
+
+        Func<CaptureRow, object?> key = _sortColumn switch
+        {
+            SortColumn.Name => r => r.FileName.ToLowerInvariant(),
+            // Captures without a protocol sort after named ones when ascending
+            SortColumn.Protocol => r => r.Protocol?.ToLowerInvariant() ?? "￿",
+            SortColumn.Code => r => r.Code?.ToLowerInvariant() ?? "￿",
+            SortColumn.Created => r => r.Created,
+            SortColumn.Size => r => r.SizeBytes,
+            SortColumn.Duration => r => r.DurationMs ?? -1,
+            SortColumn.Frequency => r => r.FrequencyMHz ?? -1,
+            SortColumn.Type => r => r.Extension,
+            SortColumn.Modulation => r => r.IsFsk switch { false => 0, true => 1, null => 2 },
+            _ => r => r.Modified
+        };
+        var ordered = _sortDescending ? rows.OrderByDescending(key) : rows.OrderBy(key);
+        return ordered.ThenBy(r => r.FileName, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void SortBy(SortColumn column)
+    {
+        if (_sortColumn == column)
+        {
+            _sortDescending = !_sortDescending;
+        }
+        else
+        {
+            _sortColumn = column;
+            // Dates and sizes read best newest/largest first, names A to Z
+            _sortDescending = column is SortColumn.Modified or SortColumn.Created or SortColumn.Size or SortColumn.Duration;
+        }
+    }
+
+    private string SortIndicator(SortColumn column) =>
+        _sortColumn != column ? string.Empty : (_sortDescending ? " ▾" : " ▴");
+
+    private bool IsSelected(CaptureRow row) => _selected != null && SamePath(_selected.FilePath, row.FilePath);
+
+    private void Select(CaptureRow row)
+    {
+        _selected = row;
+        _showRawJson = false;
+        LoadDetails();
+    }
+
+    /// <summary>Up/Down arrow keys: select the previous or next row in the list as it is filtered and sorted.</summary>
+    [JSInvokable]
+    public void MoveSelection(int delta)
+    {
+        var rows = VisibleRows().ToList();
+        if (rows.Count == 0) return;
+        int index = _selected == null ? -1 : rows.FindIndex(IsSelected);
+        int next = index < 0
+            ? (delta > 0 ? 0 : rows.Count - 1)
+            : Math.Clamp(index + delta, 0, rows.Count - 1);
+        if (next == index) return;
+        Select(rows[next]);
+        _scrollSelectedIntoView = true;
+        StateHasChanged();
+    }
+
+    private void LoadDetails()
+    {
+        if (_selected == null)
+        {
+            _details = null;
+            return;
+        }
+
+        var sidecars = CaptureManager.GetSidecars(_selected.FilePath);
+        var json = new List<(string, string)>();
+        foreach (var sc in sidecars)
+        {
+            try
+            {
+                string text = File.ReadAllText(sc.FilePath);
+                try
+                {
+                    using var doc = JsonDocument.Parse(text);
+                    text = JsonSerializer.Serialize(doc.RootElement, new JsonSerializerOptions { WriteIndented = true });
+                }
+                catch { }
+                if (text.Length > 20_000)
+                    text = text[..20_000] + "\n…";
+                json.Add((sc.FileName, text));
+            }
+            catch (Exception ex)
+            {
+                json.Add((sc.FileName, $"Couldn't read this file: {ex.Message}"));
+            }
+        }
+
+        _details = new CaptureDetails
+        {
+            Sidecars = sidecars,
+            SidecarJson = json,
+            Backups = CaptureManager.GetBackupInfo(_selected.FilePath),
+            Remotes = CaptureReferenceService.FindRemotesReferencing(_selected.FilePath),
+            ContentSummary = _selected.IsSub ? CaptureManager.SummarizeCaptureContent(_selected.FilePath) : string.Empty
+        };
+    }
+
+    // --- Open / download -----------------------------------------------------------------------
+
+    private static string OpenUrl(string page, CaptureRow row) => $"{page}?file={Uri.EscapeDataString(row.FileName)}";
+
+    private async Task DownloadAsync(string filePath)
+    {
+        // Backups live in a subfolder, so they are addressed by full path (the endpoint accepts paths inside the capture folder)
+        string fileName = Path.GetFileName(filePath);
+        bool topLevel = SamePath(Path.GetDirectoryName(filePath) ?? string.Empty, CaptureManager.DefaultCaptureDirectory);
+        string url = $"/api/captures/download?file={Uri.EscapeDataString(topLevel ? fileName : filePath)}";
+        try
+        {
+            await JS.InvokeVoidAsync("signalChartZoom.downloadFile", url, fileName);
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Download failed: {ex.Message}");
+        }
+    }
+
+    // --- Rename --------------------------------------------------------------------------------
+
+    private void BeginRename()
+    {
+        if (_selected == null) return;
+        _renameValue = Path.GetFileNameWithoutExtension(_selected.FileName);
+        _renameFiles = CaptureManager.GetAllCaptureFiles(_selected.FilePath);
+        _renameRemotes = _details?.Remotes ?? new();
+        _renameOpen = true;
+    }
+
+    private void CancelRename() => _renameOpen = false;
+
+    private string RenameTargetName()
+    {
+        string trimmed = _renameValue.Trim();
+        string ext = _selected?.Extension ?? string.Empty;
+        return trimmed.EndsWith(ext, StringComparison.OrdinalIgnoreCase) ? trimmed : trimmed + ext;
+    }
+
+    private bool IsUnchangedRename() =>
+        _selected != null && string.Equals(RenameTargetName(), _selected.FileName, StringComparison.Ordinal);
+
+    private string? RenameValidationError()
+    {
+        if (_selected == null) return null;
+        if (string.IsNullOrWhiteSpace(_renameValue))
+            return "Enter a name.";
+        string target = RenameTargetName();
+        if (target.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return "The name contains characters that aren't allowed in file names.";
+        string targetPath = Path.Combine(Path.GetDirectoryName(_selected.FilePath)!, target);
+        if (!SamePath(targetPath, _selected.FilePath) && File.Exists(targetPath))
+            return $"A capture named {target} already exists.";
+        return null;
+    }
+
+    private async Task OnRenameKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && RenameValidationError() == null && !IsUnchangedRename())
+            await CommitRename();
+        else if (e.Key == "Escape")
+            CancelRename();
+    }
+
+    private Task CommitRename()
+    {
+        if (_selected == null) return Task.CompletedTask;
+        string oldPath = _selected.FilePath;
+        if (!CaptureManager.TryRenameCapture(oldPath, _renameValue, out string newPath, out string error))
+        {
+            ToastService.Show($"Couldn't rename: {error}");
+            return Task.CompletedTask;
+        }
+
+        _renameOpen = false;
+        if (SamePath(oldPath, newPath))
+            return Task.CompletedTask;
+
+        int updatedRemotes = 0;
+        try
+        {
+            updatedRemotes = CaptureReferenceService.UpdateReferencesOnRename(oldPath, newPath);
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Renamed to {Path.GetFileName(newPath)}, but remotes couldn't be updated: {ex.Message}", 8000);
+        }
+
+        _selected = new CaptureRow { FilePath = newPath };
+        Refresh();
+        ToastService.Show(updatedRemotes > 0
+            ? $"Renamed to {Path.GetFileName(newPath)} and updated {updatedRemotes} remote(s)."
+            : $"Renamed to {Path.GetFileName(newPath)}.");
+        return Task.CompletedTask;
+    }
+
+    // --- Delete, restore, discard --------------------------------------------------------------
+
+    private void BeginDelete()
+    {
+        if (_selected == null) return;
+        var path = _selected.FilePath;
+        var files = CaptureManager.GetAllCaptureFiles(path);
+        _confirm = new ConfirmState
+        {
+            Title = $"Delete {_selected.FileName}?",
+            Message = "These files will be deleted permanently, including any backups. This can't be undone.",
+            FilesHeading = $"{files.Count} file(s)",
+            Files = files,
+            Remotes = _details?.Remotes ?? new(),
+            ConfirmLabel = files.Count == 1 ? "Delete 1 file" : $"Delete {files.Count} files",
+            Danger = true,
+            Action = () =>
+            {
+                string name = Path.GetFileName(path);
+                bool deleted = CaptureManager.DeleteCapture(path);
+                var left = CaptureManager.GetAllCaptureFiles(path);
+                _selected = null;
+                Refresh();
+                ToastService.Show(deleted && left.Count == 0
+                    ? $"Deleted {name}."
+                    : $"Couldn't delete every file of {name}. {left.Count} file(s) are still there; one may be open in another tool.", 8000);
+                return Task.CompletedTask;
+            }
+        };
+    }
+
+    private void BeginRestore(CaptureBackupKind kind)
+    {
+        if (_selected == null) return;
+        var path = _selected.FilePath;
+        string name = _selected.FileName;
+        bool original = kind == CaptureBackupKind.Original;
+        _confirm = new ConfirmState
+        {
+            Title = original ? "Restore the original version?" : "Restore the previous version?",
+            Message = original
+                ? $"{name} goes back to how it was before it was first saved over. The current version becomes the Previous backup (replacing the one there now), so you can undo this."
+                : $"{name} and its Previous backup swap places, so restoring Previous again puts the current version back.",
+            ConfirmLabel = "Restore",
+            Action = () =>
+            {
+                bool ok = original
+                    ? CaptureManager.TryRestoreOriginal(path, out string error)
+                    : CaptureManager.TryRestorePrevious(path, out error);
+                Refresh();
+                if (!ok)
+                {
+                    ToastService.Show($"Couldn't restore: {error}");
+                    return Task.CompletedTask;
+                }
+                ToastService.Show($"Restored the {(original ? "original" : "previous")} version of {name}.", new ToastAction("Undo", () =>
+                {
+                    if (!CaptureManager.TryRestorePrevious(path, out string undoError))
+                        ToastService.Show($"Couldn't undo: {undoError}");
+                    else
+                        ToastService.Show($"Undone. {name} is back to the version before the restore.");
+                    return InvokeAsync(() => { Refresh(); StateHasChanged(); });
+                }));
+                return Task.CompletedTask;
+            }
+        };
+    }
+
+    private void BeginDiscardBackup(CaptureBackupKind kind)
+    {
+        if (_selected == null || _details == null) return;
+        var path = _selected.FilePath;
+        var backup = kind == CaptureBackupKind.Original ? _details.Backups.Original : _details.Backups.Previous;
+        var files = new List<string> { backup.FilePath };
+        files.AddRange(backup.Sidecars.Select(s => s.FilePath));
+        _confirm = new ConfirmState
+        {
+            Title = $"Discard the {(kind == CaptureBackupKind.Original ? "original" : "previous")} backup?",
+            Message = "The current capture isn't changed. This backup can't be recovered afterwards.",
+            FilesHeading = "Files to delete",
+            Files = files,
+            ConfirmLabel = "Discard backup",
+            Danger = true,
+            Action = () =>
+            {
+                CaptureManager.DeleteBackup(path, kind);
+                Refresh();
+                ToastService.Show("Backup discarded.");
+                return Task.CompletedTask;
+            }
+        };
+    }
+
+    private async Task RunConfirmAsync()
+    {
+        var c = _confirm;
+        _confirm = null;
+        if (c == null) return;
+        try
+        {
+            await c.Action();
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Something went wrong: {ex.Message}");
+            Refresh();
+        }
+    }
+
+    // --- Helpers -------------------------------------------------------------------------------
+
+    private static bool SamePath(string a, string b) =>
+        string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+
+    private static string RelativeToCaptureDir(string path) =>
+        Path.GetRelativePath(CaptureManager.DefaultCaptureDirectory, path);
+
+    private static readonly Regex JsonToken = new(
+        @"(?<key>""(?:\\.|[^""\\])*"")(?=\s*:)|(?<str>""(?:\\.|[^""\\])*"")|(?<lit>\b(?:true|false|null)\b)|(?<num>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)",
+        RegexOptions.Compiled);
+
+    /// <summary>Wraps JSON keys, strings, numbers and literals in spans for colouring; everything else is HTML-encoded as is.</summary>
+    private static MarkupString HighlightJson(string json)
+    {
+        var sb = new StringBuilder(json.Length * 2);
+        int last = 0;
+        foreach (Match m in JsonToken.Matches(json))
+        {
+            sb.Append(WebUtility.HtmlEncode(json[last..m.Index]));
+            string cls = m.Groups["key"].Success ? "cv-j-key"
+                : m.Groups["str"].Success ? "cv-j-str"
+                : m.Groups["lit"].Success ? "cv-j-lit"
+                : "cv-j-num";
+            sb.Append("<span class=\"").Append(cls).Append("\">").Append(WebUtility.HtmlEncode(m.Value)).Append("</span>");
+            last = m.Index + m.Length;
+        }
+        sb.Append(WebUtility.HtmlEncode(json[last..]));
+        return new MarkupString(sb.ToString());
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                // Same drag behaviour and look as Packet Analyzer's dissector splitter
+                _splitterHandle = await JS.InvokeAsync<IJSObjectReference>(
+                    "packetAnalyzer.initRightSplitter", _splitterRef, _bodyRef, DefaultDetailsWidth, 340, 900);
+            }
+            catch { }
+
+            try
+            {
+                _selfRef = DotNetObjectReference.Create(this);
+                _keysHandle = await JS.InvokeAsync<IJSObjectReference>("captureVault.attachKeys", _selfRef);
+            }
+            catch { }
+        }
+
+        if (_scrollSelectedIntoView)
+        {
+            _scrollSelectedIntoView = false;
+            try { await JS.InvokeVoidAsync("captureVault.scrollSelectedIntoView"); } catch { }
+        }
+    }
+
+    private DotNetObjectReference<CaptureVault>? _selfRef;
+    private IJSObjectReference? _keysHandle;
+    private bool _scrollSelectedIntoView;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_keysHandle != null)
+        {
+            try { await _keysHandle.InvokeVoidAsync("dispose"); } catch { }
+            try { await _keysHandle.DisposeAsync(); } catch { }
+        }
+        _selfRef?.Dispose();
+        if (_splitterHandle != null)
+        {
+            try { await _splitterHandle.InvokeVoidAsync("dispose"); } catch { }
+            try { await _splitterHandle.DisposeAsync(); } catch { }
+        }
+    }
+
+    private static string FormatDuration(double? ms)
+    {
+        if (ms is not double v || v <= 0) return "—";
+        if (v < 1000) return $"{v:F0} ms";
+        if (v < 60_000) return $"{v / 1000:F2} s";
+        var t = TimeSpan.FromMilliseconds(v);
+        return $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+    }
+}

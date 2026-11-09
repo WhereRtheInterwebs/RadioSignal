@@ -184,6 +184,10 @@
                       OnDeleteCapture="DeleteCaptureByPath" />
 
 @code {
+    /// <summary>Capture file (name in the capture folder) to load on open, e.g. from Capture Vault.</summary>
+    [SupplyParameterFromQuery(Name = "file")]
+    public string? FileParameter { get; set; }
+
     private bool _dockDecoderRight = false;
     private bool _isDecoderCollapsed = false;
     private bool _isSpectrumCollapsed = false;
@@ -1496,6 +1500,13 @@
 
         if (firstRender)
         {
+            // Load after the first interactive render, so a prerender never analyzes the file a second time
+            string? requestedPath = PacketAnalyzerService.ResolveSafeCapturePath(FileParameter);
+            if (!string.IsNullOrEmpty(requestedPath))
+            {
+                _ = InvokeAsync(() => LoadCaptureFromPathAsync(requestedPath));
+            }
+
             var savedDockRight = await _layout.LoadSavedDockPositionRightAsync();
             if (savedDockRight.HasValue && _dockDecoderRight != savedDockRight.Value)
             {

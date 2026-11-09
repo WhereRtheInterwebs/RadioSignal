@@ -280,6 +280,9 @@
 
             PaService.ShowSlicerA = true;
             PaService.IsSlicerACollapsed = false;
+            PaService.ShowDissector = true;
+            _isDissectorCollapsed = false;
+            _isDissectorBottomCollapsed = false;
             string msg = await PaService.LoadCaptureFileAsync(safePath, intoBottomSlicer: false, StartMs);
             ToastService.Show(msg);
         }

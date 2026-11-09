@@ -15,6 +15,19 @@ namespace RadioSignalUI.Services;
 /// </summary>
 public static class CaptureExportHelper
 {
+    /// <summary>
+    /// The name to save under so an existing capture is never overwritten: the name as typed when it is free,
+    /// otherwise the next free _v2, _v3... version of it. An empty name is returned as is (the writers then pick a timestamped one).
+    /// </summary>
+    public static string UniqueCaptureName(string? name, string extension, string? directory = null)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return string.Empty;
+        string baseName = Path.GetFileNameWithoutExtension(name.Trim());
+        string path = CaptureManager.GetNextVersionedFilePath(string.Empty, baseName + extension, directory ?? CaptureManager.DefaultCaptureDirectory);
+        return Path.GetFileNameWithoutExtension(path);
+    }
+
     public static string SaveRawCs8Capture(
         byte[] rawBuffer,
         double centerFrequencyMHz,
@@ -49,7 +62,7 @@ public static class CaptureExportHelper
             bytesToSave,
             centerFrequencyMHz,
             sampleRateMHz,
-            captureFileName,
+            UniqueCaptureName(captureFileName, ".cs8", directory),
             directory: directory);
     }
 
@@ -148,7 +161,7 @@ public static class CaptureExportHelper
         string subPath = CaptureManager.ExportFlipperSubFile(
             pulsesToExport,
             centerFrequencyMHz,
-            captureFileName,
+            UniqueCaptureName(captureFileName, ".sub", directory),
             directory: directory,
             isFsk: isFsk,
             fskDeviationKHz: isFsk ? frame.Slicer.FskDeviationKHz : 0.0);
@@ -188,7 +201,7 @@ public static class CaptureExportHelper
             timingsToExport,
             centerFrequencyMHz,
             repeats: repeats,
-            customName: name,
+            customName: UniqueCaptureName(name, ".sub"),
             isFsk: pkt.IsFrequencyModulated,
             fskDeviationKHz: pkt.MeasuredFskDeviationKHz);
 
@@ -215,7 +228,7 @@ public static class CaptureExportHelper
             pkt.RawIqWindowBytes,
             pkt.CaptureCenterFrequencyMHz,
             pkt.CaptureSampleRateMHz,
-            name);
+            UniqueCaptureName(name, ".cs8"));
 
         if (!string.IsNullOrEmpty(result))
         {

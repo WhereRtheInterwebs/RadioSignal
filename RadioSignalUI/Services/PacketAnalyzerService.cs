@@ -477,6 +477,8 @@ public class PacketAnalyzerService
 
         if (!string.IsNullOrWhiteSpace(safeFilePath))
         {
+            // A capture sent from another page opens with its dissection alongside
+            ShowDissector = true;
             await LoadCaptureFileAsync(safeFilePath, intoBottomSlicer: false, requestedStartMs);
             return;
         }

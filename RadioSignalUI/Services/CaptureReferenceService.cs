@@ -1,0 +1,97 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using RadioSignalUI.Models;
+
+namespace RadioSignalUI.Services;
+
+/// <summary>A saved Telecommand remote that refers to a capture file.</summary>
+public sealed record CaptureRemoteReference(string RemoteName, string RemoteFilePath, int ActionCount, int ButtonCount);
+
+/// <summary>
+/// Finds and updates the capture files that saved Telecommand remotes (.remote.json) refer to, so captures can be
+/// renamed without leaving remote buttons pointing at a missing file.
+/// </summary>
+public static class CaptureReferenceService
+{
+    public static List<CaptureRemoteReference> FindRemotesReferencing(string capturePath, string? remoteDirectory = null)
+    {
+        var results = new List<CaptureRemoteReference>();
+        foreach (var info in RemoteFileManager.ListSavedRemotes(remoteDirectory))
+        {
+            var remote = RemoteFileManager.LoadRemote(info.FilePath);
+            if (remote == null)
+                continue;
+
+            int actions = 0, buttons = 0;
+            foreach (var button in AllButtons(remote))
+            {
+                int matches = button.Actions.Count(a => RefersTo(a.SourceFilePath, capturePath));
+                actions += matches;
+                if (matches > 0)
+                    buttons++;
+            }
+            if (actions > 0)
+                results.Add(new CaptureRemoteReference(info.Name, info.FilePath, actions, buttons));
+        }
+        return results.OrderBy(r => r.RemoteName, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// Points every saved remote reference to oldPath at newPath, keeping the form it was stored in (a bare file name
+    /// stays a bare file name, a full path stays a full path). Returns how many remote files were rewritten.
+    /// </summary>
+    public static int UpdateReferencesOnRename(string oldPath, string newPath, string? remoteDirectory = null)
+    {
+        int updatedRemotes = 0;
+        foreach (var info in RemoteFileManager.ListSavedRemotes(remoteDirectory))
+        {
+            var remote = RemoteFileManager.LoadRemote(info.FilePath);
+            if (remote == null)
+                continue;
+
+            bool changed = false;
+            foreach (var action in AllButtons(remote).SelectMany(b => b.Actions))
+            {
+                if (!RefersTo(action.SourceFilePath, oldPath))
+                    continue;
+                action.SourceFilePath = IsBareFileName(action.SourceFilePath!)
+                    ? Path.GetFileName(newPath)
+                    : ReplaceFileName(action.SourceFilePath!, Path.GetFileName(newPath));
+                changed = true;
+            }
+
+            if (changed)
+            {
+                RemoteFileManager.SaveRemote(remote, info.FilePath);
+                updatedRemotes++;
+            }
+        }
+        return updatedRemotes;
+    }
+
+    private static IEnumerable<VirtualRemoteButton> AllButtons(VirtualRemote remote) =>
+        remote.Buttons.Concat(remote.Groups.SelectMany(g => g.Buttons));
+
+    /// <summary>
+    /// A reference matches when it names the same file. Remotes store either a bare file name (resolved against the
+    /// capture folder) or a path; captures live in a single folder, so the file name decides the match.
+    /// </summary>
+    private static bool RefersTo(string? reference, string capturePath)
+    {
+        if (string.IsNullOrWhiteSpace(reference))
+            return false;
+        string refName = Path.GetFileName(reference.Trim().Replace('/', Path.DirectorySeparatorChar));
+        return string.Equals(refName, Path.GetFileName(capturePath), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsBareFileName(string reference) =>
+        reference.IndexOfAny(new[] { '/', '\\' }) < 0;
+
+    private static string ReplaceFileName(string reference, string newFileName)
+    {
+        int sep = reference.LastIndexOfAny(new[] { '/', '\\' });
+        return reference[..(sep + 1)] + newFileName;
+    }
+}

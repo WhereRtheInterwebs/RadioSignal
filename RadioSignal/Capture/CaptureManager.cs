@@ -93,6 +93,39 @@ namespace RadioSignal.Capture
         public string DisplayCreatedAt => CreatedAt != default ? CreatedAt.ToString("yyyy-MM-dd HH:mm:ss") : string.Empty;
     }
 
+    /// <summary>A sidecar file that sits beside a capture (its .json metadata, in either naming form).</summary>
+    public sealed record CaptureSidecarInfo(string FilePath, string Kind, long SizeBytes, DateTime LastModified)
+    {
+        public string FileName => Path.GetFileName(FilePath);
+    }
+
+    public enum CaptureBackupKind
+    {
+        Original,
+        Previous
+    }
+
+    /// <summary>One of the overwrite backups kept in the .backup folder beside a capture.</summary>
+    public sealed class CaptureBackupVersion
+    {
+        public CaptureBackupKind Kind { get; init; }
+        public string FilePath { get; init; } = string.Empty;
+        public bool Exists { get; init; }
+        public long SizeBytes { get; init; }
+        public DateTime LastModified { get; init; }
+        public CaptureMetadata? Metadata { get; init; }
+        public IReadOnlyList<CaptureSidecarInfo> Sidecars { get; init; } = Array.Empty<CaptureSidecarInfo>();
+        /// <summary>Short description of the content (for .sub: protocol, frequency and pulse count).</summary>
+        public string Summary { get; init; } = string.Empty;
+    }
+
+    public sealed class CaptureBackupInfo
+    {
+        public CaptureBackupVersion Original { get; init; } = new();
+        public CaptureBackupVersion Previous { get; init; } = new();
+        public bool HasAny => Original.Exists || Previous.Exists;
+    }
+
     public readonly record struct CaptureTimelineBucket(
         double TimeMs,
         float PeakDb,
@@ -214,6 +247,14 @@ namespace RadioSignal.Capture
             {
                 error = $"A file named '{trimmed}' already exists.";
                 return false;
+            }
+            foreach (var (src, dst) in SidecarPairs(filePath, target))
+            {
+                if (File.Exists(src) && File.Exists(dst))
+                {
+                    error = $"A sidecar named '{Path.GetFileName(dst)}' already exists.";
+                    return false;
+                }
             }
 
             try
@@ -1384,6 +1425,106 @@ namespace RadioSignal.Capture
                 error = ex.Message;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Swaps a capture with its .prev backup. Restoring the previous version again swaps it back.
+        /// </summary>
+        public static bool TryRestorePrevious(string capturePath, out string error) => TryUndoLastOverwrite(capturePath, out error);
+
+        /// <summary>Deletes one overwrite backup (and its sidecars) of a capture. Returns whether the backup existed.</summary>
+        public static bool DeleteBackup(string capturePath, CaptureBackupKind kind)
+        {
+            var (originalPath, previousPath) = GetBackupPaths(capturePath);
+            return DeleteCaptureFiles(kind == CaptureBackupKind.Original ? originalPath : previousPath);
+        }
+
+        /// <summary>Lists the sidecar files that exist beside a capture.</summary>
+        public static IReadOnlyList<CaptureSidecarInfo> GetSidecars(string capturePath)
+        {
+            var list = new List<CaptureSidecarInfo>();
+            bool first = true;
+            foreach (var (sidecar, _) in SidecarPairs(capturePath, capturePath))
+            {
+                var fi = new FileInfo(sidecar);
+                if (fi.Exists)
+                    list.Add(new CaptureSidecarInfo(sidecar, first ? "Metadata" : "Legacy metadata", fi.Length, fi.LastWriteTime));
+                first = false;
+            }
+            return list;
+        }
+
+        /// <summary>Every file that belongs to a capture: the capture, its sidecars, and its backups with their sidecars.</summary>
+        public static IReadOnlyList<string> GetAllCaptureFiles(string capturePath)
+        {
+            var files = new List<string>();
+            if (File.Exists(capturePath))
+                files.Add(capturePath);
+            files.AddRange(GetSidecars(capturePath).Select(s => s.FilePath));
+            var (originalPath, previousPath) = GetBackupPaths(capturePath);
+            foreach (var backup in new[] { originalPath, previousPath })
+            {
+                if (File.Exists(backup))
+                    files.Add(backup);
+                files.AddRange(GetSidecars(backup).Select(s => s.FilePath));
+            }
+            return files;
+        }
+
+        /// <summary>Describes the .original and .prev backups of a capture, so a restore can be chosen knowingly.</summary>
+        public static CaptureBackupInfo GetBackupInfo(string capturePath)
+        {
+            var (originalPath, previousPath) = GetBackupPaths(capturePath);
+            return new CaptureBackupInfo
+            {
+                Original = DescribeBackup(CaptureBackupKind.Original, originalPath),
+                Previous = DescribeBackup(CaptureBackupKind.Previous, previousPath)
+            };
+        }
+
+        private static CaptureBackupVersion DescribeBackup(CaptureBackupKind kind, string path)
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists)
+                return new CaptureBackupVersion { Kind = kind, FilePath = path };
+
+            return new CaptureBackupVersion
+            {
+                Kind = kind,
+                FilePath = path,
+                Exists = true,
+                SizeBytes = fi.Length,
+                LastModified = fi.LastWriteTime,
+                Metadata = TryLoadMetadata(path),
+                Sidecars = GetSidecars(path),
+                Summary = SummarizeCaptureContent(path)
+            };
+        }
+
+        /// <summary>A one-line description of a capture's content: for .sub the protocol, frequency and pulse count.</summary>
+        public static string SummarizeCaptureContent(string path)
+        {
+            try
+            {
+                if (path.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sub = ImportFlipperSubFile(path);
+                    string kind = sub.IsFsk ? "FSK" : "OOK";
+                    string body = sub.KeyValue.HasValue
+                        ? $"key 0x{sub.KeyValue.Value:X} ({sub.BitLength} bit)"
+                        : $"{sub.AlternatingTimingsUs.Length / 2:N0} pulses";
+                    return $"{sub.Protocol} {kind} · {sub.FrequencyMHz:F2} MHz · {body}";
+                }
+
+                var meta = TryLoadMetadata(path);
+                if (meta != null)
+                    return $"{meta.CenterFrequencyMHz:F2} MHz · {meta.SampleRateMHz:0.###} MSPS · {meta.DurationMs:F0} ms";
+            }
+            catch
+            {
+                // A summary is best-effort; an unreadable file just shows no summary
+            }
+            return string.Empty;
         }
 
         private static void MoveBackups(string oldCapturePath, string newCapturePath)
