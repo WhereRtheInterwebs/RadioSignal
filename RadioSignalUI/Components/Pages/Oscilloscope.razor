@@ -19,14 +19,13 @@
 
 <PageTitle>RF Digital Storage Oscilloscope & Protocol Analyzer</PageTitle>
 
-<div class="dso-workbench @(_canSnapToFit && !_dockDecoderRight ? "dso-snap-fit" : "")" @ref="_workbenchRef">
+<div class="dso-workbench @(_canSnapToFit && !DockRight ? "dso-snap-fit" : "")" @ref="_workbenchRef">
     <!-- Top Status & Live Telemetry Bar Component -->
     <DsoTopbar CurrentFrame="@_currentFrame"
-               FrameCounter="@_frameCounter"
                IsReplaying="@_isReplaying"
                OnReconnectHardware="ReconnectHardware" />
 
-    <div class="dso-workspace-body @(_dockDecoderRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "") @(_isSweepMode ? "dso-sweep-active" : "")">
+    <div class="dso-workspace-body @(DockRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "") @(_isSweepMode ? "dso-sweep-active" : "")">
         <div class="dso-main-column">
             <!-- 3-Column RF Control Deck Component -->
             <RfControlDeck @bind-IsCollapsed="_isControlDeckCollapsed"
@@ -120,7 +119,7 @@
             {
                 <DsoEnvelopeSection @ref="_envelopeSectionRef"
                                     CurrentFrame="@_currentFrame"
-                                    DockDecoderRight="@_dockDecoderRight"
+                                    DockDecoderRight="@DockRight"
                                     CanSnapToFit="@_canSnapToFit"
                                     ShowBitAnnotations="@_showBitAnnotations"
                                     ShowBitAnnotationsChanged="OnShowBitAnnotationsChanged"
@@ -130,7 +129,7 @@
             }
         </div>
 
-        @if (_dockDecoderRight)
+        @if (DockRight)
         {
             @if (!_isDecoderCollapsed)
             {
@@ -141,9 +140,9 @@
         }
         else
         {
-            @if (!_isDecoderCollapsed)
+            @if (ShowBottomSplitter)
             {
-                <div class="dso-splitter-h" @ref="_splitterH2Ref" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to resize decoder history height (Double-click to reset)">
+                <div class="dso-splitter-h" @ref="_splitterH2Ref" role="separator" aria-orientation="horizontal" tabindex="0" title="@(_canSnapToFit ? "Drag to resize decoder history height (Double-click to reset)" : "Drag to resize the envelope chart (Double-click to reset)")">
                     <div class="dso-splitter-handle"></div>
                 </div>
             }
@@ -153,7 +152,7 @@
         <div class="dso-decoder-column @(_isDecoderCollapsed ? "dso-decoder-column-collapsed" : "")">
             <ProtocolDecoder CurrentFrame="@_currentFrame"
                              Packets="@PacketHistory.Packets"
-                             IsNarrowLayout="@_dockDecoderRight"
+                             IsNarrowLayout="@DockRight"
                              IsSnapFit="@_canSnapToFit"
                              IsCollapsed="@_isDecoderCollapsed"
                              OnToggleCollapse="ToggleDecoderCollapse"
@@ -189,7 +188,30 @@
     [SupplyParameterFromQuery(Name = "file")]
     public string? FileParameter { get; set; }
 
+    // The user's saved dock choice; DockRight is what the layout actually uses
     private bool _dockDecoderRight = false;
+    private bool _isWideViewport = true;
+
+    /// <summary>
+    /// Dock right only while the viewport is wide enough for the side-by-side grid; narrower screens lay out
+    /// (and get splitters) exactly like dock-bottom, and the saved choice comes back when the screen widens.
+    /// </summary>
+    private bool DockRight => _dockDecoderRight && _isWideViewport;
+
+    [JSInvokable]
+    public void OnWideLayoutChanged(bool isWide)
+    {
+        if (_isWideViewport == isWide) return;
+        bool wasDockRight = DockRight;
+        _isWideViewport = isWide;
+        if (wasDockRight != DockRight)
+        {
+            _layout.DisposeSplitters();
+            _ = _layout.RecheckSnapFitAsync();
+        }
+        StateHasChanged();
+    }
+
     private bool _isDecoderCollapsed = false;
     private bool _isSpectrumCollapsed = false;
     private bool _isControlDeckCollapsed = false;
@@ -217,7 +239,6 @@
     private bool _isLibraryDrawerOpen = false;
 
     private DsoFrameResult? _currentFrame;
-    private int _frameCounter = 0;
     private CancellationTokenSource? _cts;
     private bool _isStreaming = false;
     private bool _autoFreezeOnDecode = false;
@@ -288,10 +309,17 @@
     {
         if (_canSnapToFit != canSnap)
         {
+            // While the decoder is collapsed this can add or remove the envelope/decoder splitter (see ShowBottomSplitter)
             _canSnapToFit = canSnap;
             StateHasChanged();
         }
     }
+
+    /// <summary>
+    /// The envelope/decoder splitter. With the decoder collapsed it has no decoder to resize, but while the page
+    /// scrolls (no snap-fit: short screens, phones) it resizes the envelope chart, so it stays.
+    /// </summary>
+    private bool ShowBottomSplitter => !DockRight && (!_isDecoderCollapsed || (!_canSnapToFit && !_isSweepMode));
 
     private async Task ToggleDecoderPosition()
     {
@@ -345,7 +373,6 @@
     {
         if (frame == null) return;
         _currentFrame = frame;
-        _frameCounter++;
 
         if (addToHistory && frame.Analysis?.DecodedPackets != null)
         {
@@ -1561,15 +1588,16 @@
         }
 
         await _layout.EnsureSnapDetectorInitializedAsync(_workbenchRef, _dotNetRef);
+        await _layout.EnsureWideViewportWatcherAsync(_dotNetRef);
 
         // Initialize Splitter H2 (between Envelope and Bottom Decoder)
-        if (!_dockDecoderRight && !_isDecoderCollapsed)
+        if (ShowBottomSplitter)
         {
             await _layout.EnsureHorizontalSplitterAsync(_splitterH2Ref, _dotNetRef, AreBitsShowing());
         }
 
         // Initialize Splitter V2 (between Main Workbench and Right Sidebar Decoder)
-        if (_dockDecoderRight && !_isDecoderCollapsed)
+        if (DockRight && !_isDecoderCollapsed)
         {
             await _layout.EnsureRightSidebarSplitterAsync(_splitterV2Ref, _dotNetRef);
         }

@@ -55,6 +55,8 @@
     max-height: 360px;
     overflow-y: auto;
     overflow-x: auto;
+    /* Scroll the wide table inside the panel instead of letting its width stretch the whole page */
+    contain: inline-size;
     scrollbar-width: thin;
     scrollbar-color: #334155 #0f141c;
 }

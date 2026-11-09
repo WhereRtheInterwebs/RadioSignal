@@ -134,7 +134,13 @@
     margin-bottom: 0.45rem;
 }
 
-@media (max-width: 1200px) {
+/* Each panel is a size container: its controls adapt to the panel's own width, so they behave the same
+   whether the deck is 3-up, 2-up, stacked, or squeezed by the decoder docked on the right */
+.dso-panel {
+    container-type: inline-size;
+}
+
+@container (max-width: 379.98px) {
     .dso-grid-4 {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -899,13 +905,115 @@
     white-space: nowrap;
 }
 
-@media (max-width: 768px) {
-    .dso-control-deck-section .dso-grid-3 {
-        grid-template-columns: 1fr;
+/* AMP toggle: icon + label, label drops away on narrow panels */
+.dso-amp-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.78rem;
+    padding: 0.2rem 0.55rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dso-dropzone-short {
+    display: none;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #cbd5e1;
+    white-space: nowrap;
+}
+
+/* Deck layout tiers follow the deck's own width (not the viewport):
+   3-up when every panel gets ~400px, then 2-up with the library spanning underneath, then stacked */
+.dso-control-deck-section {
+    container-type: inline-size;
+    container-name: rf-deck;
+}
+
+@container rf-deck (max-width: 1239.98px) {
+    .dso-grid-3 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .dso-grid-3 > .dso-panel:nth-child(3) {
+        grid-column: 1 / -1;
+    }
+}
+
+@container rf-deck (max-width: 779.98px) {
+    .dso-grid-3 {
+        grid-template-columns: minmax(0, 1fr);
         gap: 0.5rem;
     }
 
     .dso-control-deck-section.dso-deck-collapsed .dso-panel {
         padding: 0.4rem 0.55rem;
+    }
+}
+
+/* Panel-width tiers for the button rows */
+@container (max-width: 679.98px) {
+    /* Upload zone: just the icon and a short "Import" */
+    .dso-dropzone-wrapper {
+        flex: 0 0 auto;
+        min-width: 0;
+    }
+
+    .dso-dropzone-text,
+    .dso-dropzone-tag {
+        display: none;
+    }
+
+    .dso-dropzone-short {
+        display: inline;
+    }
+}
+
+@container (max-width: 559.98px) {
+    .dso-amp-btn .dso-btn-label,
+    .dso-card-actions .dso-btn-label {
+        display: none;
+    }
+
+    .dso-card-actions .btn {
+        width: 26px;
+        padding: 0;
+        justify-content: center;
+    }
+}
+
+@container (max-width: 459.98px) {
+    .dso-rec-actions-row .dso-btn-label,
+    .dso-dropzone-short {
+        display: none !important;
+    }
+
+    .dso-dropzone-icon {
+        margin-right: 0;
+    }
+
+    .dso-format-badge {
+        letter-spacing: 0;
+    }
+
+    /* Name and mode each get a full row */
+    .dso-rec-name-box,
+    .dso-rec-mode-box {
+        flex: 1 1 100%;
+        min-width: 0;
+    }
+
+    /* Latest capture: actions drop under the file name so the name is readable */
+    .dso-rich-card {
+        flex-wrap: wrap;
+    }
+
+    .dso-rich-card .dso-card-main {
+        flex-basis: 100%;
+    }
+
+    .dso-rich-card .dso-card-actions {
+        margin-left: auto;
     }
 }

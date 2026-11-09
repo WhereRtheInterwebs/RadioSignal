@@ -449,3 +449,24 @@ body:has(.launcher-shell) article.content {
     color: #f8fafc;
     outline: none;
 }
+
+/* Touch screens: splitters keep their thin look but get a finger-sized grab zone */
+@media (pointer: coarse) {
+    .dso-splitter-h::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: -7px;
+        bottom: -7px;
+    }
+
+    .dso-splitter-v::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: -6px;
+        right: -6px;
+    }
+}

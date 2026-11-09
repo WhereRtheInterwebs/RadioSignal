@@ -416,12 +416,6 @@
     box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
 }
 
-@media (max-width: 768px) {
-    .dso-splitter-h {
-        display: none !important;
-    }
-}
-
 /* Audacity-Style Selection Range Overlay & Handles */
 .dso-timeline-track-container ::deep .dso-timeline-selection-range {
     position: absolute;
@@ -580,4 +574,24 @@
 .text-emerald-active {
     color: #34d399 !important;
     font-weight: 600;
+}
+
+/* Touch screens: finger-sized grab zones on the lens and selection edges */
+@media (pointer: coarse) {
+    .dso-timeline-lens-handle-r {
+        width: 24px;
+        right: -12px;
+    }
+
+    .dso-timeline-track-container ::deep .dso-timeline-sel-handle {
+        width: 24px;
+    }
+
+    .dso-timeline-track-container ::deep .dso-timeline-sel-handle-l {
+        left: -12px;
+    }
+
+    .dso-timeline-track-container ::deep .dso-timeline-sel-handle-r {
+        right: -12px;
+    }
 }

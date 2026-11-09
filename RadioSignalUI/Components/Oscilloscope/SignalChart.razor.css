@@ -629,3 +629,103 @@
     bottom: 1px;
     left: 2px;
 }
+
+/* =========================================================================
+   Touch screens
+   ========================================================================= */
+
+/* Without these a touch drag on a scrubber turns into a page scroll after a few pixels and the browser cancels it.
+   The X scrubber still lets the page scroll vertically. */
+.dso-zoom-bar-h {
+    touch-action: pan-y;
+}
+
+.dso-zoom-bar-v {
+    touch-action: none;
+}
+
+/* Finger-sized targets: taller X scrubber, wider Y scrubber, edge handles that reach past the window edges */
+@media (pointer: coarse) {
+    .dso-zoom-bar-h {
+        height: 44px;
+    }
+
+    .dso-zoom-corner-reset {
+        width: 40px;
+        height: 44px;
+    }
+
+    .dso-scrub-tooltip-h {
+        bottom: 50px;
+    }
+
+    .dso-handle-w,
+    .dso-handle-e {
+        width: 36px;
+    }
+
+    .dso-handle-w {
+        left: -18px;
+    }
+
+    .dso-handle-e {
+        right: -18px;
+    }
+
+    .dso-handle-w::after,
+    .dso-handle-e::after {
+        width: 3px;
+        height: 20px;
+    }
+
+    .dso-zoom-bar-v {
+        width: 40px;
+    }
+
+    .dso-handle-n,
+    .dso-handle-s {
+        height: 32px;
+    }
+
+    .dso-handle-n {
+        top: -16px;
+    }
+
+    .dso-handle-s {
+        bottom: -16px;
+    }
+
+    .dso-handle-n::after,
+    .dso-handle-s::after {
+        width: 20px;
+        height: 3px;
+    }
+
+    .dso-chart-btn,
+    .dso-tool-group .dso-chart-btn {
+        min-height: 32px;
+        padding: 0.3rem 0.6rem;
+        font-size: 0.78rem;
+    }
+}
+
+/* Phone held upright: a viewer. Pinch / two-finger pan / double-tap replace the tools and both scrubbers, so the
+   chart gets the room. Must match PHONE_PORTRAIT_QUERY in signalChartZoom.js, which turns the same tools off
+   (including dragging trigger lines, cursors and the filter band). */
+@media (pointer: coarse) and (orientation: portrait) and (max-width: 600px) {
+    .dso-tool-btn,
+    .dso-annotation-toolbar {
+        display: none !important;
+    }
+
+    /* The group keeps Peak Hold when a chart has it; otherwise nothing is left in it */
+    .dso-tool-group:not(:has(.dso-chart-btn-peak)) {
+        display: none;
+    }
+
+    /* Both scrubbers go: pinch / two-finger pan replace them, and double-tap or the Reset button resets */
+    .dso-zoom-bar-v,
+    .dso-zoom-bar-h-container {
+        display: none;
+    }
+}
