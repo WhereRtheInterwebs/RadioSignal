@@ -452,6 +452,8 @@ namespace RadioSignal
             settings.SampleRateMHz = sampleRateMHz;
             settings.DecimationFactor = decimationFactor;
             settings.CaptureDecodedPacketRawWindow = false;
+            settings.RemoveDcOffset = true; // synthetic and loopback buffers are raw radio samples
+            settings.PrefilteredBandwidthKHz = null;
             return settings;
         }
 
@@ -762,6 +764,8 @@ namespace RadioSignal
                         break;
 
                     var settings = DsoSettings.Clone();
+                    settings.RemoveDcOffset = true; // off-air samples, whatever file was viewed last
+                    settings.PrefilteredBandwidthKHz = null;
                     var retune = source.Retune ?? (device is { } dev ? c => dev.CarrierFrequencyMHz = c : null);
                     bool follow = log != null && log.HasMarks && retune != null && HopFollowReady(settings.SampleRateMHz);
                     if (!follow)
@@ -839,12 +843,16 @@ namespace RadioSignal
                         label = "Loopback TX";
                         onLiveAir = Math.Abs(DsoSettings.SampleRateMHz - TxSampleRateMHz) <= 1e-9;
                         settings = onLiveAir ? DsoSettings.Clone() : CloneDsoSettings(TxSampleRateMHz, LoopbackDecimationFactor());
+                        settings.RemoveDcOffset = true;
+                        settings.PrefilteredBandwidthKHz = null;
                     }
                     else
                     {
                         await Task.Delay(75, ct);
                         frameCounter++;
                         settings = DsoSettings.Clone();
+                        settings.RemoveDcOffset = true;
+                        settings.PrefilteredBandwidthKHz = null;
 
                         if (settings.DemodulationMode == DemodulationMode.FmFsk)
                         {
@@ -1432,17 +1440,28 @@ namespace RadioSignal
 
         public async Task<string> StartRecordingAsync(CaptureRecordingMode mode, string? customName = null)
         {
-            double targetRate = mode == CaptureRecordingMode.FullRaw
-                ? SampleRateMHz
-                : DsoSettings.EffectiveDecimatedSampleRateKHz / 1000.0;
+            bool channel = mode == CaptureRecordingMode.FilteredChannel;
+            double targetRate = channel
+                ? SampleRateMHz / Math.Clamp(DsoSettings.DecimationFactor, 1, 500)
+                : SampleRateMHz;
+
+            // Filtered channel files hold the channel already shifted to 0 Hz, so they are centred on the tuned frequency
+            // and open with that channel's settings. Following a hopper, every hop is shifted to 0 Hz (de-hopped) and no
+            // one frequency describes the file, so it keeps the window centre.
+            double fileCenterMHz = channel && !HopFollowEnabled
+                ? Math.Round(CenterFrequencyMHz + DsoSettings.FrequencyOffsetKHz / 1000.0, 6)
+                : CenterFrequencyMHz;
+            CaptureDsoSettings? tuning = channel
+                ? CaptureSnapshot.ChannelizedTuning(DsoSettings, targetRate)
+                : null;
 
             string filePath = CaptureManager.GenerateCaptureFilePath(
-                CenterFrequencyMHz,
+                fileCenterMHz,
                 targetRate,
                 customName,
                 extension: ".cs8");
 
-            await Recorder.StartRecordingAsync(filePath, mode, CenterFrequencyMHz, targetRate);
+            await Recorder.StartRecordingAsync(filePath, mode, fileCenterMHz, targetRate, tuning: tuning);
             return filePath;
         }
 

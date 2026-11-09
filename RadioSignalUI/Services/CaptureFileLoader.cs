@@ -45,6 +45,8 @@ public class CaptureFileLoader
             _radio.DsoSettings.CenterFrequencyMHz = sub.FrequencyMHz;
             _radio.DsoSettings.SampleRateMHz = 8.0;
             _radio.DsoSettings.DecimationFactor = 16;
+            _radio.DsoSettings.RemoveDcOffset = true; // the .sub is synthesized into raw radio samples
+            _radio.DsoSettings.PrefilteredBandwidthKHz = null;
 
             var frame = await Task.Run(() => _radio.InjectSyntheticBurst(
                 sub.AlternatingTimingsUs,
@@ -77,7 +79,7 @@ public class CaptureFileLoader
 
         _radio.DsoSettings.CenterFrequencyMHz = fileCenterFreq;
         _radio.DsoSettings.SampleRateMHz = fileSampleRate;
-        _radio.DsoSettings.DecimationFactor = fileSampleRate <= 1.0 ? 1 : 16;
+        ApplyFileTuning(_radio.DsoSettings, meta, fileSampleRate);
 
         var fileInfo = new FileInfo(path);
         long totalSamples = fileInfo.Length / 2;
@@ -230,26 +232,7 @@ public class CaptureFileLoader
         {
             // Short burst capture (<= 150 ms): process in one shot
             var (rawBytes, _) = await Task.Run(() => CaptureManager.LoadRawIqCapture(path));
-            var fileSettings = new DsoSettings
-            {
-                CenterFrequencyMHz = fileCenterFreq,
-                SampleRateMHz = fileSampleRate,
-                DecimationFactor = _radio.DsoSettings.DecimationFactor,
-                EnableNarrowbandFirFilter = _radio.DsoSettings.EnableNarrowbandFirFilter,
-                ChannelBandwidthKHz = _radio.DsoSettings.ChannelBandwidthKHz,
-                FrequencyOffsetKHz = _radio.DsoSettings.FrequencyOffsetKHz,
-                TriggerMode = _radio.DsoSettings.TriggerMode,
-                UseManualTrigger = _radio.DsoSettings.UseManualTrigger,
-                ManualTriggerDb = _radio.DsoSettings.ManualTriggerDb,
-                HysteresisDb = _radio.DsoSettings.HysteresisDb,
-                MinPulseWidthUs = _radio.DsoSettings.MinPulseWidthUs,
-                ZoomWindowMs = _radio.DsoSettings.ZoomWindowMs,
-                FftPeakHold = _radio.DsoSettings.FftPeakHold,
-                ChartPointCount = _radio.DsoSettings.ChartPointCount,
-                CaptureDecodedPacketRawWindow = _radio.DsoSettings.CaptureDecodedPacketRawWindow,
-                DemodulationMode = _radio.DsoSettings.DemodulationMode,
-                InvertFskPolarity = _radio.DsoSettings.InvertFskPolarity
-            };
+            var fileSettings = _radio.DsoSettings.Clone(); // already holds this file's centre, rate and tuning
 
             var frame = await Task.Run(() => _radio.LoadAndProcessRawBuffer(rawBytes, $"File: {Path.GetFileName(path)}", fileSettings));
             result.DisplayFrame = frame;
@@ -280,5 +263,21 @@ public class CaptureFileLoader
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Sets the per-capture scope settings for a file being opened: the ones saved in its sidecar, or the defaults when it
+    /// has none. Settings left from the previously viewed capture never carry over; display preferences are untouched.
+    /// </summary>
+    public static void ApplyFileTuning(DsoSettings settings, CaptureMetadata? meta, double fileSampleRateMHz)
+    {
+        if (meta?.Tuning is { } tuning)
+        {
+            tuning.ApplyTo(settings);
+            return;
+        }
+
+        CaptureDsoSettings.Defaults().ApplyTo(settings, includeDecimation: false);
+        settings.DecimationFactor = fileSampleRateMHz <= 1.0 ? 1 : 16;
     }
 }
