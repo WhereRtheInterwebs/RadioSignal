@@ -36,6 +36,7 @@ namespace RadioSignal.Capture
         private double _sampleRateMHz;
         private string _description = string.Empty;
         private CaptureRecordingMode _mode = CaptureRecordingMode.FullRaw;
+        private CaptureDsoSettings? _tuning;
 
         public bool IsRecording { get; private set; }
         public CaptureRecordingMode Mode => _mode;
@@ -62,10 +63,13 @@ namespace RadioSignal.Capture
             CaptureRecordingMode mode,
             double centerFrequencyMHz,
             double sampleRateMHz,
-            string? description = null)
+            string? description = null,
+            CaptureDsoSettings? tuning = null)
         {
             if (IsRecording)
                 throw new InvalidOperationException("Recording is already in progress.");
+
+            _tuning = tuning;
 
             string? dir = Path.GetDirectoryName(targetFilePath);
             if (!string.IsNullOrEmpty(dir))
@@ -207,7 +211,8 @@ namespace RadioSignal.Capture
                 SampleRateMHz = _sampleRateMHz,
                 SampleCount = (int)(BytesRecorded / 2),
                 CapturedAtUtc = DateTime.UtcNow,
-                Description = _description
+                Description = _description,
+                Tuning = _tuning
             };
 
             await File.WriteAllTextAsync(

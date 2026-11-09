@@ -102,6 +102,33 @@ public static class SignalGeneratorHelper
         int shortUs = Math.Max(50, (int)Math.Round(sig.TeShortUs));
         int longUs = Math.Max(50, (int)Math.Round(sig.TeLongUs));
 
+        // Cell-coded styles: PrepareSignal synthesizes them from the signature (preamble, sync word, payload). The mark/space
+        // fields only describe one bit cell for display. FSK NRZ defaults to 2-FSK; Manchester can be either, OOK by default.
+        if (sig.FramingStyle is PhysicalFramingStyle.FskNrz or PhysicalFramingStyle.Manchester)
+        {
+            bool isNrz = sig.FramingStyle == PhysicalFramingStyle.FskNrz;
+            int cellUs = Math.Max(1, (int)Math.Round(sig.TeShortUs));
+            int bits = sig.ValidBitLengths.Length > 0 ? sig.ValidBitLengths[0] : 32;
+            return new SignalTimingPreset(
+                Id: sig.Name,
+                DisplayName: $"{sig.Name} ({bits}b) [{(isNrz ? "2-FSK NRZ" : "Manchester")}]",
+                DefaultFrequencyMHz: 433.92,
+                IsFsk: isNrz,
+                FskDeviationKHz: isNrz ? 30.0 : 0,
+                SyncMarkUs: 0,
+                SyncSpaceUs: 0,
+                Bit0MarkUs: isNrz ? 0 : cellUs,
+                Bit0SpaceUs: cellUs,
+                Bit1MarkUs: cellUs,
+                Bit1SpaceUs: isNrz ? 0 : cellUs,
+                TrailingGapUs: 0,
+                DefaultBitLength: bits,
+                DefaultCodeHex: bits == 32 ? "0xDEADBEEF" : "0x123456",
+                Category: "Sensors & Home Automation",
+                HasNoRfDefaults: true,
+                SignatureName: sig.Name);
+        }
+
         // Gap-encoded styles cannot be expressed as a PWM mark/space matrix: PrepareSignal synthesizes them from the signature itself.
         if (sig.FramingStyle is PhysicalFramingStyle.IrPulseDistance or PhysicalFramingStyle.Ppm)
         {

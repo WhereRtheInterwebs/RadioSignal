@@ -47,6 +47,8 @@ public static class PacketInspectionHelper
             EnableNarrowbandFirFilter = baseSettings.EnableNarrowbandFirFilter,
             ChannelBandwidthKHz = baseSettings.ChannelBandwidthKHz,
             FrequencyOffsetKHz = baseSettings.FrequencyOffsetKHz,
+            RemoveDcOffset = baseSettings.RemoveDcOffset,
+            PrefilteredBandwidthKHz = baseSettings.PrefilteredBandwidthKHz,
             TriggerMode = baseSettings.TriggerMode,
             UseManualTrigger = false,
             ManualTriggerDb = baseSettings.ManualTriggerDb,

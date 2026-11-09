@@ -1746,6 +1746,9 @@ public class PacketAnalyzerService
                 settings.CenterFrequencyMHz = centerFreq;
                 settings.SampleRateMHz = sampleRate;
                 settings.DecimationFactor = sampleRate <= 1.0 ? 1 : 16;
+                settings.RemoveDcOffset = true;
+                settings.PrefilteredBandwidthKHz = null;
+                meta?.Tuning?.ApplyTo(settings); // a snapshot opens the way it was saved
 
                 byte[] rawBytes;
                 string label = $"File: {Path.GetFileName(sig.FilePath)}";

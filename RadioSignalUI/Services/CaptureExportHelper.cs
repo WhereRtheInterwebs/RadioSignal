@@ -35,10 +35,14 @@ public static class CaptureExportHelper
         string captureFileName,
         double? startMs = null,
         double? endMs = null,
-        string? directory = null)
+        string? directory = null,
+        DsoSettings? viewSettings = null)
     {
         if (rawBuffer == null || rawBuffer.Length == 0)
             return string.Empty;
+
+        // The full-band samples, untouched, with the channel and trigger they were being viewed with
+        var tuning = viewSettings != null ? CaptureDsoSettings.FromSettings(viewSettings) : null;
 
         ReadOnlySpan<byte> bytesToSave = rawBuffer;
         if (startMs.HasValue && endMs.HasValue && sampleRateMHz > 0)
@@ -63,7 +67,8 @@ public static class CaptureExportHelper
             centerFrequencyMHz,
             sampleRateMHz,
             UniqueCaptureName(captureFileName, ".cs8", directory),
-            directory: directory);
+            directory: directory,
+            tuning: tuning);
     }
 
     public static Task<string> CropCaptureAsync(

@@ -102,6 +102,52 @@ namespace RadioSignal.Dsp
         }
 
         /// <summary>
+        /// The hardware ADC DC offset that <see cref="ConvertFromHackRfBytes"/> removes: the median I and median Q
+        /// (whole sbyte values) over up to ~1024 subsampled points. (0, 0) for fewer than 64 samples.
+        /// </summary>
+        public static (float I, float Q) EstimateHackRfDcOffset(ReadOnlySpan<byte> rawIqBytes)
+        {
+            int sampleCount = rawIqBytes.Length / 2;
+            if (sampleCount < 64) return (0f, 0f);
+
+            var lut = SByteToFloatLut;
+            float dcI = 0f;
+            float dcQ = 0f;
+
+            // Estimate quiescent ADC DC offset using a fast 256-bin histogram median over 1024 subsampled points.
+            // Because OOK bursts are OFF >60% of the time, the median measures the true OFF-state hardware zero level!
+            Span<int> histI = stackalloc int[256];
+            Span<int> histQ = stackalloc int[256];
+            int step = Math.Max(1, sampleCount / 1024);
+            int count = 0;
+
+            for (int i = 0; i < sampleCount; i += step)
+            {
+                histI[rawIqBytes[2 * i]]++;
+                histQ[rawIqBytes[2 * i + 1]]++;
+                count++;
+            }
+
+            int half = count / 2;
+            int accI = 0, accQ = 0;
+            for (int b = 0; b < 256; b++)
+            {
+                // Map unsigned byte index in order of signed sbyte [-128..127]: indices 128..255 then 0..127
+                int idx = (b + 128) & 0xFF;
+                accI += histI[idx];
+                if (accI >= half) { dcI = lut[idx]; break; }
+            }
+            for (int b = 0; b < 256; b++)
+            {
+                int idx = (b + 128) & 0xFF;
+                accQ += histQ[idx];
+                if (accQ >= half) { dcQ = lut[idx]; break; }
+            }
+
+            return (dcI, dcQ);
+        }
+
+        /// <summary>
         /// Converts interleaved signed 8-bit I/Q bytes into ComplexF samples and removes hardware ADC DC offset
         /// using the median (quiescent baseline) rather than the mean so on-frequency OOK bursts are never inverted into the OFF gaps!
         /// </summary>
@@ -112,41 +158,7 @@ namespace RadioSignal.Dsp
 
             var lut = SByteToFloatLut;
 
-            float dcI = 0f;
-            float dcQ = 0f;
-
-            if (removeDc && sampleCount >= 64)
-            {
-                // Estimate quiescent ADC DC offset using a fast 256-bin histogram median over 1024 subsampled points.
-                // Because OOK bursts are OFF >60% of the time, the median measures the true OFF-state hardware zero level!
-                Span<int> histI = stackalloc int[256];
-                Span<int> histQ = stackalloc int[256];
-                int step = Math.Max(1, sampleCount / 1024);
-                int count = 0;
-
-                for (int i = 0; i < sampleCount; i += step)
-                {
-                    histI[rawIqBytes[2 * i]]++;
-                    histQ[rawIqBytes[2 * i + 1]]++;
-                    count++;
-                }
-
-                int half = count / 2;
-                int accI = 0, accQ = 0;
-                for (int b = 0; b < 256; b++)
-                {
-                    // Map unsigned byte index in order of signed sbyte [-128..127]: indices 128..255 then 0..127
-                    int idx = (b + 128) & 0xFF;
-                    accI += histI[idx];
-                    if (accI >= half) { dcI = lut[idx]; break; }
-                }
-                for (int b = 0; b < 256; b++)
-                {
-                    int idx = (b + 128) & 0xFF;
-                    accQ += histQ[idx];
-                    if (accQ >= half) { dcQ = lut[idx]; break; }
-                }
-            }
+            var (dcI, dcQ) = removeDc ? EstimateHackRfDcOffset(rawIqBytes.Slice(0, sampleCount * 2)) : (0f, 0f);
 
             int n = 0;
             if (Vector256.IsHardwareAccelerated && sampleCount >= 16)

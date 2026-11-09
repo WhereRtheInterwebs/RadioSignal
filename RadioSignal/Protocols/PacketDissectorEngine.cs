@@ -210,9 +210,8 @@ namespace RadioSignal.Protocols
             }
 
             string finalBin = new string(bitBuffer);
-            ulong rawVal = targetBits <= 64 ? Convert.ToUInt64(finalBin, 2) : 0UL;
-            int hexDigits = Math.Max(1, (targetBits + 3) / 4);
-            string hexStr = $"0x{rawVal.ToString($"X{hexDigits}")}";
+            ulong rawVal = ProtocolDecoderEngine.ParseBinaryValue(finalBin);
+            string hexStr = ProtocolDecoderEngine.BinaryToHex(finalBin);
 
             int[] timings = SynthesizeTimingsForSignature(signature, finalBin, Math.Max(1, repeats));
             return (finalBin, hexStr, rawVal, timings);
@@ -225,6 +224,15 @@ namespace RadioSignal.Protocols
         public static int[] SynthesizeTimingsForSignature(ProtocolSignature sig, string binary, int repeats = 1)
         {
             repeats = Math.Clamp(repeats, 1, 20);
+            if (sig.FramingStyle == PhysicalFramingStyle.FskNrz)
+            {
+                return SynthesizeNrzTimings(sig, binary, repeats);
+            }
+            if (sig.FramingStyle == PhysicalFramingStyle.Manchester)
+            {
+                return SynthesizeManchesterTimings(sig, binary, repeats);
+            }
+
             int shortUs = Math.Max(40, (int)Math.Round(sig.TeShortUs > 0 ? sig.TeShortUs : 350));
             int longUs = Math.Max(shortUs + 20, (int)Math.Round(sig.TeLongUs > 0 ? sig.TeLongUs : shortUs * 3));
             int syncUs = Math.Max(2500, (int)Math.Round(sig.SyncMinUs > 0 ? (sig.SyncMinUs + sig.SyncMaxUs) * 0.45 : shortUs * 30));
@@ -318,6 +326,97 @@ namespace RadioSignal.Protocols
                 }
                 return pwmTimings.ToArray();
             }
+        }
+
+        /// <summary>
+        /// NRZ burst: per frame, an alternating preamble (starting at the HIGH level), the sync word and the payload,
+        /// one bit cell of TeShortUs each, separated by idle. Cell edges are rounded cumulatively so a fractional
+        /// bit time (e.g. 12.4 µs) stays exact over long runs.
+        /// </summary>
+        private static int[] SynthesizeNrzTimings(ProtocolSignature sig, string binary, int repeats)
+        {
+            double tb = sig.TeShortUs > 0 ? sig.TeShortUs : 100;
+            string sync = ProtocolSignature.ParseBitPattern(sig.NrzSyncWord);
+            int preambleBits = Math.Max(24, Math.Clamp(sig.NrzMinPreambleBits, 4, 1024) + 8);
+            char highBit = sig.MarkIsLow ? '0' : '1';
+            char lowBit = sig.MarkIsLow ? '1' : '0';
+
+            // The preamble starts HIGH; end it on the same level as the next bit so the two merge into one longer pulse.
+            // The decoder counts that pulse's first cell as the preamble's last, so the boundary is unambiguous even
+            // without a sync word (ending on the opposite level would let a following single bit extend the run).
+            string next = sync + binary;
+            char lastPreamble = (preambleBits % 2 == 1) ? highBit : lowBit;
+            if (next.Length > 0 && next[0] != lastPreamble) preambleBits++;
+
+            var frame = new StringBuilder(preambleBits + next.Length + 1);
+            for (int j = 0; j < preambleBits; j++)
+                frame.Append(j % 2 == 0 ? highBit : lowBit);
+            frame.Append(next);
+            // Trailing bits at the idle (LOW) level would vanish into the idle gap: close with one HIGH stop cell
+            if (frame[^1] == lowBit) frame.Append(highBit);
+            string bits = frame.ToString();
+
+            int idleUs = (int)Math.Max(1000, Math.Round(tb * (ProtocolDecoderEngine.NrzIdleBits + 16)));
+            return CellsToTimings(bits.Select(c => c == highBit).ToArray(), tb, idleUs, repeats);
+        }
+
+        /// <summary>
+        /// Manchester burst: per frame, NrzMinPreambleBits '1' bits, the sync word and the payload, each bit as two
+        /// half-bits of TeShortUs (G.E. Thomas '1' = HIGH,LOW; IEEE 802.3 when MarkIsLow), separated by idle.
+        /// Half-bits at the idle level next to the gaps merge into them, exactly as a real transmitter's do.
+        /// </summary>
+        private static int[] SynthesizeManchesterTimings(ProtocolSignature sig, string binary, int repeats)
+        {
+            double te = sig.TeShortUs > 0 ? sig.TeShortUs : 250;
+            string sync = ProtocolSignature.ParseBitPattern(sig.NrzSyncWord);
+            int preambleBits = Math.Clamp(sig.NrzMinPreambleBits, 0, 1024);
+            bool oneStartsHigh = !sig.MarkIsLow;
+
+            string bits = new string('1', preambleBits) + sync + binary;
+            var chips = new bool[bits.Length * 2];
+            for (int b = 0; b < bits.Length; b++)
+            {
+                bool firstHigh = bits[b] == '1' ? oneStartsHigh : !oneStartsHigh;
+                chips[2 * b] = firstHigh;
+                chips[2 * b + 1] = !firstHigh;
+            }
+
+            int idleUs = (int)Math.Max(1000, Math.Round(te * 24));
+            return CellsToTimings(chips, te, idleUs, repeats);
+        }
+
+        /// <summary>
+        /// Folds fixed-width cells (true = HIGH) into alternating [OFF, ON, ...] timings: a leading idle, then each frame
+        /// followed by idle. Cell edges are rounded cumulatively so a fractional cell width stays exact over long runs;
+        /// LOW runs next to an idle merge into it.
+        /// </summary>
+        private static int[] CellsToTimings(bool[] cells, double cellUs, int idleUs, int repeats)
+        {
+            var timings = new List<int>(repeats * (cells.Length + 2) + 1) { idleUs }; // leading OFF idle
+
+            for (int r = 0; r < repeats; r++)
+            {
+                int cell = 0;
+                while (cell < cells.Length)
+                {
+                    int runEnd = cell;
+                    while (runEnd < cells.Length && cells[runEnd] == cells[cell]) runEnd++;
+                    int us = Math.Max(1, (int)Math.Round(runEnd * cellUs) - (int)Math.Round(cell * cellUs));
+                    // The alternating convention has OFF at even indices; a LOW run after an idle merges into it
+                    if (!cells[cell] && timings.Count % 2 == 1)
+                        timings[^1] += us;
+                    else
+                        timings.Add(us);
+                    cell = runEnd;
+                }
+
+                if (timings.Count % 2 == 0)
+                    timings.Add(idleUs); // last run was HIGH: close with an OFF idle
+                else
+                    timings[^1] += idleUs;
+            }
+
+            return timings.ToArray();
         }
 
         /// <summary>

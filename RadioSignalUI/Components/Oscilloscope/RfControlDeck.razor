@@ -225,7 +225,7 @@
                             </span>
                             <span class="@(radio.DsoSettings.EnableNarrowbandFirFilter ? "text-cyan-active" : "")">Filter Envelope</span>
                         </div>
-                        <div class="dso-input-box" title="FIR channel filter passband bandwidth (adjustable directly by dragging edges on spectrum)">
+                        <div class="dso-input-box" title="@ChannelBandwidthTitle">
                             <InputNumber @bind-Value="ChannelBandwidthInput" @bind-Value:after="HandleDspParamChange" min="@MinChannelBwKHz" max="@MaxChannelBwKHz" step="10" class="dso-bare-input" />
                             <span class="dso-unit-tag">kHz</span>
                         </div>
@@ -458,14 +458,15 @@
                             <span class="dso-rec-dot-mini me-1"></span>
                             <span>Record Disk</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="SaveRawCs8Async" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Saves current visible RF envelope window to raw I/Q (.cs8)">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
-                            <span>Save .cs8</span>
-                        </button>
-                        <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 py-1 flex-shrink-0" @onclick="ExportCurrentFlipperSubAsync" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Saves current visible RF envelope window to Flipper Zero .sub file">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="dso-btn-icon" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
-                            <span>Save .sub</span>
-                        </button>
+                        <!-- Save the visible window: one save icon, then the three formats -->
+                        <div class="btn-group btn-group-sm flex-shrink-0 dso-save-group" role="group" aria-label="Save the visible window">
+                            <span class="btn dso-save-group-icon" aria-hidden="true" title="Save the visible window">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                            </span>
+                            <button class="btn btn-outline-warning" @onclick="SaveSnapshotAsync" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="@SnapshotButtonTitle">Snapshot</button>
+                            <button class="btn btn-outline-warning" @onclick="SaveRawCs8Async" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Saves the visible window's raw I/Q (.cs8) across the full band, untouched, with the current offset, filter and trigger in its sidecar: it opens looking the same and can still be re-tuned.">Raw</button>
+                            <button class="btn btn-outline-info" @onclick="ExportCurrentFlipperSubAsync" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Saves current visible RF envelope window to Flipper Zero .sub file">.sub</button>
+                        </div>
 
                         <!-- Click or Drag-and-Drop Ingest Zone -->
                         <div class="dso-dropzone-wrapper" title="Click or drop a .cs8, .iq, or .sub file to import">
@@ -529,7 +530,7 @@
                                     }
                                     @if (cap.Metadata != null)
                                     {
-                                        <span class="dso-freq-tag flex-shrink-0">@cap.Metadata.CenterFrequencyMHz.ToString("F2") MHz</span>
+                                        <span class="dso-freq-tag flex-shrink-0" title="Tuned frequency">@cap.Metadata.TunedFrequencyMHz.ToString("F3") MHz</span>
                                     }
                                 </div>
                                 <div class="dso-card-meta">
@@ -593,12 +594,14 @@
                     <button class="btn btn-sm btn-danger px-2" @onclick="() => OnStartRecording.InvokeAsync()" disabled="@IsReplaying" title="Record to disk">
                         &#9679; Record
                     </button>
-                    <button class="btn btn-sm btn-outline-success py-0 px-2" @onclick="SaveRawCs8Async" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Save frozen .cs8">
-                        Save .cs8
-                    </button>
-                    <button class="btn btn-sm btn-outline-info py-0 px-2" @onclick="ExportCurrentFlipperSubAsync" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Save .sub">
-                        Save .sub
-                    </button>
+                    <div class="btn-group btn-group-sm dso-save-group" role="group" aria-label="Save the visible window">
+                        <span class="btn py-0 dso-save-group-icon" aria-hidden="true" title="Save the visible window">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M0 1.5A1.5 1.5 0 0 1 1.5 0H3v5.5A1.5 1.5 0 0 0 4.5 7h7A1.5 1.5 0 0 0 13 5.5V0h.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A1.5 1.5 0 0 1 16 2.914V14.5a1.5 1.5 0 0 1-1.5 1.5H1.5A1.5 1.5 0 0 1 0 14.5zM3 1v4.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V1z"/><path d="M4 9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+                        </span>
+                        <button class="btn btn-outline-warning py-0 px-2" @onclick="SaveSnapshotAsync" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="@SnapshotButtonTitle">Snapshot</button>
+                        <button class="btn btn-outline-warning py-0 px-2" @onclick="SaveRawCs8Async" disabled="@(radio.RawBuffer.Length == 0 || IsReplaying)" title="Save the visible window's raw full-band .cs8 with the current tuning">Raw</button>
+                        <button class="btn btn-outline-info py-0 px-2" @onclick="ExportCurrentFlipperSubAsync" disabled="@(CurrentFrame == null || CurrentFrame.Slicer.Pulses.Length == 0)" title="Save the visible window as a Flipper Zero .sub">.sub</button>
+                    </div>
                 </div>
             }
         </div>
@@ -808,6 +811,13 @@
     public EventCallback<string> OnSaveRawCs8 { get; set; }
 
     [Parameter]
+    public EventCallback<string> OnSaveSnapshot { get; set; }
+
+    private string SnapshotButtonTitle => radio.DsoSettings.EnableNarrowbandFirFilter
+        ? $"Saves exactly what you see in the visible window: the filtered channel at {radio.DsoSettings.CenterFrequencyMHz + radio.DsoSettings.FrequencyOffsetKHz / 1000.0:F3} MHz ({radio.DsoSettings.EffectiveDecimatedSampleRateKHz} kSPS), with the trigger and demodulation settings. Small; can't be re-tuned. You stay on the current capture."
+        : "Saves exactly what you see in the visible window. The narrowband filter is off, so the envelope uses every raw sample: they are all kept, with the offset and settings in the sidecar. You stay on the current capture.";
+
+    [Parameter]
     public EventCallback<string> OnExportCurrentFlipperSub { get; set; }
 
     [Parameter]
@@ -946,7 +956,12 @@
     private double MaxSimNoise => 50.0;
 
     private double MinChannelBwKHz => 10.0;
-    private double MaxChannelBwKHz => ActiveSampleRate * 1000.0;
+    // A channel already filtered to some bandwidth holds nothing wider: widening it could not bring anything back
+    private double MaxChannelBwKHz => Math.Min(ActiveSampleRate * 1000.0, radio.DsoSettings.PrefilteredBandwidthKHz ?? double.MaxValue);
+
+    private string ChannelBandwidthTitle => radio.DsoSettings.PrefilteredBandwidthKHz is double pre
+        ? $"This capture was saved already filtered to {pre:0.#} kHz, so that filter is not applied again. A narrower bandwidth filters it further; it cannot be widened past {pre:0.#} kHz (nothing outside was kept)."
+        : "FIR channel filter passband bandwidth (adjustable directly by dragging edges on spectrum)";
 
     private int MinDecimation => 1;
     private int MaxDecimation => Math.Min(500, Math.Max(1, (int)(ActiveSampleRate * 1000.0 / 10.0)));
@@ -1338,6 +1353,15 @@
                 await RecordingModeChanged.InvokeAsync(mode);
             }
         }
+    }
+
+    private async Task SaveSnapshotAsync()
+    {
+        if (OnSaveSnapshot.HasDelegate)
+        {
+            await OnSaveSnapshot.InvokeAsync(CaptureFileName);
+        }
+        await ClearCustomFileNameAsync();
     }
 
     private async Task SaveRawCs8Async()

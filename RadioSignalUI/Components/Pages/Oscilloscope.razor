@@ -59,6 +59,7 @@
                            OnStopRecording="StopRecording"
                            OnDiscardRecording="DiscardRecording"
                            OnSaveRawCs8="SaveRawCs8Capture"
+                           OnSaveSnapshot="SaveSnapshotCapture"
                            OnExportCurrentFlipperSub="ExportCurrentFlipperSub"
                            OnLoadCapture="LoadCaptureFromPathAsync"
                            OnReplayCapture="ReplayCaptureFromPathAsync"
@@ -1244,34 +1245,77 @@
             : (0.0, 0.0);
 
         bool hasRange = endMs > startMs;
+        var view = CurrentViewSettings();
         string savedPath = CaptureExportHelper.SaveRawCs8Capture(
             radio.RawBuffer,
-            radio.CenterFrequencyMHz,
-            radio.SampleRateMHz,
+            view.CenterFrequencyMHz,
+            view.SampleRateMHz,
             nameToUse,
             hasRange ? startMs : null,
-            hasRange ? endMs : null);
+            hasRange ? endMs : null,
+            viewSettings: view);
 
         if (string.IsNullOrEmpty(savedPath)) return;
 
         _captureFileName = string.Empty;
-
+        // Stay on what is being viewed (e.g. the big recording being scrubbed): saving only adds the file to the library
         RefreshSavedCapturesList();
-        _selectedCapturePath = savedPath;
-        _timelineOverview = await CaptureManager.BuildTimelineOverviewAsync(
-            savedPath,
-            bucketCount: 300,
-            fallbackCenterFreqMHz: radio.CenterFrequencyMHz,
-            fallbackSampleRateMHz: radio.SampleRateMHz);
-        _scrubTimeMs = 0.0;
 
         var fi = new FileInfo(savedPath);
         int sampleCount = (int)(fi.Length / 2);
-        double durMs = radio.SampleRateMHz > 0 ? (sampleCount / (radio.SampleRateMHz * 1000.0)) : 0.0;
-        ToastService.Show($"Saved visible raw I/Q capture ({durMs:F1} ms, {sampleCount:N0} samples) to {Path.GetFileName(savedPath)}.");
+        double durMs = view.SampleRateMHz > 0 ? (sampleCount / (view.SampleRateMHz * 1000.0)) : 0.0;
+        ToastService.Show($"Saved raw I/Q window ({durMs:F1} ms, {view.SampleRateMHz:0.##} MSPS, full band, with the current tuning) to {Path.GetFileName(savedPath)}.");
         await InvokeAsync(StateHasChanged);
-        _ = RecheckSnapFitAsync();
     }
+
+    /// <summary>Saves exactly what the scope shows for the visible window (see <see cref="CaptureSnapshot"/>).</summary>
+    private async Task SaveSnapshotCapture(string? customName = null)
+    {
+        if (radio.RawBuffer.Length == 0) return;
+
+        string nameToUse = !string.IsNullOrWhiteSpace(customName) ? customName : _captureFileName;
+        (double startMs, double endMs) = _envelopeSectionRef != null
+            ? await _envelopeSectionRef.GetVisibleTimeRangeMsAsync()
+            : (0.0, 0.0);
+        bool hasRange = endMs > startMs;
+
+        var view = CurrentViewSettings();
+        CaptureSnapshotSource? source = null;
+        if (!_isStreaming && _timelineOverview != null)
+        {
+            source = new CaptureSnapshotSource
+            {
+                SourceFileName = _timelineOverview.FileName,
+                SourceStartMs = Math.Round((_currentFrame?.CaptureOffsetMs ?? 0.0) + (hasRange ? startMs : 0.0), 3)
+            };
+        }
+
+        CaptureSnapshotResult? saved;
+        try
+        {
+            byte[] raw = radio.RawBuffer;
+            saved = await Task.Run(() => CaptureSnapshot.Save(
+                raw, view, hasRange ? startMs : null, hasRange ? endMs : null, nameToUse, source));
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Snapshot failed: {ex.Message}");
+            return;
+        }
+        if (saved == null) return;
+
+        _captureFileName = string.Empty;
+        RefreshSavedCapturesList(); // stay on the capture being viewed
+
+        string what = saved.IsChannelized
+            ? $"filtered channel, {saved.SampleRateMHz * 1000.0:0.##} kSPS"
+            : $"wideband, {saved.SampleRateMHz:0.##} MSPS (the narrowband filter is off, so every raw sample is kept)";
+        ToastService.Show($"Saved snapshot at {saved.TunedFrequencyMHz:F3} MHz ({saved.DurationMs:F1} ms, {what}) to {Path.GetFileName(saved.FilePath)}.", 8000);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>The settings the shown frame was processed with: its own when it carries them (live, hopper follow), else the scope's.</summary>
+    private DsoSettings CurrentViewSettings() => (_currentFrame?.Settings ?? radio.DsoSettings).Clone();
 
     private async Task ExportCurrentFlipperSub(string? customName = null)
     {

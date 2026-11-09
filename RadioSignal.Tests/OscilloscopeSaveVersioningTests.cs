@@ -86,6 +86,20 @@ public class OscilloscopeSaveVersioningTests : IDisposable
     }
 
     [Fact]
+    public void Snapshot_ExistingName_SavesNextVersionAndKeepsOriginal()
+    {
+        var raw = new byte[4000];
+        Array.Fill(raw, (byte)3);
+        var view = new DsoSettings { CenterFrequencyMHz = 433.92, SampleRateMHz = 2.0 };
+
+        string first = SaveCs8("garage", 1);
+        var snap = RadioSignal.Capture.CaptureSnapshot.Save(raw, view, null, null, "garage", directory: _testDir)!;
+
+        Assert.Equal("garage_v2.cs8", Path.GetFileName(snap.FilePath));
+        Assert.Equal(1, File.ReadAllBytes(first)[0]);
+    }
+
+    [Fact]
     public void UniqueCaptureName_DifferentExtensionDoesNotCollide()
     {
         SaveCs8("remote", 1);
