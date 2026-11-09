@@ -14,7 +14,8 @@
 .dso-brand {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.6rem;
+    min-width: 0;
 }
 
 .dso-brand h4 {
@@ -29,7 +30,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 1rem;
+    column-gap: 0.85rem;
+    row-gap: 0.2rem;
     font-size: 0.82rem;
     color: #94a3b8;
 }
@@ -48,6 +50,32 @@
         flex-wrap: wrap;
         gap: 0.45rem;
     }
+
+    .dso-brand h4 {
+        font-size: 1rem;
+    }
+
+    /* Phones: telemetry stays one swipeable line instead of stacking five rows under the bar */
+    .dso-telemetry-strip {
+        width: 100%;
+        /* Without this the one-line strip's full length becomes the page's minimum width */
+        contain: inline-size;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        font-size: 0.76rem;
+        column-gap: 0.75rem;
+    }
+
+    .dso-telemetry-strip::-webkit-scrollbar {
+        display: none;
+    }
+}
+
+@media (max-width: 480px) {
+    .dso-brand-tools-label {
+        display: none;
+    }
 }
 
 /* Fixed-width live readouts: numbers change many times a second, so each value keeps a constant box
@@ -61,24 +89,4 @@
     min-width: var(--w, auto);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-}
-
-.dso-badge-source {
-    gap: 0.4rem;
-    white-space: nowrap;
-}
-
-.dso-badge-source-label {
-    display: inline-block;
-    max-width: 22ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.dso-badge-source-count {
-    display: inline-block;
-    min-width: 7ch;
-    font-family: 'Cascadia Mono', 'Consolas', monospace;
-    font-variant-numeric: tabular-nums;
-    opacity: 0.85;
 }

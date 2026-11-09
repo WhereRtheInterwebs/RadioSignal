@@ -3815,6 +3815,10 @@
 
         initHorizontalSplitter: function (splitterEl, options, dotNetHelper) {
             if (!splitterEl) return;
+            // Overlapping renders can initialize the same element twice; two live copies would each act on every drag
+            if (splitterEl.__dsoHorizontalSplitter) {
+                splitterEl.__dsoHorizontalSplitter.dispose();
+            }
             const opt = Object.assign({
                 cssVarName: '--dso-spectrum-height',
                 defaultHeight: 240,
@@ -3859,9 +3863,71 @@
                 return clamped;
             }
 
+            // Optional opt.whenScrolling = { cssVarName, measureSelector, minHeight, maxHeight }: while the page scrolls
+            // (no snap-fit), a bottom panel can't follow the pointer, so the drag resizes the element ABOVE the splitter
+            // instead (like the spectrum splitter). Unset variable = that element's own default height.
+            let scrollingDrag = false;
+            const isPageScrolling = () => !!opt.whenScrolling && !document.querySelector('.dso-workbench.dso-snap-fit');
+
+            function getScrollingStartHeight() {
+                const w = opt.whenScrolling;
+                const parsed = parseInt(getComputedStyle(document.documentElement).getPropertyValue(w.cssVarName).trim(), 10);
+                if (!isNaN(parsed)) return parsed;
+                const el = w.measureSelector ? document.querySelector(w.measureSelector) : null;
+                return el ? Math.round(el.getBoundingClientRect().height) : (w.minHeight || 150);
+            }
+
+            function setScrollingHeight(h) {
+                const w = opt.whenScrolling;
+                const clamped = Math.max(w.minHeight || 150, Math.min(w.maxHeight || 900, Math.round(h)));
+                document.documentElement.style.setProperty(w.cssVarName, `${clamped}px`);
+                return clamped;
+            }
+
+            // Shrinking a pane while scrolled to the bottom of the page would make the browser scroll up to stay in
+            // range, sliding everything down so the splitter never follows the pointer. A spacer after the page keeps
+            // its height from dropping during the drag; it is removed once it is scrolled out of view (no jump).
+            let dragStartDocH = 0;
+            function getPageSpacer() {
+                let s = document.getElementById('dso-splitter-page-spacer');
+                if (!s) {
+                    s = document.createElement('div');
+                    s.id = 'dso-splitter-page-spacer';
+                    s.setAttribute('aria-hidden', 'true');
+                    s.style.height = '0px';
+                    document.body.appendChild(s);
+                }
+                return s;
+            }
+            function holdPageHeight() {
+                const s = getPageSpacer();
+                const spacerH = s.offsetHeight;
+                const contentH = document.documentElement.scrollHeight - spacerH;
+                s.style.height = `${Math.max(0, dragStartDocH - contentH)}px`;
+            }
+            function releaseSpacerWhenHidden() {
+                const s = document.getElementById('dso-splitter-page-spacer');
+                if (!s) return;
+                const check = () => {
+                    const contentBottom = document.documentElement.scrollHeight - s.offsetHeight;
+                    if (s.offsetHeight === 0 || window.scrollY + window.innerHeight <= contentBottom) {
+                        s.style.height = '0px';
+                        window.removeEventListener('scroll', check);
+                    }
+                };
+                window.addEventListener('scroll', check, { passive: true });
+                check();
+            }
+
             const onPointerMove = (e) => {
                 if (!isDragging) return;
                 const deltaY = e.clientY - startY;
+                if (scrollingDrag) {
+                    // The spacer was sized for the largest shrink at pointerdown and is trimmed on release; trimming
+                    // here would measure the page mid-update and let the browser clamp the scroll position
+                    setScrollingHeight(startHeight + deltaY);
+                    return;
+                }
                 const targetH = opt.isBottomTarget ? (startHeight - deltaY) : (startHeight + deltaY);
                 setHeight(targetH);
             };
@@ -3871,8 +3937,14 @@
                 isDragging = false;
                 window.removeEventListener('pointermove', onPointerMove);
                 window.removeEventListener('pointerup', onPointerUp);
+                window.removeEventListener('pointercancel', onPointerUp);
                 document.body.style.removeProperty('user-select');
                 document.body.style.removeProperty('cursor');
+                document.documentElement.style.removeProperty('overflow-anchor');
+                if (scrollingDrag) {
+                    holdPageHeight();
+                    releaseSpacerWhenHidden();
+                }
                 window.dispatchEvent(new Event('resize'));
             };
 
@@ -3880,15 +3952,32 @@
                 if (e.button !== 0) return;
                 isDragging = true;
                 startY = e.clientY;
-                startHeight = getCurrentHeight();
+                scrollingDrag = isPageScrolling();
+                startHeight = scrollingDrag ? getScrollingStartHeight() : getCurrentHeight();
+                if (scrollingDrag) {
+                    dragStartDocH = document.documentElement.scrollHeight;
+                    // Pre-size the spacer for the largest possible shrink, so no move can make the browser clamp the
+                    // scroll position; it is trimmed to the exact amount on release
+                    const s = getPageSpacer();
+                    const maxShrink = Math.max(0, startHeight - (opt.whenScrolling.minHeight || 150));
+                    s.style.height = `${s.offsetHeight + maxShrink}px`;
+                }
+                // Scroll anchoring would scroll the page by however much the pane above grows, pinning the splitter
+                // on screen while the pointer moves away; turn it off for the drag
+                document.documentElement.style.overflowAnchor = 'none';
                 document.body.style.userSelect = 'none';
                 document.body.style.cursor = 'row-resize';
                 window.addEventListener('pointermove', onPointerMove);
                 window.addEventListener('pointerup', onPointerUp);
+                window.addEventListener('pointercancel', onPointerUp);
             };
 
             const onDblClick = () => {
-                setHeight(opt.defaultHeight);
+                if (isPageScrolling()) {
+                    document.documentElement.style.removeProperty(opt.whenScrolling.cssVarName);
+                } else {
+                    setHeight(opt.defaultHeight);
+                }
                 window.dispatchEvent(new Event('resize'));
             };
 
@@ -3903,14 +3992,21 @@
                     opt.defaultHeight = h;
                 },
                 dispose: function () {
-                    delete activeHorizontalSplitters[opt.cssVarName];
+                    if (activeHorizontalSplitters[opt.cssVarName] === instance) {
+                        delete activeHorizontalSplitters[opt.cssVarName];
+                    }
+                    if (splitterEl.__dsoHorizontalSplitter === instance) {
+                        delete splitterEl.__dsoHorizontalSplitter;
+                    }
                     splitterEl.removeEventListener('pointerdown', onPointerDown);
                     splitterEl.removeEventListener('dblclick', onDblClick);
                     window.removeEventListener('pointermove', onPointerMove);
                     window.removeEventListener('pointerup', onPointerUp);
+                    window.removeEventListener('pointercancel', onPointerUp);
                 }
             };
 
+            splitterEl.__dsoHorizontalSplitter = instance;
             activeHorizontalSplitters[opt.cssVarName] = instance;
             return instance;
         },
@@ -4467,6 +4563,26 @@
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
+        },
+
+        // Reports whether the viewport is at least minWidthPx wide (now, and whenever that changes)
+        // through dotNetHelper.OnWideLayoutChanged(bool)
+        watchMinWidth: function (minWidthPx, dotNetHelper) {
+            if (!window.matchMedia || !dotNetHelper) return null;
+            const mq = window.matchMedia(`(min-width: ${minWidthPx}px)`);
+            const notify = () => {
+                try {
+                    const p = dotNetHelper.invokeMethodAsync('OnWideLayoutChanged', mq.matches);
+                    if (p && p.catch) p.catch(() => {});
+                } catch { }
+            };
+            mq.addEventListener('change', notify);
+            notify();
+            return {
+                dispose: function () {
+                    mq.removeEventListener('change', notify);
+                }
+            };
         },
 
         getStorageItem: function (key) {

@@ -168,7 +168,7 @@
     <!-- Main Chart Row: Chart on Left, Vertical Zoom Scrubber on Right -->
     <div class="dso-chart-main-row">
         <div class="dso-chart-wrapper @(IsBoxZoomActive ? "dso-box-zoom-active" : "")">
-            <canvas class="dso-canvas-chart @(IsBoxZoomActive ? "dso-box-zoom-active" : "")" style="@(FillParent ? "height: 100%; min-height: 150px;" : $"height: {HeightPx}px;")"></canvas>
+            <canvas class="dso-canvas-chart @(IsBoxZoomActive ? "dso-box-zoom-active" : "")" style="@(FillParent ? "height: 100%; min-height: 150px;" : string.IsNullOrEmpty(HeightCssVar) ? $"height: {HeightPx}px;" : $"height: var({HeightCssVar}, {HeightPx}px);")"></canvas>
 
             <!-- Box Zoom Rubberband Marquee Overlay -->
             <div class="dso-box-zoom-overlay @(IsBoxZoomActive ? "dso-active" : "")">
@@ -463,6 +463,13 @@
 
     [Parameter]
     public bool FillParent { get; set; } = false;
+
+    /// <summary>
+    /// Optional CSS custom property (e.g. "--dso-envelope-chart-height") that overrides HeightPx when set,
+    /// so a splitter can resize the chart. Ignored when FillParent is true.
+    /// </summary>
+    [Parameter]
+    public string? HeightCssVar { get; set; }
 
     [Parameter]
     public bool Smooth { get; set; } = false;

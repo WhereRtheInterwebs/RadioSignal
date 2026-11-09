@@ -351,26 +351,20 @@
 
 
 @media (max-width: 768px) {
-    .dso-spectrum-section:not(.dso-section-collapsed) {
-        margin-bottom: 0.4rem;
-    }
-
     .dso-spectrum-split {
         flex-direction: column !important;
         height: auto !important;
     }
 
+    /* Charts are stacked, so the side-by-side splitter has nothing to do */
     .dso-splitter-v {
         display: none !important;
     }
 
-    .dso-splitter-h {
-        display: none !important;
-    }
-
+    /* Stacked: each chart takes the splitter-controlled height, so the height splitter keeps working */
     .dso-spectrum-left,
     .dso-spectrum-right {
-        flex: 1 1 220px !important;
+        flex: 0 0 var(--dso-spectrum-chart-height, 240px) !important;
         width: 100% !important;
     }
 }

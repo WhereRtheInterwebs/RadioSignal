@@ -45,8 +45,15 @@
 
 .dso-pane-header-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.35rem;
+    min-width: 0;
+}
+
+/* Wrap whole controls onto a new line rather than breaking "15 ms" / "Full (82 ms)" mid-label */
+.dso-pane-header-actions > * {
+    white-space: nowrap;
 }
 
 /* Header Micro-Badges for ON/OFF Toggles */

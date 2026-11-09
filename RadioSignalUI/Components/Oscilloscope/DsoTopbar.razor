@@ -10,7 +10,7 @@
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16">
                 <path d="M8.707 1.5a1 1 0 0 0-1.414 0L.646 8.146a.5.5 0 0 0 .708.708L2 8.207V13.5A1.5 1.5 0 0 0 3.5 15h9a1.5 1.5 0 0 0 1.5-1.5V8.207l.646.647a.5.5 0 0 0 .708-.708L13 5.793V2.5a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1.293zM13 7.207V13.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V7.207l5-5z"/>
             </svg>
-            <span>Tools</span>
+            <span class="dso-brand-tools-label">Tools</span>
         </a>
         <span class="d-inline-flex align-items-center justify-content-center" style="width: 28px; height: 28px; border-radius: 6px; background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35);">
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -37,13 +37,6 @@
         {
             <span class="dso-badge dso-badge-replay">
                 ▶ REPLAYING
-            </span>
-        }
-        @if (CurrentFrame != null)
-        {
-            <span class="dso-badge dso-badge-trig dso-badge-source" title="@CurrentFrame.SourceLabel (#@FrameCounter)">
-                <span class="dso-badge-source-label">@CurrentFrame.SourceLabel</span>
-                <span class="dso-badge-source-count">#@FrameCounter</span>
             </span>
         }
     </div>
@@ -80,9 +73,6 @@
 @code {
     [Parameter]
     public DsoFrameResult? CurrentFrame { get; set; }
-
-    [Parameter]
-    public int FrameCounter { get; set; }
 
     [Parameter]
     public bool IsReplaying { get; set; }
