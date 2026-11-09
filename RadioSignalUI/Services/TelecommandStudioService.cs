@@ -297,21 +297,33 @@ public class TelecommandStudioService
         return missingButtonsCount;
     }
 
-    public void NotifyFileRenamed(string oldPath, string newPath)
+    /// <summary>
+    /// A capture was renamed from the studio's signal library. Like Capture Vault, every saved remote that
+    /// refers to it is rewritten on disk, and the open remote is updated in memory the same way. When the open
+    /// remote had no unsaved changes it stays clean, since its saved file was rewritten to match.
+    /// Returns how many saved remote files were updated.
+    /// </summary>
+    public int NotifyFileRenamed(string oldPath, string newPath)
     {
-        foreach (var btn in GetAllButtons())
+        bool wasClean = !HasUnsavedChanges;
+
+        int updatedRemotes = 0;
+        try
         {
-            foreach (var act in btn.Actions)
-            {
-                if (string.Equals(act.SourceFilePath, oldPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    act.SourceFilePath = newPath;
-                    act.Label = Path.GetFileName(newPath);
-                }
-            }
+            updatedRemotes = CaptureReferenceService.UpdateReferencesOnRename(oldPath, newPath);
         }
+        catch (Exception ex)
+        {
+            ShowToast($"Renamed to {Path.GetFileName(newPath)}, but remotes couldn't be updated: {ex.Message}");
+        }
+
+        CaptureReferenceService.RetargetReferences(ActiveRemote, oldPath, newPath);
+        if (wasClean)
+            _lastSavedSnapshot = ExportRemoteToJson(ActiveRemote);
+
         ValidateRemoteCaptureFiles(ActiveRemote);
         OnActiveRemoteChanged?.Invoke();
+        return updatedRemotes;
     }
 
     public DragTransferPayload? ActiveDragPayload

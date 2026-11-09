@@ -274,9 +274,11 @@
             return;
         }
 
-        StudioService.NotifyFileRenamed(path, newPath);
+        int updatedRemotes = StudioService.NotifyFileRenamed(path, newPath);
         await StudioService.LoadAvailableSignalsAsync();
-        ToastService.Show($"Renamed to {Path.GetFileName(newPath)}");
+        ToastService.Show(updatedRemotes > 0
+            ? $"Renamed to {Path.GetFileName(newPath)} and updated {updatedRemotes} remote(s)."
+            : $"Renamed to {Path.GetFileName(newPath)}.");
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

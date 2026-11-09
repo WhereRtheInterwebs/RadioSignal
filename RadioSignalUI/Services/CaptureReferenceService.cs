@@ -77,24 +77,35 @@ public static class CaptureReferenceService
             if (remote == null)
                 continue;
 
-            bool changed = false;
-            foreach (var action in AllButtons(remote).SelectMany(b => b.Actions))
-            {
-                if (!RefersTo(action.SourceFilePath, oldPath))
-                    continue;
-                action.SourceFilePath = IsBareFileName(action.SourceFilePath!)
-                    ? Path.GetFileName(newPath)
-                    : ReplaceFileName(action.SourceFilePath!, Path.GetFileName(newPath));
-                changed = true;
-            }
-
-            if (changed)
+            if (RetargetReferences(remote, oldPath, newPath) > 0)
             {
                 RemoteFileManager.SaveRemote(remote, info.FilePath);
                 updatedRemotes++;
             }
         }
         return updatedRemotes;
+    }
+
+    /// <summary>
+    /// Points the actions in one remote (in memory) that refer to oldPath at newPath, keeping the form each reference
+    /// was stored in, and relabels them with the new file name. Returns how many actions changed.
+    /// </summary>
+    public static int RetargetReferences(VirtualRemote remote, string oldPath, string newPath)
+    {
+        int changed = 0;
+        string newFileName = Path.GetFileName(newPath);
+        foreach (var action in AllButtons(remote).SelectMany(b => b.Actions))
+        {
+            if (!RefersTo(action.SourceFilePath, oldPath))
+                continue;
+            action.SourceFilePath = IsBareFileName(action.SourceFilePath!)
+                ? newFileName
+                : ReplaceFileName(action.SourceFilePath!, newFileName);
+            if (string.Equals(action.Label, Path.GetFileName(oldPath), StringComparison.OrdinalIgnoreCase))
+                action.Label = newFileName;
+            changed++;
+        }
+        return changed;
     }
 
     private static IEnumerable<VirtualRemoteButton> AllButtons(VirtualRemote remote) =>
