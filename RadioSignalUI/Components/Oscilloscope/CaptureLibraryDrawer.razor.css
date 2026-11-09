@@ -172,15 +172,17 @@
 }
 
 .badge-cs8 {
-    background: rgba(30, 58, 138, 0.6);
-    color: #93c5fd;
-    border: 1px solid #1d4ed8;
+    /* Same as the Packet Analyzer library (.pa-fmt-cs8) */
+    background: rgba(245, 158, 11, 0.25);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.4);
 }
 
 .badge-sub {
-    background: rgba(88, 28, 135, 0.6);
-    color: #d8b4fe;
-    border: 1px solid #7e22ce;
+    /* Same as the Packet Analyzer library (.pa-fmt-sub) */
+    background: rgba(16, 185, 129, 0.25);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.4);
 }
 
 .dso-freq-tag {

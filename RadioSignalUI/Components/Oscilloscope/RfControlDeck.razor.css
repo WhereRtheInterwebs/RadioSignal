@@ -655,6 +655,26 @@
     width: 100%;
 }
 
+/* Save group: the leading icon labels the group, it is not a button of its own */
+.dso-save-group .btn {
+    padding-left: 0.45rem;
+    padding-right: 0.45rem;
+    white-space: nowrap;
+}
+
+.dso-save-group-icon {
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    padding-left: 0.4rem;
+    padding-right: 0.4rem;
+    color: #94a3b8;
+    background: rgba(100, 116, 139, 0.18);
+    border: 1px solid rgba(100, 116, 139, 0.45);
+}
+
+/* .cs8 / .sub buttons use btn-outline-warning / btn-outline-info, like the Captured Packets save buttons */
+
 .dso-panel-divider {
     border-color: #293548;
     margin: 0.45rem 0;
@@ -740,15 +760,17 @@
 }
 
 .badge-cs8 {
-    background: rgba(30, 58, 138, 0.6);
-    color: #93c5fd;
-    border: 1px solid #1d4ed8;
+    /* Same as the Packet Analyzer library (.pa-fmt-cs8) */
+    background: rgba(245, 158, 11, 0.25);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.4);
 }
 
 .badge-sub {
-    background: rgba(88, 28, 135, 0.6);
-    color: #d8b4fe;
-    border: 1px solid #7e22ce;
+    /* Same as the Packet Analyzer library (.pa-fmt-sub) */
+    background: rgba(16, 185, 129, 0.25);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.4);
 }
 
 .dso-freq-tag {

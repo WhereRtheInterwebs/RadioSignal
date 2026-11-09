@@ -34,6 +34,29 @@ namespace RadioSignal.Dsp
 
         public double FrequencyOffsetKHz { get; set; } = 0.0;
 
+        /// <summary>
+        /// Subtract the median I/Q (the HackRF's ADC DC offset) before processing. On for anything straight off the
+        /// radio. Off for a capture saved as what the scope showed (a channel snapshot): its DC offset was already
+        /// removed, and its signal sits near 0 Hz, where the median would eat the carrier. A property of the file
+        /// being viewed, set from its sidecar; live frames always use true.
+        /// </summary>
+        public bool RemoveDcOffset { get; set; } = true;
+
+        /// <summary>
+        /// Set when the samples are a channel that was already filtered to this bandwidth (a snapshot or filtered channel
+        /// recording, centred, at its decimated rate). While the bandwidth is at least this wide, with no offset or
+        /// decimation, the FIR passes the samples through untouched rather than filtering them a second time; a narrower
+        /// bandwidth filters further as usual. A property of the file being viewed, set from its sidecar; null live.
+        /// </summary>
+        public double? PrefilteredBandwidthKHz { get; set; }
+
+        /// <summary>True when the channel filter would only repeat filtering the samples already had (see <see cref="PrefilteredBandwidthKHz"/>).</summary>
+        public bool ChannelAlreadyFiltered =>
+            PrefilteredBandwidthKHz is double pre &&
+            ChannelBandwidthKHz >= pre - 1e-6 &&
+            Math.Abs(FrequencyOffsetKHz) < 1e-3 &&
+            DecimationFactor <= 1;
+
         private int _decimationFactor = 16;
         public int DecimationFactor
         {
@@ -248,7 +271,7 @@ namespace RadioSignal.Dsp
             try
             {
                 // 1. Convert raw HackRF sbyte I/Q to ComplexF and remove quiescent ADC DC offset (median)
-                int actualSamples = ComplexF.ConvertFromHackRfBytes(rawIqBytes, rawComplex.AsSpan(0, sampleCount), removeDc: true);
+                int actualSamples = ComplexF.ConvertFromHackRfBytes(rawIqBytes, rawComplex.AsSpan(0, sampleCount), removeDc: settings.RemoveDcOffset);
                 var rawSpan = rawComplex.AsSpan(0, actualSamples);
 
                 // 2. Compute Wideband FFT Spectrum across the capture buffer
@@ -261,7 +284,8 @@ namespace RadioSignal.Dsp
                     usePeakHold: false);
 
                 double inputRateHz = settings.SampleRateMHz * 1_000_000.0;
-                double bwHz = settings.ChannelBandwidthKHz * 1_000.0;
+                // Already filtered to this bandwidth: a full-span bandwidth makes the FIR a straight copy
+                double bwHz = settings.ChannelAlreadyFiltered ? inputRateHz : settings.ChannelBandwidthKHz * 1_000.0;
                 double offsetHz = settings.FrequencyOffsetKHz * 1_000.0;
 
                 // 3. Run Polyphase Frequency-Translating FIR Filter for Channel Spectrum (and envelope if Narrowband Filter enabled)

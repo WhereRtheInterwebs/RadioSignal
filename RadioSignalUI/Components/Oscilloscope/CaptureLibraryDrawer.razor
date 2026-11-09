@@ -58,7 +58,7 @@
                         <span class="dso-card-title dso-drawer-card-title" title="@cap.FileName">@cap.FileName</span>
                         @if (cap.Metadata != null)
                         {
-                            <span class="dso-freq-tag ms-auto flex-shrink-0">@cap.Metadata.CenterFrequencyMHz.ToString("F2") MHz</span>
+                            <span class="dso-freq-tag ms-auto flex-shrink-0" title="Tuned frequency">@cap.Metadata.TunedFrequencyMHz.ToString("F3") MHz</span>
                         }
                     </div>
                     <div class="dso-card-body-row">
@@ -210,7 +210,7 @@
                     c.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                     (c.Metadata != null && (
                         c.Metadata.Description.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                        c.Metadata.CenterFrequencyMHz.ToString(CultureInfo.InvariantCulture).Contains(query, StringComparison.OrdinalIgnoreCase)
+                        c.Metadata.TunedFrequencyMHz.ToString(CultureInfo.InvariantCulture).Contains(query, StringComparison.OrdinalIgnoreCase)
                     ))
                 );
             }

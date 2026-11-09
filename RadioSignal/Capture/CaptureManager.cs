@@ -63,6 +63,16 @@ namespace RadioSignal.Capture
         public DateTime CapturedAtUtc { get; set; } = DateTime.UtcNow;
         public string Description { get; set; } = string.Empty;
         public TcGeneratorMetadata? GeneratorOptions { get; set; }
+
+        /// <summary>Scope settings to open this capture with. Null (older sidecars, plain recordings): open with defaults.</summary>
+        public CaptureDsoSettings? Tuning { get; set; }
+
+        /// <summary>Set on snapshots: what they were cut from.</summary>
+        public CaptureSnapshotSource? Source { get; set; }
+
+        /// <summary>The frequency the capture is tuned to: the centre plus the saved channel offset.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public double TunedFrequencyMHz => CenterFrequencyMHz + (Tuning?.FrequencyOffsetKHz ?? 0.0) / 1000.0;
     }
 
     public sealed class FlipperSubData
@@ -143,6 +153,22 @@ namespace RadioSignal.Capture
             }
         }
 
+        /// <summary>
+        /// The file name to save under for a user-given name: any folder dropped, and a capture extension (.cs8, .iq, .sub,
+        /// .json) removed. Other dots are part of the name: "garage_315.5" or "snapshot_316.000MHz" stay whole.
+        /// </summary>
+        internal static string StripCaptureExtension(string name)
+        {
+            string fileName = Path.GetFileName(name.Trim());
+            string ext = Path.GetExtension(fileName);
+            return ext.Equals(".cs8", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".iq", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".sub", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".json", StringComparison.OrdinalIgnoreCase)
+                ? fileName[..^ext.Length]
+                : fileName;
+        }
+
         public static string GenerateCaptureFilePath(
             double centerFrequencyMHz,
             double sampleRateMHz,
@@ -155,7 +181,7 @@ namespace RadioSignal.Capture
 
             string safeName = string.IsNullOrWhiteSpace(customName)
                 ? $"capture_{centerFrequencyMHz:F2}MHz_{sampleRateMHz:F1}MSPS_{DateTime.Now:yyyyMMdd_HHmmss}"
-                : Path.GetFileNameWithoutExtension(customName) + $"_{DateTime.Now:yyyyMMdd_HHmmss}";
+                : StripCaptureExtension(customName) + $"_{DateTime.Now:yyyyMMdd_HHmmss}";
 
             foreach (char c in Path.GetInvalidFileNameChars())
                 safeName = safeName.Replace(c, '_');
@@ -404,7 +430,9 @@ namespace RadioSignal.Capture
                 SampleRateMHz = sampleRateMHz,
                 SampleCount = (int)Math.Min(int.MaxValue, byteCount / 2),
                 CapturedAtUtc = DateTime.UtcNow,
-                Description = $"Cropped {startTimeMs:F1}ms..{endTimeMs:F1}ms from {Path.GetFileName(sourceFilePath)}"
+                Description = $"Cropped {startTimeMs:F1}ms..{endTimeMs:F1}ms from {Path.GetFileName(sourceFilePath)}",
+                Tuning = meta?.Tuning,
+                Source = meta?.Source
             };
 
             File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, new JsonSerializerOptions { WriteIndented = true }));
@@ -495,7 +523,9 @@ namespace RadioSignal.Capture
                 SampleRateMHz = sampleRateMHz,
                 SampleCount = (int)Math.Min(int.MaxValue, totalRemainingBytes / 2),
                 CapturedAtUtc = DateTime.UtcNow,
-                Description = $"Cut {deleteStartMs:F1}ms..{deleteEndMs:F1}ms from {Path.GetFileName(sourceFilePath)}"
+                Description = $"Cut {deleteStartMs:F1}ms..{deleteEndMs:F1}ms from {Path.GetFileName(sourceFilePath)}",
+                Tuning = meta?.Tuning,
+                Source = meta?.Source
             };
 
             File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, new JsonSerializerOptions { WriteIndented = true }));
@@ -627,14 +657,18 @@ namespace RadioSignal.Capture
             double centerFrequencyMHz,
             double sampleRateMHz,
             string? customName = null,
-            string? directory = null)
+            string? directory = null,
+            CaptureDsoSettings? tuning = null,
+            CaptureSnapshotSource? source = null,
+            string? description = null)
         {
             string targetDir = directory ?? DefaultCaptureDirectory;
             Directory.CreateDirectory(targetDir);
 
+            double tunedMHz = centerFrequencyMHz + (tuning?.FrequencyOffsetKHz ?? 0.0) / 1000.0;
             string safeName = string.IsNullOrWhiteSpace(customName)
-                ? $"capture_{centerFrequencyMHz:F2}MHz_{sampleRateMHz:F1}MSPS_{DateTime.Now:yyyyMMdd_HHmmss}"
-                : Path.GetFileNameWithoutExtension(customName);
+                ? $"capture_{tunedMHz:F2}MHz_{sampleRateMHz:F1}MSPS_{DateTime.Now:yyyyMMdd_HHmmss}"
+                : StripCaptureExtension(customName);
 
             foreach (char c in Path.GetInvalidFileNameChars())
                 safeName = safeName.Replace(c, '_');
@@ -654,7 +688,9 @@ namespace RadioSignal.Capture
                 SampleRateMHz = sampleRateMHz,
                 SampleCount = rawIqBytes.Length / 2,
                 CapturedAtUtc = DateTime.UtcNow,
-                Description = $"{centerFrequencyMHz:F3} MHz @ {sampleRateMHz:F2} MSPS"
+                Description = description ?? $"{centerFrequencyMHz:F3} MHz @ {sampleRateMHz:F2} MSPS",
+                Tuning = tuning,
+                Source = source
             };
 
             File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
@@ -1212,7 +1248,7 @@ namespace RadioSignal.Capture
 
             string safeName = string.IsNullOrWhiteSpace(customName)
                 ? $"flipper_{frequencyMHz:F2}MHz_{DateTime.Now:yyyyMMdd_HHmmss}"
-                : Path.GetFileNameWithoutExtension(customName);
+                : StripCaptureExtension(customName);
 
             foreach (char c in Path.GetInvalidFileNameChars())
                 safeName = safeName.Replace(c, '_');

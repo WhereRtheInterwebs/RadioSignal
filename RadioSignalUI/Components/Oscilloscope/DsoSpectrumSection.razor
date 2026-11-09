@@ -1276,7 +1276,7 @@
         double maxNyquistKHz = (activeSampRate * 1000.0) / 2.0;
         double minNyquistKHz = -maxNyquistKHz;
         double minChannelBwKHz = 10.0;
-        double maxChannelBwKHz = activeSampRate * 1000.0;
+        double maxChannelBwKHz = Math.Min(activeSampRate * 1000.0, radio.DsoSettings.PrefilteredBandwidthKHz ?? double.MaxValue);
 
         radio.DsoSettings.FrequencyOffsetKHz = Math.Clamp(band.OffsetKHz, minNyquistKHz, maxNyquistKHz);
         radio.DsoSettings.ChannelBandwidthKHz = Math.Clamp(band.BandwidthKHz, minChannelBwKHz, maxChannelBwKHz);
