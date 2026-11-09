@@ -39,6 +39,32 @@ public static class CaptureReferenceService
     }
 
     /// <summary>
+    /// Reads every saved remote once and maps each referenced capture file name (case-insensitive) to the names of
+    /// the remotes that use it, sorted. Used to flag captures in a list without rescanning remotes per file.
+    /// </summary>
+    public static Dictionary<string, List<string>> MapRemotesByCaptureFileName(string? remoteDirectory = null)
+    {
+        var map = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var info in RemoteFileManager.ListSavedRemotes(remoteDirectory))
+        {
+            var remote = RemoteFileManager.LoadRemote(info.FilePath);
+            if (remote == null)
+                continue;
+
+            foreach (var action in AllButtons(remote).SelectMany(b => b.Actions))
+            {
+                if (string.IsNullOrWhiteSpace(action.SourceFilePath))
+                    continue;
+                string name = Path.GetFileName(action.SourceFilePath.Trim().Replace('/', Path.DirectorySeparatorChar));
+                if (!map.TryGetValue(name, out var remotes))
+                    map[name] = remotes = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+                remotes.Add(info.Name);
+            }
+        }
+        return map.ToDictionary(kv => kv.Key, kv => kv.Value.ToList(), StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Points every saved remote reference to oldPath at newPath, keeping the form it was stored in (a bare file name
     /// stays a bare file name, a full path stays a full path). Returns how many remote files were rewritten.
     /// </summary>

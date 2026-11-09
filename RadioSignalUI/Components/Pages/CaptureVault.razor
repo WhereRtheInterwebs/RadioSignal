@@ -95,12 +95,14 @@
                             <th class="cv-col-date" @onclick="() => SortBy(SortColumn.Modified)">Modified@(SortIndicator(SortColumn.Modified))</th>
                             <th class="cv-col-flag" title="Sidecar metadata file"><i class="bi bi-filetype-json"></i></th>
                             <th class="cv-col-flag" title="Overwrite backups"><i class="bi bi-clock-history"></i></th>
+                            <th class="cv-col-flag" title="Used by a Telecommand remote"><span class="cv-remote-icon"></span></th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach (var row in rows)
                         {
-                            <tr class="@(IsSelected(row) ? "selected" : "")" @onclick="() => Select(row)">
+                            <tr class="@(IsSelected(row) ? "selected" : "")" @onclick="() => Select(row)"
+                                @oncontextmenu="e => OpenContextMenu(row, e)" @oncontextmenu:preventDefault="true">
                                 <td class="cv-col-type"><span class="cv-badge @TypeBadgeClass(row)">@row.Extension</span></td>
                                 <td class="cv-col-mod">
                                     @if (row.IsFsk is bool fsk)
@@ -131,6 +133,12 @@
                                     @if (row.BackupLabel != null)
                                     {
                                         <i class="bi bi-clock-history cv-flag-backup"></i>
+                                    }
+                                </td>
+                                <td class="cv-col-flag" title="@(row.UsedByRemotes.Count > 0 ? $"Used by {string.Join(", ", row.UsedByRemotes)}" : "Not used by any remote")">
+                                    @if (row.UsedByRemotes.Count > 0)
+                                    {
+                                        <span class="cv-remote-icon cv-flag-remote"></span>
                                     }
                                 </td>
                             </tr>
@@ -328,11 +336,11 @@
                         {
                             <div class="cv-remote-row">
                                 <div class="cv-remote-info">
-                                    <span class="cv-remote-name"><i class="bi bi-broadcast-pin"></i> @r.RemoteName</span>
+                                    <span class="cv-remote-name"><span class="cv-remote-icon"></span> @r.RemoteName</span>
                                     <span class="cv-muted">@r.ButtonCount button@(r.ButtonCount == 1 ? "" : "s") · @r.ActionCount action@(r.ActionCount == 1 ? "" : "s")</span>
                                 </div>
                                 <a class="btn btn-sm btn-outline-info cv-open-btn" href="@($"telecommand/{Uri.EscapeDataString(r.RemoteName)}")" target="_blank" title="Open this remote in Telecommand Studio in a new window">
-                                    <i class="bi bi-broadcast-pin"></i> Telecommand <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                                    <i class="bi bi-broadcast-pin"></i> Telecommand Studio <i class="bi bi-box-arrow-up-right cv-ext"></i>
                                 </a>
                             </div>
                         }
@@ -364,7 +372,7 @@
             </ul>
             @if (_renameRemotes.Count > 0)
             {
-                <div class="cv-modal-note"><i class="bi bi-broadcast-pin"></i> @_renameRemotes.Count remote(s) will be updated to the new name: @string.Join(", ", _renameRemotes.Select(r => r.RemoteName))</div>
+                <div class="cv-modal-note"><span class="cv-remote-icon"></span> @_renameRemotes.Count remote(s) will be updated to the new name: @string.Join(", ", _renameRemotes.Select(r => r.RemoteName))</div>
             }
             <div class="cv-modal-footer">
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelRename">Cancel</button>
@@ -406,6 +414,32 @@
     </div>
 }
 
+@if (_menuOpen && _selected != null)
+{
+    var ctxRow = _selected;
+    <div class="cv-ctx-backdrop" @onclick="CloseContextMenu" @oncontextmenu="CloseContextMenu" @oncontextmenu:preventDefault="true" @onwheel="CloseContextMenu"></div>
+    <div class="cv-ctx-menu" role="menu" style="left: @(_menuX.ToString(CultureInfo.InvariantCulture))px; top: @(_menuY.ToString(CultureInfo.InvariantCulture))px;" @oncontextmenu:preventDefault="true">
+        <div class="cv-ctx-label">Open in new window</div>
+        <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("oscilloscope", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in RF Oscilloscope in a new window">
+            <i class="bi bi-activity"></i><span>Oscilloscope</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+        </a>
+        <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("packet-analyzer", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in Packet Analyzer in a new window">
+            <i class="bi bi-cpu"></i><span>Packet Analyzer</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+        </a>
+        <div class="cv-ctx-divider"></div>
+        <div class="cv-ctx-label">Manage file</div>
+        <button type="button" class="cv-ctx-item" role="menuitem" @onclick="ContextDownload" title="Download this capture">
+            <i class="bi bi-download"></i><span>Download</span>
+        </button>
+        <button type="button" class="cv-ctx-item" role="menuitem" @onclick="ContextRename" title="Rename the capture, its sidecars and its backups">
+            <i class="bi bi-pencil"></i><span>Rename</span><kbd>F2</kbd>
+        </button>
+        <button type="button" class="cv-ctx-item cv-ctx-danger" role="menuitem" @onclick="ContextDelete" title="Delete the capture, its sidecars and its backups">
+            <i class="bi bi-trash"></i><span>Delete</span><kbd>Del</kbd>
+        </button>
+    </div>
+}
+
 @code {
     private enum TypeFilter { All, RawIq, Sub }
     private enum SortColumn { Name, Protocol, Code, Modified, Created, Size, Duration, Frequency, Type, Modulation }
@@ -433,6 +467,8 @@
         public string? BackupLabel { get; init; }
         public bool HasBackups => BackupLabel != null;
         public CaptureMetadata? Metadata { get; init; }
+        /// <summary>Names of the saved Telecommand remotes with a button that plays this capture.</summary>
+        public IReadOnlyList<string> UsedByRemotes { get; init; } = Array.Empty<string>();
     }
 
     private const int DefaultDetailsWidth = 440;
@@ -484,12 +520,13 @@
     private void Refresh()
     {
         string? selectedPath = _selected?.FilePath;
-        _all = CaptureManager.ListSavedCapturesDetailed().Select(BuildRow).ToList();
+        var remotesByCapture = CaptureReferenceService.MapRemotesByCaptureFileName();
+        _all = CaptureManager.ListSavedCapturesDetailed().Select(info => BuildRow(info, remotesByCapture)).ToList();
         _selected = selectedPath == null ? null : _all.FirstOrDefault(r => SamePath(r.FilePath, selectedPath));
         LoadDetails();
     }
 
-    private static CaptureRow BuildRow(SavedCaptureInfo info)
+    private static CaptureRow BuildRow(SavedCaptureInfo info, IReadOnlyDictionary<string, List<string>> remotesByCapture)
     {
         var fi = new FileInfo(info.FilePath);
         bool isSub = info.FilePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase);
@@ -548,7 +585,8 @@
                 (false, true) => "Previous backup",
                 _ => null
             },
-            Metadata = meta
+            Metadata = meta,
+            UsedByRemotes = remotesByCapture.TryGetValue(Path.GetFileName(info.FilePath), out var usedBy) ? usedBy : Array.Empty<string>()
         };
     }
 
@@ -636,6 +674,69 @@
         Select(rows[next]);
         _scrollSelectedIntoView = true;
         StateHasChanged();
+    }
+
+    /// <summary>Delete and F2 keys: same as clicking the Delete or Rename button for the selected capture.</summary>
+    [JSInvokable]
+    public void RunShortcut(string key)
+    {
+        // The buttons only exist while a capture is selected and its details are shown
+        if (_selected == null || _details == null || _renameOpen || _confirm != null || _menuOpen) return;
+        switch (key)
+        {
+            case "Delete": BeginDelete(); break;
+            case "F2": BeginRename(); break;
+            default: return;
+        }
+        StateHasChanged();
+    }
+
+    /// <summary>Escape key: closes the context menu, else the confirm dialog, else the rename dialog (same as Cancel).</summary>
+    [JSInvokable]
+    public void DismissOverlay()
+    {
+        if (_menuOpen) _menuOpen = false;
+        else if (_confirm != null) _confirm = null;
+        else if (_renameOpen) CancelRename();
+        else return;
+        StateHasChanged();
+    }
+
+    // --- Row context menu ----------------------------------------------------------------------
+
+    private bool _menuOpen;
+    private double _menuX;
+    private double _menuY;
+    private bool _fitMenu;
+
+    private void OpenContextMenu(CaptureRow row, MouseEventArgs e)
+    {
+        if (!IsSelected(row))
+            Select(row);
+        _menuX = e.ClientX;
+        _menuY = e.ClientY;
+        _menuOpen = true;
+        _fitMenu = true;
+    }
+
+    private void CloseContextMenu() => _menuOpen = false;
+
+    private Task ContextDownload()
+    {
+        _menuOpen = false;
+        return _selected == null ? Task.CompletedTask : DownloadAsync(_selected.FilePath);
+    }
+
+    private void ContextRename()
+    {
+        _menuOpen = false;
+        BeginRename();
+    }
+
+    private void ContextDelete()
+    {
+        _menuOpen = false;
+        BeginDelete();
     }
 
     private void LoadDetails()
@@ -940,6 +1041,12 @@
         {
             _scrollSelectedIntoView = false;
             try { await JS.InvokeVoidAsync("captureVault.scrollSelectedIntoView"); } catch { }
+        }
+
+        if (_fitMenu)
+        {
+            _fitMenu = false;
+            try { await JS.InvokeVoidAsync("captureVault.fitContextMenu"); } catch { }
         }
     }
 
