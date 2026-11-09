@@ -16,6 +16,14 @@
         el.scrollLeft = Math.max(0, Math.min(max, el.scrollLeft + delta));
     }, { passive: false });
 
+    // A phone held upright: the chart tool bar is hidden (SignalChart.razor.css uses the same query), so one finger
+    // only pans/zooms; tools that grab the chart (box zoom, ruler, annotate, cursors, trigger lines, filter band) are off
+    const PHONE_PORTRAIT_QUERY = '(pointer: coarse) and (orientation: portrait) and (max-width: 600px)';
+    const phonePortraitMql = window.matchMedia ? window.matchMedia(PHONE_PORTRAIT_QUERY) : null;
+    function chartToolsAvailable() {
+        return !(phonePortraitMql && phonePortraitMql.matches);
+    }
+
     function formatNumber(val, decimals = 3) {
         if (val === null || val === undefined || isNaN(val)) return '';
         if (Math.abs(val) >= 1000) return val.toFixed(1);
@@ -2586,7 +2594,7 @@
                     if (Math.abs(cy - wl.splitY) <= 5) return 'wfSplit';
                     // T1 / T2 can be grabbed in the waterfall too
                     if (cy > wl.splitY && cy <= wl.bottom) {
-                        if (this.config.areCursorsVisible && this.cursors.t1 !== null && this.cursors.t2 !== null) {
+                        if (chartToolsAvailable() && this.config.areCursorsVisible && this.cursors.t1 !== null && this.cursors.t2 !== null) {
                             if (Math.abs(cx - xToCanvas(this.cursors.t1)) <= 7) return 't1';
                             if (Math.abs(cx - xToCanvas(this.cursors.t2)) <= 7) return 't2';
                         }
@@ -2594,6 +2602,9 @@
                     }
                 }
                 if (cx < b.left - 6 || cx > b.right + 6 || cy < b.top - 6 || cy > b.bottom + 6) return null;
+
+                // Cursors, trigger lines and the filter band are tools; with the tool bar hidden they can't be grabbed
+                if (!chartToolsAvailable()) return null;
 
                 // 1. Check Dual Cursors first when visible
                 if (this.config.areCursorsVisible && this.cursors.t1 !== null && this.cursors.t2 !== null) {
@@ -2684,8 +2695,174 @@
             this.addEventListenerWithCleanup(window, 'keydown', onKeyDown);
             this.addEventListenerWithCleanup(window, 'keyup', onKeyUp);
 
+            // ---- Touch gestures: two-finger pinch zoom / pan, double-tap reset ----
+            // One finger keeps the normal behaviour (pan, or the active tool). A second finger cancels whatever the
+            // first started and takes over: the spread between the fingers zooms (sideways = X, up/down = Y) and the
+            // midpoint pans, so the data under the fingers stays under them.
+            const touchPoints = new Map(); // pointerId -> { x, y } relative to the canvas
+            let pinch = null;
+            let touchesIgnoredUntilAllUp = false; // a finger left on the chart after a pinch must not start a pan
+            let tapStart = null;
+            let lastTap = null;
+            let lastTouchDoubleTapAt = 0;
+
+            const relPoint = (e) => {
+                const r = this.canvas.getBoundingClientRect();
+                return { x: e.clientX - r.left, y: e.clientY - r.top };
+            };
+
+            const cancelSinglePointerAction = () => {
+                if (isPanning) {
+                    isPanning = false;
+                    this.isPanning = false;
+                }
+                if (isSelecting) {
+                    isSelecting = false;
+                    this.isSelecting = false;
+                    this.selectionBox = null;
+                    if (this.boxRect) this.boxRect.style.display = 'none';
+                    if (this.boxBadge) this.boxBadge.style.display = 'none';
+                }
+                if (isDrawingRuler) {
+                    isDrawingRuler = false;
+                    this.activeRuler = null;
+                }
+                if (isDrawingAnnotation) {
+                    isDrawingAnnotation = false;
+                    this.draftAnnotation = null;
+                }
+                // A half-dragged trigger / cursor / filter edge is dropped; the next update from the host restores it
+                this.draggingInteractive = null;
+                this.dragStartFilter = null;
+            };
+
+            const startPinch = () => {
+                const [a, c] = [...touchPoints.values()];
+                cancelSinglePointerAction();
+                tapStart = null;
+                lastTap = null;
+                pinch = {
+                    a0: { ...a }, c0: { ...c },
+                    minX: this.config.currentMinX, maxX: this.config.currentMaxX,
+                    minY: this.config.currentMinY, maxY: this.config.currentMaxY
+                };
+                this.isPanning = true; // hides the hover readout while the fingers are down
+                this.renderCanvas();
+            };
+
+            const updatePinch = () => {
+                const b = this.plotBounds;
+                if (!pinch || !b || b.width <= 0 || b.height <= 0) return;
+                const [a, c] = [...touchPoints.values()];
+                const p = pinch;
+
+                // X: zoom by the change in horizontal spread (only once the fingers are clearly apart sideways)
+                const dx0 = Math.abs(p.a0.x - p.c0.x), dx = Math.abs(a.x - c.x);
+                const spanX0 = p.maxX - p.minX;
+                let spanX = (dx0 > 40 && dx > 8) ? spanX0 * (dx0 / dx) : spanX0;
+                const dataSpanX = (this.config.dataMaxX ?? 0) - (this.config.dataMinX ?? 0);
+                spanX = Math.max(this.config.minXSpan || 0.001, spanX);
+                if (dataSpanX > 0) spanX = Math.min(dataSpanX, spanX);
+                const midX0 = (p.a0.x + p.c0.x) / 2, midX = (a.x + c.x) / 2;
+                const anchorX = p.minX + ((midX0 - b.left) / b.width) * spanX0;
+                const minX = anchorX - ((midX - b.left) / b.width) * spanX;
+
+                // Y: same with the vertical spread (data Y grows upward, canvas Y downward)
+                const dy0 = Math.abs(p.a0.y - p.c0.y), dy = Math.abs(a.y - c.y);
+                const spanY0 = p.maxY - p.minY;
+                const spanY = Math.max(2, (dy0 > 40 && dy > 8) ? spanY0 * (dy0 / dy) : spanY0);
+                const midY0 = (p.a0.y + p.c0.y) / 2, midY = (a.y + c.y) / 2;
+                const anchorY = p.minY + ((b.bottom - midY0) / b.height) * spanY0;
+                const minY = anchorY - ((b.bottom - midY) / b.height) * spanY;
+
+                this.config.currentMinX = minX;
+                this.config.currentMaxX = minX + spanX;
+                this.config.currentMinY = minY;
+                this.config.currentMaxY = minY + spanY;
+                this.holdLocalZoom('xy');
+                this.scheduleRender(true);
+            };
+
+            const endPinch = () => {
+                pinch = null;
+                this.isPanning = false;
+                const finalMinX = Number(this.config.currentMinX.toFixed(4));
+                const finalMaxX = Number(this.config.currentMaxX.toFixed(4));
+                const finalMinY = Math.round(this.config.currentMinY);
+                const finalMaxY = Math.max(finalMinY + 1, Math.round(this.config.currentMaxY));
+                Object.assign(this.config, { currentMinX: finalMinX, currentMaxX: finalMaxX, currentMinY: finalMinY, currentMaxY: finalMaxY });
+                this.holdLocalZoom('xy');
+                this.releaseLocalZoom();
+                this.scheduleRender(true);
+                this.dotNet.invokeMethodAsync('ApplyZoom', finalMinX, finalMaxX, finalMinY, finalMaxY);
+            };
+
+            // Returns true when the touch event was consumed by the gesture handling
+            const touchDown = (e) => {
+                if (e.pointerType !== 'touch') return false;
+                touchPoints.set(e.pointerId, relPoint(e));
+                if (touchesIgnoredUntilAllUp) return true;
+                if (touchPoints.size === 2) {
+                    e.preventDefault();
+                    try { this.canvas.setPointerCapture(e.pointerId); } catch { }
+                    startPinch();
+                    return true;
+                }
+                if (touchPoints.size > 2) return true;
+                tapStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+                return false;
+            };
+
+            const touchMove = (e) => {
+                if (e.pointerType !== 'touch' || !touchPoints.has(e.pointerId)) return false;
+                touchPoints.set(e.pointerId, relPoint(e));
+                if (pinch) {
+                    e.preventDefault();
+                    if (touchPoints.size >= 2) updatePinch();
+                    return true;
+                }
+                return touchesIgnoredUntilAllUp;
+            };
+
+            const touchUp = (e) => {
+                if (e.pointerType !== 'touch') return false;
+                touchPoints.delete(e.pointerId);
+                try { this.canvas.releasePointerCapture(e.pointerId); } catch { }
+                if (pinch) {
+                    if (touchPoints.size < 2) {
+                        endPinch();
+                        if (touchPoints.size > 0) touchesIgnoredUntilAllUp = true;
+                    }
+                    return true;
+                }
+                if (touchesIgnoredUntilAllUp) {
+                    if (touchPoints.size === 0) touchesIgnoredUntilAllUp = false;
+                    return true;
+                }
+                return false;
+            };
+
+            // A quick second tap near the first resets the zoom (the double-click action), checked after a touch ends.
+            // Returns true when it was a double tap.
+            const checkDoubleTap = (e) => {
+                if (e.pointerType !== 'touch' || e.type !== 'pointerup' || !tapStart) return false;
+                const now = performance.now();
+                const isTap = now - tapStart.t < 350 && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 14;
+                tapStart = null;
+                if (!isTap) { lastTap = null; return false; }
+                if (lastTap && now - lastTap.t < 420 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 50) {
+                    lastTap = null;
+                    lastTouchDoubleTapAt = now;
+                    handleDoubleActivate(e.clientX, e.clientY);
+                    return true;
+                }
+                lastTap = { x: e.clientX, y: e.clientY, t: now };
+                return false;
+            };
+
             const onPointerDown = (e) => {
                 if (e.button !== 0) return;
+                if (touchDown(e)) return;
 
                 const rect = this.canvas.getBoundingClientRect();
                 const b = this.plotBounds;
@@ -2737,8 +2914,9 @@
                     return;
                 }
 
-                const tool = this.config.activeTool || 'pan';
-                const shouldBoxZoom = !!(this.config.isBoxZoomActive || tool === 'boxZoom' || e.shiftKey);
+                const toolsOn = chartToolsAvailable();
+                const tool = toolsOn ? (this.config.activeTool || 'pan') : 'pan';
+                const shouldBoxZoom = toolsOn && !!(this.config.isBoxZoomActive || tool === 'boxZoom' || e.shiftKey);
 
                 if (shouldBoxZoom) {
                     e.preventDefault();
@@ -2802,6 +2980,7 @@
             };
 
             const onPointerMove = (e) => {
+                if (touchMove(e)) return;
                 const rect = this.canvas.getBoundingClientRect();
                 const b = this.plotBounds;
 
@@ -2949,6 +3128,16 @@
             };
 
             const onPointerUp = (e) => {
+                if (touchUp(e)) return;
+                if (checkDoubleTap(e)) {
+                    // The second tap also began a one-finger pan; ending it would send the old range right after the
+                    // reset and undo it. A real finger also moves a pixel or two, which starts a local zoom hold that
+                    // would keep showing the old range after the server resets; drop it so the reset shows.
+                    cancelSinglePointerAction();
+                    this.localZoom = null;
+                    this.renderCanvas();
+                    return;
+                }
                 if (this.draggingInteractive) {
                     const dragged = this.draggingInteractive;
                     this.draggingInteractive = null;
@@ -3095,8 +3284,16 @@
             };
 
             const onDblClick = (e) => {
+                // Touch double-taps are handled by checkDoubleTap; ignore the browser's own dblclick for the same taps
+                if (performance.now() - lastTouchDoubleTapAt < 600) return;
+                handleDoubleActivate(e.clientX, e.clientY);
+            };
+
+            // Double-click / double-tap: the double-click action of whatever is under the pointer, else reset zoom.
+            // (checkDoubleTap above calls this; it only runs on later events, after this line has executed.)
+            const handleDoubleActivate = (clientX, clientY) => {
                 const rect = this.canvas.getBoundingClientRect();
-                const dx = e.clientX - rect.left, dy = e.clientY - rect.top;
+                const dx = clientX - rect.left, dy = clientY - rect.top;
                 // Filter title badge ("Wideband" / "FIR"): toggles the channel filter envelope
                 const fb = this.filterBadgeBox;                if (fb && this.config.canDragFilterBand &&
                     dx >= fb.x && dx <= fb.x + fb.w && dy >= fb.y && dy <= fb.y + fb.h) {
@@ -3783,6 +3980,7 @@
                 isDragging = false;
                 window.removeEventListener('pointermove', onPointerMove);
                 window.removeEventListener('pointerup', onPointerUp);
+                window.removeEventListener('pointercancel', onPointerUp);
                 document.body.style.removeProperty('user-select');
                 document.body.style.removeProperty('cursor');
                 if (dotNetHelper) {
@@ -3797,6 +3995,8 @@
                 document.body.style.cursor = 'col-resize';
                 window.addEventListener('pointermove', onPointerMove);
                 window.addEventListener('pointerup', onPointerUp);
+                // A cancelled touch (the browser took the gesture) must end the drag rather than leave it stuck
+                window.addEventListener('pointercancel', onPointerUp);
             });
 
             splitterEl.addEventListener('dblclick', () => {

@@ -23,19 +23,19 @@
 
             <div class="dso-tool-group" role="group" aria-label="Chart interaction tools">
                 <button type="button"
-                        class="dso-chart-btn @(ActiveTool == "pan" ? "active" : "")"
+                        class="dso-chart-btn dso-tool-btn @(ActiveTool == "pan" ? "active" : "")"
                         @onclick='() => SetTool("pan")'
                         title="Pan & Inspect (Default): Drag to pan, wheel to zoom, Shift+drag for Box Zoom, drag trigger/cursor lines">
                     <span>✋</span> <span class="d-none d-sm-inline">Pan</span>
                 </button>
                 <button type="button" 
-                        class="dso-chart-btn @(IsBoxZoomActive ? "active" : "")" 
+                        class="dso-chart-btn dso-tool-btn @(IsBoxZoomActive ? "active" : "")" 
                         @onclick="ToggleBoxZoom" 
                         title="Box Zoom: Click and drag a rectangle over the chart to zoom into that region (or hold Shift while dragging)">
                     <span>⬚</span> <span class="d-none d-sm-inline">Box Zoom</span>
                 </button>
                 <button type="button"
-                        class="dso-chart-btn @(AreCursorsVisible ? "active" : "")"
+                        class="dso-chart-btn dso-tool-btn @(AreCursorsVisible ? "active" : "")"
                         @onclick="ToggleCursors"
                         title="Dual Delta Cursors (T1/T2 & Y1/Y2): Measure Δt (µs/ms) or Δf (kHz/MHz), and ΔdB. Snaps to pulse edges!">
                     <span>┃┃</span> <span class="d-none d-sm-inline">Cursors</span>
@@ -52,13 +52,13 @@
                 @if (EnableDecoderTools)
                 {
                     <button type="button"
-                            class="dso-chart-btn @(ActiveTool == "ruler" ? "active" : "")"
+                            class="dso-chart-btn dso-tool-btn @(ActiveTool == "ruler" ? "active" : "")"
                             @onclick='() => ToggleTool("ruler")'
                             title="Edge-Snapping Pulse Ruler & Bit-Clock Comb: Drag across pulses to measure exact µs width and project a repeating bit-period comb">
                         <span>📏</span> <span class="d-none d-sm-inline">Bit Ruler</span>
                     </button>
                     <button type="button"
-                            class="dso-chart-btn @(ActiveTool == "annotate" ? "active" : "")"
+                            class="dso-chart-btn dso-tool-btn @(ActiveTool == "annotate" ? "active" : "")"
                             @onclick='() => ToggleTool("annotate")'
                             title="Waveform Region & Pin Annotations: Drag across the chart to highlight & label protocol fields (Preamble, Address, Data, Glitch)">
                         <span>🏷</span> <span class="d-none d-sm-inline">Annotate @(AnnotationCount > 0 ? $"({AnnotationCount})" : "")</span>
@@ -86,7 +86,7 @@
             @if (HasActiveRuler)
             {
                 <button type="button"
-                        class="dso-chart-btn dso-chart-btn-warn"
+                        class="dso-chart-btn dso-chart-btn-warn dso-tool-btn"
                         @onclick="ClearRulerAsync"
                         title="Clear bit ruler and clock comb">
                     <span>✕</span> Clear Ruler

@@ -94,6 +94,8 @@
     justify-content: center;
     z-index: 10;
     user-select: none;
+    /* Without this a touch drag turns into a page scroll after a few pixels and the browser cancels it */
+    touch-action: none;
     transition: background 0.15s ease;
 }
 
@@ -747,4 +749,18 @@
 .dso-sweep-peak-head > span:nth-child(3),
 .dso-sweep-peak-head > span:nth-child(4) {
     text-align: right;
+}
+
+/* Touch screens: the thicker scrubber and taller buttons need more room than the desktop minimum. Never let a
+   spectrum pane shrink below its chart (header + 150px plot + scrubber); the panes clip overflow, so without this
+   the bottom of the chart is cut off. !important beats the split's inline min-height. */
+@media (pointer: coarse) {
+    .dso-spectrum-split {
+        min-height: min-content !important;
+    }
+
+    .dso-spectrum-left,
+    .dso-spectrum-right {
+        min-height: min-content;
+    }
 }
