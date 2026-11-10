@@ -6,6 +6,7 @@
 @inject ProbeLinks Links
 @inject RadioPipeline Radio
 @inject NavigationManager Navigation
+@inject ProbeLanHttps Lan
 @implements IDisposable
 
 <PageTitle>Probes — RadioSignal</PageTitle>
@@ -40,6 +41,11 @@
                             <dd class="pr-mono">@active.Address</dd>
                             <dt>Code</dt>
                             <dd class="pr-code">@active.Code[..3] @active.Code[3..]</dd>
+                            @if (Lan.KeyPin is { } pin)
+                            {
+                                <dt>Key</dt>
+                                <dd class="pr-mono" title="SHA-256 of this desktop's certificate key (in the QR code; typing the code by hand doesn't carry it)">@pin[..12]…</dd>
+                            }
                         </dl>
                         <p class="pr-expiry">Works once, for @Remaining(active). Five wrong tries end it.</p>
                         <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelPairing">Cancel</button>
@@ -58,6 +64,27 @@
                     <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" placeholder="https://radio.example.com" />
                     <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
                 </div>
+                @if (Lan.Enabled)
+                {
+                    <div class="pr-suggest">
+                        <span>On the LAN:</span>
+                        @foreach (string suggestion in Lan.SuggestedAddresses())
+                        {
+                            <button type="button" class="pr-chip" @onclick="() => _address = suggestion">@suggestion</button>
+                        }
+                    </div>
+                    <p class="pr-help pr-note">
+                        Whichever address you pick, the QR code also carries this desktop's own certificate key, so the
+                        phone can reach it directly on the LAN as well as through a proxy with a public certificate.
+                    </p>
+                }
+                else
+                {
+                    <p class="pr-help pr-note">
+                        For phones on the LAN over HTTPS, set <code>Probe:LanHttpsUrl</code> (e.g. <code>https://*:7443</code>):
+                        the desktop then serves its own certificate there, and the QR code pins its key.
+                    </p>
+                }
                 @if (_addressError != null)
                 {
                     <p class="pr-error">@_addressError</p>
@@ -182,7 +209,7 @@
     {
         if (_qrCode != active.Code)
         {
-            var invite = new ProbeInvite(active.Address, active.Code, Registry.ServerId, Registry.ServerName);
+            var invite = new ProbeInvite(active.Address, active.Code, Registry.ServerId, Registry.ServerName, Lan.KeyPin);
             using var generator = new QRCoder.QRCodeGenerator();
             using var data = generator.CreateQrCode(invite.ToUri(), QRCoder.QRCodeGenerator.ECCLevel.M);
             byte[] png = new QRCoder.PngByteQRCode(data).GetGraphic(8);

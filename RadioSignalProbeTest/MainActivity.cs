@@ -104,6 +104,11 @@ public class MainActivity : Activity
         };
         _desktopAddress.SetSingleLine(true);
         root.AddView(_desktopAddress);
+
+        // Accept any certificate (for a desktop whose key the phone doesn't have): encrypted, but not authenticated
+        _ignoreTrust = new CheckBox(this) { Text = "Ignore certificate trust (unsafe)", Checked = _paired?.IgnoreTrust ?? false };
+        _ignoreTrust.CheckedChange += OnIgnoreTrustChanged;
+        root.AddView(_ignoreTrust);
         ShowDesktopStatus();
 
         var grid = new GridLayout(this) { ColumnCount = 2 };
@@ -329,6 +334,8 @@ public class MainActivity : Activity
         var uplink = new RadioSignal.Remote.ProbeUplink(_hackrf!, endpoint, m => Log($"[probe] {m}"))
         {
             DeviceToken = paired.DeviceToken,
+            // A publicly trusted certificate (through Cloudflare), or the desktop's own key from pairing (LAN)
+            CertificateValidation = paired.CertificateValidator,
         };
         uplink.StateChanged += () =>
         {
@@ -352,10 +359,50 @@ public class MainActivity : Activity
     private TextView _desktopStatus = null!;
     private bool _pairingInProgress;
 
+    private CheckBox _ignoreTrust = null!;
+    private bool _revertingIgnoreTrust;
+
+    /// <summary>Turning it on asks first; the choice is saved with the paired desktop and used from the next link.</summary>
+    private void OnIgnoreTrustChanged(object? sender, CompoundButton.CheckedChangeEventArgs e)
+    {
+        if (_revertingIgnoreTrust)
+            return;
+        if (!e.IsChecked)
+        {
+            SaveIgnoreTrust(false);
+            return;
+        }
+        new AlertDialog.Builder(this)
+            .SetTitle("Ignore certificate trust?")!
+            .SetMessage("The phone will accept any certificate from the desktop's address. The link stays encrypted, " +
+                        "but anyone between the phone and the desktop could pose as the desktop and take this phone's " +
+                        "device token. Use it only when the desktop's QR code can't be scanned, on a network you trust.")!
+            .SetPositiveButton("Ignore trust", (_, _) => SaveIgnoreTrust(true))!
+            .SetNegativeButton("Cancel", (_, _) =>
+            {
+                _revertingIgnoreTrust = true;
+                _ignoreTrust.Checked = false;
+                _revertingIgnoreTrust = false;
+            })!
+            .SetCancelable(false)!
+            .Show();
+    }
+
+    private void SaveIgnoreTrust(bool ignore)
+    {
+        if (_paired == null || _paired.IgnoreTrust == ignore)
+            return;
+        _paired = _paired with { IgnoreTrust = ignore };
+        _pairing.Save(_paired);
+        ShowDesktopStatus();
+        Log(ignore ? "Certificate trust is ignored for this desktop (from the next connection)." : "Certificate trust is checked again (from the next connection).");
+    }
+
     private void ShowDesktopStatus(string? note = null)
     {
         _desktopStatus.Text = _paired != null
-            ? $"Desktop: {_paired.ServerName} ({_paired.Address})"
+            ? $"Desktop: {_paired.ServerName} ({_paired.Address})" +
+              (_paired.IgnoreTrust ? " · trust ignored" : _paired.KeyPin != null ? " · key pinned" : "")
             : note ?? "Not paired with a desktop. On the desktop, open Probes > Pair a phone.";
     }
 
@@ -384,7 +431,7 @@ public class MainActivity : Activity
         }
         _desktopAddress.Text = invite.Address;
         _ = PairAsync(invite.Address, invite.Code, invite.ServerId,
-            string.IsNullOrEmpty(invite.ServerName) ? invite.Address : invite.ServerName);
+            string.IsNullOrEmpty(invite.ServerName) ? invite.Address : invite.ServerName, invite.KeyPin);
     }
 
     private void PairWithCode()
@@ -413,8 +460,9 @@ public class MainActivity : Activity
             .Show();
     }
 
-    private async Task PairAsync(string address, string code, string? expectedServerId, string label)
+    private async Task PairAsync(string address, string code, string? expectedServerId, string label, string? keyPin = null)
     {
+        bool ignoreTrust = _ignoreTrust.Checked;
         if (_pairingInProgress)
             return;
         if (_uplink != null)
@@ -424,7 +472,7 @@ public class MainActivity : Activity
         try
         {
             var paired = await Task.Run(() => RadioSignal.Remote.ProbePairingClient.PairAsync(
-                address, code, _pairing.DeviceId, $"{Build.Manufacturer} {Build.Model}".Trim(), expectedServerId));
+                address, code, _pairing.DeviceId, $"{Build.Manufacturer} {Build.Model}".Trim(), expectedServerId, keyPin, ignoreTrust));
             _pairing.Save(paired);
             _paired = paired;
             RunOnUiThread(() =>

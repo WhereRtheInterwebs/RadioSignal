@@ -20,6 +20,12 @@ phone itself.
 **If the desktop revokes the phone** (*Revoke* on the Probes page), the link closes, the phone drops the
 pairing, and it says to pair again.
 
+**On the LAN over HTTPS:** with `Probe:LanHttpsUrl` set, the desktop serves its own certificate. The QR code
+carries its key, so scanning it is enough. The status line then says *key pinned*. Typing the code instead
+works only through a publicly trusted address (it learns the key from the answer), or with **Ignore
+certificate trust (unsafe)** on. That accepts any certificate: still encrypted, but not proof it's your
+desktop, and the app asks first.
+
 **Serve on LAN** is the direct mode: the phone listens on port 5317 and logs its address, and the desktop
 dials it with Home > **Probe**. It has no authentication, so use it only on networks you trust.
 

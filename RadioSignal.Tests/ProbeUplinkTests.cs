@@ -49,10 +49,19 @@ public class ProbeUplinkTests
 
         public Uri Endpoint { get; }
 
-        public static async Task<Desktop> StartAsync()
+        /// <param name="certificate">Serve HTTPS with this (the desktop's own LAN certificate), instead of plain HTTP.</param>
+        public static async Task<Desktop> StartAsync(System.Security.Cryptography.X509Certificates.X509Certificate2? certificate = null)
         {
             var builder = WebApplication.CreateSlimBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            if (certificate == null)
+            {
+                builder.WebHost.UseUrls("http://127.0.0.1:0");
+            }
+            else
+            {
+                builder.WebHost.ConfigureKestrel(k => k.Listen(System.Net.IPAddress.Loopback, 0, o => o.UseHttps(certificate)));
+                builder.Services.AddSingleton(ProbeLanHttps.FromCertificate(certificate, "127.0.0.1", 0));
+            }
             builder.Logging.ClearProviders();
             builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(2));
             // No local radio: the desktop is in Sim / Replay until a phone dials in
@@ -232,6 +241,28 @@ public class ProbeUplinkTests
         uplink.Dispose();
         await WaitFor(() => desktop.Pipeline.AvailableProbe == null, "the offer to be withdrawn");
         Assert.True(desktop.Pipeline.IsHardwareConnected);
+    }
+
+    [Fact]
+    public async Task AProxyWhoseDesktopIsDown_IsReportedInWords()
+    {
+        // What Cloudflare answers when the tunnel's desktop isn't running
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        await using var proxy = builder.Build();
+        proxy.Map(ProbeProtocol.StreamPath, (Microsoft.AspNetCore.Http.HttpContext c) => { c.Response.StatusCode = 502; return Task.CompletedTask; });
+        await proxy.StartAsync();
+        string address = proxy.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+
+        using var uplink = new ProbeUplink(new ToneRadio(), ProbeUplink.EndpointFromAddress(address), _ => { }) { DeviceToken = "t" };
+        uplink.Start();
+
+        await WaitFor(() => uplink.State == ProbeUplinkState.Retrying, "the attempt to fail");
+        Assert.Contains("HTTP 502", uplink.StatusMessage);
+        Assert.Contains("is the desktop running?", uplink.StatusMessage);
+        uplink.Dispose();
+        await proxy.StopAsync();
     }
 
     [Fact]

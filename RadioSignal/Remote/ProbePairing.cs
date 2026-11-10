@@ -25,14 +25,16 @@ namespace RadioSignal.Remote
     /// What the desktop's QR code carries: <c>rsprobe://pair?v=1&amp;a=&lt;address&gt;&amp;c=&lt;code&gt;&amp;s=&lt;serverId&gt;&amp;n=&lt;name&gt;</c>.
     /// The address is the desktop as the phone should reach it (see <see cref="ProbeAddress.BaseUri"/>).
     /// </summary>
-    public sealed record ProbeInvite(string Address, string Code, string ServerId, string ServerName)
+    public sealed record ProbeInvite(string Address, string Code, string ServerId, string ServerName, string? KeyPin = null)
     {
         public const string Scheme = "rsprobe";
         private const string Version = "1";
 
+        /// <summary>The URI, with <c>k</c> (<see cref="ProbeTrust.KeyPin"/> of the desktop's own certificate) when the desktop has one.</summary>
         public string ToUri() =>
             $"{Scheme}://pair?v={Version}&a={Uri.EscapeDataString(Address)}&c={Uri.EscapeDataString(Code)}" +
-            $"&s={Uri.EscapeDataString(ServerId)}&n={Uri.EscapeDataString(ServerName)}";
+            $"&s={Uri.EscapeDataString(ServerId)}&n={Uri.EscapeDataString(ServerName)}" +
+            (string.IsNullOrEmpty(KeyPin) ? "" : $"&k={Uri.EscapeDataString(KeyPin)}");
 
         /// <summary>Reads a scanned invite; false for anything else (another QR code, a newer invite version).</summary>
         public static bool TryParse(string? text, out ProbeInvite invite)
@@ -60,13 +62,22 @@ namespace RadioSignal.Remote
             {
                 return false;
             }
-            invite = new ProbeInvite(address, code, serverId, query.GetValueOrDefault("n", ""));
+            invite = new ProbeInvite(address, code, serverId, query.GetValueOrDefault("n", ""),
+                query.TryGetValue("k", out var pin) && pin.Length > 0 ? pin : null);
             return true;
         }
     }
 
-    /// <summary>A desktop this phone is paired with: what the phone stores to reconnect.</summary>
-    public sealed record PairedDesktop(string Address, string ServerId, string ServerName, string DeviceId, string DeviceToken);
+    /// <summary>
+    /// A desktop this phone is paired with: what the phone stores to reconnect. <see cref="KeyPin"/> is the desktop's
+    /// own certificate key (for the LAN path); <see cref="IgnoreTrust"/> accepts any certificate (see <see cref="ProbeTrust"/>).
+    /// </summary>
+    public sealed record PairedDesktop(string Address, string ServerId, string ServerName, string DeviceId, string DeviceToken,
+        string? KeyPin = null, bool IgnoreTrust = false)
+    {
+        /// <summary>The server certificate check for this desktop.</summary>
+        public System.Net.Security.RemoteCertificateValidationCallback CertificateValidator => ProbeTrust.Validator(KeyPin, IgnoreTrust);
+    }
 
     /// <summary>The desktop refused to pair: the message says why, ready to show.</summary>
     public sealed class ProbePairingException : Exception
@@ -78,7 +89,8 @@ namespace RadioSignal.Remote
 
     public sealed record ProbePairRequest(string Code, string DeviceId, string DeviceName);
 
-    public sealed record ProbePairResponse(string Token, string ServerId, string ServerName);
+    /// <summary><see cref="KeyPin"/>: the desktop's own certificate key, so a phone paired through a proxy can later reach it directly on the LAN.</summary>
+    public sealed record ProbePairResponse(string Token, string ServerId, string ServerName, string? KeyPin = null);
 
     public sealed record ProbePairError(string Error);
 
@@ -113,9 +125,10 @@ namespace RadioSignal.Remote
         /// <paramref name="expectedServerId"/> (from a scanned invite), refuses a desktop that isn't the one that
         /// showed the QR code. Throws <see cref="ProbePairingException"/> with a message for the user.
         /// </summary>
-        /// <param name="handler">Optional HTTP handler, for the server certificate check.</param>
+        /// <param name="keyPin">The desktop's certificate key from the QR code (<see cref="ProbeTrust"/>); without one, only a publicly trusted certificate passes.</param>
+        /// <param name="ignoreTrust">Accept any certificate (and take the desktop's key from its answer).</param>
         public static async Task<PairedDesktop> PairAsync(string address, string code, string deviceId, string deviceName,
-            string? expectedServerId = null, HttpMessageHandler? handler = null, CancellationToken cancellationToken = default)
+            string? expectedServerId = null, string? keyPin = null, bool ignoreTrust = false, CancellationToken cancellationToken = default)
         {
             Uri url;
             try
@@ -126,6 +139,7 @@ namespace RadioSignal.Remote
             {
                 throw new ProbePairingException(ex.Message, ex);
             }
+            using var handler = ProbeTrust.CreateHandler(keyPin, ignoreTrust);
             using var http = CreateClient(handler);
             HttpResponseMessage response;
             try
@@ -135,6 +149,8 @@ namespace RadioSignal.Remote
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
+                if (ProbeTrust.IsCertificateFailure(ex))
+                    throw new ProbePairingException(ProbeTrust.CertificateFailureHelp, ex);
                 throw new ProbePairingException($"Can't reach {url.Authority}: {Innermost(ex)}", ex);
             }
             using (response)
@@ -169,15 +185,19 @@ namespace RadioSignal.Remote
                     throw new ProbePairingException($"{url.Authority} answered, but not like a RadioSignal desktop.");
                 if (expectedServerId != null && paired.ServerId != expectedServerId)
                     throw new ProbePairingException($"{url.Authority} is a different desktop from the one that showed the QR code.");
-                return new PairedDesktop(address.Trim(), paired.ServerId, paired.ServerName, deviceId, paired.Token);
+                // The key to pin for the direct (LAN) path: the QR code's, else the one the desktop gave over this
+                // connection, which was itself trusted (public certificate, or the user chose to ignore trust)
+                string? pin = !string.IsNullOrEmpty(keyPin) ? keyPin : paired.KeyPin;
+                return new PairedDesktop(address.Trim(), paired.ServerId, paired.ServerName, deviceId, paired.Token, pin, ignoreTrust);
             }
         }
 
         /// <summary>Tells the desktop to forget this phone. Best effort: returns false when it can't be reached.</summary>
-        public static async Task<bool> UnpairAsync(PairedDesktop desktop, HttpMessageHandler? handler = null, CancellationToken cancellationToken = default)
+        public static async Task<bool> UnpairAsync(PairedDesktop desktop, CancellationToken cancellationToken = default)
         {
             try
             {
+                using var handler = ProbeTrust.CreateHandler(desktop.KeyPin, desktop.IgnoreTrust);
                 using var http = CreateClient(handler);
                 using var request = new HttpRequestMessage(HttpMethod.Post, ProbeAddress.HttpUri(desktop.Address, ProbeAddress.UnpairPath));
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", desktop.DeviceToken);

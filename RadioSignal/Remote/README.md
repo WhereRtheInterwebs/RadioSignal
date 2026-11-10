@@ -25,6 +25,8 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbeServer.cs` | phone | the direct mode: a TCP listener on the LAN that the desktop dials |
 | `RemoteProbeRadio.cs` | desktop | `IRadioDevice` + `IChannelizingRadio` that the pipeline drives like a local HackRF |
 | `ProbeAddress.cs` | phone | the desktop's address as typed → its stream and pairing URLs |
+| `ProbeTrust.cs` | both | the key pin and certificate check (phone); the desktop's self-signed LAN certificate |
+| `RadioSignalUI/Services/ProbeLanHttps.cs` | desktop | the optional LAN HTTPS endpoint (`Probe:LanHttpsUrl`), keeping the profile's URLs |
 | `ProbePairing.cs` | both | the invite (QR), the pairing client (phone), and `ProbeDeviceRegistry`, the paired phones (desktop) |
 | `RadioSignalUI/Services/ProbeEndpoint.cs` | desktop | maps `/probe/pair`, `/probe/unpair` and `/probe/stream`; checks tokens; `ProbeLinks` tracks the live links |
 | `RadioSignalUI/Components/Pages/Probes.razor` | desktop | the Probes page: pairing code and QR, paired phones, *Revoke* |
@@ -95,6 +97,44 @@ phone again does the same to its old token's link.
 Play services shows the scanner itself, so the app needs no camera permission. The app also opens `rsprobe://pair`
 links, so a QR code scanned with the camera app works too.
 
+## Trust: one address, two paths
+
+The same hostname can reach the desktop two ways:
+- **Away from home:** through Cloudflare, which presents a public certificate. WARP gets the phone past Access
+  and the edge rate limits.
+- **On the LAN:** straight to the desktop (split DNS, or an IP), which presents its own self-signed certificate.
+
+The phone accepts the connection if either holds (`ProbeTrust.Validator`):
+- the certificate is publicly trusted for the hostname, or
+- its public key matches the **pin** from pairing: base64url SHA-256 of the SubjectPublicKeyInfo.
+
+The phone gets the pin from the QR code's `k`. Or, when pairing by code through a trusted connection, from the
+pairing answer's `keyPin`. So a phone paired through Cloudflare can later reach the desktop directly too.
+Pinning the key rather than the certificate means a renewed certificate with the same key still passes.
+
+**The desktop's LAN endpoint** is off by default. Turn it on with `Probe:LanHttpsUrl`, e.g. in
+`appsettings.json` (`"Probe": { "LanHttpsUrl": "https://*:7443" }`) or as `--Probe:LanHttpsUrl=https://*:7443`
+(`ProbeLanHttps`).
+- **The certificate:** ECDSA P-256, valid for 20 years. It's made once in `%LOCALAPPDATA%\RadioSignal\probe-tls.pfx`
+  (`Probe:TlsCertificateFile` overrides it) and its key never changes, so phones never need pairing again.
+- **The other ports stay as they were:** adding an endpoint in code makes Kestrel ignore the profile's `urls`, so
+  `ProbeLanHttps` binds them again. You'll see Kestrel's "Overriding address(es)" warning; that's expected.
+  Endpoints from the `Kestrel:Endpoints` config section aren't combined with it.
+- **No redirect to it:** the browser's HTTPS redirect never points at the LAN port, whose certificate browsers
+  would warn about. Only a profile's own HTTPS port gets the redirect.
+- **The Probes page:** with the endpoint on, it suggests the LAN addresses and shows the key that the QR code
+  carries.
+- **The firewall:** Windows asks to allow the port the first time it listens on every interface.
+
+**Ignore certificate trust** (a phone setting, saved with the paired desktop) accepts any certificate. The link
+stays encrypted, but someone in the middle could pose as the desktop and take the device token. The app warns
+before turning it on. It's for a desktop whose QR code can't be scanned. Pairing this way takes the pin from the
+desktop's answer.
+
+**When the link fails:** a refused certificate says what to do: scan the QR code, or ignore trust. An HTTP error
+in place of the upgrade gets a plain explanation. For example, Cloudflare's 502 when the desktop is down reads
+"the proxy in front of the desktop can't reach it (is the desktop running?)".
+
 ## Only the channel crosses the network
 
 The desktop sends the channel it wants (`SetChannel`: offset, bandwidth, decimation M) before each frame. The
@@ -161,8 +201,8 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   carry the whole band.
 - **Direct mode has no authentication:** anyone who can reach the phone's LAN listener (*Serve on LAN*) can
   drive its radio. Use it on networks you trust. The usual link needs a paired token.
-- **No pinning yet:** the token travels over TLS, checked against public CAs. A LAN desktop without HTTPS
-  (`http://`) sends it in clear, and HTTPS on the LAN with a pinned key comes next.
+- **Plain `http://` desktops:** a desktop paired at an `http://` address gets the token in clear. Use the LAN
+  HTTPS endpoint or the public hostname instead.
 - **Foreground only:** the phone app must stay open. Screen-off streaming needs an Android foreground service.
 
 ## Planned (plan A)
@@ -171,11 +211,9 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   recordings to the desktop's Captures when it reconnects, deleting them only after the desktop confirms.
   The phone only holds captures in transit; the desktop stays the one library.
 - **One app on the phone:** a *View* tab in the probe app that opens the desktop's oscilloscope.
-- **HTTPS on the LAN:** a self-signed certificate on the desktop, whose key the QR code pins, with an option on
-  the phone to ignore certificate trust. Remotely, Cloudflare terminates TLS with a public certificate, and the
-  phone's WARP client gets past Access and the edge rate limits.
 - **Background streaming:** an Android foreground service, so streaming carries on with the screen off.
 - *Done:*
   - The connection direction is reversed: the phone dials a WebSocket on the desktop's own address, replacing
     the earlier plan of Tailscale for the stream.
   - Pairing, device tokens, *Forget desktop* and *Revoke* are in (see [Pairing](#pairing)).
+  - HTTPS on the LAN with a pinned key, and *Ignore certificate trust*, are in (see [Trust](#trust-one-address-two-paths)).

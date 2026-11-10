@@ -74,6 +74,12 @@ namespace RadioSignal.Remote
         /// </summary>
         public string? DeviceToken { get; init; }
 
+        /// <summary>
+        /// The server certificate check (<see cref="PairedDesktop.CertificateValidator"/>): public trust or the pinned
+        /// key. Null: the platform's default, public trust only.
+        /// </summary>
+        public System.Net.Security.RemoteCertificateValidationCallback? CertificateValidation { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -129,6 +135,8 @@ namespace RadioSignal.Remote
                     socket.Options.CollectHttpResponseDetails = true; // to tell "not paired" from other refusals
                     if (!string.IsNullOrEmpty(DeviceToken))
                         socket.Options.SetRequestHeader("Authorization", $"Bearer {DeviceToken}");
+                    if (CertificateValidation != null)
+                        socket.Options.RemoteCertificateValidationCallback = CertificateValidation;
                     ConfigureWebSocket?.Invoke(socket.Options);
                     using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
                     attempt.CancelAfter(ConnectTimeout);
@@ -136,7 +144,8 @@ namespace RadioSignal.Remote
                 }
                 catch (Exception ex)
                 {
-                    bool unpaired = ProbePairingClient.IsUnpairedResponse((int)socket.HttpStatusCode, socket.HttpResponseHeaders);
+                    int status = (int)socket.HttpStatusCode;
+                    bool unpaired = ProbePairingClient.IsUnpairedResponse(status, socket.HttpResponseHeaders);
                     socket.Dispose();
                     if (token.IsCancellationRequested)
                         break;
@@ -147,8 +156,9 @@ namespace RadioSignal.Remote
                         _log($"{Endpoint.Authority} refused this phone's token");
                         return;
                     }
-                    string reason = ex is OperationCanceledException
-                        ? $"no answer within {ConnectTimeout.TotalSeconds:0} s"
+                    string reason = ex is OperationCanceledException ? $"no answer within {ConnectTimeout.TotalSeconds:0} s"
+                        : ProbeTrust.IsCertificateFailure(ex) ? ProbeTrust.CertificateFailureHelp
+                        : status != 0 ? DescribeHttpStatus(status)
                         : Describe(ex);
                     Retry($"Can't reach {Endpoint.Authority}: {reason}", ref delay);
                     continue;
@@ -182,6 +192,20 @@ namespace RadioSignal.Remote
             _stop.Token.WaitHandle.WaitOne(delay);
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
         }
+
+        /// <summary>
+        /// An HTTP answer instead of the WebSocket upgrade, in words (the trimmed Android build has no text for .NET's
+        /// own message, which would read "net_WebSockets_ConnectStatusExpected, 502, 101").
+        /// </summary>
+        private static string DescribeHttpStatus(int status) => status switch
+        {
+            502 or 503 or 504 or 521 or 522 or 523 or 530 =>
+                $"the address answered HTTP {status}: the proxy in front of the desktop can't reach it (is the desktop running?)",
+            401 or 403 or 302 =>
+                $"the address answered HTTP {status}: something in front of the desktop wants a sign-in (on Cloudflare Access, turn on WARP)",
+            404 => "the address answered HTTP 404: no probe endpoint there (is it RadioSignal, and up to date?)",
+            _ => $"the address answered HTTP {status} instead of opening the probe link",
+        };
 
         /// <summary>The innermost useful message: WebSocket errors wrap the HTTP or socket failure that explains them.</summary>
         private static string Describe(Exception ex)

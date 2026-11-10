@@ -14,6 +14,11 @@ builder.Services.AddSingleton<PacketHistoryManager>();
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
     builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
 builder.Services.AddSingleton<ProbeLinks>();
+// Optional HTTPS for phones on the LAN, with the desktop's own certificate (pinned by the pairing QR code)
+var probeLan = ProbeLanHttps.Configure(builder);
+builder.Services.AddSingleton(probeLan);
+if (probeLan.OtherHttpsPort is int browserHttpsPort)
+    builder.Services.AddHttpsRedirection(o => o.HttpsPort = browserHttpsPort);
 builder.Services.AddScoped<ToastService>();
 builder.Services.AddScoped<CaptureFileLoader>();
 builder.Services.AddScoped<TelecommandStudioService>();
@@ -36,7 +41,10 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 
-app.UseHttpsRedirection();
+// With the LAN endpoint on, redirect only to the browser's own HTTPS port (if the profile has one), never to the
+// self-signed LAN port, which browsers would warn about
+if (!probeLan.Enabled || probeLan.OtherHttpsPort != null)
+    app.UseHttpsRedirection();
 
 app.MapStaticAssets();
 app.UseAntiforgery();

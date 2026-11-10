@@ -113,6 +113,38 @@
     border-color: #38bdf8;
 }
 
+.pr-suggest {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+    color: #94a3b8;
+}
+
+.pr-chip {
+    background: #0b1220;
+    color: #7dd3fc;
+    border: 1px solid #334155;
+    border-radius: 999px;
+    padding: 0.1rem 0.6rem;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.78rem;
+}
+
+.pr-chip:hover {
+    border-color: #38bdf8;
+}
+
+.pr-note {
+    margin-top: 0.6rem;
+    font-size: 0.78rem;
+}
+
+.pr-note code {
+    color: #7dd3fc;
+}
+
 .pr-error {
     color: #f87171;
     margin: 0.4rem 0 0;
