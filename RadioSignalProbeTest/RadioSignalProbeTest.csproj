@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Minimal Android test app for the remote-probe work: opens a HackRF plugged into the phone through Android's USB
+    permission flow (HackRfDevice.OpenFromFileDescriptor), measures RX throughput with and without live
+    channelizing, and benchmarks the DSP kernels on the phone's CPU.
+
+    It compiles the hardware and FIR sources from RadioSignal directly instead of referencing that project, which is
+    an x64-only Windows exe. Not part of RadioSignal.sln, so desktop builds don't need the Android workload.
+
+    Native libraries: run native/android/build-android.ps1 first (it writes native/android/out/arm64-v8a).
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>true</Optimize>
+    <ApplicationId>com.radiosignal.probetest</ApplicationId>
+    <ApplicationTitle>RadioSignal Probe Test</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
+    <!-- The native libraries are built for arm64 only (every current phone, including the Pixel 9) -->
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <RootNamespace>RadioSignalProbeTest</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <NativeLibDir>$(MSBuildThisFileDirectory)..\native\android\out\arm64-v8a\</NativeLibDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\RadioSignal\Hardware\*.cs" Link="Shared\Hardware\%(Filename)%(Extension)" />
+    <Compile Include="..\RadioSignal\Dsp\ComplexF.cs" Link="Shared\Dsp\ComplexF.cs" />
+    <Compile Include="..\RadioSignal\Dsp\SimdKernels.cs" Link="Shared\Dsp\SimdKernels.cs" />
+    <Compile Include="..\RadioSignal\Dsp\DecimatingFirFilter.cs" Link="Shared\Dsp\DecimatingFirFilter.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AndroidNativeLibrary Include="$(NativeLibDir)libhackrf.so" Abi="arm64-v8a" />
+    <AndroidNativeLibrary Include="$(NativeLibDir)libusb1.0.so" Abi="arm64-v8a" />
+  </ItemGroup>
+
+  <Target Name="CheckNativeLibs" BeforeTargets="Build">
+    <Error Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')"
+           Text="Android HackRF libraries not found in $(NativeLibDir). Run native\android\build-android.ps1 first." />
+  </Target>
+
+</Project>

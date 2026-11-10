@@ -102,7 +102,7 @@ namespace RadioSignal.Dsp
         }
 
         /// <summary>
-        /// The hardware ADC DC offset that <see cref="ConvertFromHackRfBytes"/> removes: the median I and median Q
+        /// The hardware ADC DC offset that <see cref="ConvertFromHackRfBytes(ReadOnlySpan{byte}, Span{ComplexF}, bool)"/> removes: the median I and median Q
         /// (whole sbyte values) over up to ~1024 subsampled points. (0, 0) for fewer than 64 samples.
         /// </summary>
         public static (float I, float Q) EstimateHackRfDcOffset(ReadOnlySpan<byte> rawIqBytes)

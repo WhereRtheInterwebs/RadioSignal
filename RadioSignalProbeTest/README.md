@@ -1,0 +1,52 @@
+# RadioSignal Probe Test (Android)
+
+A minimal test app for the remote-probe plan. It answers three questions on the phone itself:
+
+1. **Can the HackRF be opened through Android's USB permission flow?** It uses the patched
+   libhackrf's `hackrf_open_by_fd` through `HackRfDevice.OpenFromFileDescriptor`.
+2. **Does USB keep up?** *RX 10/20 MSPS* streams for 10 s at 915 MHz and reports:
+   - MB/s against the expected rate (sample rate × 2 bytes)
+   - host drops (the app fell behind)
+   - firmware shortfalls (USB didn't drain the HackRF fast enough)
+3. **Does the CPU keep up?**
+   - *RX + channel* also runs the probe's shift + FIR + decimate-by-16 on every buffer, and reports what
+     share of real time that took.
+   - *DSP benchmark* runs the desktop's 1 s / 20 MSPS benchmark and a single-core scalar vs Vector128
+     (NEON) comparison. It needs no HackRF.
+
+The app compiles `RadioSignal/Hardware/*.cs`, `ComplexF.cs`, `SimdKernels.cs` and `DecimatingFirFilter.cs`
+directly. `RadioSignal` itself is an x64-only Windows exe. This project is not in `RadioSignal.sln`, so desktop
+builds don't need the Android workload.
+
+## Build
+
+```powershell
+.\native\android\build-android.ps1 -HackrfSource C:\Users\Mark\Downloads\hackrf-2026.01.3   # once
+dotnet build RadioSignalProbeTest -c Release "-p:JavaSdkDirectory=C:\Program Files\Android\openjdk\jdk-21.0.8"
+```
+
+.NET for Android 36.1 needs JDK 21. Android Studio's bundled `jbr` is JDK 25, which the build rejects
+(XA0030), so point `JavaSdkDirectory` at a JDK 21.
+
+The APK is `bin\Release\net10.0-android\com.radiosignal.probetest-Signed.apk`, signed with the debug key.
+
+## Install
+
+The HackRF takes the phone's only USB port, so use wireless debugging:
+
+1. On the phone: Settings > System > Developer options > **Wireless debugging** > on, then **Pair device with
+   pairing code**.
+2. `adb pair <ip>:<pairing-port> <code>`, then `adb connect <ip>:<port>`. The connect port is the one shown on
+   the Wireless debugging screen itself, not the pairing port.
+3. `adb install -r bin\Release\net10.0-android\com.radiosignal.probetest-Signed.apk`
+
+Or copy the APK to the phone and open it (allow installs from that app).
+
+## Use
+
+Plug in the HackRF. Android offers to open **RadioSignal Probe Test**: allow it, and tick *always* if you want.
+The app connects on its own. Then tap the tests. To watch the log from the PC:
+
+```powershell
+adb logcat -s RSProbe
+```
