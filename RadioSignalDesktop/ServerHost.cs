@@ -14,7 +14,11 @@ internal sealed class ServerHost : IDisposable
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(60);
 
     private readonly DesktopOptions _options;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    // The probe only talks to our own loopback server, so don't require its (dev) certificate to be trusted.
+    private readonly HttpClient _http = new(new HttpClientHandler
+    {
+        ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
+    }) { Timeout = TimeSpan.FromSeconds(2) };
     private readonly object _logLock = new();
     private Process? _process;
     private JobObject? _job;
@@ -32,15 +36,15 @@ internal sealed class ServerHost : IDisposable
 
     public async Task StartAsync(IProgress<string> status, CancellationToken ct)
     {
-        status.Report($"Looking for a RadioSignal server on port {_options.Port}…");
+        status.Report($"Looking for a RadioSignal server on port {_options.HttpsPort}…");
         switch (await ProbeAsync(ct))
         {
             case ProbeResult.RadioSignal:
                 return; // attach
             case ProbeResult.SomethingElse:
                 throw new InvalidOperationException(
-                    $"Port {_options.Port} is in use by something that isn't RadioSignal. " +
-                    "Stop it, or start the desktop app with --port <other port>.");
+                    $"Port {_options.HttpsPort} is in use by something that isn't RadioSignal. " +
+                    "Stop it, or start the desktop app with --https-port <other port> (and --port).");
         }
 
         string exe = ResolveServerExe();
@@ -71,7 +75,7 @@ internal sealed class ServerHost : IDisposable
             using var tcp = new TcpClient();
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectCts.CancelAfter(TimeSpan.FromMilliseconds(500));
-            await tcp.ConnectAsync("localhost", _options.Port, connectCts.Token);
+            await tcp.ConnectAsync("localhost", _options.HttpsPort, connectCts.Token);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
@@ -131,14 +135,14 @@ internal sealed class ServerHost : IDisposable
     {
         Directory.CreateDirectory(DataDirectory);
         _log = new StreamWriter(LogPath, append: false) { AutoFlush = true };
-        WriteLog($"[desktop] Launching {exe} on {_options.BaseUri}");
+        WriteLog($"[desktop] Launching {exe} on {_options.ListenUrls}");
 
         // In development, run from the project folder (like `dotnet run`) so the dev static-web-assets manifest,
         // appsettings.Development.json etc. resolve the same way. A published server runs from its own folder.
         string? projectDir = GetMetadata("RadioSignalUIProjectDir");
         bool devLayout = projectDir is not null && exe.StartsWith(projectDir, StringComparison.OrdinalIgnoreCase);
 
-        var psi = new ProcessStartInfo(exe, ["--urls", _options.BaseUri.ToString().TrimEnd('/')])
+        var psi = new ProcessStartInfo(exe, ["--urls", _options.ListenUrls])
         {
             WorkingDirectory = devLayout ? projectDir! : Path.GetDirectoryName(exe)!,
             UseShellExecute = false,
