@@ -12,6 +12,14 @@ namespace RadioSignal.Dsp
     /// NEON on ARM64 such as Android phones, whose vectors are 128 bits wide), else a scalar loop. The
     /// <c>IsHardwareAccelerated</c> checks are JIT-time constants, so the dispatch costs nothing in the loops that call
     /// these. The width-specific variants are internal so tests can check each path on any machine that supports it.
+    /// <para>
+    /// The Vector128 loops keep as few loop-carried accumulators as possible and sum several products in
+    /// temporaries within each iteration. Mono (the .NET runtime on Android) keeps values in registers only within
+    /// a basic block, so every accumulator carried around a loop is stored to and reloaded from the stack on each
+    /// iteration (seen in the AOT disassembly on a Pixel 9). The usual desktop idiom, several independent
+    /// accumulators, multiplies those spills. One or two accumulators per 16 floats keeps them rare, and RyuJIT
+    /// still gets independent work within each iteration.
+    /// </para>
     /// Float sums are reassociated across lanes, so results can differ from a scalar loop in the last bits.
     /// </summary>
     /// <summary>Which SIMD width a kernel runs on, for code and tests that pick one explicitly.</summary>
@@ -79,22 +87,22 @@ namespace RadioSignal.Dsp
             float sum = 0f;
             if (n >= 4)
             {
-                // Two accumulators hide the add latency, which matters more on the narrower NEON pipes
-                var acc0 = Vector128<float>.Zero;
-                var acc1 = Vector128<float>.Zero;
-                for (; i <= n - 8; i += 8)
+                // One loop-carried accumulator, several products summed in temporaries first (see the class notes)
+                var acc = Vector128<float>.Zero;
+                for (; i <= n - 16; i += 16)
                 {
                     var v0 = Vector128.LoadUnsafe(ref p, (nuint)i);
                     var v1 = Vector128.LoadUnsafe(ref p, (nuint)(i + 4));
-                    acc0 += v0 * v0;
-                    acc1 += v1 * v1;
+                    var v2 = Vector128.LoadUnsafe(ref p, (nuint)(i + 8));
+                    var v3 = Vector128.LoadUnsafe(ref p, (nuint)(i + 12));
+                    acc += (v0 * v0 + v1 * v1) + (v2 * v2 + v3 * v3);
                 }
                 for (; i <= n - 4; i += 4)
                 {
                     var v = Vector128.LoadUnsafe(ref p, (nuint)i);
-                    acc0 += v * v;
+                    acc += v * v;
                 }
-                sum = Vector128.Sum(acc0 + acc1);
+                sum = Vector128.Sum(acc);
             }
             return SumMagnitudeSquaredScalar(f, i, sum);
         }
@@ -172,23 +180,20 @@ namespace RadioSignal.Dsp
             float accR = 0f, accI = 0f;
             if (n >= 4)
             {
-                // Four accumulators: 16 floats (8 complex taps) per pass, the same work per iteration as the AVX2 loop
-                var acc0 = Vector128<float>.Zero;
-                var acc1 = Vector128<float>.Zero;
-                var acc2 = Vector128<float>.Zero;
-                var acc3 = Vector128<float>.Zero;
+                // 16 floats (8 complex taps) per pass into one loop-carried accumulator (see the class notes)
+                var acc = Vector128<float>.Zero;
                 for (; i <= n - 16; i += 16)
                 {
-                    acc0 += Vector128.LoadUnsafe(ref ps, (nuint)i) * Vector128.LoadUnsafe(ref ph, (nuint)i);
-                    acc1 += Vector128.LoadUnsafe(ref ps, (nuint)(i + 4)) * Vector128.LoadUnsafe(ref ph, (nuint)(i + 4));
-                    acc2 += Vector128.LoadUnsafe(ref ps, (nuint)(i + 8)) * Vector128.LoadUnsafe(ref ph, (nuint)(i + 8));
-                    acc3 += Vector128.LoadUnsafe(ref ps, (nuint)(i + 12)) * Vector128.LoadUnsafe(ref ph, (nuint)(i + 12));
+                    var p0 = Vector128.LoadUnsafe(ref ps, (nuint)i) * Vector128.LoadUnsafe(ref ph, (nuint)i);
+                    var p1 = Vector128.LoadUnsafe(ref ps, (nuint)(i + 4)) * Vector128.LoadUnsafe(ref ph, (nuint)(i + 4));
+                    var p2 = Vector128.LoadUnsafe(ref ps, (nuint)(i + 8)) * Vector128.LoadUnsafe(ref ph, (nuint)(i + 8));
+                    var p3 = Vector128.LoadUnsafe(ref ps, (nuint)(i + 12)) * Vector128.LoadUnsafe(ref ph, (nuint)(i + 12));
+                    acc += (p0 + p1) + (p2 + p3);
                 }
                 for (; i <= n - 4; i += 4)
                 {
-                    acc0 += Vector128.LoadUnsafe(ref ps, (nuint)i) * Vector128.LoadUnsafe(ref ph, (nuint)i);
+                    acc += Vector128.LoadUnsafe(ref ps, (nuint)i) * Vector128.LoadUnsafe(ref ph, (nuint)i);
                 }
-                var acc = (acc0 + acc1) + (acc2 + acc3);
                 accR = Vector128.Dot(acc, EvenLanes128);
                 accI = Vector128.Dot(acc, OddLanes128);
             }
@@ -274,27 +279,28 @@ namespace RadioSignal.Dsp
             float accR = 0f, accI = 0f;
             if (n >= 4)
             {
-                var re0 = Vector128<float>.Zero;
-                var im0 = Vector128<float>.Zero;
-                var re1 = Vector128<float>.Zero;
-                var im1 = Vector128<float>.Zero;
-                for (; i <= n - 8; i += 8)
+                // 16 floats (8 complex taps) per pass into two loop-carried accumulators (see the class notes)
+                var re = Vector128<float>.Zero;
+                var im = Vector128<float>.Zero;
+                for (; i <= n - 16; i += 16)
                 {
                     var v0 = Vector128.LoadUnsafe(ref ps, (nuint)i);
                     var v1 = Vector128.LoadUnsafe(ref ps, (nuint)(i + 4));
-                    re0 += v0 * Vector128.LoadUnsafe(ref ph, (nuint)i);
-                    im0 += v0 * Vector128.LoadUnsafe(ref phs, (nuint)i);
-                    re1 += v1 * Vector128.LoadUnsafe(ref ph, (nuint)(i + 4));
-                    im1 += v1 * Vector128.LoadUnsafe(ref phs, (nuint)(i + 4));
+                    var v2 = Vector128.LoadUnsafe(ref ps, (nuint)(i + 8));
+                    var v3 = Vector128.LoadUnsafe(ref ps, (nuint)(i + 12));
+                    re += (v0 * Vector128.LoadUnsafe(ref ph, (nuint)i) + v1 * Vector128.LoadUnsafe(ref ph, (nuint)(i + 4)))
+                        + (v2 * Vector128.LoadUnsafe(ref ph, (nuint)(i + 8)) + v3 * Vector128.LoadUnsafe(ref ph, (nuint)(i + 12)));
+                    im += (v0 * Vector128.LoadUnsafe(ref phs, (nuint)i) + v1 * Vector128.LoadUnsafe(ref phs, (nuint)(i + 4)))
+                        + (v2 * Vector128.LoadUnsafe(ref phs, (nuint)(i + 8)) + v3 * Vector128.LoadUnsafe(ref phs, (nuint)(i + 12)));
                 }
                 for (; i <= n - 4; i += 4)
                 {
                     var v = Vector128.LoadUnsafe(ref ps, (nuint)i);
-                    re0 += v * Vector128.LoadUnsafe(ref ph, (nuint)i);
-                    im0 += v * Vector128.LoadUnsafe(ref phs, (nuint)i);
+                    re += v * Vector128.LoadUnsafe(ref ph, (nuint)i);
+                    im += v * Vector128.LoadUnsafe(ref phs, (nuint)i);
                 }
-                accR = Vector128.Dot(re0 + re1, PlusMinus128);
-                accI = Vector128.Sum(im0 + im1);
+                accR = Vector128.Dot(re, PlusMinus128);
+                accI = Vector128.Sum(im);
             }
             return DotComplexTapsTail(ref ps, ref ph, i, n, accR, accI);
         }

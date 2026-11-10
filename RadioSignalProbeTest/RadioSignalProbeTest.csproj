@@ -38,6 +38,7 @@
     <Compile Include="..\RadioSignal\Dsp\ComplexF.cs" Link="Shared\Dsp\ComplexF.cs" />
     <Compile Include="..\RadioSignal\Dsp\SimdKernels.cs" Link="Shared\Dsp\SimdKernels.cs" />
     <Compile Include="..\RadioSignal\Dsp\DecimatingFirFilter.cs" Link="Shared\Dsp\DecimatingFirFilter.cs" />
+    <Compile Include="..\RadioSignal\Dsp\StreamingChannelizer.cs" Link="Shared\Dsp\StreamingChannelizer.cs" />
   </ItemGroup>
 
   <ItemGroup>

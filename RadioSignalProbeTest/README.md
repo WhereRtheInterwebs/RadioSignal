@@ -11,8 +11,17 @@ A minimal test app for the remote-probe plan. It answers three questions on the 
 3. **Does the CPU keep up?**
    - *RX + channel* also runs the probe's shift + FIR + decimate-by-16 on every buffer, and reports what
      share of real time that took.
-   - *DSP benchmark* runs the desktop's 1 s / 20 MSPS benchmark and a single-core scalar vs Vector128
-     (NEON) comparison. It needs no HackRF.
+   - *DSP benchmark* runs the desktop's 1 s / 20 MSPS benchmark, an interleaved A/B of the one-shot filter
+     against `StreamingChannelizer` on chunked input, and a single-core scalar vs Vector128 (NEON)
+     comparison. It needs no HackRF.
+4. **Diagnostics**:
+   - The *Soak* buttons run one channelizer variant for ~8 s, so `simpleperf` can sample it on its own. The
+     manifest is `profileable`:
+     `adb shell simpleperf record --app com.radiosignal.probetest -e cpu-clock --duration 4 -o /data/local/tmp/perf.data`
+   - *Copy speeds* compares copy methods. On the Pixel 9, `Array.Copy` runs at ~20 GB/s and every span copy at
+     ~1.1 GB/s, so hot sample paths use arrays on Android.
+
+Measure on Release builds only. A debuggable build runs the DSP about 10× slower.
 
 The app compiles `RadioSignal/Hardware/*.cs`, `ComplexF.cs`, `SimdKernels.cs` and `DecimatingFirFilter.cs`
 directly. `RadioSignal` itself is an x64-only Windows exe. This project is not in `RadioSignal.sln`, so desktop

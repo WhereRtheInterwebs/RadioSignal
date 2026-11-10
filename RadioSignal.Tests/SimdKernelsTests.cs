@@ -180,6 +180,29 @@ public class SimdKernelsTests
         }
     }
 
+    [Fact]
+    public void FirDecimator_OutputPhaseStaysAccurateDeepIntoLongBuffers()
+    {
+        // A tone at the offset mixes to DC. The output rotation is ω·centre; computed in single precision it lost
+        // ~ulp(|ω·centre|) radians (≈1 rad by 1 s at 20 MSPS / 2.3 MHz) and the DC phase wandered late in the buffer.
+        const int n = 4_000_000, m = 40;
+        const double rate = 20e6, offset = 2_345_678.0;
+        var input = new ComplexF[n];
+        for (int i = 0; i < n; i++)
+        {
+            double ph = 2 * Math.PI * offset * i / rate;
+            input[i] = new ComplexF((float)(50 * Math.Cos(ph)), (float)(50 * Math.Sin(ph)));
+        }
+        var output = new ComplexF[n / m];
+        int count = new DecimatingFirFilter().Process(input, n, output, rate, 200e3, m, offset);
+        var reference = output[100];
+        foreach (int o in new[] { 1_000, 50_000, count / 2, count - 100 })
+        {
+            Assert.True(Math.Abs(output[o].Real - reference.Real) < 0.05 && Math.Abs(output[o].Imag - reference.Imag) < 0.05,
+                $"out {o}: {output[o]} vs {reference}");
+        }
+    }
+
     [Theory]
     [InlineData(0.0)]
     [InlineData(150_000.0)]

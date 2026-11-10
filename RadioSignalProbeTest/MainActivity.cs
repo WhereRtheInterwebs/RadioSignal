@@ -91,6 +91,11 @@ public class MainActivity : Activity
         AddButton(grid, "RX 20 + channel", () => RunTest(() => RxTest(20.0, channelize: true)));
         AddButton(grid, "DSP benchmark", () => RunTest(DspBenchmark));
         AddButton(grid, "Clear log", () => _log.Text = "");
+        AddButton(grid, "Soak: old FIR", () => RunTest(() => ChannelizerSoak(0)));
+        AddButton(grid, "Soak: streaming", () => RunTest(() => ChannelizerSoak(1)));
+        AddButton(grid, "Soak: old, Span copy", () => RunTest(() => ChannelizerSoak(2)));
+        AddButton(grid, "Soak: streaming, spans", () => RunTest(() => ChannelizerSoak(3)));
+        AddButton(grid, "Copy speeds", () => RunTest(CopyBenchmark));
         root.AddView(grid);
 
         _scroll = new ScrollView(this);
@@ -262,7 +267,13 @@ public class MainActivity : Activity
         var device = _hackrf ?? throw new InvalidOperationException("Connect the HackRF first.");
         const double seconds = 10.0;
         const int decimation = 16;
-        Log($"RX {rateMHz} MSPS at 915 MHz for {seconds:0} s{(channelize ? $", channelizing (M={decimation})" : "")}...");
+        // Channelizing reads ~50 ms at a time (whole 256 KB transfers): each StreamingChannelizer call is a
+        // fork/join, and per-transfer calls spend more time waking threads than filtering
+        const int transferBytes = 256 * 1024;
+        int readBytes = channelize
+            ? Math.Max(1, (int)Math.Round(rateMHz * 1e6 * 2 * 0.05 / transferBytes)) * transferBytes
+            : transferBytes;
+        Log($"RX {rateMHz} MSPS at 915 MHz for {seconds:0} s{(channelize ? $", streaming channelizer (M={decimation}, {readBytes / 1024} KB reads)" : "")}...");
 
         device.SampleFrequencyMHz = rateMHz;
         device.FilterBandwidthMHz = rateMHz * 0.75;
@@ -270,10 +281,10 @@ public class MainActivity : Activity
         device.LNAGainDb = 16;
         device.VGAGainDb = 20;
 
-        var buffer = new byte[256 * 1024];
+        var buffer = new byte[readBytes];
         var iq = new ComplexF[buffer.Length / 2];
-        var channel = new ComplexF[iq.Length / decimation + 1];
-        var fir = new DecimatingFirFilter();
+        var channelizer = new StreamingChannelizer(rateMHz * 1e6, 200_000, decimation, 150_000);
+        var channel = new ComplexF[channelizer.MaxOutputCount(iq.Length)];
         long bytes = 0;
         long dspTicks = 0;
 
@@ -291,7 +302,7 @@ public class MainActivity : Activity
                 {
                     long t0 = Stopwatch.GetTimestamp();
                     int n = ComplexF.ConvertFromHackRfBytes(buffer, iq);
-                    fir.Process(iq, n, channel, rateMHz * 1e6, 200_000, decimation, 150_000);
+                    channelizer.Process(iq, 0, n, channel);
                     dspTicks += Stopwatch.GetTimestamp() - t0;
                 }
                 double t = sw.Elapsed.TotalSeconds;
@@ -348,6 +359,50 @@ public class MainActivity : Activity
         }
         Log($"  all cores: convert {bestConvert:0.0} ms, FIR real-tap {bestReal:0.0} ms, FIR shifted {bestShifted:0.0} ms");
 
+        // Chunked, as the probe runs it (shifted channel): old one-shot filter per 256 KB transfer vs the streaming
+        // channelizer per transfer and per ~50 ms block
+        var chunk = new ComplexF[1 << 20];
+        double Chunked(int samples, bool streaming, double offset)
+        {
+            var ch = new StreamingChannelizer(rate, 200_000, m, offset);
+            var sw = Stopwatch.StartNew();
+            for (int p = 0; p + samples <= rate; p += samples)
+            {
+                if (streaming)
+                {
+                    ch.Process(iq, p, samples, output);
+                }
+                else
+                {
+                    Array.Copy(iq, p, chunk, 0, samples);
+                    fir.Process(chunk, samples, output, rate, 200_000, m, offset);
+                }
+            }
+            return sw.Elapsed.TotalMilliseconds;
+        }
+        // Interleaved passes, so clock throttling under sustained load hits every variant alike
+        var variants = new (string Name, int Samples, bool Streaming, double Offset)[]
+        {
+            ("shifted, old per 256 KB", 131_072, false, 150_000), ("shifted, streaming 256 KB", 131_072, true, 150_000),
+            ("shifted, streaming 2 MB", 1 << 20, true, 150_000),
+            ("real, old per 256 KB", 131_072, false, 0), ("real, streaming 256 KB", 131_072, true, 0),
+        };
+        var best = variants.Select(_ => double.MaxValue).ToArray();
+        var sum = new double[variants.Length];
+        const int passes = 4;
+        for (int pass = 0; pass < passes; pass++)
+        {
+            for (int v = 0; v < variants.Length; v++)
+            {
+                int vi = (v + pass) % variants.Length; // rotate the order too
+                double ms = Chunked(variants[vi].Samples, variants[vi].Streaming, variants[vi].Offset);
+                best[vi] = Math.Min(best[vi], ms);
+                sum[vi] += ms;
+            }
+        }
+        for (int v = 0; v < variants.Length; v++)
+            Log($"  chunked FIR, {variants[v].Name,-26}: best {best[v],5:0} ms, mean {sum[v] / passes,5:0} ms");
+
         // Single core, complex-tap kernel only: 511 taps per output, as many outputs as 1 s of 20 MSPS at M=16
         const int taps = 511, outputs = rate / m;
         var window = new ComplexF[taps];
@@ -380,6 +435,74 @@ public class MainActivity : Activity
             : "not accelerated";
         Log($"  one core, shifted-FIR kernel: scalar {scalar:0} ms, Vector128 {v128}");
         Log("  (each figure is the time to process 1 s of signal; under 1000 ms keeps up)");
+        Log("");
+    }
+
+    /// <summary>
+    /// Runs one channelizer variant on 256 KB chunks (shifted, 20 MSPS, M=16) for ~8 s, so a profiler can sample
+    /// it alone (simpleperf record --app com.radiosignal.probetest).
+    /// </summary>
+    private void ChannelizerSoak(int mode)
+    {
+        const int rate = 20_000_000, m = 16, chunkSamples = 131_072;
+        var iq = new ComplexF[rate];
+        var rng = new Random(1);
+        for (int i = 0; i < iq.Length; i++)
+            iq[i] = new ComplexF(rng.Next(-128, 128), rng.Next(-128, 128));
+        var output = new ComplexF[rate / m + 16];
+        var chunk = new ComplexF[chunkSamples];
+        var fir = new DecimatingFirFilter();
+        var ch = new StreamingChannelizer(rate, 200_000, m, 150_000);
+        string[] names = { "old FIR (Array.Copy)", "streaming (array API)", "old FIR (Span.CopyTo)", "streaming (span API)" };
+        Log($"Soak {names[mode]}: start");
+        var sw = Stopwatch.StartNew();
+        int seconds = 0;
+        while (sw.Elapsed.TotalSeconds < 8)
+        {
+            var pass = Stopwatch.StartNew();
+            for (int p = 0; p + chunkSamples <= rate; p += chunkSamples)
+            {
+                switch (mode)
+                {
+                    case 0: Array.Copy(iq, p, chunk, 0, chunkSamples); fir.Process(chunk, chunkSamples, output, rate, 200_000, m, 150_000); break;
+                    case 1: ch.Process(iq, p, chunkSamples, output); break;
+                    case 2: iq.AsSpan(p, chunkSamples).CopyTo(chunk); fir.Process(chunk, chunkSamples, output, rate, 200_000, m, 150_000); break;
+                    default: ch.Process(iq.AsSpan(p, chunkSamples), output); break;
+                }
+            }
+            seconds++;
+            Log($"  1 s of signal in {pass.Elapsed.TotalMilliseconds:0} ms");
+        }
+        Log($"Soak {names[mode]}: done, {seconds} s of signal");
+    }
+
+    /// <summary>One thread copying 1 MB blocks of ComplexF (160 MB in all, 1 s of 20 MSPS) by each method.</summary>
+    private void CopyBenchmark()
+    {
+        const int block = 131_072, blocks = 160;
+        var src = new ComplexF[block * 8];
+        var dst = new ComplexF[block];
+        new Random(3).NextBytes(MemoryMarshal.AsBytes(src.AsSpan()));
+        var methods = new (string Name, Action<int> Copy)[]
+        {
+            ("Array.Copy", o => Array.Copy(src, o, dst, 0, block)),
+            ("Span<ComplexF>.CopyTo", o => src.AsSpan(o, block).CopyTo(dst)),
+            ("bytes Span.CopyTo", o => MemoryMarshal.AsBytes(src.AsSpan(o, block)).CopyTo(MemoryMarshal.AsBytes(dst.AsSpan()))),
+            ("Buffer.MemoryCopy", o => { unsafe { fixed (ComplexF* s = &src[o], d = dst) Buffer.MemoryCopy(s, d, block * 8L, block * 8L); } }),
+        };
+        Log("Copy speeds, 160 MB in 1 MB blocks, one thread:");
+        foreach (var (name, copy) in methods)
+        {
+            double best = double.MaxValue;
+            for (int pass = 0; pass < 3; pass++)
+            {
+                var sw = Stopwatch.StartNew();
+                for (int b = 0; b < blocks; b++)
+                    copy((b % 8) * block);
+                best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+            }
+            Log($"  {name,-24} {best,6:0} ms  ({blocks * block * 8 / (best / 1000) / 1e9:0.0} GB/s)");
+        }
         Log("");
     }
 

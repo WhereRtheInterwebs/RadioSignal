@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-feature android:name="android.hardware.usb.host" android:required="true" />
-  <application android:label="RadioSignal Probe Test" android:allowBackup="false" />
+  <!-- profileable: lets `simpleperf` sample this Release build from adb shell (unlike debuggable, it doesn't slow it) -->
+  <application android:label="RadioSignal Probe Test" android:allowBackup="false">
+    <profileable android:shell="true" />
+  </application>
 </manifest>
