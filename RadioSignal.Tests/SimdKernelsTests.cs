@@ -1,11 +1,45 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using RadioSignal.Dsp;
 using Xunit;
 
 namespace RadioSignal.Tests;
 
-/// <summary>Vector256 kernels must match plain scalar loops (exactly for conversion, within float rounding for sums).</summary>
+/// <summary>
+/// Every SIMD path (Vector256, Vector128, scalar) must match plain scalar loops: exactly for conversion, within float
+/// rounding for sums. Each test runs the public dispatcher plus every width this CPU accelerates, so on an AVX2
+/// machine the Vector128 path that ARM64 / Android uses is checked too.
+/// </summary>
 public class SimdKernelsTests
 {
+    private static IEnumerable<SimdPath> AcceleratedPaths()
+    {
+        yield return SimdPath.Scalar;
+        if (Vector128.IsHardwareAccelerated) yield return SimdPath.Vector128;
+        if (Vector256.IsHardwareAccelerated) yield return SimdPath.Vector256;
+    }
+
+    private static float SumMagnitudeSquared(ComplexF[] s, SimdPath p) => p switch
+    {
+        SimdPath.Vector256 => SimdKernels.SumMagnitudeSquared256(s),
+        SimdPath.Vector128 => SimdKernels.SumMagnitudeSquared128(s),
+        _ => SimdKernels.SumMagnitudeSquaredScalar(MemoryMarshal.Cast<ComplexF, float>(s.AsSpan()), 0, 0f),
+    };
+
+    private static ComplexF DotRealTaps(ComplexF[] s, float[] h, SimdPath p) => p switch
+    {
+        SimdPath.Vector256 => SimdKernels.DotRealTaps256(s, h),
+        SimdPath.Vector128 => SimdKernels.DotRealTaps128(s, h),
+        _ => SimdKernels.DotRealTapsScalar(s, h),
+    };
+
+    private static ComplexF DotComplexTaps(ComplexF[] s, float[] h, float[] hs, SimdPath p) => p switch
+    {
+        SimdPath.Vector256 => SimdKernels.DotComplexTaps256(s, h, hs),
+        SimdPath.Vector128 => SimdKernels.DotComplexTaps128(s, h, hs),
+        _ => SimdKernels.DotComplexTapsScalar(s, h, hs),
+    };
+
     private static ComplexF[] RandomSamples(int n, int seed)
     {
         var rng = new Random(seed);
@@ -22,6 +56,9 @@ public class SimdKernelsTests
 
     [Theory]
     [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
     [InlineData(15)]
     [InlineData(16)]
     [InlineData(17)]
@@ -33,8 +70,14 @@ public class SimdKernelsTests
     {
         var raw = new byte[samples * 2];
         new Random(samples).NextBytes(raw);
+        foreach (var path in AcceleratedPaths())
+            CheckConversion(raw, samples, path);
+    }
+
+    private static void CheckConversion(byte[] raw, int samples, SimdPath path)
+    {
         var dst = new ComplexF[samples];
-        ComplexF.ConvertFromHackRfBytes(raw, dst, removeDc: true);
+        ComplexF.ConvertFromHackRfBytes(raw, dst, removeDc: true, path);
 
         // Recover the DC offset the converter chose from the first sample, then check every sample exactly.
         float dcI = (sbyte)raw[0] - dst[0].Real;
@@ -51,9 +94,12 @@ public class SimdKernelsTests
     {
         var raw = new byte[40]; // 20 samples
         var dst = new ComplexF[25];
-        dst[20] = new ComplexF(7, 7);
-        Assert.Equal(20, ComplexF.ConvertFromHackRfBytes(raw, dst));
-        Assert.Equal(new ComplexF(7, 7), dst[20]);
+        foreach (var path in AcceleratedPaths())
+        {
+            dst[20] = new ComplexF(7, 7);
+            Assert.Equal(20, ComplexF.ConvertFromHackRfBytes(raw, dst, removeDc: true, path));
+            Assert.Equal(new ComplexF(7, 7), dst[20]);
+        }
     }
 
     [Theory]
@@ -69,6 +115,8 @@ public class SimdKernelsTests
         double expected = 0;
         foreach (var c in s) expected += (double)c.Real * c.Real + (double)c.Imag * c.Imag;
         AssertClose(expected, SimdKernels.SumMagnitudeSquared(s));
+        foreach (var path in AcceleratedPaths())
+            AssertClose(expected, SumMagnitudeSquared(s, path));
     }
 
     [Theory]
@@ -76,6 +124,7 @@ public class SimdKernelsTests
     [InlineData(7)]
     [InlineData(8)]
     [InlineData(9)]
+    [InlineData(10)]
     [InlineData(31)]
     [InlineData(511)]
     public void DotRealTaps_MatchesScalar(int n)
@@ -89,9 +138,11 @@ public class SimdKernelsTests
         double r = 0, q = 0;
         for (int k = 0; k < n; k++) { r += s[k].Real * (double)h[k]; q += s[k].Imag * (double)h[k]; }
 
-        var got = SimdKernels.DotRealTaps(s, pairs);
-        AssertClose(r, got.Real);
-        AssertClose(q, got.Imag);
+        foreach (var got in AcceleratedPaths().Select(p => DotRealTaps(s, pairs, p)).Append(SimdKernels.DotRealTaps(s, pairs)))
+        {
+            AssertClose(r, got.Real);
+            AssertClose(q, got.Imag);
+        }
     }
 
     [Theory]
@@ -99,6 +150,7 @@ public class SimdKernelsTests
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
+    [InlineData(6)]
     [InlineData(31)]
     [InlineData(511)]
     public void DotComplexTaps_MatchesScalar(int n)
@@ -120,10 +172,35 @@ public class SimdKernelsTests
             q += (double)s[k].Real * h[k].Imag + (double)s[k].Imag * h[k].Real;
         }
 
-        var got = SimdKernels.DotComplexTaps(s, flat, swapped);
         double tol = 1e-4 * Math.Max(1.0, n * 1e4); // magnitudes ~1e4 per term; cancellation leaves small sums
-        Assert.True(Math.Abs(r - got.Real) <= tol, $"real {r} vs {got.Real}");
-        Assert.True(Math.Abs(q - got.Imag) <= tol, $"imag {q} vs {got.Imag}");
+        foreach (var got in AcceleratedPaths().Select(p => DotComplexTaps(s, flat, swapped, p)).Append(SimdKernels.DotComplexTaps(s, flat, swapped)))
+        {
+            Assert.True(Math.Abs(r - got.Real) <= tol, $"real {r} vs {got.Real}");
+            Assert.True(Math.Abs(q - got.Imag) <= tol, $"imag {q} vs {got.Imag}");
+        }
+    }
+
+    [Fact]
+    public void FirDecimator_OutputPhaseStaysAccurateDeepIntoLongBuffers()
+    {
+        // A tone at the offset mixes to DC. The output rotation is ω·centre; computed in single precision it lost
+        // ~ulp(|ω·centre|) radians (≈1 rad by 1 s at 20 MSPS / 2.3 MHz) and the DC phase wandered late in the buffer.
+        const int n = 4_000_000, m = 40;
+        const double rate = 20e6, offset = 2_345_678.0;
+        var input = new ComplexF[n];
+        for (int i = 0; i < n; i++)
+        {
+            double ph = 2 * Math.PI * offset * i / rate;
+            input[i] = new ComplexF((float)(50 * Math.Cos(ph)), (float)(50 * Math.Sin(ph)));
+        }
+        var output = new ComplexF[n / m];
+        int count = new DecimatingFirFilter().Process(input, n, output, rate, 200e3, m, offset);
+        var reference = output[100];
+        foreach (int o in new[] { 1_000, 50_000, count / 2, count - 100 })
+        {
+            Assert.True(Math.Abs(output[o].Real - reference.Real) < 0.05 && Math.Abs(output[o].Imag - reference.Imag) < 0.05,
+                $"out {o}: {output[o]} vs {reference}");
+        }
     }
 
     [Theory]

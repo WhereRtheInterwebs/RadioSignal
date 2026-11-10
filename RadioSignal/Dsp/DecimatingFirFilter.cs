@@ -79,6 +79,24 @@ namespace RadioSignal.Dsp
             return taps;
         }
 
+        /// <summary>Low-pass cutoff for a channel: half its bandwidth, kept below 0.45 × the decimated rate.</summary>
+        internal static double ChannelCutoffHz(double inputSampleRateHz, double channelBandwidthHz, int decimationFactor)
+        {
+            double postDecimationNyquistHz = (inputSampleRateHz / Math.Max(1, decimationFactor)) * 0.45;
+            return Math.Min(channelBandwidthHz * 0.5, postDecimationNyquistHz);
+        }
+
+        /// <summary>
+        /// Dynamic tap sizing (always odd): sharp skirts for narrow channels at high sample rates. The target
+        /// transition width is ~35% of the channel bandwidth (minimum 15 kHz), clamped to [max(31, 3M+1), 511].
+        /// </summary>
+        internal static int ChannelTapCount(double inputSampleRateHz, double channelBandwidthHz, int decimationFactor)
+        {
+            double targetTransitionHz = Math.Max(15_000.0, channelBandwidthHz * 0.35);
+            int requiredTaps = (int)Math.Ceiling(3.3 * inputSampleRateHz / targetTransitionHz);
+            return Math.Clamp(requiredTaps, Math.Max(31, decimationFactor * 3 + 1), 511) | 1;
+        }
+
         private void EnsureFilterConfigured(double sampleRateHz, double cutoffHz, double freqOffsetHz, int numTaps)
         {
             if (numTaps % 2 == 0) numTaps++;
@@ -187,17 +205,9 @@ namespace RadioSignal.Dsp
                 return copyCount;
             }
 
-            double postDecimationNyquistHz = (inputSampleRateHz / decimationFactor) * 0.45;
-            double cutoffHz = Math.Min(channelBandwidthHz * 0.5, postDecimationNyquistHz);
-
+            double cutoffHz = ChannelCutoffHz(inputSampleRateHz, channelBandwidthHz, decimationFactor);
             if (numTaps <= 0)
-            {
-                // Dynamic tap sizing: ensure sharp filter skirts for narrow channels at high sample rates
-                // Target transition width is ~35% of channel bandwidth (minimum 15 kHz)
-                double targetTransitionHz = Math.Max(15_000.0, channelBandwidthHz * 0.35);
-                int requiredTaps = (int)Math.Ceiling(3.3 * inputSampleRateHz / targetTransitionHz);
-                numTaps = Math.Clamp(requiredTaps, Math.Max(31, decimationFactor * 3 + 1), 511);
-            }
+                numTaps = ChannelTapCount(inputSampleRateHz, channelBandwidthHz, decimationFactor);
             if (numTaps % 2 == 0) numTaps++;
 
             EnsureFilterConfigured(inputSampleRateHz, cutoffHz, frequencyOffsetHz, numTaps);
@@ -205,6 +215,36 @@ namespace RadioSignal.Dsp
             int outCount = Math.Min(inputLen / decimationFactor, outputArray.Length);
             if (outCount == 0) return 0;
 
+            FilterCentres(inputArray, inputLen, 0, decimationFactor, outCount, outputArray, inputSampleRateHz, frequencyOffsetHz, 0.0);
+            return outCount;
+        }
+
+        /// <summary>Designs (or reuses) the taps for a channel, exactly as <see cref="Process(ComplexF[], int, ComplexF[], double, double, int, double, int)"/> would.</summary>
+        internal int Configure(double inputSampleRateHz, double channelBandwidthHz, int decimationFactor, double frequencyOffsetHz, int numTaps = 0)
+        {
+            if (numTaps <= 0)
+                numTaps = ChannelTapCount(inputSampleRateHz, channelBandwidthHz, decimationFactor);
+            if (numTaps % 2 == 0) numTaps++;
+            EnsureFilterConfigured(inputSampleRateHz, ChannelCutoffHz(inputSampleRateHz, channelBandwidthHz, decimationFactor),
+                                   frequencyOffsetHz, numTaps);
+            return _taps.Length;
+        }
+
+        /// <summary>The configured low-pass prototype.</summary>
+        internal float[] ConfiguredTaps => _taps;
+
+        /// <summary>
+        /// The filter loop shared by <see cref="Process(ComplexF[], int, ComplexF[], double, double, int, double, int)"/> and
+        /// <see cref="StreamingChannelizer"/>: output j is centred on <c>input[firstCentre + j·decimation]</c>, windows that
+        /// run off either end of <paramref name="inputLen"/> are truncated, and the mixer rotation is
+        /// e^{j(phaseOrigin + ω·centre)} with ω = −2π·offset/rate, so a caller filtering part of a longer stream passes
+        /// ω × (stream index of input[0]) as <paramref name="phaseOriginRad"/>. Uses the taps from the last
+        /// <see cref="Configure"/> / Process call.
+        /// </summary>
+        internal void FilterCentres(ComplexF[] inputArray, int inputLen, int firstCentre, int decimationFactor, int outCount,
+                                    ComplexF[] outputArray, double inputSampleRateHz, double frequencyOffsetHz, double phaseOriginRad)
+        {
+            bool hasFreqShift = Math.Abs(frequencyOffsetHz) > 1.0;
             float[] tapPairs = _tapPairs;
             ComplexF[] cTaps = _ComplexTaps;
             float[] cTapsSwapped = _complexTapsSwapped;
@@ -214,7 +254,7 @@ namespace RadioSignal.Dsp
 
             Parallel.For(0, outCount, outIdx =>
             {
-                int centerSampleIdx = outIdx * decimationFactor;
+                int centerSampleIdx = firstCentre + outIdx * decimationFactor;
 
                 int startTap = 0;
                 int endTap = tapLen - 1;
@@ -235,13 +275,13 @@ namespace RadioSignal.Dsp
                 {
                     var flatTaps = MemoryMarshal.Cast<ComplexF, float>(cTaps.AsSpan(startTap, count));
                     var acc = SimdKernels.DotComplexTaps(window, flatTaps, cTapsSwapped.AsSpan(2 * startTap, 2 * count));
-                    float outPhase = (float)(omegaPerSample * centerSampleIdx);
-                    var (outSin, outCos) = MathF.SinCos(outPhase);
+                    // Double precision, reduced mod 2π: as a float, ω·centre loses ~ulp(|ω·centre|) radians, which
+                    // reaches ~1 rad by 1 s into a 20 MSPS buffer at a few MHz offset and scrambles the output phase
+                    var (sinD, cosD) = Math.SinCos(Math.IEEERemainder(phaseOriginRad + omegaPerSample * centerSampleIdx, 2.0 * Math.PI));
+                    float outSin = (float)sinD, outCos = (float)cosD;
                     outputArray[outIdx] = new ComplexF(acc.Real * outCos - acc.Imag * outSin, acc.Real * outSin + acc.Imag * outCos);
                 }
             });
-
-            return outCount;
         }
     }
 }

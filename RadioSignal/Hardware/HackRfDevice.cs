@@ -109,6 +109,34 @@ namespace RadioSignal.Hardware
             }
         }
 
+        /// <summary>
+        /// Opens a HackRF from a USB file descriptor the OS already opened for this process. On Android that is
+        /// <c>UsbDeviceConnection.getFileDescriptor()</c> after the user granted USB permission, since apps there may
+        /// not enumerate USB devices themselves. The caller keeps the connection (and so the descriptor) open until
+        /// after this device is disposed. <paramref name="serialNumber"/> is only reported back (Android's
+        /// <c>UsbDevice.getSerialNumber()</c>); libhackrf does not read it on this path.
+        /// Needs the patched libhackrf from native/android (hackrf_open_by_fd): the stock 2026.01.3 build has no such
+        /// export and this throws <see cref="EntryPointNotFoundException"/>.
+        /// </summary>
+        public static HackRfDevice OpenFromFileDescriptor(int fileDescriptor, string serialNumber = "")
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(fileDescriptor);
+            EnsureInitialized();
+            IntPtr handle;
+            Check(LibHackrf.hackrf_open_by_fd(fileDescriptor, &handle), "hackrf_open_by_fd");
+            var device = new HackRfDevice(handle, serialNumber);
+            try
+            {
+                device.EnterSafeState();
+            }
+            catch
+            {
+                device.Dispose();
+                throw;
+            }
+            return device;
+        }
+
         private void EnterSafeState()
         {
             Check(LibHackrf.hackrf_set_amp_enable(Handle, 0), "hackrf_set_amp_enable");

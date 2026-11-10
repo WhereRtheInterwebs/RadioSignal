@@ -1,0 +1,81 @@
+# HackRF native libraries for Android
+
+Android apps can't enumerate USB devices, so stock libhackrf can't open a HackRF there. The app gets a file
+descriptor from Android's `UsbManager` once the user grants permission, and libhackrf has to open the device
+from that descriptor. libhackrf 2026.01.3 can't do that yet: its CMake has a `DISABLE_USB_DEVICE_DISCOVERY`
+option, but `hackrf.c` never uses it.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `hackrf-open-by-fd.patch` | Patch against the HackRF 2026.01.3 source: adds `hackrf_open_by_fd(int fd, hackrf_device**)` (via `libusb_wrap_sys_device`), makes `DISABLE_USB_DEVICE_DISCOVERY` set `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` before `libusb_init`, and narrows the transfer thread's signal mask (see below). |
+| `build-android.ps1` | Builds `libusb1.0.so` and the patched `libhackrf.so` with the NDK, and checks the result. |
+| `build/`, `out/` | Build scratch and output (git-ignored). |
+
+The patch is safe on other platforms as long as `DISABLE_USB_DEVICE_DISCOVERY` stays off there. It's off by
+default everywhere except Android, and with it off, `hackrf_init` behaves exactly as before. So the same patched
+source can still build the Windows `hackrf.dll`. Checked on Windows with vcpkg libusb 1.0.30:
+
+- `hackrf_open_by_fd` returns `HACKRF_ERROR_LIBUSB` ("Operation not supported"), because libusb can't wrap a
+  descriptor there.
+- Don't turn `DISABLE_USB_DEVICE_DISCOVERY` on for Windows: libusb doesn't support that option there, so
+  `hackrf_init` fails.
+
+### Why the signal mask changes
+
+Upstream, libhackrf's transfer thread blocks **every** signal, so that `hackrf_transfer`'s `SIGALRM`
+statistics and Ctrl-C handling land on the main thread (upstream issue #1323). That thread also runs the
+RX/TX callbacks, which are managed code here. Mono (Android) and CoreCLR (Linux) pause threads for
+garbage collection by sending them a signal. If a GC started while the USB thread was inside a callback, it
+waited forever for that thread, and the whole app froze ("not responding"). On a Pixel 9 this happened on
+every 20 MSPS run.
+
+The patch blocks only `SIGALRM`, `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` and `SIGABRT`. That keeps the
+#1323 behaviour for the command-line tools and leaves the runtime's signals deliverable. It also leaves
+`SIGSEGV` deliverable, which Mono uses to turn null dereferences into `NullReferenceException`. Windows is
+unaffected, because that code is `#ifndef _WIN32`.
+
+## Prerequisites
+
+- **Android NDK** (tested with r29, `ndk;29.0.14206865`; r28 or newer builds the 16 KB-page-aligned libraries
+  that Android 15+ devices need): Android Studio > SDK Manager > SDK Tools > *NDK (Side by side)*, or
+  `sdkmanager "ndk;29.0.14206865"`. Set `ANDROID_NDK_HOME` or pass `-NdkPath`. ndk-build does not cope with
+  spaces in the NDK path, so if your SDK is under `C:\Program Files (x86)`, install the NDK somewhere without
+  spaces and pass `-NdkPath`.
+- **Ninja**: the Android SDK *CMake* package includes it, and so does Visual Studio's CMake component. The
+  script finds either one, or you can pass `-Ninja`.
+- **CMake** and **git** on `PATH`.
+- Internet access the first time, to download the libusb release tarball from GitHub. For 1.0.29 the script
+  checks the tarball's SHA-256 against the value recorded from the first successful build. For any other version
+  it only prints the hash.
+
+## Build
+
+```powershell
+.\native\android\build-android.ps1 -HackrfSource C:\Users\Mark\Downloads\hackrf-2026.01.3
+```
+
+Your HackRF source folder is never modified: the script copies `host\libhackrf` and `host\cmake` into
+`build\hackrf` and patches the copy. The output goes to `out\arm64-v8a\`:
+
+- `libhackrf.so`: depends on `libusb1.0.so` and reports its release as `2026.01.3+android-fd`
+- `libusb1.0.so`
+
+At the end, the script checks that `hackrf_open_by_fd` is exported, the SONAME is unversioned (Android only
+loads `lib*.so` names), and libhackrf links against `libusb1.0.so`.
+
+## Using it from the app
+
+1. Package both `.so` files as Android native libraries for `arm64-v8a`. In a .NET for Android project:
+   `<AndroidNativeLibrary Include="..\native\android\out\arm64-v8a\*.so" Abi="arm64-v8a" />`.
+   `DllImport("hackrf")` then resolves to `libhackrf.so` with no code changes.
+2. Declare a USB device filter for the HackRF One (VID `0x1d50`, PID `0x6089`), then request permission
+   through `UsbManager`.
+3. Open a `UsbDeviceConnection`, then call
+   `HackRfDevice.OpenFromFileDescriptor(connection.FileDescriptor, usbDevice.SerialNumber)`.
+   Keep the connection open until the `HackRfDevice` is disposed. libusb doesn't take ownership of the
+   descriptor.
+
+Don't use `HackRfDevice.OpenFirst()` on Android. It enumerates devices, and with discovery disabled the list is
+always empty.

@@ -1,0 +1,106 @@
+diff --git a/host/libhackrf/src/hackrf.c b/host/libhackrf/src/hackrf.c
+index 3ada04b..f7b2f11 100644
+--- a/host/libhackrf/src/hackrf.c
++++ b/host/libhackrf/src/hackrf.c
+@@ -506,6 +506,15 @@ int ADDCALL hackrf_init(void)
+ 		return HACKRF_SUCCESS;
+ 	}
+ 
++#ifdef DISABLE_USB_DEVICE_DISCOVERY
++	/*
++	 * Non-root Android apps may not scan /dev/bus/usb. Without this, libusb_init
++	 * fails there; devices are opened with hackrf_open_by_fd instead. Needs
++	 * libusb >= 1.0.24. Passing NULL sets the default for every new context.
++	 */
++	libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
++#endif
++
+ 	libusb_error = libusb_init(&g_libusb_context);
+ 	if (libusb_error != 0) {
+ 		last_libusb_error = libusb_error;
+@@ -826,6 +835,36 @@ int ADDCALL hackrf_open(hackrf_device** device)
+ 	return hackrf_open_setup(usb_device, device);
+ }
+ 
++int ADDCALL hackrf_open_by_fd(int fd, hackrf_device** device)
++{
++	libusb_device_handle* usb_device;
++	int libusb_error;
++
++	if (device == NULL || fd < 0) {
++		return HACKRF_ERROR_INVALID_PARAM;
++	}
++	if (g_libusb_context == NULL) {
++		return HACKRF_ERROR_LIBUSB;
++	}
++
++	/*
++	 * Wraps a file descriptor the OS already opened for this process (Android:
++	 * UsbDeviceConnection.getFileDescriptor()). libusb does not take ownership:
++	 * the caller keeps the fd open until after hackrf_close. On platforms
++	 * without wrap support this returns HACKRF_ERROR_LIBUSB (NOT_SUPPORTED).
++	 */
++	libusb_error = libusb_wrap_sys_device(
++		g_libusb_context,
++		(intptr_t) fd,
++		&usb_device);
++	if (libusb_error != LIBUSB_SUCCESS || usb_device == NULL) {
++		last_libusb_error = libusb_error;
++		return HACKRF_ERROR_LIBUSB;
++	}
++
++	return hackrf_open_setup(usb_device, device);
++}
++
+ int ADDCALL hackrf_open_by_serial(
+ 	const char* const desired_serial_number,
+ 	hackrf_device** device)
+@@ -2080,8 +2119,24 @@ static void* transfer_threadproc(void* arg)
+ 	 * hackrf_transfer or any other app which uses the library (#1323)
+ 	 */
+ #ifndef _WIN32
++	/*
++	 * Block only the asynchronous, process-directed signals that
++	 * applications handle (statistics alarm, interrupt/termination), not
++	 * every signal. This thread runs the RX/TX callbacks, and managed
++	 * runtimes that call back into their own code here (Mono on Android,
++	 * CoreCLR on Linux) suspend threads for garbage collection with signals
++	 * and turn faults (SIGSEGV) into exceptions: with all signals blocked, a
++	 * GC that starts during a callback waits forever for this thread and
++	 * the whole process hangs.
++	 */
+ 	sigset_t signal_mask;
+-	sigfillset(&signal_mask);
++	sigemptyset(&signal_mask);
++	sigaddset(&signal_mask, SIGALRM);
++	sigaddset(&signal_mask, SIGINT);
++	sigaddset(&signal_mask, SIGTERM);
++	sigaddset(&signal_mask, SIGHUP);
++	sigaddset(&signal_mask, SIGQUIT);
++	sigaddset(&signal_mask, SIGABRT);
+ 	if (pthread_sigmask(SIG_BLOCK, &signal_mask, NULL) != 0) {
+ 		return NULL;
+ 	}
+diff --git a/host/libhackrf/src/hackrf.h b/host/libhackrf/src/hackrf.h
+index 0247e6c..bde6f57 100644
+--- a/host/libhackrf/src/hackrf.h
++++ b/host/libhackrf/src/hackrf.h
+@@ -1238,6 +1238,18 @@ extern ADDAPI void ADDCALL hackrf_device_list_free(hackrf_device_list_t* list);
+  */
+ extern ADDAPI int ADDCALL hackrf_open(hackrf_device** device);
+ 
++/**
++ * Open a HackRF device from a file descriptor the OS already opened, e.g. on Android from
++ * UsbDeviceConnection.getFileDescriptor() after the user granted USB permission. Build with
++ * DISABLE_USB_DEVICE_DISCOVERY (the default on Android) so @ref hackrf_init works without
++ * enumeration rights. The caller keeps @p fd open until after @ref hackrf_close.
++ * @param[in] fd open USB device file descriptor
++ * @param[out] device device handle
++ * @return @ref HACKRF_SUCCESS on success, @ref HACKRF_ERROR_INVALID_PARAM if @p device is NULL or @p fd is negative, @ref HACKRF_ERROR_LIBUSB if libusb cannot wrap the descriptor (or is not initialized), or other @ref hackrf_error variant
++ * @ingroup device
++ */
++extern ADDAPI int ADDCALL hackrf_open_by_fd(int fd, hackrf_device** device);
++
+ /**
+  * Open HackRF device by serial number
+  * @param[in] desired_serial_number serial number of device to open. If NULL then default to first device found.
