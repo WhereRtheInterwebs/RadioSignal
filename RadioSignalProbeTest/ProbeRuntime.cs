@@ -33,6 +33,129 @@ internal static class ProbeRuntime
     /// <summary>A link (uplink or LAN listener) is running: the foreground service should be up.</summary>
     public static bool IsRunning => Uplink != null || Server != null;
 
+    // ---- Outbox: full-rate recordings the desktop asked for, staged here until it has them ----------------------------
+
+    private const string PrefsName = "outbox";
+    private const string CapKey = "cap_gb";
+    private static ProbeOutbox? _outbox;
+    private static Task? _uploader;
+    private static DateTime _lastUploadError;
+
+    /// <summary>The outbox (in the app's private files). Created on first use.</summary>
+    public static ProbeOutbox Outbox(Context context)
+    {
+        if (_outbox != null)
+            return _outbox;
+        lock (Gate)
+        {
+            if (_outbox == null)
+            {
+                var app = context.ApplicationContext!;
+                string dir = System.IO.Path.Combine(app.FilesDir!.AbsolutePath, "outbox");
+                var outbox = new ProbeOutbox(dir, m => Log($"[outbox] {m}"));
+                outbox.CapBytes = () => CapBytesFor(app, dir, outbox);
+                outbox.Changed += RaiseChanged;
+                _outbox = outbox;
+            }
+            return _outbox;
+        }
+    }
+
+    /// <summary>The cap the user set, in GB; null for the default (half the free space).</summary>
+    public static double? CapGigabytes(Context context)
+    {
+        var prefs = context.ApplicationContext!.GetSharedPreferences(PrefsName, FileCreationMode.Private)!;
+        float gb = prefs.GetFloat(CapKey, -1);
+        return gb > 0 ? gb : null;
+    }
+
+    public static void SetCapGigabytes(Context context, double? gb)
+    {
+        var editor = context.ApplicationContext!.GetSharedPreferences(PrefsName, FileCreationMode.Private)!.Edit()!;
+        if (gb is > 0)
+            editor.PutFloat(CapKey, (float)gb.Value);
+        else
+            editor.Remove(CapKey);
+        editor.Apply();
+        RaiseChanged();
+    }
+
+    private static long CapBytesFor(Context app, string dir, ProbeOutbox outbox)
+    {
+        if (CapGigabytes(app) is { } gb)
+            return (long)(gb * 1e9);
+        long free = new Android.OS.StatFs(dir).AvailableBytes;
+        return free / 2 + outbox.StagedBytes;
+    }
+
+    /// <summary>One line about the outbox for the screen and the notification; null when it's empty.</summary>
+    public static string? OutboxLine
+    {
+        get
+        {
+            var outbox = _outbox;
+            if (outbox == null)
+                return null;
+            var items = outbox.Items;
+            if (outbox.IsRecording)
+                return $"Outbox: recording full rate · {outbox.StagedBytes / 1e9:0.00} GB";
+            if (items.Count == 0)
+                return null;
+            string staged = $"Outbox: {items.Count} recording{(items.Count == 1 ? "" : "s")}, {items.Sum(i => i.SizeBytes) / 1e9:0.00} GB";
+            var (done, total) = outbox.UploadProgress;
+            return outbox.IsUploading && total > 0 ? $"{staged} · uploading {done * 100 / total}%" : $"{staged} · uploads when the desktop isn't streaming";
+        }
+    }
+
+    /// <summary>
+    /// Uploads the outbox to the paired desktop whenever there is something staged and the desktop isn't streaming
+    /// from this phone (the live link gets the bandwidth). Runs for the life of the process; checks every 10 s.
+    /// </summary>
+    public static void StartUploader(Context context)
+    {
+        lock (Gate)
+        {
+            if (_uploader != null)
+                return;
+            var app = context.ApplicationContext!;
+            var outbox = Outbox(app);
+            _uploader = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        if (outbox.Items.Count > 0 && !outbox.IsRecording && !IsStreamingNow &&
+                            new DesktopPairingStore(app).Load() is { } desktop)
+                        {
+                            // A running service stays up until this finishes (it checks IsUploading)
+                            int filed = await outbox.UploadAsync(desktop, () => !IsStreamingNow && !outbox.IsRecording);
+                            if (filed > 0)
+                                Log($"[outbox] {filed} recording{(filed == 1 ? "" : "s")} uploaded to {desktop.ServerName}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        // Unreachable, or refused: try again later, and don't fill the log while it stays that way
+                        if (DateTime.UtcNow - _lastUploadError > TimeSpan.FromMinutes(5))
+                        {
+                            _lastUploadError = DateTime.UtcNow;
+                            Log($"[outbox] Upload waits: {(ex is ProbePairingException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}")}");
+                        }
+                    }
+                    RaiseChanged();
+                    await Task.Delay(TimeSpan.FromSeconds(10));
+                }
+            });
+        }
+    }
+
+    /// <summary>An outbox upload is under way (the service stays up for it).</summary>
+    public static bool IsUploading => _outbox?.IsUploading ?? false;
+
+    /// <summary>The desktop is receiving from this phone's radio right now.</summary>
+    private static bool IsStreamingNow => (Uplink?.IsStreaming ?? false) || (Server?.IsStreaming ?? false);
+
     /// <summary>Who the probe serves: the paired desktop's name, or "the LAN".</summary>
     public static string? PeerName { get; private set; }
 
@@ -124,6 +247,7 @@ internal static class ProbeRuntime
             DeviceToken = desktop.DeviceToken,
             // A publicly trusted certificate (through Cloudflare), or the desktop's own key from pairing (LAN)
             CertificateValidation = desktop.CertificateValidator,
+            Outbox = Outbox(context),
         };
         uplink.StateChanged += () =>
         {
@@ -144,7 +268,7 @@ internal static class ProbeRuntime
     public static ProbeServer StartServer(Context context)
     {
         var hackrf = HackRf ?? throw new InvalidOperationException("Connect the HackRF first.");
-        var server = new ProbeServer(hackrf, log: m => Log($"[probe] {m}"));
+        var server = new ProbeServer(hackrf, log: m => Log($"[probe] {m}")) { Outbox = Outbox(context) };
         server.Start();
         Server = server;
         PeerName = "the LAN";
@@ -172,6 +296,7 @@ internal static class ProbeRuntime
     private static void Begin(Context context)
     {
         _context = context.ApplicationContext;
+        StartUploader(context);
         _lastSent = _lastRead = 0;
         _stats = new Timer(_ => ReportStats(), null, 2000, 2000);
         ProbeService.Start(context);

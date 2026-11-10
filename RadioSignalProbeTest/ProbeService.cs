@@ -69,13 +69,16 @@ public sealed class ProbeService : Service
 
     private void OnRuntimeChanged()
     {
-        if (!ProbeRuntime.IsRunning)
+        // An outbox upload keeps the service (and the process) up after the link stops
+        if (!ProbeRuntime.IsRunning && !ProbeRuntime.IsUploading)
         {
             StopForeground(StopForegroundFlags.Remove);
             StopSelf();
             return;
         }
-        string text = ProbeRuntime.StatusLine;
+        string text = ProbeRuntime.IsRunning ? ProbeRuntime.StatusLine : "Uploading the outbox";
+        if (ProbeRuntime.OutboxLine is { } outbox)
+            text += "\n" + outbox;
         if (text == _shownText)
             return;
         var manager = (NotificationManager?)GetSystemService(NotificationService);
@@ -104,7 +107,8 @@ public sealed class ProbeService : Service
         var builder = new Notification.Builder(this, ChannelId)
             .SetSmallIcon(Android.Resource.Drawable.StatNotifySync)!
             .SetContentTitle("RadioSignal probe")!
-            .SetContentText(text)!
+            .SetContentText(text.Split('\n')[0])!
+            .SetStyle(new Notification.BigTextStyle().BigText(text))!
             .SetContentIntent(open)!
             .SetOngoing(true)!
             .SetOnlyAlertOnce(true)!

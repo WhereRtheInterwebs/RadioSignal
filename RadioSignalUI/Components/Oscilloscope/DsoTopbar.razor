@@ -27,7 +27,13 @@
             <span class="dso-badge dso-badge-sim" title="@radio.HardwareStatusMessage">● Sim / Replay Mode</span>
             <button class="btn btn-sm btn-outline-info py-0" @onclick="() => OnReconnectHardware.InvokeAsync()">Connect HackRF</button>
         }
-        @if (radio.Recorder.IsRecording)
+        @if (radio.ProbeRecording is { } onPhone)
+        {
+            <span class="dso-badge dso-badge-rec" title="Full-rate recording on the phone: it uploads into Captures once streaming stops">
+                <span class="dso-rec-dot me-1"></span> REC RAW · PHONE (@((DateTime.UtcNow - onPhone.StartedUtc).ToString(@"mm\:ss")))
+            </span>
+        }
+        else if (radio.Recorder.IsRecording)
         {
             <span class="dso-badge dso-badge-rec">
                 <span class="dso-rec-dot me-1"></span> REC @(radio.Recorder.Mode == CaptureRecordingMode.FullRaw ? "RAW" : "DEC") (@radio.Recorder.Elapsed.ToString(@"mm\:ss"))

@@ -30,7 +30,7 @@ public class ProbeUplinkTests
         private readonly WebApplication _app;
         private readonly string _registryPath;
 
-        private Desktop(WebApplication app, RadioPipeline pipeline, ProbeDeviceRegistry registry, string address, string registryPath)
+        private Desktop(WebApplication app, RadioPipeline pipeline, ProbeDeviceRegistry registry, string address, string registryPath, string capturesDirectory)
         {
             _app = app;
             Pipeline = pipeline;
@@ -38,9 +38,13 @@ public class ProbeUplinkTests
             Address = address;
             Endpoint = ProbeUplink.EndpointFromAddress(address);
             _registryPath = registryPath;
+            CapturesDirectory = capturesDirectory;
         }
 
         public RadioPipeline Pipeline { get; }
+
+        /// <summary>Where uploads from phones' outboxes land (a temp folder standing in for Captures).</summary>
+        public string CapturesDirectory { get; }
 
         public ProbeDeviceRegistry Registry { get; }
 
@@ -71,12 +75,14 @@ public class ProbeUplinkTests
             var registry = new ProbeDeviceRegistry(registryPath);
             builder.Services.AddSingleton(registry);
             builder.Services.AddSingleton<ProbeLinks>();
+            string captures = Path.Combine(Path.GetTempPath(), $"probe-captures-{Guid.NewGuid():N}");
+            builder.Services.AddSingleton(new ProbeOutboxReceiver(captures));
             var app = builder.Build();
             app.UseWebSockets();
             app.MapProbeEndpoint();
             await app.StartAsync();
             string address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-            return new Desktop(app, pipeline, registry, address, registryPath);
+            return new Desktop(app, pipeline, registry, address, registryPath, captures);
         }
 
         /// <summary>Pairs a phone the way the app does: the desktop shows a code, the phone posts it.</summary>
@@ -87,13 +93,17 @@ public class ProbeUplinkTests
         }
 
         /// <summary>A paired phone's uplink to this desktop.</summary>
-        public async Task<ProbeUplink> StartPairedUplinkAsync(ToneRadio radio, string deviceId = "phone-1")
+        public async Task<ProbeUplink> StartPairedUplinkAsync(ToneRadio radio, string deviceId = "phone-1", ProbeOutbox? outbox = null)
         {
             var paired = await PairAsync(deviceId);
-            var uplink = new ProbeUplink(radio, Endpoint, _ => { }) { DeviceToken = paired.DeviceToken };
+            LastPairing = paired;
+            var uplink = new ProbeUplink(radio, Endpoint, _ => { }) { DeviceToken = paired.DeviceToken, Outbox = outbox };
             uplink.Start();
             return uplink;
         }
+
+        /// <summary>What the phone stored from the last <see cref="StartPairedUplinkAsync"/>.</summary>
+        public PairedDesktop? LastPairing { get; private set; }
 
         public async ValueTask DisposeAsync()
         {
@@ -101,6 +111,7 @@ public class ProbeUplinkTests
             await _app.DisposeAsync();
             Pipeline.Dispose();
             try { File.Delete(_registryPath); } catch { }
+            try { Directory.Delete(CapturesDirectory, recursive: true); } catch { }
         }
     }
 
@@ -115,7 +126,7 @@ public class ProbeUplinkTests
         }
     }
 
-    private static void TuneForTheTone(RadioPipeline pipeline, int decimation = 16)
+    internal static void TuneForTheTone(RadioPipeline pipeline, int decimation = 16)
     {
         pipeline.SampleRateMHz = 8.0;
         pipeline.DsoSettings.AutoDecimation = false;

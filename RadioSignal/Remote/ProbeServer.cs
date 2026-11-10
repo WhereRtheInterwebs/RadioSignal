@@ -33,6 +33,9 @@ namespace RadioSignal.Remote
             _log = log ?? (m => Console.WriteLine($"[ProbeServer] {m}"));
         }
 
+        /// <summary>Where the desktop's full-rate recordings are staged (null: this probe doesn't offer them).</summary>
+        public ProbeOutbox? Outbox { get; init; }
+
         /// <summary>The TCP port (after <see cref="Start"/>, the bound one, also when 0 asked for any free port).</summary>
         public int Port { get; private set; }
 
@@ -77,7 +80,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket), _log);
+                var session = new ProbeSession(_radio, new ProbeConnection(socket), _log, Outbox);
                 ProbeSession? previous;
                 lock (_sessionGate)
                 {

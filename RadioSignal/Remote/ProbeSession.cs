@@ -36,11 +36,16 @@ namespace RadioSignal.Remote
         private volatile bool _closed;
         private long _radioBytesRead;
 
-        public ProbeSession(IRadioDevice radio, ProbeConnection connection, Action<string> log)
+        private readonly ProbeOutbox? _outbox;
+        /// <summary>This session started the outbox recording in progress (and stops it if the link ends).</summary>
+        private volatile bool _recording;
+
+        public ProbeSession(IRadioDevice radio, ProbeConnection connection, Action<string> log, ProbeOutbox? outbox = null)
         {
             _radio = radio;
             Connection = connection;
             _log = log;
+            _outbox = outbox;
         }
 
         /// <summary>The channel the desktop asked for. Immutable: swapped whole, read by the pump once per block.</summary>
@@ -107,6 +112,7 @@ namespace RadioSignal.Remote
                 ProbeProtocol.WriteString(w, _radio.Description);
                 w.Write((byte)0); // sweep: not over the probe link yet
                 w.Write((byte)0); // transmit: not over the probe link yet
+                w.Write((byte)(_outbox != null ? 1 : 0)); // full-rate recording into the outbox
             });
             if (version != ProbeProtocol.Version)
             {
@@ -124,12 +130,14 @@ namespace RadioSignal.Remote
             double a = BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(5));
             double b = BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(13));
             int c = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(21));
+            ReadOnlySpan<byte> rest = span.Slice(25);
+            string text = rest.Length >= 2 ? ProbeProtocol.ReadString(ref rest) : "";
 
             ProbeStatus status = ProbeStatus.Ok;
             string message = "";
             try
             {
-                Execute(op, a, b, c);
+                message = Execute(op, a, b, c, text);
             }
             catch (ArgumentOutOfRangeException ex)
             {
@@ -154,7 +162,8 @@ namespace RadioSignal.Remote
             });
         }
 
-        private void Execute(ProbeOp op, double a, double b, int c)
+        /// <summary>Carries out a request; returns the response message (empty for most).</summary>
+        private string Execute(ProbeOp op, double a, double b, int c, string text)
         {
             switch (op)
             {
@@ -191,9 +200,37 @@ namespace RadioSignal.Remote
                 case ProbeOp.StopRx:
                     StopRx();
                     break;
+                case ProbeOp.StartRecording:
+                {
+                    var outbox = _outbox ?? throw new NotSupportedException("This probe has no outbox for full-rate recordings.");
+                    string id = outbox.StartRecording(text, Volatile.Read(ref _carrierMHz), _radio.SampleFrequencyMHz);
+                    _recording = true;
+                    return id;
+                }
+                case ProbeOp.StopRecording:
+                {
+                    if (_outbox == null || !_recording)
+                        return "0;0";
+                    _recording = false;
+                    var (bytes, dropped) = _outbox.StopRecording(discard: c != 0);
+                    return $"{bytes};{dropped}";
+                }
+                case ProbeOp.RecordingStatus:
+                    return _recording && _outbox != null ? _outbox.Status : "";
                 default:
                     throw new NotSupportedException($"Unknown probe request {op}.");
             }
+            return "";
+        }
+
+        /// <summary>The outbox recording stops on the probe's side: keep what it has, and tell the desktop why.</summary>
+        private void EndRecording(string reason)
+        {
+            if (_outbox == null || !_recording)
+                return;
+            _recording = false;
+            _outbox.StopRecording(discard: false, reason);
+            try { Connection.Send(ProbeMessageType.RecordingEnded, w => ProbeProtocol.WriteString(w, reason)); } catch { }
         }
 
         private void StartRx(bool enableAmp)
@@ -268,6 +305,9 @@ namespace RadioSignal.Remote
                     if (_pumpStop)
                         break;
                     Interlocked.Add(ref _radioBytesRead, raw.Length);
+                    // Full rate into the outbox, before anything else touches the block
+                    if (_recording && _outbox != null && !_outbox.Write(raw))
+                        EndRecording("the phone's outbox reached its storage cap");
                     // The HackRF's DC spike is removed here: the channel at the offset must not carry it
                     int n = ComplexF.ConvertFromHackRfBytes(raw, iq, removeDc: true);
 
@@ -380,6 +420,12 @@ namespace RadioSignal.Remote
                 return;
             _closed = true;
             StopRx();
+            // The desktop is gone mid-recording: what was recorded is still worth uploading
+            if (_recording && _outbox != null)
+            {
+                _recording = false;
+                try { _outbox.StopRecording(discard: false, "the link to the desktop closed"); } catch (Exception ex) { _log($"Outbox: {ex.Message}"); }
+            }
             try { _radio.AMPEnable = false; } catch { }
             Connection.Dispose();
         }

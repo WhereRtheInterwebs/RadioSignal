@@ -404,7 +404,41 @@
 
             @if (!IsCollapsed)
             {
-                @if (radio.Recorder.IsRecording)
+                @if (radio.ProbeRecording is { } onPhone)
+                {
+                    var progress = radio.ProbeRecordingProgress;
+                    <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="d-flex align-items-center gap-2" style="font-size: 0.82rem; font-weight: 600; color: #f87171;">
+                                <span class="dso-rec-dot"></span> RECORDING FULL RATE ON THE PHONE
+                            </span>
+                            <span class="dso-mono" style="font-size: 0.85rem; font-weight: 700; color: #fca5a5;">
+                                @((DateTime.UtcNow - onPhone.StartedUtc).ToString(@"mm\:ss"))
+                            </span>
+                        </div>
+                        <div class="d-flex justify-content-between text-secondary mb-1" style="font-size: 0.74rem;">
+                            <span>Size: <strong class="text-light">@(((progress?.Bytes ?? 0) / (1024.0 * 1024.0)).ToString("F1")) MB</strong></span>
+                            <span>Rate: <strong class="text-light">@onPhone.SampleRateMHz.ToString("0.##") MSPS</strong></span>
+                            <span title="What the phone's outbox has room for">Room: <strong class="text-light">@(((progress?.Room ?? 0) / 1e9).ToString("F1")) GB</strong></span>
+                        </div>
+                        @if (progress?.Dropped > 0)
+                        {
+                            <div class="text-warning mb-1" style="font-size: 0.74rem;">@((progress.Value.Dropped / 1e6).ToString("F1")) MB dropped: the phone's storage fell behind</div>
+                        }
+                        <div class="text-secondary mb-2" style="font-size: 0.72rem;">
+                            Staged in the phone's outbox; it uploads into Captures once streaming stops.
+                        </div>
+                        <div class="d-flex gap-2">
+                            <button class="btn btn-sm btn-danger flex-fill py-1" @onclick="() => OnStopRecording.InvokeAsync()">
+                                &#9632; Stop &amp; Keep
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary py-1" @onclick="() => OnDiscardRecording.InvokeAsync()">
+                                &#x2715; Discard
+                            </button>
+                        </div>
+                    </div>
+                }
+                else if (radio.Recorder.IsRecording)
                 {
                     <div class="p-2 mb-2 rounded" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);">
                         <div class="d-flex justify-content-between align-items-center mb-1">
@@ -447,7 +481,7 @@
                                     value="@RecordingMode"
                                     @onchange="OnRecordingModeChanged"
                                     disabled="@radio.Recorder.IsRecording">
-                                <option value="@CaptureRecordingMode.FullRaw">Full Raw (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
+                                <option value="@CaptureRecordingMode.FullRaw">@(radio.IsProbeConnected ? "Full Raw on the phone" : "Full Raw") (@(ActiveSampleRate.ToString("0.##")) MSPS / @RawRecordingDataRateEstimate)</option>
                                 <option value="@CaptureRecordingMode.FilteredChannel">Filtered Channel (@radio.DsoSettings.EffectiveDecimatedSampleRateKHz kSPS / ~@FilteredRecordingDataRateEstimate)</option>
                             </select>
                         </div>

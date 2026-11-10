@@ -11,6 +11,9 @@ namespace RadioSignal.Remote
         public const string PairPath = "/probe/pair";
         public const string UnpairPath = "/probe/unpair";
 
+        /// <summary>Outbox uploads: <c>/probe/outbox/{id}</c> (GET status, PUT ?offset= chunk), <c>/probe/outbox/{id}/complete</c> (POST).</summary>
+        public const string OutboxPath = "/probe/outbox";
+
         /// <summary>
         /// The desktop's base URL for what the user typed:
         /// <list type="bullet">

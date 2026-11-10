@@ -117,7 +117,8 @@ namespace RadioSignal.Remote
                 string name = ProbeProtocol.ReadString(ref span);
                 string description = ProbeProtocol.ReadString(ref span);
                 bool sweep = span[0] != 0, transmit = span[1] != 0;
-                return new RemoteProbeRadio(connection, name, description, sweep, transmit);
+                bool outbox = span.Length > 2 && span[2] != 0; // older probes send no outbox flag
+                return new RemoteProbeRadio(connection, name, description, sweep, transmit) { SupportsOutbox = outbox };
             }
             catch (Exception ex)
             {
@@ -224,7 +225,46 @@ namespace RadioSignal.Remote
             }
         }
 
-        private void Call(ProbeOp op, double a = 0, double b = 0, int c = 0)
+        /// <summary>The probe records full-rate captures into its outbox, uploaded to Captures later (<see cref="StartOutboxRecording"/>).</summary>
+        public bool SupportsOutbox { get; private init; }
+
+        /// <summary>Raised (on the link's reader thread) when the probe stopped the outbox recording itself: the reason.</summary>
+        public event Action<string>? OutboxRecordingEnded;
+
+        /// <summary>
+        /// Starts recording the full-rate band on the probe, into its outbox (the link can't carry it live).
+        /// Returns the recording's id. Throws <see cref="IOException"/> when the probe can't (its outbox is full).
+        /// </summary>
+        public string StartOutboxRecording(string requestedName)
+        {
+            if (!SupportsOutbox)
+                throw new NotSupportedException("This probe doesn't record full-rate captures: update the probe app.");
+            return Call(ProbeOp.StartRecording, text: requestedName ?? "");
+        }
+
+        /// <summary>Stops the outbox recording: staged for upload, or deleted with <paramref name="discard"/>. Returns (bytes, dropped bytes).</summary>
+        public (long Bytes, long Dropped) StopOutboxRecording(bool discard = false) =>
+            ParseCounts(Call(ProbeOp.StopRecording, c: discard ? 1 : 0));
+
+        /// <summary>The recording in progress on the probe: bytes, bytes dropped (disk too slow), and its room; null when none.</summary>
+        public (long Bytes, long Dropped, long Room)? OutboxRecordingStatus()
+        {
+            string message = Call(ProbeOp.RecordingStatus);
+            if (message.Length == 0)
+                return null;
+            var parts = message.Split(';');
+            return parts.Length >= 3 && long.TryParse(parts[0], out long bytes) && long.TryParse(parts[1], out long dropped) && long.TryParse(parts[2], out long room)
+                ? (bytes, dropped, room)
+                : null;
+        }
+
+        private static (long, long) ParseCounts(string message)
+        {
+            var parts = message.Split(';');
+            return parts.Length >= 2 && long.TryParse(parts[0], out long a) && long.TryParse(parts[1], out long b) ? (a, b) : (0, 0);
+        }
+
+        private string Call(ProbeOp op, double a = 0, double b = 0, int c = 0, string? text = null)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failure is { } failure)
@@ -242,6 +282,8 @@ namespace RadioSignal.Remote
                     w.Write(a);
                     w.Write(b);
                     w.Write(c);
+                    if (text != null)
+                        ProbeProtocol.WriteString(w, text);
                 });
                 if (!tcs.Task.Wait(RequestTimeout))
                     throw new IOException($"The probe did not answer {op} within {RequestTimeout.TotalSeconds:0} s.");
@@ -263,7 +305,7 @@ namespace RadioSignal.Remote
             switch (status)
             {
                 case ProbeStatus.Ok:
-                    return;
+                    return message;
                 case ProbeStatus.OutOfRange:
                     throw new ArgumentOutOfRangeException(op.ToString(), message);
                 case ProbeStatus.Unsupported:
@@ -304,6 +346,13 @@ namespace RadioSignal.Remote
                             var span = (ReadOnlySpan<byte>)body;
                             string reason = ProbeProtocol.ReadString(ref span);
                             _rx?.End(new IOException($"The probe's radio stopped: {reason}"));
+                            break;
+                        }
+                        case ProbeMessageType.RecordingEnded:
+                        {
+                            var span = (ReadOnlySpan<byte>)body;
+                            string reason = ProbeProtocol.ReadString(ref span);
+                            try { OutboxRecordingEnded?.Invoke(reason); } catch { }
                             break;
                         }
                     }

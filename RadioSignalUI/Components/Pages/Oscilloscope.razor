@@ -350,6 +350,8 @@
         RefreshSavedCapturesList();
 
         radio.HardwareDisconnected += HandleHardwareDisconnected;
+        radio.ProbeRecordingEnded += HandleProbeRecordingEnded;
+        radio.ProbeCaptureArrived += HandleProbeCaptureArrived;
         radio.HardwareConnected += HandleHardwareConnected;
         radio.TransmissionCompleted += HandleTransmissionCompleted;
 
@@ -893,7 +895,15 @@
 
     private async Task StartRecording()
     {
-        if (radio.Recorder.IsRecording) return;
+        if (radio.Recorder.IsRecording || radio.IsRecordingOnProbe) return;
+        if (_recordingMode == CaptureRecordingMode.FullRaw && radio.IsProbeConnected)
+        {
+            if (radio.CanRecordOnProbe)
+                await StartProbeRecording();
+            else
+                ToastService.Show("This probe can't record the full band: update the probe app, or use Filtered Channel (recorded here).", 8000);
+            return;
+        }
         try
         {
             string path = await radio.StartRecordingAsync(_recordingMode, _captureFileName);
@@ -926,8 +936,71 @@
         }
     }
 
+    /// <summary>
+    /// Full rate with a probe: the link carries only the channel, so the phone records the band itself, keeps it in
+    /// its outbox, and uploads it into Captures once the desktop stops streaming from it.
+    /// </summary>
+    private async Task StartProbeRecording()
+    {
+        try
+        {
+            var info = await radio.StartProbeRecordingAsync(_captureFileName);
+            ToastService.Show($"Recording the full band ({info.SampleRateMHz:0.##} MSPS) on the phone. It uploads into Captures when you stop streaming.", 8000);
+            _recordingTimer?.Dispose();
+            _recordingTimer = new System.Threading.Timer(_ => InvokeAsync(StateHasChanged), null, 500, 500);
+            if (!_isStreaming)
+                _ = StartStreaming();
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Failed to start recording on the phone: {ex.Message}");
+        }
+    }
+
+    private async Task StopProbeRecording(bool discard)
+    {
+        _recordingTimer?.Dispose();
+        _recordingTimer = null;
+        try
+        {
+            var (bytes, dropped) = await radio.StopProbeRecordingAsync(discard);
+            ToastService.Show(discard
+                ? "Recording on the phone discarded."
+                : $"Recorded {bytes / 1e6:0} MB on the phone" + (dropped > 0 ? $" ({dropped / 1e6:0.0} MB dropped: the phone's storage fell behind)" : "") +
+                  ". It uploads into Captures once you stop streaming.", 8000);
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Error stopping the recording on the phone: {ex.Message}");
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleProbeRecordingEnded(string reason)
+    {
+        _recordingTimer?.Dispose();
+        _recordingTimer = null;
+        InvokeAsync(() =>
+        {
+            ToastService.Show($"The recording on the phone stopped: {reason}.", 10000);
+            StateHasChanged();
+        });
+    }
+
+    private void HandleProbeCaptureArrived(string path) => InvokeAsync(() =>
+    {
+        RefreshSavedCapturesList();
+        ToastService.Show($"{Path.GetFileName(path)} arrived from the phone's outbox.", 8000);
+        StateHasChanged();
+    });
+
     private async Task StopRecording()
     {
+        if (radio.IsRecordingOnProbe)
+        {
+            await StopProbeRecording(discard: false);
+            return;
+        }
         if (!radio.Recorder.IsRecording) return;
         try
         {
@@ -962,6 +1035,11 @@
 
     private async Task DiscardRecording()
     {
+        if (radio.IsRecordingOnProbe)
+        {
+            await StopProbeRecording(discard: true);
+            return;
+        }
         if (!radio.Recorder.IsRecording) return;
         _recordingTimer?.Dispose();
         _recordingTimer = null;
@@ -1608,6 +1686,8 @@
         // CRITICAL HARDWARE SAFETY: Ensure RF amplifier is off upon disposal
         radio.AMPEnable = false;
         radio.HardwareDisconnected -= HandleHardwareDisconnected;
+        radio.ProbeRecordingEnded -= HandleProbeRecordingEnded;
+        radio.ProbeCaptureArrived -= HandleProbeCaptureArrived;
         radio.HardwareConnected -= HandleHardwareConnected;
         radio.TransmissionCompleted -= HandleTransmissionCompleted;
         _dotNetRef?.Dispose();

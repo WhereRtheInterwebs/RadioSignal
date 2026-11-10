@@ -442,6 +442,8 @@ namespace RadioSignal
             // Several threads can get here at once (a stalled reader, a failed setting, the UI). Take the device
             // atomically so exactly one of them disposes it and the others see null from then on.
             var dev = Interlocked.Exchange(ref device, null);
+            if (dev != null && dev == _probeRecordingRadio)
+                EndProbeRecording("the link to the probe closed. What it recorded stays on the phone and uploads later");
             if (dev != null)
             {
                 try
@@ -1758,6 +1760,11 @@ namespace RadioSignal
 
         public async Task<string> StartRecordingAsync(CaptureRecordingMode mode, string? customName = null)
         {
+            // A probe's samples here are its channel, not the band: a full-rate file would be the channel mislabeled
+            if (mode == CaptureRecordingMode.FullRaw && device is Remote.RemoteProbeRadio)
+                throw new InvalidOperationException("With a probe, full-rate recordings are made on the phone (StartProbeRecordingAsync).");
+            if (_probeRecording != null)
+                throw new InvalidOperationException("A recording is already running on the probe.");
             bool channel = mode == CaptureRecordingMode.FilteredChannel;
             double targetRate = channel
                 ? SampleRateMHz / Math.Clamp(DsoSettings.DecimationFactor, 1, 500)
@@ -1781,6 +1788,95 @@ namespace RadioSignal
 
             await Recorder.StartRecordingAsync(filePath, mode, fileCenterMHz, targetRate, tuning: tuning);
             return filePath;
+        }
+
+        // ---- Full-rate recording on a probe -----------------------------------------------------------------------------
+        //
+        // The probe link carries only the channel, so a full-rate recording with a probe in use is made on the phone,
+        // staged in its outbox, and uploaded into Captures once the desktop stops streaming from it (ProbeOutbox).
+
+        /// <summary>A full-rate recording running on the probe.</summary>
+        public sealed record ProbeRecordingInfo(string Id, string Name, DateTime StartedUtc, double CenterFrequencyMHz, double SampleRateMHz);
+
+        private ProbeRecordingInfo? _probeRecording;
+        private Remote.RemoteProbeRadio? _probeRecordingRadio;
+        private Timer? _probeRecordingPoll;
+
+        /// <summary>The radio is a probe that records full-rate captures into its outbox.</summary>
+        public bool CanRecordOnProbe => device is Remote.RemoteProbeRadio { SupportsOutbox: true };
+
+        public ProbeRecordingInfo? ProbeRecording => _probeRecording;
+
+        public bool IsRecordingOnProbe => _probeRecording != null;
+
+        /// <summary>The probe's last report on its recording (polled every second): bytes, bytes dropped, and its room.</summary>
+        public (long Bytes, long Dropped, long Room)? ProbeRecordingProgress { get; private set; }
+
+        /// <summary>Raised when the probe recording ended without the desktop stopping it (the phone's cap, the link): why.</summary>
+        public event Action<string>? ProbeRecordingEnded;
+
+        /// <summary>Raised with the capture's path when a recording from a phone's outbox has been filed in Captures.</summary>
+        public event Action<string>? ProbeCaptureArrived;
+
+        /// <summary>Called by the upload endpoint when a phone's recording has been filed.</summary>
+        public void NotifyProbeCaptureArrived(string capturePath) => ProbeCaptureArrived?.Invoke(capturePath);
+
+        /// <summary>
+        /// Starts a full-rate recording on the probe in use. Throws <see cref="InvalidOperationException"/> when the
+        /// radio isn't such a probe or a recording is running, and <see cref="IOException"/> when the probe refuses
+        /// (its outbox is full).
+        /// </summary>
+        public Task<ProbeRecordingInfo> StartProbeRecordingAsync(string? customName = null) => Task.Run(() =>
+        {
+            if (device is not Remote.RemoteProbeRadio { SupportsOutbox: true } probe)
+                throw new InvalidOperationException("The radio in use isn't a probe that records full-rate captures.");
+            if (_probeRecording != null || Recorder.IsRecording)
+                throw new InvalidOperationException("A recording is already running.");
+            string id = probe.StartOutboxRecording(customName ?? "");
+            var info = new ProbeRecordingInfo(id, customName ?? "", DateTime.UtcNow, CenterFrequencyMHz, SampleRateMHz);
+            _probeRecordingRadio = probe;
+            probe.OutboxRecordingEnded += OnProbeEndedRecording;
+            _probeRecording = info;
+            ProbeRecordingProgress = (0, 0, 0);
+            _probeRecordingPoll = new Timer(_ => PollProbeRecording(), null, 1000, 1000);
+            return info;
+        });
+
+        /// <summary>Stops the probe recording: staged on the phone for upload, or deleted with <paramref name="discard"/>. Returns (bytes, dropped).</summary>
+        public Task<(long Bytes, long Dropped)> StopProbeRecordingAsync(bool discard = false) => Task.Run(() =>
+        {
+            var probe = _probeRecordingRadio;
+            EndProbeRecording(reason: null);
+            return probe?.StopOutboxRecording(discard) ?? (0L, 0L);
+        });
+
+        private void PollProbeRecording()
+        {
+            try
+            {
+                if (_probeRecordingRadio?.OutboxRecordingStatus() is { } status)
+                    ProbeRecordingProgress = status;
+            }
+            catch (Exception)
+            {
+                // The link is going: DisconnectHardware ends the recording
+            }
+        }
+
+        private void OnProbeEndedRecording(string reason) => EndProbeRecording(reason);
+
+        /// <summary>Forgets the probe recording; with a reason (not stopped by the desktop), raises <see cref="ProbeRecordingEnded"/>.</summary>
+        private void EndProbeRecording(string? reason)
+        {
+            var probe = Interlocked.Exchange(ref _probeRecordingRadio, null);
+            if (probe == null)
+                return;
+            probe.OutboxRecordingEnded -= OnProbeEndedRecording;
+            _probeRecordingPoll?.Dispose();
+            _probeRecordingPoll = null;
+            _probeRecording = null;
+            if (reason != null)
+                ProbeRecordingEnded?.Invoke(reason);
         }
 
         public Task<CaptureMetadata> StopRecordingAsync()

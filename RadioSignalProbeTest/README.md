@@ -43,6 +43,20 @@ Not yet over the probe link: frequency sweep, transmit and hopper following. The
 those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
 Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band.
 
+## Outbox
+
+**Full Raw** on the desktop, with this phone as the probe, records the whole band here. The link can't carry
+it live: 8 MSPS is 128 Mbit/s. The recording waits in the app's private storage and uploads into the desktop's
+Captures when the desktop isn't streaming from the phone. It's deleted here once the desktop has confirmed it.
+See the [Outbox section](../RadioSignal/Remote/README.md#outbox-full-rate-recordings) of the probe README.
+- **Outbox cap in GB:** the most the outbox may hold. Leave it empty for half the free space.
+- **The outbox line** shows what's staged and the upload's progress. The notification shows it too, and the
+  service stays up until an upload finishes.
+- **Uploads also run with the app open and no link,** for recordings staged earlier.
+
+Full rate is 16 MB/s at 8 MSPS (about 1 GB a minute) and 40 MB/s at 20 MSPS. If storage falls behind, the
+dropped bytes are counted and shown on the desktop.
+
 ## Background streaming
 
 **What keeps it running:** once the probe starts, it keeps going with the screen off or the app's screen

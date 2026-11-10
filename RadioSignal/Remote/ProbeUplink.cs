@@ -80,6 +80,9 @@ namespace RadioSignal.Remote
         /// </summary>
         public System.Net.Security.RemoteCertificateValidationCallback? CertificateValidation { get; init; }
 
+        /// <summary>Where the desktop's full-rate recordings are staged (null: this probe doesn't offer them).</summary>
+        public ProbeOutbox? Outbox { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -164,7 +167,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, Endpoint.Authority), _log);
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, Endpoint.Authority), _log, Outbox);
                 lock (_gate)
                     _session = session;
                 SetState(ProbeUplinkState.Connected, $"Connected to {Endpoint.Authority}");

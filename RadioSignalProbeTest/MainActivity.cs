@@ -63,6 +63,8 @@ public class MainActivity : Activity
             _log.Text = string.Join("\n", history) + "\n";
         ProbeRuntime.Logged += OnRuntimeLogged;
         ProbeRuntime.Changed += OnRuntimeChanged;
+        // Recordings staged earlier upload while the app is open, even before a probe link starts
+        ProbeRuntime.StartUploader(this);
 
         if (history.Length == 0)
             LogEnvironment();
@@ -108,7 +110,30 @@ public class MainActivity : Activity
             ShowDesktopStatus(refusal);
         }
         _probeStatus.Text = ProbeRuntime.StatusLine;
+        ShowOutboxStatus();
     });
+
+    private TextView _outboxStatus = null!;
+    private EditText _outboxCap = null!;
+
+    private void ShowOutboxStatus()
+    {
+        string cap = ProbeRuntime.CapGigabytes(this) is { } gb ? $"cap {gb:0.#} GB" : "cap: half the free space";
+        _outboxStatus.Text = $"{ProbeRuntime.OutboxLine ?? "Outbox: empty"} ({cap})";
+    }
+
+    private void SaveOutboxCap()
+    {
+        string text = (_outboxCap.Text ?? "").Trim().Replace(',', '.');
+        double? gb = double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) && v > 0
+            ? v
+            : null;
+        if (gb == ProbeRuntime.CapGigabytes(this))
+            return;
+        ProbeRuntime.SetCapGigabytes(this, gb);
+        Log(gb is { } set ? $"Outbox cap set to {set:0.#} GB." : "Outbox cap: half the free space.");
+        ShowOutboxStatus();
+    }
 
     // ---------------------------------------------------------------------------------------------------------------
     // UI
@@ -145,6 +170,22 @@ public class MainActivity : Activity
         // What the probe is doing (the same line as the notification)
         _probeStatus = new TextView(this) { TextSize = 14f, Text = ProbeRuntime.StatusLine };
         root.AddView(_probeStatus);
+
+        // The outbox: full-rate recordings the desktop asked for, waiting to upload; and how much it may hold
+        _outboxStatus = new TextView(this) { TextSize = 14f };
+        root.AddView(_outboxStatus);
+        double? capGb = ProbeRuntime.CapGigabytes(this);
+        _outboxCap = new EditText(this)
+        {
+            Hint = "Outbox cap in GB (empty: half the free space)",
+            Text = capGb is { } gb ? gb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "",
+            InputType = Android.Text.InputTypes.ClassNumber | Android.Text.InputTypes.NumberFlagDecimal,
+        };
+        _outboxCap.SetSingleLine(true);
+        _outboxCap.FocusChange += (_, e) => { if (!e.HasFocus) SaveOutboxCap(); };
+        _outboxCap.EditorAction += (_, e) => { SaveOutboxCap(); e.Handled = false; };
+        root.AddView(_outboxCap);
+        ShowOutboxStatus();
 
         var grid = new GridLayout(this) { ColumnCount = 2 };
         AddButton(grid, "Connect HackRF", Connect);

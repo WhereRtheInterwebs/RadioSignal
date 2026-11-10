@@ -12,6 +12,7 @@ namespace RadioSignalUI.Services;
 /// <item><c>POST /probe/pair</c>: a pairing code for a device token (<see cref="ProbeDeviceRegistry.Pair"/>)</item>
 /// <item><c>POST /probe/unpair</c>: the phone forgets this desktop (Bearer token)</item>
 /// <item><c>/probe/stream</c>: the probe link, a WebSocket (Bearer token) handed to <see cref="RadioPipeline.AcceptProbeAsync"/></item>
+/// <item><c>/probe/outbox/{id}</c>: outbox uploads (Bearer token): GET status, PUT <c>?offset=</c> a chunk, POST <c>/complete</c></item>
 /// </list>
 /// An unknown or revoked token gets 401 with <see cref="ProbePairingClient.RefusalHeader"/>, so the phone can tell
 /// it apart from a proxy's refusal and stop redialing.
@@ -62,6 +63,65 @@ public static class ProbeEndpoint
             registry.Revoke(device.DeviceId);
             Console.WriteLine($"[Probe] {device.Name} unpaired itself");
             return Results.Ok();
+        });
+
+        // Outbox uploads: full-rate recordings the phone made for this desktop, in resumable chunks
+        var receiver = endpoints.ServiceProvider.GetRequiredService<ProbeOutboxReceiver>();
+        var pipelineForUploads = endpoints.ServiceProvider.GetRequiredService<RadioPipeline>();
+        receiver.CaptureArrived += path =>
+        {
+            Console.WriteLine($"[Probe] Recording from a phone filed as {Path.GetFileName(path)}");
+            pipelineForUploads.NotifyProbeCaptureArrived(path);
+        };
+
+        endpoints.MapGet(ProbeAddress.OutboxPath + "/{id}", (HttpContext context, string id, ProbeDeviceRegistry registry) =>
+        {
+            var device = registry.Authenticate(BearerToken(context));
+            if (device == null)
+                return Unpaired(context);
+            if (!ProbeOutboxReceiver.IsValidId(id))
+                return Results.BadRequest();
+            return Results.Json(receiver.Status(device.DeviceId, id), ProbeJsonContext.Default.ProbeUploadStatus);
+        });
+
+        endpoints.MapPut(ProbeAddress.OutboxPath + "/{id}", async (HttpContext context, string id, long offset, ProbeDeviceRegistry registry) =>
+        {
+            var device = registry.Authenticate(BearerToken(context));
+            if (device == null)
+                return Unpaired(context);
+            if (!ProbeOutboxReceiver.IsValidId(id) || offset < 0)
+                return Results.BadRequest();
+            try
+            {
+                var (accepted, length) = await receiver.AppendAsync(device.DeviceId, id, offset, context.Request.Body, context.RequestAborted);
+                return Results.Json(new ProbeUploadStatus(length), ProbeJsonContext.Default.ProbeUploadStatus,
+                    statusCode: accepted ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
+            }
+            catch (InvalidDataException ex)
+            {
+                return Results.Json(new ProbePairError(ex.Message), ProbeJsonContext.Default.ProbePairError, statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+        });
+
+        endpoints.MapPost(ProbeAddress.OutboxPath + "/{id}/complete", async (HttpContext context, string id, ProbeDeviceRegistry registry) =>
+        {
+            var device = registry.Authenticate(BearerToken(context));
+            if (device == null)
+                return Unpaired(context);
+            if (!ProbeOutboxReceiver.IsValidId(id))
+                return Results.BadRequest();
+            var complete = await context.Request.ReadFromJsonAsync(ProbeJsonContext.Default.ProbeUploadComplete, context.RequestAborted);
+            if (complete == null)
+                return Results.BadRequest();
+            try
+            {
+                string fileName = await receiver.CompleteAsync(device.DeviceId, id, complete, context.RequestAborted);
+                return Results.Json(new ProbeUploadDone(fileName), ProbeJsonContext.Default.ProbeUploadDone);
+            }
+            catch (InvalidDataException ex)
+            {
+                return Results.Json(new ProbePairError(ex.Message), ProbeJsonContext.Default.ProbePairError, statusCode: StatusCodes.Status422UnprocessableEntity);
+            }
         });
 
         endpoints.Map(ProbeProtocol.StreamPath, async (HttpContext context) =>

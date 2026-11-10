@@ -68,10 +68,16 @@ namespace RadioSignal.Remote
         /// <summary>Client → server: u32 magic, u16 version.</summary>
         ClientHello = 1,
 
-        /// <summary>Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep, u8 supportsTransmit.</summary>
+        /// <summary>
+        /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
+        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox. Readers ignore what they don't know.
+        /// </summary>
         ServerHello = 2,
 
-        /// <summary>Client → server: u32 id, u8 <see cref="ProbeOp"/>, f64 a, f64 b, i32 c.</summary>
+        /// <summary>
+        /// Client → server: u32 id, u8 <see cref="ProbeOp"/>, f64 a, f64 b, i32 c, then optionally string text (for
+        /// ops that take one; older probes ignore it).
+        /// </summary>
         Request = 3,
 
         /// <summary>Server → client: u32 id, u8 <see cref="ProbeStatus"/>, string message.</summary>
@@ -88,6 +94,12 @@ namespace RadioSignal.Remote
 
         /// <summary>Server → client: the RX stream stopped on its own (radio error, unplugged): string reason.</summary>
         RxEnded = 7,
+
+        /// <summary>
+        /// Server → client: the outbox recording stopped on the probe's side (storage cap reached, disk error):
+        /// string reason. What it recorded is kept and uploaded.
+        /// </summary>
+        RecordingEnded = 8,
     }
 
     internal enum ProbeOp : byte
@@ -105,6 +117,15 @@ namespace RadioSignal.Remote
         /// <summary>c = enableAmp (0/1).</summary>
         StartRx = 9,
         StopRx = 10,
+        /// <summary>
+        /// Record the full-rate band on the probe, into its outbox (uploaded to the desktop later): text = the name
+        /// the desktop wants for the capture. Needs RX running. Response message: the recording's id.
+        /// </summary>
+        StartRecording = 11,
+        /// <summary>c = 0 keep (stage for upload) / 1 discard. Response message: "bytes;droppedBytes".</summary>
+        StopRecording = 12,
+        /// <summary>Response message: "bytes;droppedBytes;capBytes" of the recording in progress (empty when none).</summary>
+        RecordingStatus = 13,
     }
 
     internal enum ProbeStatus : byte

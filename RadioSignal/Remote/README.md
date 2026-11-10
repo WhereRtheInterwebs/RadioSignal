@@ -24,6 +24,8 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbeUplink.cs` | phone | dials the desktop's WebSocket endpoint and keeps the link up (reconnects with backoff) |
 | `ProbeServer.cs` | phone | the direct mode: a TCP listener on the LAN that the desktop dials |
 | `RemoteProbeRadio.cs` | desktop | `IRadioDevice` + `IChannelizingRadio` that the pipeline drives like a local HackRF |
+| `ProbeOutbox.cs` | phone | full-rate recordings staged on the phone, the cap, and the resumable upload |
+| `ProbeOutboxReceiver.cs` | desktop | puts uploads back together, checks them, and files them in Captures |
 | `ProbeAddress.cs` | phone | the desktop's address as typed → its stream and pairing URLs |
 | `ProbeTrust.cs` | both | the key pin and certificate check (phone); the desktop's self-signed LAN certificate |
 | `RadioSignalUI/Services/ProbeLanHttps.cs` | desktop | the optional LAN HTTPS endpoint (`Probe:LanHttpsUrl`), keeping the profile's URLs |
@@ -166,6 +168,45 @@ channel now travels as 16-bit (128 counts per 8-bit step) and is processed as fl
 `RemoteProbeTests.ChannelKeepsItsNoiseFloor_SameAsProcessingTheRawBandLocally` guards this: it fails on 8-bit
 (−11 vs +13.5 dB) and passes on 16-bit (within 1.5 dB).
 
+## Outbox: full-rate recordings
+
+The link carries only the channel, so the two recording modes split:
+- **Filtered Channel:** recorded on the desktop, from the channel the phone streams, as before.
+- **Full Raw:** recorded on the phone, because the desktop never has the band. It's labelled *Full Raw on the
+  phone*. The desktop refuses a local full-rate recording with a probe in use: its samples are the channel,
+  and before this change such a file was the channel mislabelled as the full band.
+
+How a full-rate recording goes:
+1. **Start:** *Record Disk* sends `StartRecording` (op 11, with the capture name). The phone records what its
+   HackRF delivers, losslessly, as `.cs8`, through the same `RawCaptureRecorder` the desktop uses, into its
+   outbox (`ProbeOutbox`, the app's private storage). It keeps streaming the channel, so the desktop goes on
+   showing the signal.
+2. **While recording:** the record panel and the top bar show *on the phone*. The desktop asks the phone once
+   a second (op 13) for bytes, bytes dropped (the phone's storage fell behind) and room left.
+3. **Stop:** *Stop & Keep* (op 12) stages the recording. *Discard* deletes it.
+4. **If the phone stops it:** at the cap, the phone tells the desktop (`RecordingEnded`). If the link drops
+   mid-recording, the phone stops and keeps what it has.
+5. **Upload:** when the desktop isn't streaming from the phone, the phone uploads, oldest first, in 8 MB chunks
+   (Cloudflare limits requests to 100 MB). Interrupted uploads resume.
+6. **Filing:** the desktop checks the size and SHA-256, then files the recording in Captures as
+   `<name>_<time>.cs8` with its sidecar, and the oscilloscope says it arrived. The phone deletes its copy only
+   after that confirmation, so the desktop stays the one library.
+
+**The cap** is set in the app: *Outbox cap in GB*, empty for the default of half the free space, worked out
+when a recording starts. Recordings stop exactly at the cap. One that would start with no room for a second of
+samples is refused, with a message on the desktop.
+
+**A recording interrupted** by the app dying keeps its samples. It's staged on the next start, marked
+*interrupted*.
+
+| Endpoint (Bearer) | Does |
+|---|---|
+| `GET /probe/outbox/{id}` | `{received, fileName}`: how much the desktop has, and the file once filed |
+| `PUT /probe/outbox/{id}?offset=N` | the next chunk (≤ 16 MB); 409 with `{received}` if `N` isn't where the desktop is |
+| `POST /probe/outbox/{id}/complete` | `{sha256, size, requestedName, sidecar}` → `{fileName}`; 422 if damaged (it's sent again) |
+
+Partial uploads wait in `Captures/.incoming`, one per phone and recording.
+
 ## Wire format
 
 One connection. Every message is `u32 bodyLength` (little-endian), `u8 type`, then the body. Strings are
@@ -185,8 +226,13 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 5 `Channel` | phone → desktop | u8 format, f64 centreMHz, f64 rateMHz, f64 bandwidthKHz, i32 M, i64 droppedTransfers, f32 ringFill, samples |
 | 6 `Spectrum` | phone → desktop | f64 centreMHz, f64 rateMHz, u16 bins, bins × (f32 powerDb, f32 peakDb) |
 | 7 `RxEnded` | phone → desktop | reason (the phone's radio stopped, e.g. unplugged) |
+| 8 `RecordingEnded` | phone → desktop | reason (the outbox recording stopped on the phone's side, e.g. its cap) |
 
-Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, channel; start RX; stop RX.
+`ServerHello` from newer phones adds `u8 supportsOutbox`, and a `Request` may end with `string text`. Older
+readers ignore both.
+
+Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, channel; start RX; stop RX;
+start recording (text: name), stop recording (`c` = 1 discards), recording status.
 Desktop setters wait for the response, so errors keep their meaning: `OutOfRange` becomes
 `ArgumentOutOfRangeException` (the pipeline ignores it), and anything else, including a lost link, becomes
 `IOException` (the pipeline disconnects the radio). Sample formats: `Cs16` (what the probe sends) and `Cs8`
@@ -209,14 +255,12 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
 
 ## Planned (plan A)
 
-- **Store-and-forward outbox:** the phone records locally whenever it streams or the link drops, and sends the
-  recordings to the desktop's Captures when it reconnects, deleting them only after the desktop confirms.
-  The phone only holds captures in transit; the desktop stays the one library.
 - **One app on the phone:** a *View* tab in the probe app that opens the desktop's oscilloscope.
 - *Done:*
   - The connection direction is reversed: the phone dials a WebSocket on the desktop's own address, replacing
     the earlier plan of Tailscale for the stream.
   - Pairing, device tokens, *Forget desktop* and *Revoke* are in (see [Pairing](#pairing)).
   - HTTPS on the LAN with a pinned key, and *Ignore certificate trust*, are in (see [Trust](#trust-one-address-two-paths)).
+  - The outbox: full-rate recordings are made on the phone and uploaded into Captures (see [Outbox](#outbox-full-rate-recordings)).
   - Background streaming: the probe runs in a foreground service, with the screen off or the app closed (see
     [RadioSignalProbeTest/README.md](../../RadioSignalProbeTest/README.md#background-streaming)).
