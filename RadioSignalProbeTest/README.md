@@ -32,8 +32,8 @@ It answers three questions on the phone itself:
    - host drops (the app fell behind)
    - firmware shortfalls (USB didn't drain the HackRF fast enough)
 3. **Does the CPU keep up?**
-   - *RX + channel* also runs the probe's shift + FIR + decimate-by-16 on every buffer, and reports what
-     share of real time that took.
+   - *RX + channel* also runs the probe's `StreamingChannelizer` (shift + FIR + decimate by 16, 200 kHz
+     channel, 150 kHz offset) on ~50 ms reads, and reports what share of real time that took.
    - *DSP benchmark* runs the desktop's 1 s / 20 MSPS benchmark, an interleaved A/B of the one-shot filter
      against `StreamingChannelizer` on chunked input, and a single-core scalar vs Vector128 (NEON)
      comparison. It needs no HackRF.
@@ -46,9 +46,26 @@ It answers three questions on the phone itself:
 
 Measure on Release builds only. A debuggable build runs the DSP about 10× slower.
 
-The app compiles `RadioSignal/Hardware/*.cs`, `ComplexF.cs`, `SimdKernels.cs` and `DecimatingFirFilter.cs`
-directly. `RadioSignal` itself is an x64-only Windows exe. This project is not in `RadioSignal.sln`, so desktop
-builds don't need the Android workload.
+## Shared code
+
+The app compiles **15 of `RadioSignal`'s source files** directly (about 3,300 of 24,400 lines), linked in
+`RadioSignalProbeTest.csproj`, rather than referencing the project: `RadioSignal` is an x64-only Windows exe.
+
+| From `RadioSignal/` | Role on the phone |
+|---|---|
+| `Hardware/*.cs` (HackRF device and streams, libhackrf binding, ring buffer, `IRadioDevice`) | drives the HackRF |
+| `Dsp/ComplexF.cs`, `SimdKernels.cs`, `DecimatingFirFilter.cs`, `StreamingChannelizer.cs`, `FftProcessor.cs` | channelizer and wideband spectrum |
+| `Models/ChartData.cs` | spectrum points |
+| `Remote/ProbeProtocol.cs`, `ProbeServer.cs` | the probe link (the desktop side is `RemoteProbeRadio.cs`) |
+
+It also references `MathNet.Numerics` (for the FFT). The pipeline, decoders, protocols, captures and transmit
+all stay on the desktop. A fix in a shared file reaches both apps. The catch: if a shared file starts depending
+on a file that isn't listed, the Android build breaks until it's added. Splitting out a portable
+`RadioSignal.Core` class library would remove the hand-maintained list.
+
+This project is not in `RadioSignal.sln`, so desktop builds don't need the Android workload. See
+[RadioSignal/Remote/README.md](../RadioSignal/Remote/README.md) for the probe protocol and
+[docs/android-probe-notes.md](../docs/android-probe-notes.md) for what was tried, measured and decided.
 
 ## Runtime: CoreCLR (Mono available)
 
