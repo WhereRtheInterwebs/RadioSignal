@@ -151,7 +151,16 @@ namespace RadioSignal.Dsp
         /// Converts interleaved signed 8-bit I/Q bytes into ComplexF samples and removes hardware ADC DC offset
         /// using the median (quiescent baseline) rather than the mean so on-frequency OOK bursts are never inverted into the OFF gaps!
         /// </summary>
-        public static int ConvertFromHackRfBytes(ReadOnlySpan<byte> rawIqBytes, Span<ComplexF> destination, bool removeDc = true)
+        public static int ConvertFromHackRfBytes(ReadOnlySpan<byte> rawIqBytes, Span<ComplexF> destination, bool removeDc = true) =>
+            ConvertFromHackRfBytes(rawIqBytes, destination, removeDc,
+                Vector256.IsHardwareAccelerated ? SimdPath.Vector256 :
+                Vector128.IsHardwareAccelerated ? SimdPath.Vector128 : SimdPath.Scalar);
+
+        /// <summary>
+        /// <see cref="ConvertFromHackRfBytes(ReadOnlySpan{byte}, Span{ComplexF}, bool)"/> on a chosen SIMD path, so tests
+        /// can check each one. Asking for a path the CPU does not accelerate falls back to the next narrower one.
+        /// </summary>
+        internal static int ConvertFromHackRfBytes(ReadOnlySpan<byte> rawIqBytes, Span<ComplexF> destination, bool removeDc, SimdPath path)
         {
             int sampleCount = Math.Min(rawIqBytes.Length / 2, destination.Length);
             if (sampleCount == 0) return 0;
@@ -160,8 +169,11 @@ namespace RadioSignal.Dsp
 
             var (dcI, dcQ) = removeDc ? EstimateHackRfDcOffset(rawIqBytes.Slice(0, sampleCount * 2)) : (0f, 0f);
 
+            if (path == SimdPath.Vector256 && !Vector256.IsHardwareAccelerated) path = SimdPath.Vector128;
+            if (path == SimdPath.Vector128 && !Vector128.IsHardwareAccelerated) path = SimdPath.Scalar;
+
             int n = 0;
-            if (Vector256.IsHardwareAccelerated && sampleCount >= 16)
+            if (path == SimdPath.Vector256 && sampleCount >= 16)
             {
                 // 32 bytes (16 IQ pairs) per step: sign-extend sbyte -> int -> float and subtract the interleaved
                 // (dcI, dcQ) offset. Exact: every sbyte is representable in float, so results match the LUT path bit-for-bit.
@@ -180,6 +192,26 @@ namespace RadioSignal.Dsp
                     (Vector256.ConvertToSingle(i1) - dc).StoreUnsafe(ref dst, o + 8);
                     (Vector256.ConvertToSingle(i2) - dc).StoreUnsafe(ref dst, o + 16);
                     (Vector256.ConvertToSingle(i3) - dc).StoreUnsafe(ref dst, o + 24);
+                }
+            }
+            else if (path == SimdPath.Vector128 && sampleCount >= 8)
+            {
+                // 16 bytes (8 IQ pairs) per step, same exact widening as above on 128-bit vectors (SSE / ARM NEON)
+                var dc = Vector128.Create(dcI, dcQ, dcI, dcQ);
+                ref sbyte src = ref Unsafe.As<byte, sbyte>(ref MemoryMarshal.GetReference(rawIqBytes));
+                ref float dst = ref Unsafe.As<ComplexF, float>(ref MemoryMarshal.GetReference(destination));
+                int vecSamples = sampleCount & ~7;
+                for (; n < vecSamples; n += 8)
+                {
+                    var bytes = Vector128.LoadUnsafe(ref src, (nuint)(2 * n));
+                    var (s0, s1) = Vector128.Widen(bytes);
+                    var (i0, i1) = Vector128.Widen(s0);
+                    var (i2, i3) = Vector128.Widen(s1);
+                    nuint o = (nuint)(2 * n);
+                    (Vector128.ConvertToSingle(i0) - dc).StoreUnsafe(ref dst, o);
+                    (Vector128.ConvertToSingle(i1) - dc).StoreUnsafe(ref dst, o + 4);
+                    (Vector128.ConvertToSingle(i2) - dc).StoreUnsafe(ref dst, o + 8);
+                    (Vector128.ConvertToSingle(i3) - dc).StoreUnsafe(ref dst, o + 12);
                 }
             }
 
