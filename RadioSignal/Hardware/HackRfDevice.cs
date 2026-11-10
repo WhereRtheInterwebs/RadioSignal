@@ -61,6 +61,10 @@ namespace RadioSignal.Hardware
         /// <summary>For logs: serial, firmware, USB API and libhackrf release.</summary>
         public string Description => $"{this} (USB API 0x{UsbApiVersion:X4}, libhackrf {LibraryRelease})";
 
+        public bool SupportsSweep => true;
+
+        public bool SupportsTransmit => true;
+
         IRadioRxStream IRadioDevice.StartRx(bool enableAmp) => StartRx(enableAmp);
 
         IRadioRxStream IRadioDevice.StartSweepRx(HackRfSweepConfig config, bool enableAmp) => StartSweepRx(config, enableAmp);

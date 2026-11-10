@@ -85,6 +85,8 @@ public class MainActivity : Activity
         var grid = new GridLayout(this) { ColumnCount = 2 };
         AddButton(grid, "Connect HackRF", Connect);
         AddButton(grid, "Disconnect", () => { CloseDevice(); Log("Disconnected."); });
+        AddButton(grid, "Serve to desktop", StartServing);
+        AddButton(grid, "Stop serving", StopServing);
         AddButton(grid, "RX 10 MSPS", () => RunTest(() => RxTest(10.0, channelize: false)));
         AddButton(grid, "RX 20 MSPS", () => RunTest(() => RxTest(20.0, channelize: false)));
         AddButton(grid, "RX 10 + channel", () => RunTest(() => RxTest(10.0, channelize: true)));
@@ -244,8 +246,93 @@ public class MainActivity : Activity
         }
     }
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // Probe server: the desktop connects with Home > Probe > this phone's address
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private RadioSignal.Remote.ProbeServer? _server;
+    private System.Threading.Timer? _serverStatus;
+    private long _lastSent, _lastRead;
+
+    private void StartServing()
+    {
+        if (_server != null)
+        {
+            Log("Already serving.");
+            return;
+        }
+        if (_hackrf == null)
+        {
+            Log("Connect the HackRF first.");
+            return;
+        }
+        if (_busy)
+        {
+            Log("Wait for the running test to finish.");
+            return;
+        }
+        try
+        {
+            _server = new RadioSignal.Remote.ProbeServer(_hackrf, log: m => Log($"[probe] {m}"));
+            _server.Start();
+        }
+        catch (Exception ex)
+        {
+            Log($"Serve FAILED: {ex.Message}");
+            _server = null;
+            return;
+        }
+        foreach (var address in LocalAddresses())
+            Log($"Probe ready: on the desktop, Home > Probe > {address}:{_server.Port}");
+        _lastSent = _lastRead = 0;
+        _serverStatus = new System.Threading.Timer(_ => ReportServer(), null, 2000, 2000);
+    }
+
+    private void ReportServer()
+    {
+        var server = _server;
+        if (server == null || !server.IsStreaming)
+            return;
+        long sent = server.BytesSent, read = server.RadioBytesRead;
+        double linkMbps = (sent - _lastSent) * 8 / 2.0 / 1e6, rawMbps = (read - _lastRead) * 8 / 2.0 / 1e6;
+        if (sent >= _lastSent && read >= _lastRead && rawMbps > 0)
+            Log($"[probe] {server.ClientEndPoint}: link {linkMbps:0.0} Mbit/s for {rawMbps:0} Mbit/s of raw samples ({linkMbps / rawMbps * 100:0.0}%)");
+        _lastSent = sent;
+        _lastRead = read;
+    }
+
+    private void StopServing()
+    {
+        _serverStatus?.Dispose();
+        _serverStatus = null;
+        if (_server == null)
+            return;
+        try { _server.Dispose(); } catch { }
+        _server = null;
+        Log("Stopped serving.");
+    }
+
+    /// <summary>This phone's IPv4 addresses on the networks that are up (Wi-Fi first), for the desktop to connect to.</summary>
+    private static IEnumerable<string> LocalAddresses()
+    {
+        var found = new List<(bool Wifi, string Address)>();
+        foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                continue;
+            foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+            {
+                if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                    found.Add((nic.Name.StartsWith("wlan", StringComparison.OrdinalIgnoreCase), ua.Address.ToString()));
+            }
+        }
+        return found.OrderByDescending(f => f.Wifi).Select(f => f.Address).DefaultIfEmpty("(no network)");
+    }
+
     private void CloseDevice()
     {
+        StopServing();
         try { _hackrf?.Dispose(); } catch { }
         _hackrf = null;
         try { _connection?.Close(); } catch { }

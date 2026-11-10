@@ -241,6 +241,52 @@ namespace RadioSignal
             return ConnectRadio(opened);
         }
 
+        /// <summary>The last probe address passed to <see cref="ConnectProbeAsync"/> ("host" or "host:port").</summary>
+        public string LastProbeAddress { get; private set; } = "";
+
+        /// <summary>
+        /// Connects to a remote probe (a phone running the probe server with the HackRF) at
+        /// <paramref name="address"/> ("host" or "host:port", default port <see cref="Remote.ProbeProtocol.DefaultPort"/>)
+        /// and makes it the pipeline's radio, replacing a local one. Never throws: on failure returns false with the
+        /// reason in <see cref="HardwareStatusMessage"/>, and any radio already connected stays connected.
+        /// </summary>
+        public async Task<bool> ConnectProbeAsync(string address)
+        {
+            address = (address ?? "").Trim();
+            LastProbeAddress = address;
+            string host = address;
+            int port = Remote.ProbeProtocol.DefaultPort;
+            int colon = address.LastIndexOf(':');
+            if (colon > 0 && address.IndexOf(':') == colon) // host:port (a lone colon; IPv6 literals need no port)
+            {
+                if (!int.TryParse(address.AsSpan(colon + 1), out port) || port is < 1 or > 65535)
+                {
+                    HardwareStatusMessage = $"\"{address}\" is not host:port";
+                    return false;
+                }
+                host = address[..colon];
+            }
+            if (host.Length == 0)
+            {
+                HardwareStatusMessage = "Enter the probe's address (shown in the probe app)";
+                return false;
+            }
+
+            Remote.RemoteProbeRadio probe;
+            try
+            {
+                probe = await Task.Run(() => Remote.RemoteProbeRadio.Connect(host, port)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                HardwareStatusMessage = $"Probe at {host}:{port} unavailable ({ex.Message})";
+                return false;
+            }
+            if (device != null)
+                DisconnectHardware($"switching to {probe.Name}");
+            return ConnectRadio(probe);
+        }
+
         /// <summary>
         /// Makes <paramref name="radio"/> (already open) the pipeline's radio and applies the current tuning and gains
         /// to it. The pipeline owns it from here and disposes it on disconnect. Returns false, disposing the radio,
@@ -588,6 +634,12 @@ namespace RadioSignal
                 lockTaken = true;
 
                 int byteLen = samplesPerFrame * 2;
+                if (RxSourceFactory == null && device is IChannelizingRadio)
+                {
+                    // The radio delivers the channel at 1/M of the sample rate: a frame of 1/M the samples covers the
+                    // same air time
+                    byteLen = Math.Max(16_384, (int)((long)samplesPerFrame * 2 / Math.Max(1, DsoSettings.DecimationFactor))) & ~1;
+                }
                 var channel = Channel.CreateBounded<DsoFrameResult>(
                     new BoundedChannelOptions(LiveFrameQueueCapacity)
                     {
@@ -762,6 +814,10 @@ namespace RadioSignal
             long unloggedOverruns = 0;
             var overrunLogClock = Stopwatch.StartNew();
 
+            // A channelizing radio's stream (remote probe): samples are a pre-filtered channel, not the raw band
+            var channelized = source.Channelized;
+            var channelRadio = channelized != null ? device as IChannelizingRadio : null;
+
             // Hopper follow: one clock for the scheduler's waits and the stream's transfer times (Stopwatch ticks ↔ UTC)
             var log = source.TransferLog;
             long ticks0 = Stopwatch.GetTimestamp();
@@ -800,6 +856,38 @@ namespace RadioSignal
                         Console.WriteLine($"[RadioPipeline] HackRF RX overrun: {unloggedOverruns} USB transfer(s) of 256 KB dropped in the last {overrunLogClock.Elapsed.TotalSeconds:F1} s (reader fell behind)");
                         unloggedOverruns = 0;
                         overrunLogClock.Restart();
+                    }
+
+                    if (channelized != null)
+                    {
+                        // A channelizing radio (remote probe) filters on its side: send it the channel the user has
+                        // tuned now, so the next samples come from it
+                        if (channelRadio != null)
+                            PushChannel(channelRadio);
+
+                        // Already a filtered channel at its own rate, read at full precision (its noise floor is far
+                        // below one 8-bit step). The 8-bit copy is only what frames keep as bytes (snapshots, recordings,
+                        // packet windows), as filtered recordings always have.
+                        var samples = new ComplexF[byteLen / 2];
+                        channelized.ReadSamples(samples); // blocks until full
+                        var channelReadUtc = DateTime.UtcNow;
+                        if (ct.IsCancellationRequested)
+                            break;
+                        var cs8 = GC.AllocateUninitializedArray<byte>(byteLen);
+                        ComplexF.ConvertToHackRfBytes(samples, cs8);
+
+                        var channelSettings = DsoSettings.Clone();
+                        if (channelized.LastReadChannel is { } channelInfo)
+                            channelSettings = ChannelizedLiveSettings(channelSettings, channelInfo);
+                        // The wideband spectrum is the one the radio computed over its full rate
+                        var channelFrame = ProcessLiveFrame(cs8, $"Live {device?.Name ?? "probe"}", channelSettings,
+                            observeHoppers: false, channelReadUtc, floatSamples: samples);
+                        if (channelized.LatestSpectrum is { } spectrum)
+                            channelFrame.WidebandSpectrum = SpectrumChart(spectrum);
+                        channelFrame.Sequence = ++sequence;
+                        channelFrame.SamplesDroppedBefore = overruns > 0;
+                        writer.TryWrite(channelFrame);
+                        continue;
                     }
 
                     // A fresh buffer per frame: frames own their samples, so nothing downstream ever sees them change
@@ -992,11 +1080,14 @@ namespace RadioSignal
 
         /// <summary>Runs on the reader: DSP, hopper tracking, recording and trigger capture for one live frame.</summary>
         private DsoFrameResult ProcessLiveFrame(byte[] raw, string label, DsoSettings settings, bool observeHoppers, DateTime endUtc,
-            DateTime? sampleEndUtc = null, long skippedSamples = 0)
+            DateTime? sampleEndUtc = null, long skippedSamples = 0, ComplexF[]? floatSamples = null)
         {
             bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
             _liveFrameProcessor.DraftSignatureOverride = FrameProcessor.DraftSignatureOverride;
-            var frame = _liveFrameProcessor.ProcessFrame(raw, settings, label, captureDecimatedIq: recordDecimated);
+            // Float samples (a probe's 16-bit channel) are processed at full precision; raw holds their 8-bit copy
+            var frame = floatSamples != null
+                ? _liveFrameProcessor.ProcessFrame(floatSamples, raw, settings, label, captureDecimatedIq: recordDecimated)
+                : _liveFrameProcessor.ProcessFrame(raw, settings, label, captureDecimatedIq: recordDecimated);
             frame.RawIqBytes = raw;
             frame.Settings = settings;
 
@@ -1019,6 +1110,68 @@ namespace RadioSignal
             return frame;
         }
 
+        /// <summary>
+        /// Sends the user's current channel (offset, bandwidth, decimation) to a channelizing radio. The radio skips
+        /// repeats, so this is cheap per frame. A refused value keeps the previous channel; a broken link shows up as
+        /// a failed read right after.
+        /// </summary>
+        private void PushChannel(IChannelizingRadio radio)
+        {
+            var s = DsoSettings;
+            try
+            {
+                radio.SetChannel(s.FrequencyOffsetKHz * 1000.0, s.ChannelBandwidthKHz * 1000.0, s.DecimationFactor);
+            }
+            catch (Exception ex) when (ex is ArgumentOutOfRangeException or NotSupportedException)
+            {
+                Console.WriteLine($"[RadioPipeline] Channel not applied by {RadioName}: {ex.Message}");
+            }
+            catch (IOException)
+            {
+                // The link is down: the read that follows reports it and disconnects the radio
+            }
+        }
+
+        /// <summary>
+        /// Processing settings for a block that is already a filtered channel: its own centre and rate, no further
+        /// shift or decimation, and filtered to the bandwidth it was filtered to (as a channelized snapshot file is
+        /// viewed, see <see cref="CaptureSnapshot.ChannelizedTuning"/>). DC is not removed: at the channel centre it
+        /// is signal, and the radio removed its own DC spike before filtering.
+        /// </summary>
+        internal static DsoSettings ChannelizedLiveSettings(DsoSettings settings, ChannelInfo channel)
+        {
+            var s = settings.Clone();
+            s.CenterFrequencyMHz = channel.CenterMHz;
+            s.SampleRateMHz = channel.SampleRateMHz;
+            s.FrequencyOffsetKHz = 0.0;
+            s.AutoDecimation = false;
+            s.DecimationFactor = 1;
+            s.EnableNarrowbandFirFilter = true;
+            s.ChannelBandwidthKHz = channel.BandwidthKHz;
+            s.PrefilteredBandwidthKHz = channel.BandwidthKHz;
+            s.RemoveDcOffset = false;
+            return s;
+        }
+
+        /// <summary>A radio-computed wideband spectrum as the chart points the frame processor would have produced.</summary>
+        internal static ChartData[] SpectrumChart(WidebandSpectrum spectrum)
+        {
+            int n = spectrum.PowerDb.Length;
+            var points = new ChartData[n];
+            double binMHz = spectrum.SampleRateMHz / n;
+            int half = n / 2;
+            for (int i = 0; i < n; i++)
+            {
+                points[i] = new ChartData
+                {
+                    x = Math.Round(spectrum.CenterMHz + (i - half) * binMHz, 4),
+                    y = spectrum.PowerDb[i],
+                    z = spectrum.PeakDb[i],
+                };
+            }
+            return points;
+        }
+
         /// <summary>A live raw I/Q sample source: the radio's RX stream, or a test fake.</summary>
         internal interface ILiveRxSource : IDisposable
         {
@@ -1036,6 +1189,9 @@ namespace RadioSignal
 
             /// <summary>Retunes the receiver while it streams (null when the source cannot).</summary>
             Action<double>? Retune => null;
+
+            /// <summary>The stream when it delivers a pre-filtered channel (a channelizing radio), else null.</summary>
+            IChannelizedRxStream? Channelized => null;
         }
 
         /// <summary>
@@ -1063,6 +1219,8 @@ namespace RadioSignal
             public double RingFill => _stream.RingFill;
 
             public RxTransferLog? TransferLog => _stream.TransferLog;
+
+            public IChannelizedRxStream? Channelized => _stream as IChannelizedRxStream;
 
             public void Dispose() => _stream.Dispose();
         }
@@ -1326,6 +1484,12 @@ namespace RadioSignal
                 lockTaken = true;
 
                 var hw = device;
+                if (hw is { SupportsSweep: false })
+                {
+                    // A connected radio without a sweep mode (e.g. a remote probe): say so rather than simulate
+                    Console.WriteLine($"[RadioPipeline] {hw.Name} has no frequency sweep mode.");
+                    yield break;
+                }
                 if (hw != null)
                 {
                     IRadioRxStream? rxStream = null;
@@ -1688,7 +1852,7 @@ namespace RadioSignal
         public event Action? TxOutputChanged;
 
         /// <summary>True when transmissions currently go into the oscilloscope rather than over RF.</summary>
-        public bool TxIsLoopback => !(_txUseHardware && device != null);
+        public bool TxIsLoopback => !(_txUseHardware && device is { SupportsTransmit: true });
 
         /// <summary>Raised after every transmit session, successful or not, once output files are closed.</summary>
         public event Action<TxSessionResult>? TransmissionCompleted;
@@ -1706,7 +1870,7 @@ namespace RadioSignal
         internal Func<TxSessionInfo, ITxSink>? TxSinkFactory { get; set; }
 
         /// <summary>The output a transmission would use right now, given the hardware state.</summary>
-        public TxOutputMode ResolveTxOutputMode() => (_txUseHardware && device != null)
+        public TxOutputMode ResolveTxOutputMode() => (_txUseHardware && device is { SupportsTransmit: true })
             ? (_txRecordFile ? TxOutputMode.HackRfWithFileTap : TxOutputMode.HackRf)
             : (_txRecordFile ? TxOutputMode.LoopbackWithFileTap : TxOutputMode.Loopback);
 

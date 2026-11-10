@@ -1,6 +1,29 @@
 # RadioSignal Probe Test (Android)
 
-A minimal test app for the remote-probe plan. It answers three questions on the phone itself:
+A minimal app for the remote probe. It **serves the phone's HackRF to the desktop**, and it also tests the
+phone itself.
+
+## Serve to the desktop (remote probe)
+
+1. Plug the HackRF into the phone and tap **Connect HackRF**, then **Serve to desktop**. The log shows the
+   address to use, e.g. `192.168.1.137:5317`.
+2. On the desktop, in RadioSignalUI's Home top bar, click **Probe**, enter the phone's address (the port
+   defaults to 5317), and press Enter. The radio shows as *HackRF One (probe)*, and the oscilloscope streams
+   from it as from a local HackRF.
+
+Only the filtered channel crosses the network. The phone runs the channel filter and decimation the desktop
+asks for, and sends the channel as 16-bit I/Q, plus a 512-bin wideband spectrum about 10 times a second.
+Measured on a Pixel 9 over home Wi-Fi at 8 MSPS with M=16: **16 Mbit/s instead of 128 Mbit/s raw**, with 0
+overruns. Every 2 s while streaming, the app logs the link rate against the raw rate.
+
+Not yet over the probe link: frequency sweep, transmit and hopper following. The desktop falls back for
+those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
+Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band. There is
+no authentication, so serve only on a network you trust.
+
+## Tests
+
+It answers three questions on the phone itself:
 
 1. **Can the HackRF be opened through Android's USB permission flow?** It uses the patched
    libhackrf's `hackrf_open_by_fd` through `HackRfDevice.OpenFromFileDescriptor`.

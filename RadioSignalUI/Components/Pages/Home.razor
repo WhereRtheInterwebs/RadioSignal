@@ -20,17 +20,32 @@
                 <span class="brand-pill">Lab</span>
             </div>
 
-            <div class="launcher-hw-status" @onclick="HandleHardwareAction" title="@(radio.IsHardwareConnected ? "HackRF One connected via USB" : radio.HardwareStatusMessage)">
+            <div class="launcher-hw-status" @onclick="HandleHardwareAction" title="@radio.HardwareStatusMessage">
                 @if (radio.IsHardwareConnected)
                 {
                     <span class="hw-indicator hw-online"></span>
-                    <span class="hw-text">HackRF One</span>
+                    <span class="hw-text">@radio.RadioName</span>
+                    <button type="button" class="hw-connect-btn" title="Disconnect the radio (Sim / Replay mode)"
+                            @onclick="DisconnectRadio" @onclick:stopPropagation="true">✕</button>
+                }
+                else if (_probeFormOpen)
+                {
+                    <span class="hw-indicator hw-sim"></span>
+                    <form class="hw-probe-form" @onsubmit="ConnectProbe" @onclick:stopPropagation="true">
+                        <input class="hw-probe-input" @bind="_probeAddress" placeholder="phone IP[:port]" aria-label="Probe address"
+                               disabled="@_probeConnecting" autofocus />
+                        <button type="submit" class="hw-connect-btn" disabled="@_probeConnecting">@(_probeConnecting ? "…" : "Go")</button>
+                        <button type="button" class="hw-connect-btn" @onclick="() => _probeFormOpen = false" disabled="@_probeConnecting">✕</button>
+                    </form>
                 }
                 else
                 {
                     <span class="hw-indicator hw-sim"></span>
                     <span class="hw-text">Sim / Replay</span>
-                    <button type="button" class="hw-connect-btn" @onclick="ReconnectHardware" @onclick:stopPropagation="true">Connect</button>
+                    <button type="button" class="hw-connect-btn" title="Connect a HackRF on USB"
+                            @onclick="ReconnectHardware" @onclick:stopPropagation="true">Connect</button>
+                    <button type="button" class="hw-connect-btn" title="Connect to a remote probe (phone with the HackRF)"
+                            @onclick="OpenProbeForm" @onclick:stopPropagation="true">Probe</button>
                 }
             </div>
         </header>
@@ -160,6 +175,37 @@
     private void ReconnectHardware()
     {
         radio.TryConnectHardware();
+        StateHasChanged();
+    }
+
+    private bool _probeFormOpen;
+    private bool _probeConnecting;
+    private string _probeAddress = "";
+
+    private void OpenProbeForm()
+    {
+        _probeAddress = radio.LastProbeAddress;
+        _probeFormOpen = true;
+    }
+
+    private async Task ConnectProbe()
+    {
+        _probeConnecting = true;
+        StateHasChanged();
+        try
+        {
+            if (await radio.ConnectProbeAsync(_probeAddress))
+                _probeFormOpen = false;
+        }
+        finally
+        {
+            _probeConnecting = false;
+        }
+    }
+
+    private void DisconnectRadio()
+    {
+        radio.DisconnectHardware("disconnected by the user");
         StateHasChanged();
     }
 

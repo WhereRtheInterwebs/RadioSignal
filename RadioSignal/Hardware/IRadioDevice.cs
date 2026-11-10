@@ -26,6 +26,12 @@ namespace RadioSignal.Hardware
         /// <summary>One line for logs: serial, firmware, library versions and the like.</summary>
         string Description { get; }
 
+        /// <summary>True when <see cref="StartSweepRx"/> works. The pipeline does not offer a sweep otherwise.</summary>
+        bool SupportsSweep { get; }
+
+        /// <summary>True when <see cref="StartTx"/> works. Transmissions fall back to loopback otherwise.</summary>
+        bool SupportsTransmit { get; }
+
         /// <summary>RF centre frequency. Also retunes a running RX stream.</summary>
         double CarrierFrequencyMHz { set; }
 
@@ -85,6 +91,51 @@ namespace RadioSignal.Hardware
 
         /// <summary>Arrival times of the transfers, or null when the stream cannot tell (needed to follow a hopper).</summary>
         RxTransferLog? TransferLog { get; }
+    }
+
+    /// <summary>
+    /// A radio that filters to a channel itself and delivers only that channel (a remote probe channelizes on the
+    /// phone so that only the narrow channel crosses the network). Its RX streams are
+    /// <see cref="IChannelizedRxStream"/>s: the samples are already shifted, filtered and decimated, so the pipeline
+    /// processes them as a pre-filtered channel and takes the wideband spectrum from the radio.
+    /// </summary>
+    public interface IChannelizingRadio
+    {
+        /// <summary>
+        /// Selects the channel: <paramref name="offsetHz"/> from the carrier frequency, low-pass to
+        /// <paramref name="bandwidthHz"/>, and every <paramref name="decimation"/>-th sample of the radio's sample rate.
+        /// Takes effect on the following samples, while streaming too.
+        /// </summary>
+        void SetChannel(double offsetHz, double bandwidthHz, int decimation);
+    }
+
+    /// <summary>What a block of channelized samples is: its centre, its sample rate and the bandwidth it was filtered to.</summary>
+    public readonly record struct ChannelInfo(double CenterMHz, double SampleRateMHz, double BandwidthKHz, int Decimation);
+
+    /// <summary>
+    /// A wideband power spectrum the radio computed over its full sample rate: <see cref="PowerDb"/> bins from
+    /// centre − rate/2 to centre + rate/2 in the pipeline's dB scale, and the slowly decaying <see cref="PeakDb"/>.
+    /// </summary>
+    public sealed record WidebandSpectrum(double CenterMHz, double SampleRateMHz, float[] PowerDb, float[] PeakDb);
+
+    /// <summary>
+    /// An RX stream of an <see cref="IChannelizingRadio"/>: channel samples plus what they are. The channel is filtered
+    /// out of a much wider band, so its noise sits far below one 8-bit step: read it with <see cref="ReadSamples"/> at
+    /// full precision. <see cref="IRadioRxStream.Read"/> still works, but rounds the samples to 8 bits.
+    /// </summary>
+    public interface IChannelizedRxStream : IRadioRxStream
+    {
+        /// <summary>
+        /// Blocks until <paramref name="destination"/> is completely filled with the next channel samples, in 8-bit
+        /// (HackRF) units at full precision. Same end-of-stream behaviour as <see cref="IRadioRxStream.Read"/>.
+        /// </summary>
+        void ReadSamples(Span<RadioSignal.Dsp.ComplexF> destination);
+
+        /// <summary>The channel of the samples returned by the last <see cref="IRadioRxStream.Read"/> (null before the first).</summary>
+        ChannelInfo? LastReadChannel { get; }
+
+        /// <summary>The most recent wideband spectrum from the radio, or null if none has arrived yet.</summary>
+        WidebandSpectrum? LatestSpectrum { get; }
     }
 
     /// <summary>A running transmit stream of interleaved signed 8-bit I/Q bytes. Dispose flushes and stops it.</summary>

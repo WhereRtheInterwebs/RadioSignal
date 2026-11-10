@@ -41,6 +41,8 @@ public class RadioDeviceAbstractionTests
 
         public string Name => "Fake Probe";
         public string Description => "Fake Probe (test)";
+        public bool SupportsSweep => false;
+        public bool SupportsTransmit { get; init; } = true;
 
         public double CarrierFrequencyMHz
         {

@@ -1,0 +1,516 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using RadioSignal.Dsp;
+using RadioSignal.Hardware;
+
+namespace RadioSignal.Remote
+{
+    /// <summary>
+    /// A radio on a remote probe (<see cref="ProbeServer"/> on a phone with the HackRF), driven over TCP. To the
+    /// pipeline it is an <see cref="IRadioDevice"/> like a local HackRF, and an <see cref="IChannelizingRadio"/>: it
+    /// receives only the channel the probe filters on the phone, plus the probe's wideband spectrum, so the network
+    /// carries the channel rate rather than the full sample rate. Sweep and transmit are not available over the
+    /// probe link yet (<see cref="SupportsSweep"/> / <see cref="SupportsTransmit"/>).
+    /// <para>
+    /// Setters wait for the probe's answer (a few ms on a LAN) so failures surface as they do for a local radio:
+    /// a value the radio refuses throws <see cref="ArgumentOutOfRangeException"/>, anything else, including a lost
+    /// connection, throws <see cref="IOException"/>.
+    /// </para>
+    /// </summary>
+    public sealed class RemoteProbeRadio : IRadioDevice, IChannelizingRadio
+    {
+        private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
+
+        private readonly ProbeConnection _connection;
+        private readonly ConcurrentDictionary<uint, TaskCompletionSource<(ProbeStatus, string)>> _pending = new();
+        private readonly Thread _reader;
+        private readonly object _rxGate = new();
+        private RemoteRxStream? _rx;
+        private uint _nextId;
+        private double _sampleRateMHz = 10.0;
+        private (double OffsetHz, double BandwidthHz, int Decimation)? _channelSent;
+        private volatile Exception? _failure;
+        private volatile bool _disposed;
+
+        private RemoteProbeRadio(ProbeConnection connection, string remoteName, string remoteDescription, bool sweep, bool transmit)
+        {
+            _connection = connection;
+            Name = $"{remoteName} (probe)";
+            Description = $"{remoteDescription} via probe {connection.RemoteEndPoint}";
+            SupportsSweep = sweep;
+            SupportsTransmit = transmit;
+            _reader = new Thread(ReadLoop) { IsBackground = true, Name = "Probe link reader" };
+            _reader.Start();
+        }
+
+        /// <summary>
+        /// Connects to a probe and completes the handshake. Throws <see cref="IOException"/> (or a
+        /// <see cref="SocketException"/>) when the probe cannot be reached or does not speak this protocol version.
+        /// </summary>
+        public static RemoteProbeRadio Connect(string host, int port = ProbeProtocol.DefaultPort, TimeSpan? timeout = null)
+        {
+            var limit = timeout ?? TimeSpan.FromSeconds(5);
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+            ProbeConnection? connection = null;
+            try
+            {
+                using (var cts = new CancellationTokenSource(limit))
+                {
+                    try
+                    {
+                        socket.ConnectAsync(host, port, cts.Token).AsTask().GetAwaiter().GetResult();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw new IOException($"No answer from a probe at {host}:{port} within {limit.TotalSeconds:0} s.");
+                    }
+                }
+                socket.ReceiveTimeout = (int)limit.TotalMilliseconds;
+                connection = new ProbeConnection(socket);
+                connection.Send(ProbeMessageType.ClientHello, w =>
+                {
+                    w.Write(ProbeProtocol.Magic);
+                    w.Write(ProbeProtocol.Version);
+                });
+                var (type, body) = connection.Receive();
+                var span = (ReadOnlySpan<byte>)body;
+                if (type != ProbeMessageType.ServerHello || span.Length < 6 || BinaryPrimitives.ReadUInt32LittleEndian(span) != ProbeProtocol.Magic)
+                    throw new IOException($"{host}:{port} is not a RadioSignal probe.");
+                ushort version = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(4));
+                if (version != ProbeProtocol.Version)
+                    throw new IOException($"The probe speaks protocol version {version}; this desktop speaks {ProbeProtocol.Version}. Update the older side.");
+                span = span.Slice(6);
+                string name = ProbeProtocol.ReadString(ref span);
+                string description = ProbeProtocol.ReadString(ref span);
+                bool sweep = span[0] != 0, transmit = span[1] != 0;
+                socket.ReceiveTimeout = 0; // the reader thread waits as long as the link is up
+                return new RemoteProbeRadio(connection, name, description, sweep, transmit);
+            }
+            catch
+            {
+                if (connection != null)
+                    connection.Dispose();
+                else
+                    socket.Dispose();
+                throw;
+            }
+        }
+
+        public string Name { get; }
+
+        public string Description { get; }
+
+        public bool SupportsSweep { get; }
+
+        public bool SupportsTransmit { get; }
+
+        public double CarrierFrequencyMHz { set => Call(ProbeOp.SetCarrierMHz, value); }
+
+        public double SampleFrequencyMHz
+        {
+            get => Volatile.Read(ref _sampleRateMHz);
+            set
+            {
+                Call(ProbeOp.SetSampleRateMHz, value);
+                Volatile.Write(ref _sampleRateMHz, value);
+            }
+        }
+
+        public double FilterBandwidthMHz { set => Call(ProbeOp.SetFilterBandwidthMHz, value); }
+
+        public double LNAGainDb { set => Call(ProbeOp.SetLnaDb, value); }
+
+        public double VGAGainDb { set => Call(ProbeOp.SetVgaDb, value); }
+
+        public double TXVGAGainDb { set => Call(ProbeOp.SetTxVgaDb, value); }
+
+        public bool AMPEnable { set => Call(ProbeOp.SetAmp, c: value ? 1 : 0); }
+
+        public bool IsStreaming => _rx is { Ended: false };
+
+        public void SetChannel(double offsetHz, double bandwidthHz, int decimation)
+        {
+            var wanted = (offsetHz, bandwidthHz, decimation);
+            if (_channelSent == wanted)
+                return;
+            Call(ProbeOp.SetChannel, offsetHz, bandwidthHz, decimation);
+            _channelSent = wanted;
+        }
+
+        public IRadioRxStream StartRx(bool enableAmp)
+        {
+            RemoteRxStream rx;
+            lock (_rxGate)
+            {
+                if (_rx is { Ended: false })
+                    throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
+                rx = new RemoteRxStream(this);
+                _rx = rx;
+            }
+            try
+            {
+                Call(ProbeOp.StartRx, c: enableAmp ? 1 : 0);
+            }
+            catch
+            {
+                lock (_rxGate)
+                {
+                    if (_rx == rx)
+                        _rx = null;
+                }
+                throw;
+            }
+            return rx;
+        }
+
+        public IRadioRxStream StartSweepRx(HackRfSweepConfig config, bool enableAmp) =>
+            throw new NotSupportedException("Frequency sweep is not available over a probe link yet.");
+
+        public IRadioTxStream StartTx(bool enableAmp, double sampleRateMHz) =>
+            throw new NotSupportedException("Transmit is not available over a probe link yet.");
+
+        /// <summary>Called by a stream being disposed: stops it on the probe (best effort: the link may be gone).</summary>
+        private void StopStream(RemoteRxStream rx)
+        {
+            lock (_rxGate)
+            {
+                if (_rx != rx)
+                    return;
+                _rx = null;
+            }
+            if (_failure == null && !_disposed)
+            {
+                try { Call(ProbeOp.StopRx); } catch { }
+            }
+        }
+
+        private void Call(ProbeOp op, double a = 0, double b = 0, int c = 0)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure is { } failure)
+                throw new IOException($"The probe link is down: {failure.Message}", failure);
+
+            uint id = Interlocked.Increment(ref _nextId);
+            var tcs = new TaskCompletionSource<(ProbeStatus, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pending[id] = tcs;
+            try
+            {
+                _connection.Send(ProbeMessageType.Request, w =>
+                {
+                    w.Write(id);
+                    w.Write((byte)op);
+                    w.Write(a);
+                    w.Write(b);
+                    w.Write(c);
+                });
+                if (!tcs.Task.Wait(RequestTimeout))
+                    throw new IOException($"The probe did not answer {op} within {RequestTimeout.TotalSeconds:0} s.");
+            }
+            catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+            {
+                throw new IOException($"The probe link is down: {ex.Message}", ex);
+            }
+            catch (AggregateException ex) when (ex.InnerException != null)
+            {
+                throw ex.InnerException;
+            }
+            finally
+            {
+                _pending.TryRemove(id, out _);
+            }
+
+            var (status, message) = tcs.Task.Result;
+            switch (status)
+            {
+                case ProbeStatus.Ok:
+                    return;
+                case ProbeStatus.OutOfRange:
+                    throw new ArgumentOutOfRangeException(op.ToString(), message);
+                case ProbeStatus.Unsupported:
+                    throw new NotSupportedException(message);
+                default:
+                    throw new IOException($"Probe: {message}");
+            }
+        }
+
+        private void ReadLoop()
+        {
+            try
+            {
+                while (!_disposed)
+                {
+                    var (type, body) = _connection.Receive();
+                    switch (type)
+                    {
+                        case ProbeMessageType.Response:
+                        {
+                            var span = (ReadOnlySpan<byte>)body;
+                            uint id = BinaryPrimitives.ReadUInt32LittleEndian(span);
+                            var status = (ProbeStatus)span[4];
+                            span = span.Slice(5);
+                            string message = ProbeProtocol.ReadString(ref span);
+                            if (_pending.TryGetValue(id, out var tcs))
+                                tcs.TrySetResult((status, message));
+                            break;
+                        }
+                        case ProbeMessageType.Channel:
+                            _rx?.AcceptChannelBlock(body);
+                            break;
+                        case ProbeMessageType.Spectrum:
+                            _rx?.AcceptSpectrum(body);
+                            break;
+                        case ProbeMessageType.RxEnded:
+                        {
+                            var span = (ReadOnlySpan<byte>)body;
+                            string reason = ProbeProtocol.ReadString(ref span);
+                            _rx?.End(new IOException($"The probe's radio stopped: {reason}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_disposed)
+                    return;
+                _failure = ex;
+                var lost = new IOException($"The probe link was lost: {ex.Message}", ex);
+                foreach (var tcs in _pending.Values)
+                    tcs.TrySetException(lost);
+                _rx?.End(lost);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            RemoteRxStream? rx;
+            lock (_rxGate)
+                rx = _rx;
+            if (rx != null && _failure == null)
+            {
+                try { Call(ProbeOp.StopRx); } catch { }
+            }
+            _disposed = true;
+            rx?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
+            _connection.Dispose();
+            foreach (var tcs in _pending.Values)
+                tcs.TrySetException(new ObjectDisposedException(nameof(RemoteProbeRadio)));
+            if (Thread.CurrentThread != _reader)
+                _reader.Join(1000);
+        }
+
+        /// <summary>
+        /// The channel samples arriving from the probe, decoded to floating point as each block (~50 ms) arrives and
+        /// queued whole. When the reader falls more than <see cref="CapacitySamples"/> behind, new blocks are dropped
+        /// and counted, like a HackRF ring overrun, so the delay never grows without bound.
+        /// </summary>
+        private sealed class RemoteRxStream : IChannelizedRxStream
+        {
+            /// <summary>~8 s at the default 500 kSPS channel.</summary>
+            private const int CapacitySamples = 4 * 1024 * 1024;
+            /// <summary>Header of a <see cref="ProbeMessageType.Channel"/> body before the samples.</summary>
+            private const int ChannelHeaderBytes = 1 + 8 + 8 + 8 + 4 + 8 + 4;
+
+            private readonly RemoteProbeRadio _owner;
+            private readonly object _gate = new();
+            private readonly Queue<(ChannelInfo Info, ComplexF[] Samples)> _blocks = new();
+            private ComplexF[]? _current;          // block being read
+            private ChannelInfo _currentInfo;
+            private int _currentOffset;
+            private int _queuedSamples;
+            private long _remoteDrops;
+            private long _localDrops;
+            private float _remoteFill;
+            private ChannelInfo? _lastRead;
+            private volatile WidebandSpectrum? _spectrum;
+            private Exception? _endReason;
+            private bool _disposed;
+            private ComplexF[] _byteReadScratch = Array.Empty<ComplexF>();
+
+            public RemoteRxStream(RemoteProbeRadio owner) => _owner = owner;
+
+            public bool Ended
+            {
+                get
+                {
+                    lock (_gate)
+                        return _endReason != null || _disposed;
+                }
+            }
+
+            public long DroppedTransfers => Interlocked.Read(ref _remoteDrops) + Interlocked.Read(ref _localDrops);
+
+            /// <summary>The fuller of the probe's radio ring and this queue.</summary>
+            public double RingFill
+            {
+                get
+                {
+                    lock (_gate)
+                        return Math.Max(_remoteFill, (double)_queuedSamples / CapacitySamples);
+                }
+            }
+
+            /// <summary>Network arrival times say little about air time, so hopper following is not offered.</summary>
+            public RxTransferLog? TransferLog => null;
+
+            public ChannelInfo? LastReadChannel
+            {
+                get
+                {
+                    lock (_gate)
+                        return _lastRead;
+                }
+            }
+
+            public WidebandSpectrum? LatestSpectrum => _spectrum;
+
+            public void AcceptChannelBlock(byte[] body)
+            {
+                var span = (ReadOnlySpan<byte>)body;
+                if (span.Length < ChannelHeaderBytes)
+                    return;
+                var format = (ProbeSampleFormat)span[0];
+                var info = new ChannelInfo(
+                    CenterMHz: BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(1)),
+                    SampleRateMHz: BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(9)),
+                    BandwidthKHz: BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(17)),
+                    Decimation: BinaryPrimitives.ReadInt32LittleEndian(span.Slice(25)));
+                Interlocked.Exchange(ref _remoteDrops, BinaryPrimitives.ReadInt64LittleEndian(span.Slice(29)));
+                float fill = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(37));
+                var payload = span.Slice(ChannelHeaderBytes);
+
+                ComplexF[] samples;
+                switch (format)
+                {
+                    case ProbeSampleFormat.Cs16:
+                        samples = new ComplexF[payload.Length / 4];
+                        const float inv = 1f / ProbeSampleScale.Cs16Scale;
+                        for (int i = 0; i < samples.Length; i++)
+                        {
+                            samples[i] = new ComplexF(
+                                BinaryPrimitives.ReadInt16LittleEndian(payload.Slice(4 * i)) * inv,
+                                BinaryPrimitives.ReadInt16LittleEndian(payload.Slice(4 * i + 2)) * inv);
+                        }
+                        break;
+                    case ProbeSampleFormat.Cs8:
+                        samples = new ComplexF[payload.Length / 2];
+                        for (int i = 0; i < samples.Length; i++)
+                            samples[i] = new ComplexF((sbyte)payload[2 * i], (sbyte)payload[2 * i + 1]);
+                        break;
+                    default:
+                        return; // a format from a newer probe: skip rather than misread
+                }
+
+                lock (_gate)
+                {
+                    _remoteFill = fill;
+                    if (_endReason != null || _disposed || samples.Length == 0)
+                        return;
+                    if (_queuedSamples + samples.Length > CapacitySamples)
+                    {
+                        Interlocked.Increment(ref _localDrops);
+                        return;
+                    }
+                    _blocks.Enqueue((info, samples));
+                    _queuedSamples += samples.Length;
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public void AcceptSpectrum(byte[] body)
+            {
+                var span = (ReadOnlySpan<byte>)body;
+                if (span.Length < 18)
+                    return;
+                double center = BinaryPrimitives.ReadDoubleLittleEndian(span);
+                double rate = BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(8));
+                int bins = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(16));
+                if (span.Length < 18 + bins * 8)
+                    return;
+                var power = new float[bins];
+                var peak = new float[bins];
+                for (int i = 0; i < bins; i++)
+                {
+                    power[i] = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(18 + i * 8));
+                    peak[i] = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(22 + i * 8));
+                }
+                _spectrum = new WidebandSpectrum(center, rate, power, peak);
+            }
+
+            public void End(Exception reason)
+            {
+                lock (_gate)
+                {
+                    _endReason ??= reason;
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public void ReadSamples(Span<ComplexF> destination)
+            {
+                int filled = 0;
+                lock (_gate)
+                {
+                    while (filled < destination.Length)
+                    {
+                        if (_disposed)
+                            throw new ObjectDisposedException(nameof(RemoteRxStream));
+                        if (_current == null)
+                        {
+                            if (_blocks.Count == 0)
+                            {
+                                if (_endReason != null)
+                                    throw new IOException(_endReason.Message, _endReason);
+                                Monitor.Wait(_gate, 250);
+                                continue;
+                            }
+                            (_currentInfo, _current) = _blocks.Dequeue();
+                            _currentOffset = 0;
+                        }
+                        int take = Math.Min(_current.Length - _currentOffset, destination.Length - filled);
+                        _current.AsSpan(_currentOffset, take).CopyTo(destination.Slice(filled));
+                        filled += take;
+                        _currentOffset += take;
+                        _queuedSamples -= take;
+                        _lastRead = _currentInfo;
+                        if (_currentOffset == _current.Length)
+                            _current = null;
+                    }
+                }
+            }
+
+            /// <summary>The samples rounded to 8 bits (loses the channel's noise floor: prefer <see cref="ReadSamples"/>).</summary>
+            public void Read(byte[] buffer)
+            {
+                int n = buffer.Length / 2;
+                if (_byteReadScratch.Length < n)
+                    _byteReadScratch = new ComplexF[n];
+                ReadSamples(_byteReadScratch.AsSpan(0, n));
+                ComplexF.ConvertToHackRfBytes(_byteReadScratch.AsSpan(0, n), buffer);
+            }
+
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                        return;
+                    _disposed = true;
+                    _blocks.Clear();
+                    _current = null;
+                    _queuedSamples = 0;
+                    Monitor.PulseAll(_gate);
+                }
+                _owner.StopStream(this);
+            }
+        }
+    }
+}

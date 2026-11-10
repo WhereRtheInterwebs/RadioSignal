@@ -20,7 +20,7 @@
         <h4>RF Oscilloscope &amp; Decoder</h4>
         @if (radio.IsHardwareConnected)
         {
-            <span class="dso-badge dso-badge-ok">● HackRF Connected</span>
+            <span class="dso-badge dso-badge-ok" title="@radio.HardwareStatusMessage">● @radio.RadioName Connected</span>
         }
         else
         {
