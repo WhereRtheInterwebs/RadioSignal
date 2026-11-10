@@ -20,7 +20,7 @@ namespace RadioSignal.Hardware
     /// (hang or crash), the HackRF returns to idle on its own instead of transmitting indefinitely.
     /// </para>
     /// </summary>
-    public sealed unsafe class HackRfTxStream : IDisposable
+    public sealed unsafe class HackRfTxStream : IRadioTxStream
     {
         /// <summary>8 MB: ~500 ms at 8 MSPS. The TX scheduler keeps at most ~4 MB queued.</summary>
         public const int DefaultRingBytes = 8 * 1024 * 1024;

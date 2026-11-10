@@ -13,7 +13,7 @@ namespace RadioSignal.Hardware
     /// stay whole, so sweep blocks never split at a drop. Dispose stops the stream (the radio returns to idle,
     /// which the firmware also uses to switch the RF amplifier off).
     /// </summary>
-    public sealed unsafe class HackRfRxStream : IDisposable
+    public sealed unsafe class HackRfRxStream : IRadioRxStream
     {
         /// <summary>16 MB: ~1 s at 8 MSPS, ~400 ms at 20 MSPS.</summary>
         public const int DefaultRingBytes = 16 * 1024 * 1024;

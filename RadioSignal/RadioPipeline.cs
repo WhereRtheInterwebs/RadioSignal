@@ -130,7 +130,7 @@ namespace RadioSignal
         /// <summary>
         /// RF front-end amplifier. Turning it off always applies to the radio at once. Turning it on only applies to
         /// a stream that is already running (a live toggle): an idle radio keeps the amplifier off, and each stream
-        /// sets it explicitly when it starts from its own enableAmp argument (HackRfDevice.StartRx / StartSweepRx /
+        /// sets it explicitly when it starts from its own enableAmp argument (IRadioDevice.StartRx / StartSweepRx /
         /// StartTx), so a stale "on" can never carry into the next RX or TX session.
         /// </summary>
         public bool AMPEnable
@@ -163,12 +163,21 @@ namespace RadioSignal
         private readonly SemaphoreSlim TxRxLock = new(1);
 
         /// <summary>The connected radio, or a clear error if another thread disconnected it since the caller checked.</summary>
-        private HackRfDevice RequireDevice() =>
-            device ?? throw new InvalidOperationException("The HackRF was disconnected.");
+        private IRadioDevice RequireDevice() =>
+            device ?? throw new InvalidOperationException("The radio was disconnected.");
 
         // Volatile: other threads (the live reader, sweep, UI setters) read it while DisconnectHardware clears it.
-        // Read it once into a local before using it; HackRfDevice itself serializes the native calls.
-        private volatile HackRfDevice? device;
+        // Read it once into a local before using it; the radio itself serializes its calls (IRadioDevice contract).
+        private volatile IRadioDevice? device;
+
+        /// <summary>
+        /// How <see cref="TryConnectHardware"/> finds a radio: returns an opened radio, or null when none is
+        /// available. Defaults to the first HackRF on local USB.
+        /// </summary>
+        private readonly Func<IRadioDevice?> _radioOpener;
+
+        /// <summary>Display name of the connected radio, or null when none is connected.</summary>
+        public string? RadioName => device?.Name;
 
         public event Action<string>? HardwareDisconnected;
         public event Action<string>? HardwareConnected;
@@ -189,49 +198,88 @@ namespace RadioSignal
         public double ReplayPlaybackSpeed { get; set; } = 1.0;
 
         public RadioPipeline(double StartingFreqMHz)
+            : this(StartingFreqMHz, () => HackRfDevice.OpenFirst())
         {
+        }
+
+        /// <summary>
+        /// A pipeline whose <see cref="TryConnectHardware"/> opens radios with <paramref name="radioOpener"/> (an opened
+        /// radio, or null when none is available) instead of looking for a local HackRF.
+        /// </summary>
+        public RadioPipeline(double StartingFreqMHz, Func<IRadioDevice?> radioOpener)
+        {
+            _radioOpener = radioOpener ?? throw new ArgumentNullException(nameof(radioOpener));
             _centerFrequencyMHz = StartingFreqMHz;
             DsoSettings.CenterFrequencyMHz = StartingFreqMHz;
             TryConnectHardware();
         }
 
         /// <summary>
-        /// Safely attempts to connect or reconnect to a HackRF One transceiver.
-        /// Does not throw if no HackRF is plugged in, enabling offline replay and synthetic testing.
+        /// Safely attempts to connect or reconnect a radio through the opener (by default the first HackRF on USB).
+        /// Does not throw if none is available, enabling offline replay and synthetic testing.
         /// </summary>
         public bool TryConnectHardware()
         {
+            if (device != null)
+                return true;
+            IRadioDevice? opened;
             try
             {
-                if (device != null)
-                    return true;
+                // Opening leaves the RF amplifier (and HackRF antenna port power) off: IRadioDevice contract
+                opened = _radioOpener();
+            }
+            catch (Exception ex)
+            {
+                HardwareStatusMessage = $"HackRF unavailable ({ex.Message}) — Simulation / Replay Mode active";
+                return false;
+            }
+            if (opened == null)
+            {
+                HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
+                return false;
+            }
+            return ConnectRadio(opened);
+        }
 
-                // Opening turns the RF amplifier and antenna port power off (HackRfDevice.EnterSafeState)
-                var opened = HackRfDevice.OpenFirst();
-                if (opened == null)
-                {
-                    HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
-                    return false;
-                }
-                device = opened;
+        /// <summary>
+        /// Makes <paramref name="radio"/> (already open) the pipeline's radio and applies the current tuning and gains
+        /// to it. The pipeline owns it from here and disposes it on disconnect. Returns false, disposing the radio,
+        /// when another radio is already connected or applying the settings fails.
+        /// </summary>
+        public bool ConnectRadio(IRadioDevice radio)
+        {
+            ArgumentNullException.ThrowIfNull(radio);
+            if (Interlocked.CompareExchange(ref device, radio, null) != null)
+            {
+                try { radio.Dispose(); } catch { }
+                return false;
+            }
+            try
+            {
                 _AMPEnable = false;
-                Console.WriteLine($"[RadioPipeline] Opened {opened} (USB API 0x{opened.UsbApiVersion:X4}, libhackrf {HackRfDevice.LibraryRelease})");
+                Console.WriteLine($"[RadioPipeline] Opened {radio.Description}");
                 CenterFrequencyMHz = _centerFrequencyMHz;
                 TXVGAGainDb = _TXVGAGainDb;
                 LNAGainDb = _LNAGainDb;
                 VGAGainDb = _VGAGainDb;
                 SampleRateMHz = _sampleRateMHz;
-                HardwareStatusMessage = "HackRF One Connected";
-                HardwareConnected?.Invoke(HardwareStatusMessage);
-                TxOutputChanged?.Invoke();
-                return true;
             }
             catch (Exception ex)
             {
-                device = null;
-                HardwareStatusMessage = $"HackRF unavailable ({ex.Message}) — Simulation / Replay Mode active";
+                if (Interlocked.CompareExchange(ref device, null, radio) == radio)
+                {
+                    try { radio.Dispose(); } catch { }
+                }
+                HardwareStatusMessage = $"{radio.Name} unavailable ({ex.Message}) — Simulation / Replay Mode active";
                 return false;
             }
+            // A failed setting above disconnects the radio itself (the setters catch and call DisconnectHardware)
+            if (device != radio)
+                return false;
+            HardwareStatusMessage = $"{radio.Name} Connected";
+            HardwareConnected?.Invoke(HardwareStatusMessage);
+            TxOutputChanged?.Invoke();
+            return true;
         }
 
         /// <summary>
@@ -251,11 +299,11 @@ namespace RadioSignal
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[RadioPipeline] Exception while disposing HackRF: {ex.Message}");
+                    Console.WriteLine($"[RadioPipeline] Exception while disposing {dev.Name}: {ex.Message}");
                 }
             }
 
-            HardwareStatusMessage = $"HackRF disconnected ({reason}) — Simulation / Replay Mode active";
+            HardwareStatusMessage = $"{dev?.Name ?? "HackRF"} disconnected ({reason}) — Simulation / Replay Mode active";
             Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
             HardwareDisconnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
@@ -593,7 +641,7 @@ namespace RadioSignal
                     if (error != null)
                     {
                         readerStalled = error is TimeoutException;
-                        Console.WriteLine($"[RadioPipeline] {(simulated ? "Simulated" : "HackRF")} stream read failure: {error.Message}");
+                        Console.WriteLine($"[RadioPipeline] {(simulated ? "Simulated" : RadioName ?? "Radio")} stream read failure: {error.Message}");
                         if (!simulated)
                             DisconnectHardware(error.Message);
                         break;
@@ -665,7 +713,7 @@ namespace RadioSignal
             // StartRx sets the amplifier to exactly enableAmp as the stream starts
             var stream = dev.StartRx(enableAmp);
             _AMPEnable = enableAmp;
-            return new HackRfRxSource(stream);
+            return new RadioRxSource(stream);
         }
 
         /// <summary>
@@ -971,7 +1019,7 @@ namespace RadioSignal
             return frame;
         }
 
-        /// <summary>A live raw I/Q sample source: the HackRF RX stream, or a test fake.</summary>
+        /// <summary>A live raw I/Q sample source: the radio's RX stream, or a test fake.</summary>
         internal interface ILiveRxSource : IDisposable
         {
             /// <summary>Blocks until <paramref name="buffer"/> is completely filled with the next samples.</summary>
@@ -991,15 +1039,16 @@ namespace RadioSignal
         }
 
         /// <summary>
-        /// Adapts <see cref="HackRfRxStream"/> to the live reader. The stream drops a whole USB transfer (256 KB,
-        /// ~16 ms at 8 MSPS) when its ring is full and counts each one, so overruns are exact and cheap to read.
+        /// Adapts a radio's <see cref="IRadioRxStream"/> to the live reader. A HackRF stream drops a whole USB
+        /// transfer (256 KB, ~16 ms at 8 MSPS) when its ring is full and counts each one, so overruns are exact and
+        /// cheap to read.
         /// </summary>
-        private sealed class HackRfRxSource : ILiveRxSource
+        private sealed class RadioRxSource : ILiveRxSource
         {
-            private readonly HackRfRxStream _stream;
+            private readonly IRadioRxStream _stream;
             private long _reportedDrops;
 
-            public HackRfRxSource(HackRfRxStream stream) => _stream = stream;
+            public RadioRxSource(IRadioRxStream stream) => _stream = stream;
 
             public void Read(byte[] buffer) => _stream.Read(buffer);
 
@@ -1279,7 +1328,7 @@ namespace RadioSignal
                 var hw = device;
                 if (hw != null)
                 {
-                    HackRfRxStream? rxStream = null;
+                    IRadioRxStream? rxStream = null;
                     try
                     {
                         await WaitFinishStreaming();
@@ -1720,8 +1769,8 @@ namespace RadioSignal
 
         private ITxSink CreateTxSink(TxOutputMode mode) => mode switch
         {
-            TxOutputMode.HackRf => new HackRfTxSink(RequireDevice(), f => CenterFrequencyMHz = f),
-            TxOutputMode.HackRfWithFileTap => new TeeTxSink(new HackRfTxSink(RequireDevice(), f => CenterFrequencyMHz = f), TxCaptureDirectory, TxSampleRateMHz),
+            TxOutputMode.HackRf => new RadioTxSink(RequireDevice(), f => CenterFrequencyMHz = f),
+            TxOutputMode.HackRfWithFileTap => new TeeTxSink(new RadioTxSink(RequireDevice(), f => CenterFrequencyMHz = f), TxCaptureDirectory, TxSampleRateMHz),
             _ => new LoopbackTxSink(TxLoopback, TxLoopbackOffsetKHz, TxLoopbackNoiseStdDev,
                 recordToFile: mode == TxOutputMode.LoopbackWithFileTap, recordDirectory: TxCaptureDirectory)
         };
@@ -1803,7 +1852,7 @@ namespace RadioSignal
                     if (Math.Abs(CenterFrequencyMHz - targetFreq) > 0.0005) CenterFrequencyMHz = targetFreq;
                     if (Math.Abs(SampleRateMHz - TxSampleRateMHz) > 1e-9) SampleRateMHz = TxSampleRateMHz;
                     if (Math.Abs(FilterBandwidthMHz - 1.75) > 1e-9) FilterBandwidthMHz = 1.75;
-                    // The amplifier stays off until the transmission actually starts: HackRfTxStream applies
+                    // The amplifier stays off until the transmission actually starts: the radio's TX stream applies
                     // sessionInfo.EnableAmp at that moment (first write, after the ring is primed)
                     AMPEnable = false;
                 }
@@ -2239,7 +2288,7 @@ namespace RadioSignal
                 long bufferSize = buffer_size * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
-                HackRfRxStream? rxStream = null;
+                IRadioRxStream? rxStream = null;
                 try
                 {
                     rxStream = RequireDevice().StartRx(enableAmp: false);
