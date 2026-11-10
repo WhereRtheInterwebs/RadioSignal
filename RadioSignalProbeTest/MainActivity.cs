@@ -36,13 +36,15 @@ public class MainActivity : Activity
     private readonly List<Button> _buttons = new();
     private UsbManager _usb = null!;
     private UsbReceiver? _receiver;
-    private UsbDeviceConnection? _connection;
-    private HackRfDevice? _hackrf;
     private volatile bool _busy;
+
+    /// <summary>The open HackRF lives in <see cref="ProbeRuntime"/>, so it outlives this screen while the probe runs.</summary>
+    private static HackRfDevice? _hackrf => ProbeRuntime.HackRf;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        // Only while this screen is visible: background streaming doesn't need the screen on
         Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
         _usb = (UsbManager)GetSystemService(UsbService)!;
         BuildUi();
@@ -55,7 +57,15 @@ public class MainActivity : Activity
         else
             RegisterReceiver(_receiver, filter);
 
-        LogEnvironment();
+        // Reopened while the probe runs in the background: show what it has been doing
+        var history = ProbeRuntime.History;
+        if (history.Length > 0)
+            _log.Text = string.Join("\n", history) + "\n";
+        ProbeRuntime.Logged += OnRuntimeLogged;
+        ProbeRuntime.Changed += OnRuntimeChanged;
+
+        if (history.Length == 0)
+            LogEnvironment();
         if (Intent?.Action == UsbManager.ActionUsbDeviceAttached)
             Connect();
         else if (Intent?.Action == Intent.ActionView)
@@ -73,11 +83,32 @@ public class MainActivity : Activity
 
     protected override void OnDestroy()
     {
+        ProbeRuntime.Logged -= OnRuntimeLogged;
+        ProbeRuntime.Changed -= OnRuntimeChanged;
         if (_receiver != null)
             UnregisterReceiver(_receiver);
-        CloseDevice();
+        // A running probe carries on in ProbeService; otherwise nothing needs the HackRF any more
+        if (!ProbeRuntime.IsRunning && !_busy)
+            ProbeRuntime.CloseDevice();
         base.OnDestroy();
     }
+
+    private void OnRuntimeLogged(string line) => RunOnUiThread(() =>
+    {
+        _log.Append(line + "\n");
+        _scroll.Post(() => _scroll.FullScroll(FocusSearchDirection.Down));
+    });
+
+    /// <summary>The probe's state changed (maybe from the notification, or the desktop revoking this phone).</summary>
+    private void OnRuntimeChanged() => RunOnUiThread(() =>
+    {
+        if (ProbeRuntime.Refusal is { } refusal && _paired != null && ProbeRuntime.Uplink == null)
+        {
+            _paired = null;
+            ShowDesktopStatus(refusal);
+        }
+        _probeStatus.Text = ProbeRuntime.StatusLine;
+    });
 
     // ---------------------------------------------------------------------------------------------------------------
     // UI
@@ -111,6 +142,10 @@ public class MainActivity : Activity
         root.AddView(_ignoreTrust);
         ShowDesktopStatus();
 
+        // What the probe is doing (the same line as the notification)
+        _probeStatus = new TextView(this) { TextSize = 14f, Text = ProbeRuntime.StatusLine };
+        root.AddView(_probeStatus);
+
         var grid = new GridLayout(this) { ColumnCount = 2 };
         AddButton(grid, "Connect HackRF", Connect);
         AddButton(grid, "Disconnect", () => { CloseDevice(); Log("Disconnected."); });
@@ -120,6 +155,8 @@ public class MainActivity : Activity
         AddButton(grid, "Forget desktop", ForgetDesktop);
         AddButton(grid, "Serve on LAN", StartServing);
         AddButton(grid, "Stop probe", StopServing);
+        AddButton(grid, "Allow background running", AskToRunInBackground);
+        AddButton(grid, "Close screen", Finish);
         AddButton(grid, "RX 10 MSPS", () => RunTest(() => RxTest(10.0, channelize: false)));
         AddButton(grid, "RX 20 MSPS", () => RunTest(() => RxTest(20.0, channelize: false)));
         AddButton(grid, "RX 10 + channel", () => RunTest(() => RxTest(10.0, channelize: true)));
@@ -152,15 +189,8 @@ public class MainActivity : Activity
         _buttons.Add(button);
     }
 
-    private void Log(string line)
-    {
-        Android.Util.Log.Info(Tag, line);
-        RunOnUiThread(() =>
-        {
-            _log.Append(line + "\n");
-            _scroll.Post(() => _scroll.FullScroll(FocusSearchDirection.Down));
-        });
-    }
+    /// <summary>To logcat, this screen and the runtime's history (which a reopened screen shows).</summary>
+    private static void Log(string line) => ProbeRuntime.Log(line);
 
     private void RunTest(Action test)
     {
@@ -253,29 +283,32 @@ public class MainActivity : Activity
     {
         if (device == null || device.VendorId != GsgVendorId || _hackrf == null)
             return;
-        Log("HackRF unplugged.");
-        if (!_busy)
-            CloseDevice();
+        if (_busy)
+            Log("HackRF unplugged.");
+        else
+            ProbeRuntime.DeviceDetached();
     }
 
     private void OpenDevice(UsbDevice device)
     {
+        UsbDeviceConnection? connection = null;
         try
         {
-            _connection = _usb.OpenDevice(device) ?? throw new InvalidOperationException("UsbManager.OpenDevice returned null");
-            int fd = _connection.FileDescriptor;
+            connection = _usb.OpenDevice(device) ?? throw new InvalidOperationException("UsbManager.OpenDevice returned null");
+            int fd = connection.FileDescriptor;
             var sw = Stopwatch.StartNew();
-            _hackrf = HackRfDevice.OpenFromFileDescriptor(fd, device.SerialNumber ?? "");
+            var hackrf = HackRfDevice.OpenFromFileDescriptor(fd, device.SerialNumber ?? "");
+            ProbeRuntime.SetDevice(connection, hackrf);
             Log($"Opened via fd {fd} in {sw.ElapsedMilliseconds} ms");
             Log($"  {device.ProductName} serial {device.SerialNumber}");
-            Log($"  firmware {_hackrf.FirmwareVersion}, USB API 0x{_hackrf.UsbApiVersion:x4}, libhackrf {HackRfDevice.LibraryRelease}");
+            Log($"  firmware {hackrf.FirmwareVersion}, USB API 0x{hackrf.UsbApiVersion:x4}, libhackrf {HackRfDevice.LibraryRelease}");
             Log("");
         }
         catch (Exception ex)
         {
             Log($"Open FAILED: {ex.GetType().Name}: {ex.Message}");
             Android.Util.Log.Error(Tag, ex.ToString());
-            CloseDevice();
+            try { connection?.Close(); } catch { }
         }
     }
 
@@ -285,14 +318,12 @@ public class MainActivity : Activity
     // ---------------------------------------------------------------------------------------------------------------
 
     private EditText _desktopAddress = null!;
-    private RadioSignal.Remote.ProbeUplink? _uplink;
-    private RadioSignal.Remote.ProbeServer? _server;
-    private System.Threading.Timer? _serverStatus;
-    private long _lastSent, _lastRead;
+    private TextView _probeStatus = null!;
+    private bool _askedForNotifications;
 
     private bool CanServe()
     {
-        if (_server != null || _uplink != null)
+        if (ProbeRuntime.IsRunning)
         {
             Log("The probe is already running: Stop probe first.");
             return false;
@@ -320,34 +351,16 @@ public class MainActivity : Activity
         }
         if (!CanServe())
             return;
-        Uri endpoint;
         try
         {
-            endpoint = RadioSignal.Remote.ProbeAddress.StreamUri(paired.Address);
+            ProbeRuntime.StartUplink(this, paired);
         }
-        catch (FormatException ex)
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException)
         {
             Log(ex.Message);
             return;
         }
-
-        var uplink = new RadioSignal.Remote.ProbeUplink(_hackrf!, endpoint, m => Log($"[probe] {m}"))
-        {
-            DeviceToken = paired.DeviceToken,
-            // A publicly trusted certificate (through Cloudflare), or the desktop's own key from pairing (LAN)
-            CertificateValidation = paired.CertificateValidator,
-        };
-        uplink.StateChanged += () =>
-        {
-            Log($"[probe] {uplink.StatusMessage}");
-            if (uplink.State == RadioSignal.Remote.ProbeUplinkState.Unpaired)
-                RunOnUiThread(() => DesktopRefusedThisPhone(uplink));
-        };
-        _uplink = uplink;
-        Log($"Dialing {paired.ServerName} at {endpoint}");
-        uplink.Start();
-        _lastSent = _lastRead = 0;
-        _serverStatus = new System.Threading.Timer(_ => ReportServer(), null, 2000, 2000);
+        PrepareForBackground();
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -465,7 +478,7 @@ public class MainActivity : Activity
         bool ignoreTrust = _ignoreTrust.Checked;
         if (_pairingInProgress)
             return;
-        if (_uplink != null)
+        if (ProbeRuntime.Uplink != null)
             StopServing(); // the new pairing's token replaces the one the running link uses
         _pairingInProgress = true;
         Log($"Pairing with {label}…");
@@ -521,18 +534,6 @@ public class MainActivity : Activity
         });
     }
 
-    /// <summary>The desktop no longer knows this phone's token (revoked there): the pairing is useless, drop it.</summary>
-    private void DesktopRefusedThisPhone(RadioSignal.Remote.ProbeUplink uplink)
-    {
-        if (_uplink != uplink)
-            return;
-        StopServing();
-        string name = _paired?.ServerName ?? "The desktop";
-        _pairing.Clear();
-        _paired = null;
-        ShowDesktopStatus($"{name} no longer accepts this phone. Pair again: on the desktop, open Probes > Pair a phone.");
-    }
-
     /// <summary>One listener class for Play services task callbacks (success, failure, cancel).</summary>
     private sealed class GmsTaskListener : Java.Lang.Object,
         Android.Gms.Tasks.IOnSuccessListener, Android.Gms.Tasks.IOnFailureListener, Android.Gms.Tasks.IOnCanceledListener
@@ -552,54 +553,54 @@ public class MainActivity : Activity
     {
         if (!CanServe())
             return;
+        RadioSignal.Remote.ProbeServer server;
         try
         {
-            _server = new RadioSignal.Remote.ProbeServer(_hackrf, log: m => Log($"[probe] {m}"));
-            _server.Start();
+            server = ProbeRuntime.StartServer(this);
         }
         catch (Exception ex)
         {
             Log($"Serve FAILED: {ex.Message}");
-            _server = null;
             return;
         }
         foreach (var address in LocalAddresses())
-            Log($"Probe ready: on the desktop, Home > Probe > {address}:{_server.Port}");
-        _lastSent = _lastRead = 0;
-        _serverStatus = new System.Threading.Timer(_ => ReportServer(), null, 2000, 2000);
+            Log($"Probe ready: on the desktop, Home > Probe > {address}:{server.Port}");
+        PrepareForBackground();
     }
 
-    private void ReportServer()
+    private static void StopServing() => ProbeRuntime.StopProbe();
+
+    /// <summary>
+    /// Once per run of the screen, asks to show the service's notification (Android 13+), and says when battery
+    /// optimization may still slow the probe in the background.
+    /// </summary>
+    private void PrepareForBackground()
     {
-        bool streaming;
-        long sent, read;
-        string peer;
-        if (_uplink is { } uplink)
-            (streaming, sent, read, peer) = (uplink.IsStreaming, uplink.BytesSent, uplink.RadioBytesRead, uplink.Endpoint.Authority);
-        else if (_server is { } server)
-            (streaming, sent, read, peer) = (server.IsStreaming, server.BytesSent, server.RadioBytesRead, server.ClientEndPoint ?? "?");
-        else
-            return;
-        if (!streaming)
-            return;
-        double linkMbps = (sent - _lastSent) * 8 / 2.0 / 1e6, rawMbps = (read - _lastRead) * 8 / 2.0 / 1e6;
-        if (sent >= _lastSent && read >= _lastRead && rawMbps > 0)
-            Log($"[probe] {peer}: link {linkMbps:0.0} Mbit/s for {rawMbps:0} Mbit/s of raw samples ({linkMbps / rawMbps * 100:0.0}%)");
-        _lastSent = sent;
-        _lastRead = read;
+        if (OperatingSystem.IsAndroidVersionAtLeast(33) && !_askedForNotifications &&
+            CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Permission.Granted)
+        {
+            _askedForNotifications = true;
+            RequestPermissions(new[] { Android.Manifest.Permission.PostNotifications }, 1);
+        }
+        var power = (Android.OS.PowerManager?)GetSystemService(PowerService);
+        if (power != null && !power.IsIgnoringBatteryOptimizations(PackageName))
+            Log("Tip: tap Allow background running so Android doesn't slow the probe down with the screen off.");
     }
 
-    private void StopServing()
+    /// <summary>Opens Android's own dialog to exempt this app from battery optimization (the user decides).</summary>
+    private void AskToRunInBackground()
     {
-        _serverStatus?.Dispose();
-        _serverStatus = null;
-        if (_server == null && _uplink == null)
+        var power = (Android.OS.PowerManager?)GetSystemService(PowerService);
+        if (power?.IsIgnoringBatteryOptimizations(PackageName) == true)
+        {
+            Log("Background running is already allowed.");
             return;
-        try { _uplink?.Dispose(); } catch { }
-        _uplink = null;
-        try { _server?.Dispose(); } catch { }
-        _server = null;
-        Log("Probe stopped.");
+        }
+#pragma warning disable CA1416 // API 23+, below our minimum
+        var intent = new Intent(Android.Provider.Settings.ActionRequestIgnoreBatteryOptimizations)
+            .SetData(Android.Net.Uri.Parse($"package:{PackageName}"));
+#pragma warning restore CA1416
+        StartActivity(intent);
     }
 
     /// <summary>This phone's IPv4 addresses on the networks that are up (Wi-Fi first), for the desktop to connect to.</summary>
@@ -620,14 +621,7 @@ public class MainActivity : Activity
         return found.OrderByDescending(f => f.Wifi).Select(f => f.Address).DefaultIfEmpty("(no network)");
     }
 
-    private void CloseDevice()
-    {
-        StopServing();
-        try { _hackrf?.Dispose(); } catch { }
-        _hackrf = null;
-        try { _connection?.Close(); } catch { }
-        _connection = null;
-    }
+    private static void CloseDevice() => ProbeRuntime.CloseDevice();
 
     // ---------------------------------------------------------------------------------------------------------------
     // Tests

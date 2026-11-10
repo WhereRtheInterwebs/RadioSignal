@@ -43,6 +43,40 @@ Not yet over the probe link: frequency sweep, transmit and hopper following. The
 those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
 Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band.
 
+## Background streaming
+
+**What keeps it running:** once the probe starts, it keeps going with the screen off or the app's screen
+closed.
+- **The probe's state lives in the process, not the screen.** `ProbeRuntime` owns the HackRF, the link and the
+  log, and a reopened screen shows them.
+- **A foreground service keeps that process alive:** `ProbeService`, of type `connectedDevice` (the HackRF on
+  USB).
+- **Its notification** shows the link and has a **Stop** button. On Android 13+ the app asks once to show
+  notifications. Without that permission the service still runs, but its notification appears only in Android's
+  list of active apps, not the shade.
+- **While it runs, it holds two locks:**
+  - a partial wake lock, so the CPU keeps channelizing with the screen off
+  - a low-latency Wi-Fi lock, so Wi-Fi stays out of power save, which adds latency and cuts throughput
+- **It ends with the probe:** *Stop probe*, the notification's Stop, the desktop revoking the phone, or the
+  HackRF being unplugged. The service sees an unplug even with the screen closed.
+- **Allow background running** opens Android's own prompt to exempt the app from battery optimization. You
+  decide there. Without the exemption the probe still ran through a forced Doze in testing, but with it
+  Android won't slow the app down.
+- **Close screen** closes the app's screen and leaves the probe running.
+
+**Measured on the Pixel 9** (8 MSPS, M = 16, over the LAN HTTPS endpoint through `adb reverse`):
+
+| | Link |
+|---|---|
+| Screen on | 16.0–16.4 Mbit/s, 0 overruns, 0 dropped |
+| Screen off, 60 s | 16.0–16.4 Mbit/s every 2 s (31 reports), desktop ring 0–2%, 0 dropped |
+| Forced Doze (`dumpsys deviceidle force-idle`), 60 s | unchanged (30 reports), without the battery exemption |
+| Screen recreated (`am start` with clear-task) | unchanged; the new screen shows "Streaming to SEVEN" and the log |
+
+With `adb reverse`, the phone's traffic goes to localhost and travels inside adb's own connection. Doze's
+network rules for apps (foreground services are exempt from them) are therefore best confirmed again over
+real Wi-Fi or cellular.
+
 ## Tests
 
 It answers three questions on the phone itself:

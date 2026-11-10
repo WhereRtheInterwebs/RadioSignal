@@ -203,7 +203,9 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   drive its radio. Use it on networks you trust. The usual link needs a paired token.
 - **Plain `http://` desktops:** a desktop paired at an `http://` address gets the token in clear. Use the LAN
   HTTPS endpoint or the public hostname instead.
-- **Foreground only:** the phone app must stay open. Screen-off streaming needs an Android foreground service.
+- **After the process is killed:** the probe doesn't restart by itself. The HackRF's USB connection belongs to
+  the process, so start it again from the app. A foreground service is rarely killed, but force-stop and
+  low-memory kills can still end it.
 
 ## Planned (plan A)
 
@@ -211,9 +213,10 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   recordings to the desktop's Captures when it reconnects, deleting them only after the desktop confirms.
   The phone only holds captures in transit; the desktop stays the one library.
 - **One app on the phone:** a *View* tab in the probe app that opens the desktop's oscilloscope.
-- **Background streaming:** an Android foreground service, so streaming carries on with the screen off.
 - *Done:*
   - The connection direction is reversed: the phone dials a WebSocket on the desktop's own address, replacing
     the earlier plan of Tailscale for the stream.
   - Pairing, device tokens, *Forget desktop* and *Revoke* are in (see [Pairing](#pairing)).
   - HTTPS on the LAN with a pinned key, and *Ignore certificate trust*, are in (see [Trust](#trust-one-address-two-paths)).
+  - Background streaming: the probe runs in a foreground service, with the screen off or the app closed (see
+    [RadioSignalProbeTest/README.md](../../RadioSignalProbeTest/README.md#background-streaming)).
