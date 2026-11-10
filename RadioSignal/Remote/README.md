@@ -255,8 +255,9 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
 
 ## Planned (plan A)
 
-- **One app on the phone:** a *View* tab in the probe app that opens the desktop's oscilloscope.
 - *Done:*
+  - One app on the phone: the *View* tab shows the desktop's oscilloscope (see
+    [RadioSignalProbeTest/README.md](../../RadioSignalProbeTest/README.md#view-tab)).
   - The connection direction is reversed: the phone dials a WebSocket on the desktop's own address, replacing
     the earlier plan of Tailscale for the stream.
   - Pairing, device tokens, *Forget desktop* and *Revoke* are in (see [Pairing](#pairing)).

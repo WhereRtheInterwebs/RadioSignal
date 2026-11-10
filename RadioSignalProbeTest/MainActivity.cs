@@ -141,9 +141,8 @@ public class MainActivity : Activity
 
     private void BuildUi()
     {
+        // The Probe tab: the probe's controls, status and log
         var root = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        // Android 15+ draws apps edge to edge: keep the buttons clear of the status and navigation bars
-        root.SetOnApplyWindowInsetsListener(new SystemBarPadding(24));
 
         // Which desktop this phone is paired with
         _pairing = new DesktopPairingStore(this);
@@ -216,8 +215,105 @@ public class MainActivity : Activity
         _log.SetTextIsSelectable(true);
         _scroll.AddView(_log);
         root.AddView(_scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1f));
-        SetContentView(root);
+
+        // Two tabs: Probe (the controls above) and View (the paired desktop's UI)
+        var outer = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars
+        outer.SetOnApplyWindowInsetsListener(new SystemBarPadding(24));
+        var tabs = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        _probeTab = AddTab(tabs, "Probe", () => ShowTab(view: false));
+        _viewTab = AddTab(tabs, "View", () => ShowTab(view: true));
+        outer.AddView(tabs);
+        var content = new FrameLayout(this);
+        _probePanel = root;
+        content.AddView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+        _desktopView = new DesktopView(this);
+        _desktopView.Root.Visibility = ViewStates.Gone;
+        content.AddView(_desktopView.Root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+        outer.AddView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1f));
+        SetContentView(outer);
+        ShowTab(view: false);
     }
+
+    private View _probePanel = null!;
+    private DesktopView _desktopView = null!;
+    private Button _probeTab = null!, _viewTab = null!;
+    private bool _viewShown;
+
+    private Button AddTab(LinearLayout tabs, string text, Action onClick)
+    {
+        var tab = new Button(this) { Text = text };
+        tab.SetAllCaps(false);
+        tab.Click += (_, _) => onClick();
+        tabs.AddView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        return tab;
+    }
+
+    /// <summary>
+    /// Switches between the probe's controls and the desktop's UI. The probe keeps running either way; the desktop
+    /// page loads the first time View opens and stays loaded after that.
+    /// </summary>
+    private void ShowTab(bool view)
+    {
+        _viewShown = view;
+        _probePanel.Visibility = view ? ViewStates.Gone : ViewStates.Visible;
+        _desktopView.Root.Visibility = view ? ViewStates.Visible : ViewStates.Gone;
+        _probeTab.Enabled = view;
+        _viewTab.Enabled = !view;
+        if (view)
+            _desktopView.Show(_paired);
+        UpdateBackHandling();
+    }
+
+    /// <summary>
+    /// Back goes back in the desktop's pages first, then to the Probe tab, then out of the app. On Android 13+ that
+    /// is a back callback, registered only while View shows (Android 16 with this target SDK uses predictive back
+    /// and no longer calls <see cref="OnBackPressed"/>); from the Probe tab, Back leaves the app as usual.
+    /// </summary>
+    private void UpdateBackHandling()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33))
+            return;
+        var dispatcher = OnBackInvokedDispatcher;
+        if (_viewShown && _backCallback == null)
+        {
+            _backCallback = new BackCallback(HandleViewBack);
+            dispatcher.RegisterOnBackInvokedCallback(Android.Window.IOnBackInvokedDispatcher.PriorityDefault, _backCallback);
+        }
+        else if (!_viewShown && _backCallback != null)
+        {
+            dispatcher.UnregisterOnBackInvokedCallback(_backCallback);
+            _backCallback = null;
+        }
+    }
+
+    private BackCallback? _backCallback;
+
+    private void HandleViewBack()
+    {
+        if (!_desktopView.GoBack())
+            ShowTab(view: false);
+    }
+
+    private sealed class BackCallback(Action onBack) : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
+    {
+        public void OnBackInvoked() => onBack();
+    }
+
+    /// <summary>Before Android 13: the same, through the old back handling.</summary>
+#pragma warning disable CA1422 // OnBackPressed: what Android before 13 calls
+    public override void OnBackPressed()
+    {
+        if (_viewShown && _desktopView.GoBack())
+            return;
+        if (_viewShown)
+        {
+            ShowTab(view: false);
+            return;
+        }
+        base.OnBackPressed();
+    }
+#pragma warning restore CA1422
 
     private void AddButton(GridLayout grid, string text, Action onClick)
     {
@@ -454,6 +550,14 @@ public class MainActivity : Activity
 
     private void ShowDesktopStatus(string? note = null)
     {
+        // The View tab follows the pairing: dropped when forgotten, reloaded for a new desktop
+        if (_desktopView != null)
+        {
+            if (_paired == null)
+                _desktopView.Unload();
+            else if (_viewShown)
+                _desktopView.Show(_paired);
+        }
         _desktopStatus.Text = _paired != null
             ? $"Desktop: {_paired.ServerName} ({_paired.Address})" +
               (_paired.IgnoreTrust ? " · trust ignored" : _paired.KeyPin != null ? " · key pinned" : "")

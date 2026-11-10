@@ -1,7 +1,8 @@
 # RadioSignal Probe Test (Android)
 
-A minimal app for the remote probe. It **serves the phone's HackRF to the desktop**, and it also tests the
-phone itself.
+The phone app for the remote probe. It **serves the phone's HackRF to the desktop**, in the background if
+needed. It records full-rate captures for the desktop (the outbox), shows the desktop's UI (the View tab), and
+also tests the phone itself.
 
 ## Serve to the desktop (remote probe)
 
@@ -42,6 +43,37 @@ link rate against the raw rate.
 Not yet over the probe link: frequency sweep, transmit and hopper following. The desktop falls back for
 those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
 Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band.
+
+## View tab
+
+**What it is:** the app has two tabs. **Probe** holds the controls, status and log. **View** shows the paired
+desktop's own UI in a WebView (`DesktopView`), starting at its oscilloscope, at the same address the probe link
+uses. The phone draws nothing itself: you see what the desktop makes of the signal the phone is sending, and
+can tune, decode and record from there.
+- **The page stays loaded** between tab switches. It follows the pairing: it reloads for a new desktop and is
+  dropped on *Forget desktop*.
+- **Layout:** the desktop UI lays itself out for the phone's width. Pinch to zoom.
+- **Other sites:** links to other sites open in the phone's browser.
+- **Back:** goes back through the desktop's pages, then to the Probe tab, then out of the app. On Android 13+
+  this uses a back callback, because Android 16 with this target SDK uses predictive back and no longer calls
+  `OnBackPressed`.
+
+**Trust works like the link's:**
+- **Through Cloudflare:** a publicly trusted certificate passes as usual.
+- **On the LAN:** the desktop's self-signed certificate passes only for the desktop's host, and when its key
+  matches the pin from pairing (Android 10+), or when *Ignore certificate trust* is on.
+- **Anything else** shows the same scan-or-ignore message.
+- **Unreachable desktop:** a desktop that can't be reached, or a proxy error (502 when the desktop is down),
+  shows a message. Tap it to retry.
+
+**Through Cloudflare Access:** WARP's device posture lets the WebView through like the probe link. If Access
+asks to sign in instead, note that Google sign-in refuses to run inside WebViews: use a policy that admits the
+WARP device.
+
+**Measured on the Pixel 9,** over the LAN HTTPS endpoint through `adb reverse`:
+- The oscilloscope loaded through the pinned key and updated live.
+- With the phone streaming, it showed "HackRF One (probe) Connected".
+- Back went from View to Probe, then out of the app.
 
 ## Outbox
 
