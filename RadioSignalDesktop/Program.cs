@@ -3,7 +3,7 @@ namespace RadioSignalDesktop;
 internal static class Program
 {
     /// <summary>
-    /// Usage: RadioSignalDesktop.exe [--port 5206] [--https-port 7028] [--host 0.0.0.0] [--server-exe path\to\RadioSignalUI.exe]
+    /// Usage: RadioSignalDesktop.exe [--port 5206] [--https-port 7028] [--host "[::]"] [--server-exe path\to\RadioSignalUI.exe]
     /// </summary>
     [STAThread]
     static void Main(string[] args)
@@ -22,13 +22,13 @@ internal sealed record DesktopOptions(int Port, int HttpsPort, string Host, stri
     /// <summary>What the window browses to: HTTPS on loopback (other apps/machines can use any address of this PC).</summary>
     public Uri BaseUri => new($"https://localhost:{HttpsPort}/");
 
-    /// <summary>What a launched server listens on. Host 0.0.0.0 = all interfaces; use localhost to keep it local-only.</summary>
+    /// <summary>What a launched server listens on. Host [::] = all interfaces (IPv4 and IPv6); use localhost to keep it local-only.</summary>
     public string ListenUrls => $"http://{Host}:{Port};https://{Host}:{HttpsPort}";
 
     public static DesktopOptions Parse(string[] args)
     {
         int port = DefaultPort, httpsPort = DefaultHttpsPort;
-        string host = "0.0.0.0";
+        string host = "[::]"; // dual-stack: all IPv4 + IPv6 addresses ("localhost" may resolve to ::1)
         string? serverExe = null;
         for (int i = 0; i < args.Length; i++)
         {

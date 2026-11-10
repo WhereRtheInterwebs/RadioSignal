@@ -59,7 +59,11 @@ internal sealed class BrowserForm : Form
         core.NewWindowRequested += OnNewWindowRequested;
         core.NavigationStarting += OnNavigationStarting;
         core.DownloadStarting += OnDownloadStarting;
-        core.NavigationCompleted += (_, _) => ShowWebView();
+        core.NavigationCompleted += (_, e) =>
+        {
+            if (e.IsSuccess || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) ShowWebView();
+            else ShowStatus($"Couldn't load RadioSignal ({e.WebErrorStatus}).", isError: true);
+        };
     }
 
     public async Task NavigateAsync(Uri uri)
