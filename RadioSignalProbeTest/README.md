@@ -57,6 +57,12 @@ See the [Outbox section](../RadioSignal/Remote/README.md#outbox-full-rate-record
 Full rate is 16 MB/s at 8 MSPS (about 1 GB a minute) and 40 MB/s at 20 MSPS. If storage falls behind, the
 dropped bytes are counted and shown on the desktop.
 
+**Measured on the Pixel 9** (8 MSPS, LAN HTTPS endpoint through `adb reverse`):
+- **Recording:** 23.1 s gave 369,623,040 bytes, exactly 8 MSPS × 2 bytes, with 0 bytes dropped. The live
+  channel kept streaming meanwhile (ring 0%, 0 dropped).
+- **Upload:** it started once streaming stopped and filed the recording in Captures within about 15 s,
+  checked by SHA-256. The phone's copy was then deleted.
+
 ## Background streaming
 
 **What keeps it running:** once the probe starts, it keeps going with the screen off or the app's screen
