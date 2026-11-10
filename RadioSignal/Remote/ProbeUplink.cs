@@ -15,6 +15,8 @@ namespace RadioSignal.Remote
         Connected,
         /// <summary>The last attempt failed or the link dropped; the next attempt starts after a backoff delay.</summary>
         Retrying,
+        /// <summary>The desktop refused this phone's device token (revoked, or never paired). The uplink has stopped: pair again.</summary>
+        Unpaired,
     }
 
     /// <summary>
@@ -59,34 +61,18 @@ namespace RadioSignal.Remote
         }
 
         /// <summary>
-        /// The probe endpoint for what the user typed: the desktop's address as used in the browser.
-        /// <list type="bullet">
-        /// <item><c>host</c> or <c>host:port</c> → <c>wss://host[:port]/probe/stream</c> (HTTPS is the default)</item>
-        /// <item><c>https://host</c> → <c>wss://…</c>, <c>http://host:5306</c> → <c>ws://…</c> (a LAN desktop without TLS)</item>
-        /// <item>a path other than <c>/</c> is kept, for a desktop published under a sub-path</item>
-        /// </list>
-        /// Throws <see cref="FormatException"/> for something that isn't an address.
+        /// The probe endpoint for what the user typed, the desktop's address as used in the browser:
+        /// <c>radio.example.com</c> → <c>wss://radio.example.com/probe/stream</c>, <c>http://host:5306</c> →
+        /// <c>ws://…</c> (see <see cref="ProbeAddress.BaseUri"/>). Throws <see cref="FormatException"/> for something
+        /// that isn't an address.
         /// </summary>
-        public static Uri EndpointFromAddress(string address)
-        {
-            address = (address ?? "").Trim();
-            if (address.Length == 0)
-                throw new FormatException("Enter the desktop's address.");
-            if (!address.Contains("://", StringComparison.Ordinal))
-                address = "wss://" + address;
-            if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
-                throw new FormatException($"\"{address}\" is not an address.");
-            string scheme = uri.Scheme switch
-            {
-                "https" or "wss" => "wss",
-                "http" or "ws" => "ws",
-                _ => throw new FormatException($"Use an https:// or http:// address, not {uri.Scheme}://."),
-            };
-            var builder = new UriBuilder(uri) { Scheme = scheme, Port = uri.IsDefaultPort ? -1 : uri.Port };
-            if (builder.Path is "" or "/")
-                builder.Path = ProbeProtocol.StreamPath;
-            return builder.Uri;
-        }
+        public static Uri EndpointFromAddress(string address) => ProbeAddress.StreamUri(address);
+
+        /// <summary>
+        /// The device token from pairing (<see cref="ProbePairingClient"/>), sent as <c>Authorization: Bearer</c>. The
+        /// desktop refuses the link without a valid one.
+        /// </summary>
+        public string? DeviceToken { get; init; }
 
         public Uri Endpoint { get; }
 
@@ -140,6 +126,9 @@ namespace RadioSignal.Remote
                 {
                     socket.Options.KeepAliveInterval = KeepAlive;
                     socket.Options.KeepAliveTimeout = KeepAlive;
+                    socket.Options.CollectHttpResponseDetails = true; // to tell "not paired" from other refusals
+                    if (!string.IsNullOrEmpty(DeviceToken))
+                        socket.Options.SetRequestHeader("Authorization", $"Bearer {DeviceToken}");
                     ConfigureWebSocket?.Invoke(socket.Options);
                     using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
                     attempt.CancelAfter(ConnectTimeout);
@@ -147,9 +136,17 @@ namespace RadioSignal.Remote
                 }
                 catch (Exception ex)
                 {
+                    bool unpaired = ProbePairingClient.IsUnpairedResponse((int)socket.HttpStatusCode, socket.HttpResponseHeaders);
                     socket.Dispose();
                     if (token.IsCancellationRequested)
                         break;
+                    if (unpaired)
+                    {
+                        // Retrying can't help: the desktop has to pair this phone again (it was revoked, or never paired)
+                        SetState(ProbeUplinkState.Unpaired, $"{Endpoint.Authority} doesn't accept this phone any more. Pair it again.");
+                        _log($"{Endpoint.Authority} refused this phone's token");
+                        return;
+                    }
                     string reason = ex is OperationCanceledException
                         ? $"no answer within {ConnectTimeout.TotalSeconds:0} s"
                         : Describe(ex);

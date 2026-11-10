@@ -50,9 +50,12 @@
     <AndroidNativeLibrary Include="$(NativeLibDir)libusb1.0.so" Abi="arm64-v8a" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Xamarin.GooglePlayServices.Code.Scanner" Version="116.1.0.17" />
+  </ItemGroup>
+
   <Target Name="CheckNativeLibs" BeforeTargets="Build">
-    <Error Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')"
-           Text="Android HackRF libraries not found in $(NativeLibDir). Run native\android\build-android.ps1 first." />
+    <Error Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')" Text="Android HackRF libraries not found in $(NativeLibDir). Run native\android\build-android.ps1 first." />
   </Target>
 
 </Project>

@@ -25,18 +25,27 @@ namespace RadioSignal.Tests;
 /// </summary>
 public class ProbeUplinkTests
 {
-    private sealed class Desktop : IAsyncDisposable
+    internal sealed class Desktop : IAsyncDisposable
     {
         private readonly WebApplication _app;
+        private readonly string _registryPath;
 
-        private Desktop(WebApplication app, RadioPipeline pipeline, Uri endpoint)
+        private Desktop(WebApplication app, RadioPipeline pipeline, ProbeDeviceRegistry registry, string address, string registryPath)
         {
             _app = app;
             Pipeline = pipeline;
-            Endpoint = endpoint;
+            Registry = registry;
+            Address = address;
+            Endpoint = ProbeUplink.EndpointFromAddress(address);
+            _registryPath = registryPath;
         }
 
         public RadioPipeline Pipeline { get; }
+
+        public ProbeDeviceRegistry Registry { get; }
+
+        /// <summary>The desktop's address as a user would type it (http://127.0.0.1:port).</summary>
+        public string Address { get; }
 
         public Uri Endpoint { get; }
 
@@ -49,12 +58,32 @@ public class ProbeUplinkTests
             // No local radio: the desktop is in Sim / Replay until a phone dials in
             var pipeline = new RadioPipeline(433.92, () => null) { TxUseHardware = false };
             builder.Services.AddSingleton(pipeline);
+            string registryPath = Path.Combine(Path.GetTempPath(), $"probe-devices-{Guid.NewGuid():N}.json");
+            var registry = new ProbeDeviceRegistry(registryPath);
+            builder.Services.AddSingleton(registry);
+            builder.Services.AddSingleton<ProbeLinks>();
             var app = builder.Build();
             app.UseWebSockets();
             app.MapProbeEndpoint();
             await app.StartAsync();
             string address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-            return new Desktop(app, pipeline, ProbeUplink.EndpointFromAddress(address));
+            return new Desktop(app, pipeline, registry, address, registryPath);
+        }
+
+        /// <summary>Pairs a phone the way the app does: the desktop shows a code, the phone posts it.</summary>
+        public Task<PairedDesktop> PairAsync(string deviceId = "phone-1", string name = "Test phone")
+        {
+            var code = Registry.StartPairing();
+            return ProbePairingClient.PairAsync(Address, code.Code, deviceId, name, Registry.ServerId);
+        }
+
+        /// <summary>A paired phone's uplink to this desktop.</summary>
+        public async Task<ProbeUplink> StartPairedUplinkAsync(ToneRadio radio, string deviceId = "phone-1")
+        {
+            var paired = await PairAsync(deviceId);
+            var uplink = new ProbeUplink(radio, Endpoint, _ => { }) { DeviceToken = paired.DeviceToken };
+            uplink.Start();
+            return uplink;
         }
 
         public async ValueTask DisposeAsync()
@@ -62,6 +91,7 @@ public class ProbeUplinkTests
             await _app.StopAsync();
             await _app.DisposeAsync();
             Pipeline.Dispose();
+            try { File.Delete(_registryPath); } catch { }
         }
     }
 
@@ -110,8 +140,7 @@ public class ProbeUplinkTests
     {
         await using var desktop = await Desktop.StartAsync();
         var radio = new ToneRadio { ToneOffsetHz = 150_000 };
-        using var uplink = new ProbeUplink(radio, desktop.Endpoint, _ => { });
-        uplink.Start();
+        using var uplink = await desktop.StartPairedUplinkAsync(radio);
 
         await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the probe to become the desktop's radio");
         Assert.Equal(ProbeUplinkState.Connected, uplink.State);
@@ -138,8 +167,7 @@ public class ProbeUplinkTests
         // M = 2 at 8 MSPS: each ~50 ms block is ~800 KB, sent in 64 KB WebSocket fragments
         await using var desktop = await Desktop.StartAsync();
         var radio = new ToneRadio { ToneOffsetHz = 150_000 };
-        using var uplink = new ProbeUplink(radio, desktop.Endpoint, _ => { });
-        uplink.Start();
+        using var uplink = await desktop.StartPairedUplinkAsync(radio);
         await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the probe to connect");
         TuneForTheTone(desktop.Pipeline, decimation: 2);
 
@@ -155,8 +183,7 @@ public class ProbeUplinkTests
     {
         await using var desktop = await Desktop.StartAsync();
         var radio = new ToneRadio();
-        using var uplink = new ProbeUplink(radio, desktop.Endpoint, _ => { });
-        uplink.Start();
+        using var uplink = await desktop.StartPairedUplinkAsync(radio);
         await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the first link");
 
         // The desktop loses the link (here: it closes it, as a dropped connection would)
@@ -173,8 +200,7 @@ public class ProbeUplinkTests
     {
         await using var desktop = await Desktop.StartAsync();
         var radio = new ToneRadio();
-        using var uplink = new ProbeUplink(radio, desktop.Endpoint, _ => { });
-        uplink.Start();
+        using var uplink = await desktop.StartPairedUplinkAsync(radio);
         await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the first link");
 
         // What Home's ✕ does for a probe
@@ -197,8 +223,7 @@ public class ProbeUplinkTests
         // A local radio in use (any IRadioDevice that isn't a probe)
         Assert.True(desktop.Pipeline.ConnectRadio(new ToneRadio()));
         var phoneRadio = new ToneRadio();
-        using var uplink = new ProbeUplink(phoneRadio, desktop.Endpoint, _ => { });
-        uplink.Start();
+        using var uplink = await desktop.StartPairedUplinkAsync(phoneRadio);
 
         await WaitFor(() => desktop.Pipeline.AvailableProbe != null, "the probe to be offered");
         Assert.False(desktop.Pipeline.IsProbeConnected);

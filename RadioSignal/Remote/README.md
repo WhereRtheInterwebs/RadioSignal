@@ -24,7 +24,11 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbeUplink.cs` | phone | dials the desktop's WebSocket endpoint and keeps the link up (reconnects with backoff) |
 | `ProbeServer.cs` | phone | the direct mode: a TCP listener on the LAN that the desktop dials |
 | `RemoteProbeRadio.cs` | desktop | `IRadioDevice` + `IChannelizingRadio` that the pipeline drives like a local HackRF |
-| `RadioSignalUI/Services/ProbeEndpoint.cs` | desktop | maps `/probe/stream` and hands each link to `RadioPipeline.AcceptProbeAsync` |
+| `ProbeAddress.cs` | phone | the desktop's address as typed → its stream and pairing URLs |
+| `ProbePairing.cs` | both | the invite (QR), the pairing client (phone), and `ProbeDeviceRegistry`, the paired phones (desktop) |
+| `RadioSignalUI/Services/ProbeEndpoint.cs` | desktop | maps `/probe/pair`, `/probe/unpair` and `/probe/stream`; checks tokens; `ProbeLinks` tracks the live links |
+| `RadioSignalUI/Components/Pages/Probes.razor` | desktop | the Probes page: pairing code and QR, paired phones, *Revoke* |
+| `RadioSignalProbeTest/DesktopPairingStore.cs` | phone | the pairing, encrypted with a Keystore key |
 
 ## Connecting
 
@@ -32,10 +36,13 @@ The phone dials the desktop, on the same address as the desktop UI. A phone on c
 accept connections, but it can always dial out. And whatever publishes the UI (Cloudflare Tunnel, a reverse
 proxy, the LAN) carries the probe link too, because it's a WebSocket on the same host.
 
-- **Phone:** in the probe app, enter the desktop's address as used in the browser, tap *Connect HackRF*, then
-  *Connect to desktop*. `ProbeUplink.EndpointFromAddress` turns `radio.example.com` into
-  `wss://radio.example.com/probe/stream`, and `http://192.168.1.20:5206` into `ws://…` (a LAN desktop without
-  TLS).
+- **Pair once:** on the desktop, open *Probes* > *Pair a phone*. The address is the one the page was opened with
+  (from the phone's network, usually the right one); change it if needed and click *Show pairing code*. On the
+  phone, tap *Scan QR to pair*, or type the address and tap *Pair with code*. See [Pairing](#pairing).
+- **Phone:** tap *Connect HackRF*, then *Connect to desktop*. It connects by itself right after pairing.
+  `ProbeAddress` turns the stored address into the stream URL: `radio.example.com` becomes
+  `wss://radio.example.com/probe/stream`, and `http://192.168.1.20:5206` becomes `ws://…` (a LAN desktop
+  without TLS).
 - **Desktop:** nothing to do. When the desktop has no radio, or another probe, the phone becomes its radio at
   once, and Home shows *HackRF One (probe)*. When a local HackRF is in use, the phone waits, and Home offers *Use
   probe*.
@@ -53,6 +60,40 @@ The link stays up on its own:
 **Direct mode (development):** *Serve on LAN* on the phone opens a TCP listener on port 5317. Home's *Probe*
 button dials it by `host[:port]` (`RadioPipeline.ConnectProbeAsync`). Both modes run the same `ProbeSession` and
 the same protocol.
+
+## Pairing
+
+A phone links to a desktop only with a device token, which it gets once by pairing (`ProbePairing.cs`).
+
+1. **The desktop shows an invite:** a QR code holding
+   `rsprobe://pair?v=1&a=<address>&c=<code>&s=<serverId>&n=<desktop name>`, or the address and a 6-digit code
+   to type. The code works once, lasts 5 minutes, and dies after 5 wrong tries. A reload or a second tab shows
+   the same code, because the registry holds it.
+2. **The phone pairs:** it POSTs `{code, deviceId, deviceName}` to `/probe/pair`. The device id is created once
+   and kept when the phone forgets a desktop, so pairing again replaces its old entry. From a QR code, the
+   phone also checks that the desktop answering is the one that showed it (`serverId`).
+3. **The desktop answers** with a random 256-bit token. It keeps only the token's SHA-256, in
+   `%LOCALAPPDATA%\RadioSignal\probe-devices.json` (`ProbeDeviceRegistry`). Every build and checkout on the
+   machine shares that file; `Probe:DevicesFile` overrides it.
+4. **The phone keeps the pairing** (address, desktop id and name, token), encrypted with an AES-GCM key in the
+   Android Keystore (`DesktopPairingStore`). It sends the token as `Authorization: Bearer` on `/probe/stream`.
+
+| Endpoint | Auth | Does |
+|---|---|---|
+| `POST /probe/pair` | the code | `{code, deviceId, deviceName}` → `{token, serverId, serverName}`, or 400 `{error}` |
+| `POST /probe/unpair` | Bearer | the phone's *Forget desktop*: the desktop drops it |
+| `/probe/stream` | Bearer | the probe link (WebSocket) |
+
+**When a token is refused:** an unknown or revoked token gets 401 with `X-RadioSignal-Probe: unpaired`. The
+header tells it apart from a proxy's refusal, such as Cloudflare Access asking to sign in. On it, the phone
+stops redialing and drops the pairing.
+
+**Revoking:** *Revoke* on the Probes page closes the phone's live link at once (`ProbeLinks`). Pairing the same
+phone again does the same to its old token's link.
+
+**Scanning:** the phone uses Google's code scanner from Play services (`Xamarin.GooglePlayServices.Code.Scanner`).
+Play services shows the scanner itself, so the app needs no camera permission. The app also opens `rsprobe://pair`
+links, so a QR code scanned with the camera app works too.
 
 ## Only the channel crosses the network
 
@@ -118,9 +159,10 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   arrival times don't give air time, so there's no transfer log for following a hopper.
 - **Wideband envelope:** with *Filter Envelope* off, the envelope is the channel's. A channel-only link can't
   carry the whole band.
-- **No authentication yet:** pairing and device tokens come next. Until then, anyone who can reach the desktop's
-  `/probe/stream` can offer it a probe, and anyone who can reach the phone's LAN listener can drive its radio.
-  Remotely, Cloudflare Access in front of the desktop limits who can reach it.
+- **Direct mode has no authentication:** anyone who can reach the phone's LAN listener (*Serve on LAN*) can
+  drive its radio. Use it on networks you trust. The usual link needs a paired token.
+- **No pinning yet:** the token travels over TLS, checked against public CAs. A LAN desktop without HTTPS
+  (`http://`) sends it in clear, and HTTPS on the LAN with a pinned key comes next.
 - **Foreground only:** the phone app must stay open. Screen-off streaming needs an Android foreground service.
 
 ## Planned (plan A)
@@ -129,12 +171,11 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   recordings to the desktop's Captures when it reconnects, deleting them only after the desktop confirms.
   The phone only holds captures in transit; the desktop stays the one library.
 - **One app on the phone:** a *View* tab in the probe app that opens the desktop's oscilloscope.
-- **Pairing:** a QR code on the desktop and a device token on the phone, required on `/probe/stream`. The phone
-  remembers the desktop, with *Forget server*. On the desktop, a *Probes* page lists paired phones, each with
-  *Revoke*.
 - **HTTPS on the LAN:** a self-signed certificate on the desktop, whose key the QR code pins, with an option on
   the phone to ignore certificate trust. Remotely, Cloudflare terminates TLS with a public certificate, and the
   phone's WARP client gets past Access and the edge rate limits.
 - **Background streaming:** an Android foreground service, so streaming carries on with the screen off.
-- *Done:* the connection direction is reversed. The phone dials a WebSocket on the desktop's own address,
-  replacing the earlier plan of Tailscale for the stream.
+- *Done:*
+  - The connection direction is reversed: the phone dials a WebSocket on the desktop's own address, replacing
+    the earlier plan of Tailscale for the stream.
+  - Pairing, device tokens, *Forget desktop* and *Revoke* are in (see [Pairing](#pairing)).

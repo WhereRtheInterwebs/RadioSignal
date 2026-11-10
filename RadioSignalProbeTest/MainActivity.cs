@@ -21,6 +21,9 @@ namespace RadioSignalProbeTest;
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout)]
 [IntentFilter(new[] { UsbManager.ActionUsbDeviceAttached })]
 [MetaData(UsbManager.ActionUsbDeviceAttached, Resource = "@xml/device_filter")]
+// A pairing QR code scanned with the camera app (rsprobe://pair?...) opens here too
+[IntentFilter(new[] { Intent.ActionView }, Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable },
+    DataScheme = RadioSignal.Remote.ProbeInvite.Scheme, DataHost = "pair")]
 public class MainActivity : Activity
 {
     private const string Tag = "RSProbe";
@@ -55,6 +58,8 @@ public class MainActivity : Activity
         LogEnvironment();
         if (Intent?.Action == UsbManager.ActionUsbDeviceAttached)
             Connect();
+        else if (Intent?.Action == Intent.ActionView)
+            OnInviteScanned(Intent.DataString);
     }
 
     protected override void OnNewIntent(Intent? intent)
@@ -62,6 +67,8 @@ public class MainActivity : Activity
         base.OnNewIntent(intent);
         if (intent?.Action == UsbManager.ActionUsbDeviceAttached && _hackrf == null)
             Connect();
+        else if (intent?.Action == Intent.ActionView)
+            OnInviteScanned(intent.DataString);
     }
 
     protected override void OnDestroy()
@@ -82,20 +89,30 @@ public class MainActivity : Activity
         // Android 15+ draws apps edge to edge: keep the buttons clear of the status and navigation bars
         root.SetOnApplyWindowInsetsListener(new SystemBarPadding(24));
 
-        // The desktop's address, as used in the browser (e.g. radio.example.com, or http://192.168.1.20:5206)
+        // Which desktop this phone is paired with
+        _pairing = new DesktopPairingStore(this);
+        _paired = _pairing.Load();
+        _desktopStatus = new TextView(this) { TextSize = 14f };
+        root.AddView(_desktopStatus);
+
+        // For pairing by code: the desktop's address, as used in the browser (e.g. radio.example.com)
         _desktopAddress = new EditText(this)
         {
             Hint = "Desktop address (as in the browser)",
-            Text = GetPreferences(FileCreationMode.Private)!.GetString(DesktopAddressKey, ""),
+            Text = _paired?.Address ?? "",
             InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri,
         };
         _desktopAddress.SetSingleLine(true);
         root.AddView(_desktopAddress);
+        ShowDesktopStatus();
 
         var grid = new GridLayout(this) { ColumnCount = 2 };
         AddButton(grid, "Connect HackRF", Connect);
         AddButton(grid, "Disconnect", () => { CloseDevice(); Log("Disconnected."); });
+        AddButton(grid, "Scan QR to pair", ScanToPair);
+        AddButton(grid, "Pair with code", PairWithCode);
         AddButton(grid, "Connect to desktop", StartUplink);
+        AddButton(grid, "Forget desktop", ForgetDesktop);
         AddButton(grid, "Serve on LAN", StartServing);
         AddButton(grid, "Stop probe", StopServing);
         AddButton(grid, "RX 10 MSPS", () => RunTest(() => RxTest(10.0, channelize: false)));
@@ -262,7 +279,6 @@ public class MainActivity : Activity
     // (Serve on LAN, then Home > Probe > this phone's address on the desktop)
     // ---------------------------------------------------------------------------------------------------------------
 
-    private const string DesktopAddressKey = "desktop_address";
     private EditText _desktopAddress = null!;
     private RadioSignal.Remote.ProbeUplink? _uplink;
     private RadioSignal.Remote.ProbeServer? _server;
@@ -291,28 +307,197 @@ public class MainActivity : Activity
 
     private void StartUplink()
     {
+        var paired = _paired;
+        if (paired == null)
+        {
+            Log("Pair with a desktop first: Scan QR to pair (Probes page on the desktop).");
+            return;
+        }
         if (!CanServe())
             return;
-        string address = _desktopAddress.Text?.Trim() ?? "";
         Uri endpoint;
         try
         {
-            endpoint = RadioSignal.Remote.ProbeUplink.EndpointFromAddress(address);
+            endpoint = RadioSignal.Remote.ProbeAddress.StreamUri(paired.Address);
         }
         catch (FormatException ex)
         {
             Log(ex.Message);
             return;
         }
-        GetPreferences(FileCreationMode.Private)!.Edit()!.PutString(DesktopAddressKey, address)!.Apply();
 
-        var uplink = new RadioSignal.Remote.ProbeUplink(_hackrf!, endpoint, m => Log($"[probe] {m}"));
-        uplink.StateChanged += () => Log($"[probe] {uplink.StatusMessage}");
+        var uplink = new RadioSignal.Remote.ProbeUplink(_hackrf!, endpoint, m => Log($"[probe] {m}"))
+        {
+            DeviceToken = paired.DeviceToken,
+        };
+        uplink.StateChanged += () =>
+        {
+            Log($"[probe] {uplink.StatusMessage}");
+            if (uplink.State == RadioSignal.Remote.ProbeUplinkState.Unpaired)
+                RunOnUiThread(() => DesktopRefusedThisPhone(uplink));
+        };
         _uplink = uplink;
-        Log($"Dialing {endpoint}");
+        Log($"Dialing {paired.ServerName} at {endpoint}");
         uplink.Start();
         _lastSent = _lastRead = 0;
         _serverStatus = new System.Threading.Timer(_ => ReportServer(), null, 2000, 2000);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Pairing: the desktop's Probes page shows a QR code (or its address and a 6-digit code)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private DesktopPairingStore _pairing = null!;
+    private RadioSignal.Remote.PairedDesktop? _paired;
+    private TextView _desktopStatus = null!;
+    private bool _pairingInProgress;
+
+    private void ShowDesktopStatus(string? note = null)
+    {
+        _desktopStatus.Text = _paired != null
+            ? $"Desktop: {_paired.ServerName} ({_paired.Address})"
+            : note ?? "Not paired with a desktop. On the desktop, open Probes > Pair a phone.";
+    }
+
+    /// <summary>Google's code scanner (Play services): no camera permission, and it reads only what we ask for.</summary>
+    private void ScanToPair()
+    {
+        var options = new Xamarin.Google.MLKit.Vision.CodeScanner.GmsBarcodeScannerOptions.Builder()
+            .SetBarcodeFormats(Xamarin.Google.MLKit.Vision.Barcode.Common.Barcode.FormatQrCode)!
+            .EnableAutoZoom()!
+            .Build();
+        var scanner = Xamarin.Google.MLKit.Vision.CodeScanner.GmsBarcodeScanning.GetClient(this, options);
+        scanner.StartScan()
+            .AddOnSuccessListener(new GmsTaskListener(result =>
+                OnInviteScanned((result as Xamarin.Google.MLKit.Vision.Barcode.Common.Barcode)?.RawValue)))
+            // Backing out of the scanner arrives here too ("Failed to scan code"), not as a cancel
+            .AddOnFailureListener(new GmsTaskListener(error => Log($"No code scanned ({error}).")))
+            .AddOnCanceledListener(new GmsTaskListener(_ => Log("Scan cancelled.")));
+    }
+
+    private void OnInviteScanned(string? text)
+    {
+        if (!RadioSignal.Remote.ProbeInvite.TryParse(text, out var invite))
+        {
+            Log("That isn't a RadioSignal pairing code. On the desktop, open Probes > Pair a phone.");
+            return;
+        }
+        _desktopAddress.Text = invite.Address;
+        _ = PairAsync(invite.Address, invite.Code, invite.ServerId,
+            string.IsNullOrEmpty(invite.ServerName) ? invite.Address : invite.ServerName);
+    }
+
+    private void PairWithCode()
+    {
+        string address = _desktopAddress.Text?.Trim() ?? "";
+        try
+        {
+            RadioSignal.Remote.ProbeAddress.BaseUri(address);
+        }
+        catch (FormatException ex)
+        {
+            Log($"{ex.Message} Enter the address the desktop's Probes page shows.");
+            return;
+        }
+        var codeBox = new EditText(this)
+        {
+            Hint = "6-digit code",
+            InputType = Android.Text.InputTypes.ClassNumber,
+        };
+        new AlertDialog.Builder(this)
+            .SetTitle($"Pair with {address}")!
+            .SetMessage("Enter the code on the desktop's Probes page.")!
+            .SetView(codeBox)!
+            .SetPositiveButton("Pair", (_, _) => _ = PairAsync(address, codeBox.Text ?? "", expectedServerId: null, address))!
+            .SetNegativeButton("Cancel", (_, _) => { })!
+            .Show();
+    }
+
+    private async Task PairAsync(string address, string code, string? expectedServerId, string label)
+    {
+        if (_pairingInProgress)
+            return;
+        if (_uplink != null)
+            StopServing(); // the new pairing's token replaces the one the running link uses
+        _pairingInProgress = true;
+        Log($"Pairing with {label}…");
+        try
+        {
+            var paired = await Task.Run(() => RadioSignal.Remote.ProbePairingClient.PairAsync(
+                address, code, _pairing.DeviceId, $"{Build.Manufacturer} {Build.Model}".Trim(), expectedServerId));
+            _pairing.Save(paired);
+            _paired = paired;
+            RunOnUiThread(() =>
+            {
+                ShowDesktopStatus();
+                Log($"Paired with {paired.ServerName}.");
+                if (_hackrf != null)
+                    StartUplink();
+                else
+                    Log("Connect the HackRF, then Connect to desktop.");
+            });
+        }
+        catch (RadioSignal.Remote.ProbePairingException ex)
+        {
+            Log(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            Log($"Pairing failed: {ex.Message}");
+        }
+        finally
+        {
+            _pairingInProgress = false;
+        }
+    }
+
+    private void ForgetDesktop()
+    {
+        var paired = _paired;
+        if (paired == null)
+        {
+            Log("No desktop to forget.");
+            return;
+        }
+        StopServing();
+        _pairing.Clear();
+        _paired = null;
+        ShowDesktopStatus();
+        Log($"Forgot {paired.ServerName}.");
+        // Tell the desktop too, so it drops this phone from its list. If it can't be reached, it keeps an entry
+        // whose token nobody has any more; revoke it on the Probes page.
+        _ = Task.Run(async () =>
+        {
+            bool told = await RadioSignal.Remote.ProbePairingClient.UnpairAsync(paired);
+            Log(told ? $"{paired.ServerName} removed this phone too." : $"Couldn't reach {paired.ServerName} to tell it; revoke this phone on its Probes page.");
+        });
+    }
+
+    /// <summary>The desktop no longer knows this phone's token (revoked there): the pairing is useless, drop it.</summary>
+    private void DesktopRefusedThisPhone(RadioSignal.Remote.ProbeUplink uplink)
+    {
+        if (_uplink != uplink)
+            return;
+        StopServing();
+        string name = _paired?.ServerName ?? "The desktop";
+        _pairing.Clear();
+        _paired = null;
+        ShowDesktopStatus($"{name} no longer accepts this phone. Pair again: on the desktop, open Probes > Pair a phone.");
+    }
+
+    /// <summary>One listener class for Play services task callbacks (success, failure, cancel).</summary>
+    private sealed class GmsTaskListener : Java.Lang.Object,
+        Android.Gms.Tasks.IOnSuccessListener, Android.Gms.Tasks.IOnFailureListener, Android.Gms.Tasks.IOnCanceledListener
+    {
+        private readonly Action<Java.Lang.Object?> _callback;
+
+        public GmsTaskListener(Action<Java.Lang.Object?> callback) => _callback = callback;
+
+        public void OnSuccess(Java.Lang.Object? result) => _callback(result);
+
+        public void OnFailure(Java.Lang.Exception e) => _callback(new Java.Lang.String(e.Message ?? e.ToString()));
+
+        public void OnCanceled() => _callback(null);
     }
 
     private void StartServing()

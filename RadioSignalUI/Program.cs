@@ -10,6 +10,10 @@ builder.Services.AddRazorComponents()
 builder.Services.AddSingleton(x => new RadioPipeline(315));
 builder.Services.AddSingleton<RadioSignal.Protocols.ProtocolRepository>();
 builder.Services.AddSingleton<PacketHistoryManager>();
+// Phones paired as probes (Probes page); the file is shared by every build of the desktop on this machine
+builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
+    builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
+builder.Services.AddSingleton<ProbeLinks>();
 builder.Services.AddScoped<ToastService>();
 builder.Services.AddScoped<CaptureFileLoader>();
 builder.Services.AddScoped<TelecommandStudioService>();

@@ -7,5 +7,7 @@
   <!-- profileable: lets `simpleperf` sample this Release build from adb shell (unlike debuggable, it doesn't slow it) -->
   <application android:label="RadioSignal Probe Test" android:allowBackup="false">
     <profileable android:shell="true" />
+    <!-- Have Play services install the code scanner's UI with the app, so the first Scan QR to pair works at once -->
+    <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
   </application>
 </manifest>

@@ -5,17 +5,27 @@ phone itself.
 
 ## Serve to the desktop (remote probe)
 
-1. Enter the desktop's address as you'd use it in the browser: `radio.example.com`, or
-   `http://192.168.1.20:5206` for a LAN desktop without TLS. The app remembers it.
-2. Plug the HackRF into the phone and tap **Connect HackRF**, then **Connect to desktop**. The phone dials the
-   desktop's `/probe/stream` WebSocket and keeps the link up, redialing if it drops. On the desktop the radio
-   shows as *HackRF One (probe)*, and the oscilloscope streams from it as from a local HackRF. If a local
-   HackRF is in use, Home offers *Use probe* instead.
-3. **Stop probe** ends it.
+1. **Pair once.** On the desktop, open **Probes** > **Pair a phone** and click *Show pairing code*. On the
+   phone, tap **Scan QR to pair** and point it at the code. Or type the address the page shows (as in the
+   browser: `radio.example.com`, or `http://192.168.1.20:5206` for a LAN desktop without TLS), tap **Pair with
+   code** and enter the 6 digits. The phone remembers the desktop, and its line at the top says which one.
+2. Plug the HackRF into the phone and tap **Connect HackRF**, then **Connect to desktop**. It connects by itself
+   right after pairing. The phone dials the desktop's `/probe/stream` WebSocket with its device token and keeps
+   the link up, redialing if it drops. On the desktop the radio shows as *HackRF One (probe)*, and the
+   oscilloscope streams from it as from a local HackRF. If a local HackRF is in use, Home offers *Use probe*
+   instead.
+3. **Stop probe** ends the link. **Forget desktop** drops the pairing on the phone, and on the desktop too if
+   it can reach it.
+
+**If the desktop revokes the phone** (*Revoke* on the Probes page), the link closes, the phone drops the
+pairing, and it says to pair again.
 
 **Serve on LAN** is the direct mode: the phone listens on port 5317 and logs its address, and the desktop
-dials it with Home > **Probe**. To test against a desktop on the same PC as adb, run
-`adb reverse tcp:5306 tcp:5306` and use `http://localhost:5306`.
+dials it with Home > **Probe**. It has no authentication, so use it only on networks you trust.
+
+**Testing against a desktop on the PC running adb:** run `adb reverse tcp:5306 tcp:5306` and pair with
+`http://localhost:5306`. To test pairing without the camera, send a desktop's invite straight to the app:
+`adb shell am start -a android.intent.action.VIEW -d "'rsprobe://pair?v=1&a=...&c=...&s=...'"`.
 
 Only the filtered channel crosses the network. The phone runs the channel filter and decimation the desktop
 asks for, and sends the channel as 16-bit I/Q, plus a 512-bin wideband spectrum about 10 times a second.
@@ -25,8 +35,7 @@ link rate against the raw rate.
 
 Not yet over the probe link: frequency sweep, transmit and hopper following. The desktop falls back for
 those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
-Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band. There is
-no authentication yet (pairing is next), so use it only on networks you trust or behind Cloudflare Access.
+Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band.
 
 ## Tests
 
