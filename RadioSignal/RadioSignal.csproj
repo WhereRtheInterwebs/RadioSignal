@@ -1,11 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <!--
+      The shared library: the desktop (RadioSignalUI, RadioSignal.Cli) and the Android probe app all reference it.
+      Keep it platform-neutral (AnyCPU, no Windows-only APIs without an OperatingSystem check); the console entry
+      points live in RadioSignal.Cli.
+    -->
+    <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PlatformTarget>x64</PlatformTarget>
     <Platforms>AnyCPU;x64</Platforms>
     <!-- Direct libhackrf binding (Hardware/) uses pointers and unmanaged function pointers -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -22,6 +26,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RadioSignal.Tests" />
+    <InternalsVisibleTo Include="RadioSignal.Cli" />
+    <!-- The Android probe test app's diagnostics and kernel benchmarks (M0 state, SimdKernels) -->
+    <InternalsVisibleTo Include="RadioSignalProbeTest" />
   </ItemGroup>
 
   <ItemGroup>

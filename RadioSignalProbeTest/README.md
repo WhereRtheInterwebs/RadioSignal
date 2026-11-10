@@ -48,20 +48,21 @@ Measure on Release builds only. A debuggable build runs the DSP about 10× slowe
 
 ## Shared code
 
-The app compiles **15 of `RadioSignal`'s source files** directly (about 3,300 of 24,400 lines), linked in
-`RadioSignalProbeTest.csproj`, rather than referencing the project: `RadioSignal` is an x64-only Windows exe.
+The app references the **`RadioSignal` class library**, the same one RadioSignalUI uses, so there is one copy of
+every piece of code and nothing to keep in sync by hand. What the phone uses today:
 
 | From `RadioSignal/` | Role on the phone |
 |---|---|
-| `Hardware/*.cs` (HackRF device and streams, libhackrf binding, ring buffer, `IRadioDevice`) | drives the HackRF |
-| `Dsp/ComplexF.cs`, `SimdKernels.cs`, `DecimatingFirFilter.cs`, `StreamingChannelizer.cs`, `FftProcessor.cs` | channelizer and wideband spectrum |
-| `Models/ChartData.cs` | spectrum points |
+| `Hardware/` (HackRF device and streams, libhackrf binding, ring buffer, `IRadioDevice`) | drives the HackRF |
+| `Dsp/` (`StreamingChannelizer`, `DecimatingFirFilter`, `SimdKernels`, `FftProcessor`, ...) | channelizer and wideband spectrum |
 | `Remote/ProbeProtocol.cs`, `ProbeServer.cs` | the probe link (the desktop side is `RemoteProbeRadio.cs`) |
 
-It also references `MathNet.Numerics` (for the FFT). The pipeline, decoders, protocols, captures and transmit
-all stay on the desktop. A fix in a shared file reaches both apps. The catch: if a shared file starts depending
-on a file that isn't listed, the Android build breaks until it's added. Splitting out a portable
-`RadioSignal.Core` class library would remove the hand-maintained list.
+The rest of the library (pipeline, captures, decoders) is available for the work ahead, such as recording the
+outbox on the phone. Keep the library platform-neutral: AnyCPU, and any OS-specific call behind an
+`OperatingSystem` check (as `RadioPipeline` does for the Windows timer resolution). The library's console entry
+points (`--benchmark`, `--self-test`) moved to `RadioSignal.Cli`. The Windows `hackrf.dll`/`libusb-1.0.dll` are
+copied to desktop outputs only. The APK carries the Android `.so` builds from `native/android`. The app sees the
+library's internals (`InternalsVisibleTo`) for its diagnostics and kernel benchmarks.
 
 This project is not in `RadioSignal.sln`, so desktop builds don't need the Android workload. See
 [RadioSignal/Remote/README.md](../RadioSignal/Remote/README.md) for the probe protocol and

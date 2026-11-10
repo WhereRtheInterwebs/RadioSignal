@@ -5,8 +5,8 @@
     permission flow (HackRfDevice.OpenFromFileDescriptor), measures RX throughput with and without live
     channelizing, and benchmarks the DSP kernels on the phone's CPU.
 
-    It compiles the hardware and FIR sources from RadioSignal directly instead of referencing that project, which is
-    an x64-only Windows exe. Not part of RadioSignal.sln, so desktop builds don't need the Android workload.
+    It references the RadioSignal library, the same one the desktop uses. Not part of RadioSignal.sln, so desktop
+    builds don't need the Android workload.
 
     Native libraries: run native/android/build-android.ps1 first (it writes native/android/out/arm64-v8a).
   -->
@@ -41,21 +41,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="..\RadioSignal\Hardware\*.cs" Link="Shared\Hardware\%(Filename)%(Extension)" />
-    <Compile Include="..\RadioSignal\Dsp\ComplexF.cs" Link="Shared\Dsp\ComplexF.cs" />
-    <Compile Include="..\RadioSignal\Dsp\SimdKernels.cs" Link="Shared\Dsp\SimdKernels.cs" />
-    <Compile Include="..\RadioSignal\Dsp\DecimatingFirFilter.cs" Link="Shared\Dsp\DecimatingFirFilter.cs" />
-    <Compile Include="..\RadioSignal\Dsp\StreamingChannelizer.cs" Link="Shared\Dsp\StreamingChannelizer.cs" />
-    <Compile Include="..\RadioSignal\Dsp\FftProcessor.cs" Link="Shared\Dsp\FftProcessor.cs" />
-    <Compile Include="..\RadioSignal\Models\ChartData.cs" Link="Shared\Models\ChartData.cs" />
-    <!-- The probe server and its wire protocol; RemoteProbeRadio is the desktop side -->
-    <Compile Include="..\RadioSignal\Remote\ProbeProtocol.cs" Link="Shared\Remote\ProbeProtocol.cs" />
-    <Compile Include="..\RadioSignal\Remote\ProbeServer.cs" Link="Shared\Remote\ProbeServer.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- FftProcessor's FFT (the probe's wideband spectrum); same version as the desktop library -->
-    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <!-- The same library the desktop uses: hardware binding, DSP, the probe server and its wire protocol -->
+    <ProjectReference Include="..\RadioSignal\RadioSignal.csproj" />
   </ItemGroup>
 
   <ItemGroup>
