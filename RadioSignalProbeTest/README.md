@@ -27,6 +27,19 @@ The app compiles `RadioSignal/Hardware/*.cs`, `ComplexF.cs`, `SimdKernels.cs` an
 directly. `RadioSignal` itself is an x64-only Windows exe. This project is not in `RadioSignal.sln`, so desktop
 builds don't need the Android workload.
 
+## Runtime: CoreCLR (Mono available)
+
+The app builds on **CoreCLR**, which is experimental on Android in .NET 10 (the build warns XA1040). Add
+`-p:UseMonoRuntime=true` to get the default Mono runtime instead. Pixel 9, Release builds:
+
+| | Mono | CoreCLR |
+|---|---|---|
+| Shifted FIR, 1 s of 20 MSPS, all cores | 203 ms | 79 ms |
+| Shifted FIR kernel, one core (NEON) | 482 ms | 179 ms |
+| 8-bit → float conversion, 1 s of 20 MSPS | 56 ms | 10 ms |
+| Span copy of samples | 1.1 GB/s | 35 GB/s |
+| Live RX 20 MSPS + channelizing | 55% of real time | 39% of real time |
+
 ## Build
 
 ```powershell

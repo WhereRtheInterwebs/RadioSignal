@@ -26,6 +26,13 @@
     <!-- The native libraries are built for arm64 only (every current phone, including the Pixel 9) -->
     <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <!--
+      CoreCLR instead of the default Mono runtime (experimental in .NET 10: warning XA1040). On a Pixel 9 it ran the
+      DSP 2.5-5x faster than Mono (shifted FIR, all cores: 203 -> 79 ms per second of 20 MSPS; span copies 1.1 ->
+      35 GB/s) and cut live 20 MSPS channelizing from 55% to 39% of real time. Build with -p:UseMonoRuntime=true to
+      compare against Mono.
+    -->
+    <UseMonoRuntime Condition="'$(UseMonoRuntime)' == ''">false</UseMonoRuntime>
     <RootNamespace>RadioSignalProbeTest</RootNamespace>
   </PropertyGroup>
 
