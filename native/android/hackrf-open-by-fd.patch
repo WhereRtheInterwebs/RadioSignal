@@ -1,5 +1,5 @@
 diff --git a/host/libhackrf/src/hackrf.c b/host/libhackrf/src/hackrf.c
-index 3ada04b..bbadc03 100644
+index 3ada04b..f7b2f11 100644
 --- a/host/libhackrf/src/hackrf.c
 +++ b/host/libhackrf/src/hackrf.c
 @@ -506,6 +506,15 @@ int ADDCALL hackrf_init(void)
@@ -55,6 +55,32 @@ index 3ada04b..bbadc03 100644
  int ADDCALL hackrf_open_by_serial(
  	const char* const desired_serial_number,
  	hackrf_device** device)
+@@ -2080,8 +2119,24 @@ static void* transfer_threadproc(void* arg)
+ 	 * hackrf_transfer or any other app which uses the library (#1323)
+ 	 */
+ #ifndef _WIN32
++	/*
++	 * Block only the asynchronous, process-directed signals that
++	 * applications handle (statistics alarm, interrupt/termination), not
++	 * every signal. This thread runs the RX/TX callbacks, and managed
++	 * runtimes that call back into their own code here (Mono on Android,
++	 * CoreCLR on Linux) suspend threads for garbage collection with signals
++	 * and turn faults (SIGSEGV) into exceptions: with all signals blocked, a
++	 * GC that starts during a callback waits forever for this thread and
++	 * the whole process hangs.
++	 */
+ 	sigset_t signal_mask;
+-	sigfillset(&signal_mask);
++	sigemptyset(&signal_mask);
++	sigaddset(&signal_mask, SIGALRM);
++	sigaddset(&signal_mask, SIGINT);
++	sigaddset(&signal_mask, SIGTERM);
++	sigaddset(&signal_mask, SIGHUP);
++	sigaddset(&signal_mask, SIGQUIT);
++	sigaddset(&signal_mask, SIGABRT);
+ 	if (pthread_sigmask(SIG_BLOCK, &signal_mask, NULL) != 0) {
+ 		return NULL;
+ 	}
 diff --git a/host/libhackrf/src/hackrf.h b/host/libhackrf/src/hackrf.h
 index 0247e6c..bde6f57 100644
 --- a/host/libhackrf/src/hackrf.h

@@ -9,7 +9,7 @@ option, but `hackrf.c` never uses it.
 
 | File | What it is |
 |---|---|
-| `hackrf-open-by-fd.patch` | Patch against the HackRF 2026.01.3 source: adds `hackrf_open_by_fd(int fd, hackrf_device**)` (via `libusb_wrap_sys_device`) and makes `DISABLE_USB_DEVICE_DISCOVERY` set `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` before `libusb_init`. |
+| `hackrf-open-by-fd.patch` | Patch against the HackRF 2026.01.3 source: adds `hackrf_open_by_fd(int fd, hackrf_device**)` (via `libusb_wrap_sys_device`), makes `DISABLE_USB_DEVICE_DISCOVERY` set `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` before `libusb_init`, and narrows the transfer thread's signal mask (see below). |
 | `build-android.ps1` | Builds `libusb1.0.so` and the patched `libhackrf.so` with the NDK, and checks the result. |
 | `build/`, `out/` | Build scratch and output (git-ignored). |
 
@@ -21,6 +21,20 @@ source can still build the Windows `hackrf.dll`. Checked on Windows with vcpkg l
   descriptor there.
 - Don't turn `DISABLE_USB_DEVICE_DISCOVERY` on for Windows: libusb doesn't support that option there, so
   `hackrf_init` fails.
+
+### Why the signal mask changes
+
+Upstream, libhackrf's transfer thread blocks **every** signal, so that `hackrf_transfer`'s `SIGALRM`
+statistics and Ctrl-C handling land on the main thread (upstream issue #1323). That thread also runs the
+RX/TX callbacks, which are managed code here. Mono (Android) and CoreCLR (Linux) pause threads for
+garbage collection by sending them a signal. If a GC started while the USB thread was inside a callback, it
+waited forever for that thread, and the whole app froze ("not responding"). On a Pixel 9 this happened on
+every 20 MSPS run.
+
+The patch blocks only `SIGALRM`, `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` and `SIGABRT`. That keeps the
+#1323 behaviour for the command-line tools and leaves the runtime's signals deliverable. It also leaves
+`SIGSEGV` deliverable, which Mono uses to turn null dereferences into `NullReferenceException`. Windows is
+unaffected, because that code is `#ifndef _WIN32`.
 
 ## Prerequisites
 

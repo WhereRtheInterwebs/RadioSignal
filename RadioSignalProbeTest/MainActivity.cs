@@ -17,6 +17,7 @@ namespace RadioSignalProbeTest;
 /// Android then asks once whether this app may use it.
 /// </summary>
 [Activity(Label = "RadioSignal Probe Test", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop,
+    Theme = "@android:style/Theme.DeviceDefault.NoActionBar",
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout)]
 [IntentFilter(new[] { UsbManager.ActionUsbDeviceAttached })]
 [MetaData(UsbManager.ActionUsbDeviceAttached, Resource = "@xml/device_filter")]
@@ -78,7 +79,8 @@ public class MainActivity : Activity
     private void BuildUi()
     {
         var root = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        root.SetPadding(24, 48, 24, 24);
+        // Android 15+ draws apps edge to edge: keep the buttons clear of the status and navigation bars
+        root.SetOnApplyWindowInsetsListener(new SystemBarPadding(24));
 
         var grid = new GridLayout(this) { ColumnCount = 2 };
         AddButton(grid, "Connect HackRF", Connect);
@@ -267,7 +269,6 @@ public class MainActivity : Activity
         device.CarrierFrequencyMHz = 915.0;
         device.LNAGainDb = 16;
         device.VGAGainDb = 20;
-        uint? shortfallsBefore = device.TryGetM0State()?.NumShortfalls;
 
         var buffer = new byte[256 * 1024];
         var iq = new ComplexF[buffer.Length / 2];
@@ -280,6 +281,8 @@ public class MainActivity : Activity
         double nextReport = 1.0;
         using (var rx = device.StartRx(enableAmp: false))
         {
+            // The firmware resets its shortfall counter when streaming starts, so take the baseline after that
+            uint? shortfallsBefore = device.TryGetM0State()?.NumShortfalls;
             while (sw.Elapsed.TotalSeconds < seconds)
             {
                 rx.Read(buffer);
@@ -305,7 +308,7 @@ public class MainActivity : Activity
             Log($"Result: {mbps:0.00} MB/s of {expectedMBps:0.00} expected ({mbps / expectedMBps * 100:0.0}%)");
             Log($"  host drops: {rx.DroppedTransfers} transfers ({rx.DroppedBytes / 1e6:0.0} MB)");
             Log(shortfallsBefore.HasValue && shortfallsAfter.HasValue
-                ? $"  firmware shortfalls: {shortfallsAfter.Value - shortfallsBefore.Value}"
+                ? $"  firmware shortfalls: {(shortfallsAfter.Value >= shortfallsBefore.Value ? shortfallsAfter.Value - shortfallsBefore.Value : shortfallsAfter.Value)}"
                 : "  firmware shortfalls: n/a (firmware too old for M0 state)");
             if (channelize)
             {
@@ -381,6 +384,32 @@ public class MainActivity : Activity
     }
 
     // ---------------------------------------------------------------------------------------------------------------
+
+    private sealed class SystemBarPadding : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    {
+        private readonly int _margin;
+
+        public SystemBarPadding(int margin) => _margin = margin;
+
+        public WindowInsets OnApplyWindowInsets(View v, WindowInsets insets)
+        {
+            int left, top, right, bottom;
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+                (left, top, right, bottom) = (bars.Left, bars.Top, bars.Right, bars.Bottom);
+            }
+            else
+            {
+#pragma warning disable CA1422 // replaced by GetInsets on API 30+
+                (left, top, right, bottom) = (insets.SystemWindowInsetLeft, insets.SystemWindowInsetTop,
+                                              insets.SystemWindowInsetRight, insets.SystemWindowInsetBottom);
+#pragma warning restore CA1422
+            }
+            v.SetPadding(left + _margin, top + _margin, right + _margin, bottom + _margin);
+            return insets;
+        }
+    }
 
     private sealed class UsbReceiver : BroadcastReceiver
     {
