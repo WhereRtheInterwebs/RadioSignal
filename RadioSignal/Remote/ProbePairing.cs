@@ -75,7 +75,8 @@ namespace RadioSignal.Remote
     public sealed record PairedDesktop(string Address, string ServerId, string ServerName, string DeviceId, string DeviceToken,
         string? KeyPin = null, bool IgnoreTrust = false)
     {
-        /// <summary>The server certificate check for this desktop.</summary>
+        /// <summary>The server certificate check for this desktop (not stored: built from <see cref="KeyPin"/> and <see cref="IgnoreTrust"/>).</summary>
+        [JsonIgnore]
         public System.Net.Security.RemoteCertificateValidationCallback CertificateValidator => ProbeTrust.Validator(KeyPin, IgnoreTrust);
     }
 

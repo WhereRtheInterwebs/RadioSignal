@@ -146,6 +146,19 @@ public class ProbeTrustTests : IDisposable
     }
 
     [Fact]
+    public void APairedDesktop_SurvivesTheJsonThePhoneStoresItAs()
+    {
+        // The phone saves its pairing as JSON (DesktopPairingStore); the certificate check is derived, not stored
+        var paired = new PairedDesktop("https://192.168.1.20:7443", "id", "SEVEN", "phone-1", "token", Pin, IgnoreTrust: true);
+
+        string json = System.Text.Json.JsonSerializer.Serialize(paired, ProbeJsonContext.Default.PairedDesktop);
+        var read = System.Text.Json.JsonSerializer.Deserialize(json, ProbeJsonContext.Default.PairedDesktop);
+
+        Assert.Equal(paired, read);
+        Assert.DoesNotContain("certificateValidator", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void AnInvite_CarriesThePin()
     {
         var invite = new ProbeInvite("https://192.168.1.20:7443", "042917", "abc", "SEVEN", Pin);
