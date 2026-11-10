@@ -79,7 +79,7 @@ function Resolve-Ndk {
     }
     throw @"
 No Android NDK found. Install one (Android Studio > SDK Manager > SDK Tools > NDK (Side by side), or
-  sdkmanager "ndk;27.2.12479018"
+  sdkmanager "ndk;29.0.14206865"
 ) and either set ANDROID_NDK_HOME or pass -NdkPath.
 "@
 }
@@ -137,7 +137,16 @@ if (-not (Test-Path $libusbDir)) {
         Write-Host "Downloading $url"
         Invoke-WebRequest -Uri $url -OutFile $tarball
     }
-    Write-Host "SHA-256 $((Get-FileHash $tarball -Algorithm SHA256).Hash)  $(Split-Path $tarball -Leaf)"
+    # Hashes of tarballs this script has built from; any other version is accepted but only reported.
+    $knownLibusbHashes = @{
+        '1.0.29' = '5977FC950F8D1395CCEA9BD48C06B3F808FD3C2C961B44B0C2E6E29FC3A70A85'
+    }
+    $hash = (Get-FileHash $tarball -Algorithm SHA256).Hash
+    Write-Host "SHA-256 $hash  $(Split-Path $tarball -Leaf)"
+    if ($knownLibusbHashes.ContainsKey($LibusbVersion) -and $hash -ne $knownLibusbHashes[$LibusbVersion]) {
+        Remove-Item $tarball
+        throw "libusb $LibusbVersion tarball hash mismatch (expected $($knownLibusbHashes[$LibusbVersion])). Deleted it; re-run to download again."
+    }
     Invoke-Native 'tar' @('-xjf', $tarball, '-C', $WorkDir)
 }
 

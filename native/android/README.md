@@ -24,15 +24,17 @@ source can still build the Windows `hackrf.dll`. Checked on Windows with vcpkg l
 
 ## Prerequisites
 
-- **Android NDK** (r26 or newer): Android Studio > SDK Manager > SDK Tools > *NDK (Side by side)*, or
-  `sdkmanager "ndk;27.2.12479018"`. Set `ANDROID_NDK_HOME` or pass `-NdkPath`. ndk-build does not cope with
+- **Android NDK** (tested with r29, `ndk;29.0.14206865`; r28 or newer builds the 16 KB-page-aligned libraries
+  that Android 15+ devices need): Android Studio > SDK Manager > SDK Tools > *NDK (Side by side)*, or
+  `sdkmanager "ndk;29.0.14206865"`. Set `ANDROID_NDK_HOME` or pass `-NdkPath`. ndk-build does not cope with
   spaces in the NDK path, so if your SDK is under `C:\Program Files (x86)`, install the NDK somewhere without
   spaces and pass `-NdkPath`.
 - **Ninja**: the Android SDK *CMake* package includes it, and so does Visual Studio's CMake component. The
   script finds either one, or you can pass `-Ninja`.
 - **CMake** and **git** on `PATH`.
-- Internet access the first time, to download the libusb release tarball from GitHub. The script prints its
-  SHA-256 so you can compare it with the release page.
+- Internet access the first time, to download the libusb release tarball from GitHub. For 1.0.29 the script
+  checks the tarball's SHA-256 against the value recorded from the first successful build. For any other version
+  it only prints the hash.
 
 ## Build
 
