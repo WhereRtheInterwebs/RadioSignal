@@ -1,0 +1,230 @@
+<#
+.SYNOPSIS
+    Builds libusb and a patched libhackrf as Android shared libraries (.so) for RadioSignal.
+
+.DESCRIPTION
+    1. Downloads the libusb release tarball (once) and builds libusb1.0.so with ndk-build.
+    2. Copies the libhackrf host sources out of -HackrfSource (which is never modified), applies
+       hackrf-open-by-fd.patch, and builds libhackrf.so with CMake + the NDK toolchain, with
+       DISABLE_USB_DEVICE_DISCOVERY on so hackrf_init works for a non-root app.
+    3. Copies both libraries to out/<abi>/ and checks that libhackrf.so exports hackrf_open_by_fd,
+       has an unversioned SONAME, and links against libusb1.0.so.
+
+    The .so files go in the APK's native library folder (lib/<abi>/). DllImport("hackrf") in
+    RadioSignal/Hardware/LibHackrf.cs resolves to libhackrf.so there without code changes.
+
+.PARAMETER HackrfSource
+    Root of the HackRF source release (the folder that contains host/), e.g. C:\Users\you\Downloads\hackrf-2026.01.3.
+
+.PARAMETER NdkPath
+    Android NDK root. Defaults to $env:ANDROID_NDK_HOME, $env:ANDROID_NDK_ROOT, or the newest ndk\<version> under
+    $env:ANDROID_HOME, %LOCALAPPDATA%\Android\Sdk or C:\Program Files (x86)\Android\android-sdk.
+
+.PARAMETER Abi
+    Android ABI. arm64-v8a covers the Pixel 9 and every current phone.
+
+.PARAMETER ApiLevel
+    Minimum Android API level the libraries are built for.
+
+.PARAMETER LibusbVersion
+    libusb release to build. Must be 1.0.24 or newer (LIBUSB_OPTION_NO_DEVICE_DISCOVERY, libusb_wrap_sys_device).
+
+.PARAMETER Ninja
+    Path to ninja.exe. Defaults to ninja on PATH, the Android SDK's cmake\<version>\bin, or Visual Studio's bundled copy.
+
+.EXAMPLE
+    .\native\android\build-android.ps1 -HackrfSource C:\Users\Mark\Downloads\hackrf-2026.01.3
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $HackrfSource,
+    [string] $NdkPath,
+    [string] $Abi = 'arm64-v8a',
+    [int] $ApiLevel = 26,
+    [string] $LibusbVersion = '1.0.29',
+    [string] $Ninja,
+    [string] $WorkDir = (Join-Path $PSScriptRoot 'build'),
+    [string] $OutDir = (Join-Path $PSScriptRoot 'out')
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Invoke-Native {
+    param([string] $Exe, [string[]] $Arguments)
+    Write-Host "> $Exe $($Arguments -join ' ')" -ForegroundColor DarkGray
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
+}
+
+function Get-SdkRoots {
+    @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT,
+      (Join-Path $env:LOCALAPPDATA 'Android\Sdk'),
+      'C:\Program Files (x86)\Android\android-sdk') | Where-Object { $_ -and (Test-Path $_) }
+}
+
+function Resolve-Ndk {
+    if ($NdkPath) { return (Resolve-Path $NdkPath).Path }
+    foreach ($candidate in @($env:ANDROID_NDK_HOME, $env:ANDROID_NDK_ROOT)) {
+        if ($candidate -and (Test-Path $candidate)) { return (Resolve-Path $candidate).Path }
+    }
+    foreach ($sdk in Get-SdkRoots) {
+        $ndkDir = Join-Path $sdk 'ndk'
+        if (Test-Path $ndkDir) {
+            $newest = Get-ChildItem $ndkDir -Directory |
+                Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending |
+                Select-Object -First 1
+            if ($newest) { return $newest.FullName }
+        }
+    }
+    throw @"
+No Android NDK found. Install one (Android Studio > SDK Manager > SDK Tools > NDK (Side by side), or
+  sdkmanager "ndk;27.2.12479018"
+) and either set ANDROID_NDK_HOME or pass -NdkPath.
+"@
+}
+
+function Resolve-Ninja {
+    if ($Ninja) { return (Resolve-Path $Ninja).Path }
+    $onPath = Get-Command ninja -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+    foreach ($sdk in Get-SdkRoots) {
+        $found = Get-ChildItem (Join-Path $sdk 'cmake') -Filter ninja.exe -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($found) { return $found.FullName }
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path $vswhere) {
+        foreach ($vs in & $vswhere -all -property installationPath) {
+            $candidate = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
+            if (Test-Path $candidate) { return $candidate }
+        }
+    }
+    throw 'ninja.exe not found. Install the Android SDK "CMake" package or pass -Ninja <path>.'
+}
+
+# --- Inputs ---------------------------------------------------------------------------------------------------------
+$HackrfSource = (Resolve-Path $HackrfSource).Path
+$libhackrfSrc = Join-Path $HackrfSource 'host\libhackrf'
+if (-not (Test-Path (Join-Path $libhackrfSrc 'src\hackrf.c'))) {
+    throw "$HackrfSource does not look like a HackRF source tree (no host\libhackrf\src\hackrf.c)."
+}
+if ([version]$LibusbVersion -lt [version]'1.0.24') { throw 'libusb 1.0.24 or newer is required.' }
+
+$ndk = Resolve-Ndk
+$ndkBuild = Join-Path $ndk 'ndk-build.cmd'
+$toolchain = Join-Path $ndk 'build\cmake\android.toolchain.cmake'
+foreach ($required in @($ndkBuild, $toolchain)) {
+    if (-not (Test-Path $required)) { throw "NDK at $ndk is missing $required" }
+}
+$ninjaExe = Resolve-Ninja
+$cmake = (Get-Command cmake -ErrorAction SilentlyContinue)?.Source
+if (-not $cmake) { throw 'cmake not found on PATH.' }
+$git = (Get-Command git -ErrorAction SilentlyContinue)?.Source
+if (-not $git) { throw 'git not found on PATH (used to apply the patch).' }
+
+Write-Host "NDK:    $ndk"
+Write-Host "Ninja:  $ninjaExe"
+Write-Host "ABI:    $Abi, API $ApiLevel"
+New-Item -ItemType Directory -Force $WorkDir | Out-Null
+
+# --- 1. libusb --------------------------------------------------------------------------------------------------------
+$libusbDir = Join-Path $WorkDir "libusb-$LibusbVersion"
+if (-not (Test-Path $libusbDir)) {
+    $tarball = Join-Path $WorkDir "libusb-$LibusbVersion.tar.bz2"
+    if (-not (Test-Path $tarball)) {
+        $url = "https://github.com/libusb/libusb/releases/download/v$LibusbVersion/libusb-$LibusbVersion.tar.bz2"
+        Write-Host "Downloading $url"
+        Invoke-WebRequest -Uri $url -OutFile $tarball
+    }
+    Write-Host "SHA-256 $((Get-FileHash $tarball -Algorithm SHA256).Hash)  $(Split-Path $tarball -Leaf)"
+    Invoke-Native 'tar' @('-xjf', $tarball, '-C', $WorkDir)
+}
+
+$libusbJni = Join-Path $libusbDir 'android\jni'
+# libusb.mk builds only the library; Android.mk would also build the examples and tests.
+$libusbMk = if (Test-Path (Join-Path $libusbJni 'libusb.mk')) { 'libusb.mk' } else { 'Android.mk' }
+$libusbLibs = Join-Path $WorkDir "libusb-libs"
+Invoke-Native $ndkBuild @(
+    "NDK_PROJECT_PATH=$(Join-Path $libusbDir 'android')",
+    "APP_BUILD_SCRIPT=$(Join-Path $libusbJni $libusbMk)",
+    "NDK_APPLICATION_MK=$(Join-Path $libusbJni 'Application.mk')",
+    "NDK_LIBS_OUT=$libusbLibs",
+    "NDK_OUT=$(Join-Path $WorkDir 'libusb-obj')",
+    "APP_ABI=$Abi",
+    "APP_PLATFORM=android-$ApiLevel",
+    '-j', [Environment]::ProcessorCount)
+$libusbSo = Join-Path $libusbLibs "$Abi\libusb1.0.so"
+if (-not (Test-Path $libusbSo)) { throw "libusb build did not produce $libusbSo" }
+
+# --- 2. Patched libhackrf -----------------------------------------------------------------------------------------------
+# Work on a copy so the source release stays pristine (it may also be what your Windows hackrf.dll is built from).
+$hackrfCopy = Join-Path $WorkDir 'hackrf'
+if (Test-Path $hackrfCopy) { Remove-Item -Recurse -Force $hackrfCopy }
+New-Item -ItemType Directory -Force (Join-Path $hackrfCopy 'host') | Out-Null
+foreach ($part in @('libhackrf', 'cmake')) {
+    Copy-Item -Recurse (Join-Path $HackrfSource "host\$part") (Join-Path $hackrfCopy 'host')
+}
+# The copy lives inside the RadioSignal repo, so make it its own (empty) git repo: otherwise "git apply" would
+# resolve the patch paths against RadioSignal's root, and libhackrf's set_release.cmake would name the build after
+# RadioSignal's latest commit instead of the HackRF release.
+Invoke-Native $git @('init', '--quiet', $hackrfCopy)
+$patch = Join-Path $PSScriptRoot 'hackrf-open-by-fd.patch'
+Invoke-Native $git @('-C', $hackrfCopy, 'apply', '--whitespace=nowarn', $patch)
+
+# Report the release as e.g. "2026.01.3+android-fd" (hackrf_library_release), so a patched build is recognizable.
+$releaseMatch = Select-String -Path (Join-Path $hackrfCopy 'host\cmake\set_release.cmake') -Pattern 'set\(RELEASE "([^"]+)"\)' |
+    Select-Object -First 1
+$release = if ($releaseMatch) { $releaseMatch.Matches[0].Groups[1].Value } else { 'unknown' }
+$release = "$release+android-fd"
+
+$hackrfBuild = Join-Path $WorkDir "libhackrf-$Abi"
+if (Test-Path $hackrfBuild) { Remove-Item -Recurse -Force $hackrfBuild }
+$libusbInclude = Join-Path $libusbDir 'libusb'
+Invoke-Native $cmake @(
+    '-S', (Join-Path $hackrfCopy 'host\libhackrf'),
+    '-B', $hackrfBuild,
+    '-G', 'Ninja',
+    "-DCMAKE_MAKE_PROGRAM=$ninjaExe",
+    "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
+    "-DANDROID_ABI=$Abi",
+    "-DANDROID_PLATFORM=android-$ApiLevel",
+    '-DCMAKE_BUILD_TYPE=Release',
+    '-DENABLE_STATIC_LIB=OFF',
+    '-DENABLE_SHARED_LIB=ON',
+    '-DDISABLE_USB_DEVICE_DISCOVERY=ON',
+    "-DRELEASE=$release",
+    "-DLIBUSB_INCLUDE_DIR=$($libusbInclude -replace '\\','/')",
+    "-DLIBUSB_LIBRARIES=$($libusbSo -replace '\\','/')")
+Invoke-Native $cmake @('--build', $hackrfBuild, '--target', 'hackrf')
+
+$hackrfSo = Get-ChildItem $hackrfBuild -Recurse -Filter 'libhackrf.so' | Select-Object -First 1
+if (-not $hackrfSo) { throw "libhackrf build did not produce libhackrf.so under $hackrfBuild" }
+
+# --- 3. Output and checks -----------------------------------------------------------------------------------------------
+$abiOut = Join-Path $OutDir $Abi
+New-Item -ItemType Directory -Force $abiOut | Out-Null
+Copy-Item $hackrfSo.FullName (Join-Path $abiOut 'libhackrf.so') -Force
+Copy-Item $libusbSo (Join-Path $abiOut 'libusb1.0.so') -Force
+
+$llvmBin = Get-ChildItem (Join-Path $ndk 'toolchains\llvm\prebuilt') -Directory | Select-Object -First 1
+$readelf = Join-Path $llvmBin.FullName 'bin\llvm-readelf.exe'
+$nm = Join-Path $llvmBin.FullName 'bin\llvm-nm.exe'
+$outSo = Join-Path $abiOut 'libhackrf.so'
+
+$dynamic = & $readelf -d $outSo
+$soname = ($dynamic | Select-String 'SONAME' | Select-Object -First 1).Line
+$needed = $dynamic | Select-String 'NEEDED' | ForEach-Object { $_.Line }
+$exports = & $nm -D --defined-only $outSo
+$hasFd = [bool]($exports | Select-String '\bhackrf_open_by_fd\b')
+
+Write-Host ''
+Write-Host "SONAME: $soname"
+$needed | ForEach-Object { Write-Host "NEEDED: $_" }
+if (-not $hasFd) { throw 'libhackrf.so does not export hackrf_open_by_fd: the patch did not take effect.' }
+if ($soname -notmatch '\[libhackrf\.so\]') { throw "Unexpected SONAME ($soname): Android only loads unversioned lib*.so names." }
+if (-not ($needed -match 'libusb1\.0\.so')) { throw 'libhackrf.so does not link against libusb1.0.so.' }
+
+Write-Host ''
+Write-Host "Built $Abi libraries (libhackrf $release, libusb $LibusbVersion) in $abiOut" -ForegroundColor Green
+Get-ChildItem $abiOut | ForEach-Object { Write-Host ("  {0,-16} {1,10:N0} bytes" -f $_.Name, $_.Length) }

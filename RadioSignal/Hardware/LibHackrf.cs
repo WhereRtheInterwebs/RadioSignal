@@ -83,6 +83,8 @@ namespace RadioSignal.Hardware
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern HackrfDeviceList* hackrf_device_list();
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int hackrf_device_list_open(HackrfDeviceList* list, int idx, IntPtr* device);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void hackrf_device_list_free(HackrfDeviceList* list);
+        /// <summary>Not in stock libhackrf: added by native/android/hackrf-open-by-fd.patch for Android USB access.</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int hackrf_open_by_fd(int fd, IntPtr* device);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int hackrf_close(IntPtr device);
 
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int hackrf_usb_api_version_read(IntPtr device, ushort* version);
