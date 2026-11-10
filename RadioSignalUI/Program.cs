@@ -37,6 +37,10 @@ app.UseHttpsRedirection();
 app.MapStaticAssets();
 app.UseAntiforgery();
 
+// Phones dial in here to become the probe (same address as the UI)
+app.UseWebSockets();
+app.MapProbeEndpoint();
+
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
     .WithStaticAssets();

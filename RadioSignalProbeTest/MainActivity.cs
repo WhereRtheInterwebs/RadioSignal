@@ -82,11 +82,22 @@ public class MainActivity : Activity
         // Android 15+ draws apps edge to edge: keep the buttons clear of the status and navigation bars
         root.SetOnApplyWindowInsetsListener(new SystemBarPadding(24));
 
+        // The desktop's address, as used in the browser (e.g. radio.example.com, or http://192.168.1.20:5206)
+        _desktopAddress = new EditText(this)
+        {
+            Hint = "Desktop address (as in the browser)",
+            Text = GetPreferences(FileCreationMode.Private)!.GetString(DesktopAddressKey, ""),
+            InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri,
+        };
+        _desktopAddress.SetSingleLine(true);
+        root.AddView(_desktopAddress);
+
         var grid = new GridLayout(this) { ColumnCount = 2 };
         AddButton(grid, "Connect HackRF", Connect);
         AddButton(grid, "Disconnect", () => { CloseDevice(); Log("Disconnected."); });
-        AddButton(grid, "Serve to desktop", StartServing);
-        AddButton(grid, "Stop serving", StopServing);
+        AddButton(grid, "Connect to desktop", StartUplink);
+        AddButton(grid, "Serve on LAN", StartServing);
+        AddButton(grid, "Stop probe", StopServing);
         AddButton(grid, "RX 10 MSPS", () => RunTest(() => RxTest(10.0, channelize: false)));
         AddButton(grid, "RX 20 MSPS", () => RunTest(() => RxTest(20.0, channelize: false)));
         AddButton(grid, "RX 10 + channel", () => RunTest(() => RxTest(10.0, channelize: true)));
@@ -247,30 +258,67 @@ public class MainActivity : Activity
     }
 
     // ---------------------------------------------------------------------------------------------------------------
-    // Probe server: the desktop connects with Home > Probe > this phone's address
+    // Probe: the phone dials the desktop (Connect to desktop), or the desktop dials the phone on the LAN
+    // (Serve on LAN, then Home > Probe > this phone's address on the desktop)
     // ---------------------------------------------------------------------------------------------------------------
 
+    private const string DesktopAddressKey = "desktop_address";
+    private EditText _desktopAddress = null!;
+    private RadioSignal.Remote.ProbeUplink? _uplink;
     private RadioSignal.Remote.ProbeServer? _server;
     private System.Threading.Timer? _serverStatus;
     private long _lastSent, _lastRead;
 
-    private void StartServing()
+    private bool CanServe()
     {
-        if (_server != null)
+        if (_server != null || _uplink != null)
         {
-            Log("Already serving.");
-            return;
+            Log("The probe is already running: Stop probe first.");
+            return false;
         }
         if (_hackrf == null)
         {
             Log("Connect the HackRF first.");
-            return;
+            return false;
         }
         if (_busy)
         {
             Log("Wait for the running test to finish.");
+            return false;
+        }
+        return true;
+    }
+
+    private void StartUplink()
+    {
+        if (!CanServe())
+            return;
+        string address = _desktopAddress.Text?.Trim() ?? "";
+        Uri endpoint;
+        try
+        {
+            endpoint = RadioSignal.Remote.ProbeUplink.EndpointFromAddress(address);
+        }
+        catch (FormatException ex)
+        {
+            Log(ex.Message);
             return;
         }
+        GetPreferences(FileCreationMode.Private)!.Edit()!.PutString(DesktopAddressKey, address)!.Apply();
+
+        var uplink = new RadioSignal.Remote.ProbeUplink(_hackrf!, endpoint, m => Log($"[probe] {m}"));
+        uplink.StateChanged += () => Log($"[probe] {uplink.StatusMessage}");
+        _uplink = uplink;
+        Log($"Dialing {endpoint}");
+        uplink.Start();
+        _lastSent = _lastRead = 0;
+        _serverStatus = new System.Threading.Timer(_ => ReportServer(), null, 2000, 2000);
+    }
+
+    private void StartServing()
+    {
+        if (!CanServe())
+            return;
         try
         {
             _server = new RadioSignal.Remote.ProbeServer(_hackrf, log: m => Log($"[probe] {m}"));
@@ -290,13 +338,20 @@ public class MainActivity : Activity
 
     private void ReportServer()
     {
-        var server = _server;
-        if (server == null || !server.IsStreaming)
+        bool streaming;
+        long sent, read;
+        string peer;
+        if (_uplink is { } uplink)
+            (streaming, sent, read, peer) = (uplink.IsStreaming, uplink.BytesSent, uplink.RadioBytesRead, uplink.Endpoint.Authority);
+        else if (_server is { } server)
+            (streaming, sent, read, peer) = (server.IsStreaming, server.BytesSent, server.RadioBytesRead, server.ClientEndPoint ?? "?");
+        else
             return;
-        long sent = server.BytesSent, read = server.RadioBytesRead;
+        if (!streaming)
+            return;
         double linkMbps = (sent - _lastSent) * 8 / 2.0 / 1e6, rawMbps = (read - _lastRead) * 8 / 2.0 / 1e6;
         if (sent >= _lastSent && read >= _lastRead && rawMbps > 0)
-            Log($"[probe] {server.ClientEndPoint}: link {linkMbps:0.0} Mbit/s for {rawMbps:0} Mbit/s of raw samples ({linkMbps / rawMbps * 100:0.0}%)");
+            Log($"[probe] {peer}: link {linkMbps:0.0} Mbit/s for {rawMbps:0} Mbit/s of raw samples ({linkMbps / rawMbps * 100:0.0}%)");
         _lastSent = sent;
         _lastRead = read;
     }
@@ -305,11 +360,13 @@ public class MainActivity : Activity
     {
         _serverStatus?.Dispose();
         _serverStatus = null;
-        if (_server == null)
+        if (_server == null && _uplink == null)
             return;
-        try { _server.Dispose(); } catch { }
+        try { _uplink?.Dispose(); } catch { }
+        _uplink = null;
+        try { _server?.Dispose(); } catch { }
         _server = null;
-        Log("Stopped serving.");
+        Log("Probe stopped.");
     }
 
     /// <summary>This phone's IPv4 addresses on the networks that are up (Wi-Fi first), for the desktop to connect to.</summary>

@@ -183,6 +183,9 @@ namespace RadioSignal
         public event Action<string>? HardwareConnected;
 
         public bool IsHardwareConnected => device != null;
+
+        /// <summary>True when the radio in use is a remote probe.</summary>
+        public bool IsProbeConnected => device is Remote.RemoteProbeRadio;
         public string HardwareStatusMessage { get; private set; } = "Not initialized";
 
         public DsoSettings DsoSettings { get; } = new();
@@ -282,6 +285,108 @@ namespace RadioSignal
                 HardwareStatusMessage = $"Probe at {host}:{port} unavailable ({ex.Message})";
                 return false;
             }
+            if (device != null)
+                DisconnectHardware($"switching to {probe.Name}");
+            return ConnectRadio(probe);
+        }
+
+        private readonly object _probeGate = new();
+        private Remote.RemoteProbeRadio? _availableProbe;
+
+        /// <summary>
+        /// A probe whose phone has dialed in (<see cref="AcceptProbeAsync"/>) but that isn't the pipeline's radio,
+        /// because another radio is in use or the user disconnected the probe. <see cref="UseAvailableProbe"/> switches
+        /// to it. Null when no phone is waiting.
+        /// </summary>
+        public Remote.RemoteProbeRadio? AvailableProbe
+        {
+            get { lock (_probeGate) return _availableProbe; }
+        }
+
+        /// <summary>
+        /// Whether a phone that dials in becomes the radio at once (when no radio, or another probe, is in use). Turned
+        /// off when the user disconnects a probe, so a phone reconnecting doesn't take it back; on again with
+        /// <see cref="UseAvailableProbe"/>.
+        /// </summary>
+        public bool AutoUseProbe { get; set; } = true;
+
+        /// <summary>Raised when <see cref="AvailableProbe"/> changes.</summary>
+        public event Action? ProbeAvailabilityChanged;
+
+        /// <summary>
+        /// Serves one probe link a phone opened to this desktop (<see cref="Remote.ProbeUplink"/>) and returns when it
+        /// ends: completes the handshake, then makes the probe the radio (see <see cref="AutoUseProbe"/>) or holds it as
+        /// <see cref="AvailableProbe"/>. A newer link from a phone replaces an older one, which is what a phone that
+        /// lost its connection and redialed looks like. The pipeline owns <paramref name="socket"/> from here. Never
+        /// throws for a failed link.
+        /// </summary>
+        public async Task AcceptProbeAsync(System.Net.WebSockets.WebSocket socket, string remoteEndPoint, CancellationToken cancellationToken = default)
+        {
+            Remote.RemoteProbeRadio probe;
+            try
+            {
+                probe = await Task.Run(() => Remote.RemoteProbeRadio.Accept(socket, remoteEndPoint), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                socket.Dispose();
+                Console.WriteLine($"[RadioPipeline] Probe link from {remoteEndPoint} refused: {ex.Message}");
+                return;
+            }
+            Console.WriteLine($"[RadioPipeline] Probe {probe.Name} dialed in from {remoteEndPoint}");
+
+            Remote.RemoteProbeRadio? replaced;
+            lock (_probeGate)
+            {
+                replaced = _availableProbe;
+                _availableProbe = probe;
+            }
+            replaced?.Dispose();
+            ProbeAvailabilityChanged?.Invoke();
+            if (AutoUseProbe && (device == null || device is Remote.RemoteProbeRadio))
+                UseAvailableProbe();
+
+            try
+            {
+                await probe.Closed.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // The desktop is shutting down
+            }
+            finally
+            {
+                bool wasAvailable;
+                lock (_probeGate)
+                {
+                    wasAvailable = _availableProbe == probe;
+                    if (wasAvailable)
+                        _availableProbe = null;
+                }
+                if (device == probe)
+                    DisconnectHardware("the probe link closed");
+                probe.Dispose();
+                if (wasAvailable)
+                    ProbeAvailabilityChanged?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// Makes <see cref="AvailableProbe"/> the pipeline's radio, replacing the current one, and turns
+        /// <see cref="AutoUseProbe"/> back on. Returns false when no probe is waiting or connecting it failed.
+        /// </summary>
+        public bool UseAvailableProbe()
+        {
+            Remote.RemoteProbeRadio? probe;
+            lock (_probeGate)
+            {
+                probe = _availableProbe;
+                _availableProbe = null;
+            }
+            if (probe == null)
+                return false;
+            AutoUseProbe = true;
+            ProbeAvailabilityChanged?.Invoke();
             if (device != null)
                 DisconnectHardware($"switching to {probe.Name}");
             return ConnectRadio(probe);

@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
 using RadioSignal.Dsp;
@@ -12,7 +13,8 @@ using RadioSignal.Hardware;
 namespace RadioSignal.Remote
 {
     /// <summary>
-    /// A radio on a remote probe (<see cref="ProbeServer"/> on a phone with the HackRF), driven over TCP. To the
+    /// A radio on a remote probe (a phone with the HackRF), driven over the probe link: a WebSocket the phone opened
+    /// to this desktop (<see cref="Accept"/>), or TCP to the phone's LAN listener (<see cref="Connect"/>). To the
     /// pipeline it is an <see cref="IRadioDevice"/> like a local HackRF, and an <see cref="IChannelizingRadio"/>: it
     /// receives only the channel the probe filters on the phone, plus the probe's wideband spectrum, so the network
     /// carries the channel rate rather than the full sample rate. Sweep and transmit are not available over the
@@ -37,6 +39,7 @@ namespace RadioSignal.Remote
         private (double OffsetHz, double BandwidthHz, int Decimation)? _channelSent;
         private volatile Exception? _failure;
         private volatile bool _disposed;
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private RemoteProbeRadio(ProbeConnection connection, string remoteName, string remoteDescription, bool sweep, bool transmit)
         {
@@ -50,38 +53,63 @@ namespace RadioSignal.Remote
         }
 
         /// <summary>
-        /// Connects to a probe and completes the handshake. Throws <see cref="IOException"/> (or a
-        /// <see cref="SocketException"/>) when the probe cannot be reached or does not speak this protocol version.
+        /// Dials a probe's LAN listener (<see cref="ProbeServer"/>) and completes the handshake. Throws
+        /// <see cref="IOException"/> (or a <see cref="SocketException"/>) when the probe cannot be reached or does not
+        /// speak this protocol version.
         /// </summary>
         public static RemoteProbeRadio Connect(string host, int port = ProbeProtocol.DefaultPort, TimeSpan? timeout = null)
         {
             var limit = timeout ?? TimeSpan.FromSeconds(5);
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-            ProbeConnection? connection = null;
             try
             {
-                using (var cts = new CancellationTokenSource(limit))
-                {
-                    try
-                    {
-                        socket.ConnectAsync(host, port, cts.Token).AsTask().GetAwaiter().GetResult();
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw new IOException($"No answer from a probe at {host}:{port} within {limit.TotalSeconds:0} s.");
-                    }
-                }
-                socket.ReceiveTimeout = (int)limit.TotalMilliseconds;
-                connection = new ProbeConnection(socket);
+                using var cts = new CancellationTokenSource(limit);
+                socket.ConnectAsync(host, port, cts.Token).AsTask().GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                socket.Dispose();
+                throw new IOException($"No answer from a probe at {host}:{port} within {limit.TotalSeconds:0} s.");
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+            return Handshake(new ProbeConnection(socket), $"{host}:{port}", limit);
+        }
+
+        /// <summary>
+        /// Takes a WebSocket a probe opened to the desktop (<see cref="ProbeUplink"/>; the desktop accepted it at
+        /// <see cref="ProbeProtocol.StreamPath"/>) and completes the handshake. The radio owns the socket from here.
+        /// Throws <see cref="IOException"/> when the other end is not a probe speaking this protocol version.
+        /// </summary>
+        public static RemoteProbeRadio Accept(WebSocket socket, string remoteEndPoint, TimeSpan? timeout = null) =>
+            Handshake(new ProbeConnection(socket, remoteEndPoint), remoteEndPoint, timeout ?? TimeSpan.FromSeconds(10));
+
+        /// <summary>Sends the hello and reads the probe's; disposes the connection on any failure.</summary>
+        private static RemoteProbeRadio Handshake(ProbeConnection connection, string who, TimeSpan limit)
+        {
+            // 0 = waiting, 1 = answered, 2 = timed out (the timer closed the connection, ending the blocked Receive)
+            int outcome = 0;
+            using var timer = new Timer(_ =>
+            {
+                if (Interlocked.CompareExchange(ref outcome, 2, 0) == 0)
+                    connection.Dispose();
+            }, null, limit, Timeout.InfiniteTimeSpan);
+            try
+            {
                 connection.Send(ProbeMessageType.ClientHello, w =>
                 {
                     w.Write(ProbeProtocol.Magic);
                     w.Write(ProbeProtocol.Version);
                 });
                 var (type, body) = connection.Receive();
+                if (Interlocked.CompareExchange(ref outcome, 1, 0) != 0)
+                    throw new ObjectDisposedException(nameof(ProbeConnection));
                 var span = (ReadOnlySpan<byte>)body;
                 if (type != ProbeMessageType.ServerHello || span.Length < 6 || BinaryPrimitives.ReadUInt32LittleEndian(span) != ProbeProtocol.Magic)
-                    throw new IOException($"{host}:{port} is not a RadioSignal probe.");
+                    throw new IOException($"{who} is not a RadioSignal probe.");
                 ushort version = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(4));
                 if (version != ProbeProtocol.Version)
                     throw new IOException($"The probe speaks protocol version {version}; this desktop speaks {ProbeProtocol.Version}. Update the older side.");
@@ -89,18 +117,24 @@ namespace RadioSignal.Remote
                 string name = ProbeProtocol.ReadString(ref span);
                 string description = ProbeProtocol.ReadString(ref span);
                 bool sweep = span[0] != 0, transmit = span[1] != 0;
-                socket.ReceiveTimeout = 0; // the reader thread waits as long as the link is up
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit);
             }
-            catch
+            catch (Exception ex)
             {
-                if (connection != null)
-                    connection.Dispose();
-                else
-                    socket.Dispose();
+                connection.Dispose();
+                if (Volatile.Read(ref outcome) == 2)
+                    throw new IOException($"No answer from a probe at {who} within {limit.TotalSeconds:0} s.", ex);
+                if (ex is EndOfStreamException or SocketException)
+                    throw new IOException($"{who} closed the connection during the probe handshake.", ex);
                 throw;
             }
         }
+
+        /// <summary>Completes when the link ends: lost, closed by the probe, or this radio disposed.</summary>
+        public Task Closed => _closed.Task;
+
+        /// <summary>The probe's address as this desktop sees it.</summary>
+        public string RemoteEndPoint => _connection.RemoteEndPoint;
 
         public string Name { get; }
 
@@ -285,6 +319,10 @@ namespace RadioSignal.Remote
                     tcs.TrySetException(lost);
                 _rx?.End(lost);
             }
+            finally
+            {
+                _closed.TrySetResult();
+            }
         }
 
         public void Dispose()
@@ -305,6 +343,7 @@ namespace RadioSignal.Remote
                 tcs.TrySetException(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             if (Thread.CurrentThread != _reader)
                 _reader.Join(1000);
+            _closed.TrySetResult();
         }
 
         /// <summary>

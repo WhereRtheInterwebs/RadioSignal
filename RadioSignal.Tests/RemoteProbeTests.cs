@@ -20,7 +20,7 @@ namespace RadioSignal.Tests;
 public class RemoteProbeTests
 {
     /// <summary>A radio whose RX stream is a tone at <see cref="ToneOffsetHz"/> from the carrier, paced in real time.</summary>
-    private sealed class ToneRadio : IRadioDevice
+    internal sealed class ToneRadio : IRadioDevice
     {
         public double ToneOffsetHz { get; init; } = 150_000;
         public double ToneAmplitude { get; init; } = 60;
@@ -69,7 +69,7 @@ public class RemoteProbeTests
         public void Dispose() { }
     }
 
-    private sealed class ToneStream : IRadioRxStream
+    internal sealed class ToneStream : IRadioRxStream
     {
         private readonly ToneRadio _radio;
         private long _sample;
@@ -156,7 +156,7 @@ public class RemoteProbeTests
         return pipeline;
     }
 
-    private static async Task<List<DsoFrameResult>> TakeFrames(RadioPipeline pipeline, int count)
+    internal static async Task<List<DsoFrameResult>> TakeFrames(RadioPipeline pipeline, int count)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var frames = new List<DsoFrameResult>();

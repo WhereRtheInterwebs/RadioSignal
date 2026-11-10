@@ -5,21 +5,28 @@ phone itself.
 
 ## Serve to the desktop (remote probe)
 
-1. Plug the HackRF into the phone and tap **Connect HackRF**, then **Serve to desktop**. The log shows the
-   address to use, e.g. `192.168.1.137:5317`.
-2. On the desktop, in RadioSignalUI's Home top bar, click **Probe**, enter the phone's address (the port
-   defaults to 5317), and press Enter. The radio shows as *HackRF One (probe)*, and the oscilloscope streams
-   from it as from a local HackRF.
+1. Enter the desktop's address as you'd use it in the browser: `radio.example.com`, or
+   `http://192.168.1.20:5206` for a LAN desktop without TLS. The app remembers it.
+2. Plug the HackRF into the phone and tap **Connect HackRF**, then **Connect to desktop**. The phone dials the
+   desktop's `/probe/stream` WebSocket and keeps the link up, redialing if it drops. On the desktop the radio
+   shows as *HackRF One (probe)*, and the oscilloscope streams from it as from a local HackRF. If a local
+   HackRF is in use, Home offers *Use probe* instead.
+3. **Stop probe** ends it.
+
+**Serve on LAN** is the direct mode: the phone listens on port 5317 and logs its address, and the desktop
+dials it with Home > **Probe**. To test against a desktop on the same PC as adb, run
+`adb reverse tcp:5306 tcp:5306` and use `http://localhost:5306`.
 
 Only the filtered channel crosses the network. The phone runs the channel filter and decimation the desktop
 asks for, and sends the channel as 16-bit I/Q, plus a 512-bin wideband spectrum about 10 times a second.
-Measured on a Pixel 9 over home Wi-Fi at 8 MSPS with M=16: **16 Mbit/s instead of 128 Mbit/s raw**, with 0
-overruns. Every 2 s while streaming, the app logs the link rate against the raw rate.
+Measured on a Pixel 9 at 8 MSPS with M=16: **16 Mbit/s instead of 128 Mbit/s raw**, with 0 overruns. That's
+over TCP on home Wi-Fi, and the same over the WebSocket (12.7%). Every 2 s while streaming, the app logs the
+link rate against the raw rate.
 
 Not yet over the probe link: frequency sweep, transmit and hopper following. The desktop falls back for
 those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
 Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band. There is
-no authentication, so serve only on a network you trust.
+no authentication yet (pairing is next), so use it only on networks you trust or behind Cloudflare Access.
 
 ## Tests
 

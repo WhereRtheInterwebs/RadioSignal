@@ -27,6 +27,11 @@
                     <span class="hw-text">@radio.RadioName</span>
                     <button type="button" class="hw-connect-btn" title="Disconnect the radio (Sim / Replay mode)"
                             @onclick="DisconnectRadio" @onclick:stopPropagation="true">✕</button>
+                    @if (radio.AvailableProbe is { } waiting)
+                    {
+                        <button type="button" class="hw-connect-btn" title="@($"{waiting.Description} is connected: switch to it")"
+                                @onclick="UseProbe" @onclick:stopPropagation="true">Use probe</button>
+                    }
                 }
                 else if (_probeFormOpen)
                 {
@@ -42,9 +47,14 @@
                 {
                     <span class="hw-indicator hw-sim"></span>
                     <span class="hw-text">Sim / Replay</span>
+                    @if (radio.AvailableProbe is { } waiting)
+                    {
+                        <button type="button" class="hw-connect-btn" title="@($"{waiting.Description} is connected: use it")"
+                                @onclick="UseProbe" @onclick:stopPropagation="true">Use probe</button>
+                    }
                     <button type="button" class="hw-connect-btn" title="Connect a HackRF on USB"
                             @onclick="ReconnectHardware" @onclick:stopPropagation="true">Connect</button>
-                    <button type="button" class="hw-connect-btn" title="Connect to a remote probe (phone with the HackRF)"
+                    <button type="button" class="hw-connect-btn" title="Dial a probe's LAN listener (the phone app's Serve on LAN). Phones that connect to this desktop's address appear on their own."
                             @onclick="OpenProbeForm" @onclick:stopPropagation="true">Probe</button>
                 }
             </div>
@@ -205,12 +215,36 @@
 
     private void DisconnectRadio()
     {
+        // A phone that redials after this shouldn't take the radio back: it waits under "Use probe"
+        if (radio.IsProbeConnected)
+            radio.AutoUseProbe = false;
         radio.DisconnectHardware("disconnected by the user");
         StateHasChanged();
     }
 
+    private void UseProbe()
+    {
+        radio.UseAvailableProbe();
+        StateHasChanged();
+    }
+
+    // A phone dialing in (or its link dropping) changes the radio without any click here
+    protected override void OnInitialized()
+    {
+        radio.HardwareConnected += OnRadioChanged;
+        radio.HardwareDisconnected += OnRadioChanged;
+        radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
+    }
+
+    private void OnRadioChanged(string _) => InvokeAsync(StateHasChanged);
+
+    private void OnProbeAvailabilityChanged() => InvokeAsync(StateHasChanged);
+
     public async ValueTask DisposeAsync()
     {
+        radio.HardwareConnected -= OnRadioChanged;
+        radio.HardwareDisconnected -= OnRadioChanged;
+        radio.ProbeAvailabilityChanged -= OnProbeAvailabilityChanged;
         try
         {
             await JS.InvokeVoidAsync("radioNetBackground.destroy");

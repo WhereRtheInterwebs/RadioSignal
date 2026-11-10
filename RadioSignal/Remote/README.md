@@ -5,8 +5,10 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 
 ```
  phone (RadioSignalProbeTest)                       desktop (RadioSignalUI)
- ┌──────────────────────────────┐   TCP 5317     ┌──────────────────────────────────────┐
- │ HackRF ─► ProbeServer        │ ◄── tuning ─── │ RemoteProbeRadio (IRadioDevice,      │
+                                  WebSocket, phone dials
+                                  wss://<desktop>/probe/stream
+ ┌──────────────────────────────┐ ─────────────► ┌──────────────────────────────────────┐
+ │ HackRF ─► ProbeSession       │ ◄── tuning ─── │ RemoteProbeRadio (IRadioDevice,      │
  │   raw I/Q (e.g. 8 MSPS)      │                │   IChannelizingRadio)                │
  │   ├─ StreamingChannelizer ───┼─ channel ────► │   └─► RadioPipeline live reader      │
  │   │   (offset, bw, M)        │   16-bit I/Q   │        (pre-filtered channel path)   │
@@ -17,18 +19,40 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 
 | File | Side | What it is |
 |---|---|---|
-| `ProbeProtocol.cs` | both | wire format and `ProbeConnection` (framed messages over a socket) |
-| `ProbeServer.cs` | phone | serves any `IRadioDevice`; channelizes and computes the spectrum on the phone |
+| `ProbeProtocol.cs` | both | wire format and `ProbeConnection`: framed messages over a TCP socket or a WebSocket |
+| `ProbeSession.cs` | phone | serves any `IRadioDevice` over one connection; channelizes and computes the spectrum on the phone |
+| `ProbeUplink.cs` | phone | dials the desktop's WebSocket endpoint and keeps the link up (reconnects with backoff) |
+| `ProbeServer.cs` | phone | the direct mode: a TCP listener on the LAN that the desktop dials |
 | `RemoteProbeRadio.cs` | desktop | `IRadioDevice` + `IChannelizingRadio` that the pipeline drives like a local HackRF |
+| `RadioSignalUI/Services/ProbeEndpoint.cs` | desktop | maps `/probe/stream` and hands each link to `RadioPipeline.AcceptProbeAsync` |
 
 ## Connecting
 
-- **Phone:** in the probe app, tap *Connect HackRF*, then *Serve to desktop*. It logs its address.
-- **Desktop:** in the Home top bar, click *Probe*, enter `host[:port]` (default port 5317) and press Enter.
-  `RadioPipeline.ConnectProbeAsync` connects and replaces a local radio. The radio shows as *HackRF One (probe)*.
+The phone dials the desktop, on the same address as the desktop UI. A phone on cellular or behind NAT can't
+accept connections, but it can always dial out. And whatever publishes the UI (Cloudflare Tunnel, a reverse
+proxy, the LAN) carries the probe link too, because it's a WebSocket on the same host.
 
-One desktop at a time: a new connection replaces the current one, so a restarted desktop reconnects at once.
-A lost connection stops the phone's stream and turns the RF amplifier off.
+- **Phone:** in the probe app, enter the desktop's address as used in the browser, tap *Connect HackRF*, then
+  *Connect to desktop*. `ProbeUplink.EndpointFromAddress` turns `radio.example.com` into
+  `wss://radio.example.com/probe/stream`, and `http://192.168.1.20:5206` into `ws://…` (a LAN desktop without
+  TLS).
+- **Desktop:** nothing to do. When the desktop has no radio, or another probe, the phone becomes its radio at
+  once, and Home shows *HackRF One (probe)*. When a local HackRF is in use, the phone waits, and Home offers *Use
+  probe*.
+
+The link stays up on its own:
+- **Phone:** if the link drops or the desktop can't be reached, the phone retries after 1 s, doubling to 30 s.
+  The delay resets once a link has stayed up for 30 s.
+- **Both sides:** a WebSocket ping every 15 s finds a dead link within about 30 s, and stops idle proxies
+  (Cloudflare closes after 100 s idle) from dropping a probe that isn't streaming.
+- **Desktop:** a phone that redials replaces its stale link. A lost link stops the phone's stream and turns the
+  RF amplifier off.
+- **Disconnecting on the desktop:** with Home's ✕, a phone that redials waits under *Use probe* rather than
+  taking the radio back.
+
+**Direct mode (development):** *Serve on LAN* on the phone opens a TCP listener on port 5317. Home's *Probe*
+button dials it by `host[:port]` (`RadioPipeline.ConnectProbeAsync`). Both modes run the same `ProbeSession` and
+the same protocol.
 
 ## Only the channel crosses the network
 
@@ -63,8 +87,13 @@ channel now travels as 16-bit (128 counts per 8-bit step) and is processed as fl
 
 ## Wire format
 
-One TCP connection. Every message is `u32 bodyLength` (little-endian), `u8 type`, then the body. Strings are
+One connection. Every message is `u32 bodyLength` (little-endian), `u8 type`, then the body. Strings are
 `u16 length` + UTF-8.
+- **WebSocket:** each message is one binary WebSocket message. Large ones are sent in 64 KB fragments, so no
+  proxy sees a huge frame.
+- **TCP (direct mode):** messages follow each other on the stream.
+
+Who dialed doesn't change the roles. The desktop always sends `ClientHello` first, and the phone answers.
 
 | Type | Direction | Body |
 |---|---|---|
@@ -89,7 +118,9 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   arrival times don't give air time, so there's no transfer log for following a hopper.
 - **Wideband envelope:** with *Filter Envelope* off, the envelope is the channel's. A channel-only link can't
   carry the whole band.
-- **No authentication:** anyone who can reach the port can drive the radio. Serve on a network you trust.
+- **No authentication yet:** pairing and device tokens come next. Until then, anyone who can reach the desktop's
+  `/probe/stream` can offer it a probe, and anyone who can reach the phone's LAN listener can drive its radio.
+  Remotely, Cloudflare Access in front of the desktop limits who can reach it.
 - **Foreground only:** the phone app must stay open. Screen-off streaming needs an Android foreground service.
 
 ## Planned (plan A)
@@ -98,12 +129,12 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   recordings to the desktop's Captures when it reconnects, deleting them only after the desktop confirms.
   The phone only holds captures in transit; the desktop stays the one library.
 - **One app on the phone:** a *View* tab in the probe app that opens the desktop's oscilloscope.
-- **Reach beyond home Wi-Fi: use Tailscale for the probe stream.** Raw TCP works over it unchanged, the path
-  is direct WireGuard, and only your tailnet can reach it. Cloudflare's public edge only carries HTTP(S) and
-  WebSockets (raw TCP needs software on the connecting side, or the paid Spectrum product), so using it would
-  need a WebSocket transport, Cloudflare Access for authentication, and reconnects for edge restarts. It
-  would also mean a sustained 8–16 Mbit/s stream on Cloudflare, which its terms may not allow, so check
-  them first. Cloudflare remains the right fit for reaching the Blazor UI from the phone's browser, and for
-  the outbox's HTTPS uploads.
-- **Reverse the connection direction** (the desktop listens, the phone dials out): a phone on cellular can't
-  accept incoming connections. This is needed for any transport.
+- **Pairing:** a QR code on the desktop and a device token on the phone, required on `/probe/stream`. The phone
+  remembers the desktop, with *Forget server*. On the desktop, a *Probes* page lists paired phones, each with
+  *Revoke*.
+- **HTTPS on the LAN:** a self-signed certificate on the desktop, whose key the QR code pins, with an option on
+  the phone to ignore certificate trust. Remotely, Cloudflare terminates TLS with a public certificate, and the
+  phone's WARP client gets past Access and the edge rate limits.
+- **Background streaming:** an Android foreground service, so streaming carries on with the screen off.
+- *Done:* the connection direction is reversed. The phone dials a WebSocket on the desktop's own address,
+  replacing the earlier plan of Tailscale for the stream.
