@@ -95,6 +95,8 @@ namespace RadioSignal.Protocols
         public double CaptureCenterFrequencyMHz { get; set; } = 315.0;
         public double CaptureSampleRateMHz { get; set; } = 8.0;
         public double CaptureSnrDb { get; set; }
+        /// <summary>The scope settings (offset, channel filter, demodulation, trigger) in effect when the raw window was captured; needed to re-decode that window the same way.</summary>
+        public RadioSignal.Capture.CaptureDsoSettings? CaptureTuning { get; set; }
         public double BurstStartTimeMs { get; init; }
         public double BurstEndTimeMs { get; init; }
         public bool HasRawCapture => RawIqWindowBytes is { Length: > 0 };
@@ -1945,6 +1947,7 @@ namespace RadioSignal.Protocols
                 CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
                 CaptureSampleRateMHz = pkt.CaptureSampleRateMHz,
                 CaptureSnrDb = pkt.CaptureSnrDb,
+                CaptureTuning = pkt.CaptureTuning,
                 BurstStartTimeMs = pkt.BurstStartTimeMs,
                 BurstEndTimeMs = pkt.BurstEndTimeMs
             };

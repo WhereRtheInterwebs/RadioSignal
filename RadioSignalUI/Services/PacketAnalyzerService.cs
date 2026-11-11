@@ -266,9 +266,102 @@ public class PacketAnalyzerService
     {
         _packetHistory = packetHistory;
         _protocolRepository = protocolRepository;
+        _packetHistory.OnHistoryChanged += HandleLiveHistoryChanged;
     }
 
     public void NotifyStateChanged() => OnStateChanged?.Invoke();
+
+    // ---- Live signals: the Oscilloscope's in-memory captured packets, mirrored for the Signal Library ----
+
+    private List<DragTransferPayload>? _liveSignals;
+
+    /// <summary>Raised (possibly from a background thread) whenever the Oscilloscope's captured packets change.</summary>
+    public event Action? OnLiveSignalsChanged;
+
+    /// <summary>In-memory captured packets, newest first. Rebuilt lazily after each history change.</summary>
+    public IReadOnlyList<DragTransferPayload> LiveSignals
+    {
+        get
+        {
+            var cached = _liveSignals;
+            if (cached != null) return cached;
+
+            int version = Volatile.Read(ref _liveVersion);
+            var built = BuildLiveSignals();
+            // Don't cache a list built from a snapshot that a change has since outdated
+            if (version == Volatile.Read(ref _liveVersion))
+                _liveSignals = built;
+            return built;
+        }
+    }
+
+    private int _liveVersion;
+
+    private void HandleLiveHistoryChanged()
+    {
+        Interlocked.Increment(ref _liveVersion);
+        _liveSignals = null;
+        OnLiveSignalsChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// The timings a packet's .sub export writes (repeats included), as one alternating [OFF, ON, ...] list that ends
+    /// on a gap so the last pulse is closed and not cut off when the library re-synthesizes it.
+    /// </summary>
+    private static int[] BuildLiveSubTimings(DecodedPacket pkt)
+    {
+        var (timings, repeats) = CaptureExportHelper.GetSubExportTimings(pkt);
+        var alt = new List<int>(timings.Count * Math.Max(1, repeats) + 1);
+        for (int r = 0; r < Math.Max(1, repeats); r++)
+        {
+            for (int i = 0; i < timings.Count; i++)
+            {
+                int dur = timings[i];
+                if (dur <= 0) continue;
+                bool on = i % 2 == 1;
+                bool expectingOn = alt.Count % 2 == 1;
+                if (on == expectingOn) alt.Add(dur);
+                else if (alt.Count == 0) { alt.Add(0); alt.Add(dur); }
+                else alt[^1] += dur; // same polarity twice in a row: merge
+            }
+        }
+        if (alt.Count % 2 == 0 && alt.Count > 0)
+            alt.Add(12000); // closing gap after the final ON pulse
+        return alt.ToArray();
+    }
+
+    private List<DragTransferPayload> BuildLiveSignals()
+    {
+        var list = new List<DragTransferPayload>();
+        foreach (var pkt in _packetHistory.GetSnapshot())
+        {
+            bool hasRaw = pkt.HasRawCapture;
+            bool hasTimings = pkt.ReplayTimingsUs.Length > 0;
+            if (!hasRaw && !hasTimings) continue;
+
+            // A packet is listed once per format it can be exported as, like the saved .sub and .cs8 files
+            foreach (var (format, isRaw) in new[] { ("cs8", true), ("sub", false) })
+            {
+                if (isRaw ? !hasRaw : !hasTimings) continue;
+                list.Add(new DragTransferPayload
+                {
+                    ItemType = DragItemType.LibrarySignal,
+                    Title = $"{pkt.ProtocolName} · {pkt.Hex}",
+                    FileFormat = format,
+                    LivePacketId = pkt.Id,
+                    LiveHasCs8 = isRaw,
+                    LiveHasSub = !isRaw,
+                    FrequencyMHz = pkt.CaptureCenterFrequencyMHz,
+                    ProtocolName = pkt.ProtocolName,
+                    TimingsUs = isRaw ? pkt.ReplayTimingsUs : BuildLiveSubTimings(pkt),
+                    IsFsk = pkt.IsFrequencyModulated,
+                    FskDeviationKHz = pkt.MeasuredFskDeviationKHz > 0 ? pkt.MeasuredFskDeviationKHz : 30.0,
+                    CreatedAt = pkt.Timestamp
+                });
+            }
+        }
+        return list;
+    }
 
     /// <summary>
     /// Populates AvailableSignals with built-in/custom protocol presets and all saved .sub / .cs8 captures from Captures/.
@@ -789,7 +882,8 @@ public class PacketAnalyzerService
         }
 
         var currentSigId = ActiveDissectorSignalId ?? ActiveSlicerASignalId;
-        var currentSig = AvailableSignals.FirstOrDefault(s => s.GetSignalId() == currentSigId);
+        var currentSig = AvailableSignals.FirstOrDefault(s => s.GetSignalId() == currentSigId)
+                         ?? LiveSignals.FirstOrDefault(s => s.GetSignalId() == currentSigId);
         if (currentSig != null)
         {
             if (!ShowSlicerA)
@@ -1714,6 +1808,28 @@ public class PacketAnalyzerService
         CaptureWindowInfo? window,
         double? rawWindowMs = null)
     {
+        // Channel/filter/trigger settings belong to one capture: start from defaults so a previous capture's
+        // offset or filter (e.g. from a cs8's saved tuning) never carries into a .sub or synthesized signal.
+        CaptureDsoSettings.Defaults().ApplyTo(settings, includeDecimation: false);
+
+        var livePacket = sig.LivePacketId.HasValue ? _packetHistory.GetPacketById(sig.LivePacketId.Value) : null;
+        if (livePacket is { HasRawCapture: true } && sig.FileFormat == "cs8")
+        {
+            byte[] rawBytes = livePacket.RawIqWindowBytes;
+            double sampleRate = livePacket.CaptureSampleRateMHz > 0 ? livePacket.CaptureSampleRateMHz : 8.0;
+            settings.CenterFrequencyMHz = livePacket.CaptureCenterFrequencyMHz > 0 ? livePacket.CaptureCenterFrequencyMHz : 433.92;
+            settings.SampleRateMHz = sampleRate;
+            settings.DecimationFactor = sampleRate <= 1.0 ? 1 : 16;
+            settings.RemoveDcOffset = true;
+            settings.PrefilteredBandwidthKHz = null;
+            livePacket.CaptureTuning?.ApplyTo(settings); // the offset, filter and trigger it was captured with
+
+            string label = $"Live: {livePacket.ProtocolName} ({livePacket.Hex})";
+            var frame = await Task.Run(() => processor.ProcessFrame(rawBytes, settings, label));
+            var pkt = EnsurePacketForFrame(frame, livePacket.ProtocolName, livePacket.ReplayTimingsUs);
+            return (frame, rawBytes, pkt);
+        }
+
         if (!string.IsNullOrWhiteSpace(sig.FilePath) && File.Exists(sig.FilePath))
         {
             string ext = Path.GetExtension(sig.FilePath).ToLowerInvariant();

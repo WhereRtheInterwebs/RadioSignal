@@ -410,6 +410,7 @@ namespace RadioSignal.Dsp
 
                         if (settings.CaptureDecodedPacketRawWindow)
                         {
+                            pkt.CaptureTuning = RadioSignal.Capture.CaptureDsoSettings.FromSettings(settings);
                             pkt.RawIqWindowBytes = ExtractPacketRawWindow(validRawBytes, pkt, inputRateHz);
                         }
                     }

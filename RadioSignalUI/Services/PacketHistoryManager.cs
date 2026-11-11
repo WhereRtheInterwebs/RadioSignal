@@ -65,6 +65,7 @@ public class PacketHistoryManager
                             existing.CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz;
                             existing.CaptureSampleRateMHz = pkt.CaptureSampleRateMHz;
                             existing.CaptureSnrDb = pkt.CaptureSnrDb;
+                            existing.CaptureTuning = pkt.CaptureTuning;
                         }
                     }
 
@@ -98,6 +99,7 @@ public class PacketHistoryManager
                         CaptureCenterFrequencyMHz = pkt.CaptureCenterFrequencyMHz,
                         CaptureSampleRateMHz = pkt.CaptureSampleRateMHz,
                         CaptureSnrDb = pkt.CaptureSnrDb,
+                        CaptureTuning = pkt.CaptureTuning,
                         BurstStartTimeMs = pkt.BurstStartTimeMs,
                         BurstEndTimeMs = pkt.BurstEndTimeMs,
                         IsCs8Saved = pkt.IsCs8Saved,
@@ -141,15 +143,13 @@ public class PacketHistoryManager
 
     public void Remove(DecodedPacket pkt)
     {
-        bool removed;
         lock (_sync)
         {
-            removed = Packets.Remove(pkt);
+            Packets.Remove(pkt);
         }
-        if (removed)
-        {
-            OnHistoryChanged?.Invoke();
-        }
+        // Always notify: the Packet Decoder component removes from this same list before calling here,
+        // so Remove can find nothing left to remove even though the list just changed.
+        OnHistoryChanged?.Invoke();
     }
 
     public void Clear()

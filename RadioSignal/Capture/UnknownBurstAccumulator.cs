@@ -244,6 +244,7 @@ namespace RadioSignal.Capture
                 if (settings.CaptureDecodedPacketRawWindow)
                 {
                     packet.RawIqWindowBytes = stitchedBytes;
+                    packet.CaptureTuning = CaptureDsoSettings.FromSettings(settings);
                 }
                 packet.CaptureCenterFrequencyMHz = settings.CenterFrequencyMHz;
                 packet.CaptureSampleRateMHz = settings.SampleRateMHz;
@@ -316,6 +317,7 @@ namespace RadioSignal.Capture
                 CaptureCenterFrequencyMHz = settings.CenterFrequencyMHz,
                 CaptureSampleRateMHz = settings.SampleRateMHz,
                 CaptureSnrDb = stitchedFrame.Slicer.SnrDb,
+                CaptureTuning = settings.CaptureDecodedPacketRawWindow ? CaptureDsoSettings.FromSettings(settings) : null,
                 IsFrequencyModulated = stitchedFrame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk,
                 MeasuredFskDeviationKHz = stitchedFrame.Slicer.FskDeviationKHz,
                 BurstStartTimeMs = Math.Round(burstStartMs, 2),

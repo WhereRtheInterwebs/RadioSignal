@@ -191,8 +191,17 @@ public class DragTransferPayload
     public DateTime? CreatedAt { get; set; }
     public string? DisplayCreatedAt => CreatedAt.HasValue && CreatedAt.Value != default ? CreatedAt.Value.ToString("yyyy-MM-dd HH:mm:ss") : null;
 
+    /// <summary>Set for a Live entry: the in-memory Oscilloscope packet (PacketHistoryManager) this signal mirrors.</summary>
+    public Guid? LivePacketId { get; set; }
+    /// <summary>Live entry has replayable timings (exportable as .sub).</summary>
+    public bool LiveHasSub { get; set; }
+    /// <summary>Live entry still holds its raw I/Q window (savable as .cs8).</summary>
+    public bool LiveHasCs8 { get; set; }
+
     public string GetSignalId()
     {
+        if (LivePacketId.HasValue)
+            return $"live:{LivePacketId.Value:N}:{FileFormat}"; // one packet is listed once as .sub and once as .cs8
         if (!string.IsNullOrWhiteSpace(FilePath))
         {
             try { return Path.GetFullPath(FilePath).ToLowerInvariant(); }

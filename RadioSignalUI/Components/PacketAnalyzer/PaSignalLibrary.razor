@@ -19,7 +19,7 @@
             <i class="bi bi-folder2-open text-info"></i>
             <span class="pa-library-title">Signal Library</span>
             <span class="badge bg-dark border border-secondary text-info">@FilteredSignals.Count</span>
-            @if (FilteredSignals.Any(s => !string.IsNullOrEmpty(s.FilePath)))
+            @if (FilteredSignals.Any(s => !string.IsNullOrEmpty(s.FilePath) || s.LivePacketId.HasValue))
             {
                 <button type="button"
                         class="pa-sig-btn pa-btn-bithunter"
@@ -64,6 +64,7 @@
     <!-- Main Category Tabs -->
     <div class="pa-category-tabs mb-2">
         <button type="button" class="pa-tab-btn @(_selectedTab == "all" ? "active" : "")" @onclick='() => SetMainTab("all")'>All</button>
+        <button type="button" class="pa-tab-btn @(_selectedTab == "live" ? "active" : "")" @onclick='() => SetMainTab("live")'>Live (@Analyzer.LiveSignals.Count)</button>
         <button type="button" class="pa-tab-btn @(_selectedTab == "captures" ? "active" : "")" @onclick='() => SetMainTab("captures")'>Files (.sub/.cs8)</button>
         <button type="button" class="pa-tab-btn @(_selectedTab == "protocols" ? "active" : "")" @onclick='() => SetMainTab("protocols")'>Protocols</button>
     </div>
@@ -75,6 +76,16 @@
             <button type="button" class="pa-subfilter-btn @(_fileSubFilter == "all" ? "active" : "")" @onclick='() => _fileSubFilter = "all"'>All Files</button>
             <button type="button" class="pa-subfilter-btn @(_fileSubFilter == "sub" ? "active" : "")" @onclick='() => _fileSubFilter = "sub"'>.sub (Flipper)</button>
             <button type="button" class="pa-subfilter-btn @(_fileSubFilter == "cs8" ? "active" : "")" @onclick='() => _fileSubFilter = "cs8"'>.cs8 (Raw IQ)</button>
+        </div>
+    }
+
+    <!-- Branching Sub-filter for Live (Oscilloscope in-memory captures) -->
+    @if (_selectedTab == "live")
+    {
+        <div class="pa-subfilter-tabs mb-2">
+            <button type="button" class="pa-subfilter-btn @(_liveSubFilter == "all" ? "active" : "")" @onclick='() => _liveSubFilter = "all"'>All Live</button>
+            <button type="button" class="pa-subfilter-btn @(_liveSubFilter == "sub" ? "active" : "")" @onclick='() => _liveSubFilter = "sub"'>.sub (Flipper)</button>
+            <button type="button" class="pa-subfilter-btn @(_liveSubFilter == "cs8" ? "active" : "")" @onclick='() => _liveSubFilter = "cs8"'>.cs8 (Raw IQ)</button>
         </div>
     }
 
@@ -122,6 +133,10 @@
                         <span class="pa-sig-badge @(sig.IsFsk ? "pa-badge-fsk" : "pa-badge-ook")">
                             @(sig.IsFsk ? "2-FSK" : "OOK")
                         </span>
+                        @if (sig.LivePacketId.HasValue)
+                        {
+                            <span class="pa-sig-badge pa-badge-live" title="In-memory capture from the Oscilloscope">LIVE</span>
+                        }
 
                         @if (sig.FrequencyMHz.HasValue && sig.FrequencyMHz.Value > 0)
                         {
@@ -253,9 +268,12 @@
     private ElementReference _renameInput;
     private bool _focusRenameInput;
 
+    private string _liveSubFilter = "all";
+
     protected override void OnInitialized()
     {
         Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
+        Analyzer.OnLiveSignalsChanged += HandleAnalyzerStateChanged;
     }
 
     private void HandleAnalyzerStateChanged() => InvokeAsync(StateHasChanged);
@@ -266,10 +284,16 @@
         .Distinct()
         .OrderBy(p => p);
 
-    private List<DragTransferPayload> FilteredSignals => Analyzer.AvailableSignals
+    private List<DragTransferPayload> FilteredSignals => SourceSignals
         .Where(s =>
         {
-            if (_selectedTab == "captures")
+            if (_selectedTab == "live")
+            {
+                if (!s.LivePacketId.HasValue) return false;
+                if (_liveSubFilter == "sub" && !s.LiveHasSub) return false;
+                if (_liveSubFilter == "cs8" && !s.LiveHasCs8) return false;
+            }
+            else if (_selectedTab == "captures")
             {
                 if (string.IsNullOrEmpty(s.FilePath)) return false;
                 if (_fileSubFilter == "sub" && s.FileFormat != "sub") return false;
@@ -290,6 +314,14 @@
                    (s.PayloadCode.HasValue && s.PayloadCode.Value.ToString("X").Contains(q, StringComparison.OrdinalIgnoreCase));
         })
         .ToList();
+
+    // Live (Oscilloscope) captures first, then saved files and protocol presets. Protocols/Files tabs exclude live entries.
+    private IEnumerable<DragTransferPayload> SourceSignals => _selectedTab switch
+    {
+        "all" => Analyzer.LiveSignals.Concat(Analyzer.AvailableSignals),
+        "live" => Analyzer.LiveSignals,
+        _ => Analyzer.AvailableSignals
+    };
 
     private string GetSignalTooltip(DragTransferPayload sig)
     {
@@ -427,7 +459,7 @@
         try
         {
             var files = FilteredSignals
-                .Where(s => !string.IsNullOrEmpty(s.FilePath))
+                .Where(s => !string.IsNullOrEmpty(s.FilePath) || s.LivePacketId.HasValue)
                 .OrderBy(s => s.CreatedAt ?? DateTime.MaxValue)
                 .ThenBy(s => s.SourceFileName ?? s.Title, StringComparer.OrdinalIgnoreCase)
                 .ToList();
@@ -612,5 +644,6 @@
     public void Dispose()
     {
         Analyzer.OnStateChanged -= HandleAnalyzerStateChanged;
+        Analyzer.OnLiveSignalsChanged -= HandleAnalyzerStateChanged;
     }
 }

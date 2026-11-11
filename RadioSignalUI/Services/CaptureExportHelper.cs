@@ -180,6 +180,17 @@ public static class CaptureExportHelper
         return (subPath, isFsk, pulsesToExport.Length, totalDurationMs);
     }
 
+    /// <summary>The alternating timings and repeat count a packet's .sub export writes.</summary>
+    public static (IReadOnlyList<int> Timings, int Repeats) GetSubExportTimings(DecodedPacket pkt)
+    {
+        if (pkt.ProtocolName == "AcuRite 606TX")
+        {
+            // AcuRite 606TX weather sensor: embed the initial AGC wakeup pulse and 5 packet repeats
+            return (Timings.GenerateAcurite606RawTimings(pkt.RawValue, repeats: 5, includeWakeup: true).ToArray(), 1); // repeats are already embedded
+        }
+        return (pkt.ReplayTimingsUs, 5);
+    }
+
     public static string ExportDecodedPacketSub(
         DecodedPacket pkt,
         double centerFrequencyMHz,
@@ -192,15 +203,7 @@ public static class CaptureExportHelper
             ? $"{pkt.ProtocolName.Replace(' ', '_')}_{pkt.Hex}"
             : captureFileName;
 
-        IReadOnlyList<int> timingsToExport = pkt.ReplayTimingsUs;
-        int repeats = 5;
-
-        if (pkt.ProtocolName == "AcuRite 606TX")
-        {
-            // AcuRite 606TX weather sensor: embed the initial AGC wakeup pulse and 5 packet repeats
-            timingsToExport = Timings.GenerateAcurite606RawTimings(pkt.RawValue, repeats: 5, includeWakeup: true).ToArray();
-            repeats = 1; // repeats are already embedded
-        }
+        var (timingsToExport, repeats) = GetSubExportTimings(pkt);
 
         string result = CaptureManager.ExportFlipperSubFileFromAlternating(
             timingsToExport,
@@ -233,7 +236,8 @@ public static class CaptureExportHelper
             pkt.RawIqWindowBytes,
             pkt.CaptureCenterFrequencyMHz,
             pkt.CaptureSampleRateMHz,
-            UniqueCaptureName(name, ".cs8"));
+            UniqueCaptureName(name, ".cs8"),
+            tuning: pkt.CaptureTuning);
 
         if (!string.IsNullOrEmpty(result))
         {
