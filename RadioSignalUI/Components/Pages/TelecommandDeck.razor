@@ -11,6 +11,7 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
+<PageFavicon Href="favicons/controller.svg" />
 <PageTitle>@GetPageTitle() - RadioSignal</PageTitle>
 
 <div class="tc-deck-workbench @(_isEmbedMode ? "tc-deck-embed" : "") @(!_showTopBar ? "tc-deck-no-topbar" : "")" @ref="_deckRef">
