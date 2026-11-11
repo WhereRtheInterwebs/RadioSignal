@@ -575,7 +575,9 @@
             const table = matrixScroll.querySelector('.pa-bh-table') || matrixScroll.firstElementChild;
             const contentH = table ? (table.scrollHeight || table.offsetHeight) : matrixScroll.scrollHeight;
 
-            if (isDockRight || (bottomDissector && bottomDissector.classList.contains('pa-pane-collapsed'))) {
+            // Grow-to-viewport mode applies when nothing sits below Bit Hunter: dissector docked right,
+            // dissector hidden entirely, or the bottom dissector collapsed to its bar.
+            if (isDockRight || !bottomDissector || bottomDissector.classList.contains('pa-pane-collapsed')) {
                 const isMainScrolled = mainCol && mainCol.scrollTop > 10;
                 if (!isMainScrolled && availableSpace >= 120 && contentH > availableSpace) {
                     // Snapped mode: Table exceeds viewport space, bottom edge snaps cleanly inside viewport without triggering scrollbar
@@ -596,7 +598,7 @@
                     matrixScroll.style.overflowY = 'visible';
                     bitHunterCard.classList.remove('pa-bithunter-snapped');
                 }
-            } else if (!isDockRight && bottomDissector && !bottomDissector.classList.contains('pa-pane-collapsed')) {
+            } else {
                 const currentVar = workspaceEl.style.getPropertyValue('--pa-bithunter-height');
                 const parsedVar = currentVar ? parseInt(currentVar, 10) : 240;
                 // Never stretch larger than the content
