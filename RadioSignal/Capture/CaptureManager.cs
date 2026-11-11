@@ -293,7 +293,7 @@ namespace RadioSignal.Capture
                     File.Move(oldMeta, newMeta);
                     try
                     {
-                        var meta = JsonSerializer.Deserialize<CaptureMetadata>(File.ReadAllText(newMeta));
+                        var meta = JsonSerializer.Deserialize(File.ReadAllText(newMeta), CaptureJsonContext.Default.CaptureMetadata);
                         if (meta != null)
                         {
                             meta.FileName = trimmed;
@@ -301,7 +301,7 @@ namespace RadioSignal.Capture
                             {
                                 meta.GeneratorOptions.CustomFileName = Path.GetFileNameWithoutExtension(trimmed);
                             }
-                            File.WriteAllText(newMeta, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+                            File.WriteAllText(newMeta, JsonSerializer.Serialize(meta, CaptureJsonContext.Default.CaptureMetadata));
                         }
                     }
                     catch { }
@@ -331,7 +331,7 @@ namespace RadioSignal.Capture
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<CaptureMetadata>(File.ReadAllText(metaPath));
+                    return JsonSerializer.Deserialize(File.ReadAllText(metaPath), CaptureJsonContext.Default.CaptureMetadata);
                 }
                 catch { }
             }
@@ -476,7 +476,7 @@ namespace RadioSignal.Capture
                 Source = meta?.Source
             };
 
-            File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, CaptureJsonContext.Default.CaptureMetadata));
             return newPath;
         }
 
@@ -569,7 +569,7 @@ namespace RadioSignal.Capture
                 Source = meta?.Source
             };
 
-            File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, CaptureJsonContext.Default.CaptureMetadata));
             return newPath;
         }
 
@@ -734,7 +734,7 @@ namespace RadioSignal.Capture
                 Source = source
             };
 
-            File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, CaptureJsonContext.Default.CaptureMetadata));
             return cs8Path;
         }
 
@@ -1245,7 +1245,7 @@ namespace RadioSignal.Capture
                 GeneratorOptions = generatorOptions
             };
 
-            File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, CaptureJsonContext.Default.CaptureMetadata));
             return metaPath;
         }
 

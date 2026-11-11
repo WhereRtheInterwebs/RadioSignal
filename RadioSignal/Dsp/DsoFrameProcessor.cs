@@ -158,7 +158,7 @@ namespace RadioSignal.Dsp
         public int DecimatedSampleCount { get; init; }
         public double CaptureDurationMs { get; init; }
         public double ProcessingTimeMs { get; init; }
-        public ChartData[] WidebandSpectrum { get; init; } = Array.Empty<ChartData>();
+        public ChartData[] WidebandSpectrum { get; internal set; } = Array.Empty<ChartData>();
         public ChartData[] FilteredSpectrum { get; init; } = Array.Empty<ChartData>();
         public byte[] DecimatedIqBytes { get; init; } = Array.Empty<byte>();
         public SlicerResult Slicer { get; init; } = new();
@@ -243,19 +243,43 @@ namespace RadioSignal.Dsp
         {
             lock (_gate)
             {
-                return ProcessFrameCore(rawIqBytes, settings, sourceLabel, captureDecimatedIq, captureOffsetMs);
+                return ProcessFrameCore(rawIqBytes, ReadOnlySpan<ComplexF>.Empty, settings, sourceLabel, captureDecimatedIq, captureOffsetMs);
+            }
+        }
+
+        /// <summary>
+        /// Like <see cref="ProcessFrame(ReadOnlySpan{byte}, DsoSettings, string, bool, double)"/> for samples that are
+        /// already floating point (a channel filtered by a remote probe, sent at 16 bits), so they are processed at full
+        /// precision rather than squeezed back into 8 bits first. <paramref name="cs8Rendition"/> is the same samples as
+        /// interleaved signed 8-bit bytes, used only where bytes are kept (decoded packets' raw windows), as a filtered
+        /// recording keeps them. DC removal does not apply: the samples are taken as they are.
+        /// </summary>
+        public DsoFrameResult ProcessFrame(
+            ReadOnlySpan<ComplexF> samples,
+            ReadOnlySpan<byte> cs8Rendition,
+            DsoSettings settings,
+            string sourceLabel,
+            bool captureDecimatedIq = false,
+            double captureOffsetMs = 0.0)
+        {
+            if (cs8Rendition.Length < samples.Length * 2)
+                throw new ArgumentException("The 8-bit rendition must hold every sample.", nameof(cs8Rendition));
+            lock (_gate)
+            {
+                return ProcessFrameCore(cs8Rendition, samples, settings, sourceLabel, captureDecimatedIq, captureOffsetMs);
             }
         }
 
         private DsoFrameResult ProcessFrameCore(
             ReadOnlySpan<byte> rawIqBytes,
+            ReadOnlySpan<ComplexF> floatSamples,
             DsoSettings settings,
             string sourceLabel,
             bool captureDecimatedIq,
             double captureOffsetMs)
         {
             var sw = Stopwatch.StartNew();
-            int sampleCount = rawIqBytes.Length / 2;
+            int sampleCount = floatSamples.IsEmpty ? rawIqBytes.Length / 2 : floatSamples.Length;
             if (sampleCount == 0)
             {
                 return new DsoFrameResult { SourceLabel = sourceLabel, CaptureOffsetMs = Math.Round(captureOffsetMs, 2) };
@@ -270,8 +294,18 @@ namespace RadioSignal.Dsp
 
             try
             {
-                // 1. Convert raw HackRF sbyte I/Q to ComplexF and remove quiescent ADC DC offset (median)
-                int actualSamples = ComplexF.ConvertFromHackRfBytes(rawIqBytes, rawComplex.AsSpan(0, sampleCount), removeDc: settings.RemoveDcOffset);
+                // 1. Convert raw HackRF sbyte I/Q to ComplexF and remove quiescent ADC DC offset (median),
+                //    or take floating-point samples as they are
+                int actualSamples;
+                if (floatSamples.IsEmpty)
+                {
+                    actualSamples = ComplexF.ConvertFromHackRfBytes(rawIqBytes, rawComplex.AsSpan(0, sampleCount), removeDc: settings.RemoveDcOffset);
+                }
+                else
+                {
+                    floatSamples.CopyTo(rawComplex);
+                    actualSamples = sampleCount;
+                }
                 var rawSpan = rawComplex.AsSpan(0, actualSamples);
 
                 // 2. Compute Wideband FFT Spectrum across the capture buffer

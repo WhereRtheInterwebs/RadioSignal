@@ -46,6 +46,11 @@ namespace RadioSignal.Capture
 
         public TimeSpan Elapsed => _stopwatch.Elapsed;
         public long BytesRecorded => Interlocked.Read(ref _bytesRecorded);
+
+        /// <summary>Bytes dropped because the disk fell behind (the write queue was full): gaps in the file.</summary>
+        public long BytesDropped => Interlocked.Read(ref _bytesDropped);
+
+        private long _bytesDropped;
         public long SamplesRecorded => BytesRecorded / 2;
 
         public double DataRateMBps
@@ -81,6 +86,7 @@ namespace RadioSignal.Capture
             _sampleRateMHz = sampleRateMHz;
             _description = description ?? $"{centerFrequencyMHz:F3} MHz @ {sampleRateMHz:F2} MSPS ({mode})";
             _bytesRecorded = 0;
+            _bytesDropped = 0;
 
             // 128KB OS write buffer with async I/O and FileShare.ReadWrite for live DVR timeshift seeking
             _fileStream = new FileStream(
@@ -132,6 +138,7 @@ namespace RadioSignal.Capture
                 {
                     // If buffer is saturated, drop block to protect real-time RF loop
                     ArrayPool<byte>.Shared.Return(rented);
+                    Interlocked.Add(ref _bytesDropped, chunk.Length);
                 }
             }
         }
@@ -215,9 +222,10 @@ namespace RadioSignal.Capture
                 Tuning = _tuning
             };
 
+            // Source-generated: the same JSON as reflection gives, and it also works in the trimmed Android app
             await File.WriteAllTextAsync(
                 metaPath,
-                JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true })).ConfigureAwait(false);
+                JsonSerializer.Serialize(meta, CaptureJsonContext.Default.CaptureMetadata)).ConfigureAwait(false);
 
             return meta;
         }

@@ -5,8 +5,8 @@
     permission flow (HackRfDevice.OpenFromFileDescriptor), measures RX throughput with and without live
     channelizing, and benchmarks the DSP kernels on the phone's CPU.
 
-    It compiles the hardware and FIR sources from RadioSignal directly instead of referencing that project, which is
-    an x64-only Windows exe. Not part of RadioSignal.sln, so desktop builds don't need the Android workload.
+    It references the RadioSignal library, the same one the desktop uses. Not part of RadioSignal.sln, so desktop
+    builds don't need the Android workload.
 
     Native libraries: run native/android/build-android.ps1 first (it writes native/android/out/arm64-v8a).
   -->
@@ -19,8 +19,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
-    <ApplicationId>com.radiosignal.probetest</ApplicationId>
-    <ApplicationTitle>RadioSignal Probe Test</ApplicationTitle>
+    <ApplicationId>com.radiosignal.probe</ApplicationId>
+    <ApplicationTitle>Radio Signal Probe</ApplicationTitle>
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
     <!-- The native libraries are built for arm64 only (every current phone, including the Pixel 9) -->
@@ -33,7 +33,7 @@
       compare against Mono.
     -->
     <UseMonoRuntime Condition="'$(UseMonoRuntime)' == ''">false</UseMonoRuntime>
-    <RootNamespace>RadioSignalProbeTest</RootNamespace>
+    <RootNamespace>RadioSignalProbe</RootNamespace>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -41,11 +41,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="..\RadioSignal\Hardware\*.cs" Link="Shared\Hardware\%(Filename)%(Extension)" />
-    <Compile Include="..\RadioSignal\Dsp\ComplexF.cs" Link="Shared\Dsp\ComplexF.cs" />
-    <Compile Include="..\RadioSignal\Dsp\SimdKernels.cs" Link="Shared\Dsp\SimdKernels.cs" />
-    <Compile Include="..\RadioSignal\Dsp\DecimatingFirFilter.cs" Link="Shared\Dsp\DecimatingFirFilter.cs" />
-    <Compile Include="..\RadioSignal\Dsp\StreamingChannelizer.cs" Link="Shared\Dsp\StreamingChannelizer.cs" />
+    <!-- The same library the desktop uses: hardware binding, DSP, the probe server and its wire protocol -->
+    <ProjectReference Include="..\RadioSignal\RadioSignal.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -53,9 +50,12 @@
     <AndroidNativeLibrary Include="$(NativeLibDir)libusb1.0.so" Abi="arm64-v8a" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Xamarin.GooglePlayServices.Code.Scanner" Version="116.1.0.17" />
+  </ItemGroup>
+
   <Target Name="CheckNativeLibs" BeforeTargets="Build">
-    <Error Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')"
-           Text="Android HackRF libraries not found in $(NativeLibDir). Run native\android\build-android.ps1 first." />
+    <Error Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')" Text="Android HackRF libraries not found in $(NativeLibDir). Run native\android\build-android.ps1 first." />
   </Target>
 
 </Project>

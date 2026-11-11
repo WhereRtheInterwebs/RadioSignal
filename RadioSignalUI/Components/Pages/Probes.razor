@@ -1,0 +1,267 @@
+@page "/probes"
+@using RadioSignal
+@using RadioSignal.Remote
+@using RadioSignalUI.Services
+@inject ProbeDeviceRegistry Registry
+@inject ProbeLinks Links
+@inject RadioPipeline Radio
+@inject NavigationManager Navigation
+@inject ProbeLanHttps Lan
+@implements IDisposable
+
+<PageTitle>Probes — RadioSignal</PageTitle>
+
+<div class="pr-workbench">
+    <header class="pr-topbar">
+        <div class="pr-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i>
+                <span>Tools</span>
+            </a>
+            <span class="pr-brand-icon"><i class="bi bi-phone"></i></span>
+            <h4>Probes</h4>
+        </div>
+        <div class="pr-topbar-stats" title="This desktop's id, which phones check when they pair">
+            @Registry.ServerName · @Registry.Devices.Count paired
+        </div>
+    </header>
+
+    <div class="pr-columns">
+        <section class="pr-card">
+            <h5><i class="bi bi-qr-code"></i> Pair a phone</h5>
+            @if (Registry.ActiveCode is { } active)
+            {
+                <div class="pr-invite">
+                    <img class="pr-qr" src="@QrFor(active)" alt="Pairing QR code" />
+                    <div class="pr-invite-text">
+                        <p>In the probe app, tap <strong>Scan QR to pair</strong> and point the phone at this code.</p>
+                        <p class="pr-or">Or enter by hand:</p>
+                        <dl>
+                            <dt>Address</dt>
+                            <dd class="pr-mono">@active.Address</dd>
+                            <dt>Code</dt>
+                            <dd class="pr-code">@active.Code[..3] @active.Code[3..]</dd>
+                            @if (Lan.KeyPin is { } pin)
+                            {
+                                <dt>Key</dt>
+                                <dd class="pr-mono" title="SHA-256 of this desktop's certificate key (in the QR code; typing the code by hand doesn't carry it)">@pin[..12]…</dd>
+                            }
+                        </dl>
+                        <p class="pr-expiry">Works once, for @Remaining(active). Five wrong tries end it.</p>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelPairing">Cancel</button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <p class="pr-help">
+                    The phone will reach this desktop at the address below, for pairing and for the probe link.
+                    Use the address you open this page with from the phone's network: the public hostname when the
+                    phone is away from home, or the LAN address.
+                </p>
+                <label class="pr-label" for="pr-address">Desktop address</label>
+                <div class="pr-row">
+                    <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" placeholder="https://radio.example.com" />
+                    <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
+                </div>
+                @if (Lan.Enabled)
+                {
+                    <div class="pr-suggest">
+                        <span>On the LAN:</span>
+                        @foreach (string suggestion in Lan.SuggestedAddresses())
+                        {
+                            <button type="button" class="pr-chip" @onclick="() => _address = suggestion">@suggestion</button>
+                        }
+                    </div>
+                    <p class="pr-help pr-note">
+                        Whichever address you pick, the QR code also carries this desktop's own certificate key, so the
+                        phone can reach it directly on the LAN as well as through a proxy with a public certificate.
+                    </p>
+                }
+                else
+                {
+                    <p class="pr-help pr-note">
+                        For phones on the LAN over HTTPS, set <code>Probe:LanHttpsUrl</code> (e.g. <code>https://*:7443</code>):
+                        the desktop then serves its own certificate there, and the QR code pins its key.
+                    </p>
+                }
+                @if (_addressError != null)
+                {
+                    <p class="pr-error">@_addressError</p>
+                }
+                @if (_justPaired != null)
+                {
+                    <p class="pr-success"><i class="bi bi-check-circle"></i> Paired @_justPaired.</p>
+                }
+            }
+        </section>
+
+        <section class="pr-card">
+            <h5><i class="bi bi-phone-vibrate"></i> Paired phones</h5>
+            @if (Registry.Devices.Count == 0)
+            {
+                <p class="pr-help">No phones yet. Pair one to use its HackRF as this desktop's radio.</p>
+            }
+            else
+            {
+                <table class="pr-table">
+                    <thead>
+                        <tr><th>Phone</th><th>Status</th><th>Paired</th><th>Last connected</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var device in Registry.Devices.OrderBy(d => d.Name))
+                        {
+                            bool connected = Links.IsConnected(device.DeviceId);
+                            <tr>
+                                <td>@device.Name</td>
+                                <td>
+                                    @if (connected)
+                                    {
+                                        <span class="pr-status pr-online">@(Radio.IsProbeConnected ? "Connected" : "Connected, not in use")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="pr-status">Offline</span>
+                                    }
+                                </td>
+                                <td>@When(device.PairedAt)</td>
+                                <td>@(device.LastSeen is { } seen ? When(seen) : "never")</td>
+                                <td class="pr-actions">
+                                    @if (_confirmRevoke == device.DeviceId)
+                                    {
+                                        <button type="button" class="btn btn-sm btn-danger py-0" @onclick="() => Revoke(device.DeviceId)">Revoke @device.Name</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => _confirmRevoke = null">Keep</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Stop accepting this phone. It can pair again later."
+                                                @onclick="() => _confirmRevoke = device.DeviceId">Revoke</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <p class="pr-help">
+                    Revoking closes the phone's link at once, and the phone stops redialing until it pairs again.
+                </p>
+            }
+        </section>
+    </div>
+</div>
+
+@code {
+    private string _address = "";
+    private string? _addressError;
+    private string? _qrCode;          // the code _qrDataUri encodes
+    private string? _qrDataUri;
+    private string? _confirmRevoke;
+    private string? _justPaired;
+    private HashSet<string> _devicesBefore = new();
+    private Timer? _tick;
+
+    protected override void OnInitialized()
+    {
+        // What the browser used to reach this page: from the phone's network, usually the right address too
+        _address = Navigation.BaseUri.TrimEnd('/');
+        Registry.Changed += OnChanged;
+        Links.Changed += OnChanged;
+        Radio.HardwareConnected += OnRadioChanged;
+        Radio.HardwareDisconnected += OnRadioChanged;
+        _tick = new Timer(_ => { if (Registry.ActiveCode != null) InvokeAsync(StateHasChanged); }, null, 1000, 1000);
+    }
+
+    private bool AddressIsValid
+    {
+        get
+        {
+            try
+            {
+                ProbeAddress.BaseUri(_address);
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private void StartPairing()
+    {
+        string address;
+        try
+        {
+            address = ProbeAddress.BaseUri(_address).ToString().TrimEnd('/');
+        }
+        catch (FormatException ex)
+        {
+            _addressError = ex.Message;
+            return;
+        }
+        _addressError = null;
+        _justPaired = null;
+        Registry.StartPairing(address);
+    }
+
+    /// <summary>The QR image for the code on show (the registry holds it, so a reload or a second tab shows the same).</summary>
+    private string QrFor(ProbePairingCode active)
+    {
+        if (_qrCode != active.Code)
+        {
+            var invite = new ProbeInvite(active.Address, active.Code, Registry.ServerId, Registry.ServerName, Lan.KeyPin);
+            using var generator = new QRCoder.QRCodeGenerator();
+            using var data = generator.CreateQrCode(invite.ToUri(), QRCoder.QRCodeGenerator.ECCLevel.M);
+            byte[] png = new QRCoder.PngByteQRCode(data).GetGraphic(8);
+            _qrDataUri = "data:image/png;base64," + Convert.ToBase64String(png);
+            _qrCode = active.Code;
+            _devicesBefore = Registry.Devices.Select(d => d.DeviceId + d.TokenHash).ToHashSet();
+        }
+        return _qrDataUri!;
+    }
+
+    private void CancelPairing() => Registry.CancelPairing();
+
+    private void Revoke(string deviceId)
+    {
+        Registry.Revoke(deviceId);
+        _confirmRevoke = null;
+    }
+
+    private void OnChanged()
+    {
+        // A phone that just used the code: say so where the code was
+        var paired = Registry.Devices.FirstOrDefault(d => !_devicesBefore.Contains(d.DeviceId + d.TokenHash));
+        if (paired != null && Registry.ActiveCode == null && _qrCode != null)
+        {
+            _justPaired = paired.Name;
+            _qrCode = null;
+        }
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnRadioChanged(string _) => InvokeAsync(StateHasChanged);
+
+    private static string Remaining(ProbePairingCode code)
+    {
+        var left = code.ExpiresAt - DateTimeOffset.UtcNow;
+        if (left < TimeSpan.Zero)
+            left = TimeSpan.Zero;
+        return $"{(int)left.TotalMinutes}:{left.Seconds:00}";
+    }
+
+    private static string When(DateTimeOffset at)
+    {
+        var local = at.ToLocalTime();
+        return local.Date == DateTime.Today ? local.ToString("HH:mm") : local.ToString("yyyy-MM-dd HH:mm");
+    }
+
+    public void Dispose()
+    {
+        _tick?.Dispose();
+        Registry.Changed -= OnChanged;
+        Links.Changed -= OnChanged;
+        Radio.HardwareConnected -= OnRadioChanged;
+        Radio.HardwareDisconnected -= OnRadioChanged;
+    }
+}

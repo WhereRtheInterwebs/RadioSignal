@@ -1,0 +1,362 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+
+namespace RadioSignal.Remote
+{
+    /// <summary>
+    /// Wire format between a remote probe (<see cref="ProbeSession"/>, on the phone with the HackRF) and the desktop
+    /// (<see cref="RemoteProbeRadio"/>). One connection carries everything:
+    /// <code>
+    ///   frame   = u32 bodyLength (little-endian), u8 type, body[bodyLength]
+    ///   string  = u16 byteLength, UTF-8 bytes
+    /// </code>
+    /// The connection is a WebSocket the phone opens to the desktop's HTTPS address (<see cref="ProbeUplink"/>, each
+    /// frame one binary message), or a TCP connection the desktop opens to the phone on the LAN
+    /// (<see cref="ProbeServer"/>, frames back to back). Who dialed doesn't change the roles: the desktop (client)
+    /// opens with <see cref="ProbeMessageType.ClientHello"/>; the probe answers with
+    /// <see cref="ProbeMessageType.ServerHello"/>. From then on the desktop sends <see cref="ProbeMessageType.Request"/>s
+    /// (each answered by a <see cref="ProbeMessageType.Response"/> with the same id), and while receiving the probe
+    /// sends <see cref="ProbeMessageType.Channel"/> blocks and <see cref="ProbeMessageType.Spectrum"/> frames.
+    /// <para>
+    /// Only the filtered channel crosses the network: the probe channelizes on the phone and sends the channel as
+    /// 16-bit I/Q: channel rate × 4 bytes (e.g. 8 MSPS / 16 = 500 kSPS ≈ 16 Mbit/s, 1/8 of the raw 128 Mbit/s) plus ~10
+    /// spectra a second of 512 bins (~4 KB each).
+    /// </para>
+    /// </summary>
+    public static class ProbeProtocol
+    {
+        public const uint Magic = 0x42505352; // "RSPB" little-endian
+        public const ushort Version = 1;
+
+        /// <summary>The probe's LAN listener port (<see cref="ProbeServer"/>).</summary>
+        public const int DefaultPort = 5317;
+
+        /// <summary>Path of the desktop's WebSocket endpoint that phones dial (<see cref="ProbeUplink"/>).</summary>
+        public const string StreamPath = "/probe/stream";
+
+        /// <summary>u32 bodyLength + u8 type.</summary>
+        internal const int HeaderBytes = 5;
+
+        /// <summary>Largest body accepted: guards against a corrupt or hostile length prefix.</summary>
+        internal const int MaxBodyBytes = 16 * 1024 * 1024;
+
+        internal static string ReadString(ref ReadOnlySpan<byte> span)
+        {
+            int length = BinaryPrimitives.ReadUInt16LittleEndian(span);
+            string s = Encoding.UTF8.GetString(span.Slice(2, length));
+            span = span.Slice(2 + length);
+            return s;
+        }
+
+        internal static void WriteString(BinaryWriter w, string s)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s ?? "");
+            if (bytes.Length > ushort.MaxValue)
+                Array.Resize(ref bytes, ushort.MaxValue);
+            w.Write((ushort)bytes.Length);
+            w.Write(bytes);
+        }
+    }
+
+    internal enum ProbeMessageType : byte
+    {
+        /// <summary>Client → server: u32 magic, u16 version.</summary>
+        ClientHello = 1,
+
+        /// <summary>
+        /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
+        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox. Readers ignore what they don't know.
+        /// </summary>
+        ServerHello = 2,
+
+        /// <summary>
+        /// Client → server: u32 id, u8 <see cref="ProbeOp"/>, f64 a, f64 b, i32 c, then optionally string text (for
+        /// ops that take one; older probes ignore it).
+        /// </summary>
+        Request = 3,
+
+        /// <summary>Server → client: u32 id, u8 <see cref="ProbeStatus"/>, string message.</summary>
+        Response = 4,
+
+        /// <summary>
+        /// Server → client: u8 <see cref="ProbeSampleFormat"/>, f64 channelCentreMHz, f64 channelRateMHz,
+        /// f64 channelBandwidthKHz, i32 decimation, i64 droppedTransfers (total), f32 ringFill, then the samples.
+        /// </summary>
+        Channel = 5,
+
+        /// <summary>Server → client: f64 centreMHz, f64 rateMHz, u16 bins, then bins × (f32 powerDb, f32 peakDb).</summary>
+        Spectrum = 6,
+
+        /// <summary>Server → client: the RX stream stopped on its own (radio error, unplugged): string reason.</summary>
+        RxEnded = 7,
+
+        /// <summary>
+        /// Server → client: the outbox recording stopped on the probe's side (storage cap reached, disk error):
+        /// string reason. What it recorded is kept and uploaded.
+        /// </summary>
+        RecordingEnded = 8,
+    }
+
+    internal enum ProbeOp : byte
+    {
+        SetCarrierMHz = 1,
+        SetSampleRateMHz = 2,
+        SetFilterBandwidthMHz = 3,
+        SetLnaDb = 4,
+        SetVgaDb = 5,
+        SetTxVgaDb = 6,
+        /// <summary>c = 0 off / 1 on.</summary>
+        SetAmp = 7,
+        /// <summary>a = offset Hz, b = bandwidth Hz, c = decimation.</summary>
+        SetChannel = 8,
+        /// <summary>c = enableAmp (0/1).</summary>
+        StartRx = 9,
+        StopRx = 10,
+        /// <summary>
+        /// Record the full-rate band on the probe, into its outbox (uploaded to the desktop later): text = the name
+        /// the desktop wants for the capture. Needs RX running. Response message: the recording's id.
+        /// </summary>
+        StartRecording = 11,
+        /// <summary>c = 0 keep (stage for upload) / 1 discard. Response message: "bytes;droppedBytes".</summary>
+        StopRecording = 12,
+        /// <summary>Response message: "bytes;droppedBytes;capBytes" of the recording in progress (empty when none).</summary>
+        RecordingStatus = 13,
+    }
+
+    internal enum ProbeStatus : byte
+    {
+        Ok = 0,
+        /// <summary>The radio cannot take the value (maps to <see cref="ArgumentOutOfRangeException"/>).</summary>
+        OutOfRange = 1,
+        /// <summary>The radio failed (maps to <see cref="IOException"/>: the client disconnects it).</summary>
+        Failed = 2,
+        Unsupported = 3,
+    }
+
+    /// <summary>Sample encoding of a <see cref="ProbeMessageType.Channel"/> block.</summary>
+    public enum ProbeSampleFormat : byte
+    {
+        /// <summary>Interleaved signed 8-bit I/Q, the HackRF / .cs8 format.</summary>
+        Cs8 = 1,
+
+        /// <summary>
+        /// Interleaved signed 16-bit little-endian I/Q, <see cref="ProbeSampleScale.Cs16Scale"/> counts per 8-bit step. What the probe sends: a
+        /// channel filtered out of a much wider band has its noise far below one 8-bit step (200 kHz of 8 MHz: ~16 dB
+        /// down), so rounding it to 8 bits would erase the noise floor and weak signals with it.
+        /// </summary>
+        Cs16 = 2,
+    }
+
+    public static class ProbeSampleScale
+    {
+        /// <summary>Cs16 counts per 8-bit (HackRF) step: the full 8-bit range fits with 7 bits below one step.</summary>
+        public const float Cs16Scale = 128f;
+    }
+
+    /// <summary>
+    /// Framed message I/O over a TCP socket or a WebSocket. Writes are serialized (the probe's response and data
+    /// threads share the connection); reads belong to one thread. Both transports carry the same frame bytes.
+    /// </summary>
+    internal sealed class ProbeConnection : IDisposable
+    {
+        private readonly IProbeFrameLink _link;
+        private readonly object _writeGate = new();
+        private readonly MemoryStream _scratch = new();
+        private readonly BinaryWriter _scratchWriter;
+        private volatile bool _disposed;
+        private long _bytesSent;
+
+        /// <summary>A connection over a connected TCP socket (the probe's LAN listener, or a desktop dialing it).</summary>
+        public ProbeConnection(Socket socket) : this(new SocketFrameLink(socket))
+        {
+        }
+
+        /// <summary>A connection over an open WebSocket (the phone dialing the desktop's HTTPS address).</summary>
+        public ProbeConnection(WebSocket webSocket, string remoteEndPoint) : this(new WebSocketFrameLink(webSocket, remoteEndPoint))
+        {
+        }
+
+        private ProbeConnection(IProbeFrameLink link)
+        {
+            _link = link;
+            _scratchWriter = new BinaryWriter(_scratch, Encoding.UTF8, leaveOpen: true);
+        }
+
+        public string RemoteEndPoint => _link.RemoteEndPoint;
+
+        /// <summary>Bytes sent so far, framing included (what the link carried).</summary>
+        public long BytesSent => Interlocked.Read(ref _bytesSent);
+
+        /// <summary>Sends one message: the body is written by <paramref name="writeBody"/>, then <paramref name="tail"/> appended as is.</summary>
+        public void Send(ProbeMessageType type, Action<BinaryWriter>? writeBody, ReadOnlySpan<byte> tail = default)
+        {
+            lock (_writeGate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _scratch.SetLength(0);
+                _scratchWriter.Write(0u); // body length, patched below
+                _scratchWriter.Write((byte)type);
+                writeBody?.Invoke(_scratchWriter);
+                _scratchWriter.Flush();
+                if (!tail.IsEmpty)
+                    _scratch.Write(tail);
+                int frameLength = (int)_scratch.Length;
+                byte[] frame = _scratch.GetBuffer();
+                BinaryPrimitives.WriteUInt32LittleEndian(frame, (uint)(frameLength - ProbeProtocol.HeaderBytes));
+                _link.Write(frame.AsMemory(0, frameLength));
+                Interlocked.Add(ref _bytesSent, frameLength);
+            }
+        }
+
+        /// <summary>
+        /// Reads the next message. Throws <see cref="EndOfStreamException"/> when the peer closed the connection, and
+        /// <see cref="InvalidDataException"/> for a malformed or oversized frame.
+        /// </summary>
+        public (ProbeMessageType Type, byte[] Body) Receive() => _link.Read();
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            _link.Dispose();
+            _scratchWriter.Dispose();
+        }
+    }
+
+    /// <summary>Moves whole frames (u32 bodyLength, u8 type, body) over one transport.</summary>
+    internal interface IProbeFrameLink : IDisposable
+    {
+        string RemoteEndPoint { get; }
+
+        void Write(ReadOnlyMemory<byte> frame);
+
+        (ProbeMessageType Type, byte[] Body) Read();
+    }
+
+    /// <summary>Frames back to back on a TCP stream.</summary>
+    internal sealed class SocketFrameLink : IProbeFrameLink
+    {
+        private readonly Socket _socket;
+        private readonly NetworkStream _stream;
+
+        public SocketFrameLink(Socket socket)
+        {
+            _socket = socket;
+            _socket.NoDelay = true;
+            _socket.SendBufferSize = 1 << 20;
+            _socket.ReceiveBufferSize = 1 << 20;
+            _stream = new NetworkStream(socket, ownsSocket: true);
+            RemoteEndPoint = socket.RemoteEndPoint?.ToString() ?? "?";
+        }
+
+        public string RemoteEndPoint { get; }
+
+        public void Write(ReadOnlyMemory<byte> frame) => _stream.Write(frame.Span);
+
+        public (ProbeMessageType Type, byte[] Body) Read()
+        {
+            Span<byte> header = stackalloc byte[ProbeProtocol.HeaderBytes];
+            _stream.ReadExactly(header);
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(header);
+            if (length > ProbeProtocol.MaxBodyBytes)
+                throw new InvalidDataException($"Probe message of {length} bytes exceeds the {ProbeProtocol.MaxBodyBytes}-byte limit.");
+            var body = new byte[length];
+            _stream.ReadExactly(body);
+            return ((ProbeMessageType)header[4], body);
+        }
+
+        public void Dispose()
+        {
+            try { _socket.Shutdown(SocketShutdown.Both); } catch { }
+            _stream.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// One frame per binary WebSocket message. Large frames go out in 64 KB fragments, so no proxy on the way
+    /// (Cloudflare, a reverse proxy) sees one huge WebSocket frame. The probe's threads are dedicated (no
+    /// synchronization context), so blocking on the async API is safe here.
+    /// </summary>
+    internal sealed class WebSocketFrameLink : IProbeFrameLink
+    {
+        private const int FragmentBytes = 64 * 1024;
+        private const int MaxFrameBytes = ProbeProtocol.HeaderBytes + ProbeProtocol.MaxBodyBytes;
+
+        private readonly WebSocket _socket;
+        private byte[] _receive = new byte[FragmentBytes];
+
+        public WebSocketFrameLink(WebSocket socket, string remoteEndPoint)
+        {
+            _socket = socket;
+            RemoteEndPoint = remoteEndPoint;
+        }
+
+        public string RemoteEndPoint { get; }
+
+        public void Write(ReadOnlyMemory<byte> frame)
+        {
+            try
+            {
+                for (int offset = 0; offset < frame.Length; offset += FragmentBytes)
+                {
+                    int count = Math.Min(FragmentBytes, frame.Length - offset);
+                    _socket.SendAsync(frame.Slice(offset, count), WebSocketMessageType.Binary, offset + count == frame.Length, CancellationToken.None)
+                        .AsTask().GetAwaiter().GetResult();
+                }
+            }
+            catch (WebSocketException ex)
+            {
+                throw new IOException($"The probe link is down: {ex.Message}", ex);
+            }
+        }
+
+        public (ProbeMessageType Type, byte[] Body) Read()
+        {
+            int total = 0;
+            try
+            {
+                while (true)
+                {
+                    if (total == _receive.Length)
+                    {
+                        if (total >= MaxFrameBytes)
+                            throw new InvalidDataException($"Probe message exceeds the {ProbeProtocol.MaxBodyBytes}-byte limit.");
+                        Array.Resize(ref _receive, Math.Min(_receive.Length * 2, MaxFrameBytes));
+                    }
+                    var result = _socket.ReceiveAsync(_receive.AsMemory(total), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                    if (result.MessageType == WebSocketMessageType.Close)
+                        throw new EndOfStreamException("The probe link was closed.");
+                    if (result.MessageType != WebSocketMessageType.Binary)
+                        throw new InvalidDataException("The probe link carries binary messages only.");
+                    total += result.Count;
+                    if (result.EndOfMessage)
+                        break;
+                }
+            }
+            catch (WebSocketException ex)
+            {
+                throw new IOException($"The probe link is down: {ex.Message}", ex);
+            }
+            if (total < ProbeProtocol.HeaderBytes)
+                throw new InvalidDataException("Probe message shorter than its header.");
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(_receive);
+            if (length != total - ProbeProtocol.HeaderBytes)
+                throw new InvalidDataException($"Probe message says {length} bytes but carries {total - ProbeProtocol.HeaderBytes}.");
+            return ((ProbeMessageType)_receive[4], _receive.AsSpan(ProbeProtocol.HeaderBytes, (int)length).ToArray());
+        }
+
+        public void Dispose()
+        {
+            // Abort ends a blocked receive on the reader thread at once; a close handshake would have to wait for a
+            // send in flight on another thread. Either side treats the abort as the link ending.
+            try { _socket.Abort(); } catch { }
+            _socket.Dispose();
+        }
+    }
+}

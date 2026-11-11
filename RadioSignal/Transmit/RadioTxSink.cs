@@ -8,28 +8,28 @@ using RadioSignal.Hardware;
 namespace RadioSignal.Transmit
 {
     /// <summary>
-    /// Streams to the HackRF TX ring. Device configuration (frequency, rate, gain) and the hardware lock stay with
+    /// Streams to a radio's TX stream (the HackRF TX ring). Device configuration (frequency, rate, gain) and the hardware lock stay with
     /// <see cref="RadioPipeline"/>; this sink owns the stream lifetime and the drain-to-silence rule. The RF
     /// amplifier is applied by the stream itself, from <see cref="TxSessionInfo.EnableAmp"/>, at the moment the
     /// radio starts transmitting.
     /// </summary>
-    internal sealed class HackRfTxSink : ITxSink
+    internal sealed class RadioTxSink : ITxSink
     {
         // One libhackrf USB transfer; a ring shallower than this is one late write away from underrun
         private const long NearUnderrunBytes = 256 * 1024;
 
-        private readonly HackRfDevice _device;
+        private readonly IRadioDevice _device;
         private readonly Action<double> _retune;
-        private HackRfTxStream? _stream;
+        private IRadioTxStream? _stream;
         private bool _primed;
 
-        public HackRfTxSink(HackRfDevice device, Action<double> retune)
+        public RadioTxSink(IRadioDevice device, Action<double> retune)
         {
             _device = device;
             _retune = retune;
         }
 
-        public string Name => "HackRF";
+        public string Name => _device.Name;
         public bool UsesHardware => true;
         public TxSinkStats Stats { get; } = new();
         public IReadOnlyList<string> OutputFiles => Array.Empty<string>();
@@ -43,7 +43,7 @@ namespace RadioSignal.Transmit
 
         public void Write(byte[] buffer, int offset, int count)
         {
-            var stream = _stream ?? throw new InvalidOperationException("HackRF TX stream is not open.");
+            var stream = _stream ?? throw new InvalidOperationException($"{Name} TX stream is not open.");
             if (_primed)
                 Stats.ObserveQueueDepth(stream.QueuedBytes, NearUnderrunBytes);
             // Signal again: from here a dry ring is an underrun, not the silence of a drain
@@ -88,7 +88,7 @@ namespace RadioSignal.Transmit
             _stream = null;
             if (stream != null)
             {
-                // Finishes with libhackrf's TX flush, then returns the radio to idle (amplifier off)
+                // Finishes with the radio's TX flush (libhackrf's on a HackRF), then returns it to idle (amplifier off)
                 try { stream.Dispose(); } catch { }
 
                 double bytesPerMs = stream.SampleRateMHz * 2.0 * 1000.0;

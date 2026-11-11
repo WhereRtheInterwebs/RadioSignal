@@ -16,12 +16,12 @@ namespace RadioSignal.Capture
         public double ChannelBandwidthKHz { get; set; } = 500.0;
         public int DecimationFactor { get; set; } = 16;
 
-        [JsonConverter(typeof(JsonStringEnumConverter))]
+        [JsonConverter(typeof(JsonStringEnumConverter<DemodulationMode>))]
         public DemodulationMode DemodulationMode { get; set; } = DemodulationMode.Auto;
 
         public bool InvertFskPolarity { get; set; }
 
-        [JsonConverter(typeof(JsonStringEnumConverter))]
+        [JsonConverter(typeof(JsonStringEnumConverter<TriggerMode>))]
         public TriggerMode TriggerMode { get; set; } = TriggerMode.Auto;
 
         public bool UseManualTrigger { get; set; }

@@ -22,7 +22,7 @@ namespace RadioSignal.Hardware
     /// stops and when the device is closed.
     /// </para>
     /// </summary>
-    public sealed unsafe class HackRfDevice : IDisposable
+    public sealed unsafe class HackRfDevice : IRadioDevice
     {
         private static readonly object InitGate = new();
         private static bool _initialized;
@@ -55,6 +55,21 @@ namespace RadioSignal.Hardware
 
         /// <summary>USB API version reported by the firmware (e.g. 0x0110).</summary>
         public ushort UsbApiVersion { get; }
+
+        public string Name => "HackRF One";
+
+        /// <summary>For logs: serial, firmware, USB API and libhackrf release.</summary>
+        public string Description => $"{this} (USB API 0x{UsbApiVersion:X4}, libhackrf {LibraryRelease})";
+
+        public bool SupportsSweep => true;
+
+        public bool SupportsTransmit => true;
+
+        IRadioRxStream IRadioDevice.StartRx(bool enableAmp) => StartRx(enableAmp);
+
+        IRadioRxStream IRadioDevice.StartSweepRx(HackRfSweepConfig config, bool enableAmp) => StartSweepRx(config, enableAmp);
+
+        IRadioTxStream IRadioDevice.StartTx(bool enableAmp, double sampleRateMHz) => StartTx(enableAmp, sampleRateMHz);
 
         /// <summary>libhackrf release string, e.g. "2026.01.3".</summary>
         public static string LibraryRelease

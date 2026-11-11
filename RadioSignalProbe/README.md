@@ -1,0 +1,223 @@
+# Radio Signal Probe (Android)
+
+The phone app for the remote probe. It **serves the phone's HackRF to the desktop**, in the background if
+needed. It records full-rate captures for the desktop (the outbox), shows the desktop's UI (the View tab), and
+also tests the phone itself.
+
+## Serve to the desktop (remote probe)
+
+1. **Pair once.** On the desktop, open **Probes** > **Pair a phone** and click *Show pairing code*. On the
+   phone, tap **Scan QR to pair** and point it at the code. Or type the address the page shows (as in the
+   browser: `radio.example.com`, or `http://192.168.1.20:5206` for a LAN desktop without TLS), tap **Pair with
+   code** and enter the 6 digits. The phone remembers the desktop, and its line at the top says which one.
+2. Plug the HackRF into the phone and tap **Connect HackRF**, then **Connect to desktop**. It connects by itself
+   right after pairing. The phone dials the desktop's `/probe/stream` WebSocket with its device token and keeps
+   the link up, redialing if it drops. On the desktop the radio shows as *HackRF One (probe)*, and the
+   oscilloscope streams from it as from a local HackRF. If a local HackRF is in use, Home offers *Use probe*
+   instead.
+3. **Stop probe** ends the link. **Forget desktop** drops the pairing on the phone, and on the desktop too if
+   it can reach it.
+
+**If the desktop revokes the phone** (*Revoke* on the Probes page), the link closes, the phone drops the
+pairing, and it says to pair again.
+
+**On the LAN over HTTPS:** with `Probe:LanHttpsUrl` set, the desktop serves its own certificate. The QR code
+carries its key, so scanning it is enough. The status line then says *key pinned*. Typing the code instead
+works only through a publicly trusted address (it learns the key from the answer), or with **Ignore
+certificate trust (unsafe)** on. That accepts any certificate: still encrypted, but not proof it's your
+desktop, and the app asks first.
+
+**Serve on LAN** is the direct mode: the phone listens on port 5317 and logs its address, and the desktop
+dials it with Home > **Probe**. It has no authentication, so use it only on networks you trust.
+
+**Testing against a desktop on the PC running adb:** run `adb reverse tcp:5306 tcp:5306` and pair with
+`http://localhost:5306`. To test pairing without the camera, send a desktop's invite straight to the app:
+`adb shell am start -a android.intent.action.VIEW -d "'rsprobe://pair?v=1&a=...&c=...&s=...'"`.
+
+Only the filtered channel crosses the network. The phone runs the channel filter and decimation the desktop
+asks for, and sends the channel as 16-bit I/Q, plus a 512-bin wideband spectrum about 10 times a second.
+Measured on a Pixel 9 at 8 MSPS with M=16: **16 Mbit/s instead of 128 Mbit/s raw**, with 0 overruns. That's
+over TCP on home Wi-Fi, and the same over the WebSocket (12.7%). Every 2 s while streaming, the app logs the
+link rate against the raw rate.
+
+Not yet over the probe link: frequency sweep, transmit and hopper following. The desktop falls back for
+those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
+Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band.
+
+## View tab
+
+**What it is:** the app has two tabs. **Probe** holds the controls, status and log. **View** shows the paired
+desktop's own UI in a WebView (`DesktopView`), starting at its oscilloscope, at the same address the probe link
+uses. The phone draws nothing itself: you see what the desktop makes of the signal the phone is sending, and
+can tune, decode and record from there.
+- **The page stays loaded** between tab switches. It follows the pairing: it reloads for a new desktop and is
+  dropped on *Forget desktop*.
+- **Layout:** the desktop UI lays itself out for the phone's width. Pinch to zoom.
+- **Other sites:** links to other sites open in the phone's browser.
+- **Back:** goes back through the desktop's pages, then to the Probe tab, then out of the app. On Android 13+
+  this uses a back callback, because Android 16 with this target SDK uses predictive back and no longer calls
+  `OnBackPressed`.
+
+**Trust works like the link's:**
+- **Through Cloudflare:** a publicly trusted certificate passes as usual.
+- **On the LAN:** the desktop's self-signed certificate passes only for the desktop's host, and when its key
+  matches the pin from pairing (Android 10+), or when *Ignore certificate trust* is on.
+- **Anything else** shows the same scan-or-ignore message.
+- **Unreachable desktop:** a desktop that can't be reached, or a proxy error (502 when the desktop is down),
+  shows a message. Tap it to retry.
+
+**Through Cloudflare Access:** WARP's device posture lets the WebView through like the probe link. If Access
+asks to sign in instead, note that Google sign-in refuses to run inside WebViews: use a policy that admits the
+WARP device.
+
+**Measured on the Pixel 9,** over the LAN HTTPS endpoint through `adb reverse`:
+- The oscilloscope loaded through the pinned key and updated live.
+- With the phone streaming, it showed "HackRF One (probe) Connected".
+- Back went from View to Probe, then out of the app.
+
+## Outbox
+
+**Full Raw** on the desktop, with this phone as the probe, records the whole band here. The link can't carry
+it live: 8 MSPS is 128 Mbit/s. The recording waits in the app's private storage and uploads into the desktop's
+Captures when the desktop isn't streaming from the phone. It's deleted here once the desktop has confirmed it.
+See the [Outbox section](../RadioSignal/Remote/README.md#outbox-full-rate-recordings) of the probe README.
+- **Outbox cap in GB:** the most the outbox may hold. Leave it empty for half the free space.
+- **The outbox line** shows what's staged and the upload's progress. The notification shows it too, and the
+  service stays up until an upload finishes.
+- **Uploads also run with the app open and no link,** for recordings staged earlier.
+
+Full rate is 16 MB/s at 8 MSPS (about 1 GB a minute) and 40 MB/s at 20 MSPS. If storage falls behind, the
+dropped bytes are counted and shown on the desktop.
+
+**Measured on the Pixel 9** (8 MSPS, LAN HTTPS endpoint through `adb reverse`):
+- **Recording:** 23.1 s gave 369,623,040 bytes, exactly 8 MSPS × 2 bytes, with 0 bytes dropped. The live
+  channel kept streaming meanwhile (ring 0%, 0 dropped).
+- **Upload:** it started once streaming stopped and filed the recording in Captures within about 15 s,
+  checked by SHA-256. The phone's copy was then deleted.
+
+## Background streaming
+
+**What keeps it running:** once the probe starts, it keeps going with the screen off or the app's screen
+closed.
+- **The probe's state lives in the process, not the screen.** `ProbeRuntime` owns the HackRF, the link and the
+  log, and a reopened screen shows them.
+- **A foreground service keeps that process alive:** `ProbeService`, of type `connectedDevice` (the HackRF on
+  USB).
+- **Its notification** shows the link and has a **Stop** button. On Android 13+ the app asks once to show
+  notifications. Without that permission the service still runs, but its notification appears only in Android's
+  list of active apps, not the shade.
+- **While it runs, it holds two locks:**
+  - a partial wake lock, so the CPU keeps channelizing with the screen off
+  - a low-latency Wi-Fi lock, so Wi-Fi stays out of power save, which adds latency and cuts throughput
+- **It ends with the probe:** *Stop probe*, the notification's Stop, the desktop revoking the phone, or the
+  HackRF being unplugged. The service sees an unplug even with the screen closed.
+- **Allow background running** opens Android's own prompt to exempt the app from battery optimization. You
+  decide there. Without the exemption the probe still ran through a forced Doze in testing, but with it
+  Android won't slow the app down.
+- **Close screen** closes the app's screen and leaves the probe running.
+
+**Measured on the Pixel 9** (8 MSPS, M = 16, over the LAN HTTPS endpoint through `adb reverse`):
+
+| | Link |
+|---|---|
+| Screen on | 16.0–16.4 Mbit/s, 0 overruns, 0 dropped |
+| Screen off, 60 s | 16.0–16.4 Mbit/s every 2 s (31 reports), desktop ring 0–2%, 0 dropped |
+| Forced Doze (`dumpsys deviceidle force-idle`), 60 s | unchanged (30 reports), without the battery exemption |
+| Screen recreated (`am start` with clear-task) | unchanged; the new screen shows "Streaming to SEVEN" and the log |
+
+With `adb reverse`, the phone's traffic goes to localhost and travels inside adb's own connection. Doze's
+network rules for apps (foreground services are exempt from them) are therefore best confirmed again over
+real Wi-Fi or cellular.
+
+## Tests
+
+It answers three questions on the phone itself:
+
+1. **Can the HackRF be opened through Android's USB permission flow?** It uses the patched
+   libhackrf's `hackrf_open_by_fd` through `HackRfDevice.OpenFromFileDescriptor`.
+2. **Does USB keep up?** *RX 10/20 MSPS* streams for 10 s at 915 MHz and reports:
+   - MB/s against the expected rate (sample rate × 2 bytes)
+   - host drops (the app fell behind)
+   - firmware shortfalls (USB didn't drain the HackRF fast enough)
+3. **Does the CPU keep up?**
+   - *RX + channel* also runs the probe's `StreamingChannelizer` (shift + FIR + decimate by 16, 200 kHz
+     channel, 150 kHz offset) on ~50 ms reads, and reports what share of real time that took.
+   - *DSP benchmark* runs the desktop's 1 s / 20 MSPS benchmark, an interleaved A/B of the one-shot filter
+     against `StreamingChannelizer` on chunked input, and a single-core scalar vs Vector128 (NEON)
+     comparison. It needs no HackRF.
+4. **Diagnostics**:
+   - The *Soak* buttons run one channelizer variant for ~8 s, so `simpleperf` can sample it on its own. The
+     manifest is `profileable`:
+     `adb shell simpleperf record --app com.radiosignal.probe -e cpu-clock --duration 4 -o /data/local/tmp/perf.data`
+   - *Copy speeds* compares copy methods. On the Pixel 9, `Array.Copy` runs at ~20 GB/s and every span copy at
+     ~1.1 GB/s, so hot sample paths use arrays on Android.
+
+Measure on Release builds only. A debuggable build runs the DSP about 10× slower.
+
+## Shared code
+
+The app references the **`RadioSignal` class library**, the same one RadioSignalUI uses, so there is one copy of
+every piece of code and nothing to keep in sync by hand. What the phone uses today:
+
+| From `RadioSignal/` | Role on the phone |
+|---|---|
+| `Hardware/` (HackRF device and streams, libhackrf binding, ring buffer, `IRadioDevice`) | drives the HackRF |
+| `Dsp/` (`StreamingChannelizer`, `DecimatingFirFilter`, `SimdKernels`, `FftProcessor`, ...) | channelizer and wideband spectrum |
+| `Remote/ProbeProtocol.cs`, `ProbeServer.cs` | the probe link (the desktop side is `RemoteProbeRadio.cs`) |
+
+The rest of the library (pipeline, captures, decoders) is available for the work ahead, such as recording the
+outbox on the phone. Keep the library platform-neutral: AnyCPU, and any OS-specific call behind an
+`OperatingSystem` check (as `RadioPipeline` does for the Windows timer resolution). The library's console entry
+points (`--benchmark`, `--self-test`) moved to `RadioSignal.Cli`. The Windows `hackrf.dll`/`libusb-1.0.dll` are
+copied to desktop outputs only. The APK carries the Android `.so` builds from `native/android`. The app sees the
+library's internals (`InternalsVisibleTo`) for its diagnostics and kernel benchmarks.
+
+This project is not in `RadioSignal.sln`, so desktop builds don't need the Android workload. See
+[RadioSignal/Remote/README.md](../RadioSignal/Remote/README.md) for the probe protocol and
+[docs/android-probe-notes.md](../docs/android-probe-notes.md) for what was tried, measured and decided.
+
+## Runtime: CoreCLR (Mono available)
+
+The app builds on **CoreCLR**, which is experimental on Android in .NET 10 (the build warns XA1040). Add
+`-p:UseMonoRuntime=true` to get the default Mono runtime instead. Pixel 9, Release builds:
+
+| | Mono | CoreCLR |
+|---|---|---|
+| Shifted FIR, 1 s of 20 MSPS, all cores | 203 ms | 79 ms |
+| Shifted FIR kernel, one core (NEON) | 482 ms | 179 ms |
+| 8-bit → float conversion, 1 s of 20 MSPS | 56 ms | 10 ms |
+| Span copy of samples | 1.1 GB/s | 35 GB/s |
+| Live RX 20 MSPS + channelizing | 55% of real time | 39% of real time |
+
+## Build
+
+```powershell
+.\native\android\build-android.ps1 -HackrfSource C:\Users\Mark\Downloads\hackrf-2026.01.3   # once
+dotnet build RadioSignalProbe -c Release "-p:JavaSdkDirectory=C:\Program Files\Android\openjdk\jdk-21.0.8"
+```
+
+.NET for Android 36.1 needs JDK 21. Android Studio's bundled `jbr` is JDK 25, which the build rejects
+(XA0030), so point `JavaSdkDirectory` at a JDK 21.
+
+The APK is `bin\Release\net10.0-android\com.radiosignal.probe-Signed.apk`, signed with the debug key.
+
+## Install
+
+The HackRF takes the phone's only USB port, so use wireless debugging:
+
+1. On the phone: Settings > System > Developer options > **Wireless debugging** > on, then **Pair device with
+   pairing code**.
+2. `adb pair <ip>:<pairing-port> <code>`, then `adb connect <ip>:<port>`. The connect port is the one shown on
+   the Wireless debugging screen itself, not the pairing port.
+3. `adb install -r bin\Release\net10.0-android\com.radiosignal.probe-Signed.apk`
+
+Or copy the APK to the phone and open it (allow installs from that app).
+
+## Use
+
+Plug in the HackRF. Android offers to open **Radio Signal Probe**: allow it, and tick *always* if you want.
+The app connects on its own. Then tap the tests. To watch the log from the PC:
+
+```powershell
+adb logcat -s RSProbe
+```

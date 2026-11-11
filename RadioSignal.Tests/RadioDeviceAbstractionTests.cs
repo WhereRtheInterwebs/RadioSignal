@@ -1,0 +1,267 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using RadioSignal;
+using RadioSignal.Dsp;
+using RadioSignal.Hardware;
+using RadioSignal.Transmit;
+using Xunit;
+
+namespace RadioSignal.Tests;
+
+/// <summary>
+/// <see cref="RadioPipeline"/> drives any <see cref="IRadioDevice"/>, not just a local HackRF: connecting applies the
+/// current tuning, setters reach the radio, live RX and TX run through the radio's streams, and the RF amplifier
+/// rules hold. A fake radio records everything the pipeline does to it.
+/// </summary>
+public class RadioDeviceAbstractionTests
+{
+    private const int SamplesPerFrame = 50_000;
+
+    private sealed class FakeRadio : IRadioDevice
+    {
+        public ConcurrentQueue<string> Log { get; } = new();
+        public List<bool> AmpWrites { get; } = new();
+        public double? CarrierMHz { get; private set; }
+        public double? LnaDb { get; private set; }
+        public double? VgaDb { get; private set; }
+        public double? TxVgaDb { get; private set; }
+        public double? FilterMHz { get; private set; }
+        public bool Disposed { get; private set; }
+        public FakeRxStream? Rx { get; private set; }
+        public FakeTxStream? Tx { get; private set; }
+        public bool? RxStartedWithAmp { get; private set; }
+        public bool? TxStartedWithAmp { get; private set; }
+        /// <summary>Throw this from the next carrier-frequency set (once).</summary>
+        public Exception? FailNextCarrierSet { get; set; }
+
+        public string Name => "Fake Probe";
+        public string Description => "Fake Probe (test)";
+        public bool SupportsSweep => false;
+        public bool SupportsTransmit { get; init; } = true;
+
+        public double CarrierFrequencyMHz
+        {
+            set
+            {
+                if (FailNextCarrierSet is { } ex)
+                {
+                    FailNextCarrierSet = null;
+                    throw ex;
+                }
+                CarrierMHz = value;
+                Log.Enqueue($"freq {value}");
+            }
+        }
+
+        public double SampleFrequencyMHz { get; set; }
+        public double FilterBandwidthMHz { set => FilterMHz = value; }
+        public double LNAGainDb { set => LnaDb = value; }
+        public double VGAGainDb { set => VgaDb = value; }
+        public double TXVGAGainDb { set => TxVgaDb = value; }
+
+        public bool AMPEnable
+        {
+            set
+            {
+                lock (AmpWrites)
+                    AmpWrites.Add(value);
+            }
+        }
+
+        public bool IsStreaming => (Rx is { Disposed: false }) || (Tx is { Disposed: false });
+
+        public IRadioRxStream StartRx(bool enableAmp)
+        {
+            RxStartedWithAmp = enableAmp;
+            return Rx = new FakeRxStream();
+        }
+
+        public IRadioRxStream StartSweepRx(HackRfSweepConfig config, bool enableAmp) =>
+            throw new NotSupportedException("fake radio has no sweep");
+
+        public IRadioTxStream StartTx(bool enableAmp, double sampleRateMHz)
+        {
+            TxStartedWithAmp = enableAmp;
+            return Tx = new FakeTxStream(sampleRateMHz);
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class FakeRxStream : IRadioRxStream
+    {
+        private int _reads;
+        public bool Disposed { get; private set; }
+        public int Reads => Volatile.Read(ref _reads);
+
+        public void Read(byte[] buffer)
+        {
+            if (Disposed)
+                throw new ObjectDisposedException(nameof(FakeRxStream));
+            Thread.Sleep(2);
+            Array.Fill(buffer, (byte)1);
+            BitConverter.TryWriteBytes(buffer.AsSpan(0, 4), Reads);
+            Interlocked.Increment(ref _reads);
+        }
+
+        public long DroppedTransfers => 0;
+        public double RingFill => 0.5;
+        public RxTransferLog? TransferLog => null;
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class FakeTxStream : IRadioTxStream
+    {
+        public FakeTxStream(double sampleRateMHz) => SampleRateMHz = sampleRateMHz;
+        public double SampleRateMHz { get; }
+        public long BytesWritten { get; private set; }
+        public bool Disposed { get; private set; }
+        public long QueuedBytes => 0; // radiates instantly
+        public bool IdleExpected { get; set; }
+        public void Write(byte[] buffer, int offset, int count) => BytesWritten += count;
+        public IReadOnlyList<(long AtByte, long Bytes)> TakeUnderruns() => Array.Empty<(long, long)>();
+        public void Dispose() => Disposed = true;
+    }
+
+    [Fact]
+    public void Connecting_AppliesTheCurrentTuningAndGains()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio);
+
+        Assert.True(pipeline.IsHardwareConnected);
+        Assert.Equal("Fake Probe", pipeline.RadioName);
+        Assert.Equal("Fake Probe Connected", pipeline.HardwareStatusMessage);
+        Assert.Equal(433.92, radio.CarrierMHz);
+        Assert.Equal(8.0, radio.SampleFrequencyMHz);
+        Assert.Equal(40, radio.LnaDb);
+        Assert.Equal(0, radio.VgaDb);
+        Assert.Equal(10, radio.TxVgaDb);
+    }
+
+    [Fact]
+    public void NoRadio_LeavesSimulationMode()
+    {
+        var pipeline = new RadioPipeline(433.92, () => null);
+        Assert.False(pipeline.IsHardwareConnected);
+        Assert.Null(pipeline.RadioName);
+        Assert.Contains("No HackRF detected", pipeline.HardwareStatusMessage);
+    }
+
+    [Fact]
+    public void OpenerThatThrows_IsReportedNotRethrown()
+    {
+        var pipeline = new RadioPipeline(433.92, () => throw new IOException("probe unreachable"));
+        Assert.False(pipeline.IsHardwareConnected);
+        Assert.Contains("probe unreachable", pipeline.HardwareStatusMessage);
+    }
+
+    [Fact]
+    public void Setters_ReachTheRadio_InvalidValuesAreIgnored_FailuresDisconnect()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio);
+
+        pipeline.CenterFrequencyMHz = 915.0;
+        pipeline.LNAGainDb = 24;
+        pipeline.FilterBandwidthMHz = 5.0;
+        Assert.Equal(915.0, radio.CarrierMHz);
+        Assert.Equal(24, radio.LnaDb);
+        Assert.Equal(5.0, radio.FilterMHz);
+
+        // A value the radio cannot take is ignored; the radio stays connected
+        radio.FailNextCarrierSet = new ArgumentOutOfRangeException("value", "too high");
+        pipeline.CenterFrequencyMHz = 99_999;
+        Assert.True(pipeline.IsHardwareConnected);
+        Assert.False(radio.Disposed);
+
+        // Any other failure means the radio is gone: disconnect and dispose it
+        string? disconnected = null;
+        pipeline.HardwareDisconnected += m => disconnected = m;
+        radio.FailNextCarrierSet = new IOException("link lost");
+        pipeline.CenterFrequencyMHz = 433.92;
+        Assert.False(pipeline.IsHardwareConnected);
+        Assert.True(radio.Disposed);
+        Assert.Contains("Fake Probe disconnected", disconnected);
+    }
+
+    [Fact]
+    public void ConnectRadio_RejectsASecondRadio_AndDisposesIt()
+    {
+        var first = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => first);
+        var second = new FakeRadio();
+
+        Assert.False(pipeline.ConnectRadio(second));
+        Assert.True(second.Disposed);
+        Assert.False(first.Disposed);
+        Assert.Equal("Fake Probe", pipeline.RadioName);
+
+        pipeline.DisconnectHardware("swap");
+        var third = new FakeRadio();
+        Assert.True(pipeline.ConnectRadio(third));
+        Assert.True(first.Disposed);
+        Assert.Equal(433.92, third.CarrierMHz);
+    }
+
+    [Fact]
+    public void ConnectRadio_ThatFailsToConfigure_IsReleased()
+    {
+        var radio = new FakeRadio { FailNextCarrierSet = new IOException("dead on arrival") };
+        var pipeline = new RadioPipeline(433.92, () => null);
+
+        Assert.False(pipeline.ConnectRadio(radio));
+        Assert.False(pipeline.IsHardwareConnected);
+        Assert.True(radio.Disposed);
+    }
+
+    [Fact]
+    public async Task LiveRx_ReadsTheRadiosStream_AndTurnsTheAmpOffAfterwards()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio) { TxUseHardware = false };
+        pipeline.AMPEnable = true; // requested while idle: must not reach the radio until a stream asks
+        Assert.Empty(radio.AmpWrites);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var frames = new List<DsoFrameResult>();
+        await foreach (var frame in pipeline.StreamDsoFramesAsync(cts.Token, samplesPerFrame: SamplesPerFrame))
+        {
+            frames.Add(frame);
+            if (frames.Count == 5) break;
+        }
+
+        Assert.Equal(5, frames.Count);
+        Assert.Equal(Enumerable.Range(0, 5), frames.Select(f => BitConverter.ToInt32(f.RawIqBytes, 0)));
+        Assert.NotNull(radio.Rx);
+        Assert.True(radio.Rx!.Disposed);
+        Assert.False(radio.RxStartedWithAmp);
+        lock (radio.AmpWrites)
+            Assert.False(radio.AmpWrites.Last()); // amplifier off once RX stops
+        Assert.True(pipeline.IsHardwareConnected);
+    }
+
+    [Fact]
+    public async Task Transmit_GoesThroughTheRadiosTxStream()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio) { TxUseHardware = true, TxRecordFile = false };
+        Assert.Equal(TxOutputMode.HackRf, pipeline.ResolveTxOutputMode());
+
+        int[] timings = Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
+        await pipeline.TransmitCode(timings, FrequencyMHz: 433.92, repeats: 2, interBurstGapMs: 5);
+
+        Assert.NotNull(radio.Tx);
+        Assert.True(radio.Tx!.BytesWritten > 0);
+        Assert.True(radio.Tx.Disposed);
+        Assert.False(radio.TxStartedWithAmp);
+        Assert.Equal(8.0, radio.Tx.SampleRateMHz);
+        lock (radio.AmpWrites)
+            Assert.False(radio.AmpWrites.Last());
+    }
+}

@@ -130,7 +130,7 @@ namespace RadioSignal
         /// <summary>
         /// RF front-end amplifier. Turning it off always applies to the radio at once. Turning it on only applies to
         /// a stream that is already running (a live toggle): an idle radio keeps the amplifier off, and each stream
-        /// sets it explicitly when it starts from its own enableAmp argument (HackRfDevice.StartRx / StartSweepRx /
+        /// sets it explicitly when it starts from its own enableAmp argument (IRadioDevice.StartRx / StartSweepRx /
         /// StartTx), so a stale "on" can never carry into the next RX or TX session.
         /// </summary>
         public bool AMPEnable
@@ -163,17 +163,29 @@ namespace RadioSignal
         private readonly SemaphoreSlim TxRxLock = new(1);
 
         /// <summary>The connected radio, or a clear error if another thread disconnected it since the caller checked.</summary>
-        private HackRfDevice RequireDevice() =>
-            device ?? throw new InvalidOperationException("The HackRF was disconnected.");
+        private IRadioDevice RequireDevice() =>
+            device ?? throw new InvalidOperationException("The radio was disconnected.");
 
         // Volatile: other threads (the live reader, sweep, UI setters) read it while DisconnectHardware clears it.
-        // Read it once into a local before using it; HackRfDevice itself serializes the native calls.
-        private volatile HackRfDevice? device;
+        // Read it once into a local before using it; the radio itself serializes its calls (IRadioDevice contract).
+        private volatile IRadioDevice? device;
+
+        /// <summary>
+        /// How <see cref="TryConnectHardware"/> finds a radio: returns an opened radio, or null when none is
+        /// available. Defaults to the first HackRF on local USB.
+        /// </summary>
+        private readonly Func<IRadioDevice?> _radioOpener;
+
+        /// <summary>Display name of the connected radio, or null when none is connected.</summary>
+        public string? RadioName => device?.Name;
 
         public event Action<string>? HardwareDisconnected;
         public event Action<string>? HardwareConnected;
 
         public bool IsHardwareConnected => device != null;
+
+        /// <summary>True when the radio in use is a remote probe.</summary>
+        public bool IsProbeConnected => device is Remote.RemoteProbeRadio;
         public string HardwareStatusMessage { get; private set; } = "Not initialized";
 
         public DsoSettings DsoSettings { get; } = new();
@@ -189,49 +201,236 @@ namespace RadioSignal
         public double ReplayPlaybackSpeed { get; set; } = 1.0;
 
         public RadioPipeline(double StartingFreqMHz)
+            : this(StartingFreqMHz, () => HackRfDevice.OpenFirst())
         {
+        }
+
+        /// <summary>
+        /// A pipeline whose <see cref="TryConnectHardware"/> opens radios with <paramref name="radioOpener"/> (an opened
+        /// radio, or null when none is available) instead of looking for a local HackRF.
+        /// </summary>
+        public RadioPipeline(double StartingFreqMHz, Func<IRadioDevice?> radioOpener)
+        {
+            _radioOpener = radioOpener ?? throw new ArgumentNullException(nameof(radioOpener));
             _centerFrequencyMHz = StartingFreqMHz;
             DsoSettings.CenterFrequencyMHz = StartingFreqMHz;
             TryConnectHardware();
         }
 
         /// <summary>
-        /// Safely attempts to connect or reconnect to a HackRF One transceiver.
-        /// Does not throw if no HackRF is plugged in, enabling offline replay and synthetic testing.
+        /// Safely attempts to connect or reconnect a radio through the opener (by default the first HackRF on USB).
+        /// Does not throw if none is available, enabling offline replay and synthetic testing.
         /// </summary>
         public bool TryConnectHardware()
         {
+            if (device != null)
+                return true;
+            IRadioDevice? opened;
             try
             {
-                if (device != null)
-                    return true;
+                // Opening leaves the RF amplifier (and HackRF antenna port power) off: IRadioDevice contract
+                opened = _radioOpener();
+            }
+            catch (Exception ex)
+            {
+                HardwareStatusMessage = $"HackRF unavailable ({ex.Message}) — Simulation / Replay Mode active";
+                return false;
+            }
+            if (opened == null)
+            {
+                HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
+                return false;
+            }
+            return ConnectRadio(opened);
+        }
 
-                // Opening turns the RF amplifier and antenna port power off (HackRfDevice.EnterSafeState)
-                var opened = HackRfDevice.OpenFirst();
-                if (opened == null)
+        /// <summary>The last probe address passed to <see cref="ConnectProbeAsync"/> ("host" or "host:port").</summary>
+        public string LastProbeAddress { get; private set; } = "";
+
+        /// <summary>
+        /// Connects to a remote probe (a phone running the probe server with the HackRF) at
+        /// <paramref name="address"/> ("host" or "host:port", default port <see cref="Remote.ProbeProtocol.DefaultPort"/>)
+        /// and makes it the pipeline's radio, replacing a local one. Never throws: on failure returns false with the
+        /// reason in <see cref="HardwareStatusMessage"/>, and any radio already connected stays connected.
+        /// </summary>
+        public async Task<bool> ConnectProbeAsync(string address)
+        {
+            address = (address ?? "").Trim();
+            LastProbeAddress = address;
+            string host = address;
+            int port = Remote.ProbeProtocol.DefaultPort;
+            int colon = address.LastIndexOf(':');
+            if (colon > 0 && address.IndexOf(':') == colon) // host:port (a lone colon; IPv6 literals need no port)
+            {
+                if (!int.TryParse(address.AsSpan(colon + 1), out port) || port is < 1 or > 65535)
                 {
-                    HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
+                    HardwareStatusMessage = $"\"{address}\" is not host:port";
                     return false;
                 }
-                device = opened;
+                host = address[..colon];
+            }
+            if (host.Length == 0)
+            {
+                HardwareStatusMessage = "Enter the probe's address (shown in the probe app)";
+                return false;
+            }
+
+            Remote.RemoteProbeRadio probe;
+            try
+            {
+                probe = await Task.Run(() => Remote.RemoteProbeRadio.Connect(host, port)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                HardwareStatusMessage = $"Probe at {host}:{port} unavailable ({ex.Message})";
+                return false;
+            }
+            if (device != null)
+                DisconnectHardware($"switching to {probe.Name}");
+            return ConnectRadio(probe);
+        }
+
+        private readonly object _probeGate = new();
+        private Remote.RemoteProbeRadio? _availableProbe;
+
+        /// <summary>
+        /// A probe whose phone has dialed in (<see cref="AcceptProbeAsync"/>) but that isn't the pipeline's radio,
+        /// because another radio is in use or the user disconnected the probe. <see cref="UseAvailableProbe"/> switches
+        /// to it. Null when no phone is waiting.
+        /// </summary>
+        public Remote.RemoteProbeRadio? AvailableProbe
+        {
+            get { lock (_probeGate) return _availableProbe; }
+        }
+
+        /// <summary>
+        /// Whether a phone that dials in becomes the radio at once (when no radio, or another probe, is in use). Turned
+        /// off when the user disconnects a probe, so a phone reconnecting doesn't take it back; on again with
+        /// <see cref="UseAvailableProbe"/>.
+        /// </summary>
+        public bool AutoUseProbe { get; set; } = true;
+
+        /// <summary>Raised when <see cref="AvailableProbe"/> changes.</summary>
+        public event Action? ProbeAvailabilityChanged;
+
+        /// <summary>
+        /// Serves one probe link a phone opened to this desktop (<see cref="Remote.ProbeUplink"/>) and returns when it
+        /// ends: completes the handshake, then makes the probe the radio (see <see cref="AutoUseProbe"/>) or holds it as
+        /// <see cref="AvailableProbe"/>. A newer link from a phone replaces an older one, which is what a phone that
+        /// lost its connection and redialed looks like. The pipeline owns <paramref name="socket"/> from here. Never
+        /// throws for a failed link.
+        /// </summary>
+        public async Task AcceptProbeAsync(System.Net.WebSockets.WebSocket socket, string remoteEndPoint, CancellationToken cancellationToken = default)
+        {
+            Remote.RemoteProbeRadio probe;
+            try
+            {
+                probe = await Task.Run(() => Remote.RemoteProbeRadio.Accept(socket, remoteEndPoint), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                socket.Dispose();
+                Console.WriteLine($"[RadioPipeline] Probe link from {remoteEndPoint} refused: {ex.Message}");
+                return;
+            }
+            Console.WriteLine($"[RadioPipeline] Probe {probe.Name} dialed in from {remoteEndPoint}");
+
+            Remote.RemoteProbeRadio? replaced;
+            lock (_probeGate)
+            {
+                replaced = _availableProbe;
+                _availableProbe = probe;
+            }
+            replaced?.Dispose();
+            ProbeAvailabilityChanged?.Invoke();
+            if (AutoUseProbe && (device == null || device is Remote.RemoteProbeRadio))
+                UseAvailableProbe();
+
+            try
+            {
+                await probe.Closed.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // The desktop is shutting down
+            }
+            finally
+            {
+                bool wasAvailable;
+                lock (_probeGate)
+                {
+                    wasAvailable = _availableProbe == probe;
+                    if (wasAvailable)
+                        _availableProbe = null;
+                }
+                if (device == probe)
+                    DisconnectHardware("the probe link closed");
+                probe.Dispose();
+                if (wasAvailable)
+                    ProbeAvailabilityChanged?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// Makes <see cref="AvailableProbe"/> the pipeline's radio, replacing the current one, and turns
+        /// <see cref="AutoUseProbe"/> back on. Returns false when no probe is waiting or connecting it failed.
+        /// </summary>
+        public bool UseAvailableProbe()
+        {
+            Remote.RemoteProbeRadio? probe;
+            lock (_probeGate)
+            {
+                probe = _availableProbe;
+                _availableProbe = null;
+            }
+            if (probe == null)
+                return false;
+            AutoUseProbe = true;
+            ProbeAvailabilityChanged?.Invoke();
+            if (device != null)
+                DisconnectHardware($"switching to {probe.Name}");
+            return ConnectRadio(probe);
+        }
+
+        /// <summary>
+        /// Makes <paramref name="radio"/> (already open) the pipeline's radio and applies the current tuning and gains
+        /// to it. The pipeline owns it from here and disposes it on disconnect. Returns false, disposing the radio,
+        /// when another radio is already connected or applying the settings fails.
+        /// </summary>
+        public bool ConnectRadio(IRadioDevice radio)
+        {
+            ArgumentNullException.ThrowIfNull(radio);
+            if (Interlocked.CompareExchange(ref device, radio, null) != null)
+            {
+                try { radio.Dispose(); } catch { }
+                return false;
+            }
+            try
+            {
                 _AMPEnable = false;
-                Console.WriteLine($"[RadioPipeline] Opened {opened} (USB API 0x{opened.UsbApiVersion:X4}, libhackrf {HackRfDevice.LibraryRelease})");
+                Console.WriteLine($"[RadioPipeline] Opened {radio.Description}");
                 CenterFrequencyMHz = _centerFrequencyMHz;
                 TXVGAGainDb = _TXVGAGainDb;
                 LNAGainDb = _LNAGainDb;
                 VGAGainDb = _VGAGainDb;
                 SampleRateMHz = _sampleRateMHz;
-                HardwareStatusMessage = "HackRF One Connected";
-                HardwareConnected?.Invoke(HardwareStatusMessage);
-                TxOutputChanged?.Invoke();
-                return true;
             }
             catch (Exception ex)
             {
-                device = null;
-                HardwareStatusMessage = $"HackRF unavailable ({ex.Message}) — Simulation / Replay Mode active";
+                if (Interlocked.CompareExchange(ref device, null, radio) == radio)
+                {
+                    try { radio.Dispose(); } catch { }
+                }
+                HardwareStatusMessage = $"{radio.Name} unavailable ({ex.Message}) — Simulation / Replay Mode active";
                 return false;
             }
+            // A failed setting above disconnects the radio itself (the setters catch and call DisconnectHardware)
+            if (device != radio)
+                return false;
+            HardwareStatusMessage = $"{radio.Name} Connected";
+            HardwareConnected?.Invoke(HardwareStatusMessage);
+            TxOutputChanged?.Invoke();
+            return true;
         }
 
         /// <summary>
@@ -243,6 +442,8 @@ namespace RadioSignal
             // Several threads can get here at once (a stalled reader, a failed setting, the UI). Take the device
             // atomically so exactly one of them disposes it and the others see null from then on.
             var dev = Interlocked.Exchange(ref device, null);
+            if (dev != null && dev == _probeRecordingRadio)
+                EndProbeRecording("the link to the probe closed. What it recorded stays on the phone and uploads later");
             if (dev != null)
             {
                 try
@@ -251,11 +452,11 @@ namespace RadioSignal
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[RadioPipeline] Exception while disposing HackRF: {ex.Message}");
+                    Console.WriteLine($"[RadioPipeline] Exception while disposing {dev.Name}: {ex.Message}");
                 }
             }
 
-            HardwareStatusMessage = $"HackRF disconnected ({reason}) — Simulation / Replay Mode active";
+            HardwareStatusMessage = $"{dev?.Name ?? "HackRF"} disconnected ({reason}) — Simulation / Replay Mode active";
             Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
             HardwareDisconnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
@@ -540,6 +741,12 @@ namespace RadioSignal
                 lockTaken = true;
 
                 int byteLen = samplesPerFrame * 2;
+                if (RxSourceFactory == null && device is IChannelizingRadio)
+                {
+                    // The radio delivers the channel at 1/M of the sample rate: a frame of 1/M the samples covers the
+                    // same air time
+                    byteLen = Math.Max(16_384, (int)((long)samplesPerFrame * 2 / Math.Max(1, DsoSettings.DecimationFactor))) & ~1;
+                }
                 var channel = Channel.CreateBounded<DsoFrameResult>(
                     new BoundedChannelOptions(LiveFrameQueueCapacity)
                     {
@@ -593,7 +800,7 @@ namespace RadioSignal
                     if (error != null)
                     {
                         readerStalled = error is TimeoutException;
-                        Console.WriteLine($"[RadioPipeline] {(simulated ? "Simulated" : "HackRF")} stream read failure: {error.Message}");
+                        Console.WriteLine($"[RadioPipeline] {(simulated ? "Simulated" : RadioName ?? "Radio")} stream read failure: {error.Message}");
                         if (!simulated)
                             DisconnectHardware(error.Message);
                         break;
@@ -665,7 +872,7 @@ namespace RadioSignal
             // StartRx sets the amplifier to exactly enableAmp as the stream starts
             var stream = dev.StartRx(enableAmp);
             _AMPEnable = enableAmp;
-            return new HackRfRxSource(stream);
+            return new RadioRxSource(stream);
         }
 
         /// <summary>
@@ -714,6 +921,10 @@ namespace RadioSignal
             long unloggedOverruns = 0;
             var overrunLogClock = Stopwatch.StartNew();
 
+            // A channelizing radio's stream (remote probe): samples are a pre-filtered channel, not the raw band
+            var channelized = source.Channelized;
+            var channelRadio = channelized != null ? device as IChannelizingRadio : null;
+
             // Hopper follow: one clock for the scheduler's waits and the stream's transfer times (Stopwatch ticks ↔ UTC)
             var log = source.TransferLog;
             long ticks0 = Stopwatch.GetTimestamp();
@@ -752,6 +963,38 @@ namespace RadioSignal
                         Console.WriteLine($"[RadioPipeline] HackRF RX overrun: {unloggedOverruns} USB transfer(s) of 256 KB dropped in the last {overrunLogClock.Elapsed.TotalSeconds:F1} s (reader fell behind)");
                         unloggedOverruns = 0;
                         overrunLogClock.Restart();
+                    }
+
+                    if (channelized != null)
+                    {
+                        // A channelizing radio (remote probe) filters on its side: send it the channel the user has
+                        // tuned now, so the next samples come from it
+                        if (channelRadio != null)
+                            PushChannel(channelRadio);
+
+                        // Already a filtered channel at its own rate, read at full precision (its noise floor is far
+                        // below one 8-bit step). The 8-bit copy is only what frames keep as bytes (snapshots, recordings,
+                        // packet windows), as filtered recordings always have.
+                        var samples = new ComplexF[byteLen / 2];
+                        channelized.ReadSamples(samples); // blocks until full
+                        var channelReadUtc = DateTime.UtcNow;
+                        if (ct.IsCancellationRequested)
+                            break;
+                        var cs8 = GC.AllocateUninitializedArray<byte>(byteLen);
+                        ComplexF.ConvertToHackRfBytes(samples, cs8);
+
+                        var channelSettings = DsoSettings.Clone();
+                        if (channelized.LastReadChannel is { } channelInfo)
+                            channelSettings = ChannelizedLiveSettings(channelSettings, channelInfo);
+                        // The wideband spectrum is the one the radio computed over its full rate
+                        var channelFrame = ProcessLiveFrame(cs8, $"Live {device?.Name ?? "probe"}", channelSettings,
+                            observeHoppers: false, channelReadUtc, floatSamples: samples);
+                        if (channelized.LatestSpectrum is { } spectrum)
+                            channelFrame.WidebandSpectrum = SpectrumChart(spectrum);
+                        channelFrame.Sequence = ++sequence;
+                        channelFrame.SamplesDroppedBefore = overruns > 0;
+                        writer.TryWrite(channelFrame);
+                        continue;
                     }
 
                     // A fresh buffer per frame: frames own their samples, so nothing downstream ever sees them change
@@ -944,11 +1187,14 @@ namespace RadioSignal
 
         /// <summary>Runs on the reader: DSP, hopper tracking, recording and trigger capture for one live frame.</summary>
         private DsoFrameResult ProcessLiveFrame(byte[] raw, string label, DsoSettings settings, bool observeHoppers, DateTime endUtc,
-            DateTime? sampleEndUtc = null, long skippedSamples = 0)
+            DateTime? sampleEndUtc = null, long skippedSamples = 0, ComplexF[]? floatSamples = null)
         {
             bool recordDecimated = Recorder.IsRecording && Recorder.Mode == CaptureRecordingMode.FilteredChannel;
             _liveFrameProcessor.DraftSignatureOverride = FrameProcessor.DraftSignatureOverride;
-            var frame = _liveFrameProcessor.ProcessFrame(raw, settings, label, captureDecimatedIq: recordDecimated);
+            // Float samples (a probe's 16-bit channel) are processed at full precision; raw holds their 8-bit copy
+            var frame = floatSamples != null
+                ? _liveFrameProcessor.ProcessFrame(floatSamples, raw, settings, label, captureDecimatedIq: recordDecimated)
+                : _liveFrameProcessor.ProcessFrame(raw, settings, label, captureDecimatedIq: recordDecimated);
             frame.RawIqBytes = raw;
             frame.Settings = settings;
 
@@ -971,7 +1217,69 @@ namespace RadioSignal
             return frame;
         }
 
-        /// <summary>A live raw I/Q sample source: the HackRF RX stream, or a test fake.</summary>
+        /// <summary>
+        /// Sends the user's current channel (offset, bandwidth, decimation) to a channelizing radio. The radio skips
+        /// repeats, so this is cheap per frame. A refused value keeps the previous channel; a broken link shows up as
+        /// a failed read right after.
+        /// </summary>
+        private void PushChannel(IChannelizingRadio radio)
+        {
+            var s = DsoSettings;
+            try
+            {
+                radio.SetChannel(s.FrequencyOffsetKHz * 1000.0, s.ChannelBandwidthKHz * 1000.0, s.DecimationFactor);
+            }
+            catch (Exception ex) when (ex is ArgumentOutOfRangeException or NotSupportedException)
+            {
+                Console.WriteLine($"[RadioPipeline] Channel not applied by {RadioName}: {ex.Message}");
+            }
+            catch (IOException)
+            {
+                // The link is down: the read that follows reports it and disconnects the radio
+            }
+        }
+
+        /// <summary>
+        /// Processing settings for a block that is already a filtered channel: its own centre and rate, no further
+        /// shift or decimation, and filtered to the bandwidth it was filtered to (as a channelized snapshot file is
+        /// viewed, see <see cref="CaptureSnapshot.ChannelizedTuning"/>). DC is not removed: at the channel centre it
+        /// is signal, and the radio removed its own DC spike before filtering.
+        /// </summary>
+        internal static DsoSettings ChannelizedLiveSettings(DsoSettings settings, ChannelInfo channel)
+        {
+            var s = settings.Clone();
+            s.CenterFrequencyMHz = channel.CenterMHz;
+            s.SampleRateMHz = channel.SampleRateMHz;
+            s.FrequencyOffsetKHz = 0.0;
+            s.AutoDecimation = false;
+            s.DecimationFactor = 1;
+            s.EnableNarrowbandFirFilter = true;
+            s.ChannelBandwidthKHz = channel.BandwidthKHz;
+            s.PrefilteredBandwidthKHz = channel.BandwidthKHz;
+            s.RemoveDcOffset = false;
+            return s;
+        }
+
+        /// <summary>A radio-computed wideband spectrum as the chart points the frame processor would have produced.</summary>
+        internal static ChartData[] SpectrumChart(WidebandSpectrum spectrum)
+        {
+            int n = spectrum.PowerDb.Length;
+            var points = new ChartData[n];
+            double binMHz = spectrum.SampleRateMHz / n;
+            int half = n / 2;
+            for (int i = 0; i < n; i++)
+            {
+                points[i] = new ChartData
+                {
+                    x = Math.Round(spectrum.CenterMHz + (i - half) * binMHz, 4),
+                    y = spectrum.PowerDb[i],
+                    z = spectrum.PeakDb[i],
+                };
+            }
+            return points;
+        }
+
+        /// <summary>A live raw I/Q sample source: the radio's RX stream, or a test fake.</summary>
         internal interface ILiveRxSource : IDisposable
         {
             /// <summary>Blocks until <paramref name="buffer"/> is completely filled with the next samples.</summary>
@@ -988,18 +1296,22 @@ namespace RadioSignal
 
             /// <summary>Retunes the receiver while it streams (null when the source cannot).</summary>
             Action<double>? Retune => null;
+
+            /// <summary>The stream when it delivers a pre-filtered channel (a channelizing radio), else null.</summary>
+            IChannelizedRxStream? Channelized => null;
         }
 
         /// <summary>
-        /// Adapts <see cref="HackRfRxStream"/> to the live reader. The stream drops a whole USB transfer (256 KB,
-        /// ~16 ms at 8 MSPS) when its ring is full and counts each one, so overruns are exact and cheap to read.
+        /// Adapts a radio's <see cref="IRadioRxStream"/> to the live reader. A HackRF stream drops a whole USB
+        /// transfer (256 KB, ~16 ms at 8 MSPS) when its ring is full and counts each one, so overruns are exact and
+        /// cheap to read.
         /// </summary>
-        private sealed class HackRfRxSource : ILiveRxSource
+        private sealed class RadioRxSource : ILiveRxSource
         {
-            private readonly HackRfRxStream _stream;
+            private readonly IRadioRxStream _stream;
             private long _reportedDrops;
 
-            public HackRfRxSource(HackRfRxStream stream) => _stream = stream;
+            public RadioRxSource(IRadioRxStream stream) => _stream = stream;
 
             public void Read(byte[] buffer) => _stream.Read(buffer);
 
@@ -1014,6 +1326,8 @@ namespace RadioSignal
             public double RingFill => _stream.RingFill;
 
             public RxTransferLog? TransferLog => _stream.TransferLog;
+
+            public IChannelizedRxStream? Channelized => _stream as IChannelizedRxStream;
 
             public void Dispose() => _stream.Dispose();
         }
@@ -1277,9 +1591,15 @@ namespace RadioSignal
                 lockTaken = true;
 
                 var hw = device;
+                if (hw is { SupportsSweep: false })
+                {
+                    // A connected radio without a sweep mode (e.g. a remote probe): say so rather than simulate
+                    Console.WriteLine($"[RadioPipeline] {hw.Name} has no frequency sweep mode.");
+                    yield break;
+                }
                 if (hw != null)
                 {
-                    HackRfRxStream? rxStream = null;
+                    IRadioRxStream? rxStream = null;
                     try
                     {
                         await WaitFinishStreaming();
@@ -1440,6 +1760,11 @@ namespace RadioSignal
 
         public async Task<string> StartRecordingAsync(CaptureRecordingMode mode, string? customName = null)
         {
+            // A probe's samples here are its channel, not the band: a full-rate file would be the channel mislabeled
+            if (mode == CaptureRecordingMode.FullRaw && device is Remote.RemoteProbeRadio)
+                throw new InvalidOperationException("With a probe, full-rate recordings are made on the phone (StartProbeRecordingAsync).");
+            if (_probeRecording != null)
+                throw new InvalidOperationException("A recording is already running on the probe.");
             bool channel = mode == CaptureRecordingMode.FilteredChannel;
             double targetRate = channel
                 ? SampleRateMHz / Math.Clamp(DsoSettings.DecimationFactor, 1, 500)
@@ -1463,6 +1788,95 @@ namespace RadioSignal
 
             await Recorder.StartRecordingAsync(filePath, mode, fileCenterMHz, targetRate, tuning: tuning);
             return filePath;
+        }
+
+        // ---- Full-rate recording on a probe -----------------------------------------------------------------------------
+        //
+        // The probe link carries only the channel, so a full-rate recording with a probe in use is made on the phone,
+        // staged in its outbox, and uploaded into Captures once the desktop stops streaming from it (ProbeOutbox).
+
+        /// <summary>A full-rate recording running on the probe.</summary>
+        public sealed record ProbeRecordingInfo(string Id, string Name, DateTime StartedUtc, double CenterFrequencyMHz, double SampleRateMHz);
+
+        private ProbeRecordingInfo? _probeRecording;
+        private Remote.RemoteProbeRadio? _probeRecordingRadio;
+        private Timer? _probeRecordingPoll;
+
+        /// <summary>The radio is a probe that records full-rate captures into its outbox.</summary>
+        public bool CanRecordOnProbe => device is Remote.RemoteProbeRadio { SupportsOutbox: true };
+
+        public ProbeRecordingInfo? ProbeRecording => _probeRecording;
+
+        public bool IsRecordingOnProbe => _probeRecording != null;
+
+        /// <summary>The probe's last report on its recording (polled every second): bytes, bytes dropped, and its room.</summary>
+        public (long Bytes, long Dropped, long Room)? ProbeRecordingProgress { get; private set; }
+
+        /// <summary>Raised when the probe recording ended without the desktop stopping it (the phone's cap, the link): why.</summary>
+        public event Action<string>? ProbeRecordingEnded;
+
+        /// <summary>Raised with the capture's path when a recording from a phone's outbox has been filed in Captures.</summary>
+        public event Action<string>? ProbeCaptureArrived;
+
+        /// <summary>Called by the upload endpoint when a phone's recording has been filed.</summary>
+        public void NotifyProbeCaptureArrived(string capturePath) => ProbeCaptureArrived?.Invoke(capturePath);
+
+        /// <summary>
+        /// Starts a full-rate recording on the probe in use. Throws <see cref="InvalidOperationException"/> when the
+        /// radio isn't such a probe or a recording is running, and <see cref="IOException"/> when the probe refuses
+        /// (its outbox is full).
+        /// </summary>
+        public Task<ProbeRecordingInfo> StartProbeRecordingAsync(string? customName = null) => Task.Run(() =>
+        {
+            if (device is not Remote.RemoteProbeRadio { SupportsOutbox: true } probe)
+                throw new InvalidOperationException("The radio in use isn't a probe that records full-rate captures.");
+            if (_probeRecording != null || Recorder.IsRecording)
+                throw new InvalidOperationException("A recording is already running.");
+            string id = probe.StartOutboxRecording(customName ?? "");
+            var info = new ProbeRecordingInfo(id, customName ?? "", DateTime.UtcNow, CenterFrequencyMHz, SampleRateMHz);
+            _probeRecordingRadio = probe;
+            probe.OutboxRecordingEnded += OnProbeEndedRecording;
+            _probeRecording = info;
+            ProbeRecordingProgress = (0, 0, 0);
+            _probeRecordingPoll = new Timer(_ => PollProbeRecording(), null, 1000, 1000);
+            return info;
+        });
+
+        /// <summary>Stops the probe recording: staged on the phone for upload, or deleted with <paramref name="discard"/>. Returns (bytes, dropped).</summary>
+        public Task<(long Bytes, long Dropped)> StopProbeRecordingAsync(bool discard = false) => Task.Run(() =>
+        {
+            var probe = _probeRecordingRadio;
+            EndProbeRecording(reason: null);
+            return probe?.StopOutboxRecording(discard) ?? (0L, 0L);
+        });
+
+        private void PollProbeRecording()
+        {
+            try
+            {
+                if (_probeRecordingRadio?.OutboxRecordingStatus() is { } status)
+                    ProbeRecordingProgress = status;
+            }
+            catch (Exception)
+            {
+                // The link is going: DisconnectHardware ends the recording
+            }
+        }
+
+        private void OnProbeEndedRecording(string reason) => EndProbeRecording(reason);
+
+        /// <summary>Forgets the probe recording; with a reason (not stopped by the desktop), raises <see cref="ProbeRecordingEnded"/>.</summary>
+        private void EndProbeRecording(string? reason)
+        {
+            var probe = Interlocked.Exchange(ref _probeRecordingRadio, null);
+            if (probe == null)
+                return;
+            probe.OutboxRecordingEnded -= OnProbeEndedRecording;
+            _probeRecordingPoll?.Dispose();
+            _probeRecordingPoll = null;
+            _probeRecording = null;
+            if (reason != null)
+                ProbeRecordingEnded?.Invoke(reason);
         }
 
         public Task<CaptureMetadata> StopRecordingAsync()
@@ -1639,7 +2053,7 @@ namespace RadioSignal
         public event Action? TxOutputChanged;
 
         /// <summary>True when transmissions currently go into the oscilloscope rather than over RF.</summary>
-        public bool TxIsLoopback => !(_txUseHardware && device != null);
+        public bool TxIsLoopback => !(_txUseHardware && device is { SupportsTransmit: true });
 
         /// <summary>Raised after every transmit session, successful or not, once output files are closed.</summary>
         public event Action<TxSessionResult>? TransmissionCompleted;
@@ -1657,7 +2071,7 @@ namespace RadioSignal
         internal Func<TxSessionInfo, ITxSink>? TxSinkFactory { get; set; }
 
         /// <summary>The output a transmission would use right now, given the hardware state.</summary>
-        public TxOutputMode ResolveTxOutputMode() => (_txUseHardware && device != null)
+        public TxOutputMode ResolveTxOutputMode() => (_txUseHardware && device is { SupportsTransmit: true })
             ? (_txRecordFile ? TxOutputMode.HackRfWithFileTap : TxOutputMode.HackRf)
             : (_txRecordFile ? TxOutputMode.LoopbackWithFileTap : TxOutputMode.Loopback);
 
@@ -1720,8 +2134,8 @@ namespace RadioSignal
 
         private ITxSink CreateTxSink(TxOutputMode mode) => mode switch
         {
-            TxOutputMode.HackRf => new HackRfTxSink(RequireDevice(), f => CenterFrequencyMHz = f),
-            TxOutputMode.HackRfWithFileTap => new TeeTxSink(new HackRfTxSink(RequireDevice(), f => CenterFrequencyMHz = f), TxCaptureDirectory, TxSampleRateMHz),
+            TxOutputMode.HackRf => new RadioTxSink(RequireDevice(), f => CenterFrequencyMHz = f),
+            TxOutputMode.HackRfWithFileTap => new TeeTxSink(new RadioTxSink(RequireDevice(), f => CenterFrequencyMHz = f), TxCaptureDirectory, TxSampleRateMHz),
             _ => new LoopbackTxSink(TxLoopback, TxLoopbackOffsetKHz, TxLoopbackNoiseStdDev,
                 recordToFile: mode == TxOutputMode.LoopbackWithFileTap, recordDirectory: TxCaptureDirectory)
         };
@@ -1803,7 +2217,7 @@ namespace RadioSignal
                     if (Math.Abs(CenterFrequencyMHz - targetFreq) > 0.0005) CenterFrequencyMHz = targetFreq;
                     if (Math.Abs(SampleRateMHz - TxSampleRateMHz) > 1e-9) SampleRateMHz = TxSampleRateMHz;
                     if (Math.Abs(FilterBandwidthMHz - 1.75) > 1e-9) FilterBandwidthMHz = 1.75;
-                    // The amplifier stays off until the transmission actually starts: HackRfTxStream applies
+                    // The amplifier stays off until the transmission actually starts: the radio's TX stream applies
                     // sessionInfo.EnableAmp at that moment (first write, after the ring is primed)
                     AMPEnable = false;
                 }
@@ -2239,7 +2653,7 @@ namespace RadioSignal
                 long bufferSize = buffer_size * 2;
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
-                HackRfRxStream? rxStream = null;
+                IRadioRxStream? rxStream = null;
                 try
                 {
                     rxStream = RequireDevice().StartRx(enableAmp: false);

@@ -1,0 +1,163 @@
+using Android.Content;
+using Android.Content.PM;
+using Android.Hardware.Usb;
+using Android.Net.Wifi;
+using Android.OS;
+
+namespace RadioSignalProbe;
+
+/// <summary>
+/// Keeps the probe running with the screen off or the app closed: a foreground service (type connectedDevice:
+/// the HackRF on USB) with an ongoing notification that shows the link and has a Stop button. While it runs it
+/// holds a partial wake lock (the CPU keeps channelizing with the screen off) and a low-latency Wi-Fi lock (the
+/// radio stays out of power save, which would otherwise add tens of ms of latency and drop throughput). It
+/// stops itself when the probe stops (<see cref="ProbeRuntime.IsRunning"/>).
+/// </summary>
+[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeConnectedDevice)]
+public sealed class ProbeService : Service
+{
+    private const int NotificationId = 1;
+    private const string ChannelId = "probe";
+    private const string ActionStop = "com.radiosignal.probe.STOP_PROBE";
+
+    private PowerManager.WakeLock? _wakeLock;
+    private WifiManager.WifiLock? _wifiLock;
+    private DetachReceiver? _detach;
+    private string? _shownText;
+    private bool _started;
+
+    /// <summary>Starts (or refreshes) the service. Call from the foreground: Android 12+ refuses it from the background.</summary>
+    public static void Start(Context context) =>
+        context.StartForegroundService(new Intent(context, typeof(ProbeService)));
+
+    public override IBinder? OnBind(Intent? intent) => null;
+
+    public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
+    {
+        if (intent?.Action == ActionStop)
+        {
+            ProbeRuntime.Log("Stopped from the notification.");
+            Task.Run(ProbeRuntime.StopProbe); // Changed then stops this service
+            return StartCommandResult.NotSticky;
+        }
+        if (!ProbeRuntime.IsRunning)
+        {
+            StopSelf();
+            return StartCommandResult.NotSticky;
+        }
+        if (!_started)
+        {
+            _started = true;
+            CreateChannel();
+            if (OperatingSystem.IsAndroidVersionAtLeast(29))
+                StartForeground(NotificationId, BuildNotification(ProbeRuntime.StatusLine), ForegroundService.TypeConnectedDevice);
+            else
+                StartForeground(NotificationId, BuildNotification(ProbeRuntime.StatusLine));
+            AcquireLocks();
+            _detach = new DetachReceiver();
+            var filter = new IntentFilter(UsbManager.ActionUsbDeviceDetached);
+            if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                RegisterReceiver(_detach, filter, ReceiverFlags.NotExported);
+            else
+                RegisterReceiver(_detach, filter);
+            ProbeRuntime.Changed += OnRuntimeChanged;
+            ProbeRuntime.Log("Running in the background: the probe keeps going with the screen off or the app closed.");
+        }
+        // Not restarted by the system after being killed: the HackRF's USB connection died with the process
+        return StartCommandResult.NotSticky;
+    }
+
+    private void OnRuntimeChanged()
+    {
+        // An outbox upload keeps the service (and the process) up after the link stops
+        if (!ProbeRuntime.IsRunning && !ProbeRuntime.IsUploading)
+        {
+            StopForeground(StopForegroundFlags.Remove);
+            StopSelf();
+            return;
+        }
+        string text = ProbeRuntime.IsRunning ? ProbeRuntime.StatusLine : "Uploading the outbox";
+        if (ProbeRuntime.OutboxLine is { } outbox)
+            text += "\n" + outbox;
+        if (text == _shownText)
+            return;
+        var manager = (NotificationManager?)GetSystemService(NotificationService);
+        manager?.Notify(NotificationId, BuildNotification(text));
+    }
+
+    private void CreateChannel()
+    {
+        var channel = new NotificationChannel(ChannelId, "Probe link", NotificationImportance.Low)
+        {
+            Description = "Shown while the phone serves its HackRF to the desktop",
+        };
+        channel.SetShowBadge(false);
+        ((NotificationManager?)GetSystemService(NotificationService))?.CreateNotificationChannel(channel);
+    }
+
+    private Notification BuildNotification(string text)
+    {
+        _shownText = text;
+        var open = PendingIntent.GetActivity(this, 0,
+            new Intent(this, typeof(MainActivity)).SetFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop),
+            PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+        var stop = PendingIntent.GetService(this, 1,
+            new Intent(this, typeof(ProbeService)).SetAction(ActionStop),
+            PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+        var builder = new Notification.Builder(this, ChannelId)
+            .SetSmallIcon(Android.Resource.Drawable.StatNotifySync)!
+            .SetContentTitle("RadioSignal probe")!
+            .SetContentText(text.Split('\n')[0])!
+            .SetStyle(new Notification.BigTextStyle().BigText(text))!
+            .SetContentIntent(open)!
+            .SetOngoing(true)!
+            .SetOnlyAlertOnce(true)!
+            .SetCategory(Notification.CategoryService)!
+            .AddAction(new Notification.Action.Builder(
+                Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMenuCloseClearCancel), "Stop", stop).Build())!;
+        // Show it at once: Android 12+ otherwise holds a new foreground service's notification back for ~10 s
+        if (OperatingSystem.IsAndroidVersionAtLeast(31))
+            builder.SetForegroundServiceBehavior((int)NotificationForegroundService.Immediate);
+        return builder.Build()!;
+    }
+
+    private void AcquireLocks()
+    {
+        var power = (PowerManager?)GetSystemService(PowerService);
+        _wakeLock = power?.NewWakeLock(WakeLockFlags.Partial, "RadioSignal:probe");
+        _wakeLock?.SetReferenceCounted(false);
+        _wakeLock?.Acquire();
+
+        var wifi = (WifiManager?)ApplicationContext!.GetSystemService(WifiService);
+        // Low latency (API 29+) keeps Wi-Fi out of power save while the screen is off
+        _wifiLock = OperatingSystem.IsAndroidVersionAtLeast(29)
+            ? wifi?.CreateWifiLock(Android.Net.WifiMode.FullLowLatency, "RadioSignal:probe")
+#pragma warning disable CA1422 // the pre-29 equivalent
+            : wifi?.CreateWifiLock(Android.Net.WifiMode.FullHighPerf, "RadioSignal:probe");
+#pragma warning restore CA1422
+        _wifiLock?.SetReferenceCounted(false);
+        _wifiLock?.Acquire();
+    }
+
+    public override void OnDestroy()
+    {
+        ProbeRuntime.Changed -= OnRuntimeChanged;
+        if (_detach != null)
+            UnregisterReceiver(_detach);
+        try { if (_wakeLock?.IsHeld == true) _wakeLock.Release(); } catch { }
+        try { if (_wifiLock?.IsHeld == true) _wifiLock.Release(); } catch { }
+        if (_started)
+            ProbeRuntime.Log("Background running ended.");
+        base.OnDestroy();
+    }
+
+    /// <summary>With the activity closed, this is what notices the HackRF being unplugged.</summary>
+    private sealed class DetachReceiver : BroadcastReceiver
+    {
+        public override void OnReceive(Context? context, Intent? intent)
+        {
+            if (intent?.Action == UsbManager.ActionUsbDeviceDetached)
+                Task.Run(ProbeRuntime.DeviceDetached);
+        }
+    }
+}
