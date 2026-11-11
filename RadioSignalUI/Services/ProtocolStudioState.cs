@@ -60,8 +60,24 @@ public sealed class ProtocolStudioState
     public PacketChecksumAlgorithm ChecksumAlgorithm { get; set; } = PacketChecksumAlgorithm.None;
     public int ChecksumDataStartBit { get; set; } = 0;
     public int ChecksumDataBitLength { get; set; } = 24;
+    // Legacy digest location: only used when no field resolves as the checksum digest (see ChecksumField).
     public int ChecksumBitOffset { get; set; } = 24;
     public int ChecksumBitLength { get; set; } = 8;
+
+    /// <summary>
+    /// The field that holds the transmitted digest: the first field typed Checksum / Digest, else a field whose bits
+    /// exactly match the legacy digest location (older saved protocols). Null when none resolves.
+    /// </summary>
+    public EditableFieldModel? ChecksumField =>
+        Fields.FirstOrDefault(f => f.FieldType == PacketFieldType.Checksum)
+        ?? Fields.FirstOrDefault(f => f.BitOffset == ChecksumBitOffset && f.BitLength == ChecksumBitLength);
+
+    /// <summary>Digest start bit: from the resolved field, else the legacy value.</summary>
+    public int EffectiveChecksumBitOffset => ChecksumField?.BitOffset ?? ChecksumBitOffset;
+
+    /// <summary>Digest bit length: from the resolved field, else the legacy value.</summary>
+    public int EffectiveChecksumBitLength => ChecksumField?.BitLength ?? ChecksumBitLength;
+
     public string ChecksumPolyHex { get; set; } = "0x98";
     public string ChecksumInitHex { get; set; } = "0xF1";
     public string ChecksumXorHex { get; set; } = "0x00";
@@ -807,8 +823,8 @@ public sealed class ProtocolStudioState
                 Algorithm = ChecksumAlgorithm,
                 DataStartBit = Math.Max(0, ChecksumDataStartBit),
                 DataBitLength = Math.Max(1, ChecksumDataBitLength),
-                ChecksumBitOffset = Math.Max(0, ChecksumBitOffset),
-                ChecksumBitLength = Math.Clamp(ChecksumBitLength, 1, 16),
+                ChecksumBitOffset = Math.Max(0, EffectiveChecksumBitOffset),
+                ChecksumBitLength = Math.Clamp(EffectiveChecksumBitLength, 1, 16),
                 Polynomial = ParseHexByte(ChecksumPolyHex, 0x98),
                 InitialValue = ParseHexByte(ChecksumInitHex, 0xF1),
                 FinalXor = ParseHexByte(ChecksumXorHex, 0x00)

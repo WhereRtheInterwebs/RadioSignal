@@ -401,7 +401,7 @@
                     }
                     else if (_selectedChecksum != ChecksumTarget.None)
                     {
-                        <span>Selected: <strong style="color:@(_selectedChecksum == ChecksumTarget.Data ? ChecksumDataColor : ChecksumDigestColor);">@(_selectedChecksum == ChecksumTarget.Data ? "Checksum data range" : "Checksum digest")</strong> &mdash; drag across the map to set its bits@(_dragging ? $" (bits {DragMin}..{DragMax}, {DragMax - DragMin + 1} long)" : "").</span>
+                        <span>Selected: <strong style="color:@ChecksumDataColor;">Checksum data range</strong> &mdash; drag across the map to set its bits@(_dragging ? $" (bits {DragMin}..{DragMax}, {DragMax - DragMin + 1} long)" : "").</span>
                     }
                     else
                     {
@@ -609,24 +609,9 @@
             </div>
 
             <!-- Checksum / Integrity Configuration -->
-            <div class="pa-studio-section" @onclick="() => { }" @onclick:stopPropagation>
-                <div class="pa-studio-section-title">Packet Checksum / CRC Engine</div>
-                @if (State.ChecksumAlgorithm != PacketChecksumAlgorithm.None)
-                {
-                    <div class="d-flex align-items-center gap-2 flex-wrap" style="margin-bottom:0.5rem; font-size:0.72rem; color:#94a3b8;">
-                        <span>Drag-select on the coverage map:</span>
-                        <button type="button" class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; color:@ChecksumDataColor; border-color:@ChecksumDataColor; @(_selectedChecksum == ChecksumTarget.Data ? "background:rgba(251,191,36,0.2);" : "")"
-                                @onclick="() => SelectChecksum(ChecksumTarget.Data)"
-                                title="Select, then drag across the bit coverage map to set the Data Start Bit and Data Bit Length.">
-                            Data range (@State.ChecksumDataStartBit..@(State.ChecksumDataStartBit + State.ChecksumDataBitLength - 1))
-                        </button>
-                        <button type="button" class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; color:@ChecksumDigestColor; border-color:@ChecksumDigestColor; @(_selectedChecksum == ChecksumTarget.Digest ? "background:rgba(244,63,94,0.2);" : "")"
-                                @onclick="() => SelectChecksum(ChecksumTarget.Digest)"
-                                title="Select, then drag across the bit coverage map to set the Checksum Field Bit Offset and Checksum Bit Length (max 16).">
-                            Checksum digest (@State.ChecksumBitOffset..@(State.ChecksumBitOffset + State.ChecksumBitLength - 1))
-                        </button>
-                    </div>
-                }
+            <div class="pa-studio-section" style="@(_selectedChecksum != ChecksumTarget.None ? $"border-color:{ChecksumDataColor}; box-shadow:0 0 0 1px {ChecksumDataColor};" : "")"
+                 @onclick="SelectChecksumSection" @onclick:stopPropagation>
+                <div class="pa-studio-section-title">Packet Checksum / CRC Engine <span style="font-weight:normal; color:#94a3b8;">(digest location comes from the Checksum / Digest field)</span></div>
                 <div class="pa-form-grid-4">
                     <div class="pa-form-field">
                         <label title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation&#10;• Inverted Copy: checksum bits are the bitwise NOT of the data bits (e.g. NEC / Samsung IR command followed by ~command); set Data Bit Length to 8.">Checksum Algorithm</label>
@@ -656,14 +641,34 @@
                                    @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.ChecksumDataBitLength = v; NotifyFieldEdited(); } }"
                                    title="Total number of data bits fed into the checksum/CRC engine before comparing against digest." />
                         </div>
-                        <div class="pa-form-field">
-                            <label title="Bit position where the transmitted checksum value is stored in the packet.">Checksum Field Bit Offset</label>
-                            <input type="number" class="pa-input" value="@State.ChecksumBitOffset"
-                                   @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.ChecksumBitOffset = v; NotifyFieldEdited(); } }"
-                                   title="Bit position where the transmitted checksum value is stored in the packet." />
-                        </div>
                     }
                 </div>
+
+                @if (State.ChecksumAlgorithm != PacketChecksumAlgorithm.None)
+                {
+                    var digestField = State.ChecksumField;
+                    <div style="margin-top:0.5rem; font-size:0.72rem; color:#94a3b8;">
+                        @if (digestField == null)
+                        {
+                            <span style="color:#f87171;">No field is set to the Checksum / Digest data type, so nothing is being validated.</span>
+                            <button type="button" class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; margin-left:0.4rem;"
+                                    @onclick="AddChecksumField"
+                                    title="Add a field at bits @State.ChecksumBitOffset..@(State.ChecksumBitOffset + State.ChecksumBitLength - 1) with the Checksum / Digest data type.">
+                                + Add digest field
+                            </button>
+                        }
+                        else
+                        {
+                            <span>Digest stored in field <strong style="color:@ChecksumDigestColor;">@digestField.Name</strong>
+                                (bits @digestField.BitOffset..@(digestField.BitOffset + digestField.BitLength - 1)).
+                                Set its location in the field list above.</span>
+                            @if (digestField.BitLength > 16)
+                            {
+                                <span style="color:#fbbf24;"> Only the first 16 bits are validated.</span>
+                            }
+                        }
+                    </div>
+                }
 
                 @if (State.ChecksumAlgorithm == PacketChecksumAlgorithm.Lfsr8 || State.ChecksumAlgorithm == PacketChecksumAlgorithm.Crc8)
                 {
@@ -688,12 +693,6 @@
                                    @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumXorHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
                                    placeholder="0x00"
                                    title="Hexadecimal value XOR'd with the checksum output before comparison (e.g. '0x00' for none, '0xFF' for inverted output)." />
-                        </div>
-                        <div class="pa-form-field">
-                            <label title="Bit length of the checksum digest (usually 8 bits for byte checks or 4 bits for nibble sums).">Checksum Bit Length</label>
-                            <input type="number" class="pa-input" value="@State.ChecksumBitLength"
-                                   @onchange="e => { NotifyFieldBeforeEdit(); if (int.TryParse(e.Value?.ToString(), out var v)) { State.ChecksumBitLength = v; NotifyFieldEdited(); } }"
-                                   title="Bit length of the checksum digest (usually 8 bits for byte checks or 4 bits for nibble sums)." />
                         </div>
                     </div>
                 }
@@ -937,7 +936,7 @@
     private int DragMin => Math.Min(_dragAnchor, _dragCurrent);
     private int DragMax => Math.Max(_dragAnchor, _dragCurrent);
 
-    private enum ChecksumTarget { None, Data, Digest }
+    private enum ChecksumTarget { None, Data }
     private ChecksumTarget _selectedChecksum;
     private const string ChecksumDataColor = "#fbbf24";
     private const string ChecksumDigestColor = "#f43f5e";
@@ -952,10 +951,17 @@
         _selectedChecksum = ChecksumTarget.None;
     }
 
-    private void SelectChecksum(ChecksumTarget target)
+    // Clicking anywhere in the checksum section selects the checksum data range (like clicking a field row).
+    private void SelectChecksumSection()
     {
+        if (State.ChecksumAlgorithm == PacketChecksumAlgorithm.None)
+        {
+            _selectedField = null;
+            _selectedChecksum = ChecksumTarget.None;
+            return;
+        }
         _selectedField = null;
-        _selectedChecksum = _selectedChecksum == target ? ChecksumTarget.None : target;
+        _selectedChecksum = ChecksumTarget.Data;
     }
 
     private void AddFieldAndSelect()
@@ -1002,7 +1008,7 @@
             if (bit == dStart) shadows.Add($"inset 4px 0 0 {ChecksumDataColor}");
             if (bit == dEnd) shadows.Add($"inset -4px 0 0 {ChecksumDataColor}");
         }
-        int cStart = State.ChecksumBitOffset, cEnd = cStart + State.ChecksumBitLength - 1;
+        int cStart = State.EffectiveChecksumBitOffset, cEnd = cStart + State.EffectiveChecksumBitLength - 1;
         if (bit >= cStart && bit <= cEnd)
         {
             shadows.Add($"inset 0 0 0 2px {ChecksumDigestColor}");
@@ -1056,16 +1062,8 @@
         if (_selectedChecksum != ChecksumTarget.None)
         {
             NotifyFieldBeforeEdit();
-            if (_selectedChecksum == ChecksumTarget.Data)
-            {
-                State.ChecksumDataStartBit = start;
-                State.ChecksumDataBitLength = end - start + 1;
-            }
-            else
-            {
-                State.ChecksumBitOffset = start;
-                State.ChecksumBitLength = Math.Min(end - start + 1, 16);
-            }
+            State.ChecksumDataStartBit = start;
+            State.ChecksumDataBitLength = end - start + 1;
             NotifyFieldEdited();
             _selectedChecksum = ChecksumTarget.None;
             return;
@@ -1180,6 +1178,20 @@
             State.IsDirty = true;
             State.NotifyDraftUpdated();
         }
+    }
+
+    private void AddChecksumField()
+    {
+        State.AddNewField();
+        var fld = State.Fields.Last();
+        fld.Name = "Checksum";
+        fld.FieldType = PacketFieldType.Checksum;
+        fld.BitOffset = State.ChecksumBitOffset;
+        fld.BitLength = Math.Clamp(State.ChecksumBitLength, 1, 16);
+        _selectedField = fld;
+        _selectedChecksum = ChecksumTarget.None;
+        State.IsDirty = true;
+        State.NotifyDraftUpdated();
     }
 
     private void OnChecksumAlgorithmChanged(ChangeEventArgs e)
