@@ -989,8 +989,15 @@ public class PacketAnalyzerService
         return $"Added '{sig.SourceFileName ?? sig.Title}' ({bhPacket.Hex}, {bhPacket.BitCount}b) to Bit Hunter.";
     }
 
+    /// <summary>
+    /// When true, the Signal Library automatically adds newly visible items to Bit Hunter.
+    /// Any removal from Bit Hunter (or clearing/closing it) turns this off.
+    /// </summary>
+    public bool AutoAddToBitHunter { get; set; }
+
     public string RemoveSignalFromBitHunter(string sigId, string? filePath, string displayName)
     {
+        AutoAddToBitHunter = false;
         BitHunterPackets.RemoveAll(p =>
             string.Equals(p.SourceIdentifier, sigId, StringComparison.OrdinalIgnoreCase) ||
             (!string.IsNullOrEmpty(filePath) && string.Equals(p.SourceFilePath, filePath, StringComparison.OrdinalIgnoreCase)) ||
@@ -1009,6 +1016,7 @@ public class PacketAnalyzerService
     {
         if (index >= 0 && index < BitHunterPackets.Count)
         {
+            AutoAddToBitHunter = false;
             BitHunterPackets.RemoveAt(index);
             if (BitHunterPackets.Count == 0)
             {
@@ -1035,6 +1043,7 @@ public class PacketAnalyzerService
 
     public void ClearBitHunter()
     {
+        AutoAddToBitHunter = false;
         BitHunterPackets.Clear();
         IsBitHunterCollapsed = false;
         OnStateChanged?.Invoke();
