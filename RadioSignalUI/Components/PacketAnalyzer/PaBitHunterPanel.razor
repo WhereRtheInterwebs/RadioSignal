@@ -77,15 +77,17 @@
             }
 
             <!-- Auto-Suggested Field Regions -->
-            @if (_analysis != null && _analysis.SuggestedRegions.Count > 0)
+            @if (VisibleRegions.Count > 0)
             {
                 <div class="pa-bh-regions-strip">
                     <span style="font-size:0.7rem; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.05em;">Suggested Regions:</span>
-                    @foreach (var reg in _analysis.SuggestedRegions)
+                    @foreach (var reg in VisibleRegions)
                     {
                         string borderCol = GetBehaviorColor(reg.DominantBehavior);
                         <div class="pa-bh-region-chip"
                              style="border-color:@borderCol;"
+                             @onmouseenter="() => HoverRegion(reg, borderCol)"
+                             @onmouseleave="ClearHover"
                              @onclick="() => SelectRegion(reg)"
                              title="@reg.Summary (Click to highlight bits @reg.StartBit..@reg.EndBit)">
                             <span style="font-weight:700; color:#f8fafc;">b@(reg.StartBit)..@(reg.EndBit)</span>
@@ -598,6 +600,10 @@
         {
             _analysis = null;
         }
+
+        // A hovered chip may have disappeared (e.g. promoted to a field) without a mouseleave firing
+        if (_hoverStart >= 0 && !VisibleRegions.Any(r => r.StartBit == _hoverStart && r.EndBit == _hoverEnd))
+            ClearHover();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -671,9 +677,46 @@
         _dragOverIndex = -1;
     }
 
-    private int EffectiveStartBit => HighlightStartBit >= 0 ? HighlightStartBit : Analyzer.HighlightStartBit;
-    private int EffectiveEndBit => HighlightEndBit >= 0 ? HighlightEndBit : Analyzer.HighlightEndBit;
-    private string HighlightColor => Analyzer.SelectedSectionColor;
+    // Temporary hover preview (overrides the permanent selection while the mouse is over a suggested region)
+    private int _hoverStart = -1;
+    private int _hoverEnd = -1;
+    private string? _hoverColor;
+
+    private int EffectiveStartBit => _hoverStart >= 0 ? _hoverStart : HighlightStartBit >= 0 ? HighlightStartBit : Analyzer.HighlightStartBit;
+    private int EffectiveEndBit => _hoverStart >= 0 ? _hoverEnd : HighlightEndBit >= 0 ? HighlightEndBit : Analyzer.HighlightEndBit;
+    private string HighlightColor => _hoverStart >= 0 && _hoverColor != null ? _hoverColor : Analyzer.SelectedSectionColor;
+
+    private void HoverRegion(BitHunterCandidateRegion reg, string color)
+    {
+        _hoverStart = reg.StartBit;
+        _hoverEnd = reg.EndBit;
+        _hoverColor = color;
+    }
+
+    private void ClearHover()
+    {
+        _hoverStart = -1;
+        _hoverEnd = -1;
+        _hoverColor = null;
+    }
+
+    // Suggested regions minus those already fully covered by a draft field (only while Live Preview is on)
+    private List<BitHunterCandidateRegion> VisibleRegions
+    {
+        get
+        {
+            if (_analysis == null) return new();
+            if (!StudioState.IsPreviewActive || StudioState.Fields.Count == 0)
+                return _analysis.SuggestedRegions.ToList();
+
+            return _analysis.SuggestedRegions
+                .Where(r => !StudioState.Fields.Any(f =>
+                    f.BitLength > 0 &&
+                    r.StartBit >= f.BitOffset &&
+                    r.EndBit <= f.BitOffset + f.BitLength - 1))
+                .ToList();
+        }
+    }
 
     private void ClearBitHunterSelection()
     {
