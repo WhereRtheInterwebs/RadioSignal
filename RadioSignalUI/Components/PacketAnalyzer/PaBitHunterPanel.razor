@@ -182,7 +182,7 @@
                                     @oncontextmenu:preventDefault="true">
                                     <div class="d-flex align-items-center gap-1" style="min-width: 0; max-width: 100%;">
                                         <span class="pa-bh-grip flex-shrink-0" title="Drag to reorder row">⠿</span>
-                                        <span class="flex-shrink-0" style="color:#94a3b8; font-size:0.68rem;">#@(rowIndex + 1)</span>
+                                        <span class="pa-bh-sig-num flex-shrink-0 @(isDissected ? "pa-bh-sig-active" : "")" style="font-size:0.68rem;">#@(rowIndex + 1)</span>
                                         <span class="pa-bh-sig-name text-truncate @(isDissected ? "pa-bh-sig-active" : "")" style="font-weight:600; min-width: 0; flex: 1 1 auto;" title="@pkt.ProtocolName · Click: load into Protocol Dissection · Right-click: more">@pkt.ProtocolName</span>
                                         <button type="button"
                                                 class="pa-bh-row-remove ms-auto flex-shrink-0"
@@ -284,7 +284,10 @@
 
     .pa-bh-sig-name { color: #e2e8f0; }
 
-    .pa-bh-sig-name.pa-bh-sig-active { color: #38bdf8; }
+    .pa-bh-sig-num { color: #94a3b8; }
+
+    .pa-bh-sig-name.pa-bh-sig-active,
+    .pa-bh-sig-num.pa-bh-sig-active { color: #38bdf8; }
 
     .pa-bh-menu-backdrop { position: fixed; inset: 0; z-index: 1999; }
 
