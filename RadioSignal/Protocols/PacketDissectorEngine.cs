@@ -809,6 +809,31 @@ namespace RadioSignal.Protocols
             return list.ToArray();
         }
 
+        /// <summary>
+        /// Lightweight single-field decode for on-demand lookups (e.g. Bit Hunter right-click).
+        /// Skips bit-mask graphics, symbol timing and checksum validation that <see cref="Dissect"/> performs.
+        /// Returns null when the field lies outside the bitstring.
+        /// </summary>
+        public static string? DecodeField(PacketFieldDefinition def, string? binary)
+        {
+            if (def == null || string.IsNullOrEmpty(binary) || def.BitLength <= 0 ||
+                def.BitOffset < 0 || def.BitOffset >= binary.Length)
+                return null;
+
+            int actualLen = Math.Min(def.BitLength, binary.Length - def.BitOffset);
+            string wireSlice = binary.Substring(def.BitOffset, actualLen);
+            string bitSlice = def.LsbFirst ? ReverseBits(wireSlice) : wireSlice;
+            ulong rawUnsigned = actualLen <= 64 ? Convert.ToUInt64(bitSlice, 2) : 0UL;
+            long rawSigned = ConvertToTwoComplement(rawUnsigned, actualLen);
+            int hexDigits = Math.Max(1, (actualLen + 3) / 4);
+            string rawHex = $"0x{rawUnsigned.ToString($"X{hexDigits}")}";
+
+            if (def.FieldType == PacketFieldType.Checksum)
+                return rawHex;
+
+            return FormatFieldValue(def, bitSlice, rawUnsigned, rawSigned, rawHex, false, true, string.Empty).FormattedValue;
+        }
+
         private static long ConvertToTwoComplement(ulong rawUnsigned, int bitLength)
         {
             if (bitLength <= 0 || bitLength >= 64)
