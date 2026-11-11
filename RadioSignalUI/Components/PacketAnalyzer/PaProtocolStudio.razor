@@ -7,7 +7,7 @@
 @inject ProtocolStudioState State
 @inject PacketAnalyzerService Analyzer
 
-<div class="pa-studio-panel" tabindex="0" @onkeydown="HandleKeyDown">
+<div class="pa-studio-panel" tabindex="0" @onkeydown="HandleKeyDown" @onmouseup="OnStudioMouseUp" @onclick="OnStudioClick">
     <!-- Header with Grouped Protocol Selector & Version Pill -->
     <div class="pa-studio-header">
         <div class="pa-studio-header-title">
@@ -383,7 +383,7 @@
                     <div class="pa-studio-section-title mb-0" title="Visual representation of all packet bits (0 to target length). Colored blocks indicate mapped fields; dark blocks represent unmapped bits.">Bit Coverage Map (0 .. @(State.GetTargetBitCount() - 1))</div>
                     <div>
                         <button type="button" class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; border-color:#38bdf8; color:#38bdf8;"
-                                @onclick="() => State.AddNewField()"
+                                @onclick="AddFieldAndSelect" @onclick:stopPropagation
                                 title="Add a new custom decoded field slice to the protocol schema.">
                             + Add Field
                         </button>
@@ -391,7 +391,31 @@
                 </div>
 
                 <!-- Visual Bit Coverage Bar -->
-                <div class="pa-coverage-bar" title="Visual representation of all packet bits (0 to target length). Colored blocks indicate mapped fields; dark blocks represent unmapped bits.">
+                @{
+                    if (_selectedField != null && !State.Fields.Contains(_selectedField)) _selectedField = null;
+                }
+                <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:0.3rem;">
+                    @if (_selectedField != null)
+                    {
+                        <span>Selected: <strong style="color:@_selectedField.ColorHex;">@_selectedField.Name</strong> &mdash; drag across the map to set its bits@(_dragging ? $" (bits {DragMin}..{DragMax}, {DragMax - DragMin + 1} long)" : "").</span>
+                    }
+                    else if (_selectedChecksum != ChecksumTarget.None)
+                    {
+                        <span>Selected: <strong style="color:@(_selectedChecksum == ChecksumTarget.Data ? ChecksumDataColor : ChecksumDigestColor);">@(_selectedChecksum == ChecksumTarget.Data ? "Checksum data range" : "Checksum digest")</strong> &mdash; drag across the map to set its bits@(_dragging ? $" (bits {DragMin}..{DragMax}, {DragMax - DragMin + 1} long)" : "").</span>
+                    }
+                    else
+                    {
+                        <span>Click a field row below (or a colored bit) to select it, then drag across the map to set its start bit and length.</span>
+                    }
+                    @if (State.ChecksumAlgorithm != PacketChecksumAlgorithm.None)
+                    {
+                        <span style="margin-left:0.8rem;">
+                            <span style="display:inline-block; width:14px; height:0; border-top:3px solid @ChecksumDataColor; vertical-align:middle;"></span> checksum data
+                            <span style="display:inline-block; width:14px; height:10px; border:2px solid @ChecksumDigestColor; vertical-align:middle; margin-left:0.5rem;"></span> checksum digest
+                        </span>
+                    }
+                </div>
+                <div class="pa-coverage-bar" @onclick="() => _justDragged = false" @onclick:stopPropagation title="Drag to assign bits to the selected field. Colored blocks indicate mapped fields; dark blocks represent unmapped bits.">
                     @{
                         int totalBits = State.GetTargetBitCount();
                         for (int b = 0; b < totalBits; b++)
@@ -400,7 +424,15 @@
                             var owner = State.Fields.FirstOrDefault(f => bitNum >= f.BitOffset && bitNum < f.BitOffset + f.BitLength);
                             string bg = owner != null ? owner.ColorHex : "#1e293b";
                             string tip = owner != null ? $"Bit #{bitNum}: {owner.Name} ({owner.FieldType})" : $"Bit #{bitNum}: Unmapped";
-                            <div class="pa-coverage-cell" style="background:@bg;" title="@tip">@(bitNum % 4 == 0 ? bitNum.ToString() : "")</div>
+                            bool inDrag = _dragging && bitNum >= DragMin && bitNum <= DragMax;
+                            bool inSel = owner != null && owner == _selectedField;
+                            string cellStyle = $"background:{(inDrag && _selectedField != null ? _selectedField.ColorHex : bg)};"
+                                + (inDrag ? "outline:2px solid #fff; outline-offset:-2px;" : inSel ? "outline:2px solid rgba(255,255,255,0.7); outline-offset:-2px;" : "")
+                                + ChecksumOverlayStyle(bitNum);
+                            <div class="pa-coverage-cell" style="@cellStyle" title="@tip"
+                                 @onmousedown="() => OnCoverageMouseDown(bitNum)"
+                                 @onmousedown:preventDefault
+                                 @onmouseenter="() => OnCoverageMouseEnter(bitNum)">@(bitNum % 4 == 0 ? bitNum.ToString() : "")</div>
                         }
                     }
                 </div>
@@ -419,7 +451,10 @@
                         {
                             int i = idx;
                             var fld = State.Fields[i];
-                            <div class="pa-field-editor-row" style="border-left: 4px solid @fld.ColorHex;">
+                            <div class="pa-field-editor-row @(fld == _selectedField ? "pa-field-selected" : "")" style="border-left: 4px solid @fld.ColorHex;@RowStyle(i, fld)"
+                                 @onclick="() => SelectField(fld)" @onclick:stopPropagation
+                                 @ondragover="() => _dropIndex = i" @ondragover:preventDefault
+                                 @ondrop="() => DropOnRow(i)" @ondrop:preventDefault>
                                 <div class="pa-form-grid-6">
                                     <div class="pa-form-field">
                                         <label title="Descriptive field name (e.g. 'SensorId', 'Temperature', 'Humidity', 'BatteryLow'). Used as the key in dissection tree and exports.">Field Name</label>
@@ -459,6 +494,10 @@
                                                title="Visual color used to highlight this field in the bit coverage bar, dissector tree, and bit matrix." />
                                     </div>
                                     <div class="pa-form-field pa-field-actions">
+                                        <span class="pa-grip" draggable="true"
+                                              @ondragstart="() => { _dragIndex = i; _dropIndex = i; }"
+                                              @ondragend="EndRowDrag"
+                                              title="Drag to reorder this field">⠿</span>
                                         <button type="button" class="dso-btn" style="padding:0.2rem 0.4rem; font-size:0.7rem;" @onclick="() => State.MoveField(i, -1)" disabled="@(i == 0)" title="Move field earlier in display order">↑</button>
                                         <button type="button" class="dso-btn" style="padding:0.2rem 0.4rem; font-size:0.7rem;" @onclick="() => State.MoveField(i, 1)" disabled="@(i == State.Fields.Count - 1)" title="Move field later in display order">↓</button>
                                         <button type="button" class="dso-btn" style="padding:0.2rem 0.45rem; font-size:0.7rem; color:#f87171; border-color:rgba(248,113,113,0.4);" @onclick="() => State.RemoveField(i)" title="Delete this field definition">✕</button>
@@ -570,8 +609,24 @@
             </div>
 
             <!-- Checksum / Integrity Configuration -->
-            <div class="pa-studio-section">
+            <div class="pa-studio-section" @onclick="() => { }" @onclick:stopPropagation>
                 <div class="pa-studio-section-title">Packet Checksum / CRC Engine</div>
+                @if (State.ChecksumAlgorithm != PacketChecksumAlgorithm.None)
+                {
+                    <div class="d-flex align-items-center gap-2 flex-wrap" style="margin-bottom:0.5rem; font-size:0.72rem; color:#94a3b8;">
+                        <span>Drag-select on the coverage map:</span>
+                        <button type="button" class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; color:@ChecksumDataColor; border-color:@ChecksumDataColor; @(_selectedChecksum == ChecksumTarget.Data ? "background:rgba(251,191,36,0.2);" : "")"
+                                @onclick="() => SelectChecksum(ChecksumTarget.Data)"
+                                title="Select, then drag across the bit coverage map to set the Data Start Bit and Data Bit Length.">
+                            Data range (@State.ChecksumDataStartBit..@(State.ChecksumDataStartBit + State.ChecksumDataBitLength - 1))
+                        </button>
+                        <button type="button" class="dso-btn" style="padding:0.2rem 0.55rem; font-size:0.72rem; color:@ChecksumDigestColor; border-color:@ChecksumDigestColor; @(_selectedChecksum == ChecksumTarget.Digest ? "background:rgba(244,63,94,0.2);" : "")"
+                                @onclick="() => SelectChecksum(ChecksumTarget.Digest)"
+                                title="Select, then drag across the bit coverage map to set the Checksum Field Bit Offset and Checksum Bit Length (max 16).">
+                            Checksum digest (@State.ChecksumBitOffset..@(State.ChecksumBitOffset + State.ChecksumBitLength - 1))
+                        </button>
+                    </div>
+                }
                 <div class="pa-form-grid-4">
                     <div class="pa-form-field">
                         <label title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation&#10;• Inverted Copy: checksum bits are the bitwise NOT of the data bits (e.g. NEC / Samsung IR command followed by ~command); set Data Bit Length to 8.">Checksum Algorithm</label>
@@ -871,6 +926,164 @@
             Analyzer.ApplyDraftPreview(State.BuildCandidateSignature(), CurrentPacket?.Binary);
         }
         InvokeAsync(StateHasChanged);
+    }
+
+    // ---- Drag-select on the bit coverage map ----
+    private ProtocolStudioState.EditableFieldModel? _selectedField;
+    private bool _dragging;
+    private int _dragAnchor;
+    private int _dragCurrent;
+
+    private int DragMin => Math.Min(_dragAnchor, _dragCurrent);
+    private int DragMax => Math.Max(_dragAnchor, _dragCurrent);
+
+    private enum ChecksumTarget { None, Data, Digest }
+    private ChecksumTarget _selectedChecksum;
+    private const string ChecksumDataColor = "#fbbf24";
+    private const string ChecksumDigestColor = "#f43f5e";
+
+    // Field-row drag-and-drop reordering
+    private int _dragIndex = -1;
+    private int _dropIndex = -1;
+
+    private void SelectField(ProtocolStudioState.EditableFieldModel fld)
+    {
+        _selectedField = fld;
+        _selectedChecksum = ChecksumTarget.None;
+    }
+
+    private void SelectChecksum(ChecksumTarget target)
+    {
+        _selectedField = null;
+        _selectedChecksum = _selectedChecksum == target ? ChecksumTarget.None : target;
+    }
+
+    private void AddFieldAndSelect()
+    {
+        State.AddNewField();
+        _selectedField = State.Fields.LastOrDefault();
+        _selectedChecksum = ChecksumTarget.None;
+    }
+
+    private void DropOnRow(int target)
+    {
+        int from = _dragIndex;
+        EndRowDrag();
+        if (from >= 0) State.MoveFieldTo(from, target);
+    }
+
+    private void EndRowDrag()
+    {
+        _dragIndex = -1;
+        _dropIndex = -1;
+    }
+
+    private string RowStyle(int index, ProtocolStudioState.EditableFieldModel fld)
+    {
+        if (_dragIndex >= 0 && _dropIndex == index && _dragIndex != index)
+        {
+            // Insertion line above (moving up) or below (moving down) the hovered row.
+            string y = _dragIndex > index ? "-3px" : "3px";
+            return $" box-shadow:0 {y} 0 #38bdf8;";
+        }
+        return fld == _selectedField ? $" border-color:{fld.ColorHex}; box-shadow:0 0 0 1px {fld.ColorHex};" : "";
+    }
+
+    /// <summary>Overlay showing the bits covered by the checksum: amber bars over the data range, rose frame on the digest.</summary>
+    private string ChecksumOverlayStyle(int bit)
+    {
+        if (State.ChecksumAlgorithm == PacketChecksumAlgorithm.None) return "";
+        var shadows = new List<string>();
+        int dStart = State.ChecksumDataStartBit, dEnd = dStart + State.ChecksumDataBitLength - 1;
+        if (bit >= dStart && bit <= dEnd)
+        {
+            shadows.Add($"inset 0 4px 0 {ChecksumDataColor}");
+            shadows.Add($"inset 0 -4px 0 {ChecksumDataColor}");
+            if (bit == dStart) shadows.Add($"inset 4px 0 0 {ChecksumDataColor}");
+            if (bit == dEnd) shadows.Add($"inset -4px 0 0 {ChecksumDataColor}");
+        }
+        int cStart = State.ChecksumBitOffset, cEnd = cStart + State.ChecksumBitLength - 1;
+        if (bit >= cStart && bit <= cEnd)
+        {
+            shadows.Add($"inset 0 0 0 2px {ChecksumDigestColor}");
+        }
+        return shadows.Count == 0 ? "" : $"box-shadow:{string.Join(",", shadows)};";
+    }
+
+    // A drag that ends outside the map still raises a click on a common ancestor; don't treat it as "click away".
+    private bool _justDragged;
+
+    private void OnStudioClick()
+    {
+        if (_justDragged)
+        {
+            _justDragged = false;
+            return;
+        }
+        _selectedField = null;
+        _selectedChecksum = ChecksumTarget.None;
+    }
+
+    private void OnCoverageMouseDown(int bit)
+    {
+        _justDragged = true;
+        _dragging = true;
+        _dragAnchor = _dragCurrent = bit;
+    }
+
+    private void OnCoverageMouseEnter(int bit)
+    {
+        if (_dragging) _dragCurrent = bit;
+    }
+
+    private void OnStudioMouseUp()
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        int start = DragMin, end = DragMax;
+
+        // A plain click on a mapped bit selects the field that owns it.
+        if (start == end && _selectedChecksum == ChecksumTarget.None)
+        {
+            var owner = State.Fields.FirstOrDefault(f => start >= f.BitOffset && start < f.BitOffset + f.BitLength);
+            if (owner != null)
+            {
+                _selectedField = owner;
+                return;
+            }
+        }
+
+        if (_selectedChecksum != ChecksumTarget.None)
+        {
+            NotifyFieldBeforeEdit();
+            if (_selectedChecksum == ChecksumTarget.Data)
+            {
+                State.ChecksumDataStartBit = start;
+                State.ChecksumDataBitLength = end - start + 1;
+            }
+            else
+            {
+                State.ChecksumBitOffset = start;
+                State.ChecksumBitLength = Math.Min(end - start + 1, 16);
+            }
+            NotifyFieldEdited();
+            _selectedChecksum = ChecksumTarget.None;
+            return;
+        }
+
+        if (_selectedField == null || !State.Fields.Contains(_selectedField))
+        {
+            State.StatusMessage = "Select a field (click its row) first, then drag across the bit coverage map.";
+            State.StatusIsError = false;
+            return;
+        }
+
+        int length = Math.Min(end - start + 1, 64);
+        NotifyFieldBeforeEdit();
+        _selectedField.BitOffset = start;
+        _selectedField.BitLength = length;
+        NotifyFieldEdited();
+        _selectedField = null;
     }
 
     private void NotifyFieldBeforeEdit()
@@ -1314,12 +1527,27 @@
         align-items: center;
         justify-content: center;
         border-radius: 2px;
+        cursor: crosshair;
+        user-select: none;
     }
 
     .pa-field-editor-list {
         display: flex;
         flex-direction: column;
         gap: 0.5rem;
+    }
+
+    .pa-grip {
+        cursor: grab;
+        color: #94a3b8;
+        font-size: 1.1rem;
+        line-height: 1;
+        padding: 0 0.3rem;
+        user-select: none;
+    }
+
+    .pa-grip:hover {
+        color: #e2e8f0;
     }
 
     .pa-field-editor-row {

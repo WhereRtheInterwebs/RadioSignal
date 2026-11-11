@@ -692,6 +692,22 @@ public sealed class ProtocolStudioState
         }
     }
 
+    /// <summary>Moves the field at <paramref name="from"/> so it ends up at index <paramref name="to"/>.</summary>
+    public void MoveFieldTo(int from, int to)
+    {
+        if (from == to || from < 0 || to < 0 || from >= Fields.Count || to >= Fields.Count) return;
+        RecordSnapshot();
+        var item = Fields[from];
+        Fields.RemoveAt(from);
+        Fields.Insert(to, item);
+        IsDirty = true;
+        NotifyChanged();
+        if (IsPreviewActive)
+        {
+            NotifyDraftUpdated();
+        }
+    }
+
     public void MoveField(int index, int delta)
     {
         int target = index + delta;
