@@ -55,6 +55,7 @@ internal sealed class BrowserForm : Form
         var core = _webView.CoreWebView2;
 
         core.DocumentTitleChanged += (_, _) => Text = string.IsNullOrWhiteSpace(core.DocumentTitle) ? "RadioSignal" : core.DocumentTitle;
+        core.FaviconChanged += OnFaviconChanged;
         core.WindowCloseRequested += (_, _) => Close();
         core.NewWindowRequested += OnNewWindowRequested;
         core.NavigationStarting += OnNavigationStarting;
@@ -65,6 +66,43 @@ internal sealed class BrowserForm : Form
             else ShowStatus($"Couldn't load RadioSignal ({e.WebErrorStatus}).", isError: true);
         };
     }
+
+    private IntPtr _faviconHandle;
+
+    /// <summary>Show the page's favicon (each tool sets its own) as the window/taskbar icon; fall back to the app icon.</summary>
+    private async void OnFaviconChanged(object? sender, object e)
+    {
+        try
+        {
+            var core = _webView.CoreWebView2;
+            using var stream = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
+            if (stream is null || string.IsNullOrEmpty(core.FaviconUri))
+            {
+                Icon = _app.AppIcon;
+            }
+            else
+            {
+                using var bitmap = new Bitmap(stream);
+                var handle = bitmap.GetHicon();
+                Icon = Icon.FromHandle(handle);
+                if (_faviconHandle != IntPtr.Zero) DestroyIcon(_faviconHandle);
+                _faviconHandle = handle;
+            }
+        }
+        catch
+        {
+            // Keep the current icon if the favicon can't be fetched or decoded.
+        }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        if (_faviconHandle != IntPtr.Zero) { DestroyIcon(_faviconHandle); _faviconHandle = IntPtr.Zero; }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr handle);
 
     public async Task NavigateAsync(Uri uri)
     {

@@ -17,6 +17,7 @@
 @inject TelecommandStudioService StudioService
 @implements IDisposable
 
+<PageFavicon Href="favicons/oscilloscope.svg" />
 <PageTitle>RF Digital Storage Oscilloscope & Protocol Analyzer</PageTitle>
 
 <div class="dso-workbench @(_canSnapToFit && !DockRight ? "dso-snap-fit" : "")" @ref="_workbenchRef">
