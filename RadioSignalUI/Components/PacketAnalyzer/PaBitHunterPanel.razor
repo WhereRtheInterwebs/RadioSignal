@@ -2,6 +2,7 @@
 @using RadioSignalUI.Services
 @inject PacketAnalyzerService Analyzer
 @inject ProtocolStudioState StudioState
+@inject ProtocolRepository Repo
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -46,16 +47,6 @@
                 </button>
             </div>
 
-            @if (!Analyzer.IsBitHunterCollapsed && EffectiveStartBit >= 0 && EffectiveEndBit >= 0)
-            {
-                <div class="d-flex justify-content-end w-100 pt-1">
-                    <span class="pa-bh-active-selection-badge" style="--badge-color: @HighlightColor;" title="Currently selected bit range. Click ✕ to clear.">
-                        <span class="pa-bh-dot" style="background: @HighlightColor;"></span>
-                        <span class="pa-bh-badge-label">@(Analyzer.SelectedField?.Name ?? "Selected"): b@(EffectiveStartBit)@(EffectiveStartBit != EffectiveEndBit ? $"..b{EffectiveEndBit} ({EffectiveEndBit - EffectiveStartBit + 1}b)" : "")</span>
-                        <button type="button" class="pa-bh-badge-clear" @onclick="ClearBitHunterSelection" title="Clear bit selection">✕</button>
-                    </span>
-                </div>
-            }
         </div>
     </div>
 
@@ -131,8 +122,8 @@
                 <table class="pa-bh-table">
                     <thead>
                         <tr>
-                            <th class="pa-bh-sticky-col">Order / Signal</th>
-                            <th class="pa-bh-hex-col">Hex</th>
+                            <th class="pa-bh-sticky-col">Order / Signal<span class="pa-bh-col-resizer" data-var="--bh-sig-w" title="Drag to resize"></span></th>
+                            <th class="pa-bh-hex-col">Hex<span class="pa-bh-col-resizer" data-var="--bh-hex-w" title="Drag to resize"></span></th>
                             @if (_analysis != null)
                             {
                                 @foreach (var col in _analysis.Columns)
@@ -184,7 +175,7 @@
                                     <div class="d-flex align-items-center gap-1" style="min-width: 0; max-width: 100%;">
                                         <span class="pa-bh-grip flex-shrink-0" title="Drag to reorder row">⠿</span>
                                         <span class="flex-shrink-0" style="color:#94a3b8; font-size:0.68rem;">#@(rowIndex + 1)</span>
-                                        <span style="color:#e2e8f0; font-weight:600; min-width: 0; max-width: 155px;" class="text-truncate" title="@pkt.ProtocolName">@pkt.ProtocolName</span>
+                                        <span style="color:#e2e8f0; font-weight:600; min-width: 0; flex: 1 1 auto;" class="text-truncate" title="@pkt.ProtocolName">@pkt.ProtocolName</span>
                                         <button type="button"
                                                 class="pa-bh-row-remove ms-auto flex-shrink-0"
                                                 @onclick:stopPropagation="true"
@@ -194,7 +185,7 @@
                                         </button>
                                     </div>
                                 </td>
-                                <td class="pa-bh-hex-col">@pkt.Hex</td>
+                                <td class="pa-bh-hex-col" title="@pkt.Hex">@pkt.Hex</td>
                                 @{
                                     int maxBits = _analysis?.MaxBitLength ?? (pkt.Binary?.Length ?? 0);
                                 }
@@ -240,7 +231,7 @@
                                 {
                                     bool isHighlighted = col.BitIndex >= EffectiveStartBit && col.BitIndex <= EffectiveEndBit;
                                     <td class="pa-bh-stat-td @(isHighlighted ? "highlighted-stat" : "")"
-                                        style="color:@col.SuggestedColorHex; @(isHighlighted ? $"border-bottom: 2px solid {HighlightColor};" : "")">
+                                        style="color:@col.SuggestedColorHex; @(isHighlighted ? $"box-shadow: inset 0 -2px 0 {HighlightColor};" : "")">
                                         @(col.TransitionCount > 0 ? col.TransitionCount.ToString() : "·")
                                     </td>
                                 }
@@ -445,18 +436,42 @@
         text-align: left;
         border-right: 1px solid rgba(51, 65, 85, 0.8);
         white-space: nowrap;
-        min-width: 185px;
-        max-width: 240px;
+        box-sizing: border-box;
+        width: var(--bh-sig-w, 215px);
+        min-width: var(--bh-sig-w, 215px);
+        max-width: var(--bh-sig-w, 215px);
         overflow: hidden;
     }
 
     .pa-bh-hex-col {
+        position: relative;
         padding: 0.22rem 0.5rem;
         text-align: left;
         color: #facc15;
         background: rgba(15, 23, 42, 0.95);
         border-right: 1px solid rgba(51, 65, 85, 0.8);
         white-space: nowrap;
+        box-sizing: border-box;
+        width: var(--bh-hex-w, 160px);
+        min-width: var(--bh-hex-w, 160px);
+        max-width: var(--bh-hex-w, 160px);
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .pa-bh-col-resizer {
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 6px;
+        height: 100%;
+        cursor: col-resize;
+        z-index: 3;
+        touch-action: none;
+    }
+
+    .pa-bh-col-resizer:hover {
+        background: rgba(192, 132, 252, 0.6);
     }
 
     .pa-bh-bit-th {
@@ -506,9 +521,8 @@
     .pa-bh-bit-th.highlighted {
         background: rgba(56, 189, 248, 0.22);
         color: #f8fafc;
-        border-top: 3px solid var(--th-sel-color, #38bdf8) !important;
         font-weight: 700;
-        box-shadow: inset 0 3px 6px -2px var(--th-sel-color, rgba(56, 189, 248, 0.5));
+        box-shadow: inset 0 3px 0 var(--th-sel-color, #38bdf8);
     }
 
     .pa-bh-bit-td {
@@ -523,21 +537,20 @@
         position: relative;
     }
 
-    .pa-bh-bit-td.pa-bh-sel-left {
-        border-left: 2px solid var(--bh-sel-color, #38bdf8) !important;
+    /* Selection outline is drawn by an overlay so it never changes cell/row size (no layout jump) */
+    .pa-bh-bit-td.pa-bh-sel-cell::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        box-sizing: border-box;
+        border: 0 solid var(--bh-sel-color, #38bdf8);
     }
 
-    .pa-bh-bit-td.pa-bh-sel-right {
-        border-right: 2px solid var(--bh-sel-color, #38bdf8) !important;
-    }
-
-    .pa-bh-bit-td.pa-bh-sel-top {
-        border-top: 2px solid var(--bh-sel-color, #38bdf8) !important;
-    }
-
-    .pa-bh-bit-td.pa-bh-sel-bottom {
-        border-bottom: 2px solid var(--bh-sel-color, #38bdf8) !important;
-    }
+    .pa-bh-bit-td.pa-bh-sel-left::after { border-left-width: 2px; }
+    .pa-bh-bit-td.pa-bh-sel-right::after { border-right-width: 2px; }
+    .pa-bh-bit-td.pa-bh-sel-top::after { border-top-width: 2px; }
+    .pa-bh-bit-td.pa-bh-sel-bottom::after { border-bottom-width: 2px; }
 
     .pa-bh-bit-td.flipped {
         box-shadow: inset 0 0 0 1px rgba(250, 204, 21, 0.65);
@@ -700,22 +713,85 @@
         _hoverColor = null;
     }
 
-    // Suggested regions minus those already fully covered by a draft field (only while Live Preview is on)
+    // Suggested regions minus those whose every bit is already covered by defined fields.
+    // Live Preview on  -> the draft fields from Protocol Studio.
+    // Live Preview off -> the saved fields of the compared signals' protocol.
+    // Coverage is the union of all fields, so a region spanning several adjacent fields is hidden too.
     private List<BitHunterCandidateRegion> VisibleRegions
     {
         get
         {
             if (_analysis == null) return new();
-            if (!StudioState.IsPreviewActive || StudioState.Fields.Count == 0)
+
+            var ranges = GetCoveringFieldRanges();
+            if (ranges.Count == 0)
                 return _analysis.SuggestedRegions.ToList();
 
             return _analysis.SuggestedRegions
-                .Where(r => !StudioState.Fields.Any(f =>
-                    f.BitLength > 0 &&
-                    r.StartBit >= f.BitOffset &&
-                    r.EndBit <= f.BitOffset + f.BitLength - 1))
+                .Where(r => !IsFullyCovered(r.StartBit, r.EndBit, ranges))
                 .ToList();
         }
+    }
+
+    private List<(int Start, int End)> GetCoveringFieldRanges()
+    {
+        var ranges = new List<(int Start, int End)>();
+
+        if (StudioState.IsPreviewActive)
+        {
+            foreach (var f in StudioState.Fields)
+                if (f.BitLength > 0)
+                    ranges.Add((f.BitOffset, f.BitOffset + f.BitLength - 1));
+            return ranges;
+        }
+
+        foreach (var pkt in Packets)
+        {
+            if (string.IsNullOrWhiteSpace(pkt.ProtocolName)) continue;
+            var sig = ResolveSavedSignature(pkt.ProtocolName);
+            if (sig?.Fields == null || sig.Fields.Length == 0) continue;
+
+            foreach (var f in sig.Fields)
+                if (f.BitLength > 0)
+                    ranges.Add((f.BitOffset, f.BitOffset + f.BitLength - 1));
+            break;
+        }
+        return ranges;
+    }
+
+    // Bit Hunter rows are labelled "<capture file> (<protocol>)", so the protocol name is the text
+    // inside the outermost parentheses; try that first, then the label as-is.
+    private ProtocolSignature? ResolveSavedSignature(string label)
+    {
+        var candidates = new List<string>();
+        int open = label.IndexOf('(');
+        int close = label.LastIndexOf(')');
+        if (open >= 0 && close > open)
+            candidates.Add(label.Substring(open + 1, close - open - 1).Trim());
+        candidates.Add(label.Trim());
+        candidates.Add(ProtocolStudioState.ExtractCoreProtocolName(label));
+
+        foreach (var c in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(c)) continue;
+            var sig = Repo.GetLatestSignature(c) ?? ProtocolDecoderEngine.FindSignature(c);
+            if (sig != null) return sig;
+        }
+        return null;
+    }
+
+    private static bool IsFullyCovered(int start, int end, List<(int Start, int End)> ranges)
+    {
+        for (int bit = start; bit <= end; bit++)
+        {
+            bool covered = false;
+            foreach (var (s, e) in ranges)
+            {
+                if (bit >= s && bit <= e) { covered = true; break; }
+            }
+            if (!covered) return false;
+        }
+        return true;
     }
 
     private void ClearBitHunterSelection()

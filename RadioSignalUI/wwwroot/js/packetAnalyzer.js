@@ -609,6 +609,37 @@
         }
     };
 
+    // Bit Hunter: drag handles on the Signal / Hex header cells resize those columns
+    // by updating a CSS variable on the table (survives Blazor re-renders).
+    document.addEventListener('pointerdown', function (e) {
+        const handle = e.target && e.target.closest ? e.target.closest('.pa-bh-col-resizer') : null;
+        if (!handle) return;
+        const table = handle.closest('.pa-bh-table');
+        const th = handle.parentElement;
+        const varName = handle.dataset.var;
+        if (!table || !th || !varName) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startW = th.getBoundingClientRect().width;
+
+        function onMove(ev) {
+            const w = Math.max(50, Math.min(800, startW + (ev.clientX - startX)));
+            table.style.setProperty(varName, w + 'px');
+        }
+        function onUp() {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            document.body.style.userSelect = '';
+        }
+        document.body.style.userSelect = 'none';
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+    }, true);
+
     window.addEventListener('resize', function () {
         if (window.packetAnalyzer && window.packetAnalyzer.syncBitHunterAutoGrow) {
             window.packetAnalyzer.syncBitHunterAutoGrow();
