@@ -2,7 +2,7 @@
 
 Work of November 2026 on running the HackRF from a Pixel 9 (Tensor G4, Android 17). The details live in:
 - [native/android/README.md](../native/android/README.md): libhackrf patch and NDK build
-- [RadioSignalProbeTest/README.md](../RadioSignalProbeTest/README.md): the phone app
+- [RadioSignalProbe/README.md](../RadioSignalProbe/README.md): the phone app
 - [RadioSignal/Remote/README.md](../RadioSignal/Remote/README.md): the probe protocol
 
 ## Decisions
@@ -83,7 +83,7 @@ fork/join, so feed it ~50 ms blocks rather than individual USB transfers. Live 2
   Studio's JDK 25 is rejected. Build the native libraries once with `native/android/build-android.ps1`.
 - **Measure on Release builds only:** a debuggable build ran the DSP about 10× slower.
 - **Profiling without root:** the probe app is `profileable`, so
-  `adb shell simpleperf record --app com.radiosignal.probetest -e cpu-clock --duration 4 -o /data/local/tmp/perf.data`
+  `adb shell simpleperf record --app com.radiosignal.probe -e cpu-clock --duration 4 -o /data/local/tmp/perf.data`
   works.
 - **Thread dumps of a hung app:** build Debug with `-p:EmbedAssembliesIntoApk=true -p:AndroidIncludeDebugSymbols=true`
   (debuggable), then `adb shell debuggerd -b <pid>`. Setting `android:debuggable` by hand in a Release manifest

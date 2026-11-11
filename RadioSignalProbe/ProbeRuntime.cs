@@ -3,7 +3,7 @@ using Android.Hardware.Usb;
 using RadioSignal.Hardware;
 using RadioSignal.Remote;
 
-namespace RadioSignalProbeTest;
+namespace RadioSignalProbe;
 
 /// <summary>
 /// The probe's state for the whole process, not for one screen: the open HackRF, the running link (an uplink to

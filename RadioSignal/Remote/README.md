@@ -4,7 +4,7 @@ The probe makes the radio portable without making a second system. The HackRF is
 desktop app (RadioSignalUI) stays the only place where processing, the UI and captures live.
 
 ```
- phone (RadioSignalProbeTest)                       desktop (RadioSignalUI)
+ phone (RadioSignalProbe)                       desktop (RadioSignalUI)
                                   WebSocket, phone dials
                                   wss://<desktop>/probe/stream
  ┌──────────────────────────────┐ ─────────────► ┌──────────────────────────────────────┐
@@ -32,7 +32,7 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbePairing.cs` | both | the invite (QR), the pairing client (phone), and `ProbeDeviceRegistry`, the paired phones (desktop) |
 | `RadioSignalUI/Services/ProbeEndpoint.cs` | desktop | maps `/probe/pair`, `/probe/unpair` and `/probe/stream`; checks tokens; `ProbeLinks` tracks the live links |
 | `RadioSignalUI/Components/Pages/Probes.razor` | desktop | the Probes page: pairing code and QR, paired phones, *Revoke* |
-| `RadioSignalProbeTest/DesktopPairingStore.cs` | phone | the pairing, encrypted with a Keystore key |
+| `RadioSignalProbe/DesktopPairingStore.cs` | phone | the pairing, encrypted with a Keystore key |
 
 ## Connecting
 
@@ -257,11 +257,11 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
 
 - *Done:*
   - One app on the phone: the *View* tab shows the desktop's oscilloscope (see
-    [RadioSignalProbeTest/README.md](../../RadioSignalProbeTest/README.md#view-tab)).
+    [RadioSignalProbe/README.md](../../RadioSignalProbe/README.md#view-tab)).
   - The connection direction is reversed: the phone dials a WebSocket on the desktop's own address, replacing
     the earlier plan of Tailscale for the stream.
   - Pairing, device tokens, *Forget desktop* and *Revoke* are in (see [Pairing](#pairing)).
   - HTTPS on the LAN with a pinned key, and *Ignore certificate trust*, are in (see [Trust](#trust-one-address-two-paths)).
   - The outbox: full-rate recordings are made on the phone and uploaded into Captures (see [Outbox](#outbox-full-rate-recordings)).
   - Background streaming: the probe runs in a foreground service, with the screen off or the app closed (see
-    [RadioSignalProbeTest/README.md](../../RadioSignalProbeTest/README.md#background-streaming)).
+    [RadioSignalProbe/README.md](../../RadioSignalProbe/README.md#background-streaming)).

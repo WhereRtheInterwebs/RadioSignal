@@ -10,13 +10,13 @@ using Android.Views;
 using RadioSignal.Dsp;
 using RadioSignal.Hardware;
 
-namespace RadioSignalProbeTest;
+namespace RadioSignalProbe;
 
 /// <summary>
 /// One screen: buttons for each test and a log. Plugging the HackRF in launches the app (USB device filter), and
 /// Android then asks once whether this app may use it.
 /// </summary>
-[Activity(Label = "RadioSignal Probe Test", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop,
+[Activity(Label = "Radio Signal Probe", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop,
     Theme = "@android:style/Theme.DeviceDefault.NoActionBar",
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout)]
 [IntentFilter(new[] { UsbManager.ActionUsbDeviceAttached })]
@@ -27,7 +27,7 @@ namespace RadioSignalProbeTest;
 public class MainActivity : Activity
 {
     private const string Tag = "RSProbe";
-    private const string ActionUsbPermission = "com.radiosignal.probetest.USB_PERMISSION";
+    private const string ActionUsbPermission = "com.radiosignal.probe.USB_PERMISSION";
     private const int GsgVendorId = 0x1d50;
     private static readonly int[] HackRfProductIds = { 0x6089, 0x604b, 0xcc15 }; // HackRF One, Jawbreaker, rad1o
 
@@ -956,7 +956,7 @@ public class MainActivity : Activity
 
     /// <summary>
     /// Runs one channelizer variant on 256 KB chunks (shifted, 20 MSPS, M=16) for ~8 s, so a profiler can sample
-    /// it alone (simpleperf record --app com.radiosignal.probetest).
+    /// it alone (simpleperf record --app com.radiosignal.probe).
     /// </summary>
     private void ChannelizerSoak(int mode)
     {

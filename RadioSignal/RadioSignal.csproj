@@ -27,8 +27,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="RadioSignal.Tests" />
     <InternalsVisibleTo Include="RadioSignal.Cli" />
-    <!-- The Android probe test app's diagnostics and kernel benchmarks (M0 state, SimdKernels) -->
-    <InternalsVisibleTo Include="RadioSignalProbeTest" />
+    <!-- The Android probe app's diagnostics and kernel benchmarks (M0 state, SimdKernels) -->
+    <InternalsVisibleTo Include="RadioSignalProbe" />
   </ItemGroup>
 
   <ItemGroup>

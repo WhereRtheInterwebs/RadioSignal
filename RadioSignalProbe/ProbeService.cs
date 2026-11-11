@@ -4,7 +4,7 @@ using Android.Hardware.Usb;
 using Android.Net.Wifi;
 using Android.OS;
 
-namespace RadioSignalProbeTest;
+namespace RadioSignalProbe;
 
 /// <summary>
 /// Keeps the probe running with the screen off or the app closed: a foreground service (type connectedDevice:
@@ -18,7 +18,7 @@ public sealed class ProbeService : Service
 {
     private const int NotificationId = 1;
     private const string ChannelId = "probe";
-    private const string ActionStop = "com.radiosignal.probetest.STOP_PROBE";
+    private const string ActionStop = "com.radiosignal.probe.STOP_PROBE";
 
     private PowerManager.WakeLock? _wakeLock;
     private WifiManager.WifiLock? _wifiLock;

@@ -7,7 +7,7 @@ using Javax.Crypto;
 using Javax.Crypto.Spec;
 using RadioSignal.Remote;
 
-namespace RadioSignalProbeTest;
+namespace RadioSignalProbe;
 
 /// <summary>
 /// The desktop this phone is paired with, kept in the app's private preferences and encrypted with an AES-GCM key

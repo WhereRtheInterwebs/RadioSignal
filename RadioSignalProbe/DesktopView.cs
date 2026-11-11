@@ -6,7 +6,7 @@ using Android.Views;
 using Android.Webkit;
 using RadioSignal.Remote;
 
-namespace RadioSignalProbeTest;
+namespace RadioSignalProbe;
 
 /// <summary>
 /// The View tab: the paired desktop's own UI (its oscilloscope) in a WebView, at the same address the probe link
