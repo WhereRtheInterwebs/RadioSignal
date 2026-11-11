@@ -97,14 +97,14 @@
                     <div class="pa-form-field">
                         <label title="Human-readable protocol identifier (e.g. 'AcuRite 606TX', 'Fine Offset WH1080'). Used to identify decoders and match captures.">Protocol Name</label>
                         <input type="text" class="pa-input" value="@State.Name"
-                               @oninput="e => { NotifyFieldBeforeEdit(); State.Name = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                               @oninput="e => { NotifyFieldBeforeEdit(); State.Name = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                placeholder="e.g. AcuRite 606TX"
                                title="Human-readable protocol identifier (e.g. 'AcuRite 606TX', 'Fine Offset WH1080'). Used to identify decoders and match captures." />
                     </div>
                     <div class="pa-form-field">
                         <label title="Classification group for this protocol (e.g. 'Weather Sensor', 'Remote Control', 'TPMS', 'Security'). Organizes protocols in dropdowns and library.">Category</label>
                         <input type="text" class="pa-input" value="@State.Category"
-                               @oninput="e => { NotifyFieldBeforeEdit(); State.Category = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                               @oninput="e => { NotifyFieldBeforeEdit(); State.Category = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                placeholder="Weather Sensor / Remote / TPMS"
                                title="Classification group for this protocol (e.g. 'Weather Sensor', 'Remote Control', 'TPMS', 'Security'). Organizes protocols in dropdowns and library." />
                     </div>
@@ -302,7 +302,7 @@
                     <div class="pa-form-field">
                         <label title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator. For FSK NRZ and Manchester: payload bits after the sync word; the longest length that fits is used.">Valid Bit Lengths (comma-separated)</label>
                         <input type="text" class="pa-input" value="@State.ValidBitLengthsText"
-                               @oninput="e => { NotifyFieldBeforeEdit(); State.ValidBitLengthsText = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                               @oninput="e => { NotifyFieldBeforeEdit(); State.ValidBitLengthsText = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                placeholder="e.g. 32 or 12, 24"
                                title="Comma-separated list of expected bit counts for valid packets (e.g. '32' or '24, 32, 40'). Packets with other bit lengths will be rejected by the demodulator. For FSK NRZ and Manchester: payload bits after the sync word; the longest length that fits is used." />
                     </div>
@@ -459,7 +459,7 @@
                                     <div class="pa-form-field">
                                         <label title="Descriptive field name (e.g. 'SensorId', 'Temperature', 'Humidity', 'BatteryLow'). Used as the key in dissection tree and exports.">Field Name</label>
                                         <input type="text" class="pa-input" value="@fld.Name"
-                                               @oninput="e => { NotifyFieldBeforeEdit(); fld.Name = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                               @oninput="e => { NotifyFieldBeforeEdit(); fld.Name = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                title="Descriptive field name (e.g. 'SensorId', 'Temperature', 'Humidity', 'BatteryLow'). Used as the key in dissection tree and exports." />
                                     </div>
                                     <div class="pa-form-field">
@@ -540,13 +540,13 @@
                                         <div class="pa-form-field">
                                             <label title="Display engineering unit symbol (e.g. '°C', '%', 'hPa', 'V', 'km/h', 'PSI').">Unit (e.g. °C, %)</label>
                                             <input type="text" class="pa-input" value="@fld.Unit"
-                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Unit = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Unit = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    title="Display engineering unit symbol (e.g. '°C', '%', 'hPa', 'V', 'km/h', 'PSI')." />
                                         </div>
                                         <div class="pa-form-field">
                                             <label title="Mathematical formula evaluated in invariant culture using 'x' as raw field integer (e.g. '(x - 400) * 0.1' or '(x * 9/5) + 32'). Overrides scale/offset.">Custom Formula (opt)</label>
                                             <input type="text" class="pa-input" value="@fld.CustomFormula"
-                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.CustomFormula = e.Value?.ToString(); NotifyFieldEdited(); }"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.CustomFormula = e.Value?.ToString(); NotifyFieldEditedDebounced(); }"
                                                    @onchange="e => { NotifyFieldBeforeEdit(); fld.CustomFormula = e.Value?.ToString(); NotifyFieldEdited(); }"
                                                    placeholder="(x - 500) * 0.1"
                                                    title="Mathematical formula evaluated in invariant culture using 'x' as raw field integer (e.g. '(x - 400) * 0.1' or '(x * 9/5) + 32'). Overrides scale/offset." />
@@ -567,19 +567,19 @@
                                         <div class="pa-form-field">
                                             <label title="Text displayed in dissector when the bit value is 1 (e.g. 'LOW BATTERY', 'ALARM', 'OPEN').">Bit = 1 Label</label>
                                             <input type="text" class="pa-input" value="@fld.TrueLabel"
-                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.TrueLabel = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.TrueLabel = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    title="Text displayed in dissector when the bit value is 1 (e.g. 'LOW BATTERY', 'ALARM', 'OPEN')." />
                                         </div>
                                         <div class="pa-form-field">
                                             <label title="Text displayed in dissector when the bit value is 0 (e.g. 'OK', 'NORMAL', 'CLOSED').">Bit = 0 Label</label>
                                             <input type="text" class="pa-input" value="@fld.FalseLabel"
-                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.FalseLabel = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.FalseLabel = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    title="Text displayed in dissector when the bit value is 0 (e.g. 'OK', 'NORMAL', 'CLOSED')." />
                                         </div>
                                         <div class="pa-form-field">
                                             <label title="Documentation note explaining the functional purpose and behavior of this field.">Description</label>
                                             <input type="text" class="pa-input" value="@fld.Description"
-                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Description = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Description = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    title="Documentation note explaining the functional purpose and behavior of this field." />
                                         </div>
                                     </div>
@@ -590,14 +590,14 @@
                                         <div class="pa-form-field">
                                             <label title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3').">Enum Mapping (e.g. 0=C, 1=B, 2=A)</label>
                                             <input type="text" class="pa-input" value="@fld.EnumMapString"
-                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.EnumMapString = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.EnumMapString = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    placeholder="0=C, 1=B, 2=A"
                                                    title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3')." />
                                         </div>
                                         <div class="pa-form-field">
                                             <label title="Documentation note explaining the functional purpose and behavior of this field.">Description</label>
                                             <input type="text" class="pa-input" value="@fld.Description"
-                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Description = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                                   @oninput="e => { NotifyFieldBeforeEdit(); fld.Description = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    title="Documentation note explaining the functional purpose and behavior of this field." />
                                         </div>
                                     </div>
@@ -676,21 +676,21 @@
                         <div class="pa-form-field">
                             <label title="CRC generator polynomial in hexadecimal (e.g. '0x98' for AcuRite LFSR, '0x31' for Dallas 1-Wire CRC-8, '0x07' for CRC-8-CCITT).">Polynomial (Hex)</label>
                             <input type="text" class="pa-input" value="@State.ChecksumPolyHex"
-                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumPolyHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumPolyHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                    placeholder="0x98"
                                    title="CRC generator polynomial in hexadecimal (e.g. '0x98' for AcuRite LFSR, '0x31' for Dallas 1-Wire CRC-8, '0x07' for CRC-8-CCITT)." />
                         </div>
                         <div class="pa-form-field">
                             <label title="Initial shift register value / seed in hexadecimal (e.g. '0xF1' for AcuRite, '0x00' or '0xFF' for standard CRC-8).">Initial Seed (Hex)</label>
                             <input type="text" class="pa-input" value="@State.ChecksumInitHex"
-                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumInitHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumInitHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                    placeholder="0xF1"
                                    title="Initial shift register value / seed in hexadecimal (e.g. '0xF1' for AcuRite, '0x00' or '0xFF' for standard CRC-8)." />
                         </div>
                         <div class="pa-form-field">
                             <label title="Hexadecimal value XOR'd with the checksum output before comparison (e.g. '0x00' for none, '0xFF' for inverted output).">Final XOR (Hex)</label>
                             <input type="text" class="pa-input" value="@State.ChecksumXorHex"
-                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumXorHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEdited(); }"
+                                   @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumXorHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                    placeholder="0x00"
                                    title="Hexadecimal value XOR'd with the checksum output before comparison (e.g. '0x00' for none, '0xFF' for inverted output)." />
                         </div>
@@ -1102,6 +1102,29 @@
         }
     }
 
+    // Per-keystroke edits mark the draft dirty immediately but defer the expensive fan-out
+    // (Bit Hunter re-analysis over every row, dissector re-render, draft re-decode) until typing pauses.
+    private CancellationTokenSource? _editDebounce;
+
+    private void NotifyFieldEditedDebounced()
+    {
+        State.IsDirty = true;
+        _editDebounce?.Cancel();
+        _editDebounce?.Dispose();
+        var cts = _editDebounce = new CancellationTokenSource();
+        _ = DebouncedNotifyAsync(cts.Token);
+    }
+
+    private async Task DebouncedNotifyAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(300, ct);
+            await InvokeAsync(NotifyFieldEdited);
+        }
+        catch (OperationCanceledException) { }
+    }
+
     private void HandleKeyDown(KeyboardEventArgs e)
     {
         if (e.CtrlKey && (e.Key == "z" || e.Key == "Z"))
@@ -1234,6 +1257,8 @@
 
     public void Dispose()
     {
+        _editDebounce?.Cancel();
+        _editDebounce?.Dispose();
         State.OnStateChanged -= HandleStateChanged;
         State.OnPreviewToggled -= HandlePreviewToggled;
         State.OnDraftUpdated -= HandleDraftUpdated;
