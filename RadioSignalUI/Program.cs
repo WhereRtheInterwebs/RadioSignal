@@ -15,6 +15,7 @@ builder.Services.AddScoped<CaptureFileLoader>();
 builder.Services.AddScoped<TelecommandStudioService>();
 builder.Services.AddScoped<PacketAnalyzerService>();
 builder.Services.AddScoped<ProtocolStudioState>();
+builder.Services.AddScoped<SignalLoadService>();
 
 // The default antiforgery cookie name includes a hash of the content root, so every checkout/worktree run on
 // localhost adds another cookie (cookies ignore the port) until Chrome's request headers exceed Kestrel's

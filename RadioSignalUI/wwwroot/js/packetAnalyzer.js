@@ -642,6 +642,30 @@
         window.addEventListener('pointercancel', onUp);
     }, true);
 
+    // Bit Hunter: faint column highlight that follows the pointer. A single <style> rule is rewritten
+    // only when the hovered bit column changes, so it stays cheap with many rows.
+    (function () {
+        let styleEl = null;
+        let current = null;
+        function setCol(b) {
+            if (b === current) return;
+            current = b;
+            if (!styleEl) {
+                styleEl = document.createElement('style');
+                document.head.appendChild(styleEl);
+            }
+            styleEl.textContent = b === null ? '' :
+                `.pa-bh-table [data-b="${b}"]{background-image:linear-gradient(rgba(148,163,184,0.09),rgba(148,163,184,0.09))!important;}`;
+        }
+        document.addEventListener('mouseover', function (e) {
+            const t = e.target;
+            if (!t || !t.closest) return;
+            const cell = t.closest('.pa-bh-table [data-b]');
+            setCol(cell ? cell.getAttribute('data-b') : null);
+        });
+        document.addEventListener('mouseleave', () => setCol(null));
+    })();
+
     window.addEventListener('resize', function () {
         if (window.packetAnalyzer && window.packetAnalyzer.syncBitHunterAutoGrow) {
             window.packetAnalyzer.syncBitHunterAutoGrow();

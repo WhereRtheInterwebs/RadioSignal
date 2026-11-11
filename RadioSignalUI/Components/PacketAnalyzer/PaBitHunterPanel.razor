@@ -4,6 +4,9 @@
 @inject ProtocolStudioState StudioState
 @inject ProtocolRepository Repo
 @inject IJSRuntime JS
+@inject SignalLoadService SignalLoader
+@using RadioSignalUI.Models
+@using RadioSignal.Models
 @implements IDisposable
 
 <div class="dso-panel pa-bithunter-card @(Analyzer.IsBitHunterCollapsed ? "pa-pane-collapsed" : "")"
@@ -129,7 +132,7 @@
                                 @foreach (var col in _analysis.Columns)
                                 {
                                     bool isHighlighted = col.BitIndex >= EffectiveStartBit && col.BitIndex <= EffectiveEndBit;
-                                    <th class="pa-bh-bit-th @(isHighlighted ? "highlighted" : "")"
+                                    <th data-b="@col.BitIndex" class="pa-bh-bit-th @(isHighlighted ? "highlighted" : "")"
                                         style="border-bottom: 2px solid @col.SuggestedColorHex; @(isHighlighted ? $"--th-sel-color: {HighlightColor};" : "")"
                                         @onclick="() => HandleBitHeaderClicked(col.BitIndex)"
                                         title="Bit #@col.BitIndex | Behavior: @col.Behavior | 0s: @col.ZeroCount, 1s: @col.OneCount, Transitions: @col.TransitionCount, Entropy: @col.Entropy.ToString("F2")">
@@ -144,7 +147,7 @@
                                 {
                                     int bitCopy = b;
                                     bool isHighlighted = bitCopy >= EffectiveStartBit && bitCopy <= EffectiveEndBit;
-                                    <th class="pa-bh-bit-th @(isHighlighted ? "highlighted" : "")"
+                                    <th data-b="@bitCopy" class="pa-bh-bit-th @(isHighlighted ? "highlighted" : "")"
                                         style="@(isHighlighted ? $"--th-sel-color: {HighlightColor};" : "")"
                                         @onclick="() => HandleBitHeaderClicked(bitCopy)">
                                         @b
@@ -154,15 +157,17 @@
                         </tr>
                     </thead>
                     <tbody>
-                        @for (int r = 0; r < Packets.Count; r++)
-                        {
-                            int rowIndex = r;
-                            var pkt = Packets[rowIndex];
-                            var prevPkt = rowIndex > 0 ? Packets[rowIndex - 1] : null;
+                        <Virtualize Items="_rows" Context="pkt" ItemSize="24" OverscanCount="8" SpacerElement="tr">
+                            @{
+                            int rowIndex = _rows.IndexOf(pkt);
+                            var prevPkt = rowIndex > 0 ? _rows[rowIndex - 1] : null;
                             bool isDragTarget = _dragOverIndex == rowIndex && _draggedIndex >= 0 && _draggedIndex != rowIndex;
                             string dropTargetClass = isDragTarget
                                 ? (_draggedIndex > rowIndex ? "pa-bh-row-drop-above" : "pa-bh-row-drop-below")
                                 : "";
+                            bool isDissected = !string.IsNullOrEmpty(pkt.SourceIdentifier) && Analyzer.ShowDissector &&
+                                               string.Equals(pkt.SourceIdentifier, Analyzer.ActiveDissectorSignalId, StringComparison.OrdinalIgnoreCase);
+                            }
 
                             <tr class="pa-bh-row @dropTargetClass"
                                 draggable="true"
@@ -171,11 +176,14 @@
                                 @ondragover:preventDefault="true"
                                 @ondrop="() => HandleDrop(rowIndex)"
                                 @ondragend="HandleDragEnd">
-                                <td class="pa-bh-sticky-col">
+                                <td class="pa-bh-sticky-col pa-bh-sig-td"
+                                    @onclick="() => HandleSignalClickAsync(pkt)"
+                                    @oncontextmenu="e => OpenContextMenu(e, pkt)"
+                                    @oncontextmenu:preventDefault="true">
                                     <div class="d-flex align-items-center gap-1" style="min-width: 0; max-width: 100%;">
                                         <span class="pa-bh-grip flex-shrink-0" title="Drag to reorder row">⠿</span>
                                         <span class="flex-shrink-0" style="color:#94a3b8; font-size:0.68rem;">#@(rowIndex + 1)</span>
-                                        <span style="color:#e2e8f0; font-weight:600; min-width: 0; flex: 1 1 auto;" class="text-truncate" title="@pkt.ProtocolName">@pkt.ProtocolName</span>
+                                        <span class="pa-bh-sig-name text-truncate @(isDissected ? "pa-bh-sig-active" : "")" style="font-weight:600; min-width: 0; flex: 1 1 auto;" title="@pkt.ProtocolName · Click: load into Protocol Dissection · Right-click: more">@pkt.ProtocolName</span>
                                         <button type="button"
                                                 class="pa-bh-row-remove ms-auto flex-shrink-0"
                                                 @onclick:stopPropagation="true"
@@ -211,7 +219,7 @@
                                         ? $"pa-bh-sel-cell {(isSelLeft ? "pa-bh-sel-left " : "")}{(isSelRight ? "pa-bh-sel-right " : "")}{(isSelTop ? "pa-bh-sel-top " : "")}{(isSelBottom ? "pa-bh-sel-bottom " : "")}"
                                         : "";
 
-                                    <td class="pa-bh-bit-td @(flippedFromPrev ? "flipped" : "") @selClasses"
+                                    <td data-b="@b" class="pa-bh-bit-td @(flippedFromPrev ? "flipped" : "") @selClasses"
                                         style="background:@cellBg; color:@cellFg; @(isInRange ? $"--bh-sel-color: {HighlightColor};" : "")"
                                         @onclick="() => HandleBitCellClicked(bitIndexCopy)"
                                         title="Row #@(rowIndex + 1) Bit #@b = '@bitChar' @(flippedFromPrev ? "(Flipped vs previous row!)" : "")">
@@ -219,7 +227,7 @@
                                     </td>
                                 }
                             </tr>
-                        }
+                        </Virtualize>
                     </tbody>
                     @if (_analysis != null)
                     {
@@ -230,7 +238,7 @@
                                 @foreach (var col in _analysis.Columns)
                                 {
                                     bool isHighlighted = col.BitIndex >= EffectiveStartBit && col.BitIndex <= EffectiveEndBit;
-                                    <td class="pa-bh-stat-td @(isHighlighted ? "highlighted-stat" : "")"
+                                    <td data-b="@col.BitIndex" class="pa-bh-stat-td @(isHighlighted ? "highlighted-stat" : "")"
                                         style="color:@col.SuggestedColorHex; @(isHighlighted ? $"box-shadow: inset 0 -2px 0 {HighlightColor};" : "")">
                                         @(col.TransitionCount > 0 ? col.TransitionCount.ToString() : "·")
                                     </td>
@@ -243,6 +251,115 @@
         }
     }
 </div>
+
+@if (_menuPacket != null && _menuSignal != null)
+{
+    bool menuDissect = Analyzer.IsSignalActiveInDissector(_menuSignal);
+    bool menuA = Analyzer.IsSignalActiveInSlicerA(_menuSignal);
+    bool menuB = Analyzer.IsSignalActiveInSlicerB(_menuSignal);
+    bool bothSlicersHidden = !Analyzer.ShowSlicerA && !Analyzer.ShowSlicerB;
+    <div class="pa-bh-menu-backdrop" @onclick="CloseContextMenu" @oncontextmenu="CloseContextMenu" @oncontextmenu:preventDefault="true"></div>
+    <div class="pa-bh-menu" style="left:min(@(_menuX.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px, calc(100vw - 230px)); top:min(@(_menuY.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px, calc(100vh - 130px));">
+        <button type="button" class="pa-bh-menu-item pa-bh-menu-dissect @(menuDissect ? "active" : "")"
+                @onclick="() => MenuLoadAsync(0)"
+                title="@(menuDissect ? "Active in Dissector Tree & Bit Matrix (Click to close pane)" : "Load into Protocol Dissection Tree & Bit Matrix")">
+            <span class="pa-bh-menu-mark">@(menuDissect ? "●" : "")</span>Protocol Dissection
+        </button>
+        <button type="button" class="pa-bh-menu-item pa-bh-menu-a @(menuA ? "active" : "")"
+                @onclick="() => MenuLoadAsync(1)"
+                title="@(menuA ? "Active in Logic Slicer A (Click to close pane)" : "Inspect in Logic Slicer A (Top)")">
+            <span class="pa-bh-menu-mark">@(menuA ? "●" : "")</span>Slicer A
+        </button>
+        <button type="button" class="pa-bh-menu-item pa-bh-menu-b @(menuB ? "active" : "")"
+                disabled="@(!menuB && bothSlicersHidden)"
+                @onclick="() => MenuLoadAsync(2)"
+                title="@(menuB ? "Active in Logic Slicer B (Click to close pane)" : bothSlicersHidden ? "Open Slicer A first before loading into Slicer B" : "Inspect in Logic Slicer B (Bottom Comparison)")">
+            <span class="pa-bh-menu-mark">@(menuB ? "●" : "")</span>Slicer B
+        </button>
+    </div>
+}
+
+<style>
+    .pa-bh-sig-td { cursor: pointer; }
+
+    .pa-bh-sig-name { color: #e2e8f0; }
+
+    .pa-bh-sig-name.pa-bh-sig-active { color: #38bdf8; }
+
+    .pa-bh-menu-backdrop { position: fixed; inset: 0; z-index: 1999; }
+
+    .pa-bh-menu {
+        position: fixed;
+        z-index: 2000;
+        min-width: 190px;
+        padding: 0.25rem;
+        background: #0f172a;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        border-radius: 0.4rem;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .pa-bh-menu-item {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        background: transparent;
+        border: 1px solid transparent;
+        color: #e2e8f0;
+        text-align: left;
+        font-size: 0.78rem;
+        padding: 0.3rem 0.5rem;
+        border-radius: 0.3rem;
+        cursor: pointer;
+    }
+
+    .pa-bh-menu-mark { width: 0.8rem; font-size: 0.6rem; text-align: center; }
+
+    .pa-bh-menu-item:hover:not(:disabled) { background: rgba(148, 163, 184, 0.16); }
+    .pa-bh-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+    .pa-bh-menu-item.active.pa-bh-menu-dissect,
+    .pa-bh-menu-item.active.pa-bh-menu-a { color: #38bdf8; border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.14); }
+    .pa-bh-menu-item.active.pa-bh-menu-b { color: #34d399; border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.14); }
+
+    /* Pinned header/footer: the table scrolls inside .pa-bh-matrix-scroll while thead/tfoot stay put.
+       Separate borders so cell edges stay attached to sticky cells. */
+    .pa-bh-table { border-collapse: separate; border-spacing: 0; }
+
+    .pa-bh-table thead th {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        background: #0f172a;
+    }
+
+    .pa-bh-table thead th.pa-bh-sticky-col,
+    .pa-bh-table tfoot td.pa-bh-sticky-col { z-index: 5; }
+
+    .pa-bh-table thead th.pa-bh-hex-col { z-index: 4; background: #0f172a; }
+
+    .pa-bh-table tfoot td {
+        position: sticky;
+        bottom: 0;
+        z-index: 3;
+        background: #020617;
+        border-top: 1px solid rgba(51, 65, 85, 0.8);
+    }
+
+    .pa-bh-table tfoot td.pa-bh-hex-col { z-index: 4; }
+
+    /* Fixed row height keeps the virtualized spacers accurate */
+    .pa-bh-row > td { height: 24px; box-sizing: border-box; }
+
+    .pa-bh-bit-td { border-width: 0 1px 1px 0 !important; }
+
+    /* Subtle crosshair: row under the pointer + column (set by packetAnalyzer.js) get a faint lift */
+    .pa-bh-row:hover > td {
+        background-image: linear-gradient(rgba(148, 163, 184, 0.09), rgba(148, 163, 184, 0.09)) !important;
+    }
+</style>
 
 <style>
     .pa-bithunter-card {
@@ -577,6 +694,62 @@
     private int _draggedIndex = -1;
     private int _dragOverIndex = -1;
 
+    // Snapshot handed to <Virtualize>; replaced only when membership/order changes so it refreshes its window
+    private List<DecodedPacket> _rows = new();
+
+    private DecodedPacket? _menuPacket;
+    private DragTransferPayload? _menuSignal;
+    private double _menuX;
+    private double _menuY;
+
+    private void SyncRows()
+    {
+        var src = Packets;
+        bool same = src.Count == _rows.Count;
+        for (int i = 0; same && i < src.Count; i++)
+            same = ReferenceEquals(src[i], _rows[i]);
+        if (!same)
+            _rows = src.ToList();
+    }
+
+    private async Task HandleSignalClickAsync(DecodedPacket pkt)
+    {
+        var sig = SignalLoader.FindSignal(pkt);
+        if (sig == null || Analyzer.IsSignalActiveInDissector(sig)) return;
+        if (await SignalLoader.ToggleDissectAsync(sig) && OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
+    private void OpenContextMenu(MouseEventArgs e, DecodedPacket pkt)
+    {
+        _menuSignal = SignalLoader.FindSignal(pkt);
+        _menuPacket = _menuSignal != null ? pkt : null;
+        _menuX = e.ClientX;
+        _menuY = e.ClientY;
+    }
+
+    private void CloseContextMenu()
+    {
+        _menuPacket = null;
+        _menuSignal = null;
+    }
+
+    private async Task MenuLoadAsync(int target)
+    {
+        var sig = _menuSignal;
+        CloseContextMenu();
+        if (sig == null) return;
+
+        bool changed = target switch
+        {
+            0 => await SignalLoader.ToggleDissectAsync(sig),
+            1 => await SignalLoader.ToggleSlicerAAsync(sig),
+            _ => await SignalLoader.ToggleSlicerBAsync(sig)
+        };
+        if (changed && OnStateUpdated.HasDelegate)
+            await OnStateUpdated.InvokeAsync();
+    }
+
     protected override void OnInitialized()
     {
         Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
@@ -605,6 +778,7 @@
 
     private void RecomputeAnalysis()
     {
+        SyncRows();
         if (Packets.Count >= 2)
         {
             _analysis = PacketDissectorEngine.AnalyzeBitHunter(Packets);
