@@ -64,9 +64,13 @@ namespace RadioSignal.ListeningPost
                 _detected = detected;
                 Channel = channel;
                 Demodulator = demodulator;
+                Rds = new RdsDecoder(demodulator.ChannelSampleRateHz);
             }
 
             public double FrequencyMHz { get; }
+
+            /// <summary>What the station says about itself over RDS: its name, radio text, call letters and programme type.</summary>
+            public RdsDecoder Rds { get; }
 
             /// <summary>Signal above the band's noise floor, as of the last look for stations.</summary>
             public double SnrDb => _detected.SnrDb;
@@ -87,6 +91,8 @@ namespace RadioSignal.ListeningPost
                 if (Audio.Length < capacity)
                     Audio = new float[capacity];
                 AudioCount = Demodulator.Process(samples, Audio);
+                if (Active)
+                    Rds.Process(Demodulator.Multiplex);
                 if (AutoSquelch && !Active)
                     Array.Clear(Audio, 0, AudioCount);
             }

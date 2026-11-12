@@ -230,31 +230,50 @@ public sealed class ListeningPostService : IDisposable
         }
     }
 
-    /// <summary>Ten stations, each holding one note, looped from one second of pre-computed air and paced to real time.</summary>
+    /// <summary>
+    /// Ten stations, each holding one note and most of them sending RDS, looped from 1.664 s of pre-computed air and
+    /// paced to real time.
+    /// </summary>
     private void RunSimulated(ListeningPostEngine engine, CancellationToken token)
     {
         try
         {
-            (double MHz, double Amplitude, double ToneHz)[] plan =
+            (double MHz, double Amplitude, double ToneHz, string? Call, int Type, string Name, string Text)[] plan =
             {
-                (88.5, 14, 262), (90.7, 8, 294), (93.3, 22, 330), (94.9, 6, 349), (97.1, 26, 392),
-                (99.5, 10, 440), (101.1, 18, 494), (103.7, 5, 523), (105.3, 12, 587), (107.9, 9, 659),
+                (88.5, 14, 262, "KSIM", 22, "SIM 88.5", "Simulated air - middle C"),
+                (90.7, 8, 294, "KDEE", 15, "CLASSIC", "Tone Poem in D"),
+                (93.3, 22, 330, "KEEE", 5, "ROCK 933", "The Carriers - Eternal E"),
+                (94.9, 6, 349, null, 0, "", ""),
+                (97.1, 26, 392, "KGEE", 9, "G 97.1", "Top 40 tones, one note at a time"),
+                (99.5, 10, 440, "WAAA", 1, "NEWS 995", "Concert pitch on the hour, every hour"),
+                (101.1, 18, 494, "WBBB", 14, "JAZZ 101", "B natural, live from the synthesizer"),
+                (103.7, 5, 523, null, 0, "", ""),
+                (105.3, 12, 587, "WDDD", 10, "COUNTRY", "High D and the Deviations"),
+                (107.9, 9, 659, null, 0, "", ""),
             };
             double rateHz = engine.Options.SampleRateMHz * 1e6;
-            var air = new FmBandSynthesizer(rateHz, plan.Select(s =>
-                new FmBandSynthesizer.Station((s.MHz - engine.Options.CenterFrequencyMHz) * 1e6, s.Amplitude, s.ToneHz)));
-            // Every carrier and tone is a whole number of Hz, so one second of air loops without a seam
-            int blocks = (int)Math.Round(rateHz / BlockSamples);
+            // The loop is 19 RDS groups (1976 bits at 1187.5 bit/s): 1.664 s, a whole number of samples and of
+            // 57 kHz cycles. Carriers are multiples of 100 kHz and each tone is moved to the nearest frequency with a
+            // whole number of cycles in the loop, so it repeats without a seam.
+            const int blocks = 32;
+            int blockSamples = (int)Math.Round(rateHz * 1976 / 1187.5 / blocks);
+            double loopSeconds = blocks * blockSamples / rateHz;
+            var air = new FmBandSynthesizer(rateHz, plan.Select(s => new FmBandSynthesizer.Station(
+                (s.MHz - engine.Options.CenterFrequencyMHz) * 1e6, s.Amplitude, Math.Round(s.ToneHz * loopSeconds) / loopSeconds,
+                RdsChips: s.Call == null ? null : RadioSignal.Dsp.RdsEncoder.Chips(
+                    RadioSignal.Dsp.RdsEncoder.StationBits(ProgramIdOf(s.Call), s.Type, s.Name, s.Text)))));
             var loop = new byte[blocks][];
             for (int b = 0; b < blocks && !token.IsCancellationRequested; b++)
             {
-                loop[b] = new byte[BlockSamples * 2];
+                loop[b] = new byte[blockSamples * 2];
                 air.Fill(loop[b]);
             }
+            if (token.IsCancellationRequested)
+                return;
             Status = "";
             Changed?.Invoke();
 
-            double blockSeconds = BlockSamples / rateHz;
+            double blockSeconds = blockSamples / rateHz;
             var clock = Stopwatch.StartNew();
             long played = 0;
             while (!token.IsCancellationRequested)
@@ -287,6 +306,10 @@ public sealed class ListeningPostService : IDisposable
             Changed?.Invoke();
         }
     }
+
+    /// <summary>The RBDS programme identification that carries four call letters starting with K or W.</summary>
+    private static ushort ProgramIdOf(string call) =>
+        (ushort)((call[0] == 'W' ? 0x54A8 : 0x1000) + (call[1] - 'A') * 676 + (call[2] - 'A') * 26 + (call[3] - 'A'));
 
     // ---- Frame packing (engine thread) ----
 

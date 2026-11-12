@@ -15,7 +15,10 @@ namespace RadioSignal.ListeningPost
         /// <param name="Amplitude">Carrier amplitude in 8-bit units (full scale is 127 for all stations together).</param>
         /// <param name="ToneHz">Audio tone the station carries.</param>
         /// <param name="DeviationHz">Peak deviation of that tone.</param>
-        public sealed record Station(double OffsetHz, double Amplitude, double ToneHz, double DeviationHz = 50_000);
+        /// <param name="RdsChips">RDS data to send on the 57 kHz subcarrier, looped (<see cref="Dsp.RdsEncoder.Chips"/>); null for none.</param>
+        /// <param name="RdsDeviationHz">Peak deviation of the RDS subcarrier.</param>
+        public sealed record Station(double OffsetHz, double Amplitude, double ToneHz, double DeviationHz = 50_000,
+            sbyte[]? RdsChips = null, double RdsDeviationHz = 2_500);
 
         private const int TableBits = 12, TableSize = 1 << TableBits;
         private static readonly float[] SinTable = Enumerable.Range(0, TableSize)
@@ -23,7 +26,10 @@ namespace RadioSignal.ListeningPost
 
         private readonly Station[] _stations;
         private readonly uint[] _carrierPhase, _carrierStep, _tonePhase, _toneStep;
-        private readonly float[] _deviationStep;
+        private readonly float[] _deviationStep, _rdsStep;
+        private readonly uint[] _subcarrierPhase, _chipPhase;
+        private readonly int[] _chipIndex;
+        private readonly uint _subcarrierStep, _chipStep;
         private readonly float _noiseScale;
         private uint _random;
 
@@ -40,6 +46,12 @@ namespace RadioSignal.ListeningPost
             _carrierStep = _stations.Select(s => unchecked((uint)(long)Math.Round(s.OffsetHz / sampleRateHz * turn))).ToArray();
             _toneStep = _stations.Select(s => unchecked((uint)(long)Math.Round(s.ToneHz / sampleRateHz * turn))).ToArray();
             _deviationStep = _stations.Select(s => (float)(s.DeviationHz / sampleRateHz * turn)).ToArray();
+            _rdsStep = _stations.Select(s => (float)(s.RdsDeviationHz / sampleRateHz * turn)).ToArray();
+            _subcarrierPhase = new uint[n];
+            _chipPhase = new uint[n];
+            _chipIndex = new int[n];
+            _subcarrierStep = (uint)Math.Round(Dsp.RdsEncoder.SubcarrierHz / sampleRateHz * turn);
+            _chipStep = (uint)Math.Round(Dsp.RdsEncoder.ChipRateHz / sampleRateHz * turn);
             // Noise is the sum of four uniform bytes (close to Gaussian), whose standard deviation is 147.8
             _noiseScale = (float)(noiseStdDev / 147.8);
             _random = unchecked((uint)seed) * 2654435761u + 1u;
@@ -58,7 +70,19 @@ namespace RadioSignal.ListeningPost
                 {
                     uint tone = _tonePhase[s] += _toneStep[s];
                     float modulation = SinTable[tone >> (32 - TableBits)];
-                    uint phase = _carrierPhase[s] += _carrierStep[s] + unchecked((uint)(int)(_deviationStep[s] * modulation));
+                    float swing = _deviationStep[s] * modulation;
+                    var chips = _stations[s].RdsChips;
+                    if (chips != null)
+                    {
+                        // Each chip is a half-sine pulse (smooth at the chip edges) on the 57 kHz subcarrier
+                        uint before = _chipPhase[s];
+                        uint chip = _chipPhase[s] = before + _chipStep;
+                        if (chip < before && ++_chipIndex[s] == chips.Length)
+                            _chipIndex[s] = 0;
+                        uint sub = _subcarrierPhase[s] += _subcarrierStep;
+                        swing += _rdsStep[s] * chips[_chipIndex[s]] * SinTable[chip >> (33 - TableBits)] * SinTable[sub >> (32 - TableBits)];
+                    }
+                    uint phase = _carrierPhase[s] += _carrierStep[s] + unchecked((uint)(int)swing);
                     uint index = phase >> (32 - TableBits);
                     float amplitude = (float)_stations[s].Amplitude;
                     i += amplitude * SinTable[(index + TableSize / 4) & (TableSize - 1)];

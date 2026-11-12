@@ -112,7 +112,17 @@
                     <span class="lp-mode">FM</span>
                     <span class="lp-snr" title="Signal above the band's noise floor">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
                 </div>
-                <canvas class="lp-wave" data-khz="@khz"></canvas>
+                <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">
+                    <span class="lp-name">@station.Rds.ProgramService</span>
+                    <span class="lp-call">@Ident(station)</span>
+                </div>
+                <div class="lp-track">
+                    <canvas class="lp-wave" data-khz="@khz"></canvas>
+                    @if (station.Rds.RadioText.Length > 0)
+                    {
+                        <span class="lp-text" title="Radio text, as the station sends it over RDS">@station.Rds.RadioText</span>
+                    }
+                </div>
             </div>
         }
     </section>
@@ -133,6 +143,14 @@
         Post.Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>();
 
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
+
+    /// <summary>Call letters and programme type, whichever the station has sent so far.</summary>
+    private static string Ident(ListeningPostEngine.Station station)
+    {
+        string? call = station.Rds.CallSign;
+        string type = station.Rds.ProgramTypeName;
+        return call != null && type.Length > 0 ? $"{call} · {type}" : call ?? type;
+    }
 
     protected override void OnInitialized()
     {
