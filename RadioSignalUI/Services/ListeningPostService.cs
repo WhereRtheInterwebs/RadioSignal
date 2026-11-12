@@ -107,6 +107,16 @@ public sealed class ListeningPostService : IDisposable
 
     public long DroppedTransfers => Engine?.DroppedTransfers ?? 0;
 
+    /// <summary>The starred stations, shared by every page.</summary>
+    public StationFavorites Favorites { get; } = new();
+
+    /// <summary>Stars or unstars a station for every page.</summary>
+    public void ToggleFavorite(int frequencyKHz)
+    {
+        Favorites.Toggle(frequencyKHz);
+        Changed?.Invoke();
+    }
+
     /// <summary>Raised (on any thread) when the running state, the status or the station list changes.</summary>
     public event Action? Changed;
 

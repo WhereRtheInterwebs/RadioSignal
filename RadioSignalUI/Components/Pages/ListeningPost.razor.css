@@ -104,6 +104,7 @@
     border-radius: 8px 8px 0 0;
     overflow: hidden;
     background: #0a101a;
+    position: relative;
 }
 
 .lp-spectrum {
@@ -119,6 +120,118 @@
     min-height: 0;
     display: block;
     image-rendering: pixelated;
+}
+
+/* Each station's channel, in its colour, over the waterfall (redrawn every frame; the waterfall scrolls beneath) */
+.lp-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+/* The channel card, over the band beside the channel it describes */
+.lp-card {
+    position: absolute;
+    top: 8px;
+    z-index: 5;
+    width: 260px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0.5rem 0.6rem 0.55rem;
+    background: rgba(15, 23, 36, 0.96);
+    border: 1px solid #334155;
+    border-left: 4px solid var(--lp-accent);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    font-size: 0.76rem;
+    color: #cbd5e1;
+}
+
+.lp-card.pinned {
+    border-color: hsl(var(--lp-hue) 40% 32%);
+    border-left-color: var(--lp-accent);
+}
+
+.lp-card.off {
+    border-left-color: #475569;
+}
+
+.lp-card-head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.lp-card-freq {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: #f8fafc;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.lp-card-freq small {
+    margin-left: 0.2rem;
+    font-size: 0.64rem;
+    font-weight: 500;
+    color: var(--lp-accent);
+}
+
+.lp-card .lp-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.lp-card-close {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: #64748b;
+    padding: 0 2px;
+    font-size: 0.8rem;
+}
+
+.lp-card-close:hover {
+    color: #e2e8f0;
+}
+
+.lp-card-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.lp-card-rec {
+    color: #fca5a5;
+}
+
+.lp-card-rec i {
+    color: #ef4444;
+}
+
+.lp-card-text {
+    color: #e2e8f0;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.lp-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 3px;
+}
+
+.lp-card .lp-card-listen {
+    width: auto;
+    padding: 0 10px;
+    font-size: 0.8rem;
 }
 
 .lp-splitter {
@@ -175,17 +288,30 @@
     color: #334155;
 }
 
+/* Each station has its own colour (--lp-hue, set per row from its frequency): the full colour while it is being
+   listened to, a muted one while it is muted. The band display draws the station in the same two colours. */
+.lp-row, .lp-card {
+    --lp-hue: 200;
+    --lp-full: hsl(var(--lp-hue) 90% 62%);
+    --lp-muted: hsl(var(--lp-hue) 24% 40%);
+    --lp-accent: var(--lp-muted);
+}
+
+.lp-row.listening, .lp-card.listening {
+    --lp-accent: var(--lp-full);
+}
+
 .lp-row {
     flex: 0 0 auto;
     display: grid;
-    grid-template-columns: 34px 62px 92px 78px 132px minmax(0, 1fr);
+    grid-template-columns: auto 62px 92px 78px 132px minmax(0, 1fr);
     align-items: center;
     gap: 0.6rem;
     height: 48px;
     padding: 0 0.6rem 0 0.4rem;
     background: #111a27;
     border: 1px solid #1e293b;
-    border-left: 3px solid #38bdf8;
+    border-left: 4px solid var(--lp-accent);
     border-radius: 6px;
 }
 
@@ -194,12 +320,63 @@
 }
 
 .lp-row.listening {
-    border-left-color: #fbbf24;
     background: #17202e;
+    border-color: hsl(var(--lp-hue) 40% 22%);
+    border-left-color: var(--lp-accent);
 }
 
+/* A subtle red hue while the station is being recorded */
+.lp-row.recording {
+    background: linear-gradient(90deg, rgba(239, 68, 68, 0.13), rgba(239, 68, 68, 0.06)), #111a27;
+    border-color: rgba(239, 68, 68, 0.28);
+}
+
+.lp-row.listening.recording {
+    background: linear-gradient(90deg, rgba(239, 68, 68, 0.15), rgba(239, 68, 68, 0.07)), #17202e;
+}
+
+.lp-buttons {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+}
+
+/* Mute toggle: a muted red while muted, bright green while listening */
 .lp-listen {
     width: 30px;
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border-radius: 6px;
+    border: 1px solid rgba(185, 80, 80, 0.45);
+    background: rgba(127, 29, 29, 0.28);
+    color: #c27272;
+    font-size: 1rem;
+    padding: 0;
+}
+
+.lp-listen:hover {
+    border-color: #c27272;
+    color: #e8a0a0;
+}
+
+.lp-listen[aria-pressed="true"] {
+    background: #22c55e;
+    border-color: #4ade80;
+    color: #052e16;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.45);
+}
+
+.lp-listen[aria-pressed="true"]:hover {
+    background: #4ade80;
+    color: #052e16;
+}
+
+/* Solo: only this station plays */
+.lp-solo {
+    width: 26px;
     height: 30px;
     display: inline-flex;
     align-items: center;
@@ -208,19 +385,43 @@
     border: 1px solid #334155;
     background: #0b1220;
     color: #94a3b8;
-    font-size: 1rem;
+    font-size: 0.78rem;
+    font-weight: 800;
     padding: 0;
 }
 
-.lp-listen:hover {
-    border-color: #38bdf8;
-    color: #e2e8f0;
+.lp-solo:hover {
+    border-color: var(--lp-full);
+    color: var(--lp-full);
 }
 
-.lp-row.listening .lp-listen {
-    background: #fbbf24;
-    border-color: #fbbf24;
-    color: #1c1917;
+.lp-solo.on {
+    background: var(--lp-full);
+    border-color: var(--lp-full);
+    color: #0b1220;
+}
+
+/* Favourite: a gold star, kept on the server by frequency */
+.lp-fav {
+    width: 24px;
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 0.95rem;
+    padding: 0;
+}
+
+.lp-fav:hover {
+    color: #fcd34d;
+}
+
+.lp-fav.on {
+    color: #fbbf24;
+    text-shadow: 0 0 6px rgba(251, 191, 36, 0.55);
 }
 
 .lp-freq {
@@ -235,7 +436,7 @@
     margin-left: 0.25rem;
     font-size: 0.66rem;
     font-weight: 500;
-    color: #64748b;
+    color: var(--lp-accent, #64748b);
 }
 
 .lp-row.off .lp-freq {
@@ -253,7 +454,7 @@
 }
 
 .lp-mode {
-    color: #7dd3fc;
+    color: var(--lp-accent, #7dd3fc);
     font-weight: 600;
     letter-spacing: 0.04em;
 }
@@ -427,6 +628,7 @@
 }
 
 .lp-main {
+    position: relative;
     flex: 1 1 0;
     min-width: 0;
     min-height: 0;

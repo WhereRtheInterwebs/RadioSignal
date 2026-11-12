@@ -87,7 +87,59 @@
     <section class="lp-band">
         <canvas class="lp-spectrum"></canvas>
         <canvas class="lp-waterfall"></canvas>
+        <canvas class="lp-overlay"></canvas>
     </section>
+
+    <!-- The channel under the pointer on the band (or the one clicked, which stays until closed) -->
+    @if (_card is CardState card && Stations.FirstOrDefault(s => KHz(s) == card.KHz) is { } cardStation)
+    {
+        int khz = card.KHz;
+        bool listening = _listening.Contains(khz);
+        bool onAir = Post.IsRunning && cardStation.Active;
+        bool favorite = Post.Favorites.Contains(khz);
+        double? recordedSeconds = Post.RecordingSeconds(khz);
+        <div class="lp-card @(listening ? "listening" : "") @(onAir ? "" : "off") @(card.Pinned ? "pinned" : "")"
+             style="--lp-hue: @Hue(khz); left: @(card.Left.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px;">
+            <div class="lp-card-head">
+                <span class="lp-card-freq">@cardStation.FrequencyMHz.ToString("F1")<small>MHz</small></span>
+                <span class="lp-name">@cardStation.Rds.ProgramService</span>
+                @if (card.Pinned)
+                {
+                    <button type="button" class="lp-card-close" title="Close"><i class="bi bi-x-lg"></i></button>
+                }
+            </div>
+            <div class="lp-card-meta">
+                <span class="lp-mode">FM @if (onAir && cardStation.Stereo) { <span class="lp-stereo">STEREO</span> }</span>
+                <span class="lp-sep">·</span>
+                <span>@(onAir ? $"{cardStation.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
+                @if (recordedSeconds is double seconds)
+                {
+                    <span class="lp-sep">·</span>
+                    <span class="lp-card-rec"><i class="bi bi-record-fill"></i> @Elapsed(seconds)</span>
+                }
+            </div>
+            @if (Ident(cardStation) is { Length: > 0 } ident)
+            {
+                <div class="lp-call">@ident</div>
+            }
+            @if (cardStation.Rds.RadioText.Length > 0)
+            {
+                <div class="lp-card-text">@cardStation.Rds.RadioText</div>
+            }
+            <div class="lp-card-actions">
+                <button type="button" class="lp-fav @(favorite ? "on" : "")" aria-pressed="@(favorite ? "true" : "false")"
+                        title="@(favorite ? "Remove from favourites" : "Add to favourites")" @onclick="() => Post.ToggleFavorite(khz)">
+                    <i class="bi @(favorite ? "bi-star-fill" : "bi-star")"></i>
+                </button>
+                <button type="button" class="lp-listen lp-card-listen" aria-pressed="@(listening ? "true" : "false")" @onclick="() => ToggleListen(khz)">
+                    <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
+                    <span>@(listening ? "Listening" : "Muted")</span>
+                </button>
+                <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
+                        title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
+            </div>
+        </div>
+    }
 
     <div class="lp-splitter" title="Drag to resize the band display"></div>
 
@@ -114,11 +166,22 @@
             bool listening = _listening.Contains(khz);
             bool onAir = Post.IsRunning && station.Active;
             double? recordedSeconds = Post.RecordingSeconds(khz);
-            <div class="lp-row @(onAir ? "" : "off") @(listening ? "listening" : "")" @key="khz">
-                <button type="button" class="lp-listen" aria-pressed="@(listening ? "true" : "false")"
-                        title="@(listening ? "Mute" : "Listen")" @onclick="() => ToggleListen(khz)">
-                    <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
-                </button>
+            bool favorite = Post.Favorites.Contains(khz);
+            <div class="lp-row @(onAir ? "" : "off") @(listening ? "listening" : "") @(recordedSeconds != null ? "recording" : "")"
+                 style="--lp-hue: @Hue(khz);" @key="khz">
+                <div class="lp-buttons">
+                    <button type="button" class="lp-fav @(favorite ? "on" : "")" aria-pressed="@(favorite ? "true" : "false")"
+                            title="@(favorite ? "Remove from favourites" : "Add to favourites: starred again whenever it is found on this frequency")"
+                            @onclick="() => Post.ToggleFavorite(khz)">
+                        <i class="bi @(favorite ? "bi-star-fill" : "bi-star")"></i>
+                    </button>
+                    <button type="button" class="lp-listen" aria-pressed="@(listening ? "true" : "false")"
+                            title="@(listening ? "Mute" : "Listen")" @onclick="() => ToggleListen(khz)">
+                        <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
+                    </button>
+                    <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
+                            title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
+                </div>
                 <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
                         disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
                     <i class="bi bi-record-fill"></i>
@@ -188,6 +251,22 @@
     private PeriodicTimer? _refresh;
     private bool _starting;
     private bool _jsReady;
+    private DotNetObjectReference<ListeningPost>? _self;
+    private int _sentFavoritesVersion = -1;
+
+    // Solo: the one station soloed, and what was being listened to before, brought back when the solo ends
+    private int? _solo;
+    private HashSet<int>? _beforeSolo;
+
+    /// <summary>The channel card over the band: which station, its left edge in pixels, and whether it was clicked open.</summary>
+    private readonly record struct CardState(int KHz, double Left, bool Pinned);
+    private CardState? _card;
+
+    /// <summary>
+    /// Each station's colour, as a hue that stays the same for its frequency: 100 kHz steps a golden angle apart, so
+    /// neighbouring stations get very different colours. listeningPost.js works out the same hue for the band display.
+    /// </summary>
+    private static int Hue(int khz) => (int)(khz / 100 * 137.508 % 360);
 
     private IReadOnlyList<ListeningPostEngine.Station> Stations =>
         Post.Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>();
@@ -212,12 +291,17 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender)
+        {
+            await SendFavoritesAsync();
             return;
+        }
         var options = Post.Engine?.Options ?? new ListeningPostOptions();
         try
         {
-            await JS.InvokeVoidAsync("listeningPost.init", _root, options.CenterFrequencyMHz, options.SampleRateMHz);
+            _self = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("listeningPost.init", _root, options.CenterFrequencyMHz, options.SampleRateMHz, _self);
             _jsReady = true;
+            await SendFavoritesAsync();
             // The pane stays as this browser last left it
             if (await JS.InvokeAsync<string?>("listeningPost.getPref", "libraryOpen") == "1")
             {
@@ -286,8 +370,39 @@
         await Post.StopAsync();
     }
 
+    /// <summary>The band display stars favourite channels: send the list again whenever it changes.</summary>
+    private async Task SendFavoritesAsync()
+    {
+        int version = Post.Favorites.Version;
+        if (!_jsReady || version == _sentFavoritesVersion)
+            return;
+        _sentFavoritesVersion = version;
+        try { await JS.InvokeVoidAsync("listeningPost.setFavorites", Post.Favorites.ToArray()); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    /// <summary>listeningPost.js: the pointer is over a channel on the band, or one was clicked.</summary>
+    [JSInvokable]
+    public void ShowCard(int khz, double left, bool pinned)
+    {
+        _card = new CardState(khz, left, pinned);
+        StateHasChanged();
+    }
+
+    /// <summary>listeningPost.js: the pointer left the channel and its card, or the card was closed.</summary>
+    [JSInvokable]
+    public void HideCard()
+    {
+        if (_card == null)
+            return;
+        _card = null;
+        StateHasChanged();
+    }
+
     private async Task ClearListening()
     {
+        _solo = null;
+        _beforeSolo = null;
         _listening.Clear();
         if (_jsReady)
         {
@@ -311,13 +426,58 @@
         return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
     }
 
+    /// <summary>
+    /// Mutes or unmutes a station. Either ends a solo: muting the soloed station, or unmuting another one, which
+    /// leaves the soloed station playing alongside it.
+    /// </summary>
     private async Task ToggleListen(int khz)
     {
-        bool on = _listening.Add(khz);
-        if (!on)
+        _solo = null;
+        _beforeSolo = null;
+        await SetListen(khz, !_listening.Contains(khz));
+    }
+
+    /// <summary>
+    /// Solo: mutes every other station and ends any other solo. Pressing it again ends the solo and brings back
+    /// what was playing before, with this station still playing.
+    /// </summary>
+    private async Task ToggleSolo(int khz)
+    {
+        if (_solo == khz)
+        {
+            var restore = _beforeSolo ?? new HashSet<int>();
+            restore.Add(khz);
+            _solo = null;
+            _beforeSolo = null;
+            await SetListening(restore);
+        }
+        else
+        {
+            _beforeSolo ??= new HashSet<int>(_listening);
+            _solo = khz;
+            await SetListening(new HashSet<int> { khz });
+        }
+    }
+
+    /// <summary>Listens to exactly <paramref name="wanted"/>, muting the rest.</summary>
+    private async Task SetListening(HashSet<int> wanted)
+    {
+        foreach (int khz in _listening.Except(wanted).ToList())
+            await SetListen(khz, false);
+        foreach (int khz in wanted.Except(_listening).ToList())
+            await SetListen(khz, true);
+    }
+
+    private async Task SetListen(int khz, bool on)
+    {
+        if (on)
+            _listening.Add(khz);
+        else
             _listening.Remove(khz);
         if (_jsReady)
-            await JS.InvokeVoidAsync("listeningPost.setListen", khz, on);
+        {
+            try { await JS.InvokeVoidAsync("listeningPost.setListen", khz, on); } catch (JSException) { }
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -336,6 +496,7 @@
         {
             // Ignore during disposal
         }
+        _self?.Dispose();
         _cts.Dispose();
     }
 }
