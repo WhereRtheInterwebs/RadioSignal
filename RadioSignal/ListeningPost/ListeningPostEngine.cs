@@ -32,6 +32,12 @@ namespace RadioSignal.ListeningPost
 
         public int AudioSampleRateHz { get; init; } = 48_000;
 
+        /// <summary>
+        /// A station weaker than this (above the band's noise floor) is played in mono even when it broadcasts in
+        /// stereo, as receivers do: stereo on a weak signal is mostly hiss.
+        /// </summary>
+        public double StereoMinimumSnrDb { get; init; } = 20.0;
+
         /// <summary>Air time between looks for stations.</summary>
         public double DetectIntervalSeconds { get; init; } = 0.25;
     }
@@ -55,7 +61,8 @@ namespace RadioSignal.ListeningPost
             private readonly StationDetector.Channel _detected;
             internal readonly FftChannelBank.Channel Channel;
             internal readonly WfmDemodulator Demodulator;
-            internal float[] Audio = Array.Empty<float>();
+            internal float[] Left = Array.Empty<float>(), Right = Array.Empty<float>();
+            internal double StereoMinimumSnrDb;
             internal int AudioCount;
 
             internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel channel, WfmDemodulator demodulator)
@@ -84,22 +91,36 @@ namespace RadioSignal.ListeningPost
             /// <summary>The carrier's distance from the channel centre: the radio's tuning error at this frequency.</summary>
             public double CarrierOffsetHz => Demodulator.CarrierOffsetHz;
 
+            /// <summary>True while the station broadcasts in stereo and is strong enough for it to be decoded.</summary>
+            public bool Stereo => Demodulator.IsStereo;
+
             internal void Demodulate()
             {
                 var samples = Channel.Output;
                 int capacity = Demodulator.MaxAudioCount(samples.Length);
-                if (Audio.Length < capacity)
-                    Audio = new float[capacity];
-                AudioCount = Demodulator.Process(samples, Audio);
+                // Stereo only for a station strong enough to carry it: the difference signal is the noisy part of FM
+                Demodulator.StereoEnabled = SnrDb >= StereoMinimumSnrDb;
+                if (Left.Length < capacity)
+                {
+                    Left = new float[capacity];
+                    Right = new float[capacity];
+                }
+                AudioCount = Demodulator.Process(samples, Left, Right);
                 if (Active)
                     Rds.Process(Demodulator.Multiplex);
                 if (AutoSquelch && !Active)
-                    Array.Clear(Audio, 0, AudioCount);
+                {
+                    Array.Clear(Left, 0, AudioCount);
+                    Array.Clear(Right, 0, AudioCount);
+                }
             }
         }
 
-        /// <summary>Receives one station's audio for the block just processed (mono, ±1.0 at full deviation). Valid only during the call.</summary>
-        public delegate void AudioHandler(Station station, ReadOnlySpan<float> audio);
+        /// <summary>
+        /// Receives one station's audio for the block just processed (±1.0 at full deviation). Left and right are the
+        /// same for a mono station. Valid only during the call.
+        /// </summary>
+        public delegate void AudioHandler(Station station, ReadOnlySpan<float> left, ReadOnlySpan<float> right);
 
         /// <summary>One block of the channel bank in this many goes into the spectrum (about 300 a second at 20 MSPS).</summary>
         private const int SpectrumBlockStride = 32;
@@ -280,7 +301,7 @@ namespace RadioSignal.ListeningPost
                 if (handler != null)
                 {
                     foreach (var station in stations)
-                        handler(station, station.Audio.AsSpan(0, station.AudioCount));
+                        handler(station, station.Left.AsSpan(0, station.AudioCount), station.Right.AsSpan(0, station.AudioCount));
                 }
             }
             BlockProcessed?.Invoke();
@@ -292,7 +313,7 @@ namespace RadioSignal.ListeningPost
             var channel = _bank.AddChannel(detected.OffsetHz, _options.ChannelBandwidthKHz * 1e3);
             var demodulator = new WfmDemodulator(channel.OutputSampleRateHz, _options.AudioSampleRateHz,
                 deemphasisSeconds: _options.DeemphasisMicroseconds * 1e-6);
-            var station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator);
+            var station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator) { StereoMinimumSnrDb = _options.StereoMinimumSnrDb };
             _stationOfChannel[rasterIndex] = station;
 
             var ordered = new List<Station>(_stations.Length + 1);

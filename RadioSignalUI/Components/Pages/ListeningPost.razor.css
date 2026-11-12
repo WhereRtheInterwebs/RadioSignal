@@ -178,7 +178,7 @@
 .lp-row {
     flex: 0 0 auto;
     display: grid;
-    grid-template-columns: 34px 92px 64px 132px minmax(0, 1fr);
+    grid-template-columns: 34px 92px 78px 132px minmax(0, 1fr);
     align-items: center;
     gap: 0.6rem;
     height: 48px;
@@ -318,4 +318,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     pointer-events: none;
+}
+
+/* Lit while the station's stereo pilot is locked and stereo is being decoded */
+.lp-stereo {
+    margin-left: 3px;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: rgba(248, 113, 113, 0.16);
+    color: #fca5a5;
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    vertical-align: 1px;
 }

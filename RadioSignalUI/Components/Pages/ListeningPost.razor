@@ -109,7 +109,7 @@
                 </button>
                 <div class="lp-freq">@station.FrequencyMHz.ToString("F1")<small>MHz</small></div>
                 <div class="lp-meta">
-                    <span class="lp-mode">FM</span>
+                    <span class="lp-mode">FM @if (onAir && station.Stereo) { <span class="lp-stereo" title="The station broadcasts in stereo and is strong enough for it to be decoded">STEREO</span> }</span>
                     <span class="lp-snr" title="Signal above the band's noise floor">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
                 </div>
                 <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">

@@ -273,18 +273,23 @@ window.listeningPost = (function () {
             socket.onmessage = (e) => {
                 const khz = new DataView(e.data).getInt32(0, true);
                 if (!listening.has(khz)) return;
+                // Interleaved left, right
                 const pcm = new Int16Array(e.data, 4);
-                const samples = new Float32Array(pcm.length);
-                let peak = 0;
-                for (let i = 0; i < pcm.length; i++) {
-                    samples[i] = pcm[i] / 32768;
-                    peak = Math.max(peak, Math.abs(samples[i]));
+                const frames = pcm.length >> 1;
+                const left = new Float32Array(frames), right = new Float32Array(frames);
+                let peak = 0, difference = 0;
+                for (let i = 0; i < frames; i++) {
+                    left[i] = pcm[2 * i] / 32768;
+                    right[i] = pcm[2 * i + 1] / 32768;
+                    peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
+                    difference = Math.max(difference, Math.abs(left[i] - right[i]));
                 }
-                audio.received += pcm.length;
+                audio.received += frames;
                 audio.peak = peak;
-                mixer.port.postMessage({ khz: khz, samples: samples }, [samples.buffer]);
+                audio.difference = difference;
+                mixer.port.postMessage({ khz: khz, left: left, right: right }, [left.buffer, right.buffer]);
             };
-            audio = { context: context, mixer: mixer, socket: socket, received: 0, peak: 0 };
+            audio = { context: context, mixer: mixer, socket: socket, received: 0, peak: 0, difference: 0 };
             return audio;
         })();
         audioStarting.catch((err) => console.error('Listening Post audio failed to start', err)).finally(() => { audioStarting = null; });
@@ -311,7 +316,7 @@ window.listeningPost = (function () {
     function audioState() {
         return audio
             ? { context: audio.context.state, sampleRate: audio.context.sampleRate, socket: audio.socket.readyState,
-                received: audio.received, peak: audio.peak, listening: Array.from(listening) }
+                received: audio.received, peak: audio.peak, difference: audio.difference, listening: Array.from(listening) }
             : { context: 'none', listening: Array.from(listening) };
     }
 

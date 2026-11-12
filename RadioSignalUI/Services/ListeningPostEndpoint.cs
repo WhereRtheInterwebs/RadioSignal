@@ -6,7 +6,7 @@ namespace RadioSignalUI.Services;
 /// <summary>
 /// <c>/listening-post/audio</c>: the WebSocket a Listening Post page plays its stations from. The browser sends
 /// text commands (<c>listen 97900</c>, <c>mute 97900</c>; frequencies in kHz) and receives binary frames: a
-/// little-endian int32 station frequency in kHz followed by 16-bit mono PCM at 48 kHz. Which stations are heard is
+/// little-endian int32 station frequency in kHz followed by 16-bit stereo PCM (left, right) at 48 kHz. Which stations are heard is
 /// per connection, so two browsers can listen to different stations.
 /// </summary>
 public static class ListeningPostEndpoint

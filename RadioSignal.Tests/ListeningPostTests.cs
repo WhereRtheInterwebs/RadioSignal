@@ -42,7 +42,7 @@ public class ListeningPostTests
     {
         var audio = new Dictionary<double, List<float>>();
         int block = 0;
-        ListeningPostEngine.AudioHandler handler = (station, samples) =>
+        ListeningPostEngine.AudioHandler handler = (station, samples, _) =>
         {
             if (block < blocks - keepBlocks)
                 return;

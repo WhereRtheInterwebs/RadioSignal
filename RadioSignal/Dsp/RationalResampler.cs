@@ -142,6 +142,24 @@ namespace RadioSignal.Dsp
             _phase = 0;
         }
 
+        /// <summary>
+        /// Starts this resampler in step with <paramref name="other"/> (same <see cref="Design"/>): from now on both
+        /// produce the same number of outputs, at the same instants, for the same number of inputs. This one's
+        /// history is silence.
+        /// </summary>
+        public void AlignWith(RationalResampler other)
+        {
+            ArgumentNullException.ThrowIfNull(other);
+            if (!ReferenceEquals(other._design, _design))
+                throw new ArgumentException("Both resamplers must share one design.", nameof(other));
+            if (_buffer.Length < other._count)
+                _buffer = new float[other._buffer.Length];
+            Array.Clear(_buffer, 0, other._count);
+            _count = other._count;
+            _next = other._next;
+            _phase = other._phase;
+        }
+
         /// <summary>Most outputs <see cref="Process"/> can produce from <paramref name="inputCount"/> more samples.</summary>
         public int MaxOutputCount(int inputCount) =>
             (int)Math.Min(int.MaxValue, ((long)inputCount + _count) * _design.Up / _design.Down + 2);

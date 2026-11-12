@@ -48,7 +48,7 @@ public sealed class ListeningPostService : IDisposable
 
         internal Channel<byte[]> Frames { get; }
 
-        /// <summary>Frames to send: a little-endian int32 station frequency in kHz, then 16-bit mono PCM at 48 kHz.</summary>
+        /// <summary>Frames to send: a little-endian int32 station frequency in kHz, then 16-bit stereo PCM (left, right) at 48 kHz.</summary>
         public ChannelReader<byte[]> Reader => Frames.Reader;
 
         public void Listen(int frequencyKHz) => _wanted[frequencyKHz] = 1;
@@ -231,25 +231,26 @@ public sealed class ListeningPostService : IDisposable
     }
 
     /// <summary>
-    /// Ten stations, each holding one note and most of them sending RDS, looped from 1.664 s of pre-computed air and
+    /// Ten stations, each holding one note (the stereo ones a different note in each ear) and most of them sending
+    /// RDS, looped from 1.664 s of pre-computed air and
     /// paced to real time.
     /// </summary>
     private void RunSimulated(ListeningPostEngine engine, CancellationToken token)
     {
         try
         {
-            (double MHz, double Amplitude, double ToneHz, string? Call, int Type, string Name, string Text)[] plan =
+            (double MHz, double Amplitude, double ToneHz, double? RightHz, string? Call, int Type, string Name, string Text)[] plan =
             {
-                (88.5, 14, 262, "KSIM", 22, "SIM 88.5", "Simulated air - middle C"),
-                (90.7, 8, 294, "KDEE", 15, "CLASSIC", "Tone Poem in D"),
-                (93.3, 22, 330, "KEEE", 5, "ROCK 933", "The Carriers - Eternal E"),
-                (94.9, 6, 349, null, 0, "", ""),
-                (97.1, 26, 392, "KGEE", 9, "G 97.1", "Top 40 tones, one note at a time"),
-                (99.5, 10, 440, "WAAA", 1, "NEWS 995", "Concert pitch on the hour, every hour"),
-                (101.1, 18, 494, "WBBB", 14, "JAZZ 101", "B natural, live from the synthesizer"),
-                (103.7, 5, 523, null, 0, "", ""),
-                (105.3, 12, 587, "WDDD", 10, "COUNTRY", "High D and the Deviations"),
-                (107.9, 9, 659, null, 0, "", ""),
+                (88.5, 14, 262, 392, "KSIM", 22, "SIM 88.5", "Simulated air - middle C"),
+                (90.7, 8, 294, 440, "KDEE", 15, "CLASSIC", "Tone Poem in D"),
+                (93.3, 22, 330, null, "KEEE", 5, "ROCK 933", "The Carriers - Eternal E"),
+                (94.9, 6, 349, null, null, 0, "", ""),
+                (97.1, 26, 392, 587, "KGEE", 9, "G 97.1", "Top 40 tones, one note at a time"),
+                (99.5, 10, 440, null, "WAAA", 1, "NEWS 995", "Concert pitch on the hour, every hour"),
+                (101.1, 18, 494, 740, "WBBB", 14, "JAZZ 101", "B natural, live from the synthesizer"),
+                (103.7, 5, 523, 784, null, 0, "", ""),
+                (105.3, 12, 587, null, "WDDD", 10, "COUNTRY", "High D and the Deviations"),
+                (107.9, 9, 659, null, null, 0, "", ""),
             };
             double rateHz = engine.Options.SampleRateMHz * 1e6;
             // The loop is 19 RDS groups (1976 bits at 1187.5 bit/s): 1.664 s, a whole number of samples and of
@@ -261,7 +262,8 @@ public sealed class ListeningPostService : IDisposable
             var air = new FmBandSynthesizer(rateHz, plan.Select(s => new FmBandSynthesizer.Station(
                 (s.MHz - engine.Options.CenterFrequencyMHz) * 1e6, s.Amplitude, Math.Round(s.ToneHz * loopSeconds) / loopSeconds,
                 RdsChips: s.Call == null ? null : RadioSignal.Dsp.RdsEncoder.Chips(
-                    RadioSignal.Dsp.RdsEncoder.StationBits(ProgramIdOf(s.Call), s.Type, s.Name, s.Text)))));
+                    RadioSignal.Dsp.RdsEncoder.StationBits(ProgramIdOf(s.Call), s.Type, s.Name, s.Text)),
+                RightToneHz: s.RightHz is double right ? Math.Round(right * loopSeconds) / loopSeconds : null)));
             var loop = new byte[blocks][];
             for (int b = 0; b < blocks && !token.IsCancellationRequested; b++)
             {
@@ -334,7 +336,7 @@ public sealed class ListeningPostService : IDisposable
         }
     }
 
-    private void OnAudio(ListeningPostEngine.Station station, ReadOnlySpan<float> audio)
+    private void OnAudio(ListeningPostEngine.Station station, ReadOnlySpan<float> audio, ReadOnlySpan<float> right)
     {
         int khz = (int)Math.Round(station.FrequencyMHz * 1000);
 
@@ -349,8 +351,8 @@ public sealed class ListeningPostService : IDisposable
             float min = 0f, max = 0f;
             for (int i = from; i < to; i++)
             {
-                min = MathF.Min(min, audio[i]);
-                max = MathF.Max(max, audio[i]);
+                min = MathF.Min(min, MathF.Min(audio[i], right[i]));
+                max = MathF.Max(max, MathF.Max(audio[i], right[i]));
             }
             entry[6 + 2 * c] = unchecked((byte)(sbyte)Math.Clamp(min * 127f, -127f, 127f));
             entry[7 + 2 * c] = unchecked((byte)(sbyte)Math.Clamp(max * 127f, -127f, 127f));
@@ -366,10 +368,13 @@ public sealed class ListeningPostService : IDisposable
                 continue;
             if (pcm == null)
             {
-                pcm = new byte[4 + 2 * audio.Length];
+                pcm = new byte[4 + 4 * audio.Length];
                 BinaryPrimitives.WriteInt32LittleEndian(pcm, khz);
                 for (int i = 0; i < audio.Length; i++)
-                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(4 + 2 * i), (short)Math.Clamp(audio[i] * 32767f, -32767f, 32767f));
+                {
+                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(4 + 4 * i), (short)Math.Clamp(audio[i] * 32767f, -32767f, 32767f));
+                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(6 + 4 * i), (short)Math.Clamp(right[i] * 32767f, -32767f, 32767f));
+                }
             }
             client.Frames.Writer.TryWrite(pcm);
         }
