@@ -330,5 +330,14 @@ window.listeningPost = (function () {
         waves = new Map();
     }
 
-    return { init: init, frame: frame, setListen: setListen, stopAudio: stopAudio, audioState: audioState, dispose: dispose };
+    // Small per-browser preferences (whether the Audio Library pane is open)
+    function getPref(key) {
+        try { return localStorage.getItem('listeningPost.' + key); } catch (e) { return null; }
+    }
+
+    function setPref(key, value) {
+        try { localStorage.setItem('listeningPost.' + key, value); } catch (e) { }
+    }
+
+    return { getPref: getPref, setPref: setPref, init: init, frame: frame, setListen: setListen, stopAudio: stopAudio, audioState: audioState, dispose: dispose };
 })();

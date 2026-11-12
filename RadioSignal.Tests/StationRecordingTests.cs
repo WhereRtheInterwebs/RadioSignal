@@ -185,4 +185,37 @@ public class StationRecordingTests : IDisposable
         Assert.NotEqual(first.AudioPath, second.AudioPath);
         Assert.EndsWith("_2.mp3", second.AudioPath);
     }
+
+    [Fact]
+    public void Library_ListsNewestFirst_ResolvesOnlyItsOwnMp3s_AndDeletesAllThreeFiles()
+    {
+        var older = new StationRecording(_dir, 91.1, "HackRF One", Jazz, new DateTime(2026, 11, 12, 18, 0, 0, DateTimeKind.Utc));
+        WriteTone(older, 0.5);
+        older.Finish();
+        var newer = new StationRecording(_dir, 97.1, "HackRF One", Jazz with { Name = "G 97.1" }, new DateTime(2026, 11, 12, 19, 0, 0, DateTimeKind.Utc));
+        WriteTone(newer, 0.5);
+        newer.Finish();
+        File.WriteAllText(Path.Combine(_dir, "notes.json"), "{ \"unrelated\": true }");
+
+        var entries = AudioLibrary.List(_dir);
+        Assert.Equal(new[] { 97.1, 91.1 }, entries.Select(e => e.Sidecar.FrequencyMHz).ToArray());
+        Assert.Equal(Path.GetFileName(newer.AudioPath), entries[0].FileName);
+        Assert.Equal(new FileInfo(newer.AudioPath).Length, entries[0].SizeBytes);
+        Assert.Equal("complete", entries[0].Sidecar.State);
+
+        string name = entries[1].FileName;
+        Assert.Equal(older.AudioPath, AudioLibrary.ResolveAudioPath(_dir, name));
+        Assert.Null(AudioLibrary.ResolveAudioPath(_dir, Path.Combine("..", name)));
+        Assert.Null(AudioLibrary.ResolveAudioPath(_dir, older.AudioPath)); // a full path is not a bare name
+        Assert.Null(AudioLibrary.ResolveAudioPath(_dir, "notes.json"));
+        Assert.Null(AudioLibrary.ResolveAudioPath(_dir, "missing.mp3"));
+
+        Assert.True(AudioLibrary.Delete(_dir, name));
+        Assert.False(AudioLibrary.Delete(_dir, name));
+        Assert.False(File.Exists(older.AudioPath));
+        Assert.False(File.Exists(Path.ChangeExtension(older.AudioPath, ".json")));
+        Assert.False(File.Exists(Path.ChangeExtension(older.AudioPath, ".events.jsonl")));
+        Assert.Single(AudioLibrary.List(_dir));
+        Assert.True(File.Exists(Path.Combine(_dir, "notes.json")));
+    }
 }

@@ -12,10 +12,21 @@ namespace RadioSignalUI.Services;
 public static class ListeningPostEndpoint
 {
     public const string AudioPath = "/listening-post/audio";
+    public const string LibraryPath = "/listening-post/library";
 
     /// <summary>Maps the audio socket. Call after <c>UseWebSockets</c>; needs <see cref="ListeningPostService"/> registered.</summary>
     public static void MapListeningPostAudio(this IEndpointRouteBuilder endpoints)
     {
+        // A recording from the Audio Library, by its bare file name: played in the page (with seeking, so byte
+        // ranges are served) or, with ?download=true, saved
+        endpoints.MapGet(LibraryPath + "/{name}", (string name, bool? download, ListeningPostService service) =>
+        {
+            string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
+            return path == null
+                ? Results.NotFound()
+                : Results.File(path, "audio/mpeg", fileDownloadName: download == true ? name : null, enableRangeProcessing: true);
+        });
+
         endpoints.Map(AudioPath, async (HttpContext context, ListeningPostService service) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)

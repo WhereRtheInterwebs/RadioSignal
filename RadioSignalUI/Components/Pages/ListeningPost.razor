@@ -2,6 +2,7 @@
 @using System.Threading.Channels
 @using RadioSignal
 @using RadioSignal.ListeningPost
+@using RadioSignalUI.Components.Audio
 @inject ListeningPostService Post
 @inject RadioPipeline radio
 @inject IJSRuntime JS
@@ -80,6 +81,8 @@
         </div>
     </header>
 
+    <div class="lp-body">
+    <div class="lp-main">
     <!-- The whole band: spectrum over waterfall -->
     <section class="lp-band">
         <canvas class="lp-spectrum"></canvas>
@@ -143,9 +146,39 @@
             </div>
         }
     </section>
+    </div>
+
+    <!-- The Audio Library: a side pane, or a rail along the edge while collapsed -->
+    @if (_libraryOpen)
+    {
+        <AudioLibraryPane OnCollapse="() => SetLibraryOpen(false)" />
+    }
+    else
+    {
+        <button type="button" class="lp-library-rail" title="Open the Audio Library" @onclick="() => SetLibraryOpen(true)">
+            <i class="bi bi-chevron-left"></i>
+            <span class="lp-library-rail-label"><i class="bi bi-collection-play"></i> Audio Library</span>
+            @if (Post.RecordingCount > 0)
+            {
+                <span class="lp-record-count" title="Recordings running">@Post.RecordingCount</span>
+            }
+        </button>
+    }
+    </div>
 </div>
 
 @code {
+    private bool _libraryOpen;
+
+    private async Task SetLibraryOpen(bool open)
+    {
+        _libraryOpen = open;
+        if (_jsReady)
+        {
+            try { await JS.InvokeVoidAsync("listeningPost.setPref", "libraryOpen", open ? "1" : "0"); } catch (JSException) { }
+        }
+    }
+
     private ElementReference _root;
     private readonly HashSet<int> _listening = new();
     private readonly Channel<byte[]> _frames = Channel.CreateBounded<byte[]>(
@@ -185,6 +218,12 @@
         {
             await JS.InvokeVoidAsync("listeningPost.init", _root, options.CenterFrequencyMHz, options.SampleRateMHz);
             _jsReady = true;
+            // The pane stays as this browser last left it
+            if (await JS.InvokeAsync<string?>("listeningPost.getPref", "libraryOpen") == "1")
+            {
+                _libraryOpen = true;
+                StateHasChanged();
+            }
         }
         catch (JSException) { }
         _pump = PumpFramesAsync();

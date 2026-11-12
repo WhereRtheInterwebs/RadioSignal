@@ -57,8 +57,12 @@ namespace RadioSignal.Dsp
 
         // Decoded fields
         private readonly char[] _name = new char[8];
-        private readonly char[] _text = new char[64];
+        private readonly char[] _text = new char[64];       // the live text, character by character
+        private readonly char[] _cleanText = new char[64];  // the confirmed text, whole segments only
         private int _textFlag = -1;
+        private int _textSeen, _textConfirmed;  // per text segment: received since the text last changed, and received again the same
+        private int _nameSeen;                  // per name segment: received
+        private double _nameChangeScore;
         private int _pendingId = -1;
 
         public RdsDecoder(double multiplexSampleRateHz)
@@ -118,8 +122,31 @@ namespace RadioSignal.Dsp
         /// <summary>The station name (PS, up to 8 characters); empty before any of it has arrived.</summary>
         public string ProgramService { get; private set; } = "";
 
-        /// <summary>The radio text (up to 64 characters); empty before any of it has arrived.</summary>
+        /// <summary>
+        /// True while the station keeps changing its name: some scroll song titles or slogans through the eight
+        /// characters, a few at a time. <see cref="ProgramService"/> is then whatever piece is on air this moment.
+        /// </summary>
+        public bool NameScrolls { get; private set; }
+
+        /// <summary>
+        /// The station name when it can be trusted as one: all eight characters received and not scrolling. Empty
+        /// otherwise. Use this, not <see cref="ProgramService"/>, for anything kept (a file name, a title).
+        /// </summary>
+        public string StableName => _nameSeen == 0xF && !NameScrolls ? ProgramService : "";
+
+        /// <summary>
+        /// The radio text (up to 64 characters) as it arrives, character by character: for showing live. It is
+        /// half-filled at first, and a text the station replaces in place shows mixed with the old one until all of
+        /// it has come in. Empty before any of it has arrived.
+        /// </summary>
         public string RadioText { get; private set; } = "";
+
+        /// <summary>
+        /// The radio text once every part of it has arrived twice the same, so a half-received text or two texts
+        /// overlaid are never given. Empty before the first; keeps the previous text until the next one is complete.
+        /// Use this, not <see cref="RadioText"/>, for anything kept (a recording's title or event log).
+        /// </summary>
+        public string StableRadioText { get; private set; } = "";
 
         /// <summary>The programme type code (0..31), or −1 before the first group.</summary>
         public int ProgramType { get; private set; } = -1;
@@ -175,11 +202,17 @@ namespace RadioSignal.Dsp
             Array.Fill(_name, ' ');
             Array.Fill(_text, ' ');
             _textFlag = -1;
+            _textSeen = _textConfirmed = 0;
+            _nameSeen = 0;
+            _nameChangeScore = 0;
+            NameScrolls = false;
             _pendingId = -1;
             GroupCount = 0;
             ProgramId = null;
             ProgramService = "";
             RadioText = "";
+            StableRadioText = "";
+            Array.Fill(_cleanText, ' ');
             ProgramType = -1;
         }
 
@@ -350,16 +383,35 @@ namespace RadioSignal.Dsp
             bool versionB = ((b >> 11) & 1) != 0;
             ProgramType = (b >> 5) & 0x1F;
 
+            // The score of recent name changes fades over about 500 groups (45 s)
+            _nameChangeScore *= 0.998;
+            if (NameScrolls && _nameChangeScore < 0.5)
+                NameScrolls = false;
+
             if (type == 0 && _groupValid[3])
             {
-                int at = 2 * (b & 3);
+                int segment = b & 3;
+                int at = 2 * segment;
                 bool changed = Put(_name, at, _group[3] >> 8) | Put(_name, at + 1, _group[3] & 0xFF);
                 if (changed)
+                {
+                    // A segment that replaces one already received is the name changing, not filling in. Stations
+                    // that scroll text through the name do it every few seconds.
+                    if ((_nameSeen & (1 << segment)) != 0 && ++_nameChangeScore >= 3)
+                        NameScrolls = true;
                     ProgramService = new string(_name).TrimEnd();
+                }
+                _nameSeen |= 1 << segment;
             }
             else if (type == 2)
             {
                 int flag = (b >> 4) & 1;
+                int segment = b & 0xF;
+                int width = versionB ? 2 : 4;
+
+                // Two views of the text are kept. The live one (RadioText) takes every character as it arrives, as
+                // a car radio does: quick to appear, but half-filled at first, and a text replaced in place shows
+                // mixed with the old one until it has all come in.
                 bool changed = false;
                 if (flag != _textFlag)
                 {
@@ -367,11 +419,11 @@ namespace RadioSignal.Dsp
                     if (_textFlag >= 0)
                     {
                         Array.Fill(_text, ' ');
+                        ClearText();
                         changed = true;
                     }
                     _textFlag = flag;
                 }
-                int segment = b & 0xF;
                 if (!versionB)
                 {
                     if (_groupValid[2] && !_groupCPrime)
@@ -386,17 +438,74 @@ namespace RadioSignal.Dsp
                 if (changed)
                 {
                     // A carriage return ends a text shorter than the full length
-                    int end = Array.IndexOf(_text, '\r');
-                    RadioText = new string(_text, 0, end < 0 ? _text.Length : end).TrimEnd();
+                    int liveEnd = Array.IndexOf(_text, '\r');
+                    RadioText = new string(_text, 0, liveEnd < 0 ? _text.Length : liveEnd).TrimEnd();
+                }
+
+                // The confirmed one (StableRadioText) is for what is kept: built in its own buffer from whole
+                // segments only, and shown once every segment has arrived twice the same.
+                bool whole = versionB ? _groupValid[3] : _groupValid[2] && !_groupCPrime && _groupValid[3];
+                if (!whole)
+                    return; // half a segment could confirm nothing
+
+                Span<int> codes = stackalloc int[4];
+                if (versionB)
+                {
+                    codes[0] = _group[3] >> 8;
+                    codes[1] = _group[3] & 0xFF;
+                }
+                else
+                {
+                    codes[0] = _group[2] >> 8;
+                    codes[1] = _group[2] & 0xFF;
+                    codes[2] = _group[3] >> 8;
+                    codes[3] = _group[3] & 0xFF;
+                }
+                bool differs = false;
+                for (int k = 0; k < width; k++)
+                    differs |= _cleanText[width * segment + k] != Character(codes[k]);
+
+                int bit = 1 << segment;
+                if (differs && (_textSeen & bit) != 0)
+                {
+                    // A segment already received has changed without the flag flipping: some stations replace the
+                    // text in place. What is left of the old text must go, or the two would show overlaid.
+                    ClearText();
+                }
+                for (int k = 0; k < width; k++)
+                    _cleanText[width * segment + k] = Character(codes[k]);
+                if ((_textSeen & bit) != 0)
+                    _textConfirmed |= bit; // the same again
+                _textSeen |= bit;
+
+                // The text is shown once every segment of it has arrived twice the same. A carriage return ends a
+                // text shorter than the full length; without one it runs to the last segment received.
+                int end = Array.IndexOf(_cleanText, '\r');
+                int segments = end >= 0 ? end / width + 1 : 32 - int.LeadingZeroCount(_textSeen);
+                int needed = (int)((1L << segments) - 1);
+                if ((_textConfirmed & needed) == needed)
+                {
+                    string text = new string(_cleanText, 0, end < 0 ? _cleanText.Length : end).TrimEnd();
+                    if (text != StableRadioText)
+                        StableRadioText = text;
                 }
             }
         }
 
+        private void ClearText()
+        {
+            Array.Fill(_cleanText, ' ');
+            _textSeen = 0;
+            _textConfirmed = 0;
+        }
+
+        /// <summary>The character of a received code: the basic RDS set matches ASCII for the printable range; the rest is shown as a space.</summary>
+        private static char Character(int code) => code == 0x0D ? '\r' : code >= 0x20 && code <= 0x7E ? (char)code : ' ';
+
         /// <summary>Stores a received character; true when it changed what was there.</summary>
         private static bool Put(char[] into, int at, int code)
         {
-            // The basic RDS character set matches ASCII for the printable range; the rest is shown as a space
-            char c = code == 0x0D ? '\r' : code >= 0x20 && code <= 0x7E ? (char)code : ' ';
+            char c = Character(code);
             if (into[at] == c)
                 return false;
             into[at] = c;

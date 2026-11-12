@@ -1,0 +1,185 @@
+@using System.Globalization
+@using RadioSignalUI.Services
+@inject ListeningPostService Post
+@implements IDisposable
+
+@* The Audio Library as a side pane of Listening Post: every recording, newest first, with playback in place. *@
+<aside class="al-pane">
+    <header class="al-head">
+        <i class="bi bi-collection-play"></i>
+        <span class="al-head-title">Audio Library</span>
+        <span class="al-head-count" title="@Post.AudioLibraryDirectory">@_entries.Count · @Size(_entries.Sum(e => e.SizeBytes))</span>
+        <button type="button" class="al-icon-btn" title="Rescan the Audio Library folder" @onclick="Reload"><i class="bi bi-arrow-clockwise"></i></button>
+        <button type="button" class="al-icon-btn" title="Collapse the Audio Library" @onclick="OnCollapse"><i class="bi bi-chevron-right"></i></button>
+    </header>
+
+    @if (_playing != null)
+    {
+        <div class="al-player">
+            <div class="al-player-title">
+                <i class="bi bi-play-fill"></i>
+                <span>@Title(_playing) · @Frequency(_playing) MHz · @Started(_playing)</span>
+                <button type="button" class="al-icon-btn" title="Close the player" @onclick="() => _playing = null"><i class="bi bi-x"></i></button>
+            </div>
+            <audio controls autoplay @key="_playing.FileName" src="@Url(_playing)"></audio>
+        </div>
+    }
+
+    <div class="al-list">
+        @if (_entries.Count == 0)
+        {
+            <div class="al-empty">
+                <i class="bi bi-record-circle"></i>
+                <span>Nothing recorded yet. Press a station's record button, or Record all.</span>
+            </div>
+        }
+        @foreach (var entry in _entries)
+        {
+            double? live = Post.ActiveRecordingSeconds(entry.FileName);
+            bool selected = _playing?.FileName == entry.FileName;
+            <div class="al-item @(selected ? "selected" : "")" @key="entry.FileName">
+                <button type="button" class="al-play" title="Play" @onclick="() => Play(entry)">
+                    <i class="bi @(selected ? "bi-soundwave" : "bi-play-fill")"></i>
+                </button>
+                <div class="al-info" @onclick="() => Play(entry)">
+                    <div class="al-line">
+                        <span class="al-title">@Title(entry)</span>
+                        <span class="al-freq">@Frequency(entry) MHz</span>
+                        @if (live != null)
+                        {
+                            <span class="al-badge rec" title="Being recorded now">REC</span>
+                        }
+                        else if (entry.Sidecar.State == "recovered")
+                        {
+                            <span class="al-badge" title="This recording was cut off and completed afterwards">recovered</span>
+                        }
+                        else if (entry.Sidecar.State == "recording")
+                        {
+                            <span class="al-badge" title="Being completed">finishing</span>
+                        }
+                    </div>
+                    <div class="al-line al-sub">
+                        <span>@Started(entry)</span>
+                        <span>@Duration(live ?? entry.Sidecar.DurationSeconds)</span>
+                        <span>@Size(entry.SizeBytes)</span>
+                        @if (entry.Sidecar.Stereo)
+                        {
+                            <span>stereo</span>
+                        }
+                    </div>
+                    @if (!string.IsNullOrEmpty(entry.Sidecar.Station.RadioText))
+                    {
+                        <div class="al-line al-text" title="@entry.Sidecar.Station.RadioText">@entry.Sidecar.Station.RadioText</div>
+                    }
+                </div>
+                <div class="al-actions">
+                    @if (_confirmDelete == entry.FileName)
+                    {
+                        <button type="button" class="al-confirm" title="Delete this recording for good" @onclick="() => Delete(entry)">Delete</button>
+                        <button type="button" class="al-icon-btn" title="Keep it" @onclick="() => _confirmDelete = null"><i class="bi bi-x"></i></button>
+                    }
+                    else
+                    {
+                        <a class="al-icon-btn" href="@(Url(entry) + "?download=true")" download="@entry.FileName" title="Download the MP3"><i class="bi bi-download"></i></a>
+                        <button type="button" class="al-icon-btn" disabled="@(live != null)" title="@(live != null ? "Stop the recording before deleting it" : "Delete")"
+                                @onclick="() => _confirmDelete = entry.FileName"><i class="bi bi-trash3"></i></button>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+</aside>
+
+@code {
+    /// <summary>Raised by the pane's collapse button.</summary>
+    [Parameter] public EventCallback OnCollapse { get; set; }
+
+    private IReadOnlyList<AudioLibrary.Entry> _entries = Array.Empty<AudioLibrary.Entry>();
+    private AudioLibrary.Entry? _playing;
+    private string? _confirmDelete;
+    private readonly CancellationTokenSource _cts = new();
+
+    protected override void OnInitialized()
+    {
+        Post.Changed += OnChanged;
+        Reload();
+        _ = TickAsync();
+    }
+
+    /// <summary>A recording started, stopped or was completed: the folder has changed.</summary>
+    private void OnChanged() => _ = InvokeAsync(() =>
+    {
+        Reload();
+        StateHasChanged();
+    });
+
+    /// <summary>While something is being recorded its length and size grow: refresh once a second.</summary>
+    private async Task TickAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_cts.Token))
+            {
+                if (Post.RecordingCount > 0)
+                {
+                    Reload();
+                    StateHasChanged();
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void Reload()
+    {
+        _entries = AudioLibrary.List(Post.AudioLibraryDirectory);
+        if (_playing != null && !_entries.Any(e => e.FileName == _playing.FileName))
+            _playing = null;
+    }
+
+    private void Play(AudioLibrary.Entry entry) => _playing = entry;
+
+    private void Delete(AudioLibrary.Entry entry)
+    {
+        _confirmDelete = null;
+        if (_playing?.FileName == entry.FileName)
+            _playing = null;
+        Post.DeleteRecording(entry.FileName);
+        Reload();
+    }
+
+    private static string Url(AudioLibrary.Entry entry) =>
+        ListeningPostEndpoint.LibraryPath.TrimStart('/') + "/" + Uri.EscapeDataString(entry.FileName);
+
+    private static string Title(AudioLibrary.Entry entry) =>
+        entry.Sidecar.Station.Name ?? entry.Sidecar.Station.CallSign ?? entry.Sidecar.Modulation;
+
+    private static string Frequency(AudioLibrary.Entry entry) => entry.Sidecar.FrequencyMHz.ToString("F1", CultureInfo.InvariantCulture);
+
+    private static string Started(AudioLibrary.Entry entry)
+    {
+        var local = entry.Sidecar.StartedUtc.ToLocalTime();
+        return local.Date == DateTime.Today ? local.ToString("HH:mm:ss") : local.ToString("MMM d, HH:mm");
+    }
+
+    private static string Duration(double? seconds)
+    {
+        if (seconds is not double s)
+            return "";
+        int total = (int)s;
+        return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
+    }
+
+    private static string Size(long bytes) =>
+        bytes >= 1 << 30 ? $"{bytes / (double)(1 << 30):F1} GB"
+        : bytes >= 1 << 20 ? $"{bytes / (double)(1 << 20):F1} MB"
+        : $"{Math.Max(1, bytes / 1024)} KB";
+
+    public void Dispose()
+    {
+        Post.Changed -= OnChanged;
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

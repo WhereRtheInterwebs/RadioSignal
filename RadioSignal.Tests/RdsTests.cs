@@ -147,7 +147,7 @@ public class RdsTests
         });
         var engine = new ListeningPostEngine(new ListeningPostOptions { DetectIntervalSeconds = 0.05 });
         var iq = new byte[2_000_000];
-        for (int block = 0; block < 50; block++) // 2.5 s: found after 0.15 s, then one pass of the 1.66 s RDS loop and a bit
+        for (int block = 0; block < 80; block++) // 4 s: found after 0.15 s, then two passes of the 1.66 s RDS loop (text is shown once it repeats)
         {
             air.Fill(iq);
             engine.ProcessBlock(iq);
@@ -163,5 +163,91 @@ public class RdsTests
         var plain = engine.Stations.Single(s => s.FrequencyMHz == 101.1);
         Assert.False(plain.Rds.Synced);
         Assert.Equal("", plain.Rds.ProgramService);
+    }
+
+    private static void PushLoop(RdsDecoder decoder, string name, string text)
+    {
+        foreach (bool bit in RdsEncoder.StationBits(ProgramId, 5, name, text))
+            decoder.PushBit(bit);
+    }
+
+    [Fact]
+    public void StaticName_IsStable_OnceWhole()
+    {
+        var decoder = new RdsDecoder(MultiplexRate);
+        Assert.Equal("", decoder.StableName);
+        PushLoop(decoder, Name, Text);
+        PushLoop(decoder, Name, Text);
+        Assert.False(decoder.NameScrolls);
+        Assert.Equal(Name, decoder.StableName);
+    }
+
+    [Fact]
+    public void ScrollingName_IsNotAStableName()
+    {
+        // A station scrolling a title through its eight-character name, a new piece every 1.7 s
+        var decoder = new RdsDecoder(MultiplexRate);
+        string[] pieces = { "NOW PLAY", "ING THE ", "WOODY SH", "OW ON 10", "5.7 FM  ", "NOW PLAY", "ING THE " };
+        foreach (string piece in pieces)
+            PushLoop(decoder, piece, Text);
+
+        Assert.True(decoder.NameScrolls);
+        Assert.Equal("", decoder.StableName);
+        Assert.Equal("ING THE", decoder.ProgramService); // the piece on air right now is still there to show
+        Assert.Equal("WDEF", decoder.CallSign);
+    }
+
+    [Fact]
+    public void StableRadioText_IsGivenOnlyOnceItRepeats_AndNeverOverlaid()
+    {
+        var decoder = new RdsDecoder(MultiplexRate);
+        const string first = "Halsey - Bad At Love", second = "Metallica - Master of Puppets and a much longer title";
+        var shown = new List<string>();
+        void Push(string text)
+        {
+            foreach (bool bit in RdsEncoder.StationBits(ProgramId, 5, Name, text))
+            {
+                decoder.PushBit(bit);
+                if (shown.Count == 0 || shown[^1] != decoder.StableRadioText)
+                    shown.Add(decoder.StableRadioText);
+            }
+        }
+
+        Push(first);
+        Assert.Equal("", decoder.StableRadioText); // every part received, but only once
+        Push(first);
+        Assert.Equal(first, decoder.StableRadioText);
+
+        // The station replaces the text in place, without flipping its new-text flag; then a shorter one again
+        Push(second);
+        Assert.Equal(first, decoder.StableRadioText); // the new one is not complete twice yet
+        Push(second);
+        Assert.Equal(second, decoder.StableRadioText);
+        Push(first);
+        Push(first);
+        Assert.Equal(first, decoder.StableRadioText); // nothing of the longer title left behind it
+
+        // At no moment was a half-received text or a mix of two shown
+        Assert.Equal(new[] { "", first, second, first }, shown.ToArray());
+    }
+
+    [Fact]
+    public void LiveRadioText_FillsInAsItArrives()
+    {
+        // The text shown on the page: there after one pass, with no wait for it to repeat
+        var decoder = new RdsDecoder(MultiplexRate);
+        PushLoop(decoder, Name, Text);
+        Assert.Equal(Text, decoder.RadioText);
+        Assert.Equal("", decoder.StableRadioText);
+
+        // Halfway through a text replaced in place the live view holds both; the confirmed one still has the old
+        const string next = "A different and rather longer line of text";
+        PushLoop(decoder, Name, Text);
+        var bits = RdsEncoder.StationBits(ProgramId, 5, Name, next);
+        for (int i = 0; i < bits.Length / 2; i++)
+            decoder.PushBit(bits[i]);
+        Assert.NotEqual(Text, decoder.RadioText);
+        Assert.NotEqual(next, decoder.RadioText);
+        Assert.Equal(Text, decoder.StableRadioText);
     }
 }

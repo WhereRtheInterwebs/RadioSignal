@@ -85,7 +85,10 @@ public sealed class ListeningPostService : IDisposable
         {
             int recovered = AudioLibrary.RecoverInterrupted(AudioLibrary.DefaultDirectory);
             if (recovered > 0)
+            {
                 Console.WriteLine($"[ListeningPost] Completed {recovered} recording(s) that were cut off.");
+                Changed?.Invoke();
+            }
         });
     }
 
@@ -490,7 +493,7 @@ public sealed class ListeningPostService : IDisposable
     public void StopRecording(int frequencyKHz)
     {
         if (_recordings.TryRemove(frequencyKHz, out var recording))
-            _recorderQueue.Writer.TryWrite(recording.Finish);
+            _recorderQueue.Writer.TryWrite(() => { recording.Finish(); Changed?.Invoke(); });
         Changed?.Invoke();
     }
 
@@ -499,15 +502,47 @@ public sealed class ListeningPostService : IDisposable
         foreach (int khz in _recordings.Keys)
         {
             if (_recordings.TryRemove(khz, out var recording))
-                _recorderQueue.Writer.TryWrite(recording.Finish);
+                _recorderQueue.Writer.TryWrite(() => { recording.Finish(); Changed?.Invoke(); });
         }
+    }
+
+    /// <summary>Seconds recorded so far into the library file <paramref name="fileName"/>, or null when it is not being recorded now.</summary>
+    public double? ActiveRecordingSeconds(string fileName)
+    {
+        foreach (var recording in _recordings.Values)
+        {
+            if (string.Equals(Path.GetFileName(recording.AudioPath), fileName, StringComparison.OrdinalIgnoreCase))
+                return recording.Seconds;
+        }
+        return null;
+    }
+
+    /// <summary>Deletes a finished recording from the library. False for one still being recorded or not there.</summary>
+    public bool DeleteRecording(string fileName)
+    {
+        if (ActiveRecordingSeconds(fileName) != null)
+            return false;
+        bool deleted;
+        try
+        {
+            deleted = AudioLibrary.Delete(AudioLibraryDirectory, fileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not delete {fileName}: {ex.Message}");
+            return false;
+        }
+        Changed?.Invoke();
+        return deleted;
     }
 
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
 
     private static StationSnapshot Snapshot(ListeningPostEngine.Station station) => new(
-        station.Rds.ProgramService, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
-        station.Rds.RadioText, station.Stereo, station.Active, station.SnrDb);
+        // What is kept uses the confirmed name and text: the name only once it is whole and holding still (a station
+        // scrolling text through it gives no usable name), the text only once it has repeated. The page shows the live ones.
+        station.Rds.StableName, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
+        station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb);
 
     /// <summary>Engine thread: hands this block of a recorded station to the recorder thread.</summary>
     private void Record(ListeningPostEngine.Station station, int khz, ReadOnlySpan<float> left, ReadOnlySpan<float> right)

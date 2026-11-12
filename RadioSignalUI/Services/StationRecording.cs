@@ -33,6 +33,60 @@ public static class AudioLibrary
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /// <summary>One recording in the library: its MP3 and what its sidecar says.</summary>
+    public sealed record Entry(string FileName, long SizeBytes, RecordingSidecar Sidecar);
+
+    /// <summary>The recordings in <paramref name="directory"/>, newest first. Sidecars without their MP3 are left out.</summary>
+    public static IReadOnlyList<Entry> List(string directory)
+    {
+        var entries = new List<Entry>();
+        if (!Directory.Exists(directory))
+            return entries;
+        foreach (string sidecarPath in Directory.EnumerateFiles(directory, "*.json"))
+        {
+            try
+            {
+                var sidecar = JsonSerializer.Deserialize<RecordingSidecar>(File.ReadAllText(sidecarPath), Json);
+                if (sidecar == null || string.IsNullOrEmpty(sidecar.Files.Audio))
+                    continue;
+                var audio = new FileInfo(Path.Combine(directory, sidecar.Files.Audio));
+                if (audio.Exists)
+                    entries.Add(new Entry(audio.Name, audio.Length, sidecar));
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+            {
+                // Not a recording's sidecar, or being written right now
+            }
+        }
+        entries.Sort((a, b) => b.Sidecar.StartedUtc.CompareTo(a.Sidecar.StartedUtc));
+        return entries;
+    }
+
+    /// <summary>
+    /// The full path of a recording's MP3 given its bare file name, or null when the name is not a plain MP3 file
+    /// name in <paramref name="directory"/> (so a request can never reach outside the library).
+    /// </summary>
+    public static string? ResolveAudioPath(string directory, string fileName)
+    {
+        if (string.IsNullOrEmpty(fileName) || fileName != Path.GetFileName(fileName) ||
+            !fileName.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
+            return null;
+        string path = Path.Combine(directory, fileName);
+        return File.Exists(path) ? path : null;
+    }
+
+    /// <summary>Deletes a recording: its MP3, its sidecar and its event log. False when there is no such recording.</summary>
+    public static bool Delete(string directory, string fileName)
+    {
+        string? audioPath = ResolveAudioPath(directory, fileName);
+        if (audioPath == null)
+            return false;
+        File.Delete(audioPath);
+        File.Delete(Path.ChangeExtension(audioPath, ".json"));
+        File.Delete(Path.ChangeExtension(audioPath, ".events.jsonl"));
+        return true;
+    }
+
     /// <summary>
     /// Finishes recordings that were cut off (the app was killed, the power went): their sidecars still say
     /// "recording". The MP3 itself is whole up to its last frame; this fills in its tag from the sidecar and the
