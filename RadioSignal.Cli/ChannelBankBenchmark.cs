@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using RadioSignal.Dsp;
+using RadioSignal.ListeningPost;
 
 namespace RadioSignal
 {
@@ -55,10 +56,30 @@ namespace RadioSignal
                 var output = new ComplexF[single.MaxOutputCount(ChunkSamples)];
                 Report($"StreamingChannelizer, 1 channel ({single.TapCount} taps, all cores)", () => single.Process(samples, 0, ChunkSamples, output));
             }
+
+            // The whole Listening Post engine: bytes in, every station's audio out
+            foreach (int stationCount in new[] { 10, 40, 100 })
+            {
+                var stations = new FmBandSynthesizer.Station[stationCount];
+                int step = 100 / stationCount; // spread over the 100 raster channels
+                for (int s = 0; s < stationCount; s++)
+                    stations[s] = new FmBandSynthesizer.Station(-9.9e6 + s * step * 200e3, 60.0 / Math.Sqrt(stationCount), 400 + 50 * s);
+                var air = new byte[ChunkSamples * 2];
+                new FmBandSynthesizer(Rate, stations).Fill(air);
+
+                var engine = new ListeningPostEngine(new ListeningPostOptions { DetectIntervalSeconds = 0.05 });
+                for (int warm = 0; warm < 6; warm++)
+                    engine.ProcessBlock(air); // long enough to find the stations
+                var cpuBefore = Process.GetCurrentProcess().TotalProcessorTime;
+                var clock = Stopwatch.StartNew();
+                double wall = Report($"engine, {engine.Stations.Count,3} stations found and demodulated (wall)", () => engine.ProcessBlock(air));
+                double cpu = (Process.GetCurrentProcess().TotalProcessorTime - cpuBefore).TotalMilliseconds / clock.Elapsed.TotalMilliseconds;
+                Console.WriteLine($"  {"",-58} {wall * cpu,8:F1} ms of CPU per second of signal, over all cores");
+            }
         }
 
         /// <summary>Best of <see cref="Passes"/> passes, as milliseconds of wall time per second of signal.</summary>
-        private static void Report(string label, Action processChunk)
+        private static double Report(string label, Action processChunk)
         {
             processChunk(); // JIT and first-touch
             double best = double.MaxValue;
@@ -72,6 +93,7 @@ namespace RadioSignal
             double signalSeconds = Chunks * ChunkSamples / Rate;
             double msPerSecond = best / signalSeconds;
             Console.WriteLine($"  {label,-58} {msPerSecond,8:F1} ms per second of signal ({msPerSecond / 10:F1}% of real time)");
+            return msPerSecond;
         }
     }
 }

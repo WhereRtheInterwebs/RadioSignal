@@ -264,4 +264,43 @@ public class RadioDeviceAbstractionTests
         lock (radio.AmpWrites)
             Assert.False(radio.AmpWrites.Last());
     }
+
+    [Fact]
+    public async Task RawRxLease_TunesTheRadio_HoldsIt_AndRestoresItOnDispose()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio);
+
+        var lease = await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0);
+        Assert.NotNull(lease);
+        Assert.Equal(98.0, radio.CarrierMHz);
+        Assert.Equal(20.0, radio.SampleFrequencyMHz);
+        Assert.Equal(20.0, radio.FilterMHz);
+        Assert.False(radio.RxStartedWithAmp);
+        Assert.Same(radio.Rx, lease!.Stream);
+
+        // The radio is held: a second consumer waits until the lease is disposed
+        using (var cts = new CancellationTokenSource(200))
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pipeline.OpenRawRxAsync(98.0, 20.0, 20.0, cancellationToken: cts.Token));
+
+        lease.Dispose();
+        lease.Dispose(); // harmless twice
+        Assert.True(radio.Rx!.Disposed);
+        Assert.Equal(433.92, radio.CarrierMHz);
+        Assert.Equal(8.0, radio.SampleFrequencyMHz);
+        lock (radio.AmpWrites)
+            Assert.False(radio.AmpWrites.Last());
+
+        using var again = await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0);
+        Assert.NotNull(again);
+    }
+
+    [Fact]
+    public async Task RawRxLease_IsNull_WithoutARadio_AndLeavesTheRadioFree()
+    {
+        var pipeline = new RadioPipeline(433.92, () => null);
+        Assert.Null(await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0));
+        using var cts = new CancellationTokenSource(2000);
+        Assert.Null(await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0, cancellationToken: cts.Token));
+    }
 }
