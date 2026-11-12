@@ -4,42 +4,52 @@ using System.Runtime.Intrinsics;
 using Android.Content;
 using Android.Content.PM;
 using Android.Graphics;
+using Android.Graphics.Drawables;
 using Android.Hardware.Usb;
 using Build = Android.OS.Build;
 using Android.Views;
-using RadioSignal.Dsp;
 using RadioSignal.Hardware;
+using RadioSignal.Remote;
+using static RadioSignalProbe.Ui;
 
 namespace RadioSignalProbe;
 
 /// <summary>
-/// One screen: buttons for each test and a log. Plugging the HackRF in launches the app (USB device filter), and
-/// Android then asks once whether this app may use it.
+/// The app's one screen: a top bar with the link indicator and the Probe / View tabs. Probe holds the HackRF, the
+/// paired desktop, the probe's start/stop, its activity log and settings; View shows the desktop's own UI.
+/// Plugging the HackRF in launches the app (USB device filter), and Android then asks once whether this app may
+/// use it. The developer tools (benchmarks) stay hidden until the version in Settings is tapped seven times.
 /// </summary>
 [Activity(Label = "Radio Signal Probe", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop,
-    Theme = "@android:style/Theme.DeviceDefault.NoActionBar",
+    Theme = "@android:style/Theme.Material.NoActionBar",
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout)]
 [IntentFilter(new[] { UsbManager.ActionUsbDeviceAttached })]
 [MetaData(UsbManager.ActionUsbDeviceAttached, Resource = "@xml/device_filter")]
 // A pairing QR code scanned with the camera app (rsprobe://pair?...) opens here too
 [IntentFilter(new[] { Intent.ActionView }, Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable },
     DataScheme = RadioSignal.Remote.ProbeInvite.Scheme, DataHost = "pair")]
-public class MainActivity : Activity
+public partial class MainActivity : Activity
 {
     private const string Tag = "RSProbe";
     private const string ActionUsbPermission = "com.radiosignal.probe.USB_PERMISSION";
     private const int GsgVendorId = 0x1d50;
     private static readonly int[] HackRfProductIds = { 0x6089, 0x604b, 0xcc15 }; // HackRF One, Jawbreaker, rad1o
 
+    private const string UiPrefs = "ui";
+    private const string DevModeKey = "developer_mode";
+    private const string ServeOnLanKey = "serve_on_lan";
+
     private TextView _log = null!;
-    private ScrollView _scroll = null!;
-    private readonly List<Button> _buttons = new();
+    private ScrollView _logScroll = null!;
+    private readonly List<Button> _devButtons = new();
     private UsbManager _usb = null!;
     private UsbReceiver? _receiver;
     private volatile bool _busy;
 
     /// <summary>The open HackRF lives in <see cref="ProbeRuntime"/>, so it outlives this screen while the probe runs.</summary>
     private static HackRfDevice? _hackrf => ProbeRuntime.HackRf;
+
+    private ISharedPreferences Prefs => GetSharedPreferences(UiPrefs, FileCreationMode.Private)!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -67,11 +77,24 @@ public class MainActivity : Activity
         ProbeRuntime.StartUploader(this);
 
         if (history.Length == 0)
-            LogEnvironment();
+        {
+            if (DeveloperMode)
+                LogEnvironment();
+            else
+                Log($"Radio Signal Probe {AppVersion} on {Build.Manufacturer} {Build.Model}");
+        }
         if (Intent?.Action == UsbManager.ActionUsbDeviceAttached)
             Connect();
         else if (Intent?.Action == Intent.ActionView)
             OnInviteScanned(Intent.DataString);
+        RefreshUi();
+    }
+
+    protected override void OnResume()
+    {
+        base.OnResume();
+        // Back from Android's battery dialog or settings: show what was decided
+        RefreshUi();
     }
 
     protected override void OnNewIntent(Intent? intent)
@@ -98,7 +121,7 @@ public class MainActivity : Activity
     private void OnRuntimeLogged(string line) => RunOnUiThread(() =>
     {
         _log.Append(line + "\n");
-        _scroll.Post(() => _scroll.FullScroll(FocusSearchDirection.Down));
+        _logScroll.Post(() => _logScroll.FullScroll(FocusSearchDirection.Down));
     });
 
     /// <summary>The probe's state changed (maybe from the notification, or the desktop revoking this phone).</summary>
@@ -107,147 +130,446 @@ public class MainActivity : Activity
         if (ProbeRuntime.Refusal is { } refusal && _paired != null && ProbeRuntime.Uplink == null)
         {
             _paired = null;
-            ShowDesktopStatus(refusal);
+            _desktopNote = refusal;
+            _desktopView.Unload();
         }
-        _probeStatus.Text = ProbeRuntime.StatusLine;
-        ShowOutboxStatus();
+        RefreshUi();
     });
 
-    private TextView _outboxStatus = null!;
+    // ---------------------------------------------------------------------------------------------------------------
+    // Layout
+    // ---------------------------------------------------------------------------------------------------------------
+
+    // Top bar
+    private Badge _linkBadge = null!;
+    private TextView _probeTab = null!, _viewTab = null!;
+
+    // HackRF card
+    private TextView _radioState = null!, _radioDetail = null!;
+    private Button _radioToggle = null!;
+
+    // Desktop card
+    private TextView _desktopName = null!, _desktopDetail = null!;
+    private LinearLayout _pairedBox = null!, _pairBox = null!;
+    private TextView _pairHint = null!;
+    private const string PairHint = "On the desktop, open Probes › Pair a phone, then scan its code.";
+    private Button _changeDesktop = null!;
+
+    // Probe card
+    private TextView _probeHeadline = null!, _probeDetail = null!, _outboxStatus = null!;
+    private Button _probeToggle = null!;
+
+    // Activity card
+    private Button _logToggle = null!;
+
+    // Settings card
+    private LinearLayout _settingsBody = null!;
+    private Button _settingsToggle = null!;
+    private Switch _serveOnLan = null!;
+    private TextView _backgroundState = null!;
+    private Button _backgroundButton = null!;
     private EditText _outboxCap = null!;
+    private TextView _version = null!;
+    private int _versionTaps;
 
-    private void ShowOutboxStatus()
-    {
-        string cap = ProbeRuntime.CapGigabytes(this) is { } gb ? $"cap {gb:0.#} GB" : "cap: half the free space";
-        _outboxStatus.Text = $"{ProbeRuntime.OutboxLine ?? "Outbox: empty"} ({cap})";
-    }
+    // Developer card
+    private View _devCard = null!;
 
-    private void SaveOutboxCap()
-    {
-        string text = (_outboxCap.Text ?? "").Trim().Replace(',', '.');
-        double? gb = double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) && v > 0
-            ? v
-            : null;
-        if (gb == ProbeRuntime.CapGigabytes(this))
-            return;
-        ProbeRuntime.SetCapGigabytes(this, gb);
-        Log(gb is { } set ? $"Outbox cap set to {set:0.#} GB." : "Outbox cap: half the free space.");
-        ShowOutboxStatus();
-    }
+    private View _probePanel = null!;
+    private DesktopView _desktopView = null!;
+    private bool _viewShown;
+    private string? _desktopNote;
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // UI
-    // ---------------------------------------------------------------------------------------------------------------
+    private static string AppVersion => "0.1";
 
     private void BuildUi()
     {
-        // The Probe tab: the probe's controls, status and log
-        var root = new LinearLayout(this) { Orientation = Orientation.Vertical };
-
-        // Which desktop this phone is paired with
+        if (!OperatingSystem.IsAndroidVersionAtLeast(35))
+        {
+#pragma warning disable CA1422 // ignored from Android 15, which draws edge to edge
+            Window?.SetStatusBarColor(Ui.Page);
+            Window?.SetNavigationBarColor(Ui.Page);
+#pragma warning restore CA1422
+        }
         _pairing = new DesktopPairingStore(this);
         _paired = _pairing.Load();
-        _desktopStatus = new TextView(this) { TextSize = 14f };
-        root.AddView(_desktopStatus);
 
-        // For pairing by code: the desktop's address, as used in the browser (e.g. radio.example.com)
-        _desktopAddress = new EditText(this)
-        {
-            Hint = "Desktop address (as in the browser)",
-            Text = _paired?.Address ?? "",
-            InputType = Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri,
-        };
-        _desktopAddress.SetSingleLine(true);
-        root.AddView(_desktopAddress);
-
-        // Accept any certificate (for a desktop whose key the phone doesn't have): encrypted, but not authenticated
-        _ignoreTrust = new CheckBox(this) { Text = "Ignore certificate trust (unsafe)", Checked = _paired?.IgnoreTrust ?? false };
-        _ignoreTrust.CheckedChange += OnIgnoreTrustChanged;
-        root.AddView(_ignoreTrust);
-        ShowDesktopStatus();
-
-        // What the probe is doing (the same line as the notification)
-        _probeStatus = new TextView(this) { TextSize = 14f, Text = ProbeRuntime.StatusLine };
-        root.AddView(_probeStatus);
-
-        // The outbox: full-rate recordings the desktop asked for, waiting to upload; and how much it may hold
-        _outboxStatus = new TextView(this) { TextSize = 14f };
-        root.AddView(_outboxStatus);
-        double? capGb = ProbeRuntime.CapGigabytes(this);
-        _outboxCap = new EditText(this)
-        {
-            Hint = "Outbox cap in GB (empty: half the free space)",
-            Text = capGb is { } gb ? gb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "",
-            InputType = Android.Text.InputTypes.ClassNumber | Android.Text.InputTypes.NumberFlagDecimal,
-        };
-        _outboxCap.SetSingleLine(true);
-        _outboxCap.FocusChange += (_, e) => { if (!e.HasFocus) SaveOutboxCap(); };
-        _outboxCap.EditorAction += (_, e) => { SaveOutboxCap(); e.Handled = false; };
-        root.AddView(_outboxCap);
-        ShowOutboxStatus();
-
-        var grid = new GridLayout(this) { ColumnCount = 2 };
-        AddButton(grid, "Connect HackRF", Connect);
-        AddButton(grid, "Disconnect", () => { CloseDevice(); Log("Disconnected."); });
-        AddButton(grid, "Scan QR to pair", ScanToPair);
-        AddButton(grid, "Pair with code", PairWithCode);
-        AddButton(grid, "Connect to desktop", StartUplink);
-        AddButton(grid, "Forget desktop", ForgetDesktop);
-        AddButton(grid, "Serve on LAN", StartServing);
-        AddButton(grid, "Stop probe", StopServing);
-        AddButton(grid, "Allow background running", AskToRunInBackground);
-        AddButton(grid, "Close screen", Finish);
-        AddButton(grid, "RX 10 MSPS", () => RunTest(() => RxTest(10.0, channelize: false)));
-        AddButton(grid, "RX 20 MSPS", () => RunTest(() => RxTest(20.0, channelize: false)));
-        AddButton(grid, "RX 10 + channel", () => RunTest(() => RxTest(10.0, channelize: true)));
-        AddButton(grid, "RX 20 + channel", () => RunTest(() => RxTest(20.0, channelize: true)));
-        AddButton(grid, "DSP benchmark", () => RunTest(DspBenchmark));
-        AddButton(grid, "Clear log", () => _log.Text = "");
-        AddButton(grid, "Soak: old FIR", () => RunTest(() => ChannelizerSoak(0)));
-        AddButton(grid, "Soak: streaming", () => RunTest(() => ChannelizerSoak(1)));
-        AddButton(grid, "Soak: old, Span copy", () => RunTest(() => ChannelizerSoak(2)));
-        AddButton(grid, "Soak: streaming, spans", () => RunTest(() => ChannelizerSoak(3)));
-        AddButton(grid, "Copy speeds", () => RunTest(CopyBenchmark));
-        root.AddView(grid);
-
-        _scroll = new ScrollView(this);
-        _log = new TextView(this) { Typeface = Typeface.Monospace, TextSize = 11f };
-        _log.SetTextIsSelectable(true);
-        _scroll.AddView(_log);
-        root.AddView(_scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1f));
-
-        // Two tabs: Probe (the controls above) and View (the paired desktop's UI)
         var outer = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        outer.SetBackgroundColor(Ui.Page);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars
-        outer.SetOnApplyWindowInsetsListener(new SystemBarPadding(24));
-        var tabs = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        _probeTab = AddTab(tabs, "Probe", () => ShowTab(view: false));
-        _viewTab = AddTab(tabs, "View", () => ShowTab(view: true));
-        outer.AddView(tabs);
+        outer.SetOnApplyWindowInsetsListener(new SystemBarPadding(Dp(this, 10)));
+        outer.AddView(BuildTopbar());
+
         var content = new FrameLayout(this);
-        _probePanel = root;
-        content.AddView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+        _probePanel = BuildProbePanel();
+        content.AddView(_probePanel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
         _desktopView = new DesktopView(this);
         _desktopView.Root.Visibility = ViewStates.Gone;
         content.AddView(_desktopView.Root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
-        outer.AddView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1f));
+        outer.AddView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1f) { TopMargin = Dp(this, 10) });
         SetContentView(outer);
         ShowTab(view: false);
     }
 
-    private View _probePanel = null!;
-    private DesktopView _desktopView = null!;
-    private Button _probeTab = null!, _viewTab = null!;
-    private bool _viewShown;
-
-    private Button AddTab(LinearLayout tabs, string text, Action onClick)
+    /// <summary>The .dso-topbar: brand, the link badge, and the Probe / View tabs as a segmented control.</summary>
+    private View BuildTopbar()
     {
-        var tab = new Button(this) { Text = text };
-        tab.SetAllCaps(false);
+        var bar = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var bg = new GradientDrawable(GradientDrawable.Orientation.LeftRight!, new int[] { TopbarStart, TopbarEnd });
+        bg.SetCornerRadius(Dp(this, 8));
+        bg.SetStroke(Math.Max(1, Dp(this, 1)), TopbarBorder);
+        bar.Background = bg;
+        bar.Elevation = Dp(this, 4);
+        int p = Dp(this, 12);
+        bar.SetPadding(p, Dp(this, 10), p, Dp(this, 10));
+
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        row.SetGravity(GravityFlags.CenterVertical);
+        // The scope's glyph: a pulse trace in a tinted square
+        var glyph = new TextView(this) { Text = "∿", TextSize = 20f, Gravity = GravityFlags.Center };
+        glyph.SetTextColor(Accent);
+        glyph.Background = Rounded(this, WithAlpha(Accent, 0.14f), 6, WithAlpha(Accent, 0.35f));
+        int g = Dp(this, 32);
+        row.AddView(glyph, new LinearLayout.LayoutParams(g, g) { RightMargin = Dp(this, 10) });
+        var title = Label(this, "Radio Signal Probe", 17f, Color.ParseColor("#f8fafc"), bold: true);
+        title.SetSingleLine(true);
+        title.Ellipsize = Android.Text.TextUtils.TruncateAt.End;
+        row.AddView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        _linkBadge = new Badge(this);
+        // Tapping the badge jumps to the Probe tab, where the link is controlled
+        _linkBadge.Root.Click += (_, _) => ShowTab(view: false);
+        row.AddView(_linkBadge.Root, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { LeftMargin = Dp(this, 8) });
+        bar.AddView(row);
+
+        var tabs = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        tabs.Background = Rounded(this, FieldBg, 7, Ui.Divider);
+        int t = Dp(this, 3);
+        tabs.SetPadding(t, t, t, t);
+        _probeTab = AddTab(tabs, "Probe", () => ShowTab(view: false));
+        _viewTab = AddTab(tabs, "Desktop view", () => ShowTab(view: true));
+        bar.AddView(tabs, Stacked(this, 10));
+        return bar;
+    }
+
+    private TextView AddTab(LinearLayout tabs, string text, Action onClick)
+    {
+        var tab = Label(this, text, 14f, Muted, bold: true);
+        tab.Gravity = GravityFlags.Center;
+        int v = Dp(this, 7);
+        tab.SetPadding(0, v, 0, v);
         tab.Click += (_, _) => onClick();
         tabs.AddView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
         return tab;
     }
+
+    private View BuildProbePanel()
+    {
+        var scroll = new ScrollView(this) { FillViewport = true };
+        var column = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        column.SetPadding(0, 0, 0, Dp(this, 8));
+        scroll.AddView(column);
+
+        column.AddView(BuildRadioCard());
+        column.AddView(BuildDesktopCard(), Stacked(this));
+        column.AddView(BuildProbeCard(), Stacked(this));
+        column.AddView(BuildActivityCard(), Stacked(this));
+        column.AddView(BuildSettingsCard(), Stacked(this));
+        _devCard = BuildDeveloperCard();
+        column.AddView(_devCard, Stacked(this));
+        _devCard.Visibility = DeveloperMode ? ViewStates.Visible : ViewStates.Gone;
+        return scroll;
+    }
+
+    private View BuildRadioCard()
+    {
+        var card = Card(this, "HackRF", out var body, out _);
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        row.SetGravity(GravityFlags.CenterVertical);
+        var text = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        _radioState = Label(this, "", 16f, Strong, bold: true);
+        _radioDetail = Label(this, "", 13f, Muted);
+        text.AddView(_radioState);
+        text.AddView(_radioDetail);
+        row.AddView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        _radioToggle = Ui.Button(this, "Connect", ButtonKind.Outline, ToggleRadio);
+        row.AddView(_radioToggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { LeftMargin = Dp(this, 12) });
+        body.AddView(row);
+        return card;
+    }
+
+    private View BuildDesktopCard()
+    {
+        _changeDesktop = Ui.Button(this, "Change", ButtonKind.Ghost, () =>
+        {
+            _pairBox.Visibility = _pairBox.Visibility == ViewStates.Visible ? ViewStates.Gone : ViewStates.Visible;
+            RefreshUi();
+        });
+        var card = Card(this, "Desktop", out var body, out _, _changeDesktop);
+
+        // Paired: who, and how the link is trusted
+        _pairedBox = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        _desktopName = Label(this, "", 16f, Strong, bold: true);
+        _desktopDetail = Label(this, "", 13f, Muted);
+        _pairedBox.AddView(_desktopName);
+        _pairedBox.AddView(_desktopDetail);
+        var forget = Ui.Button(this, "Forget this desktop", ButtonKind.GhostDanger, ConfirmForgetDesktop);
+        var forgetLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { TopMargin = Dp(this, 4) };
+        forget.SetPadding(0, forget.PaddingTop, Dp(this, 8), forget.PaddingBottom);
+        _pairedBox.AddView(forget, forgetLp);
+        body.AddView(_pairedBox);
+
+        // Pairing: scan the desktop's QR code, or type its address and the 6-digit code
+        _pairBox = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        _pairHint = Label(this, PairHint, 13.5f, Muted);
+        _pairBox.AddView(_pairHint);
+        var scan = Ui.Button(this, "Scan QR code", ButtonKind.Outline, ScanToPair);
+        _pairBox.AddView(scan, Stacked(this, 10));
+        _desktopAddress = Field(this, "Or type the desktop's address", _paired?.Address ?? "",
+            Android.Text.InputTypes.ClassText | Android.Text.InputTypes.TextVariationUri);
+        _pairBox.AddView(_desktopAddress, Stacked(this, 12));
+        var code = Ui.Button(this, "Pair with code", ButtonKind.Ghost, PairWithCode);
+        _pairBox.AddView(code, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { TopMargin = Dp(this, 4), Gravity = GravityFlags.End });
+        body.AddView(_pairBox);
+        _pairBox.Visibility = _paired == null ? ViewStates.Visible : ViewStates.Gone;
+        return card;
+    }
+
+    private View BuildProbeCard()
+    {
+        var card = Card(this, "Probe", out var body, out _);
+        _probeHeadline = Label(this, "", 16f, Strong, bold: true);
+        _probeDetail = Label(this, "", 13f, Muted);
+        body.AddView(_probeHeadline);
+        body.AddView(_probeDetail);
+        _probeToggle = Ui.Button(this, "Start probe", ButtonKind.Run, ToggleProbe);
+        _probeToggle.TextSize = 16f;
+        int v = Dp(this, 14);
+        _probeToggle.SetPadding(_probeToggle.PaddingLeft, v, _probeToggle.PaddingRight, v);
+        body.AddView(_probeToggle, Stacked(this, 12));
+        _outboxStatus = Label(this, "", 12.5f, Dim);
+        body.AddView(_outboxStatus, Stacked(this, 10));
+        return card;
+    }
+
+    private View BuildActivityCard()
+    {
+        _logToggle = Ui.Button(this, "Hide", ButtonKind.Ghost, () =>
+        {
+            bool show = _logScroll.Visibility != ViewStates.Visible;
+            _logScroll.Visibility = show ? ViewStates.Visible : ViewStates.Gone;
+            _logToggle.Text = show ? "Hide" : "Show";
+        });
+        var card = Card(this, "Activity", out var body, out _, _logToggle);
+        _logScroll = new ScrollView(this) { NestedScrollingEnabled = true };
+        _logScroll.Background = Rounded(this, LogBackground, 6, Ui.Divider);
+        int p = Dp(this, 10);
+        _logScroll.SetPadding(p, p, p, p);
+        _log = Monospace(this, "", 11f, Ui.Text);
+        _log.SetTextIsSelectable(true);
+        _logScroll.AddView(_log);
+        body.AddView(_logScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Dp(this, 220)));
+        return card;
+    }
+
+    private View BuildSettingsCard()
+    {
+        _settingsToggle = Ui.Button(this, "Show", ButtonKind.Ghost, () =>
+        {
+            bool show = _settingsBody.Visibility != ViewStates.Visible;
+            _settingsBody.Visibility = show ? ViewStates.Visible : ViewStates.Gone;
+            _settingsToggle.Text = show ? "Hide" : "Show";
+        });
+        var card = Card(this, "Settings", out var body, out _, _settingsToggle);
+        _settingsBody = body;
+        body.Visibility = ViewStates.Gone;
+
+        // Background running: Android's battery optimization exemption, asked for when the probe starts
+        var bgRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        bgRow.SetGravity(GravityFlags.CenterVertical);
+        var bgText = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        bgText.AddView(Label(this, "Background running", 14f, Ui.Text));
+        _backgroundState = Label(this, "", 12.5f, Muted);
+        bgText.AddView(_backgroundState);
+        bgRow.AddView(bgText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        _backgroundButton = Ui.Button(this, "Allow", ButtonKind.Outline, () => AskToRunInBackground());
+        bgRow.AddView(_backgroundButton);
+        body.AddView(bgRow);
+
+        // Direct mode: the desktop dials the phone on the LAN instead of the phone dialing the paired desktop
+        _serveOnLan = Ui.Switch(this, "Serve on LAN instead (no authentication)", Prefs.GetBoolean(ServeOnLanKey, false));
+        _serveOnLan.CheckedChange += (_, e) =>
+        {
+            Prefs.Edit()!.PutBoolean(ServeOnLanKey, e.IsChecked)!.Apply();
+            RefreshUi();
+        };
+        body.AddView(_serveOnLan, Stacked(this, 8));
+
+        // Accept any certificate (for a desktop whose key the phone doesn't have): encrypted, but not authenticated
+        _ignoreTrust = Ui.Switch(this, "Ignore certificate trust (unsafe)", _paired?.IgnoreTrust ?? false);
+        _ignoreTrust.CheckedChange += OnIgnoreTrustChanged;
+        body.AddView(_ignoreTrust);
+
+        // The outbox: how much the full-rate recordings the desktop asks for may take on the phone
+        body.AddView(Label(this, "Recording outbox cap (GB)", 14f, Ui.Text), Stacked(this, 10));
+        double? capGb = ProbeRuntime.CapGigabytes(this);
+        _outboxCap = Field(this, "Half the free space",
+            capGb is { } gb ? gb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "",
+            Android.Text.InputTypes.ClassNumber | Android.Text.InputTypes.NumberFlagDecimal);
+        _outboxCap.FocusChange += (_, e) => { if (!e.HasFocus) SaveOutboxCap(); };
+        _outboxCap.EditorAction += (_, e) => { SaveOutboxCap(); e.Handled = false; };
+        body.AddView(_outboxCap, Stacked(this, 6));
+
+        // Seven taps on the version show the developer tools, as in Android's own settings
+        _version = Label(this, $"Version {AppVersion}", 12.5f, Dim);
+        _version.SetPadding(0, Dp(this, 14), 0, Dp(this, 4));
+        _version.Click += (_, _) => OnVersionTapped();
+        body.AddView(_version);
+        return card;
+    }
+
+    private View BuildDeveloperCard()
+    {
+        var hide = Ui.Button(this, "Hide", ButtonKind.Ghost, () => SetDeveloperMode(false));
+        var card = Card(this, "Developer", out var body, out var title, hide);
+        title.SetTextColor(Amber);
+        body.AddView(Label(this, "Bring-up tests and benchmarks. RX tests need the HackRF and a stopped probe.", 12.5f, Muted));
+        var grid = new GridLayout(this) { ColumnCount = 2 };
+        AddDevButton(grid, "RX 10 MSPS", () => RunTest(() => RxTest(10.0, channelize: false)));
+        AddDevButton(grid, "RX 20 MSPS", () => RunTest(() => RxTest(20.0, channelize: false)));
+        AddDevButton(grid, "RX 10 + channel", () => RunTest(() => RxTest(10.0, channelize: true)));
+        AddDevButton(grid, "RX 20 + channel", () => RunTest(() => RxTest(20.0, channelize: true)));
+        AddDevButton(grid, "DSP benchmark", () => RunTest(DspBenchmark));
+        AddDevButton(grid, "Copy speeds", () => RunTest(CopyBenchmark));
+        AddDevButton(grid, "Soak: old FIR", () => RunTest(() => ChannelizerSoak(0)));
+        AddDevButton(grid, "Soak: streaming", () => RunTest(() => ChannelizerSoak(1)));
+        AddDevButton(grid, "Soak: old, Span copy", () => RunTest(() => ChannelizerSoak(2)));
+        AddDevButton(grid, "Soak: streaming, spans", () => RunTest(() => ChannelizerSoak(3)));
+        AddDevButton(grid, "Environment", LogEnvironment);
+        AddDevButton(grid, "Clear log", () => _log.Text = "");
+        body.AddView(grid, Stacked(this, 8));
+        return card;
+    }
+
+    private void AddDevButton(GridLayout grid, string text, Action onClick)
+    {
+        var button = Ui.Button(this, text, ButtonKind.Outline, onClick);
+        button.TextSize = 13f;
+        var lp = new GridLayout.LayoutParams(GridLayout.InvokeSpec(GridLayout.Undefined, 1f),
+                                             GridLayout.InvokeSpec(GridLayout.Undefined, 1f)) { Width = 0 };
+        int m = Dp(this, 3);
+        lp.SetMargins(m, m, m, m);
+        grid.AddView(button, lp);
+        _devButtons.Add(button);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // State → views
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /// <summary>Brings every card and the link badge up to date with the runtime and the pairing.</summary>
+    private void RefreshUi()
+    {
+        var hackrf = _hackrf;
+        bool running = ProbeRuntime.IsRunning;
+        bool lanMode = _serveOnLan.Checked;
+
+        // HackRF
+        if (hackrf != null)
+        {
+            _radioState.Text = "Connected";
+            _radioState.SetTextColor(GreenText);
+            _radioDetail.Text = ProbeRuntime.DeviceLabel ?? hackrf.ToString();
+            _radioToggle.Text = "Disconnect";
+            Restyle(_radioToggle, ButtonKind.Stop);
+        }
+        else
+        {
+            bool plugged = FindHackRf() != null;
+            _radioState.Text = plugged ? "Plugged in" : "Not connected";
+            _radioState.SetTextColor(plugged ? Amber : Strong);
+            _radioDetail.Text = plugged ? "Tap Connect to open it." : "Plug the HackRF into the phone's USB-C port.";
+            _radioToggle.Text = "Connect";
+            Restyle(_radioToggle, ButtonKind.Outline);
+        }
+        Ui.SetEnabled(_radioToggle, !_busy);
+
+        // Desktop
+        if (_paired is { } paired)
+        {
+            _pairedBox.Visibility = ViewStates.Visible;
+            _desktopName.Text = paired.ServerName;
+            _desktopDetail.Text = paired.Address + (paired.IgnoreTrust ? " · trust ignored" : paired.KeyPin != null ? " · key pinned" : "");
+            _changeDesktop.Visibility = ViewStates.Visible;
+            _changeDesktop.Text = _pairBox.Visibility == ViewStates.Visible ? "Cancel" : "Change";
+        }
+        else
+        {
+            _pairedBox.Visibility = ViewStates.Gone;
+            _pairBox.Visibility = ViewStates.Visible;
+            _changeDesktop.Visibility = ViewStates.Gone;
+        }
+        // Why the pairing was dropped (the desktop revoked this phone), until the next pairing
+        _pairHint.Text = _paired == null && _desktopNote != null ? _desktopNote : PairHint;
+        _pairHint.SetTextColor(_paired == null && _desktopNote != null ? Amber : Muted);
+
+        // Probe
+        var (badgeText, badgeColor, pulse) = LinkIndicator();
+        _linkBadge.Set(badgeText, badgeColor, pulse);
+        _probeHeadline.Text = running ? badgeText : "Stopped";
+        _probeHeadline.SetTextColor(running ? badgeColor : Strong);
+        _probeDetail.Text = running
+            ? ProbeRuntime.StatusLine
+            : hackrf == null ? "Connect the HackRF to start."
+            : lanMode ? "Starts listening on the LAN for the desktop to dial in."
+            : _paired == null ? "Pair with a desktop to start."
+            : $"Starts streaming to {_paired.ServerName} when it asks.";
+        _probeToggle.Text = running ? "Stop probe" : "Start probe";
+        Restyle(_probeToggle, running ? ButtonKind.Stop : ButtonKind.Run);
+        int v = Dp(this, 14);
+        _probeToggle.SetPadding(_probeToggle.PaddingLeft, v, _probeToggle.PaddingRight, v);
+        Ui.SetEnabled(_probeToggle, running || (!_busy && hackrf != null && (lanMode || _paired != null)));
+        string cap = ProbeRuntime.CapGigabytes(this) is { } gb ? $"cap {gb:0.#} GB" : "cap: half the free space";
+        _outboxStatus.Text = $"{ProbeRuntime.OutboxLine ?? "Outbox: empty"} ({cap})";
+
+        // Settings
+        bool exempt = IgnoresBatteryOptimizations;
+        _backgroundState.Text = exempt ? "Allowed: streams with the screen off" : "Restricted: Android may slow the probe with the screen off";
+        _backgroundState.SetTextColor(exempt ? GreenText : Amber);
+        _backgroundButton.Visibility = exempt ? ViewStates.Gone : ViewStates.Visible;
+        Ui.SetEnabled(_serveOnLan, !running);
+        Ui.SetEnabled(_ignoreTrust, _paired != null);
+
+        foreach (var b in _devButtons)
+            Ui.SetEnabled(b, !_busy);
+    }
+
+    /// <summary>The link to/from the desktop as the top bar shows it: text, color and whether the dot pulses.</summary>
+    private static (string Text, Color Color, bool Pulse) LinkIndicator()
+    {
+        if (ProbeRuntime.Uplink is { } uplink)
+        {
+            return uplink.State switch
+            {
+                ProbeUplinkState.Connected when uplink.IsStreaming => ($"Streaming · {ProbeRuntime.LinkMbps:0.0} Mbit/s", Accent, true),
+                ProbeUplinkState.Connected => ("Connected", GreenText, false),
+                ProbeUplinkState.Connecting => ("Connecting…", Amber, true),
+                ProbeUplinkState.Retrying => ("Reconnecting…", Amber, true),
+                ProbeUplinkState.Unpaired => ("Refused", RedText, false),
+                _ => ("Offline", Muted, false),
+            };
+        }
+        if (ProbeRuntime.Server is { } server)
+        {
+            return server.ClientEndPoint == null
+                ? ($"Listening :{server.Port}", Amber, true)
+                : server.IsStreaming ? ($"Streaming · {ProbeRuntime.LinkMbps:0.0} Mbit/s", Accent, true) : ("Connected", GreenText, false);
+        }
+        return ("Offline", Muted, false);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Tabs and Back
+    // ---------------------------------------------------------------------------------------------------------------
 
     /// <summary>
     /// Switches between the probe's controls and the desktop's UI. The probe keeps running either way; the desktop
@@ -258,11 +580,17 @@ public class MainActivity : Activity
         _viewShown = view;
         _probePanel.Visibility = view ? ViewStates.Gone : ViewStates.Visible;
         _desktopView.Root.Visibility = view ? ViewStates.Visible : ViewStates.Gone;
-        _probeTab.Enabled = view;
-        _viewTab.Enabled = !view;
+        StyleTab(_probeTab, !view);
+        StyleTab(_viewTab, view);
         if (view)
             _desktopView.Show(_paired);
         UpdateBackHandling();
+    }
+
+    private void StyleTab(TextView tab, bool selected)
+    {
+        tab.SetTextColor(selected ? Accent : Muted);
+        tab.Background = selected ? Rounded(this, WithAlpha(Accent, 0.16f), 5, WithAlpha(Accent, 0.35f)) : null;
     }
 
     /// <summary>
@@ -315,15 +643,50 @@ public class MainActivity : Activity
     }
 #pragma warning restore CA1422
 
-    private void AddButton(GridLayout grid, string text, Action onClick)
+    // ---------------------------------------------------------------------------------------------------------------
+    // Settings and developer mode
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private bool DeveloperMode => Prefs.GetBoolean(DevModeKey, false);
+
+    private void OnVersionTapped()
     {
-        var button = new Button(this) { Text = text };
-        button.SetAllCaps(false);
-        button.Click += (_, _) => onClick();
-        var lp = new GridLayout.LayoutParams(GridLayout.InvokeSpec(GridLayout.Undefined, 1f),
-                                             GridLayout.InvokeSpec(GridLayout.Undefined, 1f)) { Width = 0 };
-        grid.AddView(button, lp);
-        _buttons.Add(button);
+        if (DeveloperMode)
+        {
+            Toast.MakeText(this, "Developer tools are already shown.", ToastLength.Short)!.Show();
+            return;
+        }
+        _versionTaps++;
+        int left = 7 - _versionTaps;
+        if (left <= 0)
+        {
+            _versionTaps = 0;
+            SetDeveloperMode(true);
+        }
+        else if (left <= 3)
+        {
+            Toast.MakeText(this, $"{left} more tap{(left == 1 ? "" : "s")} to show developer tools.", ToastLength.Short)!.Show();
+        }
+    }
+
+    private void SetDeveloperMode(bool on)
+    {
+        Prefs.Edit()!.PutBoolean(DevModeKey, on)!.Apply();
+        _devCard.Visibility = on ? ViewStates.Visible : ViewStates.Gone;
+        Toast.MakeText(this, on ? "Developer tools shown." : "Developer tools hidden.", ToastLength.Short)!.Show();
+    }
+
+    private void SaveOutboxCap()
+    {
+        string text = (_outboxCap.Text ?? "").Trim().Replace(',', '.');
+        double? gb = double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) && v > 0
+            ? v
+            : null;
+        if (gb == ProbeRuntime.CapGigabytes(this))
+            return;
+        ProbeRuntime.SetCapGigabytes(this, gb);
+        Log(gb is { } set ? $"Outbox cap set to {set:0.#} GB." : "Outbox cap: half the free space.");
+        RefreshUi();
     }
 
     /// <summary>To logcat, this screen and the runtime's history (which a reopened screen shows).</summary>
@@ -333,8 +696,13 @@ public class MainActivity : Activity
     {
         if (_busy)
             return;
+        if (ProbeRuntime.IsRunning)
+        {
+            Log("Stop the probe before running a test.");
+            return;
+        }
         _busy = true;
-        SetButtonsEnabled(false);
+        RefreshUi();
         Task.Run(() =>
         {
             try
@@ -349,15 +717,9 @@ public class MainActivity : Activity
             finally
             {
                 _busy = false;
-                RunOnUiThread(() => SetButtonsEnabled(true));
+                RunOnUiThread(RefreshUi);
             }
         });
-    }
-
-    private void SetButtonsEnabled(bool enabled)
-    {
-        foreach (var b in _buttons)
-            b.Enabled = enabled;
     }
 
     private void LogEnvironment()
@@ -380,6 +742,22 @@ public class MainActivity : Activity
     // USB permission and open
     // ---------------------------------------------------------------------------------------------------------------
 
+    private UsbDevice? FindHackRf() =>
+        _usb.DeviceList?.Values.FirstOrDefault(d => d.VendorId == GsgVendorId && HackRfProductIds.Contains(d.ProductId));
+
+    private void ToggleRadio()
+    {
+        if (_hackrf == null)
+        {
+            Connect();
+            return;
+        }
+        if (_busy)
+            return;
+        CloseDevice();
+        Log("HackRF disconnected.");
+    }
+
     private void Connect()
     {
         if (_hackrf != null)
@@ -387,10 +765,11 @@ public class MainActivity : Activity
             Log($"Already connected: {_hackrf}");
             return;
         }
-        var device = _usb.DeviceList?.Values.FirstOrDefault(d => d.VendorId == GsgVendorId && HackRfProductIds.Contains(d.ProductId));
+        var device = FindHackRf();
         if (device == null)
         {
             Log("No HackRF found. Plug it into the phone's USB-C port.");
+            Toast.MakeText(this, "No HackRF found. Plug it into the phone's USB-C port.", ToastLength.Short)!.Show();
             return;
         }
         if (_usb.HasPermission(device))
@@ -419,7 +798,10 @@ public class MainActivity : Activity
     internal void OnDetached(UsbDevice? device)
     {
         if (device == null || device.VendorId != GsgVendorId || _hackrf == null)
+        {
+            RefreshUi();
             return;
+        }
         if (_busy)
             Log("HackRF unplugged.");
         else
@@ -435,7 +817,8 @@ public class MainActivity : Activity
             int fd = connection.FileDescriptor;
             var sw = Stopwatch.StartNew();
             var hackrf = HackRfDevice.OpenFromFileDescriptor(fd, device.SerialNumber ?? "");
-            ProbeRuntime.SetDevice(connection, hackrf);
+            string serial = device.SerialNumber is { Length: > 8 } s ? "…" + s[^8..] : device.SerialNumber ?? "";
+            ProbeRuntime.SetDevice(connection, hackrf, $"{device.ProductName ?? "HackRF"} · {serial} · firmware {hackrf.FirmwareVersion}");
             Log($"Opened via fd {fd} in {sw.ElapsedMilliseconds} ms");
             Log($"  {device.ProductName} serial {device.SerialNumber}");
             Log($"  firmware {hackrf.FirmwareVersion}, USB API 0x{hackrf.UsbApiVersion:x4}, libhackrf {HackRfDevice.LibraryRelease}");
@@ -449,20 +832,30 @@ public class MainActivity : Activity
         }
     }
 
+    private static void CloseDevice() => ProbeRuntime.CloseDevice();
+
     // ---------------------------------------------------------------------------------------------------------------
-    // Probe: the phone dials the desktop (Connect to desktop), or the desktop dials the phone on the LAN
-    // (Serve on LAN, then Home > Probe > this phone's address on the desktop)
+    // Probe: the phone dials the paired desktop, or (Serve on LAN) the desktop dials the phone
     // ---------------------------------------------------------------------------------------------------------------
 
     private EditText _desktopAddress = null!;
-    private TextView _probeStatus = null!;
-    private bool _askedForNotifications;
+    private bool _askedForNotifications, _askedForBackground;
+
+    private void ToggleProbe()
+    {
+        if (ProbeRuntime.IsRunning)
+            StopServing();
+        else if (_serveOnLan.Checked)
+            StartServing();
+        else
+            StartUplink();
+    }
 
     private bool CanServe()
     {
         if (ProbeRuntime.IsRunning)
         {
-            Log("The probe is already running: Stop probe first.");
+            Log("The probe is already running.");
             return false;
         }
         if (_hackrf == null)
@@ -483,7 +876,7 @@ public class MainActivity : Activity
         var paired = _paired;
         if (paired == null)
         {
-            Log("Pair with a desktop first: Scan QR to pair (Probes page on the desktop).");
+            Log("Pair with a desktop first: Scan QR code (Probes page on the desktop).");
             return;
         }
         if (!CanServe())
@@ -500,16 +893,105 @@ public class MainActivity : Activity
         PrepareForBackground();
     }
 
+    private void StartServing()
+    {
+        if (!CanServe())
+            return;
+        RadioSignal.Remote.ProbeServer server;
+        try
+        {
+            server = ProbeRuntime.StartServer(this);
+        }
+        catch (Exception ex)
+        {
+            Log($"Serve FAILED: {ex.Message}");
+            return;
+        }
+        foreach (var address in LocalAddresses())
+            Log($"Probe ready: on the desktop, Home > Probe > {address}:{server.Port}");
+        PrepareForBackground();
+    }
+
+    private static void StopServing() => ProbeRuntime.StopProbe();
+
+    /// <summary>
+    /// Background running is the default: once per run of the screen, the first start asks to show the service's
+    /// notification (Android 13+) and, if Android still optimizes this app's battery use, opens Android's dialog to
+    /// exempt it (only the user can grant that).
+    /// </summary>
+    private void PrepareForBackground()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(33) && !_askedForNotifications &&
+            CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Permission.Granted)
+        {
+            _askedForNotifications = true;
+            RequestPermissions(new[] { Android.Manifest.Permission.PostNotifications }, 1);
+            // The battery dialog would cover the permission prompt: ask after it closes
+            return;
+        }
+        if (!_askedForBackground && !IgnoresBatteryOptimizations)
+        {
+            _askedForBackground = true;
+            AskToRunInBackground();
+        }
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 1 && ProbeRuntime.IsRunning)
+            PrepareForBackground();
+    }
+
+    private bool IgnoresBatteryOptimizations =>
+        ((Android.OS.PowerManager?)GetSystemService(PowerService))?.IsIgnoringBatteryOptimizations(PackageName) ?? true;
+
+    /// <summary>Opens Android's own dialog to exempt this app from battery optimization (the user decides).</summary>
+    private void AskToRunInBackground()
+    {
+        if (IgnoresBatteryOptimizations)
+            return;
+#pragma warning disable CA1416 // API 23+, below our minimum
+        var intent = new Intent(Android.Provider.Settings.ActionRequestIgnoreBatteryOptimizations)
+            .SetData(Android.Net.Uri.Parse($"package:{PackageName}"));
+#pragma warning restore CA1416
+        try
+        {
+            StartActivity(intent);
+        }
+        catch (ActivityNotFoundException)
+        {
+            Log("This phone has no dialog for battery optimization; allow it in Settings › Apps › Radio Signal Probe › Battery.");
+        }
+    }
+
+    /// <summary>This phone's IPv4 addresses on the networks that are up (Wi-Fi first), for the desktop to connect to.</summary>
+    private static IEnumerable<string> LocalAddresses()
+    {
+        var found = new List<(bool Wifi, string Address)>();
+        foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                continue;
+            foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+            {
+                if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                    found.Add((nic.Name.StartsWith("wlan", StringComparison.OrdinalIgnoreCase), ua.Address.ToString()));
+            }
+        }
+        return found.OrderByDescending(f => f.Wifi).Select(f => f.Address).DefaultIfEmpty("(no network)");
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Pairing: the desktop's Probes page shows a QR code (or its address and a 6-digit code)
     // ---------------------------------------------------------------------------------------------------------------
 
     private DesktopPairingStore _pairing = null!;
     private RadioSignal.Remote.PairedDesktop? _paired;
-    private TextView _desktopStatus = null!;
     private bool _pairingInProgress;
 
-    private CheckBox _ignoreTrust = null!;
+    private Switch _ignoreTrust = null!;
     private bool _revertingIgnoreTrust;
 
     /// <summary>Turning it on asks first; the choice is saved with the paired desktop and used from the next link.</summary>
@@ -544,24 +1026,19 @@ public class MainActivity : Activity
             return;
         _paired = _paired with { IgnoreTrust = ignore };
         _pairing.Save(_paired);
-        ShowDesktopStatus();
+        RefreshUi();
         Log(ignore ? "Certificate trust is ignored for this desktop (from the next connection)." : "Certificate trust is checked again (from the next connection).");
     }
 
-    private void ShowDesktopStatus(string? note = null)
+    /// <summary>The View tab follows the pairing: dropped when forgotten, reloaded for a new desktop.</summary>
+    private void OnPairingChanged()
     {
-        // The View tab follows the pairing: dropped when forgotten, reloaded for a new desktop
-        if (_desktopView != null)
-        {
-            if (_paired == null)
-                _desktopView.Unload();
-            else if (_viewShown)
-                _desktopView.Show(_paired);
-        }
-        _desktopStatus.Text = _paired != null
-            ? $"Desktop: {_paired.ServerName} ({_paired.Address})" +
-              (_paired.IgnoreTrust ? " · trust ignored" : _paired.KeyPin != null ? " · key pinned" : "")
-            : note ?? "Not paired with a desktop. On the desktop, open Probes > Pair a phone.";
+        if (_paired == null)
+            _desktopView.Unload();
+        else if (_viewShown)
+            _desktopView.Show(_paired);
+        _pairBox.Visibility = _paired == null ? ViewStates.Visible : ViewStates.Gone;
+        RefreshUi();
     }
 
     /// <summary>Google's code scanner (Play services): no camera permission, and it reads only what we ask for.</summary>
@@ -602,6 +1079,7 @@ public class MainActivity : Activity
         catch (FormatException ex)
         {
             Log($"{ex.Message} Enter the address the desktop's Probes page shows.");
+            Toast.MakeText(this, "Enter the address the desktop's Probes page shows.", ToastLength.Short)!.Show();
             return;
         }
         var codeBox = new EditText(this)
@@ -635,12 +1113,13 @@ public class MainActivity : Activity
             _paired = paired;
             RunOnUiThread(() =>
             {
-                ShowDesktopStatus();
+                _desktopNote = null;
+                OnPairingChanged();
                 Log($"Paired with {paired.ServerName}.");
-                if (_hackrf != null)
+                if (_hackrf != null && !_serveOnLan.Checked)
                     StartUplink();
-                else
-                    Log("Connect the HackRF, then Connect to desktop.");
+                else if (_hackrf == null)
+                    Log("Connect the HackRF, then Start probe.");
             });
         }
         catch (RadioSignal.Remote.ProbePairingException ex)
@@ -657,18 +1136,28 @@ public class MainActivity : Activity
         }
     }
 
+    private void ConfirmForgetDesktop()
+    {
+        if (_paired is not { } paired)
+            return;
+        new AlertDialog.Builder(this)
+            .SetTitle($"Forget {paired.ServerName}?")!
+            .SetMessage("The probe stops, and you'll need to pair again to reconnect.")!
+            .SetPositiveButton("Forget", (_, _) => ForgetDesktop())!
+            .SetNegativeButton("Cancel", (_, _) => { })!
+            .Show();
+    }
+
     private void ForgetDesktop()
     {
         var paired = _paired;
         if (paired == null)
-        {
-            Log("No desktop to forget.");
             return;
-        }
         StopServing();
         _pairing.Clear();
         _paired = null;
-        ShowDesktopStatus();
+        _desktopNote = null;
+        OnPairingChanged();
         Log($"Forgot {paired.ServerName}.");
         // Tell the desktop too, so it drops this phone from its list. If it can't be reached, it keeps an entry
         // whose token nobody has any more; revoke it on the Probes page.
@@ -694,334 +1183,6 @@ public class MainActivity : Activity
         public void OnCanceled() => _callback(null);
     }
 
-    private void StartServing()
-    {
-        if (!CanServe())
-            return;
-        RadioSignal.Remote.ProbeServer server;
-        try
-        {
-            server = ProbeRuntime.StartServer(this);
-        }
-        catch (Exception ex)
-        {
-            Log($"Serve FAILED: {ex.Message}");
-            return;
-        }
-        foreach (var address in LocalAddresses())
-            Log($"Probe ready: on the desktop, Home > Probe > {address}:{server.Port}");
-        PrepareForBackground();
-    }
-
-    private static void StopServing() => ProbeRuntime.StopProbe();
-
-    /// <summary>
-    /// Once per run of the screen, asks to show the service's notification (Android 13+), and says when battery
-    /// optimization may still slow the probe in the background.
-    /// </summary>
-    private void PrepareForBackground()
-    {
-        if (OperatingSystem.IsAndroidVersionAtLeast(33) && !_askedForNotifications &&
-            CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Permission.Granted)
-        {
-            _askedForNotifications = true;
-            RequestPermissions(new[] { Android.Manifest.Permission.PostNotifications }, 1);
-        }
-        var power = (Android.OS.PowerManager?)GetSystemService(PowerService);
-        if (power != null && !power.IsIgnoringBatteryOptimizations(PackageName))
-            Log("Tip: tap Allow background running so Android doesn't slow the probe down with the screen off.");
-    }
-
-    /// <summary>Opens Android's own dialog to exempt this app from battery optimization (the user decides).</summary>
-    private void AskToRunInBackground()
-    {
-        var power = (Android.OS.PowerManager?)GetSystemService(PowerService);
-        if (power?.IsIgnoringBatteryOptimizations(PackageName) == true)
-        {
-            Log("Background running is already allowed.");
-            return;
-        }
-#pragma warning disable CA1416 // API 23+, below our minimum
-        var intent = new Intent(Android.Provider.Settings.ActionRequestIgnoreBatteryOptimizations)
-            .SetData(Android.Net.Uri.Parse($"package:{PackageName}"));
-#pragma warning restore CA1416
-        StartActivity(intent);
-    }
-
-    /// <summary>This phone's IPv4 addresses on the networks that are up (Wi-Fi first), for the desktop to connect to.</summary>
-    private static IEnumerable<string> LocalAddresses()
-    {
-        var found = new List<(bool Wifi, string Address)>();
-        foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
-                nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
-                continue;
-            foreach (var ua in nic.GetIPProperties().UnicastAddresses)
-            {
-                if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-                    found.Add((nic.Name.StartsWith("wlan", StringComparison.OrdinalIgnoreCase), ua.Address.ToString()));
-            }
-        }
-        return found.OrderByDescending(f => f.Wifi).Select(f => f.Address).DefaultIfEmpty("(no network)");
-    }
-
-    private static void CloseDevice() => ProbeRuntime.CloseDevice();
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // Tests
-    // ---------------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// Streams for 10 s at <paramref name="rateMHz"/> and reports throughput and losses: host-side drops (the reader
-    /// fell behind and a whole 256 KB transfer did not fit the ring) and firmware shortfalls (USB did not drain the
-    /// HackRF fast enough). With <paramref name="channelize"/>, every buffer also goes through the same
-    /// shift + FIR + decimate-by-16 the probe would stream (200 kHz channel, 150 kHz offset).
-    /// </summary>
-    private void RxTest(double rateMHz, bool channelize)
-    {
-        var device = _hackrf ?? throw new InvalidOperationException("Connect the HackRF first.");
-        const double seconds = 10.0;
-        const int decimation = 16;
-        // Channelizing reads ~50 ms at a time (whole 256 KB transfers): each StreamingChannelizer call is a
-        // fork/join, and per-transfer calls spend more time waking threads than filtering
-        const int transferBytes = 256 * 1024;
-        int readBytes = channelize
-            ? Math.Max(1, (int)Math.Round(rateMHz * 1e6 * 2 * 0.05 / transferBytes)) * transferBytes
-            : transferBytes;
-        Log($"RX {rateMHz} MSPS at 915 MHz for {seconds:0} s{(channelize ? $", streaming channelizer (M={decimation}, {readBytes / 1024} KB reads)" : "")}...");
-
-        device.SampleFrequencyMHz = rateMHz;
-        device.FilterBandwidthMHz = rateMHz * 0.75;
-        device.CarrierFrequencyMHz = 915.0;
-        device.LNAGainDb = 16;
-        device.VGAGainDb = 20;
-
-        var buffer = new byte[readBytes];
-        var iq = new ComplexF[buffer.Length / 2];
-        var channelizer = new StreamingChannelizer(rateMHz * 1e6, 200_000, decimation, 150_000);
-        var channel = new ComplexF[channelizer.MaxOutputCount(iq.Length)];
-        long bytes = 0;
-        long dspTicks = 0;
-
-        var sw = Stopwatch.StartNew();
-        double nextReport = 1.0;
-        using (var rx = device.StartRx(enableAmp: false))
-        {
-            // The firmware resets its shortfall counter when streaming starts, so take the baseline after that
-            uint? shortfallsBefore = device.TryGetM0State()?.NumShortfalls;
-            while (sw.Elapsed.TotalSeconds < seconds)
-            {
-                rx.Read(buffer);
-                bytes += buffer.Length;
-                if (channelize)
-                {
-                    long t0 = Stopwatch.GetTimestamp();
-                    int n = ComplexF.ConvertFromHackRfBytes(buffer, iq);
-                    channelizer.Process(iq, 0, n, channel);
-                    dspTicks += Stopwatch.GetTimestamp() - t0;
-                }
-                double t = sw.Elapsed.TotalSeconds;
-                if (t >= nextReport)
-                {
-                    Log($"  {t,4:0.0} s  {bytes / t / 1e6,6:0.0} MB/s  ring {rx.RingFill * 100,3:0}%  dropped {rx.DroppedTransfers}");
-                    nextReport += 1.0;
-                }
-            }
-            double elapsed = sw.Elapsed.TotalSeconds;
-            uint? shortfallsAfter = device.TryGetM0State()?.NumShortfalls;
-            double expectedMBps = rateMHz * 2.0;
-            double mbps = bytes / elapsed / 1e6;
-            Log($"Result: {mbps:0.00} MB/s of {expectedMBps:0.00} expected ({mbps / expectedMBps * 100:0.0}%)");
-            Log($"  host drops: {rx.DroppedTransfers} transfers ({rx.DroppedBytes / 1e6:0.0} MB)");
-            Log(shortfallsBefore.HasValue && shortfallsAfter.HasValue
-                ? $"  firmware shortfalls: {(shortfallsAfter.Value >= shortfallsBefore.Value ? shortfallsAfter.Value - shortfallsBefore.Value : shortfallsAfter.Value)}"
-                : "  firmware shortfalls: n/a (firmware too old for M0 state)");
-            if (channelize)
-            {
-                double dspSeconds = (double)dspTicks / Stopwatch.Frequency;
-                Log($"  channelizer: {dspSeconds * 1000:0} ms for {elapsed:0.0} s of air time = {dspSeconds / elapsed * 100:0.0}% of real time");
-            }
-        }
-        Log("");
-    }
-
-    /// <summary>
-    /// The same CPU benchmark as on the desktop (1 s of 20 MSPS: byte conversion, real-tap FIR, shifted FIR, 511
-    /// taps, M=16, all cores), plus a single-core comparison of the scalar and Vector128 complex-tap kernels.
-    /// Needs no HackRF.
-    /// </summary>
-    private void DspBenchmark()
-    {
-        const int rate = 20_000_000, m = 16;
-        Log("DSP benchmark: 1 s of 20 MSPS, 200 kHz channel, M=16, best of 6");
-        var raw = new byte[rate * 2];
-        new Random(1).NextBytes(raw);
-        var iq = new ComplexF[rate];
-        var output = new ComplexF[rate / m];
-        var fir = new DecimatingFirFilter();
-        double bestConvert = double.MaxValue, bestReal = double.MaxValue, bestShifted = double.MaxValue;
-        for (int pass = 0; pass < 6; pass++)
-        {
-            var sw = Stopwatch.StartNew();
-            ComplexF.ConvertFromHackRfBytes(raw, iq);
-            bestConvert = Math.Min(bestConvert, sw.Elapsed.TotalMilliseconds);
-            sw.Restart();
-            fir.Process(iq, rate, output, rate, 200_000, m, 0);
-            bestReal = Math.Min(bestReal, sw.Elapsed.TotalMilliseconds);
-            sw.Restart();
-            fir.Process(iq, rate, output, rate, 200_000, m, 150_000);
-            bestShifted = Math.Min(bestShifted, sw.Elapsed.TotalMilliseconds);
-        }
-        Log($"  all cores: convert {bestConvert:0.0} ms, FIR real-tap {bestReal:0.0} ms, FIR shifted {bestShifted:0.0} ms");
-
-        // Chunked, as the probe runs it (shifted channel): old one-shot filter per 256 KB transfer vs the streaming
-        // channelizer per transfer and per ~50 ms block
-        var chunk = new ComplexF[1 << 20];
-        double Chunked(int samples, bool streaming, double offset)
-        {
-            var ch = new StreamingChannelizer(rate, 200_000, m, offset);
-            var sw = Stopwatch.StartNew();
-            for (int p = 0; p + samples <= rate; p += samples)
-            {
-                if (streaming)
-                {
-                    ch.Process(iq, p, samples, output);
-                }
-                else
-                {
-                    Array.Copy(iq, p, chunk, 0, samples);
-                    fir.Process(chunk, samples, output, rate, 200_000, m, offset);
-                }
-            }
-            return sw.Elapsed.TotalMilliseconds;
-        }
-        // Interleaved passes, so clock throttling under sustained load hits every variant alike
-        var variants = new (string Name, int Samples, bool Streaming, double Offset)[]
-        {
-            ("shifted, old per 256 KB", 131_072, false, 150_000), ("shifted, streaming 256 KB", 131_072, true, 150_000),
-            ("shifted, streaming 2 MB", 1 << 20, true, 150_000),
-            ("real, old per 256 KB", 131_072, false, 0), ("real, streaming 256 KB", 131_072, true, 0),
-        };
-        var best = variants.Select(_ => double.MaxValue).ToArray();
-        var sum = new double[variants.Length];
-        const int passes = 4;
-        for (int pass = 0; pass < passes; pass++)
-        {
-            for (int v = 0; v < variants.Length; v++)
-            {
-                int vi = (v + pass) % variants.Length; // rotate the order too
-                double ms = Chunked(variants[vi].Samples, variants[vi].Streaming, variants[vi].Offset);
-                best[vi] = Math.Min(best[vi], ms);
-                sum[vi] += ms;
-            }
-        }
-        for (int v = 0; v < variants.Length; v++)
-            Log($"  chunked FIR, {variants[v].Name,-26}: best {best[v],5:0} ms, mean {sum[v] / passes,5:0} ms");
-
-        // Single core, complex-tap kernel only: 511 taps per output, as many outputs as 1 s of 20 MSPS at M=16
-        const int taps = 511, outputs = rate / m;
-        var window = new ComplexF[taps];
-        var flat = new float[2 * taps];
-        var swapped = new float[2 * taps];
-        var rng = new Random(2);
-        for (int k = 0; k < taps; k++)
-        {
-            window[k] = new ComplexF((float)rng.NextDouble(), (float)rng.NextDouble());
-            flat[2 * k] = swapped[2 * k + 1] = (float)rng.NextDouble();
-            flat[2 * k + 1] = swapped[2 * k] = (float)rng.NextDouble();
-        }
-        double Time(Func<ComplexF> kernel)
-        {
-            double best = double.MaxValue;
-            for (int pass = 0; pass < 3; pass++)
-            {
-                var sw = Stopwatch.StartNew();
-                ComplexF sink = default;
-                for (int i = 0; i < outputs; i++)
-                    sink = kernel();
-                best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
-                GC.KeepAlive(sink);
-            }
-            return best;
-        }
-        double scalar = Time(() => SimdKernels.DotComplexTapsScalar(window, flat, swapped));
-        string v128 = Vector128.IsHardwareAccelerated
-            ? $"{Time(() => SimdKernels.DotComplexTaps128(window, flat, swapped)):0} ms"
-            : "not accelerated";
-        Log($"  one core, shifted-FIR kernel: scalar {scalar:0} ms, Vector128 {v128}");
-        Log("  (each figure is the time to process 1 s of signal; under 1000 ms keeps up)");
-        Log("");
-    }
-
-    /// <summary>
-    /// Runs one channelizer variant on 256 KB chunks (shifted, 20 MSPS, M=16) for ~8 s, so a profiler can sample
-    /// it alone (simpleperf record --app com.radiosignal.probe).
-    /// </summary>
-    private void ChannelizerSoak(int mode)
-    {
-        const int rate = 20_000_000, m = 16, chunkSamples = 131_072;
-        var iq = new ComplexF[rate];
-        var rng = new Random(1);
-        for (int i = 0; i < iq.Length; i++)
-            iq[i] = new ComplexF(rng.Next(-128, 128), rng.Next(-128, 128));
-        var output = new ComplexF[rate / m + 16];
-        var chunk = new ComplexF[chunkSamples];
-        var fir = new DecimatingFirFilter();
-        var ch = new StreamingChannelizer(rate, 200_000, m, 150_000);
-        string[] names = { "old FIR (Array.Copy)", "streaming (array API)", "old FIR (Span.CopyTo)", "streaming (span API)" };
-        Log($"Soak {names[mode]}: start");
-        var sw = Stopwatch.StartNew();
-        int seconds = 0;
-        while (sw.Elapsed.TotalSeconds < 8)
-        {
-            var pass = Stopwatch.StartNew();
-            for (int p = 0; p + chunkSamples <= rate; p += chunkSamples)
-            {
-                switch (mode)
-                {
-                    case 0: Array.Copy(iq, p, chunk, 0, chunkSamples); fir.Process(chunk, chunkSamples, output, rate, 200_000, m, 150_000); break;
-                    case 1: ch.Process(iq, p, chunkSamples, output); break;
-                    case 2: iq.AsSpan(p, chunkSamples).CopyTo(chunk); fir.Process(chunk, chunkSamples, output, rate, 200_000, m, 150_000); break;
-                    default: ch.Process(iq.AsSpan(p, chunkSamples), output); break;
-                }
-            }
-            seconds++;
-            Log($"  1 s of signal in {pass.Elapsed.TotalMilliseconds:0} ms");
-        }
-        Log($"Soak {names[mode]}: done, {seconds} s of signal");
-    }
-
-    /// <summary>One thread copying 1 MB blocks of ComplexF (160 MB in all, 1 s of 20 MSPS) by each method.</summary>
-    private void CopyBenchmark()
-    {
-        const int block = 131_072, blocks = 160;
-        var src = new ComplexF[block * 8];
-        var dst = new ComplexF[block];
-        new Random(3).NextBytes(MemoryMarshal.AsBytes(src.AsSpan()));
-        var methods = new (string Name, Action<int> Copy)[]
-        {
-            ("Array.Copy", o => Array.Copy(src, o, dst, 0, block)),
-            ("Span<ComplexF>.CopyTo", o => src.AsSpan(o, block).CopyTo(dst)),
-            ("bytes Span.CopyTo", o => MemoryMarshal.AsBytes(src.AsSpan(o, block)).CopyTo(MemoryMarshal.AsBytes(dst.AsSpan()))),
-            ("Buffer.MemoryCopy", o => { unsafe { fixed (ComplexF* s = &src[o], d = dst) Buffer.MemoryCopy(s, d, block * 8L, block * 8L); } }),
-        };
-        Log("Copy speeds, 160 MB in 1 MB blocks, one thread:");
-        foreach (var (name, copy) in methods)
-        {
-            double best = double.MaxValue;
-            for (int pass = 0; pass < 3; pass++)
-            {
-                var sw = Stopwatch.StartNew();
-                for (int b = 0; b < blocks; b++)
-                    copy((b % 8) * block);
-                best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
-            }
-            Log($"  {name,-24} {best,6:0} ms  ({blocks * block * 8 / (best / 1000) / 1e9:0.0} GB/s)");
-        }
-        Log("");
-    }
-
     // ---------------------------------------------------------------------------------------------------------------
 
     private sealed class SystemBarPadding : Java.Lang.Object, View.IOnApplyWindowInsetsListener
@@ -1035,7 +1196,7 @@ public class MainActivity : Activity
             int left, top, right, bottom;
             if (OperatingSystem.IsAndroidVersionAtLeast(30))
             {
-                var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+                var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
                 (left, top, right, bottom) = (bars.Left, bars.Top, bars.Right, bars.Bottom);
             }
             else

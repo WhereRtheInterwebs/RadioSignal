@@ -210,10 +210,14 @@ internal static class ProbeRuntime
         Logged?.Invoke(line);
     }
 
-    public static void SetDevice(UsbDeviceConnection connection, HackRfDevice hackrf)
+    /// <summary>One line naming the open HackRF for the screen (product, serial, firmware).</summary>
+    public static string? DeviceLabel { get; private set; }
+
+    public static void SetDevice(UsbDeviceConnection connection, HackRfDevice hackrf, string? label = null)
     {
         Connection = connection;
         HackRf = hackrf;
+        DeviceLabel = label;
         RaiseChanged();
     }
 
@@ -223,6 +227,7 @@ internal static class ProbeRuntime
         StopProbe();
         try { HackRf?.Dispose(); } catch { }
         HackRf = null;
+        DeviceLabel = null;
         try { Connection?.Close(); } catch { }
         Connection = null;
         RaiseChanged();
