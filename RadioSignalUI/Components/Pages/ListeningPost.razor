@@ -53,6 +53,14 @@
         <div class="lp-controls">
             @if (Post.IsRunning)
             {
+                <button type="button" class="lp-record-all @(Post.RecordAll ? "on" : "")" aria-pressed="@(Post.RecordAll ? "true" : "false")"
+                        title="Record every station to MP3, including stations found later. Recordings go to @Post.AudioLibraryDirectory" @onclick="ToggleRecordAll">
+                    <i class="bi bi-record-circle"></i> Record all
+                    @if (Post.RecordingCount > 0)
+                    {
+                        <span class="lp-record-count">@Post.RecordingCount</span>
+                    }
+                </button>
                 <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" style="height: 26px;" @onclick="Stop">
                     <i class="bi bi-stop-fill"></i> Stop
                 </button>
@@ -102,10 +110,19 @@
             int khz = KHz(station);
             bool listening = _listening.Contains(khz);
             bool onAir = Post.IsRunning && station.Active;
+            double? recordedSeconds = Post.RecordingSeconds(khz);
             <div class="lp-row @(onAir ? "" : "off") @(listening ? "listening" : "")" @key="khz">
                 <button type="button" class="lp-listen" aria-pressed="@(listening ? "true" : "false")"
                         title="@(listening ? "Mute" : "Listen")" @onclick="() => ToggleListen(khz)">
                     <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
+                </button>
+                <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
+                        disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
+                    <i class="bi bi-record-fill"></i>
+                    @if (recordedSeconds is double seconds)
+                    {
+                        <span>@Elapsed(seconds)</span>
+                    }
                 </button>
                 <div class="lp-freq">@station.FrequencyMHz.ToString("F1")<small>MHz</small></div>
                 <div class="lp-meta">
@@ -237,6 +254,22 @@
         {
             try { await JS.InvokeVoidAsync("listeningPost.stopAudio"); } catch (JSException) { }
         }
+    }
+
+    private void ToggleRecord(int khz)
+    {
+        if (Post.IsRecording(khz))
+            Post.StopRecording(khz);
+        else
+            Post.StartRecording(khz);
+    }
+
+    private void ToggleRecordAll() => Post.RecordAll = !Post.RecordAll;
+
+    private static string Elapsed(double seconds)
+    {
+        int total = (int)seconds;
+        return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
     }
 
     private async Task ToggleListen(int khz)

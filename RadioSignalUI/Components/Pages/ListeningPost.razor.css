@@ -178,7 +178,7 @@
 .lp-row {
     flex: 0 0 auto;
     display: grid;
-    grid-template-columns: 34px 92px 78px 132px minmax(0, 1fr);
+    grid-template-columns: 34px 62px 92px 78px 132px minmax(0, 1fr);
     align-items: center;
     gap: 0.6rem;
     height: 48px;
@@ -331,4 +331,89 @@
     font-weight: 700;
     letter-spacing: 0.05em;
     vertical-align: 1px;
+}
+
+/* Recording */
+.lp-record {
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0b1220;
+    color: #7f1d1d;
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    padding: 0 4px;
+}
+
+.lp-record:hover:not(:disabled) {
+    border-color: #f87171;
+    color: #f87171;
+}
+
+.lp-record:disabled {
+    opacity: 0.4;
+}
+
+.lp-record.on {
+    border-color: #ef4444;
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
+}
+
+.lp-record.on i {
+    color: #ef4444;
+    animation: lp-recording 1.6s ease-in-out infinite;
+}
+
+@keyframes lp-recording {
+    50% { opacity: 0.35; }
+}
+
+.lp-record-all {
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.lp-record-all:hover {
+    border-color: #f87171;
+}
+
+.lp-record-all.on {
+    border-color: #ef4444;
+    background: rgba(239, 68, 68, 0.16);
+    color: #fecaca;
+}
+
+.lp-record-all.on i {
+    color: #ef4444;
+}
+
+.lp-record-count {
+    min-width: 1.2rem;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lp-record.on i {
+        animation: none;
+    }
 }

@@ -1,0 +1,363 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using NAudio.Lame;
+using NAudio.Wave;
+
+namespace RadioSignalUI.Services;
+
+/// <summary>
+/// The Audio Library: where Listening Post keeps its recordings, apart from the Signal Library's captures. Every
+/// recording is three files with one name: the <c>.mp3</c>, a <c>.json</c> sidecar with what an MP3 cannot say
+/// (frequency, modulation, source, times), and an <c>.events.jsonl</c> log of what changed while it ran.
+/// </summary>
+public static class AudioLibrary
+{
+    public static string DefaultDirectory
+    {
+        get
+        {
+            var dir = Path.Combine(AppContext.BaseDirectory, "Audio Library");
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+    }
+
+    /// <summary>How sidecars and event lines are written and read.</summary>
+    public static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>
+    /// Finishes recordings that were cut off (the app was killed, the power went): their sidecars still say
+    /// "recording". The MP3 itself is whole up to its last frame; this fills in its tag from the sidecar and the
+    /// event log and marks the sidecar "recovered". Returns how many were recovered.
+    /// </summary>
+    public static int RecoverInterrupted(string directory)
+    {
+        int recovered = 0;
+        foreach (string sidecarPath in Directory.EnumerateFiles(directory, "*.json"))
+        {
+            try
+            {
+                var sidecar = JsonSerializer.Deserialize<RecordingSidecar>(File.ReadAllText(sidecarPath), Json);
+                if (sidecar is not { State: "recording" })
+                    continue;
+                string audioPath = Path.Combine(directory, sidecar.Files.Audio);
+                if (!File.Exists(audioPath))
+                    continue;
+
+                // What the station last said about itself is in the event log
+                string eventsPath = Path.Combine(directory, sidecar.Files.Events);
+                if (File.Exists(eventsPath))
+                {
+                    foreach (string line in File.ReadLines(eventsPath))
+                    {
+                        try
+                        {
+                            var entry = JsonSerializer.Deserialize<RecordingEvent>(line, Json);
+                            if (entry == null) continue;
+                            if (entry.Event == "name") sidecar.Station.Name = entry.Value;
+                            else if (entry.Event == "radioText") sidecar.Station.RadioText = entry.Value;
+                            else if (entry.Event == "callSign") sidecar.Station.CallSign = entry.Value;
+                            else if (entry.Event == "programType") sidecar.Station.ProgramType = entry.Value;
+                        }
+                        catch (JsonException)
+                        {
+                            // A line cut off mid-write
+                        }
+                    }
+                }
+
+                var audio = new FileInfo(audioPath);
+                sidecar.EndedUtc = audio.LastWriteTimeUtc;
+                // Constant bit rate: the length follows from the size
+                sidecar.DurationSeconds = Math.Round(Math.Max(0, audio.Length - sidecar.TagBytes) * 8.0 / (sidecar.Audio.BitrateKbps * 1000.0), 2);
+                sidecar.TagBytes = Id3v2Tag.Apply(audioPath, StationRecording.TagFor(sidecar));
+                sidecar.State = "recovered";
+                File.WriteAllText(sidecarPath, JsonSerializer.Serialize(sidecar, Json));
+                recovered++;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+            {
+                Console.WriteLine($"[AudioLibrary] Could not recover {Path.GetFileName(sidecarPath)}: {ex.Message}");
+            }
+        }
+        return recovered;
+    }
+}
+
+/// <summary>The <c>.json</c> sidecar of a recording.</summary>
+public sealed class RecordingSidecar
+{
+    public int Version { get; set; } = 1;
+
+    /// <summary>"recording" while it runs, then "complete"; "recovered" when it was cut off and finished later.</summary>
+    public string State { get; set; } = "recording";
+    public double FrequencyMHz { get; set; }
+    public string Modulation { get; set; } = "FM";
+    public string Source { get; set; } = "";
+    public DateTime StartedUtc { get; set; }
+    public DateTime? EndedUtc { get; set; }
+    public double? DurationSeconds { get; set; }
+    public bool Stereo { get; set; }
+    public double? SnrDbMin { get; set; }
+    public double? SnrDbMax { get; set; }
+
+    /// <summary>Bytes reserved for the ID3 tag at the start of the MP3: the audio starts there.</summary>
+    public int TagBytes { get; set; }
+    public AudioInfo Audio { get; set; } = new();
+    public StationInfo Station { get; set; } = new();
+    public FileNames Files { get; set; } = new();
+
+    public sealed class AudioInfo
+    {
+        public string Codec { get; set; } = "mp3";
+        public int SampleRateHz { get; set; }
+        public int Channels { get; set; }
+        public int BitrateKbps { get; set; }
+    }
+
+    public sealed class StationInfo
+    {
+        public string? Name { get; set; }
+        public string? CallSign { get; set; }
+        public string? ProgramId { get; set; }
+        public string? ProgramType { get; set; }
+        public string? RadioText { get; set; }
+    }
+
+    public sealed class FileNames
+    {
+        public string Audio { get; set; } = "";
+        public string Events { get; set; } = "";
+    }
+}
+
+/// <summary>One line of a recording's <c>.events.jsonl</c>: what changed, and how far into the audio.</summary>
+public sealed class RecordingEvent
+{
+    /// <summary>Seconds of recorded audio before the event.</summary>
+    public double T { get; set; }
+    public DateTime Utc { get; set; }
+    public string Event { get; set; } = "";
+    public string? Value { get; set; }
+}
+
+/// <summary>What a station is saying about itself and how it is being received, as a recording sees it.</summary>
+public readonly record struct StationSnapshot(string Name, string? CallSign, int? ProgramId, string ProgramType, string RadioText,
+    bool Stereo, bool OnAir, double SnrDb);
+
+/// <summary>
+/// One station being recorded to the Audio Library as a constant-bit-rate stereo MP3.
+/// <para>
+/// Built to survive being cut off: MP3 frames stand on their own, so the file is playable up to whatever was last
+/// written; the sidecar exists from the first moment; and metadata that arrives while recording (a new song title)
+/// is appended to the event log, never written into the MP3. Only <see cref="Finish"/> touches the MP3's tag, in the
+/// space reserved for it at the start. A recording that never reached <see cref="Finish"/> is completed by
+/// <see cref="AudioLibrary.RecoverInterrupted"/>.
+/// </para>
+/// Not thread-safe: one thread at a time.
+/// </summary>
+public sealed class StationRecording : IDisposable
+{
+    public const int SampleRateHz = 48_000, BitrateKbps = 128;
+
+    /// <summary>Room for the final tag: far more than a station's text needs, so the file is hardly ever rewritten.</summary>
+    public const int ReservedTagBytes = 8192;
+
+    private readonly string _directory;
+    private readonly string _sidecarPath;
+    private readonly FileStream _file;
+    private readonly LameMP3FileWriter _encoder;
+    private readonly StreamWriter _events;
+    private readonly RecordingSidecar _sidecar;
+    private StationSnapshot _last;
+    private byte[] _pcm = Array.Empty<byte>();
+    private long _frames;
+    private long _framesAtFlush;
+    private bool _finished;
+
+    public StationRecording(string directory, double frequencyMHz, string source, StationSnapshot station, DateTime? startedUtc = null)
+    {
+        _directory = directory;
+        Directory.CreateDirectory(directory);
+        var started = startedUtc ?? DateTime.UtcNow;
+
+        string label = station.Name.Length > 0 ? station.Name : station.CallSign ?? "";
+        string baseName = $"{started.ToLocalTime():yyyyMMdd_HHmmss}_{frequencyMHz.ToString("F1", CultureInfo.InvariantCulture)}MHz" +
+                          (label.Length > 0 ? "_" + label.Trim().Replace(' ', '-') : "");
+        foreach (char c in Path.GetInvalidFileNameChars())
+            baseName = baseName.Replace(c, '_');
+        string unique = baseName;
+        for (int n = 2; File.Exists(Path.Combine(directory, unique + ".mp3")); n++)
+            unique = $"{baseName}_{n}";
+
+        AudioPath = Path.Combine(directory, unique + ".mp3");
+        _sidecarPath = Path.Combine(directory, unique + ".json");
+        _sidecar = new RecordingSidecar
+        {
+            FrequencyMHz = frequencyMHz,
+            Source = source,
+            StartedUtc = started,
+            TagBytes = ReservedTagBytes,
+            Stereo = station.Stereo,
+            Audio = new RecordingSidecar.AudioInfo { SampleRateHz = SampleRateHz, Channels = 2, BitrateKbps = BitrateKbps },
+            Files = new RecordingSidecar.FileNames { Audio = unique + ".mp3", Events = unique + ".events.jsonl" },
+        };
+        _last = station;
+        CopyStation(station);
+
+        // The tag's space comes first; the encoder then writes its frames behind it and never seeks back
+        _file = new FileStream(AudioPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+        _file.Write(Id3v2Tag.Build(TagFor(_sidecar), ReservedTagBytes));
+        _encoder = new LameMP3FileWriter(_file, new WaveFormat(SampleRateHz, 16, 2), new LameConfig
+        {
+            BitRate = BitrateKbps,
+            Mode = MPEGMode.JointStereo,
+            WriteVBRTag = false, // constant bit rate needs no index frame, which would have to be rewritten at the end
+        });
+
+        _events = new StreamWriter(Path.Combine(directory, _sidecar.Files.Events), append: false, new UTF8Encoding(false)) { AutoFlush = true };
+        WriteSidecar();
+        Log("start", $"{frequencyMHz.ToString("F1", CultureInfo.InvariantCulture)} MHz FM from {source}");
+    }
+
+    public string AudioPath { get; }
+
+    public double FrequencyMHz => _sidecar.FrequencyMHz;
+
+    /// <summary>Seconds of audio recorded so far.</summary>
+    public double Seconds => (double)Interlocked.Read(ref _frames) / SampleRateHz;
+
+    /// <summary>
+    /// Notes what the station says and how it is received now; anything that changed since the last call goes into
+    /// the event log, at the current position in the audio.
+    /// </summary>
+    public void Observe(StationSnapshot now)
+    {
+        if (_finished)
+            return;
+        if (now.Name != _last.Name && now.Name.Length > 0) Log("name", now.Name);
+        if (now.CallSign != _last.CallSign && now.CallSign != null) Log("callSign", now.CallSign);
+        if (now.ProgramType != _last.ProgramType && now.ProgramType.Length > 0) Log("programType", now.ProgramType);
+        if (now.RadioText != _last.RadioText && now.RadioText.Length > 0) Log("radioText", now.RadioText);
+        if (now.Stereo != _last.Stereo) Log(now.Stereo ? "stereo" : "mono", null);
+        if (now.OnAir != _last.OnAir) Log(now.OnAir ? "onAir" : "offAir", null);
+        if (now.OnAir)
+        {
+            _sidecar.SnrDbMin = Math.Min(_sidecar.SnrDbMin ?? now.SnrDb, Math.Round(now.SnrDb, 1));
+            _sidecar.SnrDbMax = Math.Max(_sidecar.SnrDbMax ?? now.SnrDb, Math.Round(now.SnrDb, 1));
+        }
+        _sidecar.Stereo |= now.Stereo;
+        _last = now;
+        CopyStation(now);
+    }
+
+    /// <summary>Appends audio (±1.0 full scale).</summary>
+    public void Write(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+    {
+        if (_finished || left.Length == 0)
+            return;
+        int bytes = left.Length * 4;
+        if (_pcm.Length < bytes)
+            _pcm = new byte[bytes];
+        for (int i = 0; i < left.Length; i++)
+        {
+            BinaryPrimitives.WriteInt16LittleEndian(_pcm.AsSpan(4 * i), (short)Math.Clamp(left[i] * 32767f, -32767f, 32767f));
+            BinaryPrimitives.WriteInt16LittleEndian(_pcm.AsSpan(4 * i + 2), (short)Math.Clamp(right[i] * 32767f, -32767f, 32767f));
+        }
+        _encoder.Write(_pcm, 0, bytes);
+        long frames = Interlocked.Add(ref _frames, left.Length);
+
+        // Hand what is encoded to the operating system about once a second, so little is lost if the app dies
+        if (frames - _framesAtFlush >= SampleRateHz)
+        {
+            _framesAtFlush = frames;
+            _file.Flush();
+        }
+    }
+
+    /// <summary>Ends the recording: closes the audio, writes the final tag into the reserved space and completes the sidecar.</summary>
+    public void Finish()
+    {
+        if (_finished)
+            return;
+        _finished = true;
+        Log("stop", null);
+        _events.Dispose();
+        try { _encoder.Dispose(); } catch (Exception ex) { Console.WriteLine($"[AudioLibrary] Encoder close failed: {ex.Message}"); }
+        try { _file.Dispose(); } catch { }
+
+        _sidecar.EndedUtc = DateTime.UtcNow;
+        _sidecar.DurationSeconds = Math.Round(Seconds, 2);
+        try
+        {
+            _sidecar.TagBytes = Id3v2Tag.Apply(AudioPath, TagFor(_sidecar));
+            _sidecar.State = "complete";
+        }
+        catch (IOException ex)
+        {
+            // The audio is safe; the sidecar still says "recording", so the tag is filled in at the next start
+            Console.WriteLine($"[AudioLibrary] Could not tag {Path.GetFileName(AudioPath)}: {ex.Message}");
+        }
+        WriteSidecar();
+    }
+
+    /// <summary>Closes the files as a crash would leave them, without finishing. For tests of recovery.</summary>
+    public void Abandon()
+    {
+        _finished = true;
+        _events.Dispose();
+        _file.Flush();
+        _file.Dispose();
+    }
+
+    public void Dispose() => Finish();
+
+    private void CopyStation(StationSnapshot station)
+    {
+        if (station.Name.Length > 0) _sidecar.Station.Name = station.Name;
+        if (station.CallSign != null) _sidecar.Station.CallSign = station.CallSign;
+        if (station.ProgramId is int id) _sidecar.Station.ProgramId = id.ToString("X4");
+        if (station.ProgramType.Length > 0) _sidecar.Station.ProgramType = station.ProgramType;
+        if (station.RadioText.Length > 0) _sidecar.Station.RadioText = station.RadioText;
+    }
+
+    private void Log(string name, string? value)
+    {
+        var entry = new RecordingEvent { T = Math.Round(Seconds, 2), Utc = DateTime.UtcNow, Event = name, Value = value };
+        _events.WriteLine(JsonSerializer.Serialize(entry, LineJson));
+    }
+
+    private static readonly JsonSerializerOptions LineJson = new(AudioLibrary.Json) { WriteIndented = false };
+
+    private void WriteSidecar() => File.WriteAllText(_sidecarPath, JsonSerializer.Serialize(_sidecar, AudioLibrary.Json));
+
+    /// <summary>The MP3 tag that says what a sidecar says, as far as a tag can.</summary>
+    internal static Id3v2Tag.Content TagFor(RecordingSidecar sidecar)
+    {
+        string frequency = sidecar.FrequencyMHz.ToString("F1", CultureInfo.InvariantCulture);
+        string who = sidecar.Station.Name ?? sidecar.Station.CallSign ?? "FM";
+        var local = sidecar.StartedUtc.ToLocalTime();
+        var tag = new Id3v2Tag.Content { Comment = sidecar.Station.RadioText };
+        tag.Text.Add(("TIT2", $"{who} {frequency} MHz, {local:yyyy-MM-dd HH:mm}"));
+        tag.Text.Add(("TPE1", sidecar.Station.CallSign is { } call && call != who ? $"{who} ({call})" : who));
+        tag.Text.Add(("TALB", "Listening Post"));
+        tag.Text.Add(("TYER", local.Year.ToString(CultureInfo.InvariantCulture)));
+        tag.Text.Add(("TCON", sidecar.Station.ProgramType ?? ""));
+        tag.UserText.Add(("FREQUENCY_MHZ", frequency));
+        tag.UserText.Add(("MODULATION", sidecar.Modulation));
+        tag.UserText.Add(("CALLSIGN", sidecar.Station.CallSign ?? ""));
+        tag.UserText.Add(("RDS_PI", sidecar.Station.ProgramId ?? ""));
+        tag.UserText.Add(("SOURCE", sidecar.Source));
+        tag.UserText.Add(("STARTED_UTC", sidecar.StartedUtc.ToString("o", CultureInfo.InvariantCulture)));
+        tag.UserText.Add(("ENDED_UTC", sidecar.EndedUtc?.ToString("o", CultureInfo.InvariantCulture) ?? ""));
+        return tag;
+    }
+}
