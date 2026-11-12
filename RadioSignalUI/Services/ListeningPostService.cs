@@ -1,0 +1,605 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Threading.Channels;
+using RadioSignal;
+using RadioSignal.ListeningPost;
+
+namespace RadioSignalUI.Services;
+
+/// <summary>
+/// Runs the <see cref="ListeningPostEngine"/> for the whole server: on the radio (leased from
+/// <see cref="RadioPipeline"/> for as long as it runs) or on simulated air, and hands its output to the browsers.
+/// Pages get one packed <see cref="FrameReady"/> per 50 ms block (spectrum plus each station's waveform peaks);
+/// audio sockets get the PCM of the stations they asked for.
+/// <para>
+/// The engine holds the radio, so nothing else can receive or transmit while it runs. Until radio access goes
+/// through a priority service it therefore only runs while a Listening Post page is open
+/// (<see cref="AddViewer"/> / <see cref="RemoveViewer"/>).
+/// </para>
+/// </summary>
+public sealed class ListeningPostService : IDisposable
+{
+    /// <summary>Spectrum points sent to the browser (the engine's bins, reduced by taking the peak of each group).</summary>
+    public const int SpectrumPoints = 1024;
+
+    /// <summary>Waveform columns (a minimum and a maximum each) per station per block: 100 a second.</summary>
+    public const int PeakColumnsPerBlock = 5;
+
+    /// <summary>The spectrum is sent as one byte per point: dB = value / 3 − 40.</summary>
+    public const float SpectrumByteOffsetDb = 40f, SpectrumByteScale = 3f;
+
+    private const int BlockSamples = 1_000_000; // 50 ms at 20 MSPS
+
+    /// <summary>One browser's audio connection: the stations it listens to and its outgoing frames.</summary>
+    public sealed class AudioClient
+    {
+        private readonly ConcurrentDictionary<int, byte> _wanted = new();
+
+        internal AudioClient()
+        {
+            // About a second of frames for a handful of stations; a stalled socket loses the oldest
+            Frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(128)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+            });
+        }
+
+        internal Channel<byte[]> Frames { get; }
+
+        /// <summary>Frames to send: a little-endian int32 station frequency in kHz, then 16-bit stereo PCM (left, right) at 48 kHz.</summary>
+        public ChannelReader<byte[]> Reader => Frames.Reader;
+
+        public void Listen(int frequencyKHz) => _wanted[frequencyKHz] = 1;
+
+        public void Mute(int frequencyKHz) => _wanted.TryRemove(frequencyKHz, out _);
+
+        internal bool Wants(int frequencyKHz) => _wanted.ContainsKey(frequencyKHz);
+
+        internal bool WantsAny => !_wanted.IsEmpty;
+    }
+
+    private readonly RadioPipeline _radio;
+    private readonly object _gate = new();
+    private readonly ConcurrentDictionary<AudioClient, byte> _audioClients = new();
+    private CancellationTokenSource? _cts;
+    private Task? _worker;
+    private RadioPipeline.RawRxLease? _lease;
+    private int _viewers;
+    private long _sequence;
+    private double _simulatedLoad;
+    private bool _simulated;
+
+    // The frame being packed for the current block (engine thread only)
+    private readonly MemoryStream _frame = new();
+    private byte[] _spectrumBytes = Array.Empty<byte>();
+    private int _frameStations;
+
+    public ListeningPostService(RadioPipeline radio)
+    {
+        _radio = radio;
+        _recorder = Task.Factory.StartNew(RunRecorder, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // Recordings cut off by a crash or a kill are completed in the background
+        _recorderQueue.Writer.TryWrite(() =>
+        {
+            int recovered = AudioLibrary.RecoverInterrupted(AudioLibrary.DefaultDirectory);
+            if (recovered > 0)
+            {
+                Console.WriteLine($"[ListeningPost] Completed {recovered} recording(s) that were cut off.");
+                Changed?.Invoke();
+            }
+        });
+    }
+
+    public ListeningPostEngine? Engine { get; private set; }
+
+    public bool IsRunning => _worker is { IsCompleted: false };
+
+    /// <summary>Where the samples come from, for display: the radio's name or "Simulated air".</summary>
+    public string SourceLabel { get; private set; } = "";
+
+    /// <summary>What the service is doing or why it stopped, for display. Empty while all is well.</summary>
+    public string Status { get; private set; } = "";
+
+    /// <summary>Processing time as a fraction of air time: above 1.0 the engine cannot keep up.</summary>
+    public double Load => _simulated ? Volatile.Read(ref _simulatedLoad) : Engine?.Load ?? 0;
+
+    public long DroppedTransfers => Engine?.DroppedTransfers ?? 0;
+
+    /// <summary>Raised (on any thread) when the running state, the status or the station list changes.</summary>
+    public event Action? Changed;
+
+    /// <summary>
+    /// Raised on the engine thread once per block with the packed frame for <c>listeningPost.frame</c>: a version byte,
+    /// uint16 point count and the spectrum bytes, then uint16 station count and per station uint32 kHz, a byte that
+    /// is 1 while active, a byte column count and that many (min, max) signed-byte pairs.
+    /// </summary>
+    public event Action<byte[]>? FrameReady;
+
+    public void AddViewer() => Interlocked.Increment(ref _viewers);
+
+    /// <summary>The last page leaving stops the engine and frees the radio, unless something is being recorded.</summary>
+    public void RemoveViewer()
+    {
+        if (Interlocked.Decrement(ref _viewers) <= 0 && _recordings.IsEmpty)
+            _ = StopAsync();
+    }
+
+    public AudioClient AddAudioClient()
+    {
+        var client = new AudioClient();
+        _audioClients[client] = 1;
+        return client;
+    }
+
+    public void RemoveAudioClient(AudioClient client)
+    {
+        _audioClients.TryRemove(client, out _);
+        client.Frames.Writer.TryComplete();
+    }
+
+    /// <summary>
+    /// Starts listening: on the radio, or on simulated air when <paramref name="simulate"/> is set or no radio can
+    /// deliver a raw stream. Does nothing while already running.
+    /// </summary>
+    public async Task StartAsync(bool simulate)
+    {
+        lock (_gate)
+        {
+            if (IsRunning)
+                return;
+            _cts = new CancellationTokenSource();
+        }
+        var token = _cts.Token;
+        var options = new ListeningPostOptions();
+        var engine = new ListeningPostEngine(options);
+        engine.StationFound += station =>
+        {
+            if (RecordAll)
+                StartRecording(KHz(station));
+            Changed?.Invoke();
+        };
+        engine.SpectrumUpdated += () => PackSpectrum(engine);
+        engine.AudioReady += OnAudio;
+        engine.BlockProcessed += FinishFrame;
+        Engine = engine;
+        _sequence = 0;
+        ResetFrame();
+
+        RadioPipeline.RawRxLease? lease = null;
+        if (!simulate)
+        {
+            Status = "Waiting for the radio…";
+            Changed?.Invoke();
+            try
+            {
+                // 20 MHz baseband filter: the band's edge channels sit at ±9.9 MHz
+                lease = await _radio.OpenRawRxAsync(options.CenterFrequencyMHz, options.SampleRateMHz, 20.0, cancellationToken: token);
+            }
+            catch (OperationCanceledException)
+            {
+                Status = "";
+                Changed?.Invoke();
+                return;
+            }
+        }
+
+        lock (_gate)
+        {
+            _lease = lease;
+            _simulated = lease == null;
+            SourceLabel = lease != null ? _radio.RadioName ?? "Radio" : "Simulated air";
+            Status = lease != null ? "" : simulate ? "Preparing simulated air…" : "No radio available: preparing simulated air…";
+            _worker = Task.Factory.StartNew(
+                () =>
+                {
+                    if (lease != null)
+                        RunRadio(engine, lease, token);
+                    else
+                        RunSimulated(engine, token);
+                },
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+        Changed?.Invoke();
+    }
+
+    public async Task StopAsync()
+    {
+        Task? worker;
+        lock (_gate)
+        {
+            _cts?.Cancel();
+            worker = _worker;
+            // Closing the stream is what wakes a reader blocked on the radio
+            _lease?.Dispose();
+            _lease = null;
+        }
+        if (worker != null)
+        {
+            try { await worker.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+            StopAllRecordings();
+        }
+        Changed?.Invoke();
+    }
+
+    private void RunRadio(ListeningPostEngine engine, RadioPipeline.RawRxLease lease, CancellationToken token)
+    {
+        try
+        {
+            try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+            engine.Run(lease.Stream, token, BlockSamples);
+            Status = "";
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ListeningPost] Radio stream ended: {ex.Message}");
+            Status = $"The radio stopped: {ex.Message}";
+            if (!token.IsCancellationRequested)
+                _radio.DisconnectHardware(ex.Message);
+        }
+        finally
+        {
+            lease.Dispose();
+            lock (_gate)
+            {
+                if (ReferenceEquals(_lease, lease))
+                    _lease = null;
+            }
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Ten stations, each holding one note (the stereo ones a different note in each ear) and most of them sending
+    /// RDS, looped from 1.664 s of pre-computed air and
+    /// paced to real time.
+    /// </summary>
+    private void RunSimulated(ListeningPostEngine engine, CancellationToken token)
+    {
+        try
+        {
+            (double MHz, double Amplitude, double ToneHz, double? RightHz, string? Call, int Type, string Name, string Text)[] plan =
+            {
+                (88.5, 14, 262, 392, "KSIM", 22, "SIM 88.5", "Simulated air - middle C"),
+                (90.7, 8, 294, 440, "KDEE", 15, "CLASSIC", "Tone Poem in D"),
+                (93.3, 22, 330, null, "KEEE", 5, "ROCK 933", "The Carriers - Eternal E"),
+                (94.9, 6, 349, null, null, 0, "", ""),
+                (97.1, 26, 392, 587, "KGEE", 9, "G 97.1", "Top 40 tones, one note at a time"),
+                (99.5, 10, 440, null, "WAAA", 1, "NEWS 995", "Concert pitch on the hour, every hour"),
+                (101.1, 18, 494, 740, "WBBB", 14, "JAZZ 101", "B natural, live from the synthesizer"),
+                (103.7, 5, 523, 784, null, 0, "", ""),
+                (105.3, 12, 587, null, "WDDD", 10, "COUNTRY", "High D and the Deviations"),
+                (107.9, 9, 659, null, null, 0, "", ""),
+            };
+            double rateHz = engine.Options.SampleRateMHz * 1e6;
+            // The loop is 19 RDS groups (1976 bits at 1187.5 bit/s): 1.664 s, a whole number of samples and of
+            // 57 kHz cycles. Carriers are multiples of 100 kHz and each tone is moved to the nearest frequency with a
+            // whole number of cycles in the loop, so it repeats without a seam.
+            const int blocks = 32;
+            int blockSamples = (int)Math.Round(rateHz * 1976 / 1187.5 / blocks);
+            double loopSeconds = blocks * blockSamples / rateHz;
+            var air = new FmBandSynthesizer(rateHz, plan.Select(s => new FmBandSynthesizer.Station(
+                (s.MHz - engine.Options.CenterFrequencyMHz) * 1e6, s.Amplitude, Math.Round(s.ToneHz * loopSeconds) / loopSeconds,
+                RdsChips: s.Call == null ? null : RadioSignal.Dsp.RdsEncoder.Chips(
+                    RadioSignal.Dsp.RdsEncoder.StationBits(ProgramIdOf(s.Call), s.Type, s.Name, s.Text)),
+                RightToneHz: s.RightHz is double right ? Math.Round(right * loopSeconds) / loopSeconds : null)));
+            var loop = new byte[blocks][];
+            for (int b = 0; b < blocks && !token.IsCancellationRequested; b++)
+            {
+                loop[b] = new byte[blockSamples * 2];
+                air.Fill(loop[b]);
+            }
+            if (token.IsCancellationRequested)
+                return;
+            Status = "";
+            Changed?.Invoke();
+
+            double blockSeconds = blockSamples / rateHz;
+            var clock = Stopwatch.StartNew();
+            long played = 0;
+            while (!token.IsCancellationRequested)
+            {
+                double due = played * blockSeconds;
+                double ahead = due - clock.Elapsed.TotalSeconds;
+                if (ahead > 0.001)
+                    Thread.Sleep(TimeSpan.FromSeconds(ahead));
+                else if (ahead < -0.5)
+                {
+                    // Fell far behind (a debugger pause, a busy machine): start the clock again rather than race
+                    clock.Restart();
+                    played = 0;
+                }
+
+                long started = Stopwatch.GetTimestamp();
+                engine.ProcessBlock(loop[played % blocks]);
+                double load = Stopwatch.GetElapsedTime(started).TotalSeconds / blockSeconds;
+                Volatile.Write(ref _simulatedLoad, _simulatedLoad == 0 ? load : _simulatedLoad + (load - _simulatedLoad) * 0.1);
+                played++;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ListeningPost] Simulated air stopped: {ex}");
+            Status = $"Stopped: {ex.Message}";
+        }
+        finally
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>The RBDS programme identification that carries four call letters starting with K or W.</summary>
+    private static ushort ProgramIdOf(string call) =>
+        (ushort)((call[0] == 'W' ? 0x54A8 : 0x1000) + (call[1] - 'A') * 676 + (call[2] - 'A') * 26 + (call[3] - 'A'));
+
+    // ---- Frame packing (engine thread) ----
+
+    private void ResetFrame()
+    {
+        _frame.SetLength(0);
+        _frameStations = 0;
+    }
+
+    private void PackSpectrum(ListeningPostEngine engine)
+    {
+        var db = engine.SpectrumDb;
+        if (_spectrumBytes.Length != SpectrumPoints)
+            _spectrumBytes = new byte[SpectrumPoints];
+        int group = Math.Max(1, db.Length / SpectrumPoints);
+        for (int p = 0; p < SpectrumPoints; p++)
+        {
+            float peak = float.NegativeInfinity;
+            for (int k = p * group, end = Math.Min(db.Length, k + group); k < end; k++)
+                peak = MathF.Max(peak, db[k]);
+            _spectrumBytes[p] = (byte)Math.Clamp((peak + SpectrumByteOffsetDb) * SpectrumByteScale, 0f, 255f);
+        }
+    }
+
+    private void OnAudio(ListeningPostEngine.Station station, ReadOnlySpan<float> audio, ReadOnlySpan<float> right)
+    {
+        int khz = KHz(station);
+        Record(station, khz, audio, right);
+
+        // Waveform peaks for the page
+        Span<byte> entry = stackalloc byte[6 + 2 * PeakColumnsPerBlock];
+        BinaryPrimitives.WriteUInt32LittleEndian(entry, (uint)khz);
+        entry[4] = station.Active ? (byte)1 : (byte)0;
+        entry[5] = PeakColumnsPerBlock;
+        for (int c = 0; c < PeakColumnsPerBlock; c++)
+        {
+            int from = audio.Length * c / PeakColumnsPerBlock, to = audio.Length * (c + 1) / PeakColumnsPerBlock;
+            float min = 0f, max = 0f;
+            for (int i = from; i < to; i++)
+            {
+                min = MathF.Min(min, MathF.Min(audio[i], right[i]));
+                max = MathF.Max(max, MathF.Max(audio[i], right[i]));
+            }
+            entry[6 + 2 * c] = unchecked((byte)(sbyte)Math.Clamp(min * 127f, -127f, 127f));
+            entry[7 + 2 * c] = unchecked((byte)(sbyte)Math.Clamp(max * 127f, -127f, 127f));
+        }
+        _frame.Write(entry);
+        _frameStations++;
+
+        // PCM for the browsers listening to this station
+        byte[]? pcm = null;
+        foreach (var client in _audioClients.Keys)
+        {
+            if (!client.Wants(khz))
+                continue;
+            if (pcm == null)
+            {
+                pcm = new byte[4 + 4 * audio.Length];
+                BinaryPrimitives.WriteInt32LittleEndian(pcm, khz);
+                for (int i = 0; i < audio.Length; i++)
+                {
+                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(4 + 4 * i), (short)Math.Clamp(audio[i] * 32767f, -32767f, 32767f));
+                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(6 + 4 * i), (short)Math.Clamp(right[i] * 32767f, -32767f, 32767f));
+                }
+            }
+            client.Frames.Writer.TryWrite(pcm);
+        }
+    }
+
+    private void FinishFrame()
+    {
+        var handler = FrameReady;
+        if (handler != null && _spectrumBytes.Length == SpectrumPoints)
+        {
+            var payload = new byte[1 + 2 + SpectrumPoints + 2 + (int)_frame.Length];
+            payload[0] = 1;
+            BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(1), SpectrumPoints);
+            _spectrumBytes.CopyTo(payload, 3);
+            BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(3 + SpectrumPoints), (ushort)_frameStations);
+            _frame.GetBuffer().AsSpan(0, (int)_frame.Length).CopyTo(payload.AsSpan(5 + SpectrumPoints));
+            _sequence++;
+            handler(payload);
+        }
+        ResetFrame();
+    }
+
+    // ---- Recording to the Audio Library ----
+
+    private readonly ConcurrentDictionary<int, StationRecording> _recordings = new();
+    // Encoding and file writes run on one thread of their own, in the order queued, so the engine never waits on
+    // a disk. Enough room for about a minute of every station before anything would be refused.
+    private readonly Channel<Action> _recorderQueue = Channel.CreateBounded<Action>(new BoundedChannelOptions(100_000) { SingleReader = true });
+    private readonly Task _recorder;
+    private long _recorderOverflows;
+    private volatile bool _recordAll;
+
+    /// <summary>Where recordings go.</summary>
+    public string AudioLibraryDirectory => AudioLibrary.DefaultDirectory;
+
+    public int RecordingCount => _recordings.Count;
+
+    /// <summary>Blocks of audio lost because the recorder fell too far behind (a stalled disk). 0 in normal use.</summary>
+    public long RecorderOverflows => Interlocked.Read(ref _recorderOverflows);
+
+    public bool IsRecording(int frequencyKHz) => _recordings.ContainsKey(frequencyKHz);
+
+    /// <summary>Seconds recorded so far for a station, or null when it is not being recorded.</summary>
+    public double? RecordingSeconds(int frequencyKHz) => _recordings.TryGetValue(frequencyKHz, out var recording) ? recording.Seconds : null;
+
+    /// <summary>
+    /// Records every station: those found already and each new one as it is found. Turning it off stops every
+    /// recording.
+    /// </summary>
+    public bool RecordAll
+    {
+        get => _recordAll;
+        set
+        {
+            _recordAll = value;
+            if (value)
+            {
+                foreach (var station in Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>())
+                    StartRecording(KHz(station));
+            }
+            else
+            {
+                StopAllRecordings();
+            }
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>Starts recording a station to a new MP3 in the Audio Library. False when it is unknown or already recording.</summary>
+    public bool StartRecording(int frequencyKHz)
+    {
+        var station = Engine?.Stations.FirstOrDefault(s => KHz(s) == frequencyKHz);
+        if (station == null || !IsRunning || _recordings.ContainsKey(frequencyKHz))
+            return false;
+        try
+        {
+            var recording = new StationRecording(AudioLibraryDirectory, station.FrequencyMHz, SourceLabel, Snapshot(station));
+            if (!_recordings.TryAdd(frequencyKHz, recording))
+            {
+                recording.Finish();
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not start recording {station.FrequencyMHz:F1} MHz: {ex.Message}");
+            Status = $"Could not record: {ex.Message}";
+            return false;
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Ends a station's recording; the file is completed once the audio already queued is written.</summary>
+    public void StopRecording(int frequencyKHz)
+    {
+        if (_recordings.TryRemove(frequencyKHz, out var recording))
+            _recorderQueue.Writer.TryWrite(() => { recording.Finish(); Changed?.Invoke(); });
+        Changed?.Invoke();
+    }
+
+    private void StopAllRecordings()
+    {
+        foreach (int khz in _recordings.Keys)
+        {
+            if (_recordings.TryRemove(khz, out var recording))
+                _recorderQueue.Writer.TryWrite(() => { recording.Finish(); Changed?.Invoke(); });
+        }
+    }
+
+    /// <summary>Seconds recorded so far into the library file <paramref name="fileName"/>, or null when it is not being recorded now.</summary>
+    public double? ActiveRecordingSeconds(string fileName)
+    {
+        foreach (var recording in _recordings.Values)
+        {
+            if (string.Equals(Path.GetFileName(recording.AudioPath), fileName, StringComparison.OrdinalIgnoreCase))
+                return recording.Seconds;
+        }
+        return null;
+    }
+
+    /// <summary>Deletes a finished recording from the library. False for one still being recorded or not there.</summary>
+    public bool DeleteRecording(string fileName)
+    {
+        if (ActiveRecordingSeconds(fileName) != null)
+            return false;
+        bool deleted;
+        try
+        {
+            deleted = AudioLibrary.Delete(AudioLibraryDirectory, fileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not delete {fileName}: {ex.Message}");
+            return false;
+        }
+        Changed?.Invoke();
+        return deleted;
+    }
+
+    private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
+
+    private static StationSnapshot Snapshot(ListeningPostEngine.Station station) => new(
+        // What is kept uses the confirmed name and text: the name only once it is whole and holding still (a station
+        // scrolling text through it gives no usable name), the text only once it has repeated. The page shows the live ones.
+        station.Rds.StableName, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
+        station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb);
+
+    /// <summary>Engine thread: hands this block of a recorded station to the recorder thread.</summary>
+    private void Record(ListeningPostEngine.Station station, int khz, ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+    {
+        if (!_recordings.TryGetValue(khz, out var recording))
+            return;
+        var snapshot = Snapshot(station);
+        int count = left.Length;
+        // Off the air nothing is written: the recording holds the station's audio, not the gaps
+        float[]? l = null, r = null;
+        if (snapshot.OnAir && count > 0)
+        {
+            l = System.Buffers.ArrayPool<float>.Shared.Rent(count);
+            r = System.Buffers.ArrayPool<float>.Shared.Rent(count);
+            left.CopyTo(l);
+            right.CopyTo(r);
+        }
+        bool queued = _recorderQueue.Writer.TryWrite(() =>
+        {
+            recording.Observe(snapshot);
+            if (l != null)
+            {
+                recording.Write(l.AsSpan(0, count), r.AsSpan(0, count));
+                System.Buffers.ArrayPool<float>.Shared.Return(l);
+                System.Buffers.ArrayPool<float>.Shared.Return(r!);
+            }
+        });
+        if (!queued)
+            Interlocked.Increment(ref _recorderOverflows);
+    }
+
+    private void RunRecorder()
+    {
+        var reader = _recorderQueue.Reader;
+        while (reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
+        {
+            while (reader.TryRead(out var work))
+            {
+                try
+                {
+                    work();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[ListeningPost] Recorder: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _lease?.Dispose();
+        // Complete the recordings in progress before the process goes
+        StopAllRecordings();
+        _recorderQueue.Writer.TryComplete();
+        try { _recorder.Wait(TimeSpan.FromSeconds(5)); } catch { }
+    }
+}

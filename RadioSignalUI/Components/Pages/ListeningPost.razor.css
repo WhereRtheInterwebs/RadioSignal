@@ -1,0 +1,466 @@
+.lp-workbench {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 1rem);
+    overflow: hidden;
+    box-sizing: border-box;
+    padding-bottom: 0.5rem;
+    color: #e2e8f0;
+    font-size: 0.82rem;
+}
+
+/* Topbar (same as Capture Vault / Packet Analyzer / Oscilloscope) */
+.lp-topbar {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.65rem 1rem;
+    margin-bottom: 0.65rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.lp-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+}
+
+.lp-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.08rem;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.lp-brand-icon {
+    color: #38bdf8;
+    font-size: 1.1rem;
+    display: inline-flex;
+}
+
+.lp-band-name {
+    color: #64748b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lp-status {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: #cbd5e1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.lp-sep {
+    color: #475569;
+}
+
+.lp-note {
+    color: #94a3b8;
+}
+
+.lp-warn {
+    color: #fbbf24;
+}
+
+.lp-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #475569;
+}
+
+.lp-dot.on {
+    background: #22c55e;
+    box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+}
+
+.lp-controls {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+/* The band: spectrum over waterfall, resized by the splitter below it */
+.lp-band {
+    flex: 0 0 auto;
+    height: 220px;
+    min-height: 80px;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid #334155;
+    border-radius: 8px 8px 0 0;
+    overflow: hidden;
+    background: #0a101a;
+}
+
+.lp-spectrum {
+    flex: 0 0 45%;
+    width: 100%;
+    min-height: 0;
+    display: block;
+}
+
+.lp-waterfall {
+    flex: 1 1 0;
+    width: 100%;
+    min-height: 0;
+    display: block;
+    image-rendering: pixelated;
+}
+
+.lp-splitter {
+    flex: 0 0 7px;
+    cursor: row-resize;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-top: none;
+    border-radius: 0 0 8px 8px;
+    position: relative;
+    touch-action: none;
+}
+
+.lp-splitter::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 2px;
+    width: 36px;
+    height: 2px;
+    margin-left: -18px;
+    border-radius: 1px;
+    background: #64748b;
+}
+
+.lp-splitter:hover {
+    background: #26354a;
+}
+
+/* Station rows */
+.lp-rows {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    margin-top: 0.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.lp-empty {
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    color: #64748b;
+    text-align: center;
+    max-width: 30rem;
+}
+
+.lp-empty i {
+    font-size: 1.8rem;
+    color: #334155;
+}
+
+.lp-row {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: 34px 62px 92px 78px 132px minmax(0, 1fr);
+    align-items: center;
+    gap: 0.6rem;
+    height: 48px;
+    padding: 0 0.6rem 0 0.4rem;
+    background: #111a27;
+    border: 1px solid #1e293b;
+    border-left: 3px solid #38bdf8;
+    border-radius: 6px;
+}
+
+.lp-row.off {
+    border-left-color: #475569;
+}
+
+.lp-row.listening {
+    border-left-color: #fbbf24;
+    background: #17202e;
+}
+
+.lp-listen {
+    width: 30px;
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0b1220;
+    color: #94a3b8;
+    font-size: 1rem;
+    padding: 0;
+}
+
+.lp-listen:hover {
+    border-color: #38bdf8;
+    color: #e2e8f0;
+}
+
+.lp-row.listening .lp-listen {
+    background: #fbbf24;
+    border-color: #fbbf24;
+    color: #1c1917;
+}
+
+.lp-freq {
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: #f8fafc;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.lp-freq small {
+    margin-left: 0.25rem;
+    font-size: 0.66rem;
+    font-weight: 500;
+    color: #64748b;
+}
+
+.lp-row.off .lp-freq {
+    color: #94a3b8;
+}
+
+.lp-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    line-height: 1.15;
+    font-size: 0.72rem;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.lp-mode {
+    color: #7dd3fc;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+}
+
+.lp-wave {
+    width: 100%;
+    height: 38px;
+    display: block;
+    background: #0a101a;
+    border-radius: 4px;
+}
+
+/* What the station says about itself over RDS */
+.lp-ident {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    line-height: 1.15;
+}
+
+.lp-name {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: #a7f3d0;
+    white-space: pre;
+    overflow: hidden;
+    min-height: 1.05rem;
+}
+
+.lp-call {
+    font-size: 0.7rem;
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lp-row.off .lp-name {
+    color: #64748b;
+}
+
+/* The waveform, with the station's radio text over its top left corner like a clip name */
+.lp-track {
+    position: relative;
+    min-width: 0;
+}
+
+.lp-text {
+    position: absolute;
+    left: 6px;
+    top: 2px;
+    max-width: calc(100% - 12px);
+    padding: 0 5px;
+    border-radius: 3px;
+    background: rgba(10, 16, 26, 0.78);
+    color: #e2e8f0;
+    font-size: 0.7rem;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+
+/* Lit while the station's stereo pilot is locked and stereo is being decoded */
+.lp-stereo {
+    margin-left: 3px;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: rgba(248, 113, 113, 0.16);
+    color: #fca5a5;
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    vertical-align: 1px;
+}
+
+/* Recording */
+.lp-record {
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0b1220;
+    color: #7f1d1d;
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    padding: 0 4px;
+}
+
+.lp-record:hover:not(:disabled) {
+    border-color: #f87171;
+    color: #f87171;
+}
+
+.lp-record:disabled {
+    opacity: 0.4;
+}
+
+.lp-record.on {
+    border-color: #ef4444;
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
+}
+
+.lp-record.on i {
+    color: #ef4444;
+    animation: lp-recording 1.6s ease-in-out infinite;
+}
+
+@keyframes lp-recording {
+    50% { opacity: 0.35; }
+}
+
+.lp-record-all {
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.lp-record-all:hover {
+    border-color: #f87171;
+}
+
+.lp-record-all.on {
+    border-color: #ef4444;
+    background: rgba(239, 68, 68, 0.16);
+    color: #fecaca;
+}
+
+.lp-record-all.on i {
+    color: #ef4444;
+}
+
+.lp-record-count {
+    min-width: 1.2rem;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lp-record.on i {
+        animation: none;
+    }
+}
+
+/* Below the topbar: the band and station rows, with the Audio Library beside them */
+.lp-body {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    gap: 0.5rem;
+}
+
+.lp-main {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* The collapsed Audio Library: a rail along the right edge */
+.lp-library-rail {
+    flex: 0 0 30px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.5rem 0;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    background: #111a27;
+    color: #94a3b8;
+    font-size: 0.78rem;
+}
+
+.lp-library-rail:hover {
+    border-color: #38bdf8;
+    color: #e2e8f0;
+}
+
+.lp-library-rail-label {
+    writing-mode: vertical-rl;
+    white-space: nowrap;
+    letter-spacing: 0.03em;
+}
+
+.lp-library-rail-label i {
+    color: #38bdf8;
+    margin-bottom: 0.3rem;
+}

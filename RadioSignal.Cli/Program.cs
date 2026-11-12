@@ -11,6 +11,13 @@ namespace RadioSignal
     {
         public static async Task Main(string[] args)
         {
+            // Pure DSP: runs before the pipeline is created, so it never touches the radio
+            if (args.Contains("--benchmark-channel-bank"))
+            {
+                ChannelBankBenchmark.Run();
+                return;
+            }
+
             using var pipeline = new RadioPipeline(315);
 
             if (args.Contains("--benchmark"))
@@ -39,7 +46,7 @@ namespace RadioSignal
             }
 
             // No default action: nothing is transmitted unless explicitly requested.
-            Console.WriteLine("Usage: RadioSignal [--benchmark | --self-test]");
+            Console.WriteLine("Usage: RadioSignal [--benchmark | --benchmark-channel-bank | --self-test]");
         }
 
         private static async Task RunSelfTestAsync(RadioPipeline pipeline)

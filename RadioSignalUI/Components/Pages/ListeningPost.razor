@@ -1,0 +1,341 @@
+@page "/listening-post"
+@using System.Threading.Channels
+@using RadioSignal
+@using RadioSignal.ListeningPost
+@using RadioSignalUI.Components.Audio
+@inject ListeningPostService Post
+@inject RadioPipeline radio
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageFavicon Href="favicons/soundwave.svg" />
+<PageTitle>Listening Post — RadioSignal</PageTitle>
+
+<div class="lp-workbench" @ref="_root">
+    <!-- Topbar: brand | status | controls -->
+    <header class="lp-topbar">
+        <div class="lp-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i>
+                <span>Tools</span>
+            </a>
+            <span class="lp-brand-icon"><i class="bi bi-soundwave"></i></span>
+            <h4>Listening Post</h4>
+            <span class="lp-band-name">FM broadcast · 88–108 MHz</span>
+        </div>
+
+        <div class="lp-status">
+            @if (Post.IsRunning)
+            {
+                <span class="lp-dot on"></span>
+                <span>@Post.SourceLabel</span>
+                <span class="lp-sep">·</span>
+                <span>@Stations.Count station@(Stations.Count == 1 ? "" : "s")</span>
+                <span class="lp-sep">·</span>
+                <span class="@(Post.Load > 0.85 ? "lp-warn" : "")" title="Processing time as a share of real time. Above 100% samples are lost.">load @((Post.Load * 100).ToString("F0"))%</span>
+                @if (Post.DroppedTransfers > 0)
+                {
+                    <span class="lp-sep">·</span>
+                    <span class="lp-warn" title="USB transfers lost because processing fell behind">@Post.DroppedTransfers dropped</span>
+                }
+            }
+            else
+            {
+                <span class="lp-dot"></span>
+                <span>Stopped</span>
+            }
+            @if (!string.IsNullOrEmpty(Post.Status))
+            {
+                <span class="lp-sep">·</span>
+                <span class="lp-note">@Post.Status</span>
+            }
+        </div>
+
+        <div class="lp-controls">
+            @if (Post.IsRunning)
+            {
+                <button type="button" class="lp-record-all @(Post.RecordAll ? "on" : "")" aria-pressed="@(Post.RecordAll ? "true" : "false")"
+                        title="Record every station to MP3, including stations found later. Recordings go to @Post.AudioLibraryDirectory" @onclick="ToggleRecordAll">
+                    <i class="bi bi-record-circle"></i> Record all
+                    @if (Post.RecordingCount > 0)
+                    {
+                        <span class="lp-record-count">@Post.RecordingCount</span>
+                    }
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" style="height: 26px;" @onclick="Stop">
+                    <i class="bi bi-stop-fill"></i> Stop
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-sm btn-info py-0 px-2" style="height: 26px;" disabled="@(!radio.IsHardwareConnected || radio.IsProbeConnected || _starting)"
+                        title="@(radio.IsProbeConnected ? "A remote probe sends one channel, not the whole band" : radio.IsHardwareConnected ? "Tune the radio to the FM band and listen to all of it" : "No radio connected")"
+                        @onclick="() => Start(simulate: false)">
+                    <i class="bi bi-broadcast"></i> Listen on @(radio.RadioName ?? "radio")
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" disabled="@_starting"
+                        title="Ten synthetic stations, each holding one note. Uses no radio." @onclick="() => Start(simulate: true)">
+                    <i class="bi bi-cpu"></i> Simulated air
+                </button>
+            }
+        </div>
+    </header>
+
+    <div class="lp-body">
+    <div class="lp-main">
+    <!-- The whole band: spectrum over waterfall -->
+    <section class="lp-band">
+        <canvas class="lp-spectrum"></canvas>
+        <canvas class="lp-waterfall"></canvas>
+    </section>
+
+    <div class="lp-splitter" title="Drag to resize the band display"></div>
+
+    <!-- One row per station found, in frequency order -->
+    <section class="lp-rows">
+        @if (Stations.Count == 0)
+        {
+            <div class="lp-empty">
+                @if (Post.IsRunning)
+                {
+                    <i class="bi bi-search"></i>
+                    <span>Looking for stations…</span>
+                }
+                else
+                {
+                    <i class="bi bi-soundwave"></i>
+                    <span>Start listening and every station in the band appears here on its own, in frequency order.</span>
+                }
+            </div>
+        }
+        @foreach (var station in Stations)
+        {
+            int khz = KHz(station);
+            bool listening = _listening.Contains(khz);
+            bool onAir = Post.IsRunning && station.Active;
+            double? recordedSeconds = Post.RecordingSeconds(khz);
+            <div class="lp-row @(onAir ? "" : "off") @(listening ? "listening" : "")" @key="khz">
+                <button type="button" class="lp-listen" aria-pressed="@(listening ? "true" : "false")"
+                        title="@(listening ? "Mute" : "Listen")" @onclick="() => ToggleListen(khz)">
+                    <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
+                </button>
+                <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
+                        disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
+                    <i class="bi bi-record-fill"></i>
+                    @if (recordedSeconds is double seconds)
+                    {
+                        <span>@Elapsed(seconds)</span>
+                    }
+                </button>
+                <div class="lp-freq">@station.FrequencyMHz.ToString("F1")<small>MHz</small></div>
+                <div class="lp-meta">
+                    <span class="lp-mode">FM @if (onAir && station.Stereo) { <span class="lp-stereo" title="The station broadcasts in stereo and is strong enough for it to be decoded">STEREO</span> }</span>
+                    <span class="lp-snr" title="Signal above the band's noise floor">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
+                </div>
+                <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">
+                    <span class="lp-name">@station.Rds.ProgramService</span>
+                    <span class="lp-call">@Ident(station)</span>
+                </div>
+                <div class="lp-track">
+                    <canvas class="lp-wave" data-khz="@khz"></canvas>
+                    @if (station.Rds.RadioText.Length > 0)
+                    {
+                        <span class="lp-text" title="Radio text, as the station sends it over RDS">@station.Rds.RadioText</span>
+                    }
+                </div>
+            </div>
+        }
+    </section>
+    </div>
+
+    <!-- The Audio Library: a side pane, or a rail along the edge while collapsed -->
+    @if (_libraryOpen)
+    {
+        <AudioLibraryPane OnCollapse="() => SetLibraryOpen(false)" />
+    }
+    else
+    {
+        <button type="button" class="lp-library-rail" title="Open the Audio Library" @onclick="() => SetLibraryOpen(true)">
+            <i class="bi bi-chevron-left"></i>
+            <span class="lp-library-rail-label"><i class="bi bi-collection-play"></i> Audio Library</span>
+            @if (Post.RecordingCount > 0)
+            {
+                <span class="lp-record-count" title="Recordings running">@Post.RecordingCount</span>
+            }
+        </button>
+    }
+    </div>
+</div>
+
+@code {
+    private bool _libraryOpen;
+
+    private async Task SetLibraryOpen(bool open)
+    {
+        _libraryOpen = open;
+        if (_jsReady)
+        {
+            try { await JS.InvokeVoidAsync("listeningPost.setPref", "libraryOpen", open ? "1" : "0"); } catch (JSException) { }
+        }
+    }
+
+    private ElementReference _root;
+    private readonly HashSet<int> _listening = new();
+    private readonly Channel<byte[]> _frames = Channel.CreateBounded<byte[]>(
+        new BoundedChannelOptions(4) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _pump;
+    private PeriodicTimer? _refresh;
+    private bool _starting;
+    private bool _jsReady;
+
+    private IReadOnlyList<ListeningPostEngine.Station> Stations =>
+        Post.Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>();
+
+    private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
+
+    /// <summary>Call letters and programme type, whichever the station has sent so far.</summary>
+    private static string Ident(ListeningPostEngine.Station station)
+    {
+        string? call = station.Rds.CallSign;
+        string type = station.Rds.ProgramTypeName;
+        return call != null && type.Length > 0 ? $"{call} · {type}" : call ?? type;
+    }
+
+    protected override void OnInitialized()
+    {
+        Post.AddViewer();
+        Post.Changed += OnChanged;
+        Post.FrameReady += OnFrame;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        var options = Post.Engine?.Options ?? new ListeningPostOptions();
+        try
+        {
+            await JS.InvokeVoidAsync("listeningPost.init", _root, options.CenterFrequencyMHz, options.SampleRateMHz);
+            _jsReady = true;
+            // The pane stays as this browser last left it
+            if (await JS.InvokeAsync<string?>("listeningPost.getPref", "libraryOpen") == "1")
+            {
+                _libraryOpen = true;
+                StateHasChanged();
+            }
+        }
+        catch (JSException) { }
+        _pump = PumpFramesAsync();
+        _ = RefreshLoopAsync();
+    }
+
+    /// <summary>Engine thread: queue the frame for this page (the oldest is dropped when the browser is slow).</summary>
+    private void OnFrame(byte[] frame) => _frames.Writer.TryWrite(frame);
+
+    private async Task PumpFramesAsync()
+    {
+        try
+        {
+            await foreach (var frame in _frames.Reader.ReadAllAsync(_cts.Token))
+            {
+                if (_jsReady)
+                    await JS.InvokeVoidAsync("listeningPost.frame", _cts.Token, frame);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or JSDisconnectedException or JSException)
+        {
+            // The page is going away
+        }
+    }
+
+    /// <summary>Signal levels, load and on-air state change continuously: redraw the rows once a second.</summary>
+    private async Task RefreshLoopAsync()
+    {
+        _refresh = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await _refresh.WaitForNextTickAsync(_cts.Token))
+            {
+                if (Post.IsRunning)
+                    await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task Start(bool simulate)
+    {
+        _starting = true;
+        try
+        {
+            await ClearListening();
+            await Post.StartAsync(simulate);
+        }
+        finally
+        {
+            _starting = false;
+        }
+    }
+
+    private async Task Stop()
+    {
+        await ClearListening();
+        await Post.StopAsync();
+    }
+
+    private async Task ClearListening()
+    {
+        _listening.Clear();
+        if (_jsReady)
+        {
+            try { await JS.InvokeVoidAsync("listeningPost.stopAudio"); } catch (JSException) { }
+        }
+    }
+
+    private void ToggleRecord(int khz)
+    {
+        if (Post.IsRecording(khz))
+            Post.StopRecording(khz);
+        else
+            Post.StartRecording(khz);
+    }
+
+    private void ToggleRecordAll() => Post.RecordAll = !Post.RecordAll;
+
+    private static string Elapsed(double seconds)
+    {
+        int total = (int)seconds;
+        return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
+    }
+
+    private async Task ToggleListen(int khz)
+    {
+        bool on = _listening.Add(khz);
+        if (!on)
+            _listening.Remove(khz);
+        if (_jsReady)
+            await JS.InvokeVoidAsync("listeningPost.setListen", khz, on);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Post.Changed -= OnChanged;
+        Post.FrameReady -= OnFrame;
+        _cts.Cancel();
+        _refresh?.Dispose();
+        _frames.Writer.TryComplete();
+        Post.RemoveViewer();
+        try
+        {
+            await JS.InvokeVoidAsync("listeningPost.dispose");
+        }
+        catch
+        {
+            // Ignore during disposal
+        }
+        _cts.Dispose();
+    }
+}

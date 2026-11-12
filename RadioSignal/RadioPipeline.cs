@@ -876,6 +876,97 @@ namespace RadioSignal
         }
 
         /// <summary>
+        /// Takes the radio for a consumer that reads the raw wideband stream itself (Listening Post): tunes it to
+        /// <paramref name="centerFrequencyMHz"/> at <paramref name="sampleRateMHz"/> with the current gains and starts
+        /// receiving. Waits for whatever holds the radio now (a live stream, a sweep, a transmission) to finish.
+        /// Returns null when there is no radio that can deliver a raw stream (none connected, or a remote probe, which
+        /// sends one filtered channel). Dispose the lease to stop: the amplifier goes off, the radio returns to this
+        /// pipeline's own tuning and the next consumer gets it.
+        /// </summary>
+        public async Task<RawRxLease?> OpenRawRxAsync(double centerFrequencyMHz, double sampleRateMHz, double filterBandwidthMHz,
+            bool enableAmp = false, CancellationToken cancellationToken = default)
+        {
+            await TxRxLock.WaitAsync(cancellationToken);
+            RawRxLease? lease = null;
+            try
+            {
+                var hw = device;
+                if (hw == null || hw is IChannelizingRadio)
+                    return null;
+                try
+                {
+                    await WaitFinishStreaming();
+                    hw.SampleFrequencyMHz = sampleRateMHz;
+                    hw.FilterBandwidthMHz = filterBandwidthMHz; // after the sample rate, which may reset it
+                    hw.CarrierFrequencyMHz = centerFrequencyMHz;
+                    hw.LNAGainDb = _LNAGainDb;
+                    hw.VGAGainDb = _VGAGainDb;
+                    // StartRx sets the amplifier to exactly enableAmp as the stream starts
+                    var stream = hw.StartRx(enableAmp);
+                    _AMPEnable = enableAmp;
+                    lease = new RawRxLease(this, stream);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Raw RX setup failed: {ex.Message}");
+                    DisconnectHardware($"Streaming setup failed: {ex.Message}");
+                }
+                return lease;
+            }
+            finally
+            {
+                if (lease == null)
+                    EndRawRx();
+            }
+        }
+
+        /// <summary>Amplifier off, the radio back on this pipeline's tuning, and the radio released.</summary>
+        private void EndRawRx()
+        {
+            var hw = device;
+            if (hw != null)
+            {
+                try { hw.AMPEnable = false; } catch { }
+                try
+                {
+                    hw.SampleFrequencyMHz = _sampleRateMHz;
+                    hw.FilterBandwidthMHz = _filterBandwidthMHz;
+                    hw.CarrierFrequencyMHz = _centerFrequencyMHz;
+                }
+                catch { }
+            }
+            _AMPEnable = false;
+            TxRxLock.Release();
+        }
+
+        /// <summary>
+        /// The radio, held for one raw-stream consumer (see <see cref="OpenRawRxAsync"/>). Nothing else can receive or
+        /// transmit until it is disposed.
+        /// </summary>
+        public sealed class RawRxLease : IDisposable
+        {
+            private readonly RadioPipeline _owner;
+            private int _disposed;
+
+            internal RawRxLease(RadioPipeline owner, IRadioRxStream stream)
+            {
+                _owner = owner;
+                Stream = stream;
+            }
+
+            /// <summary>The running stream of interleaved signed 8-bit I/Q.</summary>
+            public IRadioRxStream Stream { get; }
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                    return;
+                try { Stream.Dispose(); } catch { }
+                _owner.EndRawRx();
+            }
+        }
+
+        /// <summary>
         /// Waits for the next frame from the reader. A frame, or the reader's error (a stall past
         /// <paramref name="stallTimeoutMs"/> counts as one), or cancellation, or (all null) the reader finishing.
         /// </summary>
