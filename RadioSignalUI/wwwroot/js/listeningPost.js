@@ -14,6 +14,7 @@ window.listeningPost = (function () {
     let listening = new Set();      // kHz the user listens to
     let stations = [];              // last frame's stations: { khz, active }
     let floor = null;               // smoothed noise floor, in spectrum byte units
+    let lastPoints = null;          // last frame's spectrum, to redraw on a resize
     let resizeObserver = null;
     let cleanup = [];
     let audio = null, audioStarting = null;
@@ -33,29 +34,55 @@ window.listeningPost = (function () {
         return lut;
     })();
 
-    function sizeCanvas(canvas, fixedWidth) {
+    // Resizing a canvas wipes it, so what was drawn is copied aside first and put back afterwards, placed by
+    // `keep`: 'top' keeps the newest rows at the top (waterfall), 'right' keeps the newest columns at the right
+    // and stretches the height (waveforms). The ResizeObserver runs before paint, so no blank frame shows.
+    let scratch = null;
+
+    function sizeCanvas(canvas, fixedWidth, keep) {
         const dpr = window.devicePixelRatio || 1;
         const w = fixedWidth || Math.max(1, Math.round(canvas.clientWidth * dpr));
         const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
-        if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
+        const oldW = canvas.width, oldH = canvas.height;
+        if (oldW === w && oldH === h) return false;
+
+        const copy = keep && oldW > 1 && oldH > 1;
+        if (copy) {
+            scratch = scratch || document.createElement('canvas');
+            scratch.width = oldW;
+            scratch.height = oldH;
+            const s = scratch.getContext('2d');
+            s.clearRect(0, 0, oldW, oldH);
+            s.drawImage(canvas, 0, 0);
         }
+        canvas.width = w;
+        canvas.height = h;
+        if (copy) {
+            const ctx = canvas.getContext('2d');
+            if (keep === 'top') {
+                ctx.drawImage(scratch, 0, 0, oldW, oldH, 0, 0, w, oldH);
+            } else if (keep === 'right') {
+                const cw = Math.min(oldW, w);
+                ctx.drawImage(scratch, oldW - cw, 0, cw, oldH, w - cw, 0, cw, h);
+            }
+        }
+        return true;
     }
 
     function sizeAll() {
         if (!root) return;
-        sizeCanvas(spectrum);
+        // The spectrum is redrawn whole each frame: redraw the last one straight away at the new size
+        if (sizeCanvas(spectrum) && lastPoints) drawSpectrum(lastPoints);
         // One waterfall pixel per spectrum point across; CSS stretches it to the band's width
-        sizeCanvas(waterfall, 1024);
-        for (const canvas of waves.values()) sizeCanvas(canvas);
+        sizeCanvas(waterfall, 1024, 'top');
+        for (const canvas of waves.values()) sizeCanvas(canvas, 0, 'right');
     }
 
     function findWaves() {
         waves = new Map();
         for (const canvas of root.querySelectorAll('canvas[data-khz]')) {
             waves.set(parseInt(canvas.dataset.khz, 10), canvas);
-            sizeCanvas(canvas);
+            sizeCanvas(canvas, 0, 'right');
             if (resizeObserver) resizeObserver.observe(canvas);
         }
     }
@@ -69,6 +96,7 @@ window.listeningPost = (function () {
         spectrum = root.querySelector('.lp-spectrum');
         waterfall = root.querySelector('.lp-waterfall');
         floor = null;
+        lastPoints = null;
         stations = [];
 
         const saved = parseInt(localStorage.getItem(BAND_HEIGHT_KEY) || '', 10);
@@ -206,7 +234,11 @@ window.listeningPost = (function () {
         const dpr = window.devicePixelRatio || 1;
         const colWidth = Math.max(1, Math.round(dpr));
         const shift = columns * colWidth;
+        // Scroll left by replacing the pixels, not painting over them: drawn with the default source-over, every
+        // column would pile up the shapes of all the columns that passed through it into a solid bar
+        ctx.globalCompositeOperation = 'copy';
         ctx.drawImage(canvas, shift, 0, w - shift, h, 0, 0, w - shift, h);
+        ctx.globalCompositeOperation = 'source-over';
         ctx.clearRect(w - shift, 0, shift, h);
         const mid = h / 2;
         ctx.fillStyle = !active ? '#334155' : listening.has(khz) ? '#fbbf24' : '#38bdf8';
@@ -242,6 +274,7 @@ window.listeningPost = (function () {
         if (missing) findWaves(); // a row was added since the last frame
 
         noiseFloor(points);
+        lastPoints = Uint8Array.from(points);
         drawSpectrum(points);
         drawWaterfall(points);
         for (const [khz, active, offset, columns] of pending) {
