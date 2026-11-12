@@ -186,6 +186,9 @@ namespace RadioSignal.ListeningPost
         /// <summary>Raised once per block for every station, in frequency order.</summary>
         public event AudioHandler? AudioReady;
 
+        /// <summary>Raised at the end of every block, after the spectrum and every station's audio.</summary>
+        public event Action? BlockProcessed;
+
         /// <summary>
         /// Reads <paramref name="stream"/> in blocks of <paramref name="blockSamples"/> and processes them until
         /// <paramref name="cancellationToken"/> is cancelled or the stream ends (which throws, as
@@ -264,15 +267,17 @@ namespace RadioSignal.ListeningPost
 
             // Stations share nothing, so they demodulate in parallel; the handlers then run here, in order
             var stations = _stations;
-            if (stations.Length == 0)
-                return;
-            Parallel.For(0, stations.Length, i => stations[i].Demodulate());
-            var handler = AudioReady;
-            if (handler != null)
+            if (stations.Length > 0)
             {
-                foreach (var station in stations)
-                    handler(station, station.Audio.AsSpan(0, station.AudioCount));
+                Parallel.For(0, stations.Length, i => stations[i].Demodulate());
+                var handler = AudioReady;
+                if (handler != null)
+                {
+                    foreach (var station in stations)
+                        handler(station, station.Audio.AsSpan(0, station.AudioCount));
+                }
             }
+            BlockProcessed?.Invoke();
         }
 
         private void AddStation(int rasterIndex)
