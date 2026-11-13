@@ -123,7 +123,7 @@
 }
 
 .tc-gain-input-box {
-    width: 95px;
+    width: 68px; /* two digits, the spinner arrows and the unit */
 }
 
 .tc-input-box {

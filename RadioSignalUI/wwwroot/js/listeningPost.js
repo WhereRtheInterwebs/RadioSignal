@@ -114,6 +114,10 @@ window.listeningPost = (function () {
             const was = old.get(khz);
             meters.set(khz, { el: el, left: was ? was.left : METER_FLOOR_DB, right: was ? was.right : METER_FLOOR_DB });
         }
+        const masterEl = root.querySelector('.lp-meter[data-master]');
+        if (masterEl) {
+            masterMeter = { el: masterEl, left: masterMeter ? masterMeter.left : METER_FLOOR_DB, right: masterMeter ? masterMeter.right : METER_FLOOR_DB };
+        }
     }
 
     function init(rootElement, centerFrequencyMHz, sampleRateMHz, page) {
@@ -159,6 +163,21 @@ window.listeningPost = (function () {
         };
         splitter.addEventListener('pointerdown', onDown);
         cleanup.push(() => splitter.removeEventListener('pointerdown', onDown));
+
+        // The mute buttons flashing under the master mute all flash in step: a button that starts flashing later
+        // (a station unmuted while the master is muted) is lined up with the document timeline, as the others are
+        let syncQueued = false;
+        const syncFlashes = () => {
+            syncQueued = false;
+            for (const a of root.getAnimations({ subtree: true })) {
+                if (a.animationName && a.animationName.indexOf('lp-master-flash') === 0 && a.startTime !== 0) a.startTime = 0;
+            }
+        };
+        const flashObserver = new MutationObserver(() => {
+            if (!syncQueued) { syncQueued = true; requestAnimationFrame(syncFlashes); }
+        });
+        flashObserver.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'aria-pressed'] });
+        cleanup.push(() => flashObserver.disconnect());
 
         // Browsers only start audio from a user gesture, and Blazor's click handler runs after a round trip to
         // the server: start (or resume) the audio right in the press on a listen button
@@ -498,9 +517,36 @@ window.listeningPost = (function () {
 
     function toDb(peak) { return peak > 0 ? Math.max(METER_FLOOR_DB, 20 * Math.log10(peak)) : METER_FLOOR_DB; }
 
+    // A station's meter follows its volume slider, and the master meter follows the master slider and mute on top:
+    // each shows the level that reaches the speakers (the station's own, or the mix of the stations listened to)
+    const MIX_GAIN = 0.8;           // the mixer's fixed gain (listeningPostWorklet.js)
+
+    function stationGain(khz) {
+        const v = volumes.has(khz) ? volumes.get(khz) : 100;
+        return (v / 100) * (v / 100);
+    }
+
+    function masterGain() {
+        return masterMuted ? 0 : (masterVolume / 100) * (masterVolume / 100);
+    }
+
+    let masterMeter = null;         // { el, left, right }: the meter in the top bar
+
+    /** Feeds the master meter the summed peaks of the stations listened to, this tick. */
+    function updateMasterMeter(sumLeft, sumRight, dt) {
+        const m = masterMeter;
+        if (!m) return;
+        const g = MIX_GAIN * masterGain();
+        const fall = METER_FALL_DB_PER_S * dt;
+        m.left = Math.max(toDb(Math.min(1, sumLeft * g)), m.left - fall);
+        m.right = Math.max(toDb(Math.min(1, sumRight * g)), m.right - fall);
+        setMeter(m);
+    }
+
+    /** Returns the station's peaks after its volume (for the master meter), or null with no meter. */
     function updateMeter(khz, q, n, dt) {
         const m = meters.get(khz);
-        if (!m) return;
+        if (!m) return null;
         let left = 0, right = 0;
         for (let c = 0; c < n; c++) {
             const i = q.head + c;
@@ -509,10 +555,14 @@ window.listeningPost = (function () {
             right = Math.max(right, -q.rmin[i], q.rmax[i]);
         }
         if (mono.has(khz)) left = right = Math.max(left, right);
+        const g = stationGain(khz);
+        left *= g;
+        right *= g;
         const fall = METER_FALL_DB_PER_S * dt;
         m.left = Math.max(toDb(left), m.left - fall);
         m.right = Math.max(toDb(right), m.right - fall);
         setMeter(m);
+        return { left: left, right: right };
     }
 
     // Each bar shows the share of its scale lit: --lp-l and --lp-r from 0 to 1
@@ -524,7 +574,7 @@ window.listeningPost = (function () {
 
     /** Lets the meters fall back to nothing once frames stop (the radio stopped). */
     function fallMeters(dt) {
-        for (const m of meters.values()) {
+        for (const m of masterMeter ? [...meters.values(), masterMeter] : meters.values()) {
             if (m.left <= METER_FLOOR_DB && m.right <= METER_FLOOR_DB) continue;
             m.left = Math.max(METER_FLOOR_DB, m.left - METER_FALL_DB_PER_S * dt);
             m.right = Math.max(METER_FLOOR_DB, m.right - METER_FALL_DB_PER_S * dt);
@@ -668,13 +718,19 @@ window.listeningPost = (function () {
         const n = Math.floor(played) - drawn;
         if (n > 0) {
             drawn += n;
+            let mixLeft = 0, mixRight = 0;
             for (const [khz, q] of queues) {
                 const canvas = waves.get(khz);
                 if (canvas) drawWave(canvas, khz, q, n);
-                updateMeter(khz, q, n, n / COLUMNS_PER_SECOND);
+                const level = updateMeter(khz, q, n, n / COLUMNS_PER_SECOND);
+                if (level && listening.has(khz)) {
+                    mixLeft += level.left;
+                    mixRight += level.right;
+                }
                 q.head += n;
                 if (q.head >= q.lmin.length || q.head > 256) trimQueue(q);
             }
+            updateMasterMeter(mixLeft, mixRight, n / COLUMNS_PER_SECOND);
         }
 
         if (played < received || pendingFrames.length) {
@@ -697,7 +753,7 @@ window.listeningPost = (function () {
             last = now;
             fallMeters(dt);
             let moving = false;
-            for (const m of meters.values()) if (m.left > METER_FLOOR_DB || m.right > METER_FLOOR_DB) moving = true;
+            for (const m of masterMeter ? [...meters.values(), masterMeter] : meters.values()) if (m.left > METER_FLOOR_DB || m.right > METER_FLOOR_DB) moving = true;
             if (moving) fallId = requestAnimationFrame(step);
         };
         fallId = requestAnimationFrame(step);
@@ -717,6 +773,9 @@ window.listeningPost = (function () {
             const mixer = new AudioWorkletNode(context, 'listening-post-mixer', { numberOfInputs: 0, outputChannelCount: [2] });
             mixer.connect(context.destination);
             mixer.port.postMessage({ mono: Array.from(mono) });
+            sendVolumes(mixer);
+            sendMaster(mixer);
+            mixer.port.postMessage({ muted: masterMuted });
             if (outputId) await applyOutput(context, outputId);
 
             const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
@@ -771,6 +830,49 @@ window.listeningPost = (function () {
     function setMonoList(khzList) {
         mono = new Set(khzList || []);
         if (audio) audio.mixer.port.postMessage({ mono: Array.from(mono) });
+    }
+
+    // ---- Volume ----
+    // Each station has its own volume, 0..100 on the slider and squared into a gain so that it feels even
+
+    let volumes = new Map();
+
+    function sendVolumes(mixer) {
+        mixer = mixer || (audio && audio.mixer);
+        if (!mixer) return;
+        mixer.port.postMessage({ volumes: Array.from(volumes, ([khz, v]) => [khz, (v / 100) * (v / 100)]) });
+    }
+
+    function setVolume(khz, volume) {
+        volumes.set(khz, volume);
+        sendVolumes();
+    }
+
+    let masterVolume = 100;
+
+    function sendMaster(mixer) {
+        mixer = mixer || (audio && audio.mixer);
+        if (mixer) mixer.port.postMessage({ master: (masterVolume / 100) * (masterVolume / 100) });
+    }
+
+    let masterMuted = false;
+
+    /** Master mute: silences everything without touching which stations are listened to. */
+    function setMasterMute(on) {
+        masterMuted = on;
+        if (audio) audio.mixer.port.postMessage({ muted: on });
+    }
+
+    /** The overall volume, 0..100, over every station's own. */
+    function setMasterVolume(volume) {
+        masterVolume = volume;
+        sendMaster();
+    }
+
+    /** Replaces every volume: an array of [khz, volume] pairs. */
+    function setVolumeList(pairs) {
+        volumes = new Map(pairs || []);
+        sendVolumes();
     }
 
     // ---- Audio output device ----
@@ -848,6 +950,7 @@ window.listeningPost = (function () {
         dotnet = null;
         waves = new Map();
         meters = new Map();
+        masterMeter = null;
     }
 
     // Small per-browser preferences (whether the Audio Library pane is open)
@@ -861,7 +964,7 @@ window.listeningPost = (function () {
 
     return {
         getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, frame: frame, setListen: setListen,
-        setMono: setMono, setMonoList: setMonoList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
+        setMono: setMono, setMonoList: setMonoList, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
         stopAudio: stopAudio, audioState: audioState, dispose: dispose
     };
 })();

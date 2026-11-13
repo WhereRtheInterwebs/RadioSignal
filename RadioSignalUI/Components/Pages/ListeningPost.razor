@@ -11,7 +11,7 @@
 <PageFavicon Href="favicons/soundwave.svg" />
 <PageTitle>Listening Post — RadioSignal</PageTitle>
 
-<div class="lp-workbench" @ref="_root">
+<div class="lp-workbench @(_masterMuted ? "master-muted" : "")" @ref="_root">
     <!-- Topbar: brand | status | controls -->
     <header class="lp-topbar">
         <div class="lp-brand">
@@ -52,6 +52,20 @@
         </div>
 
         <div class="lp-controls">
+            <button type="button" class="lp-master-mute @(_masterMuted ? "on" : "")" aria-pressed="@(_masterMuted ? "true" : "false")"
+                    title="@(_masterMuted ? "Unmute: stations that are listened to play again" : "Master mute: silence everything. Each station keeps its own mute state.")"
+                    @onclick="ToggleMasterMute">
+                <i class="bi @(_masterMuted ? "bi-volume-mute-fill" : "bi-volume-up-fill")"></i>
+            </button>
+            <label class="lp-gain lp-master" title="Master volume: scales every station. Recordings are not affected.">
+                <i class="bi bi-volume-up"></i>
+                <input type="range" class="lp-volume" min="0" max="100" step="1" value="@_master"
+                       aria-label="Master volume" @oninput="SetMaster" />
+            </label>
+            <div class="lp-meter stereo lp-master-meter" data-master title="Master level: left and right, after the station and master volumes">
+                <span class="lp-meter-bar"></span>
+                <span class="lp-meter-bar right"></span>
+            </div>
             <label class="lp-gain lp-output @(_outputFailed ? "failed" : "")"
                    title="@(_outputs is { Supported: true } ? _outputFailed ? "The chosen device could not be used: playing on the system default" : "The audio device the stations play to" : "This browser cannot choose an audio device: playing on the system default")">
                 <i class="bi bi-speaker"></i>
@@ -71,27 +85,26 @@
                     }
                 </select>
             </label>
-            <label class="lp-gain" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones.">
-                LNA
-                <select @bind="LnaGain" @bind:after="StateHasChanged">
-                    @for (int g = 0; g <= 40; g += 8)
-                    {
-                        <option value="@g">@g dB</option>
-                    }
-                </select>
-            </label>
-            <label class="lp-gain" title="VGA gain: baseband amplifier before the converter.">
-                VGA
-                <select @bind="VgaGain" @bind:after="StateHasChanged">
-                    @for (int g = 0; g <= 62; g += 2)
-                    {
-                        <option value="@g">@g dB</option>
-                    }
-                </select>
-            </label>
-            <button type="button" class="lp-record-all @(Post.Amp ? "on" : "")" aria-pressed="@(Post.Amp ? "true" : "false")"
-                    title="RF amplifier (about +14 dB). Applies at once while listening." @onclick="() => Post.Amp = !Post.Amp">
-                <i class="bi bi-lightning-charge"></i> Amp
+            <div class="lp-control-group" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones. Steps of 8 dB, 0 to 40.">
+                <label><i class="bi bi-reception-4 me-1"></i>LNA:</label>
+                <div class="lp-input-box">
+                    <input type="number" min="0" max="40" step="8" class="lp-bare-input font-monospace" aria-label="LNA gain in dB" @bind="LnaGain" />
+                    <span class="lp-unit-tag font-monospace">dB</span>
+                </div>
+            </div>
+            <div class="lp-control-group" title="VGA gain: baseband amplifier before the converter. Steps of 2 dB, 0 to 62.">
+                <label><i class="bi bi-reception-4 me-1"></i>VGA:</label>
+                <div class="lp-input-box">
+                    <input type="number" min="0" max="62" step="2" class="lp-bare-input font-monospace" aria-label="VGA gain in dB" @bind="VgaGain" />
+                    <span class="lp-unit-tag font-monospace">dB</span>
+                </div>
+            </div>
+            <button type="button" class="btn btn-sm @(Post.Amp ? "btn-warning" : "btn-outline-secondary")"
+                    style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
+                    aria-pressed="@(Post.Amp ? "true" : "false")"
+                    title="RF amplifier (+14 dB). Applies at once while listening." @onclick="() => Post.Amp = !Post.Amp">
+                <i class="bi @(Post.Amp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
+                AMP (+14 dB)
             </button>
             @if (Post.IsRunning)
             {
@@ -223,6 +236,8 @@
                             title="@(listening ? "Mute" : "Listen")" @onclick="() => ToggleListen(khz)">
                         <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
                     </button>
+                    <input type="range" class="lp-volume" min="0" max="100" step="1" value="@VolumeOf(khz)"
+                           title="Volume: @VolumeOf(khz)%" aria-label="Volume" @oninput="e => SetVolume(khz, e)" />
                 </div>
                 <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
                         disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
@@ -286,16 +301,17 @@
 </div>
 
 @code {
+    // The gain boxes take typed values: kept within the range and rounded to the step the radio has
     private int LnaGain
     {
         get => (int)radio.LNAGainDb;
-        set => radio.LNAGainDb = value;
+        set => radio.LNAGainDb = Math.Clamp((int)Math.Round(value / 8.0) * 8, 0, 40);
     }
 
     private int VgaGain
     {
         get => (int)radio.VGAGainDb;
-        set => radio.VGAGainDb = value;
+        set => radio.VGAGainDb = Math.Clamp((int)Math.Round(value / 2.0) * 2, 0, 62);
     }
 
     private bool _libraryOpen;
@@ -332,6 +348,59 @@
             await JS.InvokeVoidAsync("listeningPost.setPref", "mono", string.Join(",", _mono));
         }
         catch (JSException) { }
+    }
+
+    // ---- Volume ----
+
+    /// <summary>Each station's volume (0-100), kept per browser. Stations not listed play at 100.</summary>
+    private readonly Dictionary<int, int> _volume = new();
+
+    private int _master = 100;
+    private bool _masterMuted;
+
+    private async Task ToggleMasterMute()
+    {
+        _masterMuted = !_masterMuted;
+        if (!_jsReady)
+            return;
+        try { await JS.InvokeVoidAsync("listeningPost.setMasterMute", _masterMuted); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private async Task SetMaster(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out int volume))
+            return;
+        _master = Math.Clamp(volume, 0, 100);
+        if (!_jsReady)
+            return;
+        try
+        {
+            await JS.InvokeVoidAsync("listeningPost.setMasterVolume", _master);
+            await JS.InvokeVoidAsync("listeningPost.setPref", "master", _master.ToString());
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private int VolumeOf(int khz) => _volume.TryGetValue(khz, out int v) ? v : 100;
+
+    private async Task SetVolume(int khz, ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out int volume))
+            return;
+        volume = Math.Clamp(volume, 0, 100);
+        if (volume == 100)
+            _volume.Remove(khz);
+        else
+            _volume[khz] = volume;
+        if (!_jsReady)
+            return;
+        try
+        {
+            await JS.InvokeVoidAsync("listeningPost.setVolume", khz, volume);
+            await JS.InvokeVoidAsync("listeningPost.setPref", "volume", string.Join(",", _volume.Select(p => $"{p.Key}:{p.Value}")));
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
     }
 
     // ---- Signal strength ----
@@ -527,6 +596,19 @@
                     _mono.Add(khz);
             }
             await JS.InvokeVoidAsync("listeningPost.setMonoList", _mono.ToArray());
+            string? volumes = await JS.InvokeAsync<string?>("listeningPost.getPref", "volume");
+            foreach (string part in (volumes ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] pair = part.Split(':');
+                if (pair.Length == 2 && int.TryParse(pair[0], out int khz) && int.TryParse(pair[1], out int v))
+                    _volume[khz] = Math.Clamp(v, 0, 100);
+            }
+            if (int.TryParse(await JS.InvokeAsync<string?>("listeningPost.getPref", "master"), out int master))
+            {
+                _master = Math.Clamp(master, 0, 100);
+                await JS.InvokeVoidAsync("listeningPost.setMasterVolume", _master);
+            }
+            await JS.InvokeVoidAsync("listeningPost.setVolumeList", _volume.Select(p => new[] { p.Key, p.Value }).ToArray());
             _outputId = await JS.InvokeAsync<string?>("listeningPost.getPref", "output") ?? "";
             await LoadOutputsAsync();
             StateHasChanged();
