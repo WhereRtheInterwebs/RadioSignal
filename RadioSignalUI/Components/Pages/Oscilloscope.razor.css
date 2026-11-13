@@ -138,8 +138,8 @@
     }
 
     .dso-workspace-body.dso-dock-right.dso-decoder-collapsed .dso-decoder-column {
-        width: 42px;
-        min-width: 42px;
+        width: 38px;
+        min-width: 38px;
     }
 
     .dso-workspace-body.dso-dock-right.dso-decoder-collapsed ::deep .dso-decoder-collapsed-rail {

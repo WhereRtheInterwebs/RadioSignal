@@ -122,7 +122,7 @@
         </div>
     </header>
 
-    <div class="lp-body">
+    <div class="lp-body" @ref="_body">
     <div class="lp-main">
     <!-- The whole band: spectrum over waterfall -->
     <section class="lp-band">
@@ -266,18 +266,21 @@
     <!-- The Audio Library: a side pane, or a rail along the edge while collapsed -->
     @if (_libraryOpen)
     {
+        <div class="side-splitter lp-library-splitter" @ref="_librarySplitter" title="Drag to resize the Audio Library (double-click to reset)">
+            <div class="side-splitter-handle"></div>
+        </div>
         <AudioLibraryPane OnCollapse="() => SetLibraryOpen(false)" />
     }
     else
     {
-        <button type="button" class="lp-library-rail" title="Open the Audio Library" @onclick="() => SetLibraryOpen(true)">
-            <i class="bi bi-chevron-left"></i>
-            <span class="lp-library-rail-label"><i class="bi bi-collection-play"></i> Audio Library</span>
+        <div class="side-rail side-rail-right lp-library-rail" title="Expand Audio Library (Click to expand)" @onclick="() => SetLibraryOpen(true)">
+            <button type="button" class="side-rail-btn" title="Expand Audio Library">◀</button>
             @if (Post.RecordingCount > 0)
             {
                 <span class="lp-record-count" title="Recordings running">@Post.RecordingCount</span>
             }
-        </button>
+            <span class="side-rail-label"><i class="bi bi-collection-play me-1"></i>Audio Library</span>
+        </div>
     }
     </div>
 </div>
@@ -391,6 +394,44 @@
         StateHasChanged();
     }
 
+    // The drag bar between the stations and the open Audio Library (packetAnalyzer.js, as for its Dissector pane)
+    private ElementReference _body;
+    private ElementReference _librarySplitter;
+    private IJSObjectReference? _librarySplitterHandle;
+
+    /// <summary>Hooks up the drag bar once the open pane is drawn, and lets it go when the pane closes.</summary>
+    private async Task SyncLibrarySplitterAsync()
+    {
+        try
+        {
+            if (_libraryOpen && _librarySplitterHandle == null && _librarySplitter.Id != null)
+            {
+                _librarySplitterHandle = await JS.InvokeAsync<IJSObjectReference>(
+                    "packetAnalyzer.initRightSplitter", _librarySplitter, _body, 340, 260, 720, "--lp-library-width");
+            }
+            else if (!_libraryOpen && _librarySplitterHandle != null)
+            {
+                await DisposeLibrarySplitterAsync();
+            }
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private async Task DisposeLibrarySplitterAsync()
+    {
+        var handle = _librarySplitterHandle;
+        _librarySplitterHandle = null;
+        _librarySplitter = default;
+        if (handle == null)
+            return;
+        try
+        {
+            await handle.InvokeVoidAsync("dispose");
+            await handle.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
     private async Task SetLibraryOpen(bool open)
     {
         _libraryOpen = open;
@@ -465,6 +506,7 @@
         if (!firstRender)
         {
             await SendFavoritesAsync();
+            await SyncLibrarySplitterAsync();
             return;
         }
         var options = Post.Engine?.Options ?? new ListeningPostOptions();
@@ -668,6 +710,7 @@
         _refresh?.Dispose();
         _frames.Writer.TryComplete();
         Post.RemoveViewer();
+        await DisposeLibrarySplitterAsync();
         try
         {
             await JS.InvokeVoidAsync("listeningPost.dispose");

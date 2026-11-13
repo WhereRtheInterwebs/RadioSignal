@@ -281,42 +281,7 @@
 }
 
 /* Collapsed Protocol Decoder Styles (Both Orientations) */
-.dso-decoder-collapsed-rail {
-    width: 42px;
-    padding: 0.65rem 0.25rem;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.75rem;
-    cursor: pointer;
-    background: #161f2c;
-    border: 1px solid #293548;
-    border-radius: 8px;
-    box-sizing: border-box;
-    user-select: none;
-    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.dso-decoder-collapsed-rail:hover {
-    background: #1e293b;
-    border-color: #38bdf8;
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
-}
-
-.dso-rail-expand-btn,
-.dso-rail-dock-btn {
-    font-size: 0.75rem;
-    line-height: 1;
-    width: 28px;
-    height: 28px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    border-radius: 4px;
-    flex-shrink: 0;
-}
-
+/* (the collapsed rail itself is .side-rail in app.css) */
 .dso-rail-badge {
     font-size: 0.7rem;
     font-family: 'Cascadia Mono', 'Consolas', monospace;
@@ -334,26 +299,6 @@
     margin-bottom: 0.55rem;
     border-bottom: 1px solid #293548;
     padding-bottom: 0.35rem;
-}
-
-.dso-rail-vertical-label {
-    writing-mode: vertical-rl;
-    transform: rotate(180deg);
-    font-size: 0.74rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    color: #38bdf8;
-    text-transform: uppercase;
-    white-space: nowrap;
-    margin-top: 0.5rem;
-    flex: 1;
-    display: flex;
-    align-items: center;
-    transition: color 0.15s ease;
-}
-
-.dso-decoder-collapsed-rail:hover .dso-rail-vertical-label {
-    color: #7dd3fc;
 }
 
 /* Horizontal Collapsed Bar (Bottom View & Mobile Fallback) */

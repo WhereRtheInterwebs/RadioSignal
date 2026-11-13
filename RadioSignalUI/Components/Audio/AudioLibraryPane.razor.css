@@ -1,5 +1,6 @@
 .al-pane {
-    flex: 0 0 340px;
+    /* --lp-library-width is set by dragging the splitter beside the pane */
+    flex: 0 0 var(--lp-library-width, 340px);
     min-height: 0;
     display: flex;
     flex-direction: column;

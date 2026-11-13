@@ -74,9 +74,9 @@
         else
         {
             <!-- Collapsed Left Rail -->
-            <div class="pa-collapsed-rail pa-collapsed-rail-left" @onclick="ToggleLibraryCollapse" title="Expand Signal Library (Click to expand)">
-                <button type="button" class="btn btn-sm btn-outline-info py-0 px-1 dso-pane-chevron-btn pa-rail-btn" title="Expand Signal Library">▶</button>
-                <span class="pa-rail-label"><i class="bi bi-folder2-open me-1"></i>Signal Library</span>
+            <div class="side-rail side-rail-left pa-collapsed-rail pa-collapsed-rail-left" @onclick="ToggleLibraryCollapse" title="Expand Signal Library (Click to expand)">
+                <button type="button" class="side-rail-btn" title="Expand Signal Library">▶</button>
+                <span class="side-rail-label"><i class="bi bi-folder2-open me-1"></i>Signal Library</span>
             </div>
         }
 
@@ -174,23 +174,22 @@
             else
             {
                 <!-- Collapsed Right Rail with Expand & Dock Icons -->
-                <div class="pa-collapsed-rail pa-collapsed-rail-right"
+                <div class="side-rail side-rail-right pa-collapsed-rail pa-collapsed-rail-right"
                      @onclick="ToggleDissectorCollapse"
                      title="Expand Protocol Dissector (Click to expand)">
-                    <div class="d-flex flex-column align-items-center gap-1 mb-2" @onclick:stopPropagation="true">
+                    <div class="d-flex flex-column align-items-center gap-1" @onclick:stopPropagation="true">
                         <button type="button"
-                                class="btn btn-sm btn-outline-info py-0 px-1 dso-pane-chevron-btn pa-rail-btn"
+                                class="side-rail-btn"
                                 @onclick="ToggleDissectorCollapse"
                                 title="Expand Protocol Dissector">◀</button>
                         <button type="button"
-                                class="btn btn-sm btn-outline-info py-0 px-1 dso-layout-toggle-btn dso-pane-chevron-btn pa-rail-btn"
-                                style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+                                class="side-rail-btn"
                                 @onclick="ToggleDissectorDock"
                                 title="Dock Bottom">
                             <span>⬓</span>
                         </button>
                     </div>
-                    <span class="pa-rail-label"><i class="bi bi-diagram-3 me-1"></i>Protocol Dissector</span>
+                    <span class="side-rail-label"><i class="bi bi-diagram-3 me-1"></i>Protocol Dissector</span>
                 </div>
             }
         }

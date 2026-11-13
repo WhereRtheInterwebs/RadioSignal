@@ -11,20 +11,18 @@
     @if (IsNarrowLayout)
     {
         <!-- Narrow Right-Sidebar Collapsed View (Vertical Rail on Desktop, Horizontal Bar on Mobile) -->
-        <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-rail d-none d-lg-flex"
+        <div class="side-rail side-rail-right dso-decoder-panel dso-decoder-collapsed-rail d-none d-lg-flex"
              @onclick="HandleToggleCollapse"
-             title="Expand">
-            <button type="button" 
-                    class="btn btn-sm btn-outline-info py-1 px-1 dso-rail-expand-btn dso-pane-chevron-btn"
-                    @onclick="HandleToggleCollapse" 
+             title="Expand Captured Packets (Click to expand)">
+            <button type="button"
+                    class="side-rail-btn"
+                    @onclick="HandleToggleCollapse"
                     @onclick:stopPropagation="true"
-                    title="Expand">
-                ◀
-            </button>
+                    title="Expand Captured Packets">◀</button>
             @if (OnToggleLayout.HasDelegate)
             {
                 <button type="button"
-                        class="btn btn-sm btn-outline-info py-1 px-1 dso-rail-dock-btn dso-layout-toggle-btn dso-pane-chevron-btn"
+                        class="side-rail-btn dso-layout-toggle-btn"
                         @onclick="() => OnToggleLayout.InvokeAsync()"
                         @onclick:stopPropagation="true"
                         title="Dock Bottom">
@@ -34,9 +32,7 @@
             <span class="badge @(Packets.Count > 0 ? "bg-info text-dark" : "bg-secondary") dso-rail-badge" title="@Packets.Count decoded packet(s)">
                 @Packets.Count
             </span>
-            <div class="dso-rail-vertical-label">
-                <span>Captured Packets</span>
-            </div>
+            <span class="side-rail-label"><i class="bi bi-list-ul me-1"></i>Captured Packets</span>
         </div>
 
         <div class="dso-panel dso-decoder-panel dso-decoder-collapsed-bar d-flex d-lg-none"
