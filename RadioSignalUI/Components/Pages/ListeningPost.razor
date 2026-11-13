@@ -173,12 +173,12 @@
                         title="@(favorite ? "Remove from favourites" : "Add to favourites")" @onclick="() => Post.ToggleFavorite(khz)">
                     <i class="bi @(favorite ? "bi-star-fill" : "bi-star")"></i>
                 </button>
+                <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
+                        title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
                 <button type="button" class="lp-listen lp-card-listen" aria-pressed="@(listening ? "true" : "false")" @onclick="() => ToggleListen(khz)">
                     <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
                     <span>@(listening ? "Listening" : "Muted")</span>
                 </button>
-                <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
-                        title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
             </div>
         </div>
     }
@@ -210,19 +210,19 @@
             double? recordedSeconds = Post.RecordingSeconds(khz);
             bool favorite = Post.Favorites.Contains(khz);
             <div class="lp-row @(onAir ? "" : "off") @(listening ? "listening" : "") @(recordedSeconds != null ? "recording" : "")"
-                 style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%;" @key="khz">
+                 style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%;" data-row-khz="@khz" @key="khz">
                 <div class="lp-buttons">
                     <button type="button" class="lp-fav @(favorite ? "on" : "")" aria-pressed="@(favorite ? "true" : "false")"
                             title="@(favorite ? "Remove from favourites" : "Add to favourites: starred again whenever it is found on this frequency")"
                             @onclick="() => Post.ToggleFavorite(khz)">
                         <i class="bi @(favorite ? "bi-star-fill" : "bi-star")"></i>
                     </button>
+                    <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
+                            title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
                     <button type="button" class="lp-listen" aria-pressed="@(listening ? "true" : "false")"
                             title="@(listening ? "Mute" : "Listen")" @onclick="() => ToggleListen(khz)">
                         <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
                     </button>
-                    <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
-                            title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
                 </div>
                 <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
                         disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">

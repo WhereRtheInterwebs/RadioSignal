@@ -393,14 +393,15 @@
 }
 
 .lp-solo:hover {
-    border-color: var(--lp-full);
-    color: var(--lp-full);
+    border-color: #facc15;
+    color: #facc15;
 }
 
 .lp-solo.on {
-    background: var(--lp-full);
-    border-color: var(--lp-full);
-    color: #0b1220;
+    background: #facc15;
+    border-color: #fde047;
+    color: #1c1500;
+    box-shadow: 0 0 8px rgba(250, 204, 21, 0.45);
 }
 
 /* Favourite: a gold star, kept on the server by frequency */

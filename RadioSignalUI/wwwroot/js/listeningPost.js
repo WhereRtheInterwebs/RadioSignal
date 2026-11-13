@@ -236,7 +236,24 @@ window.listeningPost = (function () {
 
     function inCard(target) { return !!(target && target.closest && target.closest('.lp-card')); }
 
+    // The station row under the pointer: its channel is lit on the band display
+    let rowHoverKhz = null;
+
     function initCard() {
+        const rowKhz = (el) => {
+            const row = el && el.closest ? el.closest('[data-row-khz]') : null;
+            return row ? parseInt(row.getAttribute('data-row-khz'), 10) : null;
+        };
+        const onRowOver = (e) => { const k = rowKhz(e.target); if (k !== rowHoverKhz) { rowHoverKhz = k; drawOverlay(); } };
+        const onRowLeave = () => { if (rowHoverKhz !== null) { rowHoverKhz = null; drawOverlay(); } };
+        root.addEventListener('pointerover', onRowOver);
+        root.addEventListener('pointerleave', onRowLeave);
+        cleanup.push(() => {
+            root.removeEventListener('pointerover', onRowOver);
+            root.removeEventListener('pointerleave', onRowLeave);
+            rowHoverKhz = null;
+        });
+
         const onMove = (e) => {
             const s = stationAt(e.clientX);
             band.style.cursor = s ? 'pointer' : '';
@@ -398,12 +415,14 @@ window.listeningPost = (function () {
             const center = mhzToFraction(s.khz / 1000) * w;
             const width = Math.max(6 * dpr, 0.2 / spanMHz * w);
             const left = Math.round(center - width / 2), right = Math.round(center + width / 2);
-            const shown = card && card.khz === s.khz;
-            ctx.fillStyle = !s.active ? 'rgba(71, 85, 105, 0.12)' : color(s.khz, shown ? 0.32 : listening.has(s.khz) ? 0.2 : 0.13);
+            const hot = rowHoverKhz === s.khz;
+            const shown = hot || (card && card.khz === s.khz);
+            ctx.fillStyle = hot ? color(s.khz, 0.55) : !s.active ? 'rgba(71, 85, 105, 0.12)' : color(s.khz, shown ? 0.32 : listening.has(s.khz) ? 0.2 : 0.13);
             ctx.fillRect(left, top, right - left, h - top);
-            ctx.fillStyle = !s.active ? 'rgba(100, 116, 139, 0.45)' : color(s.khz, shown ? 1 : 0.8);
-            ctx.fillRect(left, top, line, h - top);
-            ctx.fillRect(right - line, top, line, h - top);
+            ctx.fillStyle = hot ? 'rgba(255, 255, 255, 0.95)' : !s.active ? 'rgba(100, 116, 139, 0.45)' : color(s.khz, shown ? 1 : 0.8);
+            const lw = hot ? line + Math.round(2 * dpr) : line;
+            ctx.fillRect(left, top, lw, h - top);
+            ctx.fillRect(right - lw, top, lw, h - top);
             // A solid tab across the top of the bar
             ctx.fillRect(left, top, right - left, Math.round(3 * dpr));
         }
