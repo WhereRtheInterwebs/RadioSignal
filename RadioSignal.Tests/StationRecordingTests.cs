@@ -208,6 +208,37 @@ public class StationRecordingTests : IDisposable
     }
 
     [Fact]
+    public void SystemTime_FollowsTheLoggedClock_AcrossGapsInTheAudio()
+    {
+        var started = new DateTime(2026, 11, 13, 12, 0, 0, DateTimeKind.Utc);
+        var sidecar = new RecordingSidecar { StartedUtc = started };
+        var events = new List<RecordingEvent>
+        {
+            new() { T = 0, Utc = started, Event = "start" },
+            new() { T = 10, Utc = started.AddSeconds(10), Event = "offAir" },
+            // Off the air for a minute: nothing recorded, so audio time stood still while the clock ran on
+            new() { T = 10, Utc = started.AddSeconds(70), Event = "onAir" },
+            new() { T = 20, Utc = started.AddSeconds(80), Event = "radioText", Value = "Hello" },
+            // Added afterwards, pointing back into the audio
+            new() { T = 15, Utc = started.AddHours(2), Event = "bookmark", Value = "Here" },
+        };
+        var clock = AudioLibrary.UtcClock(events, sidecar);
+        Assert.Equal(started.AddSeconds(5), clock(5));
+        Assert.Equal(started.AddSeconds(75), clock(15));
+        Assert.Equal(started.AddSeconds(85), clock(25));
+        Assert.Equal(AudioLibrary.UtcAt(events, sidecar, 15), clock(15));
+
+        Assert.Equal(started.AddSeconds(80), AudioLibrary.SystemTimeOf(events[3], clock));
+        Assert.Equal(started.AddSeconds(75), AudioLibrary.SystemTimeOf(events[4], clock));
+
+        // The RDS text export carries the system time of each group
+        string rds = Path.Combine(_dir, "clock.rds");
+        using (var writer = new RecordingRds.Writer(rds))
+            writer.Write(15, new[] { new RdsGroup(0x5CD5, 0x2000, 1, 2, 0xF) });
+        Assert.Contains(RecordingRds.Lines(rds, clock), l => l.EndsWith("\t2026-11-13T12:01:15.000Z"));
+    }
+
+    [Fact]
     public void Cut_OpensWithAllOfRdsAtTheCut_SlicesTheRawGroups_AndTagsTheSong()
     {
         var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz with { Rds = Rds(Song("Miles Davis", "So What"), 1) });

@@ -189,21 +189,48 @@ public static partial class AudioLibrary
     /// The clock time of a point in the audio. Nothing is recorded while a station is off the air, so audio time
     /// and clock time drift apart: the nearest logged event before the point anchors it.
     /// </summary>
-    public static DateTime UtcAt(IReadOnlyList<RecordingEvent> events, RecordingSidecar sidecar, double seconds)
+    public static DateTime UtcAt(IReadOnlyList<RecordingEvent> events, RecordingSidecar sidecar, double seconds) =>
+        UtcClock(events, sidecar)(seconds);
+
+    /// <summary>
+    /// <see cref="UtcAt"/> for many points of one recording: the anchors are found once, then each point is a
+    /// binary search (an hour of RDS groups is some 40,000 points).
+    /// </summary>
+    public static Func<double, DateTime> UtcClock(IReadOnlyList<RecordingEvent> events, RecordingSidecar sidecar)
     {
-        // Event clock times are measured from the log's own start, so they line up with the sidecar's start time
+        // Event clock times are measured from the log's own start, so they line up with the sidecar's start time.
+        // Bookmarks are stamped when they were added, not when they point to, so they anchor nothing.
         var startEvent = events.FirstOrDefault(e => e.Event == "start" && e.Utc != default);
-        TimeSpan anchor = TimeSpan.Zero;
-        double anchorT = 0;
-        foreach (var e in events)
+        var times = new List<double> { 0 };
+        var offsets = new List<TimeSpan> { TimeSpan.Zero };
+        if (startEvent != null)
         {
-            if (startEvent == null || e.Event == "bookmark" || e.T > seconds || e.T < anchorT || e.Utc == default)
-                continue;
-            anchor = e.Utc - startEvent.Utc;
-            anchorT = e.T;
+            foreach (var e in events)
+            {
+                if (e.Event == "bookmark" || e.Utc == default || e.T < times[^1])
+                    continue;
+                times.Add(e.T);
+                offsets.Add(e.Utc - startEvent.Utc);
+            }
         }
-        return sidecar.StartedUtc + anchor + TimeSpan.FromSeconds(seconds - anchorT);
+        DateTime started = sidecar.StartedUtc;
+        return seconds =>
+        {
+            int i = times.BinarySearch(seconds);
+            if (i < 0)
+                i = Math.Max(0, ~i - 1);
+            else
+                while (i + 1 < times.Count && times[i + 1] == seconds) i++; // the last of equal times, as logged
+            return started + offsets[i] + TimeSpan.FromSeconds(seconds - times[i]);
+        };
     }
+
+    /// <summary>
+    /// The system time of an event. Every line is stamped with the computer's clock as it was logged; a bookmark's
+    /// stamp is when it was added, so its time is worked out from where in the audio it points.
+    /// </summary>
+    public static DateTime SystemTimeOf(RecordingEvent e, Func<double, DateTime> clock) =>
+        e.Event != "bookmark" && e.Utc != default ? e.Utc : clock(e.T);
 
     /// <summary>
     /// Cuts <paramref name="startSeconds"/> to <paramref name="endSeconds"/> of a recording into a new recording

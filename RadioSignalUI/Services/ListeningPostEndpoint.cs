@@ -70,7 +70,10 @@ public static class ListeningPostEndpoint
             string baseName = Path.GetFileNameWithoutExtension(name);
             if (format == "text")
             {
-                var text = string.Join("\n", RecordingRds.Lines(rds)) + "\n";
+                // With the system time each group was received, worked out from the event log's clock stamps
+                var sidecar = AudioLibrary.ReadSidecar(service.AudioLibraryDirectory, name);
+                var clock = sidecar == null ? null : AudioLibrary.UtcClock(AudioLibrary.ReadEvents(service.AudioLibraryDirectory, sidecar), sidecar);
+                var text = string.Join("\n", RecordingRds.Lines(rds, clock)) + "\n";
                 return Results.File(System.Text.Encoding.UTF8.GetBytes(text), "text/plain; charset=utf-8", baseName + ".rds.txt");
             }
             return Results.File(rds, "application/octet-stream", baseName + ".rds", enableRangeProcessing: true);

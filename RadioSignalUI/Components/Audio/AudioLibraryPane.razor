@@ -156,6 +156,10 @@
                 <Virtualize Items="_listed" ItemSize="20" Context="ev">
                     <div class="al-event @ev.Event @(ReferenceEquals(ev, _current) ? "now" : "")" @key="ev">
                         <button type="button" class="al-event-time" title="Play from here" @onclick="() => SeekTo(ev.T)">@Clock(ev.T)</button>
+                        @if (SystemTime(ev) is DateTime at)
+                        {
+                            <span class="al-event-system" title="@SystemTimeTitle(at)">@at.ToString("HH:mm:ss")</span>
+                        }
                         <span class="al-event-kind">@EventName(ev.Event)</span>
                         <span class="al-event-value" title="@ev.Value">@ev.Value</span>
                         @if (ev.Event == "bookmark" && Post.ActiveRecordingSeconds(d.FileName) == null)
@@ -433,10 +437,26 @@
     private void SetEvents(List<RecordingEvent> events)
     {
         _events = events;
+        _clock = _selected == null ? null : AudioLibrary.UtcClock(events, _selected.Sidecar);
         // In time order (a bookmark added later may be earlier), as the player orders them too
         _listed = events.Where(e => e.Event != "signal").OrderBy(e => e.T).ToList();
         _current = CurrentAt(_at);
     }
+
+    /// <summary>The selected recording's audio time to system time.</summary>
+    private Func<double, DateTime>? _clock;
+
+    /// <summary>The computer's clock when the event happened, local time; null when it cannot be told.</summary>
+    private DateTime? SystemTime(RecordingEvent ev)
+    {
+        if (_clock == null && ev.Utc == default)
+            return null;
+        var utc = _clock == null ? ev.Utc : AudioLibrary.SystemTimeOf(ev, _clock);
+        return DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime();
+    }
+
+    private static string SystemTimeTitle(DateTime local) =>
+        $"System time: {local:yyyy-MM-dd HH:mm:ss} local ({local.ToUniversalTime():yyyy-MM-dd HH:mm:ss}Z)";
 
     private RecordingEvent? CurrentAt(double? seconds) =>
         seconds is double t ? _listed.LastOrDefault(e => e.T <= t + 1e-6) : null;
