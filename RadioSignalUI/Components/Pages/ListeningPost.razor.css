@@ -297,8 +297,10 @@
    listened to, a muted one while it is muted. The band display draws the station in the same two colours. */
 .lp-row, .lp-card {
     --lp-hue: 200;
-    --lp-full: hsl(var(--lp-hue) 90% 62%);
-    --lp-muted: hsl(var(--lp-hue) 24% 40%);
+    --lp-sat: 90%;
+    --lp-light: 62%;
+    --lp-full: hsl(var(--lp-hue) var(--lp-sat) var(--lp-light));
+    --lp-muted: hsl(var(--lp-hue) 38% 44%);
     --lp-accent: var(--lp-muted);
 }
 
@@ -330,14 +332,9 @@
     border-left-color: var(--lp-accent);
 }
 
-/* A subtle red hue while the station is being recorded */
-.lp-row.recording {
-    background: linear-gradient(90deg, rgba(239, 68, 68, 0.13), rgba(239, 68, 68, 0.06)), #111a27;
-    border-color: rgba(239, 68, 68, 0.28);
-}
-
-.lp-row.listening.recording {
-    background: linear-gradient(90deg, rgba(239, 68, 68, 0.15), rgba(239, 68, 68, 0.07)), #17202e;
+/* A red outline while the station is being recorded */
+.lp-row.recording, .lp-row.listening.recording {
+    border-color: rgba(239, 68, 68, 0.7);
 }
 
 .lp-buttons {
