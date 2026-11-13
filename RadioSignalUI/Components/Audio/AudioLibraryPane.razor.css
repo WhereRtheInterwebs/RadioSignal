@@ -690,3 +690,16 @@
     background: #ef4444;
     color: #fff;
 }
+
+/* Phone and narrow windows: the pane is the Audio Library tab of Listening Post, filling the screen below its top
+   bar (ListeningPost.razor.css); the tab, not this button, puts it away */
+@media (max-width: 760px) {
+    .al-pane {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    .al-collapse {
+        display: none !important;
+    }
+}
