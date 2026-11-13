@@ -78,11 +78,16 @@ window.listeningPost = (function () {
 
     // ---- Station colours ----
     // A hue per frequency, the same as ListeningPost.razor's Hue(): 100 kHz steps a golden angle apart
-    function hue(khz) { return Math.floor(Math.floor(khz / 100) * 137.508 % 360); }
+    const HUES = [4, 28, 48, 64, 100, 145, 175, 200, 225, 262, 295, 330];
+    function channel(khz) { let n = 0; for (const s of stations) if (s.khz < khz) n++; return n; }
+    function hue(khz) { return HUES[channel(khz) * 5 % HUES.length]; }
     // Full while listened to, muted while muted (the row's --lp-full and --lp-muted)
+    // Saturation and lightness cycle too, the same as ListeningPost.razor's Sat() and Light()
+    function sat(khz) { return 100 - (channel(khz) * 7 % 4) * 9; }
+    function light(khz) { return 52 + (channel(khz) * 5 % 4) * 8; }
     function color(khz, alpha) {
         const a = alpha === undefined ? 1 : alpha;
-        return listening.has(khz) ? `hsla(${hue(khz)}, 90%, 62%, ${a})` : `hsla(${hue(khz)}, 24%, 40%, ${a})`;
+        return listening.has(khz) ? `hsla(${hue(khz)}, ${sat(khz)}%, ${light(khz)}%, ${a})` : `hsla(${hue(khz)}, 38%, 44%, ${a})`;
     }
 
     function sizeAll() {
@@ -388,7 +393,7 @@ window.listeningPost = (function () {
         ctx.clearRect(0, 0, w, h);
         const dpr = window.devicePixelRatio || 1;
         const top = Math.round(spectrum.offsetHeight * dpr);
-        const line = Math.max(1, Math.round(dpr));
+        const line = Math.max(3, Math.round(3 * dpr));
         for (const s of stations) {
             const center = mhzToFraction(s.khz / 1000) * w;
             const width = Math.max(6 * dpr, 0.2 / spanMHz * w);
@@ -439,7 +444,7 @@ window.listeningPost = (function () {
         ctx.clearRect(w - shift, 0, shift, h);
         const full = color(khz);
         // The right channel a little lighter, so the two halves of a stereo station read as a pair
-        const fullRight = listening.has(khz) ? `hsl(${hue(khz)}, 90%, 74%)` : `hsl(${hue(khz)}, 24%, 50%)`;
+        const fullRight = listening.has(khz) ? `hsl(${hue(khz)}, ${sat(khz)}%, ${Math.min(90, light(khz) + 12)}%)` : `hsl(${hue(khz)}, 38%, 54%)`;
         const forcedMono = mono.has(khz);
         const fill = (style, x, mid, half, min, max) => {
             ctx.fillStyle = style;

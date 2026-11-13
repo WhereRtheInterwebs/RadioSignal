@@ -140,7 +140,7 @@
         bool favorite = Post.Favorites.Contains(khz);
         double? recordedSeconds = Post.RecordingSeconds(khz);
         <div class="lp-card @(listening ? "listening" : "") @(onAir ? "" : "off") @(card.Pinned ? "pinned" : "")"
-             style="--lp-hue: @Hue(khz); left: @(card.Left.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px;">
+             style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%; left: @(card.Left.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px;">
             <div class="lp-card-head">
                 <span class="lp-card-freq">@cardStation.FrequencyMHz.ToString("F1")<small>MHz</small></span>
                 <span class="lp-name">@cardStation.Rds.ProgramService</span>
@@ -210,7 +210,7 @@
             double? recordedSeconds = Post.RecordingSeconds(khz);
             bool favorite = Post.Favorites.Contains(khz);
             <div class="lp-row @(onAir ? "" : "off") @(listening ? "listening" : "") @(recordedSeconds != null ? "recording" : "")"
-                 style="--lp-hue: @Hue(khz);" @key="khz">
+                 style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%;" @key="khz">
                 <div class="lp-buttons">
                     <button type="button" class="lp-fav @(favorite ? "on" : "")" aria-pressed="@(favorite ? "true" : "false")"
                             title="@(favorite ? "Remove from favourites" : "Add to favourites: starred again whenever it is found on this frequency")"
@@ -422,7 +422,21 @@
     /// Each station's colour, as a hue that stays the same for its frequency: 100 kHz steps a golden angle apart, so
     /// neighbouring stations get very different colours. listeningPost.js works out the same hue for the band display.
     /// </summary>
-    private static int Hue(int khz) => (int)(khz / 100 * 137.508 % 360);
+    private int Hue(int khz) => Hues[Slot(khz) * 5 % Hues.Length];
+
+    /// <summary>A fixed spread of hues covering the whole wheel, warm colours included. A golden-angle step over
+    /// 200 kHz channels clustered into a few hues, so channels are mapped onto this list instead, five places apart
+    /// so neighbouring channels land far apart.</summary>
+    private static readonly int[] Hues = [4, 28, 48, 64, 100, 145, 175, 200, 225, 262, 295, 330];
+
+    /// <summary>A station's place in the frequency order of the stations found now (0 = lowest). Colours follow this,
+    /// not the frequency itself: per-frequency formulas clump when stations are spaced regularly.</summary>
+    private int Slot(int khz) => Stations.Count(s => KHz(s) < khz);
+
+    /// <summary>Saturation and lightness also cycle with the channel, so stations whose hues are close still differ.
+    /// listeningPost.js uses the same formulas.</summary>
+    private int Sat(int khz) => 100 - (Slot(khz) * 7 % 4) * 9;
+    private int Light(int khz) => 52 + (Slot(khz) * 5 % 4) * 8;
 
     private IReadOnlyList<ListeningPostEngine.Station> Stations =>
         Post.Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>();
