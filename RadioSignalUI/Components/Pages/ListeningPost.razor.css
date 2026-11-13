@@ -468,6 +468,12 @@
     display: block;
     background: #0a101a;
     border-radius: 4px;
+    transition: background-color 0.2s;
+}
+
+/* Listening: the station's accent as a tint behind the (now brightened) waveform */
+.lp-row.listening .lp-wave {
+    background: hsl(var(--lp-hue) 60% 27%);
 }
 
 /* What the station says about itself over RDS */
