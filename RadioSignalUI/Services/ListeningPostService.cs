@@ -134,9 +134,10 @@ public sealed class ListeningPostService : IDisposable
     public event Action? Changed;
 
     /// <summary>
-    /// Raised on the engine thread once per block with the packed frame for <c>listeningPost.frame</c>: a version byte,
-    /// uint16 point count and the spectrum bytes, then uint16 station count and per station uint32 kHz, a byte that
-    /// is 1 while active, a byte column count and that many (min, max) signed-byte pairs.
+    /// Raised on the engine thread once per block with the packed frame for <c>listeningPost.frame</c>: a version byte
+    /// (2), uint16 point count and the spectrum bytes, then uint16 station count and per station uint32 kHz, a flags
+    /// byte (bit 0 on the air, bit 1 stereo), a byte column count and that many columns of four signed bytes: left
+    /// (min, max), then right (min, max).
     /// </summary>
     public event Action<byte[]>? FrameReady;
 
@@ -384,22 +385,26 @@ public sealed class ListeningPostService : IDisposable
         int khz = KHz(station);
         Record(station, khz, audio, right);
 
-        // Waveform peaks for the page
-        Span<byte> entry = stackalloc byte[6 + 2 * PeakColumnsPerBlock];
+        // Waveform peaks for the page, per channel so a stereo station can be drawn (and metered) as two
+        Span<byte> entry = stackalloc byte[6 + 4 * PeakColumnsPerBlock];
         BinaryPrimitives.WriteUInt32LittleEndian(entry, (uint)khz);
-        entry[4] = station.Active ? (byte)1 : (byte)0;
+        entry[4] = (byte)((station.Active ? 1 : 0) | (station.Stereo ? 2 : 0));
         entry[5] = PeakColumnsPerBlock;
         for (int c = 0; c < PeakColumnsPerBlock; c++)
         {
             int from = audio.Length * c / PeakColumnsPerBlock, to = audio.Length * (c + 1) / PeakColumnsPerBlock;
-            float min = 0f, max = 0f;
+            float leftMin = 0f, leftMax = 0f, rightMin = 0f, rightMax = 0f;
             for (int i = from; i < to; i++)
             {
-                min = MathF.Min(min, MathF.Min(audio[i], right[i]));
-                max = MathF.Max(max, MathF.Max(audio[i], right[i]));
+                leftMin = MathF.Min(leftMin, audio[i]);
+                leftMax = MathF.Max(leftMax, audio[i]);
+                rightMin = MathF.Min(rightMin, right[i]);
+                rightMax = MathF.Max(rightMax, right[i]);
             }
-            entry[6 + 2 * c] = unchecked((byte)(sbyte)Math.Clamp(min * 127f, -127f, 127f));
-            entry[7 + 2 * c] = unchecked((byte)(sbyte)Math.Clamp(max * 127f, -127f, 127f));
+            entry[6 + 4 * c] = PeakByte(leftMin);
+            entry[7 + 4 * c] = PeakByte(leftMax);
+            entry[8 + 4 * c] = PeakByte(rightMin);
+            entry[9 + 4 * c] = PeakByte(rightMax);
         }
         _frame.Write(entry);
         _frameStations++;
@@ -424,13 +429,15 @@ public sealed class ListeningPostService : IDisposable
         }
     }
 
+    private static byte PeakByte(float value) => unchecked((byte)(sbyte)Math.Clamp(value * 127f, -127f, 127f));
+
     private void FinishFrame()
     {
         var handler = FrameReady;
         if (handler != null && _spectrumBytes.Length == SpectrumPoints)
         {
             var payload = new byte[1 + 2 + SpectrumPoints + 2 + (int)_frame.Length];
-            payload[0] = 1;
+            payload[0] = 2;
             BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(1), SpectrumPoints);
             _spectrumBytes.CopyTo(payload, 3);
             BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(3 + SpectrumPoints), (ushort)_frameStations);

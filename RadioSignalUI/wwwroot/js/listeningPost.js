@@ -15,7 +15,10 @@ window.listeningPost = (function () {
     let hideTimer = null;
     let centerMHz = 98, spanMHz = 20;
     let waves = new Map();          // kHz -> waveform canvas
+    let meters = new Map();         // kHz -> { el, left, right }: the row's level meters, levels in dBFS
     let listening = new Set();      // kHz the user listens to
+    let mono = new Set();           // kHz of stereo stations the user has switched to mono
+    let outputId = '';              // the audio output device chosen ('' for the system default)
     let stations = [];              // last frame's stations: { khz, active }
     let floor = null;               // smoothed noise floor, in spectrum byte units
     let lastPoints = null;          // last frame's spectrum, to redraw on a resize
@@ -99,6 +102,13 @@ window.listeningPost = (function () {
             sizeCanvas(canvas, 0, 'right');
             if (resizeObserver) resizeObserver.observe(canvas);
         }
+        const old = meters;
+        meters = new Map();
+        for (const el of root.querySelectorAll('.lp-meter[data-khz]')) {
+            const khz = parseInt(el.dataset.khz, 10);
+            const was = old.get(khz);
+            meters.set(khz, { el: el, left: was ? was.left : METER_FLOOR_DB, right: was ? was.right : METER_FLOOR_DB });
+        }
     }
 
     function init(rootElement, centerFrequencyMHz, sampleRateMHz, page) {
@@ -152,6 +162,14 @@ window.listeningPost = (function () {
         };
         root.addEventListener('pointerdown', onPress, true);
         cleanup.push(() => root.removeEventListener('pointerdown', onPress, true));
+
+        // The output device last chosen in this browser; the page refreshes its list when devices come and go
+        outputId = getPref('output') || '';
+        if (canChooseOutput && navigator.mediaDevices.addEventListener) {
+            const onDevices = () => callPage('OutputsChanged');
+            navigator.mediaDevices.addEventListener('devicechange', onDevices);
+            cleanup.push(() => navigator.mediaDevices.removeEventListener('devicechange', onDevices));
+        }
 
         initCard();
     }
@@ -419,18 +437,74 @@ window.listeningPost = (function () {
             ctx.globalCompositeOperation = 'source-over';
         }
         ctx.clearRect(w - shift, 0, shift, h);
-        const mid = h / 2;
         const full = color(khz);
-        let style = null;
+        // The right channel a little lighter, so the two halves of a stereo station read as a pair
+        const fullRight = listening.has(khz) ? `hsl(${hue(khz)}, 90%, 74%)` : `hsl(${hue(khz)}, 24%, 50%)`;
+        const forcedMono = mono.has(khz);
+        const fill = (style, x, mid, half, min, max) => {
+            ctx.fillStyle = style;
+            const top = mid - max * half, bottom = mid - min * half;
+            ctx.fillRect(x, top, colWidth, Math.max(1, bottom - top));
+        };
         for (let c = Math.max(0, n - Math.ceil(w / colWidth)); c < n; c++) {
             const i = q.head + c;
-            const has = i < q.min.length;
+            const has = i < q.lmin.length;
             const active = has ? q.active[i] : q.lastActive;
-            const min = has ? q.min[i] : 0, max = has ? q.max[i] : 0;
-            const want = active ? full : '#334155';
-            if (want !== style) ctx.fillStyle = style = want;
-            const top = mid - max * mid, bottom = mid - min * mid;
-            ctx.fillRect(w - (n - c) * colWidth, top, colWidth, Math.max(1, bottom - top));
+            const x = w - (n - c) * colWidth;
+            if (!has) { fill(active ? full : '#334155', x, h / 2, h / 2, 0, 0); continue; }
+            if (q.stereo[i] && !forcedMono) {
+                // Stereo: left in the top half, right in the bottom half, with a hairline between them
+                fill(active ? full : '#334155', x, h / 4, h / 4 - 0.5, q.lmin[i], q.lmax[i]);
+                fill(active ? fullRight : '#334155', x, h * 3 / 4, h / 4 - 0.5, q.rmin[i], q.rmax[i]);
+                fill('rgba(148, 163, 184, 0.18)', x, h / 2, 0, 0, 0);
+            } else {
+                // Mono (or switched to mono): what is heard, the two channels averaged
+                fill(active ? full : '#334155', x, h / 2, h / 2,
+                    (q.lmin[i] + q.rmin[i]) / 2, (q.lmax[i] + q.rmax[i]) / 2);
+            }
+        }
+    }
+
+    // ---- Level meters ----
+    // Peak meters fed by the same columns as the waveforms, so they move with what is drawn: they rise at once and
+    // fall back at METER_FALL_DB_PER_S. They run whether or not the station is listened to.
+
+    const METER_FLOOR_DB = -42;     // a waveform byte's smallest step (1/127) is −42 dBFS
+    const METER_FALL_DB_PER_S = 24;
+
+    function toDb(peak) { return peak > 0 ? Math.max(METER_FLOOR_DB, 20 * Math.log10(peak)) : METER_FLOOR_DB; }
+
+    function updateMeter(khz, q, n, dt) {
+        const m = meters.get(khz);
+        if (!m) return;
+        let left = 0, right = 0;
+        for (let c = 0; c < n; c++) {
+            const i = q.head + c;
+            if (i >= q.lmin.length || !q.active[i]) continue;
+            left = Math.max(left, -q.lmin[i], q.lmax[i]);
+            right = Math.max(right, -q.rmin[i], q.rmax[i]);
+        }
+        if (mono.has(khz)) left = right = Math.max(left, right);
+        const fall = METER_FALL_DB_PER_S * dt;
+        m.left = Math.max(toDb(left), m.left - fall);
+        m.right = Math.max(toDb(right), m.right - fall);
+        setMeter(m);
+    }
+
+    // Each bar shows the share of its scale lit: --lp-l and --lp-r from 0 to 1
+    function setMeter(m) {
+        const span = -METER_FLOOR_DB;
+        m.el.style.setProperty('--lp-l', ((m.left - METER_FLOOR_DB) / span).toFixed(3));
+        m.el.style.setProperty('--lp-r', ((m.right - METER_FLOOR_DB) / span).toFixed(3));
+    }
+
+    /** Lets the meters fall back to nothing once frames stop (the radio stopped). */
+    function fallMeters(dt) {
+        for (const m of meters.values()) {
+            if (m.left <= METER_FLOOR_DB && m.right <= METER_FLOOR_DB) continue;
+            m.left = Math.max(METER_FLOOR_DB, m.left - METER_FALL_DB_PER_S * dt);
+            m.right = Math.max(METER_FLOOR_DB, m.right - METER_FALL_DB_PER_S * dt);
+            setMeter(m);
         }
     }
 
@@ -449,21 +523,35 @@ window.listeningPost = (function () {
     let drawn = 0;                  // whole columns drawn so far
     let lastTick = null, rafId = 0;
     let pendingFrames = [];         // { end, points, stations }: applied once play-out reaches end
-    let queues = new Map();         // kHz -> { min, max, active, head, lastActive }: columns not yet drawn
+    let queues = new Map();         // kHz -> columns not yet drawn (newQueue), from head on
+
+    const COLUMN_FIELDS = ['lmin', 'lmax', 'rmin', 'rmax', 'active', 'stereo'];
+
+    function newQueue(active) {
+        return { lmin: [], lmax: [], rmin: [], rmax: [], active: [], stereo: [], head: 0, lastActive: active };
+    }
+
+    /** Drops the columns before head. */
+    function trimQueue(q) {
+        for (const f of COLUMN_FIELDS) q[f] = q.head >= q[f].length ? [] : q[f].slice(q.head);
+        q.head = 0;
+    }
 
     function resetPacing() {
         if (rafId) cancelAnimationFrame(rafId);
-        rafId = 0;
+        if (fallId) cancelAnimationFrame(fallId);
+        rafId = fallId = 0;
         lastTick = null;
         received = played = drawn = 0;
         pendingFrames = [];
         queues = new Map();
     }
 
-    // One packed frame: version, uint16 point count, spectrum bytes, uint16 station count, then per station
-    // uint32 kHz, active byte, column count byte and that many (min, max) signed-byte pairs
+    // One packed frame: version (2), uint16 point count, spectrum bytes, uint16 station count, then per station
+    // uint32 kHz, flags byte (1 on the air, 2 stereo), column count byte and that many columns of four signed
+    // bytes: left min, left max, right min, right max
     function frame(bytes) {
-        if (!root || !bytes || bytes.length < 5 || bytes[0] !== 1) return;
+        if (!root || !bytes || bytes.length < 5 || bytes[0] !== 2) return;
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const pointCount = view.getUint16(1, true);
         const points = bytes.slice(3, 3 + pointCount);
@@ -474,23 +562,30 @@ window.listeningPost = (function () {
         const seen = [];
         let frameColumns = 0;
         for (let s = 0; s < stationCount; s++) {
-            const khz = view.getUint32(at, true), active = bytes[at + 4] === 1, columns = bytes[at + 5];
+            const khz = view.getUint32(at, true), flags = bytes[at + 4], columns = bytes[at + 5];
+            const active = (flags & 1) !== 0, stereo = (flags & 2) !== 0;
             seen.push({ khz: khz, active: active });
             let q = queues.get(khz);
             if (!q) {
                 // A new station starts level with the others: silence up to where they are
-                q = { min: [], max: [], active: [], head: 0, lastActive: active };
-                for (let c = drawn; c < received; c++) { q.min.push(0); q.max.push(0); q.active.push(active); }
+                q = newQueue(active);
+                for (let c = drawn; c < received; c++) {
+                    q.lmin.push(0); q.lmax.push(0); q.rmin.push(0); q.rmax.push(0); q.active.push(active); q.stereo.push(false);
+                }
                 queues.set(khz, q);
             }
             for (let c = 0; c < columns; c++) {
-                q.min.push(view.getInt8(at + 6 + 2 * c) / 127);
-                q.max.push(view.getInt8(at + 7 + 2 * c) / 127);
+                const p = at + 6 + 4 * c;
+                q.lmin.push(view.getInt8(p) / 127);
+                q.lmax.push(view.getInt8(p + 1) / 127);
+                q.rmin.push(view.getInt8(p + 2) / 127);
+                q.rmax.push(view.getInt8(p + 3) / 127);
                 q.active.push(active);
+                q.stereo.push(stereo);
             }
             q.lastActive = active;
             frameColumns = Math.max(frameColumns, columns);
-            at += 6 + 2 * columns;
+            at += 6 + 4 * columns;
         }
         received += frameColumns || 5;
         pendingFrames.push({ end: received, points: points, stations: seen });
@@ -500,7 +595,7 @@ window.listeningPost = (function () {
             const skip = received - TARGET_BACKLOG - drawn;
             for (const q of queues.values()) {
                 q.head += skip;
-                q.min = q.min.slice(q.head); q.max = q.max.slice(q.head); q.active = q.active.slice(q.head); q.head = 0;
+                trimQueue(q);
             }
             drawn += skip;
             played = Math.max(played, drawn);
@@ -536,6 +631,7 @@ window.listeningPost = (function () {
             for (const s of stations) {
                 present.add(s.khz);
                 if (!waves.has(s.khz) || !waves.get(s.khz).isConnected) missing = true;
+                else if (!meters.has(s.khz) || !meters.get(s.khz).el.isConnected) missing = true;
             }
             if (missing) findWaves(); // a row was added since the last frame
             for (const khz of queues.keys()) if (!present.has(khz)) queues.delete(khz);
@@ -551,17 +647,36 @@ window.listeningPost = (function () {
             for (const [khz, q] of queues) {
                 const canvas = waves.get(khz);
                 if (canvas) drawWave(canvas, khz, q, n);
+                updateMeter(khz, q, n, n / COLUMNS_PER_SECOND);
                 q.head += n;
-                if (q.head >= q.min.length) {
-                    q.min = []; q.max = []; q.active = []; q.head = 0;
-                } else if (q.head > 256) {
-                    q.min = q.min.slice(q.head); q.max = q.max.slice(q.head); q.active = q.active.slice(q.head); q.head = 0;
-                }
+                if (q.head >= q.lmin.length || q.head > 256) trimQueue(q);
             }
         }
 
-        if (played < received || pendingFrames.length) rafId = requestAnimationFrame(tick);
-        else lastTick = null; // idle until the next frame
+        if (played < received || pendingFrames.length) {
+            rafId = requestAnimationFrame(tick);
+        } else {
+            lastTick = null; // idle until the next frame
+            startMeterFall();
+        }
+    }
+
+    // With no frames coming (stopped), the meters still fall back to nothing
+    let fallId = 0;
+    function startMeterFall() {
+        if (fallId) return;
+        let last = null;
+        const step = (now) => {
+            fallId = 0;
+            if (!root || rafId) return; // frames are flowing again: tick drives the meters
+            const dt = last === null ? 0 : Math.min(0.1, (now - last) / 1000);
+            last = now;
+            fallMeters(dt);
+            let moving = false;
+            for (const m of meters.values()) if (m.left > METER_FLOOR_DB || m.right > METER_FLOOR_DB) moving = true;
+            if (moving) fallId = requestAnimationFrame(step);
+        };
+        fallId = requestAnimationFrame(step);
     }
 
     // ---- Audio ----
@@ -577,6 +692,8 @@ window.listeningPost = (function () {
             await context.audioWorklet.addModule('js/listeningPostWorklet.js');
             const mixer = new AudioWorkletNode(context, 'listening-post-mixer', { numberOfInputs: 0, outputChannelCount: [2] });
             mixer.connect(context.destination);
+            mixer.port.postMessage({ mono: Array.from(mono) });
+            if (outputId) await applyOutput(context, outputId);
 
             const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
             const socket = new WebSocket(scheme + location.host + '/listening-post/audio');
@@ -618,6 +735,67 @@ window.listeningPost = (function () {
         if (!on) a.mixer.port.postMessage({ remove: khz });
     }
 
+    // ---- Stereo or mono ----
+    // A stereo station switched to mono plays (and draws) the average of its two channels: the sum signal alone,
+    // which leaves out the noisier difference signal
+
+    function setMono(khz, on) {
+        if (on) mono.add(khz); else mono.delete(khz);
+        if (audio) audio.mixer.port.postMessage({ mono: Array.from(mono) });
+    }
+
+    function setMonoList(khzList) {
+        mono = new Set(khzList || []);
+        if (audio) audio.mixer.port.postMessage({ mono: Array.from(mono) });
+    }
+
+    // ---- Audio output device ----
+    // AudioContext.setSinkId picks the device. Browsers name output devices (and in Chromium list them at all) only
+    // once the page has been allowed a microphone: allowOutputNames asks for that, and lets the microphone go at once.
+
+    const canChooseOutput = typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype
+        && !!(navigator.mediaDevices && navigator.mediaDevices.enumerateDevices);
+
+    async function outputs() {
+        if (!canChooseOutput) return { supported: false, named: false, devices: [] };
+        let all = [];
+        try { all = await navigator.mediaDevices.enumerateDevices(); } catch (e) { }
+        const devices = all
+            .filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+            .map((d, i) => ({ id: d.deviceId, label: d.label || ('Output ' + (i + 1)) }));
+        const named = all.some((d) => d.kind === 'audiooutput' && d.label);
+        return { supported: true, named: named, devices: devices };
+    }
+
+    async function allowOutputNames() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            for (const track of stream.getTracks()) track.stop();
+        } catch (e) {
+            console.warn('Listening Post: no permission to name audio outputs', e);
+        }
+        return outputs();
+    }
+
+    async function applyOutput(context, id) {
+        try {
+            await context.setSinkId(id || '');
+            return true;
+        } catch (e) {
+            // The device has gone (unplugged): play on the default instead
+            console.warn('Listening Post: could not play to the chosen output', e);
+            try { await context.setSinkId(''); } catch (e2) { }
+            return false;
+        }
+    }
+
+    /** Plays to the device with this id ('' for the system default). False when it could not be used. */
+    async function setOutput(id) {
+        outputId = id || '';
+        setPref('output', outputId);
+        return audio ? applyOutput(audio.context, outputId) : true;
+    }
+
     function stopAudio() {
         listening = new Set();
         if (!audio) return;
@@ -630,7 +808,8 @@ window.listeningPost = (function () {
     function audioState() {
         return audio
             ? { context: audio.context.state, sampleRate: audio.context.sampleRate, socket: audio.socket.readyState,
-                received: audio.received, peak: audio.peak, difference: audio.difference, listening: Array.from(listening) }
+                received: audio.received, peak: audio.peak, difference: audio.difference, listening: Array.from(listening),
+                mono: Array.from(mono), sinkId: audio.context.sinkId === undefined ? null : String(audio.context.sinkId) }
             : { context: 'none', listening: Array.from(listening) };
     }
 
@@ -644,6 +823,7 @@ window.listeningPost = (function () {
         root = null;
         dotnet = null;
         waves = new Map();
+        meters = new Map();
     }
 
     // Small per-browser preferences (whether the Audio Library pane is open)
@@ -655,5 +835,9 @@ window.listeningPost = (function () {
         try { localStorage.setItem('listeningPost.' + key, value); } catch (e) { }
     }
 
-    return { getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, frame: frame, setListen: setListen, stopAudio: stopAudio, audioState: audioState, dispose: dispose };
+    return {
+        getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, frame: frame, setListen: setListen,
+        setMono: setMono, setMonoList: setMonoList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
+        stopAudio: stopAudio, audioState: audioState, dispose: dispose
+    };
 })();

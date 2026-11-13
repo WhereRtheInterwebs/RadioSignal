@@ -14,8 +14,13 @@ class ListeningPostMixer extends AudioWorkletProcessor {
         this.stations = new Map();
         this.ringSize = SOURCE_RATE * RING_SECONDS;
         this.target = SOURCE_RATE * TARGET_SECONDS;
+        this.mono = new Set(); // stations played in mono: both channels averaged
         this.port.onmessage = (e) => {
             const m = e.data;
+            if (m.mono !== undefined) {
+                this.mono = new Set(m.mono);
+                return;
+            }
             if (m.remove !== undefined) {
                 this.stations.delete(m.remove);
                 return;
@@ -50,7 +55,8 @@ class ListeningPostMixer extends AudioWorkletProcessor {
         const frames = outLeft.length;
         const base = SOURCE_RATE / sampleRate;
 
-        for (const s of this.stations.values()) {
+        for (const [khz, s] of this.stations) {
+            const mono = this.mono.has(khz);
             const fill = s.written - s.read;
             if (!s.playing) {
                 if (fill < this.target) continue;
@@ -68,8 +74,9 @@ class ListeningPostMixer extends AudioWorkletProcessor {
                 const whole = Math.floor(s.read);
                 const frac = s.read - whole;
                 const a = whole % this.ringSize, b = (whole + 1) % this.ringSize;
-                const l = s.left[a] + (s.left[b] - s.left[a]) * frac;
-                const r = s.right[a] + (s.right[b] - s.right[a]) * frac;
+                let l = s.left[a] + (s.left[b] - s.left[a]) * frac;
+                let r = s.right[a] + (s.right[b] - s.right[a]) * frac;
+                if (mono) l = r = (l + r) * 0.5;
                 if (outRight) {
                     outLeft[i] += l * GAIN;
                     outRight[i] += r * GAIN;

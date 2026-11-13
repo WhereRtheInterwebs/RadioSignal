@@ -52,6 +52,25 @@
         </div>
 
         <div class="lp-controls">
+            <label class="lp-gain lp-output @(_outputFailed ? "failed" : "")"
+                   title="@(_outputs is { Supported: true } ? _outputFailed ? "The chosen device could not be used: playing on the system default" : "The audio device the stations play to" : "This browser cannot choose an audio device: playing on the system default")">
+                <i class="bi bi-speaker"></i>
+                <select value="@_outputId" @onchange="OnOutputChanged" disabled="@(_outputs is not { Supported: true })">
+                    <option value="">System default</option>
+                    @foreach (var device in _outputs?.Devices ?? Array.Empty<OutputDevice>())
+                    {
+                        <option value="@device.Id">@device.Label</option>
+                    }
+                    @if (_outputId.Length > 0 && _outputs?.Devices.All(d => d.Id != _outputId) == true)
+                    {
+                        <option value="@_outputId">Chosen device (not found)</option>
+                    }
+                    @if (_outputs is { Supported: true, Named: false })
+                    {
+                        <option value="@AllowOutputNames">List devices… (asks for the microphone)</option>
+                    }
+                </select>
+            </label>
             <label class="lp-gain" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones.">
                 LNA
                 <select @bind="LnaGain" @bind:after="StateHasChanged">
@@ -131,9 +150,10 @@
                 }
             </div>
             <div class="lp-card-meta">
-                <span class="lp-mode">FM @if (onAir && cardStation.Stereo) { <span class="lp-stereo">STEREO</span> }</span>
+                <span class="lp-mode">FM @StereoButton(cardStation, khz, onAir)</span>
                 <span class="lp-sep">·</span>
                 <span>@(onAir ? $"{cardStation.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
+                @SignalBar(cardStation, onAir)
                 @if (recordedSeconds is double seconds)
                 {
                     <span class="lp-sep">·</span>
@@ -214,12 +234,22 @@
                 </button>
                 <div class="lp-freq">@station.FrequencyMHz.ToString("F1")<small>MHz</small></div>
                 <div class="lp-meta">
-                    <span class="lp-mode">FM @if (onAir && station.Stereo) { <span class="lp-stereo" title="The station broadcasts in stereo and is strong enough for it to be decoded">STEREO</span> }</span>
+                    <span class="lp-mode">FM @StereoButton(station, khz, onAir)</span>
                     <span class="lp-snr" title="Signal above the band's noise floor">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
+                    @SignalBar(station, onAir)
                 </div>
                 <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">
                     <span class="lp-name">@station.Rds.ProgramService</span>
                     <span class="lp-call">@Ident(station)</span>
+                </div>
+                @{ bool twoMeters = onAir && station.Stereo && !_mono.Contains(khz); }
+                <div class="lp-meter @(twoMeters ? "stereo" : "")" data-khz="@khz"
+                     title="@(twoMeters ? "Audio level: left and right" : "Audio level") (shown whether or not the station is muted)">
+                    <span class="lp-meter-bar"></span>
+                    @if (twoMeters)
+                    {
+                        <span class="lp-meter-bar right"></span>
+                    }
                 </div>
                 <div class="lp-track">
                     <canvas class="lp-wave" data-khz="@khz"></canvas>
@@ -266,6 +296,98 @@
     }
 
     private bool _libraryOpen;
+
+    // ---- Stereo or mono ----
+
+    /// <summary>Stereo stations the user has switched to mono, kept per browser.</summary>
+    private readonly HashSet<int> _mono = new();
+
+    /// <summary>The STEREO badge of a station decoding stereo, which switches it to mono and back.</summary>
+    private RenderFragment StereoButton(ListeningPostEngine.Station station, int khz, bool onAir) => __builder =>
+    {
+        if (onAir && station.Stereo)
+        {
+            bool mono = _mono.Contains(khz);
+            <button type="button" class="lp-stereo @(mono ? "mono" : "")" aria-pressed="@(mono ? "false" : "true")"
+                    title="@(mono ? "Playing in mono. The station sends stereo: click to hear it in stereo." : "Playing in stereo. Click to switch to mono, which is quieter on a weak signal.")"
+                    @onclick="() => ToggleMono(khz)" @onclick:stopPropagation="true">@(mono ? "MONO" : "STEREO")</button>
+        }
+    };
+
+    private async Task ToggleMono(int khz)
+    {
+        bool on = !_mono.Remove(khz);
+        if (on)
+            _mono.Add(khz);
+        if (!_jsReady)
+            return;
+        try
+        {
+            await JS.InvokeVoidAsync("listeningPost.setMono", khz, on);
+            await JS.InvokeVoidAsync("listeningPost.setPref", "mono", string.Join(",", _mono));
+        }
+        catch (JSException) { }
+    }
+
+    // ---- Signal strength ----
+
+    /// <summary>SNR at which the signal bar is full: well above the 13 dB a station needs for stereo.</summary>
+    private const double FullSignalDb = 40;
+
+    /// <summary>A bar lit from red (weak) towards green (strong) by the station's signal above the noise floor.</summary>
+    private static RenderFragment SignalBar(ListeningPostEngine.Station station, bool onAir) => __builder =>
+    {
+        double share = onAir ? Math.Clamp(station.SnrDb / FullSignalDb, 0, 1) : 0;
+        <span class="lp-sig" role="meter" aria-valuemin="0" aria-valuemax="@FullSignalDb" aria-valuenow="@(onAir ? station.SnrDb.ToString("F0") : "0")"
+              aria-label="Signal strength" title="Signal strength: @(onAir ? $"{station.SnrDb:F0} dB above the noise floor" : "off air")"
+              style="--lp-sig: @share.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)"></span>
+    };
+
+    // ---- Audio output device ----
+
+    private sealed record OutputDevice(string Id, string Label);
+    private sealed record OutputList(bool Supported, bool Named, OutputDevice[] Devices);
+
+    /// <summary>The device list's last entry while devices have no names: asks for the permission that names them.</summary>
+    private const string AllowOutputNames = "\u0001allow";
+
+    private OutputList? _outputs;
+    private string _outputId = "";
+    private bool _outputFailed;
+
+    private async Task LoadOutputsAsync(string method = "listeningPost.outputs")
+    {
+        try { _outputs = await JS.InvokeAsync<OutputList>(method); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private async Task OnOutputChanged(ChangeEventArgs e)
+    {
+        string value = e.Value?.ToString() ?? "";
+        if (value == AllowOutputNames)
+        {
+            await LoadOutputsAsync("listeningPost.allowOutputNames");
+            // Put the select back on the device in use: render it once on the entry picked, so that going back
+            // to the device is a change Blazor applies
+            string current = _outputId;
+            _outputId = AllowOutputNames;
+            StateHasChanged();
+            await Task.Yield();
+            _outputId = current;
+            return;
+        }
+        _outputId = value;
+        try { _outputFailed = !await JS.InvokeAsync<bool>("listeningPost.setOutput", value); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    /// <summary>listeningPost.js: an audio device was plugged in or taken away.</summary>
+    [JSInvokable]
+    public async Task OutputsChanged()
+    {
+        await LoadOutputsAsync();
+        StateHasChanged();
+    }
 
     private async Task SetLibraryOpen(bool open)
     {
@@ -338,10 +460,18 @@
             await SendFavoritesAsync();
             // The pane stays as this browser last left it
             if (await JS.InvokeAsync<string?>("listeningPost.getPref", "libraryOpen") == "1")
-            {
                 _libraryOpen = true;
-                StateHasChanged();
+            // So do the stations switched to mono and the output device
+            string? mono = await JS.InvokeAsync<string?>("listeningPost.getPref", "mono");
+            foreach (string part in (mono ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (int.TryParse(part, out int khz))
+                    _mono.Add(khz);
             }
+            await JS.InvokeVoidAsync("listeningPost.setMonoList", _mono.ToArray());
+            _outputId = await JS.InvokeAsync<string?>("listeningPost.getPref", "output") ?? "";
+            await LoadOutputsAsync();
+            StateHasChanged();
         }
         catch (JSException) { }
         _pump = PumpFramesAsync();
