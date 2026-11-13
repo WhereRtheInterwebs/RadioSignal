@@ -129,17 +129,22 @@ public static class RecordingRds
 
     /// <summary>
     /// The groups as text, one a line: time into the audio, group type, the four blocks in hex ("----" for one that
-    /// failed its checkword). For reading by eye, or by other RDS tools.
+    /// failed its checkword), then, given <paramref name="utcAt"/>, the system time (UTC) the group was received.
+    /// For reading by eye, or by other RDS tools.
     /// </summary>
-    public static IEnumerable<string> Lines(string path)
+    public static IEnumerable<string> Lines(string path, Func<double, DateTime>? utcAt = null)
     {
-        yield return "# time_s\ttype\tA\tB\tC\tD   (RDS groups of an Audio Library recording; ---- = block failed its checkword)";
+        yield return utcAt == null
+            ? "# time_s\ttype\tA\tB\tC\tD   (RDS groups of an Audio Library recording; ---- = block failed its checkword)"
+            : "# time_s\ttype\tA\tB\tC\tD\tsystem_utc   (RDS groups of an Audio Library recording; ---- = block failed its checkword)";
         foreach (var (t, g) in Read(path))
         {
             string Block(int i, ushort v) => g.IsValid(i) ? v.ToString("X4") : "----";
             string type = g.TypeCode >= 0 ? RdsDecoder.GroupTypeName(g.TypeCode) : "?";
-            yield return string.Create(CultureInfo.InvariantCulture,
+            string line = string.Create(CultureInfo.InvariantCulture,
                 $"{t:0.000}\t{type}\t{Block(0, g.A)}\t{Block(1, g.B)}\t{Block(2, g.C)}\t{Block(3, g.D)}");
+            yield return utcAt == null ? line
+                : line + "\t" + utcAt(t).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
         }
     }
 }

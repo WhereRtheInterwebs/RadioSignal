@@ -506,6 +506,13 @@
     background: #1e293b;
 }
 
+.al-event-system {
+    flex: 0 0 auto;
+    color: #64748b;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-size: 0.64rem;
+}
+
 .al-event-kind {
     flex: 0 0 64px;
     color: #94a3b8;
