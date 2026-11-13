@@ -38,6 +38,13 @@ namespace RadioSignal.ListeningPost
         /// </summary>
         public double StereoMinimumSnrDb { get; init; } = 13.0;
 
+        /// <summary>
+        /// A station at least this strong gets full stereo separation. Between <see cref="StereoMinimumSnrDb"/> and
+        /// this the stereo image is blended toward mono in proportion (in dB), trading width for less hiss, as
+        /// receivers do. Set it to <see cref="StereoMinimumSnrDb"/> or lower to switch straight between the two.
+        /// </summary>
+        public double StereoFullSnrDb { get; init; } = 30.0;
+
         /// <summary>Air time between looks for stations.</summary>
         public double DetectIntervalSeconds { get; init; } = 0.25;
     }
@@ -62,7 +69,7 @@ namespace RadioSignal.ListeningPost
             internal readonly FftChannelBank.Channel Channel;
             internal readonly WfmDemodulator Demodulator;
             internal float[] Left = Array.Empty<float>(), Right = Array.Empty<float>();
-            internal double StereoMinimumSnrDb;
+            internal double StereoMinimumSnrDb, StereoFullSnrDb;
             internal int AudioCount;
 
             internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel channel, WfmDemodulator demodulator)
@@ -94,12 +101,24 @@ namespace RadioSignal.ListeningPost
             /// <summary>True while the station broadcasts in stereo and is strong enough for it to be decoded.</summary>
             public bool Stereo => Demodulator.IsStereo;
 
+            /// <summary>
+            /// How wide the stereo image is while <see cref="Stereo"/>: 1 for full separation, less for a station
+            /// blended toward mono because it is too weak to carry full stereo without hiss.
+            /// </summary>
+            public double StereoWidth => Demodulator.StereoWidth;
+
+            /// <summary>The stereo blend for a signal this far above the noise floor: 0 at the minimum, 1 from full up.</summary>
+            internal static double BlendFor(double snrDb, double minimumDb, double fullDb) =>
+                fullDb <= minimumDb ? 1.0 : Math.Clamp((snrDb - minimumDb) / (fullDb - minimumDb), 0.0, 1.0);
+
             internal void Demodulate()
             {
                 var samples = Channel.Output;
                 int capacity = Demodulator.MaxAudioCount(samples.Length);
-                // Stereo only for a station strong enough to carry it: the difference signal is the noisy part of FM
+                // Stereo only for a station strong enough to carry it: the difference signal is the noisy part of FM.
+                // Between the minimum and full strength, the difference is turned down to keep its hiss in check.
                 Demodulator.StereoEnabled = SnrDb >= StereoMinimumSnrDb;
+                Demodulator.StereoBlend = BlendFor(SnrDb, StereoMinimumSnrDb, StereoFullSnrDb);
                 if (Left.Length < capacity)
                 {
                     Left = new float[capacity];
@@ -313,7 +332,7 @@ namespace RadioSignal.ListeningPost
             var channel = _bank.AddChannel(detected.OffsetHz, _options.ChannelBandwidthKHz * 1e3);
             var demodulator = new WfmDemodulator(channel.OutputSampleRateHz, _options.AudioSampleRateHz,
                 deemphasisSeconds: _options.DeemphasisMicroseconds * 1e-6);
-            var station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator) { StereoMinimumSnrDb = _options.StereoMinimumSnrDb };
+            var station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator) { StereoMinimumSnrDb = _options.StereoMinimumSnrDb, StereoFullSnrDb = _options.StereoFullSnrDb };
             _stationOfChannel[rasterIndex] = station;
 
             var ordered = new List<Station>(_stations.Length + 1);

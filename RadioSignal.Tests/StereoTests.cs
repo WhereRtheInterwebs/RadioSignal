@@ -123,6 +123,67 @@ public class StereoTests
     }
 
     [Fact]
+    public void HalfBlend_KeepsAQuarterOfTheOtherChannel()
+    {
+        // Left = (L+R)/2 + ½·(L−R)/2 = ¾L + ¼R, and the mirror image on the right
+        var demodulator = new WfmDemodulator(ChannelRate) { StereoBlend = 0.5 };
+        var (left, right) = Demodulate(demodulator, Channel(stereo: true));
+
+        Assert.True(demodulator.IsStereo);
+        Assert.Equal(0.5, demodulator.StereoWidth, 3);
+        var l = left.AsSpan(left.Length - 9_600);
+        var r = right.AsSpan(right.Length - 9_600);
+        Assert.InRange(ToneAmplitude(l, 1_000), 0.54 * Deemphasis(1_000) * 0.97, 0.54 * Deemphasis(1_000) * 1.03);
+        Assert.InRange(ToneAmplitude(l, 3_000), 0.18 * Deemphasis(3_000) * 0.97, 0.18 * Deemphasis(3_000) * 1.03);
+        Assert.InRange(ToneAmplitude(r, 3_000), 0.54 * Deemphasis(3_000) * 0.97, 0.54 * Deemphasis(3_000) * 1.03);
+        Assert.InRange(ToneAmplitude(r, 1_000), 0.18 * Deemphasis(1_000) * 0.97, 0.18 * Deemphasis(1_000) * 1.03);
+    }
+
+    [Fact]
+    public void ZeroBlend_IsMonoWhileStillDecodingStereo()
+    {
+        var demodulator = new WfmDemodulator(ChannelRate) { StereoBlend = 0 };
+        var (left, right) = Demodulate(demodulator, Channel(stereo: true));
+
+        Assert.True(demodulator.IsStereo);
+        Assert.Equal(0, demodulator.StereoWidth);
+        Assert.Equal(left, right);
+    }
+
+    [Fact]
+    public void BlendChange_IsEasedIn()
+    {
+        var demodulator = new WfmDemodulator(ChannelRate);
+        var channel = Channel(stereo: true);
+        Demodulate(demodulator, channel);
+        Assert.Equal(1, demodulator.StereoWidth);
+
+        // A 50 ms chunk after the target drops: well on the way, not there yet
+        demodulator.StereoBlend = 0;
+        int n = ChannelRate / 20;
+        var l = new float[demodulator.MaxAudioCount(n)];
+        var r = new float[l.Length];
+        demodulator.Process(channel.AsSpan(0, n), l, r);
+        Assert.InRange(demodulator.StereoWidth, 0.6, 0.8);   // e^(−0.05/0.15) ≈ 0.72
+
+        // A second more and it has arrived
+        Demodulate(demodulator, channel);
+        Assert.Equal(0, demodulator.StereoWidth);
+    }
+
+    [Theory]
+    [InlineData(10, 0)]
+    [InlineData(13, 0)]
+    [InlineData(21.5, 0.5)]
+    [InlineData(30, 1)]
+    [InlineData(45, 1)]
+    public void BlendFollowsSnr_BetweenMinimumAndFull(double snrDb, double blend)
+    {
+        Assert.Equal(blend, ListeningPostEngine.Station.BlendFor(snrDb, 13, 30), 6);
+        Assert.Equal(1, ListeningPostEngine.Station.BlendFor(snrDb, 13, 13));
+    }
+
+    [Fact]
     public void MonoOverload_GivesTheSumOfAStereoStation()
     {
         var demodulator = new WfmDemodulator(ChannelRate);
@@ -174,9 +235,11 @@ public class StereoTests
         var strong = engine.Stations.Single(s => s.FrequencyMHz == 91.1);
         var weak = engine.Stations.Single(s => s.FrequencyMHz == 99.1);
         var mono = engine.Stations.Single(s => s.FrequencyMHz == 103.1);
-        _log.WriteLine($"91.1: {strong.SnrDb:F1} dB stereo {strong.Stereo}; 99.1: {weak.SnrDb:F1} dB stereo {weak.Stereo}; 103.1: stereo {mono.Stereo}");
+        _log.WriteLine($"91.1: {strong.SnrDb:F1} dB stereo {strong.Stereo} width {strong.StereoWidth:F2}; " +
+                       $"99.1: {weak.SnrDb:F1} dB stereo {weak.Stereo} width {weak.StereoWidth:F2}; 103.1: stereo {mono.Stereo}");
 
         Assert.True(strong.Stereo);
+        Assert.Equal(1, strong.StereoWidth);
         var l = left[91.1].ToArray();
         var r = right[91.1].ToArray();
         // Full-deviation multiplex: each channel's tone at 0.9, less de-emphasis
@@ -185,9 +248,14 @@ public class StereoTests
         Assert.True(ToneAmplitude(l, 3_000) < 0.03);
         Assert.True(ToneAmplitude(r, 1_000) < 0.03);
 
-        Assert.True(weak.SnrDb < 20);
-        Assert.False(weak.Stereo);
-        Assert.Equal(left[99.1], right[99.1]);
+        // Above the stereo minimum but well short of full strength: stereo, blended most of the way to mono
+        Assert.InRange(weak.SnrDb, 13, 20);
+        Assert.True(weak.Stereo);
+        double expected = ListeningPostEngine.Station.BlendFor(weak.SnrDb, 13, 30);
+        Assert.InRange(weak.StereoWidth, expected - 0.1, expected + 0.1);
+        // Each side carries much of the other's tone: (1 − width)/2 of it against (1 + width)/2 of its own
+        var wl = left[99.1].ToArray();
+        Assert.True(ToneAmplitude(wl, 3_000) / Deemphasis(3_000) > 0.4 * ToneAmplitude(wl, 1_000) / Deemphasis(1_000));
 
         Assert.False(mono.Stereo);
         Assert.Equal(left[103.1], right[103.1]);

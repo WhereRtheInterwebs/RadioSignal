@@ -61,6 +61,10 @@ namespace RadioSignal.Dsp
         private int _pilotBlockCount, _pilotHold;
         private bool _differenceRunning;
 
+        // Stereo blend: the target set from outside and the eased value applied per audio sample
+        private readonly float _blendStep;
+        private float _blendTarget = 1f, _blend = 1f;
+
         /// <summary>De-emphasis and DC removal state of one audio channel.</summary>
         private struct AudioChannelState
         {
@@ -95,6 +99,7 @@ namespace RadioSignal.Dsp
             _radiansToUnits = (float)(channelRate / (2.0 * Math.PI * deviationHz));
             _deemphasis = deemphasisSeconds > 0 ? (float)(1.0 - Math.Exp(-1.0 / (audioSampleRateHz * deemphasisSeconds))) : 1f;
             _dcPole = (float)(1.0 - 2.0 * Math.PI * 5.0 / audioSampleRateHz); // 5 Hz high-pass
+            _blendStep = (float)(1.0 - Math.Exp(-1.0 / (audioSampleRateHz * BlendSeconds)));
 
             // About 30 Hz of loop bandwidth, critically damped, updated once per PilotBlock samples. The pilot is
             // within 2 Hz of 19 kHz at the transmitter; the receiver's clock error adds a fraction of a Hz.
@@ -136,6 +141,24 @@ namespace RadioSignal.Dsp
 
         /// <summary>True while left and right come out separately.</summary>
         public bool IsStereo => PilotDetected && StereoEnabled;
+
+        /// <summary>
+        /// How much of the stereo difference to keep while <see cref="IsStereo"/>: 1 for full separation, 0 for mono,
+        /// in between for a narrower stereo image. A receiver blends a middling station this way: the difference
+        /// carries most of the hiss, so turning it down quiets the audio far more than it narrows the sound.
+        /// Changes are eased in over about <see cref="BlendSeconds"/> so the image never jumps.
+        /// </summary>
+        public double StereoBlend
+        {
+            get => _blendTarget;
+            set => _blendTarget = (float)Math.Clamp(double.IsNaN(value) ? 1.0 : value, 0.0, 1.0);
+        }
+
+        /// <summary>The stereo width actually applied to the last sample: 0 while mono, else <see cref="StereoBlend"/> eased in.</summary>
+        public double StereoWidth => _differenceRunning ? _blend : 0.0;
+
+        /// <summary>Time constant over which a change of <see cref="StereoBlend"/> is eased in.</summary>
+        private const double BlendSeconds = 0.15;
 
         /// <summary>Most audio samples a call can produce (per output) from <paramref name="channelSamples"/> more samples.</summary>
         public int MaxAudioCount(int channelSamples) => _sumResampler.MaxOutputCount(channelSamples);
@@ -215,17 +238,23 @@ namespace RadioSignal.Dsp
                     _differenceResampler.AlignWith(_sumResampler);
                     // AlignWith copied the state after this call's input; this call's difference is skipped
                     _differenceRunning = true;
+                    // Stereo starts at the width asked for; only later changes are eased
+                    _blend = _blendTarget;
                     left.Slice(0, count).CopyTo(right);
                 }
                 else
                 {
                     _differenceResampler.Process(_difference.AsSpan(0, n), right.Slice(0, count));
+                    float blend = _blend, target = _blendTarget, step = _blendStep;
                     for (int i = 0; i < count; i++)
                     {
-                        float half = left[i], difference = right[i];
+                        blend += step * (target - blend);
+                        float half = left[i], difference = right[i] * blend;
                         left[i] = half + difference;
                         right[i] = half - difference;
                     }
+                    // Snap once close enough, so a full or zero blend is exact
+                    _blend = Math.Abs(target - blend) < 2e-3f ? target : blend;
                 }
             }
             else

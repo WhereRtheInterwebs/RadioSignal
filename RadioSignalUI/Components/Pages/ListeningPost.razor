@@ -308,8 +308,10 @@
         if (onAir && station.Stereo)
         {
             bool mono = _mono.Contains(khz);
+            double width = station.StereoWidth;
+            string blended = width < 0.995 ? $" Blended to {width:P0} width to hold down hiss on this signal." : "";
             <button type="button" class="lp-stereo @(mono ? "mono" : "")" aria-pressed="@(mono ? "false" : "true")"
-                    title="@(mono ? "Playing in mono. The station sends stereo: click to hear it in stereo." : "Playing in stereo. Click to switch to mono, which is quieter on a weak signal.")"
+                    title="@(mono ? "Playing in mono. The station sends stereo: click to hear it in stereo." : $"Playing in stereo.{blended} Click to switch to mono, which is quieter on a weak signal.")"
                     @onclick="() => ToggleMono(khz)" @onclick:stopPropagation="true">@(mono ? "MONO" : "STEREO")</button>
         }
     };
