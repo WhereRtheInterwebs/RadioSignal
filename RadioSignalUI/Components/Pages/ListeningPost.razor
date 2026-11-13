@@ -53,11 +53,11 @@
 
         <div class="lp-controls">
             <button type="button" class="lp-master-mute @(_masterMuted ? "on" : "")" aria-pressed="@(_masterMuted ? "true" : "false")"
-                    title="@(_masterMuted ? "Unmute: stations that are listened to play again" : "Master mute: silence everything. Each station keeps its own mute state.")"
+                    title="@(_masterMuted ? "Unmute: the stations listened to and the Audio Library player play again" : "Master mute: silence every station and the Audio Library player. Each keeps its own mute. What is recorded is not affected.")"
                     @onclick="ToggleMasterMute">
                 <i class="bi @(_masterMuted ? "bi-volume-mute-fill" : "bi-volume-up-fill")"></i>
             </button>
-            <label class="lp-gain lp-master" title="Master volume: scales every station. Recordings are not affected.">
+            <label class="lp-gain lp-master" title="Master volume: scales every station and the Audio Library player. What is recorded off the air is not affected.">
                 <i class="bi bi-volume-up"></i>
                 <input type="range" class="lp-volume" min="0" max="100" step="1" value="@_master"
                        aria-label="Master volume" @oninput="SetMaster" />

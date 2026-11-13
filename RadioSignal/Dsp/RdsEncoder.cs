@@ -105,6 +105,21 @@ namespace RadioSignal.Dsp
             return bits.ToArray();
         }
 
+        /// <summary>
+        /// One group of any type, as bits in transmission order: block A is the programme identification, B, C and D
+        /// as given (C sent with the C′ offset for a version B group).
+        /// </summary>
+        public static bool[] GroupBits(ushort programId, int blockB, int blockC, int blockD)
+        {
+            var bits = new List<bool>(104);
+            bool versionB = ((blockB >> 11) & 1) != 0;
+            AppendBlock(bits, programId, RdsBlock.OffsetA);
+            AppendBlock(bits, blockB, RdsBlock.OffsetB);
+            AppendBlock(bits, blockC, versionB ? RdsBlock.OffsetCPrime : RdsBlock.OffsetC);
+            AppendBlock(bits, blockD, RdsBlock.OffsetD);
+            return bits.ToArray();
+        }
+
         private static void AppendBlock(List<bool> bits, int information, int offset)
         {
             int block = RdsBlock.Encode(information, offset);

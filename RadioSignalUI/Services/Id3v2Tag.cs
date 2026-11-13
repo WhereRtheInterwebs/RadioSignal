@@ -111,6 +111,78 @@ public static class Id3v2Tag
         return larger.Length;
     }
 
+    /// <summary>One frame of a tag as read back: its ID, a description (TXXX, COMM) and its text.</summary>
+    public readonly record struct Frame(string Id, string? Description, string Value);
+
+    /// <summary>The text frames of the ID3v2.3/2.4 tag at the start of the file (none when it has no tag).</summary>
+    public static List<Frame> Read(string path)
+    {
+        var frames = new List<Frame>();
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var header = new byte[HeaderSize];
+        if (file.ReadAtLeast(header, HeaderSize, throwOnEndOfStream: false) < HeaderSize)
+            return frames;
+        int size = SizeOf(header);
+        if (size == 0 || header[3] is not (3 or 4))
+            return frames;
+        var tag = new byte[Math.Min(size - HeaderSize, 1 << 20)];
+        int length = file.ReadAtLeast(tag, tag.Length, throwOnEndOfStream: false);
+        bool v4 = header[3] == 4;
+        for (int at = 0; at + 10 <= length;)
+        {
+            if (tag[at] == 0)
+                break; // padding
+            string id = Encoding.ASCII.GetString(tag, at, 4);
+            int frameSize = v4
+                ? (tag[at + 4] & 0x7F) << 21 | (tag[at + 5] & 0x7F) << 14 | (tag[at + 6] & 0x7F) << 7 | (tag[at + 7] & 0x7F)
+                : BinaryPrimitives.ReadInt32BigEndian(tag.AsSpan(at + 4));
+            at += 10;
+            if (frameSize <= 0 || at + frameSize > length)
+                break;
+            var body = tag.AsSpan(at, frameSize);
+            at += frameSize;
+            if (id == "TXXX")
+            {
+                var (description, value) = SplitText(body[0], body[1..]);
+                frames.Add(new Frame(id, description, value));
+            }
+            else if (id == "COMM" && body.Length > 4)
+            {
+                var (description, value) = SplitText(body[0], body[4..]);
+                frames.Add(new Frame(id, description.Length > 0 ? description : null, value));
+            }
+            else if (id[0] == 'T')
+            {
+                frames.Add(new Frame(id, null, Decode(body[0], body[1..]).TrimEnd('\0')));
+            }
+        }
+        return frames;
+    }
+
+    /// <summary>A description and a value, separated by the encoding's terminator.</summary>
+    private static (string Description, string Value) SplitText(byte encoding, ReadOnlySpan<byte> body)
+    {
+        bool wide = encoding is 1 or 2;
+        int split = -1;
+        for (int i = 0; i + (wide ? 1 : 0) < body.Length; i += wide ? 2 : 1)
+        {
+            if (body[i] == 0 && (!wide || body[i + 1] == 0)) { split = i; break; }
+        }
+        if (split < 0)
+            return ("", Decode(encoding, body).TrimEnd('\0'));
+        return (Decode(encoding, body[..split]), Decode(encoding, body[(split + (wide ? 2 : 1))..]).TrimEnd('\0'));
+    }
+
+    private static string Decode(byte encoding, ReadOnlySpan<byte> bytes) => encoding switch
+    {
+        1 => bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF ? Encoding.BigEndianUnicode.GetString(bytes[2..])
+            : bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE ? Encoding.Unicode.GetString(bytes[2..])
+            : Encoding.Unicode.GetString(bytes),
+        2 => Encoding.BigEndianUnicode.GetString(bytes),
+        3 => Encoding.UTF8.GetString(bytes),
+        _ => Encoding.Latin1.GetString(bytes),
+    };
+
     private static byte[] Text(string value)
     {
         var utf16 = Utf16(value);

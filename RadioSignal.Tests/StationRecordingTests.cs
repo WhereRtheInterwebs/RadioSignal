@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using RadioSignal.Dsp;
 using RadioSignalUI.Services;
 using Xunit;
 
@@ -104,10 +105,326 @@ public class StationRecordingTests : IDisposable
 
         var events = File.ReadAllLines(Path.Combine(_dir, sidecar.Files.Events))
             .Select(line => JsonSerializer.Deserialize<RecordingEvent>(line, AudioLibrary.Json)!).ToArray();
-        Assert.Equal(new[] { "start", "radioText", "offAir", "stop" }, events.Select(e => e.Event).ToArray());
-        Assert.Equal(1.0, events[1].T, 2); // the new title, one second into the audio
-        Assert.Equal("John Coltrane - Giant Steps", events[1].Value);
-        Assert.Equal(2.0, events[3].T, 2);
+        // The log opens with how things stood, then holds the changes
+        Assert.Equal(new[] { "start", "name", "callSign", "programId", "programType", "radioText", "stereo", "onAir", "radioText", "offAir", "stop" },
+            events.Select(e => e.Event).ToArray());
+        Assert.All(events.Take(8), e => Assert.Equal(0.0, e.T));
+        Assert.Equal("Miles Davis - So What", events[5].Value);
+        Assert.Equal(1.0, events[8].T, 2); // the new title, one second into the audio
+        Assert.Equal("John Coltrane - Giant Steps", events[8].Value);
+        Assert.Equal(2.0, events[10].T, 2);
+    }
+
+    [Fact]
+    public void RunningRecording_CanBeFollowed_ByItsLogAndSidecar()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz);
+        var sidecar = ReadSidecar(recording.AudioPath);
+        var events = new List<RecordingEvent>();
+        long read = AudioLibrary.ReadEventsFrom(_dir, sidecar, 0, events);
+        Assert.Equal("start", events[0].Event);
+        int opening = events.Count;
+
+        // Nothing new: nothing read
+        Assert.Equal(read, AudioLibrary.ReadEventsFrom(_dir, sidecar, read, events));
+        Assert.Equal(opening, events.Count);
+
+        WriteTone(recording, 1.0);
+        recording.Observe(Jazz with { RadioText = "John Coltrane - Giant Steps" });
+        WriteTone(recording, 1.1); // past the once-a-second flush
+
+        // Only what was logged since, while it is still recording
+        read = AudioLibrary.ReadEventsFrom(_dir, sidecar, read, events);
+        Assert.Equal(opening + 1, events.Count);
+        Assert.Equal("John Coltrane - Giant Steps", events[^1].Value);
+        // The sidecar says so too, so the library's list shows it before the recording ends
+        Assert.Equal("John Coltrane - Giant Steps", ReadSidecar(recording.AudioPath).Station.RadioText);
+        Assert.Equal("recording", ReadSidecar(recording.AudioPath).State);
+
+        // A line half written is left for next time
+        string log = Path.Combine(_dir, sidecar.Files.Events);
+        recording.Finish();
+        File.AppendAllText(log, "{\"t\":3,\"event\":\"bookm");
+        long before = read;
+        read = AudioLibrary.ReadEventsFrom(_dir, sidecar, read, events);
+        Assert.Equal("stop", events[^1].Event);
+        Assert.Equal(new FileInfo(log).Length - "{\"t\":3,\"event\":\"bookm".Length, read);
+        Assert.True(read > before);
+        Assert.False(File.Exists(Path.ChangeExtension(recording.AudioPath, ".json") + ".tmp"));
+    }
+
+    private static StationRds Rds(IReadOnlyList<KeyValuePair<string, string>>? rtPlus = null, int item = 0, bool ta = false,
+        long clockCount = 0, string frame = "", long frames = 0, double[]? af = null) => new(
+        TrafficProgram: true, TrafficAnnouncement: ta, Music: true, DecoderInfo: 1,
+        AlternativeFrequencies: af ?? new[] { 88.1, 101.5 }, ExtendedCountryCode: 0xA0, ProgramTypeLabel: "SMOOTH", LongName: "Jazz 91.1",
+        RadioTextPlus: rtPlus ?? Array.Empty<KeyValuePair<string, string>>(), RadioTextPlusItem: item,
+        ClockTime: new DateTime(2026, 11, 13, 6, 40, 0, DateTimeKind.Utc), ClockOffset: TimeSpan.FromHours(-6), ClockCount: clockCount,
+        NameFrame: frame, NameFrameCount: frames, Synced: true, BlockErrorRate: 0.02, OpenDataApplications: "4BD7 RT+ in 11A");
+
+    private static KeyValuePair<string, string>[] Song(string artist, string title) =>
+        new[] { new KeyValuePair<string, string>("Title", title), new KeyValuePair<string, string>("Artist", artist) };
+
+    [Fact]
+    public void Recording_LogsAllOfRds_AndKeepsTheRawGroups()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz with { Rds = Rds(Song("Miles Davis", "So What"), 1) });
+        var groups = new[] { new RdsGroup(0x5CD5, 0x2000, 0x4E6F, 0x773A, 0xF), new RdsGroup(0x5CD5, 0x0408, 0xE0CD, 0x4A41, 0xB) };
+        recording.WriteRds(groups);
+        WriteTone(recording, 6.0);
+        // A traffic announcement, a new song, the clock, a frame of scrolling name, more groups
+        recording.Observe(Jazz with { Rds = Rds(Song("Bill Evans", "Peace Piece"), 2, ta: true, clockCount: 1, frame: "NOW PLAY", frames: 1) });
+        recording.WriteRds(groups[..1]);
+        WriteTone(recording, 1.0);
+        recording.Finish();
+
+        var events = AudioLibrary.ReadEvents(_dir, ReadSidecar(recording.AudioPath));
+        string[] opening = events.Where(e => e.T == 0).Select(e => e.Event).ToArray();
+        foreach (string name in new[] { "programId", "tp", "ta", "ms", "di", "af", "ecc", "ptyn", "longName", "oda", "rtPlus", "signal" })
+            Assert.Contains(name, opening);
+        Assert.Contains(events, e => e.Event == "af" && e.Value == "88.1, 101.5 MHz");
+        Assert.Contains(events, e => e.Event == "di" && e.Value == "stereo, static PTY");
+        Assert.Contains(events, e => e.Event == "signal" && e.Value == "34.2;0.020;1");
+
+        var later = events.Where(e => e.T > 5.9).Select(e => (e.Event, e.Value)).ToList();
+        Assert.Contains(("ta", "on"), later);
+        Assert.Contains(("rtPlusItem", (string?)null), later);
+        Assert.Contains(("rtPlus", "Artist: Bill Evans"), later);
+        Assert.Contains(("clock", "2026-11-13 06:40Z, local −06:00"), later);
+        Assert.Contains(("psText", "NOW PLAY"), later);
+        Assert.Contains(events, e => e.Event == "signal" && e.T >= 5.0 && e.T < 6.1);
+
+        // The raw groups, at their place in the audio
+        var raw = RecordingRds.Read(RecordingRds.PathFor(recording.AudioPath)).ToList();
+        Assert.Equal(3, raw.Count);
+        Assert.Equal(0.0, raw[0].Seconds);
+        Assert.Equal(groups[1], raw[1].Group with { Valid = (byte)(raw[1].Group.Valid) });
+        Assert.Equal(0xB, raw[1].Group.Valid);
+        Assert.Equal(6.0, raw[2].Seconds, 2);
+        var summary = RecordingRds.Summarize(RecordingRds.PathFor(recording.AudioPath));
+        Assert.Equal(3, summary.Groups);
+        Assert.Equal(1, summary.BadBlocks);
+        Assert.Contains(("2A", 2L), summary.Types);
+        Assert.Contains(RecordingRds.Lines(RecordingRds.PathFor(recording.AudioPath)), l => l.StartsWith("6.000\t2A\t5CD5\t2000\t4E6F\t773A"));
+    }
+
+    [Fact]
+    public void Cut_OpensWithAllOfRdsAtTheCut_SlicesTheRawGroups_AndTagsTheSong()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz with { Rds = Rds(Song("Miles Davis", "So What"), 1) });
+        WriteTone(recording, 2.0);
+        recording.Observe(Jazz with { Rds = Rds(Song("Bill Evans", "Peace Piece"), 2, ta: true) });
+        WriteTone(recording, 1.0);
+        recording.WriteRds(new[] { new RdsGroup(0x5CD5, 0x2000, 1, 2, 0xF) });
+        WriteTone(recording, 1.0);
+        recording.WriteRds(new[] { new RdsGroup(0x5CD5, 0x2000, 3, 4, 0xF) });
+        WriteTone(recording, 1.0);
+        recording.Finish();
+
+        string clipName = AudioLibrary.Cut(_dir, Path.GetFileName(recording.AudioPath), 2.5, 3.5);
+        var clipPath = Path.Combine(_dir, clipName);
+        var clip = ReadSidecar(clipPath);
+        var opening = AudioLibrary.ReadEvents(_dir, clip).Where(e => e.T == 0).Select(e => (e.Event, e.Value)).ToList();
+        Assert.Contains(("rtPlus", "Artist: Bill Evans"), opening);
+        Assert.Contains(("rtPlus", "Title: Peace Piece"), opening);
+        Assert.DoesNotContain(("rtPlus", "Artist: Miles Davis"), opening); // the item before was replaced
+        Assert.Contains(("ta", "on"), opening);
+        Assert.Contains(("ptyn", "SMOOTH"), opening);
+        Assert.Contains(opening, e => e.Event == "signal");
+
+        // The song tags the clip
+        Assert.Equal("Peace Piece", clip.Station.Title);
+        Assert.Equal("Bill Evans", clip.Station.Artist);
+        var tag = Id3v2Tag.Read(clipPath);
+        Assert.Contains(tag, f => f.Id == "TIT2" && f.Value == "Peace Piece");
+        Assert.Contains(tag, f => f.Id == "TPE1" && f.Value == "Bill Evans");
+
+        // Only the groups inside the clip, at their time in it
+        var raw = RecordingRds.Read(RecordingRds.PathFor(clipPath)).ToList();
+        Assert.Single(raw);
+        Assert.Equal(1, raw[0].Group.C);
+        Assert.InRange(raw[0].Seconds, 0.5, 0.52);
+    }
+
+    [Fact]
+    public void Recording_WritesPeaks_AHundredColumnsASecond()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz);
+        WriteTone(recording, 2.0);
+        recording.Finish();
+
+        var peaks = File.ReadAllBytes(RecordingPeaks.PathFor(recording.AudioPath));
+        Assert.Equal("RSPK", Encoding.ASCII.GetString(peaks, 0, 4));
+        Assert.Equal(200, RecordingPeaks.Columns(peaks.Length));
+        // A 0.5 tone: every column spans about −64 to +64 on both channels
+        for (int c = 1; c < 200; c++)
+        {
+            int at = RecordingPeaks.HeaderBytes + 4 * c;
+            Assert.InRange((sbyte)peaks[at], -65, -60);
+            Assert.InRange((sbyte)peaks[at + 1], 60, 65);
+            Assert.InRange((sbyte)peaks[at + 2], -65, -60);
+            Assert.InRange((sbyte)peaks[at + 3], 60, 65);
+        }
+    }
+
+    [Fact]
+    public void Cut_StartingJustBeforeTheStationSwitchesSong_IsTaggedWithTheSongThatFillsIt()
+    {
+        // The station changes its text and RT+ a few seconds after the new song starts; the clip is cut on the song
+        var recording = new StationRecording(_dir, 98.1, "HackRF One",
+            Jazz with { RadioText = "Jay Sean - Down", Rds = Rds(Song("Jay Sean", "Down"), 1) });
+        WriteTone(recording, 2.0);
+        recording.Observe(Jazz with { RadioText = "HUNTR/X - Golden", Rds = Rds(Song("Jay Sean", "Down"), 1) });
+        WriteTone(recording, 0.5);
+        recording.Observe(Jazz with { RadioText = "HUNTR/X - Golden", Rds = Rds(Song("HUNTR/X", "Golden"), 2) });
+        WriteTone(recording, 4.0);
+        recording.Finish();
+
+        string clipName = AudioLibrary.Cut(_dir, Path.GetFileName(recording.AudioPath), 1.0, 6.0);
+        var clipPath = Path.Combine(_dir, clipName);
+        var clip = ReadSidecar(clipPath);
+        Assert.Equal("HUNTR/X - Golden", clip.Station.RadioText);
+        Assert.Equal("HUNTR/X", clip.Station.Artist);
+        Assert.Equal("Golden", clip.Station.Title);
+        var tag = Id3v2Tag.Read(clipPath);
+        Assert.Contains(tag, f => f.Id == "COMM" && f.Value == "HUNTR/X - Golden");
+        Assert.Contains(tag, f => f.Id == "TIT2" && f.Value == "Golden");
+
+        // The log still opens with what was really on the air at the cut
+        var opening = AudioLibrary.ReadEvents(_dir, clip).Where(e => e.T == 0).Select(e => (e.Event, e.Value)).ToList();
+        Assert.Contains(("radioText", "Jay Sean - Down"), opening);
+    }
+
+    [Fact]
+    public void Cut_CopiesFramesIntoANewRecording_ThatStartsWithTheStateAtTheCut()
+    {
+        var started = new DateTime(2026, 11, 12, 18, 30, 0, DateTimeKind.Utc);
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz, started);
+        WriteTone(recording, 1.0);
+        recording.Observe(Jazz with { RadioText = "John Coltrane - Giant Steps" });
+        WriteTone(recording, 2.0);
+        recording.Observe(Jazz with { RadioText = "Bill Evans - Peace Piece" });
+        WriteTone(recording, 1.0);
+        recording.AddEvent(2.5, "bookmark", "solo");
+        recording.Finish();
+        string original = Path.GetFileName(recording.AudioPath);
+
+        string clipName = AudioLibrary.Cut(_dir, original, 1.5, 3.5);
+        Assert.EndsWith("_clip.mp3", clipName);
+
+        var clipPath = Path.Combine(_dir, clipName);
+        var mp3 = File.ReadAllBytes(clipPath);
+        var clip = ReadSidecar(clipPath);
+        Assert.Equal(StationRecording.ReservedTagBytes, Id3v2Tag.SizeOf(mp3));
+        Assert.Equal(clip.TagBytes, Id3v2Tag.SizeOf(mp3));
+        // Whole frames from the one holding 1.5 s to the one holding 3.5 s: 62 to 146
+        Assert.Equal(146 - 62, CountFrames(mp3, clip.TagBytes));
+        Assert.Equal((146 - 62) * 384, mp3.Length - clip.TagBytes);
+
+        Assert.Equal("complete", clip.State);
+        Assert.Equal(original, clip.Clip!.From);
+        Assert.Equal(62 * 0.024, clip.Clip.StartSeconds, 3);
+        Assert.Equal(146 * 0.024, clip.Clip.EndSeconds, 3);
+        Assert.Equal(84 * 0.024, clip.DurationSeconds!.Value, 3);
+        // What the station was saying for most of the clip (1.5 of its 2 s), not where the recording ended
+        Assert.Equal("John Coltrane - Giant Steps", clip.Station.RadioText);
+        Assert.Equal("JAZZ 911", clip.Station.Name);
+        Assert.Equal(started.AddSeconds(62 * 0.024), clip.StartedUtc, TimeSpan.FromSeconds(1));
+        Assert.Contains("John Coltrane - Giant Steps", TagText(mp3, clip.TagBytes));
+
+        var events = AudioLibrary.ReadEvents(_dir, clip);
+        Assert.Equal("start", events[0].Event);
+        Assert.Contains(original, events[0].Value);
+        var opening = events.TakeWhile(e => e.T == 0).Select(e => (e.Event, e.Value)).ToList();
+        Assert.Contains(("radioText", "John Coltrane - Giant Steps"), opening);
+        Assert.Contains(("name", "JAZZ 911"), opening);
+        Assert.Contains(("onAir", (string?)null), opening);
+        var later = events.SkipWhile(e => e.T == 0).ToList();
+        Assert.Equal(new[] { "bookmark", "radioText", "stop" }, later.Select(e => e.Event).ToArray());
+        Assert.Equal(2.5 - 1.488, later[0].T, 2);
+        Assert.Equal("Bill Evans - Peace Piece", later[1].Value);
+        Assert.Equal(3.0 - 1.488, later[1].T, 2);
+
+        var peaks = new FileInfo(RecordingPeaks.PathFor(clipPath));
+        Assert.InRange(RecordingPeaks.Columns(peaks.Length), 200, 202);
+
+        var listed = AudioLibrary.List(_dir).Select(e => e.FileName).ToList();
+        Assert.Contains(clipName, listed);
+        Assert.Contains(original, listed);
+    }
+
+    [Fact]
+    public void Cut_RefusesAnEmptySelection()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz);
+        WriteTone(recording, 1.0);
+        recording.Finish();
+        Assert.Throws<ArgumentException>(() => AudioLibrary.Cut(_dir, Path.GetFileName(recording.AudioPath), 5.0, 6.0));
+    }
+
+    [Fact]
+    public void StateAt_FallsBackToTheSidecar_OnlyForFieldsThatNeverChanged()
+    {
+        // A recording made before the log kept a starting state: only changes are logged
+        var sidecar = new RecordingSidecar { Stereo = true };
+        sidecar.Station.Name = "JAZZ 911";
+        sidecar.Station.RadioText = "Bill Evans - Peace Piece";
+        var events = new List<RecordingEvent>
+        {
+            new() { T = 0, Event = "start" },
+            new() { T = 60, Event = "radioText", Value = "Bill Evans - Peace Piece" },
+        };
+        var early = AudioLibrary.StateAt(events, sidecar, 30);
+        Assert.Equal("JAZZ 911", early.Name);     // never changed: the sidecar's is right throughout
+        Assert.Null(early.RadioText);              // changed later: what it was before is unknown
+        Assert.True(early.Stereo);
+        var late = AudioLibrary.StateAt(events, sidecar, 90);
+        Assert.Equal("Bill Evans - Peace Piece", late.RadioText);
+    }
+
+    [Fact]
+    public void Decode_GivesBackTheTone_FromAnyFrame()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz);
+        WriteTone(recording, 2.0);
+        recording.Finish();
+        var layout = Mp3Layout.For(ReadSidecar(recording.AudioPath))!.Value;
+        Assert.Equal(384, layout.FrameBytes);
+
+        long samples = 0;
+        float peak = 0;
+        Mp3Decoding.Decode(recording.AudioPath, layout, 20, 60, (left, right) =>
+        {
+            samples += left.Length;
+            foreach (float v in left) peak = Math.Max(peak, Math.Abs(v));
+        });
+        Assert.InRange(samples, 39 * 1152, 40 * 1152);
+        Assert.InRange(peak, 0.45f, 0.56f);
+    }
+
+    [Fact]
+    public void Id3Tag_ReadsBackWhatWasWritten()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz);
+        WriteTone(recording, 0.5);
+        recording.Finish();
+        var frames = Id3v2Tag.Read(recording.AudioPath);
+        Assert.Contains(frames, f => f.Id == "TALB" && f.Value == "Listening Post");
+        Assert.Contains(frames, f => f.Id == "COMM" && f.Value == "Miles Davis - So What");
+        Assert.Contains(frames, f => f.Id == "TXXX" && f.Description == "CALLSIGN" && f.Value == "WDEF");
+    }
+
+    [Fact]
+    public void Bookmarks_AreAddedToAndRemovedFromAFinishedRecordingsLog()
+    {
+        var recording = new StationRecording(_dir, 91.1, "HackRF One", Jazz);
+        WriteTone(recording, 1.0);
+        recording.Finish();
+        var sidecar = ReadSidecar(recording.AudioPath);
+        AudioLibrary.AppendEvent(_dir, sidecar, new RecordingEvent { T = 0.42, Event = "bookmark" });
+        Assert.Contains(AudioLibrary.ReadEvents(_dir, sidecar), e => e.Event == "bookmark" && e.T == 0.42);
+        Assert.True(AudioLibrary.RemoveBookmark(_dir, sidecar, 0.42));
+        Assert.DoesNotContain(AudioLibrary.ReadEvents(_dir, sidecar), e => e.Event == "bookmark");
+        Assert.False(AudioLibrary.RemoveBookmark(_dir, sidecar, 0.42));
     }
 
     [Fact]
@@ -215,6 +532,7 @@ public class StationRecordingTests : IDisposable
         Assert.False(File.Exists(older.AudioPath));
         Assert.False(File.Exists(Path.ChangeExtension(older.AudioPath, ".json")));
         Assert.False(File.Exists(Path.ChangeExtension(older.AudioPath, ".events.jsonl")));
+        Assert.False(File.Exists(RecordingPeaks.PathFor(older.AudioPath)));
         Assert.Single(AudioLibrary.List(_dir));
         Assert.True(File.Exists(Path.Combine(_dir, "notes.json")));
     }

@@ -65,6 +65,28 @@ namespace RadioSignal.Dsp
         private double _nameChangeScore;
         private int _pendingId = -1;
 
+        // Further fields: decoder information, alternative frequencies, programme type name, long name, RT+
+        private int _di, _diSeen;
+        private readonly SortedSet<int> _af = new();            // in units of 100 kHz above 87.5 MHz
+        private int _pendingEcc = -1;
+        private readonly char[] _ptyn = new char[8];
+        private int _ptynFlag = -1, _ptynSeen;
+        private readonly byte[] _longName = new byte[32];
+        private int _longNameSeen;
+        private readonly Dictionary<int, string> _odas = new();  // AID → the group carrying it
+        private int _rtPlusGroup;                                // group type code (type × 2 + version) carrying RT+, 0 for none
+        private int _rtPlusToggle = -1;
+        private readonly Dictionary<int, (int Start, int Length)> _rtPlusTags = new();
+        private readonly SortedDictionary<int, string> _rtPlusItems = new();
+        private string _rtPlusTextAtTags = "";
+        private int _frameSeen;
+        private bool _frameChanging;
+        private readonly long[] _groupCounts = new long[32];
+
+        // The raw groups, for whoever keeps them (a recording): a ring the reader catches up with
+        private readonly RdsGroup[] _raw = new RdsGroup[256];
+        private long _rawCount;
+
         public RdsDecoder(double multiplexSampleRateHz)
         {
             int rate = (int)Math.Round(multiplexSampleRateHz);
@@ -179,6 +201,120 @@ namespace RadioSignal.Dsp
             return new string(new[] { first, (char)('A' + value / 676), (char)('A' + value / 26 % 26), (char)('A' + value % 26) });
         }
 
+        /// <summary>TP: the station carries traffic announcements. Null before the first group.</summary>
+        public bool? TrafficProgram { get; private set; }
+
+        /// <summary>TA: a traffic announcement is on air now (group 0). Null before the first group 0.</summary>
+        public bool? TrafficAnnouncement { get; private set; }
+
+        /// <summary>MS: true while music is on air, false for speech (group 0). Null before the first group 0.</summary>
+        public bool? Music { get; private set; }
+
+        /// <summary>
+        /// DI, the decoder identification, once all four of its bits have arrived (group 0): bit 0 stereo, 1 artificial
+        /// head, 2 compressed, 3 dynamic programme type. Null before.
+        /// </summary>
+        public int? DecoderInfo { get; private set; }
+
+        /// <summary>Alternative frequencies the station lists (group 0A), in MHz, lowest first. Replaced when one is added.</summary>
+        public IReadOnlyList<double> AlternativeFrequencies { get; private set; } = Array.Empty<double>();
+
+        /// <summary>Extended country code (group 1A, variant 0), once seen twice the same; null before.</summary>
+        public int? ExtendedCountryCode { get; private set; }
+
+        /// <summary>PTYN, the station's own name for its programme type (group 10A), once both halves have arrived; empty before.</summary>
+        public string ProgramTypeLabel { get; private set; } = "";
+
+        /// <summary>The long station name (group 15A, up to 32 UTF-8 bytes), once all of it has arrived; empty before.</summary>
+        public string LongName { get; private set; } = "";
+
+        /// <summary>Open data applications announced (group 3A): AID, as four hex digits, to the group that carries it.</summary>
+        public IReadOnlyDictionary<int, string> OpenDataApplications => _odas;
+
+        /// <summary>
+        /// RT+ tags of the item on air (artist, title…), as content type name and the text they mark in the radio text.
+        /// Replaced when they change; emptied when a new item starts.
+        /// </summary>
+        public IReadOnlyList<KeyValuePair<string, string>> RadioTextPlus { get; private set; } = Array.Empty<KeyValuePair<string, string>>();
+
+        /// <summary>Counts RT+ items: goes up each time the station marks a new one (the item toggle).</summary>
+        public int RadioTextPlusItem { get; private set; }
+
+        /// <summary>RT+ item running bit: true while the item marked is still on air.</summary>
+        public bool RadioTextPlusRunning { get; private set; }
+
+        /// <summary>CT: the clock time last sent (group 4A), in UTC, to the minute. Null before.</summary>
+        public DateTime? ClockTime { get; private set; }
+
+        /// <summary>The local time offset sent with <see cref="ClockTime"/>.</summary>
+        public TimeSpan ClockOffset { get; private set; }
+
+        /// <summary>Counts clock-time groups received: goes up with each, even when the time is the same.</summary>
+        public long ClockCount { get; private set; }
+
+        /// <summary>
+        /// For a station that scrolls text through its name (<see cref="NameScrolls"/>): the last whole eight
+        /// characters on air, once all four of its parts have arrived since the one before. Empty before.
+        /// </summary>
+        public string NameFrame { get; private set; } = "";
+
+        /// <summary>Counts <see cref="NameFrame"/>s.</summary>
+        public long NameFrameCount { get; private set; }
+
+        /// <summary>Groups received by type: index type × 2 + version (0 for A, 1 for B), so 4 is 2A and 23 is 11B.</summary>
+        public ReadOnlySpan<long> GroupTypeCounts => _groupCounts;
+
+        /// <summary>How many groups with at least one good block have been received: for <see cref="CopyRawGroups"/>.</summary>
+        public long RawGroupCount => System.Threading.Interlocked.Read(ref _rawCount);
+
+        /// <summary>
+        /// Copies the raw groups received after the first <paramref name="since"/> into <paramref name="into"/>, oldest
+        /// first, and returns how many. Only the last 256 are kept: a reader further behind loses the oldest. Call from
+        /// the thread that calls <see cref="Process"/>.
+        /// </summary>
+        public int CopyRawGroups(long since, Span<RdsGroup> into)
+        {
+            long from = Math.Max(since, _rawCount - _raw.Length);
+            int n = (int)Math.Min(into.Length, Math.Max(0, _rawCount - from));
+            for (int i = 0; i < n; i++)
+                into[i] = _raw[(int)((from + i) % _raw.Length)];
+            return n;
+        }
+
+        /// <summary>The name of an RT+ content type (0..63).</summary>
+        public static string RadioTextPlusTypeName(int type) => type >= 0 && type < RtPlusTypes.Length ? RtPlusTypes[type] : $"Type {type}";
+
+        private static readonly string[] RtPlusTypes =
+        {
+            "Dummy", "Title", "Album", "Track number", "Artist", "Composition", "Movement", "Conductor", "Composer", "Band",
+            "Comment", "Genre", "News", "Local news", "Stock market", "Sport", "Lottery", "Horoscope", "Daily diversion",
+            "Health", "Event", "Scene", "Cinema", "Stupidity machine", "Date and time", "Weather", "Traffic", "Alarm",
+            "Advertisement", "URL", "Other", "Short station name", "Long station name", "Programme now", "Programme next",
+            "Programme part", "Host", "Editorial staff", "Frequency", "Homepage", "Subchannel", "Phone hotline",
+            "Phone studio", "Phone other", "SMS studio", "SMS other", "Email hotline", "Email studio", "Email other",
+            "MMS other", "Chat", "Chat centre", "Vote question", "Vote centre", "Reserved 54", "Reserved 55", "Private 56",
+            "Private 57", "Private 58", "Place", "Appointment", "Identifier", "Purchase", "Get data",
+        };
+
+        /// <summary>The name of an open data application by its AID, where it is a well-known one.</summary>
+        public static string? OpenDataApplicationName(int aid) => aid switch
+        {
+            0x4BD7 => "RT+",
+            0x4BD8 => "RT+ for eRT",
+            0xCD46 or 0xCD47 => "TMC",
+            0x6552 => "Enhanced RadioText",
+            0x0093 => "DAB cross-referencing",
+            0x4BD2 => "RDS-TMC (ALERT-C) EWS",
+            0xC737 => "Radio Paging",
+            0x0D45 or 0x1D47 => "TMC (Alert-C)",
+            0x7373 => "iTunes tagging",
+            0x0BCB => "Leisure and travel",
+            _ => null,
+        };
+
+        /// <summary>A group type code (type × 2 + version) as it is written: 2A, 11B.</summary>
+        public static string GroupTypeName(int code) => $"{code >> 1}{((code & 1) == 0 ? 'A' : 'B')}";
+
         /// <summary>Forgets the signal and everything decoded from it.</summary>
         public void Reset()
         {
@@ -214,6 +350,38 @@ namespace RadioSignal.Dsp
             StableRadioText = "";
             Array.Fill(_cleanText, ' ');
             ProgramType = -1;
+
+            TrafficProgram = TrafficAnnouncement = Music = null;
+            DecoderInfo = null;
+            _di = _diSeen = 0;
+            _af.Clear();
+            AlternativeFrequencies = Array.Empty<double>();
+            _pendingEcc = -1;
+            ExtendedCountryCode = null;
+            Array.Fill(_ptyn, ' ');
+            _ptynFlag = -1;
+            _ptynSeen = 0;
+            ProgramTypeLabel = "";
+            Array.Clear(_longName);
+            _longNameSeen = 0;
+            LongName = "";
+            _odas.Clear();
+            _rtPlusGroup = 0;
+            _rtPlusToggle = -1;
+            _rtPlusTags.Clear();
+            _rtPlusItems.Clear();
+            _rtPlusTextAtTags = "";
+            RadioTextPlus = Array.Empty<KeyValuePair<string, string>>();
+            RadioTextPlusItem = 0;
+            RadioTextPlusRunning = false;
+            ClockTime = null;
+            ClockOffset = TimeSpan.Zero;
+            ClockCount = 0;
+            _frameSeen = 0;
+            _frameChanging = false;
+            NameFrame = "";
+            NameFrameCount = 0;
+            Array.Clear(_groupCounts);
         }
 
         /// <summary>Takes the next samples of the station's multiplex (the FM discriminator's output).</summary>
@@ -366,6 +534,15 @@ namespace RadioSignal.Dsp
 
         private void DecodeGroup()
         {
+            // Every group with anything good in it is kept raw, before any of it is believed
+            int validMask = (_groupValid[0] ? 1 : 0) | (_groupValid[1] ? 2 : 0) | (_groupValid[2] ? 4 : 0) | (_groupValid[3] ? 8 : 0);
+            if (validMask != 0)
+            {
+                _raw[(int)(_rawCount % _raw.Length)] = new RdsGroup((ushort)_group[0], (ushort)_group[1], (ushort)_group[2], (ushort)_group[3],
+                    (byte)(validMask | (_groupCPrime ? 16 : 0)));
+                System.Threading.Interlocked.Increment(ref _rawCount);
+            }
+
             if (_groupValid[0])
             {
                 // Seen twice running before it is believed: a false block lock would show a random number
@@ -382,13 +559,39 @@ namespace RadioSignal.Dsp
             int type = b >> 12;
             bool versionB = ((b >> 11) & 1) != 0;
             ProgramType = (b >> 5) & 0x1F;
+            TrafficProgram = ((b >> 10) & 1) != 0;
+            int code = (b >> 11) & 0x1F;
+            _groupCounts[code]++;
+            int c = _group[2], d = _group[3];
+            bool cValid = _groupValid[2] && !(_groupCPrime && !versionB), dValid = _groupValid[3];
 
             // The score of recent name changes fades over about 500 groups (45 s)
             _nameChangeScore *= 0.998;
             if (NameScrolls && _nameChangeScore < 0.5)
                 NameScrolls = false;
 
-            if (type == 0 && _groupValid[3])
+            if (type == 0)
+            {
+                // TA, MS and one bit of DI ride in block B of every group 0
+                TrafficAnnouncement = ((b >> 4) & 1) != 0;
+                Music = ((b >> 3) & 1) != 0;
+                int segment = b & 3;
+                int diBit = 3 - segment; // segment 0 carries d3 (dynamic PTY) … segment 3 carries d0 (stereo)
+                _di = (_di & ~(1 << diBit)) | (((b >> 2) & 1) << diBit);
+                _diSeen |= 1 << segment;
+                if (_diSeen == 0xF)
+                    DecoderInfo = _di;
+
+                // 0A lists alternative frequencies in block C, two codes at a time
+                if (!versionB && cValid)
+                {
+                    bool added = AddAlternativeFrequency(c >> 8) | AddAlternativeFrequency(c & 0xFF);
+                    if (added)
+                        AlternativeFrequencies = _af.Select(f => Math.Round(87.5 + f / 10.0, 1)).ToArray();
+                }
+            }
+
+            if (type == 0 && dValid)
             {
                 int segment = b & 3;
                 int at = 2 * segment;
@@ -402,8 +605,106 @@ namespace RadioSignal.Dsp
                     ProgramService = new string(_name).TrimEnd();
                 }
                 _nameSeen |= 1 << segment;
+
+                // A station scrolling text through its name: once all four parts have come round since it last
+                // started changing, that is one frame of what it is spelling out. Parts received before the change
+                // began belong to the frame before, so they are counted again.
+                if (changed && !_frameChanging)
+                {
+                    _frameSeen = 0;
+                    _frameChanging = true;
+                }
+                _frameSeen |= 1 << segment;
+                if (_frameSeen == 0xF)
+                {
+                    _frameSeen = 0;
+                    _frameChanging = false;
+                    if (NameScrolls)
+                    {
+                        string frame = new string(_name);
+                        if (frame != NameFrame)
+                        {
+                            NameFrame = frame;
+                            NameFrameCount++;
+                        }
+                    }
+                }
             }
-            else if (type == 2)
+            else if (type == 1 && !versionB && cValid && ((c >> 12) & 7) == 0)
+            {
+                // 1A variant 0: the extended country code, believed when seen twice running
+                int ecc = c & 0xFF;
+                if (ecc == _pendingEcc)
+                    ExtendedCountryCode = ecc;
+                _pendingEcc = ecc;
+            }
+            else if (type == 3 && !versionB && dValid)
+            {
+                // 3A: an open data application is announced: its AID in block D, the group that carries it in B
+                int carrier = b & 0x1F;
+                _odas[d] = carrier == 0 ? "3A" : GroupTypeName(carrier);
+                if (d == 0x4BD7 && carrier != 0)
+                    _rtPlusGroup = carrier;
+            }
+            else if (type == 4 && !versionB && cValid && dValid)
+            {
+                // 4A: clock time. Modified Julian day across B and C, then hour, minute and local offset
+                int mjd = ((b & 3) << 15) | (c >> 1);
+                int hour = ((c & 1) << 4) | (d >> 12);
+                int minute = (d >> 6) & 0x3F;
+                int offset = d & 0x1F;
+                if (hour < 24 && minute < 60 && mjd > 50_000 && mjd < 80_000 && offset <= 24)
+                {
+                    ClockTime = new DateTime(1858, 11, 17, 0, 0, 0, DateTimeKind.Utc).AddDays(mjd).AddHours(hour).AddMinutes(minute);
+                    ClockOffset = TimeSpan.FromMinutes((((d >> 5) & 1) == 1 ? -30 : 30) * offset);
+                    ClockCount++;
+                }
+            }
+            else if (type == 10 && !versionB && cValid && dValid)
+            {
+                // 10A: the programme type name, two halves of four characters; an A/B flag starts a new one
+                int flag = (b >> 4) & 1;
+                if (flag != _ptynFlag)
+                {
+                    Array.Fill(_ptyn, ' ');
+                    _ptynSeen = 0;
+                    _ptynFlag = flag;
+                }
+                int at = 4 * (b & 1);
+                Put(_ptyn, at, c >> 8); Put(_ptyn, at + 1, c & 0xFF); Put(_ptyn, at + 2, d >> 8); Put(_ptyn, at + 3, d & 0xFF);
+                _ptynSeen |= 1 << (b & 1);
+                if (_ptynSeen == 3)
+                    ProgramTypeLabel = new string(_ptyn).Trim();
+            }
+            else if (type == 15 && !versionB && cValid && dValid)
+            {
+                // 15A: the long station name, eight parts of four UTF-8 bytes, ended early by a carriage return
+                int segment = b & 7;
+                _longName[4 * segment] = (byte)(c >> 8);
+                _longName[4 * segment + 1] = (byte)c;
+                _longName[4 * segment + 2] = (byte)(d >> 8);
+                _longName[4 * segment + 3] = (byte)d;
+                _longNameSeen |= 1 << segment;
+                int end = Array.IndexOf(_longName, (byte)0x0D);
+                int length = end < 0 ? 32 : end;
+                int needed = (1 << ((length + 3) / 4)) - 1;
+                if (length > 0 && (_longNameSeen & needed) == needed)
+                {
+                    try
+                    {
+                        string name = new System.Text.UTF8Encoding(false, true).GetString(_longName, 0, length).TrimEnd('\0', ' ');
+                        if (name.Length > 0)
+                            LongName = name;
+                    }
+                    catch (System.Text.DecoderFallbackException) { }
+                }
+            }
+
+            if (_rtPlusGroup != 0 && code == _rtPlusGroup && cValid && dValid)
+                TakeRadioTextPlus(b, c, d);
+            ApplyRadioTextPlus();
+
+            if (type == 2)
             {
                 int flag = (b >> 4) & 1;
                 int segment = b & 0xF;
@@ -487,9 +788,70 @@ namespace RadioSignal.Dsp
                 {
                     string text = new string(_cleanText, 0, end < 0 ? _cleanText.Length : end).TrimEnd();
                     if (text != StableRadioText)
+                    {
                         StableRadioText = text;
+                        ApplyRadioTextPlus();
+                    }
                 }
             }
+        }
+
+        /// <summary>An AF code: 1..204 are 87.6 to 107.9 MHz; the rest (counts, fillers, LF/MF) are not frequencies.</summary>
+        private bool AddAlternativeFrequency(int code) => code >= 1 && code <= 204 && _af.Count < 32 && _af.Add(code);
+
+        /// <summary>
+        /// An RT+ group: an item toggle, a running bit, and two tags, each a content type with the start and length
+        /// of what it marks in the radio text.
+        /// </summary>
+        private void TakeRadioTextPlus(int b, int c, int d)
+        {
+            int toggle = (b >> 4) & 1;
+            RadioTextPlusRunning = ((b >> 3) & 1) != 0;
+            if (toggle != _rtPlusToggle)
+            {
+                // A new item: what was marked before belongs to the last one
+                if (_rtPlusToggle >= 0)
+                    RadioTextPlusItem++;
+                _rtPlusToggle = toggle;
+                _rtPlusTags.Clear();
+                if (_rtPlusItems.Count > 0)
+                {
+                    _rtPlusItems.Clear();
+                    RadioTextPlus = Array.Empty<KeyValuePair<string, string>>();
+                }
+            }
+            int type1 = ((b & 7) << 3) | (c >> 13);
+            int start1 = (c >> 7) & 0x3F, length1 = (c >> 1) & 0x3F;
+            int type2 = ((c & 1) << 5) | (d >> 11);
+            int start2 = (d >> 5) & 0x3F, length2 = d & 0x1F;
+            if (_rtPlusTextAtTags != StableRadioText)
+            {
+                // Tags mark the text sent with them: those for an earlier text no longer apply
+                _rtPlusTags.Clear();
+                _rtPlusTextAtTags = StableRadioText;
+            }
+            if (type1 != 0) _rtPlusTags[type1] = (start1, length1 + 1);
+            if (type2 != 0) _rtPlusTags[type2] = (start2, length2 + 1);
+        }
+
+        /// <summary>Reads what the RT+ tags mark, once the radio text they mark has been received whole and holds still.</summary>
+        private void ApplyRadioTextPlus()
+        {
+            if (_rtPlusTags.Count == 0 || StableRadioText.Length == 0 || RadioText != StableRadioText || _rtPlusTextAtTags != StableRadioText)
+                return;
+            bool changed = false;
+            foreach (var (type, (start, length)) in _rtPlusTags)
+            {
+                if (start + length > StableRadioText.Length)
+                    continue;
+                string value = StableRadioText.Substring(start, length).Trim();
+                if (value.Length == 0 || _rtPlusItems.TryGetValue(type, out var had) && had == value)
+                    continue;
+                _rtPlusItems[type] = value;
+                changed = true;
+            }
+            if (changed)
+                RadioTextPlus = _rtPlusItems.Select(p => new KeyValuePair<string, string>(RadioTextPlusTypeName(p.Key), p.Value)).ToArray();
         }
 
         private void ClearText()
@@ -511,5 +873,17 @@ namespace RadioSignal.Dsp
             into[at] = c;
             return true;
         }
+    }
+
+    /// <summary>
+    /// One RDS group as received: its four 16-bit blocks and which of them passed their checkword (bits 0 to 3 for A
+    /// to D; bit 4 set when block C came with the C′ offset of a version B group).
+    /// </summary>
+    public readonly record struct RdsGroup(ushort A, ushort B, ushort C, ushort D, byte Valid)
+    {
+        public bool IsValid(int block) => (Valid & (1 << block)) != 0;
+
+        /// <summary>Group type code (type × 2 + version), or −1 when block B was not received.</summary>
+        public int TypeCode => IsValid(1) ? B >> 11 : -1;
     }
 }

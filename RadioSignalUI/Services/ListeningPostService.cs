@@ -566,13 +566,83 @@ public sealed class ListeningPostService : IDisposable
         return deleted;
     }
 
+    /// <summary>
+    /// Cuts a stretch of a recording (finished or still running) into a new recording in the library. Returns the
+    /// clip's file name, or the reason it could not be made.
+    /// </summary>
+    public (string? FileName, string? Error) CutRecording(string fileName, double startSeconds, double endSeconds)
+    {
+        try
+        {
+            string clip = AudioLibrary.Cut(AudioLibraryDirectory, fileName, startSeconds, endSeconds);
+            Changed?.Invoke();
+            return (clip, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+                                       or NotSupportedException or InvalidDataException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not cut {fileName}: {ex.Message}");
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>Marks a moment of a recording in its event log. A recording still running gets it through its recorder.</summary>
+    public bool AddBookmark(string fileName, double seconds, string? label)
+    {
+        foreach (var recording in _recordings.Values)
+        {
+            if (string.Equals(Path.GetFileName(recording.AudioPath), fileName, StringComparison.OrdinalIgnoreCase))
+                return _recorderQueue.Writer.TryWrite(() => recording.AddEvent(seconds, "bookmark", label));
+        }
+        var sidecar = AudioLibrary.ReadSidecar(AudioLibraryDirectory, fileName);
+        if (sidecar == null)
+            return false;
+        try
+        {
+            AudioLibrary.AppendEvent(AudioLibraryDirectory, sidecar,
+                new RecordingEvent { T = Math.Round(seconds, 2), Utc = DateTime.UtcNow, Event = "bookmark", Value = label });
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not bookmark {fileName}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Takes a bookmark out of a finished recording's event log (the log of one still running is left alone).</summary>
+    public bool RemoveBookmark(string fileName, double seconds)
+    {
+        if (ActiveRecordingSeconds(fileName) != null || AudioLibrary.ReadSidecar(AudioLibraryDirectory, fileName) is not { } sidecar)
+            return false;
+        try
+        {
+            return AudioLibrary.RemoveBookmark(AudioLibraryDirectory, sidecar, seconds);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not remove a bookmark from {fileName}: {ex.Message}");
+            return false;
+        }
+    }
+
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
 
     private static StationSnapshot Snapshot(ListeningPostEngine.Station station) => new(
         // What is kept uses the confirmed name and text: the name only once it is whole and holding still (a station
         // scrolling text through it gives no usable name), the text only once it has repeated. The page shows the live ones.
         station.Rds.StableName, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
-        station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb);
+        station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb, RdsOf(station.Rds));
+
+    private static StationRds RdsOf(RadioSignal.Dsp.RdsDecoder rds) => new(
+        rds.TrafficProgram, rds.TrafficAnnouncement, rds.Music, rds.DecoderInfo,
+        rds.AlternativeFrequencies, rds.ExtendedCountryCode, rds.ProgramTypeLabel, rds.LongName,
+        rds.RadioTextPlus, rds.RadioTextPlusItem,
+        rds.ClockTime, rds.ClockOffset, rds.ClockCount,
+        rds.NameFrame, rds.NameFrameCount,
+        rds.Synced, rds.BlockErrorRate,
+        string.Join(", ", rds.OpenDataApplications.OrderBy(p => p.Key).Select(p =>
+            $"{p.Key:X4}{(RadioSignal.Dsp.RdsDecoder.OpenDataApplicationName(p.Key) is { } name ? " " + name : "")} in {p.Value}")));
 
     /// <summary>Engine thread: hands this block of a recorded station to the recorder thread.</summary>
     private void Record(ListeningPostEngine.Station station, int khz, ReadOnlySpan<float> left, ReadOnlySpan<float> right)
@@ -581,6 +651,19 @@ public sealed class ListeningPostService : IDisposable
             return;
         var snapshot = Snapshot(station);
         int count = left.Length;
+
+        // The RDS groups received since the last block, raw, to be kept beside the audio
+        RadioSignal.Dsp.RdsGroup[]? groups = null;
+        int groupCount = 0;
+        long total = station.Rds.RawGroupCount;
+        if (recording.RdsCursor < 0)
+            recording.RdsCursor = total; // what came before the recording started is not its own
+        if (total > recording.RdsCursor)
+        {
+            groups = System.Buffers.ArrayPool<RadioSignal.Dsp.RdsGroup>.Shared.Rent((int)Math.Min(256, total - recording.RdsCursor));
+            groupCount = station.Rds.CopyRawGroups(recording.RdsCursor, groups);
+            recording.RdsCursor = total;
+        }
         // Off the air nothing is written: the recording holds the station's audio, not the gaps
         float[]? l = null, r = null;
         if (snapshot.OnAir && count > 0)
@@ -598,6 +681,11 @@ public sealed class ListeningPostService : IDisposable
                 recording.Write(l.AsSpan(0, count), r.AsSpan(0, count));
                 System.Buffers.ArrayPool<float>.Shared.Return(l);
                 System.Buffers.ArrayPool<float>.Shared.Return(r!);
+            }
+            if (groups != null)
+            {
+                recording.WriteRds(groups.AsSpan(0, groupCount));
+                System.Buffers.ArrayPool<RadioSignal.Dsp.RdsGroup>.Shared.Return(groups);
             }
         });
         if (!queued)
