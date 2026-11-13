@@ -14,6 +14,7 @@ window.listeningPost = (function () {
     let card = null;                // { khz, pinned } while the channel card is shown
     let hideTimer = null;
     let centerMHz = 98, spanMHz = 20;
+    let channelMHz = 0.2;           // the width of one channel of the band (200 kHz for FM broadcast)
     let waves = new Map();          // kHz -> waveform canvas
     let meters = new Map();         // kHz -> { el, left, right }: the row's level meters, levels in dBFS
     let listening = new Set();      // kHz the user listens to
@@ -120,12 +121,13 @@ window.listeningPost = (function () {
         }
     }
 
-    function init(rootElement, centerFrequencyMHz, sampleRateMHz, page) {
+    function init(rootElement, centerFrequencyMHz, sampleRateMHz, page, channelWidthMHz) {
         dispose();
         root = rootElement;
         dotnet = page || null;
         centerMHz = centerFrequencyMHz;
         spanMHz = sampleRateMHz;
+        channelMHz = channelWidthMHz || 0.2;
         band = root.querySelector('.lp-band');
         spectrum = root.querySelector('.lp-spectrum');
         waterfall = root.querySelector('.lp-waterfall');
@@ -206,12 +208,12 @@ window.listeningPost = (function () {
 
     function mhzToFraction(mhz) { return (mhz - (centerMHz - spanMHz / 2)) / spanMHz; }
 
-    /** The station under a point on the band: within its 200 kHz channel, or 6 pixels of it on a narrow display. */
+    /** The station under a point on the band: within its channel, or 6 pixels of it on a narrow display. */
     function stationAt(clientX) {
         const rect = band.getBoundingClientRect();
         if (rect.width <= 0) return null;
         const mhz = (centerMHz - spanMHz / 2) + (clientX - rect.left) / rect.width * spanMHz;
-        const reach = Math.max(0.1, 6 / rect.width * spanMHz);
+        const reach = Math.max(channelMHz / 2, 6 / rect.width * spanMHz);
         let best = null, bestDistance = Infinity;
         for (const s of stations) {
             const d = Math.abs(s.khz / 1000 - mhz);
@@ -273,12 +275,15 @@ window.listeningPost = (function () {
             rowHoverKhz = null;
         });
 
+        initCursor();
+
         const onMove = (e) => {
+            moveCursor(e.clientX);
             const s = stationAt(e.clientX);
             band.style.cursor = s ? 'pointer' : '';
             if (s) showCard(s.khz, false); else hideSoon();
         };
-        const onLeave = (e) => { band.style.cursor = ''; if (!inCard(e.relatedTarget)) hideSoon(); };
+        const onLeave = (e) => { band.style.cursor = ''; moveCursor(null); if (!inCard(e.relatedTarget)) hideSoon(); };
         const onClick = (e) => {
             const s = stationAt(e.clientX);
             if (!s) { hideCard(); return; }
@@ -316,6 +321,60 @@ window.listeningPost = (function () {
         });
     }
 
+    // ---- Frequency readout ----
+    // A hairline under the pointer on the band, with the frequency there and how far the spectrum stands above the
+    // noise floor at that point: for naming a spike that is not on any of the band's channels. The level follows the
+    // spectrum while the pointer rests.
+
+    let cursorLine = null, cursorLabel = null, cursorX = null; // cursorX: client x, null while off the band
+
+    function initCursor() {
+        cursorLine = document.createElement('div');
+        cursorLine.className = 'lp-cursor';
+        cursorLabel = document.createElement('div');
+        cursorLabel.className = 'lp-cursor-label';
+        cursorLine.hidden = cursorLabel.hidden = true;
+        band.append(cursorLine, cursorLabel);
+        cleanup.push(() => {
+            cursorLine.remove();
+            cursorLabel.remove();
+            cursorLine = cursorLabel = cursorX = null;
+        });
+    }
+
+    function moveCursor(clientX) {
+        cursorX = clientX;
+        updateCursor();
+    }
+
+    function updateCursor() {
+        if (!cursorLine) return;
+        const rect = band.getBoundingClientRect();
+        const x = cursorX === null ? -1 : cursorX - rect.left;
+        if (x < 0 || x > rect.width || rect.width <= 0) {
+            cursorLine.hidden = cursorLabel.hidden = true;
+            return;
+        }
+        const mhz = (centerMHz - spanMHz / 2) + x / rect.width * spanMHz;
+        // Three decimals (1 kHz) is finer than a pixel on any band; more would be noise
+        let text = mhz.toFixed(3) + ' MHz';
+        if (lastPoints && floor !== null) {
+            // The highest point within 2 pixels: a narrow spike is one point, and a pixel can cover more than one
+            const n = lastPoints.length;
+            const from = Math.max(0, Math.floor((x - 2) / rect.width * n)), to = Math.min(n - 1, Math.floor((x + 2) / rect.width * n));
+            let peak = 0;
+            for (let i = from; i <= to; i++) peak = Math.max(peak, lastPoints[i]);
+            const db = (peak - floor) / BYTES_PER_DB;
+            text += ' · ' + (db >= 0 ? '+' : '') + db.toFixed(0) + ' dB';
+        }
+        cursorLabel.textContent = text;
+        cursorLine.style.left = Math.round(x) + 'px';
+        // Beside the line, on whichever side has room
+        const width = cursorLabel.offsetWidth || 110;
+        cursorLabel.style.left = (x + 8 + width <= rect.width ? Math.round(x + 8) : Math.round(x - 8 - width)) + 'px';
+        cursorLine.hidden = cursorLabel.hidden = false;
+    }
+
     function setFavorites(khzList) {
         favorites = new Set(khzList || []);
     }
@@ -343,12 +402,15 @@ window.listeningPost = (function () {
         const y = (v) => plot - Math.max(0, Math.min(1, (v - low) / range)) * (plot - 2);
         const xOfMHz = (mhz) => ((mhz - (centerMHz - spanMHz / 2)) / spanMHz) * w;
 
-        // Frequency grid, every 2 MHz
+        // Frequency grid: every 2 MHz across 20 MHz, finer on a narrower band (about ten lines, at round steps)
         ctx.font = (10 * dpr) + 'px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
-        const first = Math.ceil((centerMHz - spanMHz / 2) / 2) * 2;
-        for (let mhz = first; mhz <= centerMHz + spanMHz / 2; mhz += 2) {
+        const step = [0.05, 0.1, 0.25, 0.5, 1, 2, 5].find(s => spanMHz / s <= 12) || 5;
+        const digits = step >= 1 ? 0 : step >= 0.5 || step === 0.1 ? 1 : 2;
+        const first = Math.ceil((centerMHz - spanMHz / 2) / step - 1e-9);
+        for (let k = first; k * step <= centerMHz + spanMHz / 2 + 1e-9; k++) {
+            const mhz = Number((k * step).toFixed(digits));
             const x = Math.round(xOfMHz(mhz)) + 0.5;
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
             ctx.beginPath();
@@ -411,6 +473,7 @@ window.listeningPost = (function () {
             if (mhz < centerMHz - spanMHz / 2 || mhz > centerMHz + spanMHz / 2) continue;
             drawStar(ctx, xOfMHz(mhz), 7 * dpr, 5 * dpr, false);
         }
+        if (cursorX !== null) updateCursor();
     }
 
     // A small speaker centred on (cx, cy), r about half its height: box, cone and one sound wave. Under the master
@@ -455,7 +518,7 @@ window.listeningPost = (function () {
         }
     }
 
-    // Each station's 200 kHz channel as a coloured bar down the waterfall: full colour while listened to, muted
+    // Each station's channel as a coloured bar down the waterfall: full colour while listened to, muted
     // while muted, grey while off the air; brighter for the station whose card is open
     function drawOverlay() {
         const ctx = overlay.getContext('2d');
@@ -466,7 +529,7 @@ window.listeningPost = (function () {
         const line = Math.max(3, Math.round(3 * dpr));
         for (const s of stations) {
             const center = mhzToFraction(s.khz / 1000) * w;
-            const width = Math.max(6 * dpr, 0.2 / spanMHz * w);
+            const width = Math.max(6 * dpr, channelMHz / spanMHz * w);
             const left = Math.round(center - width / 2), right = Math.round(center + width / 2);
             const hot = rowHoverKhz === s.khz;
             const shown = hot || (card && card.khz === s.khz);
@@ -657,6 +720,27 @@ window.listeningPost = (function () {
     }
 
     // ---- Pacing ----
+    /**
+     * Another band: the display moves to its frequencies, and the old band's spectrum, waterfall, stations and card
+     * are cleared away.
+     */
+    function setBand(centerFrequencyMHz, sampleRateMHz, channelWidthMHz) {
+        if (centerFrequencyMHz === centerMHz && sampleRateMHz === spanMHz && channelWidthMHz === channelMHz) return;
+        centerMHz = centerFrequencyMHz;
+        spanMHz = sampleRateMHz;
+        channelMHz = channelWidthMHz || 0.2;
+        if (!root) return;
+        floor = null;
+        lastPoints = null;
+        stations = [];
+        resetPacing();
+        if (card) { card = null; callPage('HideCard'); }
+        for (const canvas of [spectrum, waterfall, overlay]) {
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+    }
+
     // Frames arrive about every 50 ms but unevenly (anywhere from 40 to 90 ms apart), and drawing each one as it lands
     // makes the waveforms jump 5 columns at a time on an irregular beat. Instead every frame is queued, and the
     // display plays the queue out at a steady 100 columns a second on the browser's animation clock, a few columns
@@ -1040,7 +1124,7 @@ window.listeningPost = (function () {
     }
 
     return {
-        getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, frame: frame, setListen: setListen,
+        getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, setBand: setBand, frame: frame, setListen: setListen,
         setMono: setMono, setMonoList: setMonoList, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
         stopAudio: stopAudio, audioState: audioState, dispose: dispose,
         masterState: masterState, onMaster: onMaster, feedMaster: feedMaster

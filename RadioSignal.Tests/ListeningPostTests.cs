@@ -32,13 +32,36 @@ public class ListeningPostTests
         return 2 * Math.Sqrt(re * re + im * im) / samples.Length;
     }
 
+    /// <summary>
+    /// The tone's power over everything else in <paramref name="samples"/> (noise and distortion), in dB: how clean
+    /// the audio is, which the tone's level alone does not say.
+    /// </summary>
+    private static double Sinad(ReadOnlySpan<float> samples, double toneHz, double sampleRateHz)
+    {
+        double re = 0, im = 0, total = 0, mean = 0;
+        foreach (float s in samples)
+            mean += s;
+        mean /= samples.Length;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            var (sin, cos) = Math.SinCos(2 * Math.PI * toneHz * i / sampleRateHz);
+            double x = samples[i] - mean;
+            re += x * cos;
+            im += x * sin;
+            total += x * x;
+        }
+        double tone = 2 * (re * re + im * im) / samples.Length / samples.Length; // a sine's mean power, A²/2
+        double rest = Math.Max(total / samples.Length - tone, 1e-12);
+        return 10 * Math.Log10(tone / rest);
+    }
+
     /// <summary>Gain of a one-pole de-emphasis network at <paramref name="hz"/>.</summary>
     private static double Deemphasis(double hz, double seconds = 75e-6) => 1 / Math.Sqrt(1 + Math.Pow(2 * Math.PI * hz * seconds, 2));
 
     private static ListeningPostOptions FastDetect => new() { DetectIntervalSeconds = 0.05 };
 
     /// <summary>Runs <paramref name="blocks"/> blocks of synthetic air through the engine; returns each station's audio from the last <paramref name="keepBlocks"/>.</summary>
-    private static Dictionary<double, List<float>> RunBlocks(ListeningPostEngine engine, FmBandSynthesizer air, int blocks, int keepBlocks)
+    private static Dictionary<double, List<float>> RunBlocks(ListeningPostEngine engine, FmBandSynthesizer air, int blocks, int keepBlocks, int blockSamples = BlockSamples)
     {
         var audio = new Dictionary<double, List<float>>();
         int block = 0;
@@ -51,7 +74,7 @@ public class ListeningPostTests
             list.AddRange(samples.ToArray());
         };
         engine.AudioReady += handler;
-        var iq = new byte[BlockSamples * 2];
+        var iq = new byte[blockSamples * 2];
         for (; block < blocks; block++)
         {
             air.Fill(iq);
@@ -296,5 +319,167 @@ public class ListeningPostTests
         Assert.Equal(95.1, Assert.Single(engine.Stations).FrequencyMHz);
         Assert.Equal(2, engine.DroppedTransfers);
         Assert.True(engine.Load > 0);
+    }
+
+    // ---- Voice bands ----
+
+    [Theory]
+    [InlineData("air", new[] { 118.0, 121.5, 121.525, 136.975 })]
+    [InlineData("marine", new[] { 156.0, 156.8, 156.825, 162.55 })]
+    [InlineData("frs", new[] { 462.55, 462.5625, 462.575, 467.725 })]
+    public void Engine_FindsTheVoiceChannelsOfABand_AndDemodulatesEachInItsOwnMode(string bandId, double[] channelsMHz)
+    {
+        var band = ListeningPostBand.Find(bandId)!;
+        var options = band.Options;
+        double rate = options.SampleRateMHz * 1e6;
+        int blockSamples = (int)(rate * 0.05);
+        bool am = options.Modulation == ListeningPostModulation.Am;
+        double[] tones = { 500, 800, 1_200, 2_000 };
+        // The band's edges, and neighbours a channel apart at different strengths
+        double[] amplitudes = { 10, 30, 12, 20 };
+        var air = new FmBandSynthesizer(rate, channelsMHz.Select((mhz, k) => am
+            ? new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, amplitudes[k], tones[k], AmDepth: 0.5)
+            : new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, amplitudes[k], tones[k], options.DeviationKHz * 1e3 * 0.6)));
+        var engine = new ListeningPostEngine(options);
+
+        var audio = RunBlocks(engine, air, blocks: 12, keepBlocks: 3, blockSamples);
+
+        Assert.Equal(channelsMHz, engine.Stations.Select(s => s.FrequencyMHz).ToArray());
+        double depth = am ? 0.5 : 0.6;
+        for (int k = 0; k < channelsMHz.Length; k++)
+        {
+            var station = engine.Stations[k];
+            var samples = audio[station.FrequencyMHz].ToArray();
+            double measured = ToneAmplitude(samples, tones[k], 48_000);
+            _log.WriteLine($"{ListeningPostBand.FormatMHz(station.FrequencyMHz)} MHz {band.Mode}: SNR {station.SnrDb:F1} dB, " +
+                           $"{tones[k]} Hz at {measured:F3} (sent {depth:F3}), SINAD {Sinad(samples, tones[k], 48_000):F1} dB, offset {station.CarrierOffsetHz:F0} Hz");
+        }
+        for (int k = 0; k < channelsMHz.Length; k++)
+        {
+            var station = engine.Stations[k];
+            var samples = audio[station.FrequencyMHz].ToArray();
+            Assert.InRange(samples.Length, 7_150, 7_250); // three 50 ms blocks at 48 kHz
+            // The voice high-pass (2nd order at 300 Hz) takes a little off the lowest tone
+            double level = depth / Math.Sqrt(1 + Math.Pow(300.0 / tones[k], 4));
+            double measured = ToneAmplitude(samples, tones[k], 48_000);
+            Assert.InRange(measured, level * 0.95, level * 1.05);
+            Assert.False(station.Stereo);
+            Assert.True(station.Active);
+            for (int j = 0; j < channelsMHz.Length; j++)
+            {
+                if (j != k)
+                    Assert.True(ToneAmplitude(samples, tones[j], 48_000) < 0.03, $"{station.FrequencyMHz} MHz carries the {tones[j]} Hz tone");
+            }
+        }
+    }
+
+    /// <summary>A voice band's options with every channel found by power, however weak: only the squelch decides.</summary>
+    private static ListeningPostEngine EveryChannelFound(ListeningPostOptions options)
+    {
+        var engine = new ListeningPostEngine(options);
+        engine.Detector.OnSnrDb = -100;
+        engine.Detector.ConfirmUpdates = 1;
+        return engine;
+    }
+
+    [Theory]
+    [InlineData("air")]
+    [InlineData("marine")]
+    [InlineData("frs")]
+    public void Squelch_StaysShutOnNoise_AndListsAChannelOnlyOnceItIsHeardClearly(string bandId)
+    {
+        // Real noise and interference on the radio put power in channels that carry nothing to hear: played, it is
+        // static. Here every channel is found by power on air with only noise, plus one clear signal.
+        var options = ListeningPostBand.Find(bandId)!.Options;
+        double rate = options.SampleRateMHz * 1e6;
+        bool am = options.Modulation == ListeningPostModulation.Am;
+        var channels = ListeningPostEngine.ChannelList(options);
+        double mhz = channels[channels.Count / 3];
+        // About 17 dB over the noise in the channel: weak, but clear enough to hear
+        var signal = am
+            ? new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, 1.0, 1_000, AmDepth: 0.5)
+            : new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, 1.0, 1_000, options.DeviationKHz * 1e3 * 0.6);
+        var engine = EveryChannelFound(options);
+        var found = new List<double>();
+        engine.StationFound += s => found.Add(s.FrequencyMHz);
+
+        var audio = RunBlocks(engine, new FmBandSynthesizer(rate, new[] { signal }), blocks: 12, keepBlocks: 3, (int)(rate * 0.05));
+
+        int foundByPower = engine.Detector.Channels.Count(c => c.Found);
+        _log.WriteLine($"{bandId}: {foundByPower} channels found by power, listed: {string.Join(", ", found)}");
+        Assert.True(foundByPower > 10);
+        Assert.Equal(new[] { mhz }, found);
+        var station = Assert.Single(engine.Stations);
+        Assert.True(station.Active);
+        double sinad = Sinad(audio[mhz].ToArray(), 1_000, 48_000);
+        _log.WriteLine($"  {mhz} MHz: noise index {station.NoiseIndex:F4}, SINAD {sinad:F1} dB");
+        Assert.True(sinad > 8, $"SINAD {sinad:F1} dB");
+    }
+
+    [Theory]
+    [InlineData("air")]
+    [InlineData("marine")]
+    public void Squelch_ClosesWhenTheTransmissionEnds_AndTheRowStays(string bandId)
+    {
+        var options = ListeningPostBand.Find(bandId)!.Options;
+        double rate = options.SampleRateMHz * 1e6;
+        int blockSamples = (int)(rate * 0.05);
+        double mhz = ListeningPostEngine.ChannelList(options)[40];
+        var station = options.Modulation == ListeningPostModulation.Am
+            ? new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, 8, 700, AmDepth: 0.6)
+            : new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, 8, 700, options.DeviationKHz * 1e3 * 0.6);
+        var talking = new FmBandSynthesizer(rate, new[] { station });
+        var quiet = new FmBandSynthesizer(rate, Array.Empty<FmBandSynthesizer.Station>(), seed: 7);
+        var engine = new ListeningPostEngine(options);
+        var iq = new byte[blockSamples * 2];
+        for (int b = 0; b < 10; b++) { talking.Fill(iq); engine.ProcessBlock(iq); }
+        var heard = Assert.Single(engine.Stations);
+        Assert.True(heard.Active);
+
+        float loudest = 0;
+        engine.AudioReady += (_, left, _) => { foreach (float x in left) loudest = Math.Max(loudest, Math.Abs(x)); };
+        quiet.Fill(iq);
+        engine.ProcessBlock(iq); // the squelch shuts within this block
+        loudest = 0;
+        for (int b = 0; b < 5; b++) { quiet.Fill(iq); engine.ProcessBlock(iq); }
+
+        Assert.Same(heard, Assert.Single(engine.Stations));
+        Assert.False(heard.Active);
+        Assert.Equal(0f, loudest);
+    }
+
+    [Fact]
+    public void TuningError_IsMeasuredOnFmStations_AndCorrectedByTuningHigher()
+    {
+        // A radio 12 ppm low: every station arrives 12 Hz per MHz above its channel
+        const double ppm = 12;
+        double[] stations = { 89.3, 93.1, 97.5, 101.9, 106.3 };
+        var air = new FmBandSynthesizer(Rate, stations.Select((mhz, k) =>
+            new FmBandSynthesizer.Station((mhz - 98.0) * 1e6 + ppm * mhz, 25, 400 + 200 * k)));
+        var engine = new ListeningPostEngine(FastDetect);
+        RunBlocks(engine, air, blocks: 30, keepBlocks: 1);
+
+        double? measured = TuningErrorEstimator.EstimatePpm(engine.Stations);
+        _log.WriteLine($"measured {measured:F2} ppm; offsets {string.Join(", ", engine.Stations.Select(s => $"{s.FrequencyMHz}: {s.CarrierOffsetHz:F0} Hz"))}");
+        Assert.NotNull(measured);
+        Assert.InRange(measured!.Value, ppm - 0.5, ppm + 0.5);
+        // Tuning 12 ppm higher puts a 462.5625 MHz walkie-talkie back on its channel: 5.6 kHz it would otherwise miss by
+        Assert.Equal(462.5625 * 12e-6, TuningErrorEstimator.CorrectedTuningMHz(462.5625, 12) - 462.5625, 9);
+
+        // Too few strong stations, or ones that disagree, give no estimate
+        Assert.Null(TuningErrorEstimator.EstimatePpm(engine.Stations.Take(2)));
+    }
+
+    [Fact]
+    public void Bands_FitEveryChannel_InTheirCapture()
+    {
+        foreach (var band in ListeningPostBand.All)
+        {
+            var engine = new ListeningPostEngine(band.Options);
+            int named = ListeningPostEngine.ChannelList(band.Options).Count;
+            _log.WriteLine($"{band.Name}: {engine.Detector.Channels.Count} of {named} channels");
+            Assert.Equal(named, engine.Detector.Channels.Count);
+            Assert.True(band.Options.FilterBandwidthMHz <= band.Options.SampleRateMHz);
+        }
     }
 }

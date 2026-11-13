@@ -299,14 +299,14 @@ public sealed class StationRecording : IDisposable
     private long _framesAtFlush;
     private bool _finished;
 
-    public StationRecording(string directory, double frequencyMHz, string source, StationSnapshot station, DateTime? startedUtc = null)
+    public StationRecording(string directory, double frequencyMHz, string source, StationSnapshot station, DateTime? startedUtc = null, string modulation = "FM")
     {
         _directory = directory;
         Directory.CreateDirectory(directory);
         var started = startedUtc ?? DateTime.UtcNow;
 
         string label = station.Name.Length > 0 ? station.Name : station.CallSign ?? "";
-        string baseName = $"{started.ToLocalTime():yyyyMMdd_HHmmss}_{frequencyMHz.ToString("F1", CultureInfo.InvariantCulture)}MHz" +
+        string baseName = $"{started.ToLocalTime():yyyyMMdd_HHmmss}_{RadioSignal.ListeningPost.ListeningPostBand.FormatMHz(frequencyMHz)}MHz" +
                           (label.Length > 0 ? "_" + label.Trim().Replace(' ', '-') : "");
         foreach (char c in Path.GetInvalidFileNameChars())
             baseName = baseName.Replace(c, '_');
@@ -319,6 +319,7 @@ public sealed class StationRecording : IDisposable
         _sidecar = new RecordingSidecar
         {
             FrequencyMHz = frequencyMHz,
+            Modulation = modulation,
             Source = source,
             StartedUtc = started,
             TagBytes = ReservedTagBytes,
@@ -344,7 +345,7 @@ public sealed class StationRecording : IDisposable
 
         _events = new StreamWriter(Path.Combine(directory, _sidecar.Files.Events), append: false, new UTF8Encoding(false)) { AutoFlush = true };
         WriteSidecar();
-        Log("start", $"{frequencyMHz.ToString("F1", CultureInfo.InvariantCulture)} MHz FM from {source}");
+        Log("start", $"{RadioSignal.ListeningPost.ListeningPostBand.FormatMHz(frequencyMHz)} MHz {modulation} from {source}");
         // The log holds changes; it starts with how things stand, so any point in it can be replayed (a clip cut
         // from the middle knows what the station was saying where it begins)
         if (station.Name.Length > 0) Log("name", station.Name);
@@ -591,8 +592,8 @@ public sealed class StationRecording : IDisposable
     /// <summary>The MP3 tag that says what a sidecar says, as far as a tag can.</summary>
     internal static Id3v2Tag.Content TagFor(RecordingSidecar sidecar)
     {
-        string frequency = sidecar.FrequencyMHz.ToString("F1", CultureInfo.InvariantCulture);
-        string who = sidecar.Station.Name ?? sidecar.Station.CallSign ?? "FM";
+        string frequency = RadioSignal.ListeningPost.ListeningPostBand.FormatMHz(sidecar.FrequencyMHz);
+        string who = sidecar.Station.Name ?? sidecar.Station.CallSign ?? sidecar.Modulation;
         var local = sidecar.StartedUtc.ToLocalTime();
         var tag = new Id3v2Tag.Content { Comment = sidecar.Station.RadioText };
         string station = sidecar.Station.CallSign is { } call && call != who ? $"{who} ({call})" : who;

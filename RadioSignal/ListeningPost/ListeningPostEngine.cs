@@ -8,6 +8,17 @@ using RadioSignal.Hardware;
 
 namespace RadioSignal.ListeningPost
 {
+    /// <summary>How the stations of a band are demodulated.</summary>
+    public enum ListeningPostModulation
+    {
+        /// <summary>Broadcast FM: 75 kHz deviation, stereo and RDS.</summary>
+        WidebandFm,
+        /// <summary>Two-way voice FM (marine, weather, FRS/GMRS): a few kHz of deviation, voice band only.</summary>
+        NarrowbandFm,
+        /// <summary>AM voice (aviation).</summary>
+        Am,
+    }
+
     /// <summary>What a <see cref="ListeningPostEngine"/> listens to. The defaults are the US FM broadcast band.</summary>
     public sealed class ListeningPostOptions
     {
@@ -23,6 +34,31 @@ namespace RadioSignal.ListeningPost
         public double FirstChannelMHz { get; init; } = 88.1;
         public double ChannelSpacingKHz { get; init; } = 200.0;
         public double LastChannelMHz { get; init; } = 107.9;
+
+        /// <summary>
+        /// The channels one by one, for a band without a regular raster (FRS/GMRS, say). When set it replaces
+        /// <see cref="FirstChannelMHz"/>, <see cref="ChannelSpacingKHz"/> and <see cref="LastChannelMHz"/>.
+        /// </summary>
+        public IReadOnlyList<double>? ChannelsMHz { get; init; }
+
+        /// <summary>How the stations are demodulated.</summary>
+        public ListeningPostModulation Modulation { get; init; } = ListeningPostModulation.WidebandFm;
+
+        /// <summary>Narrowband FM only: the deviation that is full volume.</summary>
+        public double DeviationKHz { get; init; } = 5.0;
+
+        /// <summary>Width around each channel centre that the detector measures a station's power over.</summary>
+        public double OccupiedWidthKHz { get; init; } = 150.0;
+
+        /// <summary>
+        /// Largest difference between the two halves of a channel that still looks like a station. Broadcast FM is
+        /// symmetric about its carrier; a narrow voice channel is not held to it, since the radio's tuning error
+        /// alone moves its carrier off centre.
+        /// </summary>
+        public double MaxAsymmetryDb { get; init; } = 10.0;
+
+        /// <summary>The radio's baseband filter: a little wider than the outermost channels.</summary>
+        public double FilterBandwidthMHz { get; init; } = 20.0;
 
         /// <summary>Flat passband of each station's channel filter.</summary>
         public double ChannelBandwidthKHz { get; init; } = 200.0;
@@ -67,10 +103,14 @@ namespace RadioSignal.ListeningPost
         {
             private readonly StationDetector.Channel _detected;
             internal readonly FftChannelBank.Channel Channel;
-            internal readonly WfmDemodulator Demodulator;
+            internal readonly WfmDemodulator? Demodulator;
+            internal readonly NarrowbandDemodulator? Voice;
             internal float[] Left = Array.Empty<float>(), Right = Array.Empty<float>();
             internal double StereoMinimumSnrDb, StereoFullSnrDb;
             internal int AudioCount;
+
+            /// <summary>The multiplex rate of the RDS decoder a voice station has (never fed: only broadcast FM carries RDS).</summary>
+            private const int NoRdsRateHz = 250_000;
 
             internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel channel, WfmDemodulator demodulator)
             {
@@ -81,6 +121,15 @@ namespace RadioSignal.ListeningPost
                 Rds = new RdsDecoder(demodulator.ChannelSampleRateHz);
             }
 
+            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel channel, NarrowbandDemodulator voice)
+            {
+                FrequencyMHz = frequencyMHz;
+                _detected = detected;
+                Channel = channel;
+                Voice = voice;
+                Rds = new RdsDecoder(NoRdsRateHz);
+            }
+
             public double FrequencyMHz { get; }
 
             /// <summary>What the station says about itself over RDS: its name, radio text, call letters and programme type.</summary>
@@ -89,23 +138,36 @@ namespace RadioSignal.ListeningPost
             /// <summary>Signal above the band's noise floor, as of the last look for stations.</summary>
             public double SnrDb => _detected.SnrDb;
 
-            /// <summary>True while the station is on the air. Its audio is silence otherwise (<see cref="AutoSquelch"/>).</summary>
-            public bool Active => _detected.Active;
+            /// <summary>
+            /// True while the station is on the air. Its audio is silence otherwise (<see cref="AutoSquelch"/>). On a
+            /// voice band this is the squelch: open only while a signal clean enough to hear is there, not merely
+            /// while there is power in the channel (noise and interference have power too).
+            /// </summary>
+            public bool Active => Voice != null ? Voice.SquelchOpen : _detected.Active;
+
+            /// <summary>In <see cref="Stations"/>: broadcast stations at once, voice channels once their squelch has opened.</summary>
+            internal bool Listed;
 
             /// <summary>Silences the audio while the station is off the air. On by default.</summary>
             public bool AutoSquelch { get; set; } = true;
 
             /// <summary>The carrier's distance from the channel centre: the radio's tuning error at this frequency.</summary>
-            public double CarrierOffsetHz => Demodulator.CarrierOffsetHz;
+            public double CarrierOffsetHz => Demodulator?.CarrierOffsetHz ?? Voice!.CarrierOffsetHz;
 
             /// <summary>True while the station broadcasts in stereo and is strong enough for it to be decoded.</summary>
-            public bool Stereo => Demodulator.IsStereo;
+            public bool Stereo => Demodulator?.IsStereo ?? false;
+
+            /// <summary>
+            /// Voice bands: how noisy the channel's signal is (<see cref="NarrowbandDemodulator.NoiseIndex"/>), about
+            /// 1 / its signal-to-noise ratio. NaN for broadcast FM.
+            /// </summary>
+            public double NoiseIndex => Voice?.NoiseIndex ?? double.NaN;
 
             /// <summary>
             /// How wide the stereo image is while <see cref="Stereo"/>: 1 for full separation, less for a station
             /// blended toward mono because it is too weak to carry full stereo without hiss.
             /// </summary>
-            public double StereoWidth => Demodulator.StereoWidth;
+            public double StereoWidth => Demodulator?.StereoWidth ?? 0.0;
 
             /// <summary>The stereo blend for a signal this far above the noise floor: 0 at the minimum, 1 from full up.</summary>
             internal static double BlendFor(double snrDb, double minimumDb, double fullDb) =>
@@ -114,6 +176,29 @@ namespace RadioSignal.ListeningPost
             internal void Demodulate()
             {
                 var samples = Channel.Output;
+                if (Voice != null)
+                {
+                    int room = Voice.MaxAudioCount(samples.Length);
+                    if (Left.Length < room)
+                    {
+                        Left = new float[room];
+                        Right = new float[room];
+                    }
+                    // The demodulator's own noise squelch silences it between transmissions
+                    Voice.SquelchEnabled = AutoSquelch;
+                    if (!Listed)
+                    {
+                        // Not heard yet: only the squelch is needed, to tell a signal from noise
+                        Voice.Measure(samples);
+                        AudioCount = 0;
+                        return;
+                    }
+                    AudioCount = Voice.Process(samples, Left);
+                    Left.AsSpan(0, AudioCount).CopyTo(Right);
+                    return;
+                }
+
+                var Demodulator = this.Demodulator!;
                 int capacity = Demodulator.MaxAudioCount(samples.Length);
                 // Stereo only for a station strong enough to carry it: the difference signal is the noisy part of FM.
                 // Between the minimum and full strength, the difference is turned down to keep its hiss in check.
@@ -155,6 +240,7 @@ namespace RadioSignal.ListeningPost
         private long _samplesSinceDetect;
         private ComplexF[] _samples = Array.Empty<ComplexF>();
         private volatile Station[] _stations = Array.Empty<Station>();
+        private readonly List<Station> _candidates = new(); // voice channels found by power, not yet heard
         private volatile float[] _spectrumDb = Array.Empty<float>();
         private long _droppedTransfers;
         private double _load;
@@ -170,10 +256,8 @@ namespace RadioSignal.ListeningPost
             double reachHz = rateHz / 2 - _options.ChannelBandwidthKHz * 1e3 / 2 + 1.0;
             var raster = new List<double>();
             var offsets = new List<double>();
-            int steps = (int)Math.Round((_options.LastChannelMHz - _options.FirstChannelMHz) * 1e3 / _options.ChannelSpacingKHz);
-            for (int i = 0; i <= steps; i++)
+            foreach (double mhz in ChannelList(_options))
             {
-                double mhz = Math.Round(_options.FirstChannelMHz + i * _options.ChannelSpacingKHz / 1e3, 6);
                 double offsetHz = (mhz - _options.CenterFrequencyMHz) * 1e6;
                 if (Math.Abs(offsetHz) > reachHz)
                     continue;
@@ -181,7 +265,10 @@ namespace RadioSignal.ListeningPost
                 offsets.Add(offsetHz);
             }
             _rasterMHz = raster.ToArray();
-            _detector = new StationDetector(rateHz, _options.FftSize, offsets);
+            _detector = new StationDetector(rateHz, _options.FftSize, offsets, _options.OccupiedWidthKHz * 1e3)
+            {
+                MaxAsymmetryDb = _options.MaxAsymmetryDb,
+            };
             _stationOfChannel = new Station?[_rasterMHz.Length];
 
             _blockPower = new float[_options.FftSize];
@@ -204,6 +291,23 @@ namespace RadioSignal.ListeningPost
         }
 
         public ListeningPostOptions Options => _options;
+
+        /// <summary>Every channel the options name, in ascending order, whether or not it fits in the captured span.</summary>
+        public static IReadOnlyList<double> ChannelList(ListeningPostOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            if (options.ChannelsMHz != null)
+            {
+                var named = new List<double>(options.ChannelsMHz);
+                named.Sort();
+                return named;
+            }
+            var raster = new List<double>();
+            int steps = (int)Math.Round((options.LastChannelMHz - options.FirstChannelMHz) * 1e3 / options.ChannelSpacingKHz);
+            for (int i = 0; i <= steps; i++)
+                raster.Add(Math.Round(options.FirstChannelMHz + i * options.ChannelSpacingKHz / 1e3, 6));
+            return raster;
+        }
 
         /// <summary>The detector, for its thresholds and its view of every raster channel.</summary>
         public StationDetector Detector => _detector;
@@ -311,11 +415,22 @@ namespace RadioSignal.ListeningPost
                     AddStation(index);
             }
 
-            // Stations share nothing, so they demodulate in parallel; the handlers then run here, in order
+            // Stations share nothing, so they demodulate in parallel (voice channels not yet heard too); the handlers
+            // then run here, in order
             var stations = _stations;
-            if (stations.Length > 0)
+            var candidates = _candidates;
+            if (stations.Length + candidates.Count > 0)
             {
-                Parallel.For(0, stations.Length, i => stations[i].Demodulate());
+                Parallel.For(0, stations.Length + candidates.Count,
+                    i => (i < stations.Length ? stations[i] : candidates[i - stations.Length]).Demodulate());
+                if (candidates.Count > 0 && candidates.Exists(c => c.Voice!.HasOpened))
+                {
+                    var heard = candidates.FindAll(c => c.Voice!.HasOpened);
+                    candidates.RemoveAll(c => c.Voice!.HasOpened);
+                    foreach (var station in heard)
+                        List(station);
+                    stations = _stations;
+                }
                 var handler = AudioReady;
                 if (handler != null)
                 {
@@ -330,15 +445,37 @@ namespace RadioSignal.ListeningPost
         {
             var detected = _detector.Channels[rasterIndex];
             var channel = _bank.AddChannel(detected.OffsetHz, _options.ChannelBandwidthKHz * 1e3);
-            var demodulator = new WfmDemodulator(channel.OutputSampleRateHz, _options.AudioSampleRateHz,
-                deemphasisSeconds: _options.DeemphasisMicroseconds * 1e-6);
-            var station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator) { StereoMinimumSnrDb = _options.StereoMinimumSnrDb, StereoFullSnrDb = _options.StereoFullSnrDb };
+            Station station;
+            if (_options.Modulation == ListeningPostModulation.WidebandFm)
+            {
+                var demodulator = new WfmDemodulator(channel.OutputSampleRateHz, _options.AudioSampleRateHz,
+                    deemphasisSeconds: _options.DeemphasisMicroseconds * 1e-6);
+                station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator) { StereoMinimumSnrDb = _options.StereoMinimumSnrDb, StereoFullSnrDb = _options.StereoFullSnrDb };
+            }
+            else
+            {
+                var voice = new NarrowbandDemodulator(channel.OutputSampleRateHz,
+                    _options.Modulation == ListeningPostModulation.Am ? NarrowbandDemodulator.Mode.Am : NarrowbandDemodulator.Mode.Fm,
+                    _options.AudioSampleRateHz, _options.DeviationKHz * 1e3);
+                station = new Station(_rasterMHz[rasterIndex], detected, channel, voice);
+            }
             _stationOfChannel[rasterIndex] = station;
 
+            // A voice channel with power in it may be only noise or interference: it is listened to, but listed only
+            // once its squelch opens on a signal clean enough to hear
+            if (station.Voice != null)
+                _candidates.Add(station);
+            else
+                List(station);
+        }
+
+        private void List(Station station)
+        {
+            station.Listed = true;
             var ordered = new List<Station>(_stations.Length + 1);
             foreach (var existing in _stationOfChannel)
             {
-                if (existing != null)
+                if (existing is { Listed: true })
                     ordered.Add(existing);
             }
             _stations = ordered.ToArray();

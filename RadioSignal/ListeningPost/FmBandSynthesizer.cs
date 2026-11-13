@@ -21,8 +21,12 @@ namespace RadioSignal.ListeningPost
         /// Makes the station stereo: <paramref name="ToneHz"/> is then the left channel's tone and this the right's,
         /// sent as a standard stereo multiplex (sum, 19 kHz pilot at 10%, difference on 38 kHz). Null for mono.
         /// </param>
+        /// <param name="AmDepth">
+        /// Makes the station AM instead (as aviation is): the tone modulates the carrier's amplitude this deep (0 to 1)
+        /// and the deviation, RDS and stereo settings are ignored. Null for FM.
+        /// </param>
         public sealed record Station(double OffsetHz, double Amplitude, double ToneHz, double DeviationHz = 50_000,
-            sbyte[]? RdsChips = null, double RdsDeviationHz = 2_500, double? RightToneHz = null);
+            sbyte[]? RdsChips = null, double RdsDeviationHz = 2_500, double? RightToneHz = null, double? AmDepth = null);
 
         private const int TableBits = 12, TableSize = 1 << TableBits;
         private static readonly float[] SinTable = Enumerable.Range(0, TableSize)
@@ -77,6 +81,15 @@ namespace RadioSignal.ListeningPost
                 {
                     uint tone = _tonePhase[s] += _toneStep[s];
                     float modulation = SinTable[tone >> (32 - TableBits)];
+                    if (_stations[s].AmDepth is double depth)
+                    {
+                        uint carrier = _carrierPhase[s] += _carrierStep[s];
+                        uint at = carrier >> (32 - TableBits);
+                        float envelope = (float)_stations[s].Amplitude * (1f + (float)depth * modulation);
+                        i += envelope * SinTable[(at + TableSize / 4) & (TableSize - 1)];
+                        q += envelope * SinTable[at];
+                        continue;
+                    }
                     if (_stations[s].RightToneHz != null)
                     {
                         // Stereo multiplex: (L + R) / 2, the pilot, and (L − R) / 2 on the doubled pilot
