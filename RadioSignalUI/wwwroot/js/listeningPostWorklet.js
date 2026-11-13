@@ -15,10 +15,25 @@ class ListeningPostMixer extends AudioWorkletProcessor {
         this.ringSize = SOURCE_RATE * RING_SECONDS;
         this.target = SOURCE_RATE * TARGET_SECONDS;
         this.mono = new Set(); // stations played in mono: both channels averaged
+        this.volumes = new Map();
+        this.master = 1;
+        this.muted = false;
         this.port.onmessage = (e) => {
             const m = e.data;
             if (m.mono !== undefined) {
                 this.mono = new Set(m.mono);
+                return;
+            }
+            if (m.volumes !== undefined) {
+                this.volumes = new Map(m.volumes); // per-station gain, 0..1; stations not listed play at full
+                return;
+            }
+            if (m.muted !== undefined) {
+                this.muted = m.muted; // master mute: silence, while every station keeps its own state and keeps being read
+                return;
+            }
+            if (m.master !== undefined) {
+                this.master = m.master; // overall gain, 0..1, on top of each station's
                 return;
             }
             if (m.remove !== undefined) {
@@ -57,6 +72,7 @@ class ListeningPostMixer extends AudioWorkletProcessor {
 
         for (const [khz, s] of this.stations) {
             const mono = this.mono.has(khz);
+            const gain = GAIN * (this.muted ? 0 : this.master) * (this.volumes.has(khz) ? this.volumes.get(khz) : 1);
             const fill = s.written - s.read;
             if (!s.playing) {
                 if (fill < this.target) continue;
@@ -78,10 +94,10 @@ class ListeningPostMixer extends AudioWorkletProcessor {
                 let r = s.right[a] + (s.right[b] - s.right[a]) * frac;
                 if (mono) l = r = (l + r) * 0.5;
                 if (outRight) {
-                    outLeft[i] += l * GAIN;
-                    outRight[i] += r * GAIN;
+                    outLeft[i] += l * gain;
+                    outRight[i] += r * gain;
                 } else {
-                    outLeft[i] += (l + r) * 0.5 * GAIN;
+                    outLeft[i] += (l + r) * 0.5 * gain;
                 }
                 s.read += step;
             }
