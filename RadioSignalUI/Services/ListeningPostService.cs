@@ -61,6 +61,19 @@ public sealed class ListeningPostService : IDisposable
     }
 
     private readonly RadioPipeline _radio;
+
+    /// <summary>RF front-end amplifier (about +14 dB). Applied when listening starts and live while it runs.</summary>
+    public bool Amp
+    {
+        get => _amp;
+        set
+        {
+            _amp = value;
+            if (IsRunning)
+                _radio.AMPEnable = value;
+        }
+    }
+    private bool _amp;
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<AudioClient, byte> _audioClients = new();
     private CancellationTokenSource? _cts;
@@ -185,7 +198,7 @@ public sealed class ListeningPostService : IDisposable
             try
             {
                 // 20 MHz baseband filter: the band's edge channels sit at ±9.9 MHz
-                lease = await _radio.OpenRawRxAsync(options.CenterFrequencyMHz, options.SampleRateMHz, 20.0, cancellationToken: token);
+                lease = await _radio.OpenRawRxAsync(options.CenterFrequencyMHz, options.SampleRateMHz, 20.0, enableAmp: Amp, cancellationToken: token);
             }
             catch (OperationCanceledException)
             {

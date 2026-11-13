@@ -52,6 +52,28 @@
         </div>
 
         <div class="lp-controls">
+            <label class="lp-gain" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones.">
+                LNA
+                <select @bind="LnaGain" @bind:after="StateHasChanged">
+                    @for (int g = 0; g <= 40; g += 8)
+                    {
+                        <option value="@g">@g dB</option>
+                    }
+                </select>
+            </label>
+            <label class="lp-gain" title="VGA gain: baseband amplifier before the converter.">
+                VGA
+                <select @bind="VgaGain" @bind:after="StateHasChanged">
+                    @for (int g = 0; g <= 62; g += 2)
+                    {
+                        <option value="@g">@g dB</option>
+                    }
+                </select>
+            </label>
+            <button type="button" class="lp-record-all @(Post.Amp ? "on" : "")" aria-pressed="@(Post.Amp ? "true" : "false")"
+                    title="RF amplifier (about +14 dB). Applies at once while listening." @onclick="() => Post.Amp = !Post.Amp">
+                <i class="bi bi-lightning-charge"></i> Amp
+            </button>
             @if (Post.IsRunning)
             {
                 <button type="button" class="lp-record-all @(Post.RecordAll ? "on" : "")" aria-pressed="@(Post.RecordAll ? "true" : "false")"
@@ -231,6 +253,18 @@
 </div>
 
 @code {
+    private int LnaGain
+    {
+        get => (int)radio.LNAGainDb;
+        set => radio.LNAGainDb = value;
+    }
+
+    private int VgaGain
+    {
+        get => (int)radio.VGAGainDb;
+        set => radio.VGAGainDb = value;
+    }
+
     private bool _libraryOpen;
 
     private async Task SetLibraryOpen(bool open)

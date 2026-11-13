@@ -666,3 +666,22 @@
     color: #38bdf8;
     margin-bottom: 0.3rem;
 }
+
+.lp-gain {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.lp-gain select {
+    height: 26px;
+    padding: 0 4px;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0f172a;
+    color: #cbd5e1;
+    font-size: 0.78rem;
+}

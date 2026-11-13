@@ -36,7 +36,7 @@ namespace RadioSignal.ListeningPost
         /// A station weaker than this (above the band's noise floor) is played in mono even when it broadcasts in
         /// stereo, as receivers do: stereo on a weak signal is mostly hiss.
         /// </summary>
-        public double StereoMinimumSnrDb { get; init; } = 20.0;
+        public double StereoMinimumSnrDb { get; init; } = 13.0;
 
         /// <summary>Air time between looks for stations.</summary>
         public double DetectIntervalSeconds { get; init; } = 0.25;
