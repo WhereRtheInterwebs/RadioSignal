@@ -117,7 +117,7 @@ window.audioLibraryPlayer = (function () {
         on(audio, 'ended', showState);
         on(audio, 'waiting', showState);
         on(audio, 'playing', showState);
-        on(audio, 'timeupdate', () => { enforce(); if (stream) pump(stream); savePosition(false); });
+        on(audio, 'timeupdate', () => { enforce(); if (stream) pump(stream); savePosition(false); showNow(audio.currentTime); });
         on(audio, 'error', () => console.warn('Audio Library player: the audio element failed', audio.error));
 
         on(root, 'click', onClick);
@@ -221,6 +221,7 @@ window.audioLibraryPlayer = (function () {
         silences = [];
         silenceScan = { at: 0, runStart: -1 };
         events = [];
+        signal = [];
         sel = null;
         stopAtSelEnd = false;
         overviewCache = null;
@@ -236,8 +237,67 @@ window.audioLibraryPlayer = (function () {
 
     /** Replaces the markers (the recording's event log: [{ t, e, v }]). */
     function setEvents(list) {
-        events = (list || []).slice().sort((x, y) => x.t - y.t);
+        const all = (list || []).slice().sort((x, y) => x.t - y.t);
+        // Reception samples ("snr;bad-block share;locked") make the strip under the waveform, not markers
+        signal = [];
+        for (const e of all) {
+            if (e.e !== 'signal' || !e.v) continue;
+            const p = e.v.split(';');
+            signal.push({ t: e.t, snr: parseFloat(p[0]), bler: parseFloat(p[1]), locked: p[2] === '1' });
+        }
+        events = all.filter((e) => e.e !== 'signal');
+        nowIndex = -2;
         dirty();
+    }
+
+    let signal = [];                    // [{ t, snr, bler, locked }]
+
+    /** The reception sample in force at time t (the last at or before it), or null. */
+    function signalAt(t) {
+        let lo = 0, hi = signal.length - 1, found = null;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (signal[mid].t <= t) { found = signal[mid]; lo = mid + 1; } else hi = mid - 1;
+        }
+        return found;
+    }
+
+    function snrColor(snr) {
+        // Red at 8 dB and below, through amber, to green at 30 dB and above (the stereo blend's range)
+        const f = Math.max(0, Math.min(1, (snr - 8) / 22));
+        return 'hsl(' + Math.round(f * 125) + ', 70%, 45%)';
+    }
+
+    function rdsColor(s) {
+        if (!s.locked) return '#334155';
+        return s.bler < 0.05 ? '#22c55e' : s.bler < 0.25 ? '#f59e0b' : '#ef4444';
+    }
+
+    /**
+     * The reception strip along the bottom of the detail view: SNR as a colour band, RDS block errors as a thin
+     * line above it (grey where RDS is not locked).
+     */
+    function drawSignal(ctx, w, h, t0, t1) {
+        if (!signal.length) return;
+        const dpr = window.devicePixelRatio || 1;
+        const band = Math.round(4 * dpr), line = Math.max(1, Math.round(2 * dpr));
+        const span = t1 - t0, d = duration();
+        let x = 0;
+        while (x < w) {
+            const t = t0 + x / w * span;
+            if (t > d) break;
+            const s = signalAt(t);
+            const next = s ? signal[signal.indexOf(s) + 1] : signal[0];
+            const until = Math.min(d, next ? next.t : d, t1);
+            const x1 = Math.max(x + 1, Math.ceil((until - t0) / span * w));
+            if (s) {
+                ctx.fillStyle = snrColor(s.snr);
+                ctx.fillRect(x, h - band, x1 - x, band);
+                ctx.fillStyle = rdsColor(s);
+                ctx.fillRect(x, h - band - line, x1 - x, line);
+            }
+            x = x1;
+        }
     }
 
     function duration() {
@@ -560,7 +620,8 @@ window.audioLibraryPlayer = (function () {
     function markerColor(e) {
         if (e === 'bookmark') return COLORS.bookmark;
         if (e === 'offAir' || e === 'onAir') return COLORS.air;
-        if (e === 'radioText' || e === 'name' || e === 'programType' || e === 'callSign') return COLORS.text2;
+        if (e === 'radioText' || e === 'name' || e === 'programType' || e === 'callSign' || e === 'rtPlus') return COLORS.text2;
+        if (e === 'ta') return '#fb923c';
         return null;
     }
 
@@ -673,6 +734,8 @@ window.audioLibraryPlayer = (function () {
                 ctx.fillRect(0, Math.round(h / 2), w, 1);
             }
         }
+
+        drawSignal(ctx, w, h, t0, t1);
 
         // Past the end (and, while recording, the live edge)
         if (d < t1) {
@@ -887,6 +950,7 @@ window.audioLibraryPlayer = (function () {
             setText('time', '0:00');
             setText('duration', '0:00');
             setText('behind', '');
+            showNow(0);
             return;
         }
         const t = drag && drag.kind === 'scrub' ? drag.t : audio.currentTime, d = duration();
@@ -901,6 +965,87 @@ window.audioLibraryPlayer = (function () {
             setText('behind', '');
         }
         setText('selinfo', sel ? clock(sel.a, true) + ' – ' + clock(sel.b, true) + ' · ' + clock(sel.b - sel.a, true) : 'Drag on the waveform to select');
+        showNow(t);
+    }
+
+    // ---- What the station was sending at the playhead ----
+
+    let nowIndex = -2;                  // how many markers are at or before the playhead, when last shown
+
+    /** How many markers are at or before t (they are in time order). */
+    function markersUpTo(t) {
+        let lo = 0, hi = events.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (events[mid].t <= t + 1e-6) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    }
+
+    /**
+     * Fills the readout over the waveform with what a radio showed at time t: the name, or the frame of it the
+     * station was scrolling, and the radio text (with RT+ artist and title in its tooltip). Only when the playhead
+     * has crossed into another event's time does anything change, and only then is the details pane told.
+     */
+    function showNow(t) {
+        const n = rec ? markersUpTo(t) : -1;
+        if (n === nowIndex) return;
+        nowIndex = n;
+        let name = '', text = '', rt = {};
+        for (let i = 0; i < n; i++) {
+            const m = events[i];
+            switch (m.e) {
+                case 'name':
+                case 'psText': name = m.v || ''; break;
+                case 'radioText': text = m.v || ''; break;
+                case 'rtPlusItem': rt = {}; break;
+                case 'rtPlus': {
+                    const c = (m.v || '').indexOf(': ');
+                    if (c > 0) rt[m.v.slice(0, c)] = m.v.slice(c + 2);
+                    break;
+                }
+            }
+        }
+        // A scrolling frame stands until the next frame, or until the station's name is logged again
+        setText('nowName', name);
+        setText('nowText', text);
+        if (el.nowText) {
+            const tags = Object.keys(rt).map((k) => k + ': ' + rt[k]).join('\n');
+            el.nowText.title = text ? text + (tags ? '\n\nRT+\n' + tags : '') : 'No radio text here';
+        }
+        if (el.nowName) el.nowName.title = name ? 'The station name (PS) as a radio showed it here' : '';
+        if (el.now) el.now.classList.toggle('empty', !name && !text);
+        if (rec && dotnet) dotnet.invokeMethodAsync('PlayheadAt', t).catch(() => { });
+        scrollEventList(n - 1);
+    }
+
+    /** Keeps the details' event list on the event at the playhead, unless the pointer is in it. */
+    function scrollEventList(index) {
+        const list = root && root.parentElement ? root.parentElement.querySelector('[data-role="eventList"]') : null;
+        if (!list || index < 0 || list.matches(':hover')) return;
+        // The listed events are the markers less the reception samples, in the same order; rows are 20 px
+        const row = 20, top = index * row;
+        if (top < list.scrollTop || top + row > list.scrollTop + list.clientHeight)
+            list.scrollTop = Math.max(0, top - list.clientHeight / 2);
+    }
+
+    /** Markers logged since the recording was loaded (it is still being recorded). */
+    function addEvents(list) {
+        if (!list || !list.length) return;
+        const markers = [], samples = [];
+        for (const e of list) {
+            if (e.e === 'signal') {
+                if (!e.v) continue;
+                const p = e.v.split(';');
+                samples.push({ t: e.t, snr: parseFloat(p[0]), bler: parseFloat(p[1]), locked: p[2] === '1' });
+            } else {
+                markers.push(e);
+            }
+        }
+        events = events.concat(markers).sort((x, y) => x.t - y.t);
+        signal = signal.concat(samples).sort((x, y) => x.t - y.t);
+        nowIndex = -2;
+        dirty();
     }
 
     function showState() {
@@ -1232,7 +1377,7 @@ window.audioLibraryPlayer = (function () {
         const x = e.clientX - canvas.getBoundingClientRect().left;
         if (canvas === el.detail) hoverX = x * (window.devicePixelRatio || 1);
         if (!drag) {
-            showHover(canvas, x, e.clientX);
+            showHover(canvas, x, e.clientX, e.clientY);
             dirty();
             return;
         }
@@ -1298,7 +1443,7 @@ window.audioLibraryPlayer = (function () {
     }
 
     /** The tooltip under the pointer: a marker's text when one is close, otherwise the time there. */
-    function showHover(canvas, x, clientX) {
+    function showHover(canvas, x, clientX, clientY) {
         if (!rec) { canvas.title = ''; return; }
         const t = timeAt(canvas, clientX);
         let best = null, bestPx = 5;
@@ -1307,9 +1452,14 @@ window.audioLibraryPlayer = (function () {
             const px = Math.abs(pxOf(canvas, m.t) - x);
             if (px < bestPx) { best = m; bestPx = px; }
         }
-        const labels = { bookmark: 'Bookmark', radioText: 'Radio text', name: 'Station name', programType: 'Programme type', callSign: 'Call sign', offAir: 'Off the air', onAir: 'Back on the air' };
+        const labels = { bookmark: 'Bookmark', radioText: 'Radio text', name: 'Station name', programType: 'Programme type', callSign: 'Call sign', offAir: 'Off the air', onAir: 'Back on the air', rtPlus: 'RT+', ta: 'Traffic announcement' };
         let text = best ? clock(best.t, true) + ' · ' + (labels[best.e] || best.e) + (best.v ? ': ' + best.v : '') : clock(t, true);
-        if (!best && canvas === el.detail) {
+        const r = canvas.getBoundingClientRect();
+        const s = canvas === el.detail ? signalAt(t) : null;
+        if (!best && s && r.height - (clientY - r.top) <= 10) {
+            // Over the reception strip
+            text += ' · SNR ' + s.snr.toFixed(1) + ' dB · ' + (s.locked ? 'RDS ' + (s.bler * 100).toFixed(1) + '% blocks bad' : 'RDS not locked');
+        } else if (!best && canvas === el.detail) {
             const head = pxOf(canvas, audio.currentTime);
             text += Math.abs(x - head) <= 6 ? ' · drag the playhead to scrub' : ' · click to seek, drag to select, wheel to zoom';
         }
@@ -1357,7 +1507,7 @@ window.audioLibraryPlayer = (function () {
             loaded: rec ? rec.name : null, live: rec ? rec.live : false, time: audio ? audio.currentTime : 0, duration: duration(),
             paused: audio ? audio.paused : true, readyState: audio ? audio.readyState : 0, frames: rec ? rec.frames : 0,
             buffered: audio && audio.buffered.length ? [audio.buffered.start(0), audio.buffered.end(audio.buffered.length - 1)] : null,
-            peaks: peaks ? peaks.n : 0, silences: silences.length, view: { start: view.start, span: view.span }, follow: follow,
+            peaks: peaks ? peaks.n : 0, silences: silences.length, signal: signal.length, markers: events.length, view: { start: view.start, span: view.span }, follow: follow,
             selection: selection(), volume: volume, muted: muted, gain: graph ? graph.gain.gain.value : null,
             context: graph ? graph.ctx.state : 'none', meter: meter, stream: stream ? { next: stream.next, ended: stream.ended } : null,
         };
@@ -1365,6 +1515,6 @@ window.audioLibraryPlayer = (function () {
 
     return {
         init: init, load: load, unload: () => unload(false), play: () => playPause(true), pause: () => audio && audio.pause(),
-        seek: seek, setEvents: setEvents, selection: selection, position: position, reveal: reveal, dispose: dispose, state: state,
+        seek: seek, setEvents: setEvents, addEvents: addEvents, selection: selection, position: position, reveal: reveal, dispose: dispose, state: state,
     };
 })();

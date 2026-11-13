@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using NAudio.Lame;
 using NAudio.Wave;
+using RadioSignal.Dsp;
 
 namespace RadioSignalUI.Services;
 
@@ -85,6 +86,7 @@ public static partial class AudioLibrary
         File.Delete(Path.ChangeExtension(audioPath, ".json"));
         File.Delete(Path.ChangeExtension(audioPath, ".events.jsonl"));
         File.Delete(RecordingPeaks.PathFor(audioPath));
+        File.Delete(RecordingRds.PathFor(audioPath));
         return true;
     }
 
@@ -188,6 +190,10 @@ public sealed class RecordingSidecar
         public string? ProgramId { get; set; }
         public string? ProgramType { get; set; }
         public string? RadioText { get; set; }
+
+        /// <summary>RT+ artist and title: set on a clip, from where it starts.</summary>
+        public string? Artist { get; set; }
+        public string? Title { get; set; }
     }
 
     public sealed class ClipInfo
@@ -217,7 +223,50 @@ public sealed class RecordingEvent
 
 /// <summary>What a station is saying about itself and how it is being received, as a recording sees it.</summary>
 public readonly record struct StationSnapshot(string Name, string? CallSign, int? ProgramId, string ProgramType, string RadioText,
-    bool Stereo, bool OnAir, double SnrDb);
+    bool Stereo, bool OnAir, double SnrDb, StationRds? Rds = null);
+
+/// <summary>The rest of what a station sends over RDS, beyond its name and text, as a recording sees it.</summary>
+public sealed record StationRds(
+    bool? TrafficProgram, bool? TrafficAnnouncement, bool? Music, int? DecoderInfo,
+    IReadOnlyList<double> AlternativeFrequencies, int? ExtendedCountryCode, string ProgramTypeLabel, string LongName,
+    IReadOnlyList<KeyValuePair<string, string>> RadioTextPlus, int RadioTextPlusItem,
+    DateTime? ClockTime, TimeSpan ClockOffset, long ClockCount,
+    string NameFrame, long NameFrameCount,
+    bool Synced, double BlockErrorRate, string OpenDataApplications)
+{
+    /// <summary>
+    /// What stands until it changes, as event names and values for the log: traffic flags, music or speech, decoder
+    /// information, alternative frequencies, country code, programme type name, long name, open data applications.
+    /// (RT+ tags are logged on their own: an item's tags go together.)
+    /// </summary>
+    public IEnumerable<(string Event, string Value)> State()
+    {
+        if (TrafficProgram is bool tp) yield return ("tp", tp ? "on" : "off");
+        if (TrafficAnnouncement is bool ta) yield return ("ta", ta ? "on" : "off");
+        if (Music is bool music) yield return ("ms", music ? "music" : "speech");
+        if (DecoderInfo is int di) yield return ("di", DecoderInfoText(di));
+        if (AlternativeFrequencies.Count > 0) yield return ("af", string.Join(", ", AlternativeFrequencies.Select(f => f.ToString("0.0", CultureInfo.InvariantCulture))) + " MHz");
+        if (ExtendedCountryCode is int ecc) yield return ("ecc", ecc.ToString("X2"));
+        if (ProgramTypeLabel.Length > 0) yield return ("ptyn", ProgramTypeLabel);
+        if (LongName.Length > 0) yield return ("longName", LongName);
+        if (OpenDataApplications.Length > 0) yield return ("oda", OpenDataApplications);
+    }
+
+    /// <summary>The four DI bits in words.</summary>
+    public static string DecoderInfoText(int di)
+    {
+        var parts = new List<string> { (di & 1) != 0 ? "stereo" : "mono" };
+        if ((di & 2) != 0) parts.Add("artificial head");
+        if ((di & 4) != 0) parts.Add("compressed");
+        parts.Add((di & 8) != 0 ? "dynamic PTY" : "static PTY");
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>How the clock time reads in the log: UTC to the minute, then the local offset the station gives.</summary>
+    public string? ClockText => ClockTime is DateTime t
+        ? $"{t:yyyy-MM-dd HH:mm}Z, local {(ClockOffset < TimeSpan.Zero ? "−" : "+")}{ClockOffset.Duration():hh\\:mm}"
+        : null;
+}
 
 /// <summary>
 /// One station being recorded to the Audio Library as a constant-bit-rate stereo MP3.
@@ -291,6 +340,7 @@ public sealed class StationRecording : IDisposable
         });
 
         _peaks = new RecordingPeaks.Writer(RecordingPeaks.PathFor(AudioPath), SampleRateHz);
+        _rds = new RecordingRds.Writer(RecordingRds.PathFor(AudioPath));
 
         _events = new StreamWriter(Path.Combine(directory, _sidecar.Files.Events), append: false, new UTF8Encoding(false)) { AutoFlush = true };
         WriteSidecar();
@@ -299,10 +349,44 @@ public sealed class StationRecording : IDisposable
         // from the middle knows what the station was saying where it begins)
         if (station.Name.Length > 0) Log("name", station.Name);
         if (station.CallSign != null) Log("callSign", station.CallSign);
+        if (station.ProgramId is int pi) Log("programId", pi.ToString("X4"));
         if (station.ProgramType.Length > 0) Log("programType", station.ProgramType);
         if (station.RadioText.Length > 0) Log("radioText", station.RadioText);
         Log(station.Stereo ? "stereo" : "mono", null);
         Log(station.OnAir ? "onAir" : "offAir", null);
+        if (station.Rds is { } rds)
+        {
+            foreach (var (name, value) in rds.State())
+                Log(name, value);
+            foreach (var tag in rds.RadioTextPlus)
+                Log("rtPlus", $"{tag.Key}: {tag.Value}");
+            LogSignal(station);
+        }
+    }
+
+    /// <summary>How often reception is sampled into the log, in seconds of audio.</summary>
+    public const double SignalEverySeconds = 5;
+
+    private readonly RecordingRds.Writer _rds;
+    private double _nextSignal = SignalEverySeconds;
+
+    /// <summary>For the engine thread only: how many of the station's raw RDS groups have been handed over.</summary>
+    internal long RdsCursor { get; set; } = -1;
+
+    /// <summary>Keeps RDS groups as received, at the current position in the audio.</summary>
+    public void WriteRds(ReadOnlySpan<RdsGroup> groups)
+    {
+        if (!_finished && groups.Length > 0)
+            _rds.Write(Seconds, groups);
+    }
+
+    /// <summary>A reception sample: SNR in dB, the share of RDS blocks that failed, and whether RDS is locked.</summary>
+    private void LogSignal(StationSnapshot now)
+    {
+        if (now.Rds is not { } rds)
+            return;
+        Log("signal", string.Create(CultureInfo.InvariantCulture,
+            $"{now.SnrDb:0.0};{(rds.Synced ? rds.BlockErrorRate : 1.0):0.000};{(rds.Synced ? 1 : 0)}"));
     }
 
     public string AudioPath { get; }
@@ -324,16 +408,60 @@ public sealed class StationRecording : IDisposable
         if (now.CallSign != _last.CallSign && now.CallSign != null) Log("callSign", now.CallSign);
         if (now.ProgramType != _last.ProgramType && now.ProgramType.Length > 0) Log("programType", now.ProgramType);
         if (now.RadioText != _last.RadioText && now.RadioText.Length > 0) Log("radioText", now.RadioText);
+        if (now.ProgramId != _last.ProgramId && now.ProgramId is int pi) Log("programId", pi.ToString("X4"));
         if (now.Stereo != _last.Stereo) Log(now.Stereo ? "stereo" : "mono", null);
         if (now.OnAir != _last.OnAir) Log(now.OnAir ? "onAir" : "offAir", null);
+        if (now.Rds is { } rds)
+            ObserveRds(now, rds, _last.Rds);
         if (now.OnAir)
         {
+            double? lo = _sidecar.SnrDbMin, hi = _sidecar.SnrDbMax;
             _sidecar.SnrDbMin = Math.Min(_sidecar.SnrDbMin ?? now.SnrDb, Math.Round(now.SnrDb, 1));
             _sidecar.SnrDbMax = Math.Max(_sidecar.SnrDbMax ?? now.SnrDb, Math.Round(now.SnrDb, 1));
+            _sidecarDirty |= lo != _sidecar.SnrDbMin || hi != _sidecar.SnrDbMax;
         }
+        _sidecarDirty |= now.Stereo && !_sidecar.Stereo;
         _sidecar.Stereo |= now.Stereo;
         _last = now;
         CopyStation(now);
+    }
+
+    private void ObserveRds(StationSnapshot now, StationRds rds, StationRds? last)
+    {
+        // What stands until it changes
+        var before = last?.State().ToDictionary(p => p.Event, p => p.Value) ?? new Dictionary<string, string>();
+        foreach (var (name, value) in rds.State())
+        {
+            if (!before.TryGetValue(name, out var had) || had != value)
+                Log(name, value);
+        }
+
+        // RT+: a new item clears the tags of the last; then each tag as it is read
+        bool newItem = last != null && rds.RadioTextPlusItem != last.RadioTextPlusItem;
+        if (newItem)
+            Log("rtPlusItem", null);
+        if (newItem || last == null || !ReferenceEquals(rds.RadioTextPlus, last.RadioTextPlus))
+        {
+            var had = newItem || last == null ? new Dictionary<string, string>() : last.RadioTextPlus.ToDictionary(p => p.Key, p => p.Value);
+            foreach (var tag in rds.RadioTextPlus)
+            {
+                if (!had.TryGetValue(tag.Key, out var value) || value != tag.Value)
+                    Log("rtPlus", $"{tag.Key}: {tag.Value}");
+            }
+        }
+
+        // Moments: the clock time each time it is sent, a scrolling name's frames
+        if (last != null && rds.ClockCount != last.ClockCount && rds.ClockText is { } clock)
+            Log("clock", clock);
+        if (last != null && rds.NameFrameCount != last.NameFrameCount && rds.NameFrame.Trim().Length > 0)
+            Log("psText", rds.NameFrame);
+
+        // Reception, every few seconds of audio while on the air
+        if (now.OnAir && Seconds >= _nextSignal)
+        {
+            _nextSignal = Math.Floor(Seconds / SignalEverySeconds + 1) * SignalEverySeconds;
+            LogSignal(now);
+        }
     }
 
     /// <summary>Appends audio (±1.0 full scale).</summary>
@@ -359,8 +487,14 @@ public sealed class StationRecording : IDisposable
             _framesAtFlush = frames;
             _file.Flush();
             _peaks.Flush();
+            _rds.Flush();
+            // The library lists recordings by their sidecars: keep what it shows (name, text, SNR) current
+            if (_sidecarDirty)
+                _sidecarDirty = !TryWriteSidecar();
         }
     }
+
+    private bool _sidecarDirty;
 
     /// <summary>Ends the recording: closes the audio, writes the final tag into the reserved space and completes the sidecar.</summary>
     public void Finish()
@@ -371,6 +505,7 @@ public sealed class StationRecording : IDisposable
         Log("stop", null);
         _events.Dispose();
         try { _peaks.Dispose(); } catch (IOException ex) { Console.WriteLine($"[AudioLibrary] Peaks close failed: {ex.Message}"); }
+        try { _rds.Dispose(); } catch (IOException ex) { Console.WriteLine($"[AudioLibrary] RDS close failed: {ex.Message}"); }
         try { _encoder.Dispose(); } catch (Exception ex) { Console.WriteLine($"[AudioLibrary] Encoder close failed: {ex.Message}"); }
         try { _file.Dispose(); } catch { }
 
@@ -395,6 +530,7 @@ public sealed class StationRecording : IDisposable
         _finished = true;
         _events.Dispose();
         _peaks.Dispose();
+        _rds.Dispose();
         _file.Flush();
         _file.Dispose();
     }
@@ -412,11 +548,15 @@ public sealed class StationRecording : IDisposable
 
     private void CopyStation(StationSnapshot station)
     {
-        if (station.Name.Length > 0) _sidecar.Station.Name = station.Name;
-        if (station.CallSign != null) _sidecar.Station.CallSign = station.CallSign;
-        if (station.ProgramId is int id) _sidecar.Station.ProgramId = id.ToString("X4");
-        if (station.ProgramType.Length > 0) _sidecar.Station.ProgramType = station.ProgramType;
-        if (station.RadioText.Length > 0) _sidecar.Station.RadioText = station.RadioText;
+        var s = _sidecar.Station;
+        string? name = s.Name, call = s.CallSign, pi = s.ProgramId, pty = s.ProgramType, text = s.RadioText;
+        if (station.Name.Length > 0) s.Name = station.Name;
+        if (station.CallSign != null) s.CallSign = station.CallSign;
+        if (station.ProgramId is int id) s.ProgramId = id.ToString("X4");
+        if (station.ProgramType.Length > 0) s.ProgramType = station.ProgramType;
+        if (station.RadioText.Length > 0) s.RadioText = station.RadioText;
+        if (name != s.Name || call != s.CallSign || pi != s.ProgramId || pty != s.ProgramType || text != s.RadioText)
+            _sidecarDirty = true;
     }
 
     private void Log(string name, string? value)
@@ -429,6 +569,25 @@ public sealed class StationRecording : IDisposable
 
     private void WriteSidecar() => File.WriteAllText(_sidecarPath, JsonSerializer.Serialize(_sidecar, AudioLibrary.Json));
 
+    /// <summary>
+    /// Rewrites the sidecar while recording, whole or not at all (written aside, then swapped in), so the library
+    /// never reads half of one. False when a reader has it open just now: try again later.
+    /// </summary>
+    private bool TryWriteSidecar()
+    {
+        string temp = _sidecarPath + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(_sidecar, AudioLibrary.Json));
+            File.Move(temp, _sidecarPath, overwrite: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The MP3 tag that says what a sidecar says, as far as a tag can.</summary>
     internal static Id3v2Tag.Content TagFor(RecordingSidecar sidecar)
     {
@@ -436,8 +595,19 @@ public sealed class StationRecording : IDisposable
         string who = sidecar.Station.Name ?? sidecar.Station.CallSign ?? "FM";
         var local = sidecar.StartedUtc.ToLocalTime();
         var tag = new Id3v2Tag.Content { Comment = sidecar.Station.RadioText };
-        tag.Text.Add(("TIT2", $"{who} {frequency} MHz, {local:yyyy-MM-dd HH:mm}"));
-        tag.Text.Add(("TPE1", sidecar.Station.CallSign is { } call && call != who ? $"{who} ({call})" : who));
+        string station = sidecar.Station.CallSign is { } call && call != who ? $"{who} ({call})" : who;
+        if (sidecar.Station.Title is { Length: > 0 } title)
+        {
+            // A clip of a song the station tagged with RT+: the song is what it is
+            tag.Text.Add(("TIT2", title));
+            tag.Text.Add(("TPE1", sidecar.Station.Artist ?? station));
+            tag.UserText.Add(("STATION", $"{station} {frequency} MHz, {local:yyyy-MM-dd HH:mm}"));
+        }
+        else
+        {
+            tag.Text.Add(("TIT2", $"{who} {frequency} MHz, {local:yyyy-MM-dd HH:mm}"));
+            tag.Text.Add(("TPE1", station));
+        }
         tag.Text.Add(("TALB", "Listening Post"));
         tag.Text.Add(("TYER", local.Year.ToString(CultureInfo.InvariantCulture)));
         tag.Text.Add(("TCON", sidecar.Station.ProgramType ?? ""));

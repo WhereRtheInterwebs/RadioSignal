@@ -632,7 +632,17 @@ public sealed class ListeningPostService : IDisposable
         // What is kept uses the confirmed name and text: the name only once it is whole and holding still (a station
         // scrolling text through it gives no usable name), the text only once it has repeated. The page shows the live ones.
         station.Rds.StableName, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
-        station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb);
+        station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb, RdsOf(station.Rds));
+
+    private static StationRds RdsOf(RadioSignal.Dsp.RdsDecoder rds) => new(
+        rds.TrafficProgram, rds.TrafficAnnouncement, rds.Music, rds.DecoderInfo,
+        rds.AlternativeFrequencies, rds.ExtendedCountryCode, rds.ProgramTypeLabel, rds.LongName,
+        rds.RadioTextPlus, rds.RadioTextPlusItem,
+        rds.ClockTime, rds.ClockOffset, rds.ClockCount,
+        rds.NameFrame, rds.NameFrameCount,
+        rds.Synced, rds.BlockErrorRate,
+        string.Join(", ", rds.OpenDataApplications.OrderBy(p => p.Key).Select(p =>
+            $"{p.Key:X4}{(RadioSignal.Dsp.RdsDecoder.OpenDataApplicationName(p.Key) is { } name ? " " + name : "")} in {p.Value}")));
 
     /// <summary>Engine thread: hands this block of a recorded station to the recorder thread.</summary>
     private void Record(ListeningPostEngine.Station station, int khz, ReadOnlySpan<float> left, ReadOnlySpan<float> right)
@@ -641,6 +651,19 @@ public sealed class ListeningPostService : IDisposable
             return;
         var snapshot = Snapshot(station);
         int count = left.Length;
+
+        // The RDS groups received since the last block, raw, to be kept beside the audio
+        RadioSignal.Dsp.RdsGroup[]? groups = null;
+        int groupCount = 0;
+        long total = station.Rds.RawGroupCount;
+        if (recording.RdsCursor < 0)
+            recording.RdsCursor = total; // what came before the recording started is not its own
+        if (total > recording.RdsCursor)
+        {
+            groups = System.Buffers.ArrayPool<RadioSignal.Dsp.RdsGroup>.Shared.Rent((int)Math.Min(256, total - recording.RdsCursor));
+            groupCount = station.Rds.CopyRawGroups(recording.RdsCursor, groups);
+            recording.RdsCursor = total;
+        }
         // Off the air nothing is written: the recording holds the station's audio, not the gaps
         float[]? l = null, r = null;
         if (snapshot.OnAir && count > 0)
@@ -658,6 +681,11 @@ public sealed class ListeningPostService : IDisposable
                 recording.Write(l.AsSpan(0, count), r.AsSpan(0, count));
                 System.Buffers.ArrayPool<float>.Shared.Return(l);
                 System.Buffers.ArrayPool<float>.Shared.Return(r!);
+            }
+            if (groups != null)
+            {
+                recording.WriteRds(groups.AsSpan(0, groupCount));
+                System.Buffers.ArrayPool<RadioSignal.Dsp.RdsGroup>.Shared.Return(groups);
             }
         });
         if (!queued)

@@ -109,6 +109,45 @@
     color: #38bdf8;
 }
 
+/* What a radio showed at the playhead: the name in its 8-character display, then the radio text */
+.al-now {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    height: 22px;
+    min-width: 0;
+    padding: 0 6px 0 3px;
+    border-radius: 4px;
+    background: #0b1220;
+    border: 1px solid #1e293b;
+    font-size: 0.74rem;
+}
+
+.al-now-ps {
+    flex: 0 0 auto;
+    min-width: 8.6ch;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: #1c1917;
+    color: #fbbf24;
+    font-family: Consolas, 'Cascadia Mono', monospace;
+    white-space: pre;
+    text-align: center;
+}
+
+.al-now-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: #c4b5fd;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.al-now.empty .al-now-ps {
+    background: transparent;
+}
+
 /* The whole recording at a glance, and the stretch of it being looked at */
 .al-overview {
     display: block;
@@ -409,6 +448,27 @@
     text-transform: uppercase;
 }
 
+.al-sublink {
+    margin-left: 0.4rem;
+    color: #7dd3fc;
+    font-weight: 400;
+    text-transform: none;
+    text-decoration: none;
+}
+
+.al-sublink:hover {
+    text-decoration: underline;
+}
+
+.al-event.rtPlus .al-event-kind,
+.al-event.psText .al-event-kind {
+    color: #c4b5fd;
+}
+
+.al-event.ta .al-event-kind {
+    color: #fb923c;
+}
+
 .al-subcount {
     color: #64748b;
     font-weight: 400;
@@ -472,6 +532,12 @@
 .al-event.radioText .al-event-kind,
 .al-event.name .al-event-kind {
     color: #a78bfa;
+}
+
+/* The event at the playhead */
+.al-event.now {
+    background: rgba(251, 191, 36, 0.12);
+    box-shadow: inset 2px 0 0 #fbbf24;
 }
 
 .al-event-x {

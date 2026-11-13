@@ -60,6 +60,22 @@ public static class ListeningPostEndpoint
                 : Results.File(peaks, "application/octet-stream", enableRangeProcessing: true);
         });
 
+        // The RDS groups received while it recorded: ?format=text for one a line, otherwise the raw .rds file
+        endpoints.MapGet(LibraryPath + "/{name}/rds", (string name, string? format, ListeningPostService service) =>
+        {
+            string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
+            string? rds = path == null ? null : RecordingRds.PathFor(path);
+            if (rds == null || !File.Exists(rds))
+                return Results.NotFound();
+            string baseName = Path.GetFileNameWithoutExtension(name);
+            if (format == "text")
+            {
+                var text = string.Join("\n", RecordingRds.Lines(rds)) + "\n";
+                return Results.File(System.Text.Encoding.UTF8.GetBytes(text), "text/plain; charset=utf-8", baseName + ".rds.txt");
+            }
+            return Results.File(rds, "application/octet-stream", baseName + ".rds", enableRangeProcessing: true);
+        });
+
         // A spectrogram tile for the player: ?start=seconds&columns=n&cps=columns-a-second
         endpoints.MapGet(LibraryPath + "/{name}/spectrogram", (string name, double start, int columns, double cps,
             ListeningPostService service, HttpContext context) =>

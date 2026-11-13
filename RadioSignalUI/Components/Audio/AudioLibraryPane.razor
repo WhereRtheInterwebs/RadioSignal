@@ -42,6 +42,13 @@
             <button type="button" class="al-icon-btn" title="Close the recording" disabled="@(_selected == null)" @onclick="Close"><i class="bi bi-x"></i></button>
         </div>
 
+        @* What a radio showed at the playhead: the name (scrolling, if the station scrolls it) and the radio text.
+           audioLibraryPlayer.js fills it from the event log as it plays. *@
+        <div class="al-now al-needs-rec" data-role="now">
+            <span class="al-now-ps" data-role="nowName"></span>
+            <span class="al-now-text" data-role="nowText"></span>
+        </div>
+
         <canvas class="al-overview" data-role="overview"></canvas>
         <div class="al-detail-wrap">
             <canvas class="al-detail" data-role="detail"></canvas>
@@ -118,6 +125,21 @@
                     <span class="al-fact-value" title="@value">@value</span>
                 }
             </div>
+            <div class="al-subhead">
+                RDS <span class="al-subcount" title="Follows the playhead: what the station was sending at that point of the recording">at the playhead</span>
+                @if (_rdsSummary != null)
+                {
+                    <a class="al-sublink" href="@(Url(d) + "/rds")" download title="Every RDS group received, raw (12 bytes each: time, block validity, blocks A–D)">.rds</a>
+                    <a class="al-sublink" href="@(Url(d) + "/rds?format=text")" download title="Every RDS group received, one a line in hex">.txt</a>
+                }
+            </div>
+            <div class="al-facts">
+                @foreach (var (label, value) in RdsFacts())
+                {
+                    <span class="al-fact-label">@label</span>
+                    <span class="al-fact-value" title="@value">@value</span>
+                }
+            </div>
             @if (_tag.Count > 0)
             {
                 <div class="al-subhead">MP3 tag</div>
@@ -129,10 +151,10 @@
                     }
                 </div>
             }
-            <div class="al-subhead">Events <span class="al-subcount">@_events.Count</span></div>
-            <div class="al-events">
-                <Virtualize Items="_events" ItemSize="20" Context="ev">
-                    <div class="al-event @ev.Event" @key="ev">
+            <div class="al-subhead">Events <span class="al-subcount">@_listed.Count</span></div>
+            <div class="al-events" data-role="eventList">
+                <Virtualize Items="_listed" ItemSize="20" Context="ev">
+                    <div class="al-event @ev.Event @(ReferenceEquals(ev, _current) ? "now" : "")" @key="ev">
                         <button type="button" class="al-event-time" title="Play from here" @onclick="() => SeekTo(ev.T)">@Clock(ev.T)</button>
                         <span class="al-event-kind">@EventName(ev.Event)</span>
                         <span class="al-event-value" title="@ev.Value">@ev.Value</span>
@@ -224,14 +246,18 @@
     private string? _confirmDelete;
     private bool _details;
     private List<RecordingEvent> _events = new();
+    private List<RecordingEvent> _listed = new();   // the events shown in the list, in time order: not the reception samples
+    private long _eventsRead;                       // how far into the event log has been read (it grows while recording)
+    private double? _at;                            // the playhead, as the player last reported it
+    private RecordingEvent? _current;               // the last listed event at or before the playhead
     private List<Id3v2Tag.Frame> _tag = new();
+    private RecordingRds.Summary? _rdsSummary;
     private bool _cutBusy;
     private string? _note;
     private bool _noteError;
     private ElementReference _player;
     private DotNetObjectReference<AudioLibraryPane>? _self;
     private bool _jsReady;
-    private int _ticks;
     private readonly CancellationTokenSource _cts = new();
 
     protected override void OnInitialized()
@@ -258,9 +284,11 @@
     }
 
     /// <summary>A recording started, stopped or was completed: the folder has changed.</summary>
-    private void OnChanged() => _ = InvokeAsync(() =>
+    private void OnChanged() => _ = InvokeAsync(async () =>
     {
         Reload();
+        // The one selected may just have stopped: its last lines (the stop) are read now
+        await FollowEventsAsync();
         StateHasChanged();
     });
 
@@ -277,9 +305,9 @@
                     await InvokeAsync(async () =>
                     {
                         Reload();
-                        // The one playing gets new events too (a new song title) every few seconds
-                        if (_selected != null && Post.ActiveRecordingSeconds(_selected.FileName) != null && ++_ticks % 5 == 0)
-                            await RefreshEventsAsync();
+                        // The one selected, while it is recorded, gets what was logged since (a new song title)
+                        if (_selected != null && Post.ActiveRecordingSeconds(_selected.FileName) != null)
+                            await FollowEventsAsync();
                         StateHasChanged();
                     });
                 }
@@ -288,12 +316,35 @@
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>Reads what the selected recording's log gained since it was last read, and hands it to the player.</summary>
+    private async Task FollowEventsAsync()
+    {
+        if (_selected == null)
+            return;
+        var added = new List<RecordingEvent>();
+        _eventsRead = AudioLibrary.ReadEventsFrom(Post.AudioLibraryDirectory, _selected.Sidecar, _eventsRead, added);
+        if (added.Count == 0)
+            return;
+        _events.AddRange(added);
+        SetEvents(_events);
+        if (_jsReady)
+        {
+            try { await JS.InvokeVoidAsync("audioLibraryPlayer.addEvents", Markers(added)); } catch (JSException) { }
+        }
+    }
+
     private void Reload()
     {
         _entries = AudioLibrary.List(Post.AudioLibraryDirectory);
         if (_selected != null)
         {
             var now = _entries.FirstOrDefault(e => e.FileName == _selected.FileName);
+            if (now == null && File.Exists(Path.Combine(Post.AudioLibraryDirectory, _selected.FileName)))
+            {
+                // Its sidecar is being rewritten this moment: it is still there
+                _entries = _entries.Append(_selected).OrderByDescending(e => e.Sidecar.StartedUtc).ToList();
+                now = _selected;
+            }
             if (now == null)
             {
                 _selected = null;
@@ -309,6 +360,8 @@
 
     private async Task Select(AudioLibrary.Entry entry, bool play)
     {
+        if (_selected?.FileName != entry.FileName)
+            _at = null; // the player says where it starts once loaded
         _selected = entry;
         _confirmDelete = null;
         LoadDetails(entry);
@@ -341,21 +394,118 @@
     private void ToggleDetails()
     {
         _details = !_details;
-        if (_details && _selected != null)
-            LoadDetails(_selected);
+        // The events are already followed as they are logged; the tag and the raw RDS are read on opening
+        if (_details && _selected != null && (_rdsSummary == null || Post.ActiveRecordingSeconds(_selected.FileName) != null))
+            LoadFileDetails(_selected);
     }
 
     private void LoadDetails(AudioLibrary.Entry entry)
     {
-        _events = AudioLibrary.ReadEvents(Post.AudioLibraryDirectory, entry.Sidecar);
+        ReadAllEvents(entry);
+        LoadFileDetails(entry);
+    }
+
+    private void LoadFileDetails(AudioLibrary.Entry entry)
+    {
+        _tag = new();
+        _rdsSummary = null;
         try
         {
             string? path = AudioLibrary.ResolveAudioPath(Post.AudioLibraryDirectory, entry.FileName);
-            _tag = path == null ? new() : Id3v2Tag.Read(path);
+            if (path != null)
+            {
+                _tag = Id3v2Tag.Read(path);
+                // Reading every group takes a moment for a long recording: only when the details are open
+                if (_details && File.Exists(RecordingRds.PathFor(path)))
+                    _rdsSummary = RecordingRds.Summarize(RecordingRds.PathFor(path));
+            }
         }
-        catch (IOException)
+        catch (IOException) { }
+    }
+
+    private void ReadAllEvents(AudioLibrary.Entry entry)
+    {
+        var events = new List<RecordingEvent>();
+        _eventsRead = AudioLibrary.ReadEventsFrom(Post.AudioLibraryDirectory, entry.Sidecar, 0, events);
+        SetEvents(events);
+    }
+
+    private void SetEvents(List<RecordingEvent> events)
+    {
+        _events = events;
+        // In time order (a bookmark added later may be earlier), as the player orders them too
+        _listed = events.Where(e => e.Event != "signal").OrderBy(e => e.T).ToList();
+        _current = CurrentAt(_at);
+    }
+
+    private RecordingEvent? CurrentAt(double? seconds) =>
+        seconds is double t ? _listed.LastOrDefault(e => e.T <= t + 1e-6) : null;
+
+    /// <summary>
+    /// audioLibraryPlayer.js: the playhead has crossed into another event's time (it calls only then, not on every
+    /// frame), so what the details say the station was saying moves with it.
+    /// </summary>
+    [JSInvokable]
+    public void PlayheadAt(double seconds)
+    {
+        _at = seconds;
+        var current = CurrentAt(seconds);
+        if (_details && !ReferenceEquals(current, _current))
         {
-            _tag = new();
+            _current = current;
+            StateHasChanged();
+        }
+        _current = current;
+    }
+
+    /// <summary>The RDS facts of the recording at the playhead, replayed from its log.</summary>
+    private IEnumerable<(string, string)> RdsFacts()
+    {
+        if (_selected == null)
+            yield break;
+        double at = _at ?? 0;
+        var state = AudioLibrary.StateAt(_events, _selected.Sidecar, at);
+        string? Of(string name) => state.Events.LastOrDefault(e => e.Event == name)?.Value;
+        if (state.ProgramId != null) yield return ("PI", state.ProgramId + (state.CallSign != null ? $" ({state.CallSign})" : ""));
+        if (state.Name != null) yield return ("Name (PS)", state.Name);
+        if (Of("longName") is { } longName) yield return ("Long name", longName);
+        if (state.ProgramType != null) yield return ("Programme type", state.ProgramType + (Of("ptyn") is { } ptyn ? $" · “{ptyn}”" : ""));
+        if (state.RadioText != null) yield return ("Radio text", state.RadioText);
+        foreach (var tag in state.Events.Where(e => e.Event == "rtPlus" && e.Value != null))
+        {
+            int colon = tag.Value!.IndexOf(": ", StringComparison.Ordinal);
+            if (colon > 0) yield return ("RT+ " + tag.Value[..colon].ToLowerInvariant(), tag.Value[(colon + 2)..]);
+        }
+        if (Of("tp") is { } tp) yield return ("Traffic", $"TP {tp}, TA {Of("ta") ?? "?"}");
+        if (Of("ms") is { } ms) yield return ("Music/speech", ms);
+        if (Of("di") is { } di) yield return ("Decoder info", di);
+        if (Of("af") is { } af) yield return ("Alt. frequencies", af);
+        if (Of("ecc") is { } ecc) yield return ("Country code", ecc);
+        if (Of("oda") is { } oda) yield return ("Open data apps", oda);
+        if (_events.LastOrDefault(e => e.Event == "clock" && e.T <= at + 1e-6) is { } clock)
+            yield return ("Station clock", $"{clock.Value} (sent at {Clock(clock.T)}; logged {clock.Utc:HH:mm:ss}Z)");
+        if (_listed.LastOrDefault(e => e.Event == "psText" && e.T <= at + 1e-6) is { } frame)
+            yield return ("Name text", $"“{frame.Value}” ({_listed.Count(e => e.Event == "psText")} frames in all)");
+
+        static string[]? Parts(RecordingEvent e) => e.Value?.Split(';') is { Length: >= 3 } p ? p : null;
+        static double Num(string s) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
+        if (_events.LastOrDefault(e => e.Event == "signal" && e.T <= at + 1e-6) is { } sample && Parts(sample) is { } now)
+            yield return ("Reception here", $"SNR {Num(now[0]):0.0} dB, RDS {(now[2] == "1" ? "locked" : "not locked")}, {Num(now[1]):P1} blocks bad");
+        var samples = _events.Where(e => e.Event == "signal").Select(Parts).OfType<string[]>().ToList();
+        if (samples.Count > 0)
+        {
+            double Avg(int i) => samples.Average(p => Num(p[i]));
+            double locked = samples.Count(p => p[2] == "1") / (double)samples.Count;
+            yield return ("Reception, all", $"SNR {Avg(0):0.0} dB avg, RDS locked {locked:P0}, {Avg(1):P1} blocks bad ({samples.Count} samples)");
+        }
+        if (_rdsSummary is { } raw)
+        {
+            yield return ("Raw groups", $"{raw.Groups:N0}, {raw.BadBlocks / Math.Max(1.0, raw.Groups * 4):P1} of blocks failed their check");
+            yield return ("Group types", string.Join(" · ", raw.Types.Select(t => $"{t.Type} {t.Count:N0}")));
+        }
+        else if (!File.Exists(RecordingRds.PathFor(Path.Combine(Post.AudioLibraryDirectory, _selected.FileName))))
+        {
+            yield return ("Raw groups", "not kept (recorded before raw RDS was saved)");
         }
     }
 
@@ -363,7 +513,7 @@
     {
         if (_selected == null)
             return;
-        _events = AudioLibrary.ReadEvents(Post.AudioLibraryDirectory, _selected.Sidecar);
+        ReadAllEvents(_selected);
         if (_jsReady)
         {
             try { await JS.InvokeVoidAsync("audioLibraryPlayer.setEvents", Markers(_events)); } catch (JSException) { }
@@ -394,8 +544,12 @@
         };
     }
 
-    private static object[] Markers(IEnumerable<RecordingEvent> events) =>
-        events.Select(e => (object)new { t = e.T, e = e.Event, v = e.Value }).ToArray();
+    /// <summary>
+    /// The events as the player takes them. Typed as one object: an object[] passed to InvokeVoidAsync would be
+    /// spread into one argument per event.
+    /// </summary>
+    private static object Markers(IEnumerable<RecordingEvent> events) =>
+        events.Select(e => new { t = e.T, e = e.Event, v = e.Value }).ToArray();
 
     private async Task SeekTo(double seconds)
     {
@@ -502,11 +656,7 @@
         double? live = Post.ActiveRecordingSeconds(entry.FileName);
         yield return ("File", entry.FileName);
         yield return ("Frequency", $"{s.FrequencyMHz.ToString("F1", CultureInfo.InvariantCulture)} MHz {s.Modulation}");
-        if (s.Station.Name is { } name) yield return ("Station", name);
-        if (s.Station.CallSign is { } call) yield return ("Call sign", call);
-        if (s.Station.ProgramId is { } pi) yield return ("RDS PI", pi);
-        if (s.Station.ProgramType is { } pty) yield return ("Programme type", pty);
-        if (s.Station.RadioText is { } rt) yield return ("Radio text", rt);
+        // What the station said (name, text...) is under RDS, as it stood at the playhead
         yield return ("Started", s.StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         if (s.EndedUtc is { } ended) yield return ("Ended", ended.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         yield return ("Length", live != null ? Duration(live) + " so far" : Duration(s.DurationSeconds));
@@ -543,6 +693,20 @@
         "onAir" => "On air",
         "offAir" => "Off air",
         "bookmark" => "Bookmark",
+        "programId" => "PI",
+        "tp" => "TP",
+        "ta" => "TA",
+        "ms" => "Music/speech",
+        "di" => "DI",
+        "af" => "Alt. freqs",
+        "ecc" => "ECC",
+        "ptyn" => "PTY name",
+        "longName" => "Long name",
+        "oda" => "ODA",
+        "rtPlus" => "RT+",
+        "rtPlusItem" => "RT+ item",
+        "clock" => "Clock",
+        "psText" => "Name text",
         _ => name,
     };
 
