@@ -1453,7 +1453,7 @@ window.audioLibraryPlayer = (function () {
             if (px < bestPx) { best = m; bestPx = px; }
         }
         const labels = { bookmark: 'Bookmark', radioText: 'Radio text', name: 'Station name', programType: 'Programme type', callSign: 'Call sign', offAir: 'Off the air', onAir: 'Back on the air', rtPlus: 'RT+', ta: 'Traffic announcement' };
-        let text = best ? clock(best.t, true) + ' · ' + (labels[best.e] || best.e) + (best.v ? ': ' + best.v : '') : clock(t, true);
+        let text = best ? clock(best.t, true) + ' · ' + (labels[best.e] || best.e) + (best.v ? ': ' + best.v : '') + (best.at ? ' · system time ' + best.at : '') : clock(t, true);
         const r = canvas.getBoundingClientRect();
         const s = canvas === el.detail ? signalAt(t) : null;
         if (!best && s && r.height - (clientY - r.top) <= 10) {

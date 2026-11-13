@@ -568,8 +568,8 @@
     /// The events as the player takes them. Typed as one object: an object[] passed to InvokeVoidAsync would be
     /// spread into one argument per event.
     /// </summary>
-    private static object Markers(IEnumerable<RecordingEvent> events) =>
-        events.Select(e => new { t = e.T, e = e.Event, v = e.Value }).ToArray();
+    private object Markers(IEnumerable<RecordingEvent> events) =>
+        events.Select(e => new { t = e.T, e = e.Event, v = e.Value, at = SystemTime(e)?.ToString("yyyy-MM-dd HH:mm:ss") }).ToArray();
 
     private async Task SeekTo(double seconds)
     {
