@@ -11,13 +11,13 @@
 <PageFavicon Href="favicons/soundwave.svg" />
 <PageTitle>Listening Post — RadioSignal</PageTitle>
 
-<div class="lp-workbench @(_masterMuted ? "master-muted" : "")" @ref="_root">
+<div class="lp-workbench @(_masterMuted ? "master-muted" : "") @(_libraryTab ? "tab-library" : "tab-live")" @ref="_root">
     <!-- Topbar: brand | status | controls -->
     <header class="lp-topbar">
         <div class="lp-brand">
             <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
                 <i class="bi bi-house-door"></i>
-                <span>Tools</span>
+                <span class="lp-tools-label">Tools</span>
             </a>
             <span class="lp-brand-icon"><i class="bi bi-soundwave"></i></span>
             <h4>Listening Post</h4>
@@ -28,8 +28,8 @@
             @if (Post.IsRunning)
             {
                 <span class="lp-dot on"></span>
-                <span>@Post.SourceLabel</span>
-                <span class="lp-sep">·</span>
+                <span class="lp-source">@Post.SourceLabel</span>
+                <span class="lp-sep lp-source">·</span>
                 <span>@Stations.Count station@(Stations.Count == 1 ? "" : "s")</span>
                 <span class="lp-sep">·</span>
                 <span class="@(Post.Load > 0.85 ? "lp-warn" : "")" title="Processing time as a share of real time. Above 100% samples are lost.">load @((Post.Load * 100).ToString("F0"))%</span>
@@ -99,7 +99,7 @@
                     <span class="lp-unit-tag font-monospace">dB</span>
                 </div>
             </div>
-            <button type="button" class="btn btn-sm @(Post.Amp ? "btn-warning" : "btn-outline-secondary")"
+            <button type="button" class="lp-amp btn btn-sm @(Post.Amp ? "btn-warning" : "btn-outline-secondary")"
                     style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
                     aria-pressed="@(Post.Amp ? "true" : "false")"
                     title="RF amplifier (+14 dB). Applies at once while listening." @onclick="() => Post.Amp = !Post.Amp">
@@ -133,6 +133,26 @@
                 </button>
             }
         </div>
+
+        <!-- Narrow screens only: the stations or the Audio Library, one at a time -->
+        <nav class="lp-tabs" role="tablist">
+            <button type="button" role="tab" class="lp-tab @(_libraryTab ? "" : "on")" aria-selected="@(_libraryTab ? "false" : "true")"
+                    @onclick="() => _libraryTab = false">
+                <i class="bi bi-broadcast"></i> Live
+                @if (Post.IsRunning && Stations.Count > 0)
+                {
+                    <span class="lp-tab-count">@Stations.Count</span>
+                }
+            </button>
+            <button type="button" role="tab" class="lp-tab @(_libraryTab ? "on" : "")" aria-selected="@(_libraryTab ? "true" : "false")"
+                    @onclick="ShowLibraryTab">
+                <i class="bi bi-collection-play"></i> Audio Library
+                @if (Post.RecordingCount > 0)
+                {
+                    <span class="lp-record-count" title="Recordings running">@Post.RecordingCount</span>
+                }
+            </button>
+        </nav>
     </header>
 
     <div class="lp-body" @ref="_body">
@@ -284,7 +304,7 @@
         <div class="side-splitter lp-library-splitter" @ref="_librarySplitter" title="Drag to resize the Audio Library (double-click to reset)">
             <div class="side-splitter-handle"></div>
         </div>
-        <AudioLibraryPane OnCollapse="() => SetLibraryOpen(false)" />
+        <AudioLibraryPane OnCollapse="CollapseLibrary" />
     }
     else
     {
@@ -508,6 +528,25 @@
         {
             try { await JS.InvokeVoidAsync("listeningPost.setPref", "libraryOpen", open ? "1" : "0"); } catch (JSException) { }
         }
+    }
+
+    // ---- Narrow screens: Live or Audio Library ----
+
+    /// <summary>The Audio Library tab is showing (narrow screens only; a wide window shows both side by side).</summary>
+    private bool _libraryTab;
+
+    /// <summary>Opens the library pane too, which then stays loaded on the Live tab so a recording keeps playing.</summary>
+    private async Task ShowLibraryTab()
+    {
+        _libraryTab = true;
+        if (!_libraryOpen)
+            await SetLibraryOpen(true);
+    }
+
+    private async Task CollapseLibrary()
+    {
+        _libraryTab = false;
+        await SetLibraryOpen(false);
     }
 
     private ElementReference _root;

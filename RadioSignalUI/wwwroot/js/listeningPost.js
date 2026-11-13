@@ -392,7 +392,17 @@ window.listeningPost = (function () {
             ctx.lineTo(x, 1 + size * 1.4);
             ctx.closePath();
             ctx.fill();
-            if (favorites.has(s.khz)) drawStar(ctx, x, 1 + size * 1.4 + 7 * dpr, 5 * dpr, true);
+            let below = 1 + size * 1.4;
+            if (favorites.has(s.khz)) {
+                drawStar(ctx, x, below + 7 * dpr, 5 * dpr, true);
+                below += 12 * dpr;
+            }
+            // A speaker under the stations being listened to, so what is playing shows at a glance
+            // (kept whole at the edges of the band)
+            if (listening.has(s.khz)) {
+                const sx = Math.max(7 * dpr, Math.min(w - 7 * dpr, x));
+                drawSpeaker(ctx, sx, below + 8 * dpr, 5 * dpr, masterMuted ? '#64748b' : color(s.khz, 1));
+            }
         }
         // Favourites not found just now: an outlined star where they will be
         for (const khz of favorites) {
@@ -401,6 +411,30 @@ window.listeningPost = (function () {
             if (mhz < centerMHz - spanMHz / 2 || mhz > centerMHz + spanMHz / 2) continue;
             drawStar(ctx, xOfMHz(mhz), 7 * dpr, 5 * dpr, false);
         }
+    }
+
+    // A small speaker centred on (cx, cy), r about half its height: box, cone and one sound wave. Under the master
+    // mute it is drawn grey, without the wave.
+    function drawSpeaker(ctx, cx, cy, r, fill) {
+        const left = cx - r * 1.1;
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.moveTo(left, cy - r * 0.4);
+        ctx.lineTo(left + r * 0.55, cy - r * 0.4);
+        ctx.lineTo(left + r * 1.25, cy - r);
+        ctx.lineTo(left + r * 1.25, cy + r);
+        ctx.lineTo(left + r * 0.55, cy + r * 0.4);
+        ctx.lineTo(left, cy + r * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        if (masterMuted) return;
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = Math.max(1, r * 0.28);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(left + r * 1.35, cy, r * 0.75, -Math.PI / 3.2, Math.PI / 3.2);
+        ctx.stroke();
+        ctx.lineCap = 'butt';
     }
 
     function drawStar(ctx, cx, cy, r, filled) {

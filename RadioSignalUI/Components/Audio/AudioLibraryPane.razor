@@ -13,7 +13,7 @@
         <span class="al-head-title">Audio Library</span>
         <span class="al-head-count" title="@Post.AudioLibraryDirectory">@_entries.Count · @Size(_entries.Sum(e => e.SizeBytes))</span>
         <button type="button" class="dso-pane-chevron-btn" title="Rescan the Audio Library folder" @onclick="Reload">↻</button>
-        <button type="button" class="dso-pane-chevron-btn" title="Collapse Audio Library to the right" @onclick="OnCollapse">▶</button>
+        <button type="button" class="dso-pane-chevron-btn al-collapse" title="Collapse Audio Library" @onclick="OnCollapse">▶</button>
     </header>
 
     @* The player: always the same height, loaded or not, so the list below never moves under the pointer.
