@@ -534,6 +534,17 @@
         catch (JSException) { }
         _pump = PumpFramesAsync();
         _ = RefreshLoopAsync();
+
+        // A radio that can stream the whole band is already connected: start listening without being asked.
+        // Otherwise the Start buttons (radio or simulated air) are offered as before.
+        if (!Post.IsRunning && !_starting && radio.IsHardwareConnected && !radio.IsProbeConnected)
+        {
+            _starting = true;
+            StateHasChanged();
+            await Start(simulate: false);
+            if (!_cts.IsCancellationRequested)
+                StateHasChanged();
+        }
     }
 
     /// <summary>Engine thread: queue the frame for this page (the oldest is dropped when the browser is slow).</summary>
