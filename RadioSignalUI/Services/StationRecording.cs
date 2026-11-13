@@ -13,7 +13,7 @@ namespace RadioSignalUI.Services;
 /// recording is three files with one name: the <c>.mp3</c>, a <c>.json</c> sidecar with what an MP3 cannot say
 /// (frequency, modulation, source, times), and an <c>.events.jsonl</c> log of what changed while it ran.
 /// </summary>
-public static class AudioLibrary
+public static partial class AudioLibrary
 {
     public static string DefaultDirectory
     {
@@ -84,6 +84,7 @@ public static class AudioLibrary
         File.Delete(audioPath);
         File.Delete(Path.ChangeExtension(audioPath, ".json"));
         File.Delete(Path.ChangeExtension(audioPath, ".events.jsonl"));
+        File.Delete(RecordingPeaks.PathFor(audioPath));
         return true;
     }
 
@@ -169,6 +170,9 @@ public sealed class RecordingSidecar
     public StationInfo Station { get; set; } = new();
     public FileNames Files { get; set; } = new();
 
+    /// <summary>Set on a clip cut from another recording: where it came from.</summary>
+    public ClipInfo? Clip { get; set; }
+
     public sealed class AudioInfo
     {
         public string Codec { get; set; } = "mp3";
@@ -184,6 +188,14 @@ public sealed class RecordingSidecar
         public string? ProgramId { get; set; }
         public string? ProgramType { get; set; }
         public string? RadioText { get; set; }
+    }
+
+    public sealed class ClipInfo
+    {
+        /// <summary>The MP3 it was cut from.</summary>
+        public string From { get; set; } = "";
+        public double StartSeconds { get; set; }
+        public double EndSeconds { get; set; }
     }
 
     public sealed class FileNames
@@ -230,6 +242,7 @@ public sealed class StationRecording : IDisposable
     private readonly FileStream _file;
     private readonly LameMP3FileWriter _encoder;
     private readonly StreamWriter _events;
+    private readonly RecordingPeaks.Writer _peaks;
     private readonly RecordingSidecar _sidecar;
     private StationSnapshot _last;
     private byte[] _pcm = Array.Empty<byte>();
@@ -277,9 +290,19 @@ public sealed class StationRecording : IDisposable
             WriteVBRTag = false, // constant bit rate needs no index frame, which would have to be rewritten at the end
         });
 
+        _peaks = new RecordingPeaks.Writer(RecordingPeaks.PathFor(AudioPath), SampleRateHz);
+
         _events = new StreamWriter(Path.Combine(directory, _sidecar.Files.Events), append: false, new UTF8Encoding(false)) { AutoFlush = true };
         WriteSidecar();
         Log("start", $"{frequencyMHz.ToString("F1", CultureInfo.InvariantCulture)} MHz FM from {source}");
+        // The log holds changes; it starts with how things stand, so any point in it can be replayed (a clip cut
+        // from the middle knows what the station was saying where it begins)
+        if (station.Name.Length > 0) Log("name", station.Name);
+        if (station.CallSign != null) Log("callSign", station.CallSign);
+        if (station.ProgramType.Length > 0) Log("programType", station.ProgramType);
+        if (station.RadioText.Length > 0) Log("radioText", station.RadioText);
+        Log(station.Stereo ? "stereo" : "mono", null);
+        Log(station.OnAir ? "onAir" : "offAir", null);
     }
 
     public string AudioPath { get; }
@@ -327,6 +350,7 @@ public sealed class StationRecording : IDisposable
             BinaryPrimitives.WriteInt16LittleEndian(_pcm.AsSpan(4 * i + 2), (short)Math.Clamp(right[i] * 32767f, -32767f, 32767f));
         }
         _encoder.Write(_pcm, 0, bytes);
+        _peaks.Write(left, right);
         long frames = Interlocked.Add(ref _frames, left.Length);
 
         // Hand what is encoded to the operating system about once a second, so little is lost if the app dies
@@ -334,6 +358,7 @@ public sealed class StationRecording : IDisposable
         {
             _framesAtFlush = frames;
             _file.Flush();
+            _peaks.Flush();
         }
     }
 
@@ -345,6 +370,7 @@ public sealed class StationRecording : IDisposable
         _finished = true;
         Log("stop", null);
         _events.Dispose();
+        try { _peaks.Dispose(); } catch (IOException ex) { Console.WriteLine($"[AudioLibrary] Peaks close failed: {ex.Message}"); }
         try { _encoder.Dispose(); } catch (Exception ex) { Console.WriteLine($"[AudioLibrary] Encoder close failed: {ex.Message}"); }
         try { _file.Dispose(); } catch { }
 
@@ -368,11 +394,21 @@ public sealed class StationRecording : IDisposable
     {
         _finished = true;
         _events.Dispose();
+        _peaks.Dispose();
         _file.Flush();
         _file.Dispose();
     }
 
     public void Dispose() => Finish();
+
+    /// <summary>Adds a line to the event log at <paramref name="seconds"/> into the audio (a bookmark), wherever recording is now.</summary>
+    public void AddEvent(double seconds, string name, string? value)
+    {
+        if (_finished)
+            return;
+        var entry = new RecordingEvent { T = Math.Round(seconds, 2), Utc = DateTime.UtcNow, Event = name, Value = value };
+        _events.WriteLine(JsonSerializer.Serialize(entry, LineJson));
+    }
 
     private void CopyStation(StationSnapshot station)
     {

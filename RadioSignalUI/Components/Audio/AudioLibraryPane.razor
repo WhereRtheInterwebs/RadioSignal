@@ -1,9 +1,12 @@
 @using System.Globalization
+@using Microsoft.AspNetCore.Components.Web.Virtualization
 @using RadioSignalUI.Services
 @inject ListeningPostService Post
-@implements IDisposable
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
-@* The Audio Library as a side pane of Listening Post: every recording, newest first, with playback in place. *@
+@* The Audio Library as a side pane of Listening Post: a player that is always there, then every recording,
+   newest first. Clicking a recording selects it; Play plays it. The player itself is audioLibraryPlayer.js. *@
 <aside class="al-pane">
     <header class="al-head">
         <i class="bi bi-collection-play"></i>
@@ -13,16 +16,134 @@
         <button type="button" class="dso-pane-chevron-btn" title="Collapse Audio Library to the right" @onclick="OnCollapse">▶</button>
     </header>
 
-    @if (_playing != null)
-    {
-        <div class="al-player">
-            <div class="al-player-title">
-                <i class="bi bi-play-fill"></i>
-                <span>@Title(_playing) · @Frequency(_playing) MHz · @Started(_playing)</span>
-                <button type="button" class="al-icon-btn" title="Close the player" @onclick="() => _playing = null"><i class="bi bi-x"></i></button>
-            </div>
-            <audio controls autoplay @key="_playing.FileName" src="@Url(_playing)"></audio>
+    @* The player: always the same height, loaded or not, so the list below never moves under the pointer.
+       Attributes and text that audioLibraryPlayer.js sets (data-*, aria-pressed, the times) are not rendered here. *@
+    <section class="al-player" @ref="_player">
+        <div class="al-player-title">
+            <i class="bi bi-music-note-beamed"></i>
+            @if (_selected is { } s)
+            {
+                <span class="al-pt-name" title="@s.FileName">@Title(s) · @Frequency(s) MHz · @Started(s)</span>
+                @if (Post.ActiveRecordingSeconds(s.FileName) != null)
+                {
+                    <span class="al-badge rec" title="Still being recorded: the player keeps up as it grows">REC</span>
+                }
+                @if (s.Sidecar.Clip != null)
+                {
+                    <span class="al-badge" title="Cut from @s.Sidecar.Clip.From">clip</span>
+                }
+            }
+            else
+            {
+                <span class="al-pt-none">No recording selected</span>
+            }
+            <button type="button" class="al-icon-btn @(_details ? "on" : "")" title="Details: what the recording says about itself"
+                    disabled="@(_selected == null)" @onclick="ToggleDetails"><i class="bi bi-info-circle"></i></button>
+            <button type="button" class="al-icon-btn" title="Close the recording" disabled="@(_selected == null)" @onclick="Close"><i class="bi bi-x"></i></button>
         </div>
+
+        <canvas class="al-overview" data-role="overview"></canvas>
+        <div class="al-detail-wrap">
+            <canvas class="al-detail" data-role="detail"></canvas>
+            <span class="al-wave-msg" data-role="message"></span>
+            @if (_selected == null)
+            {
+                <span class="al-wave-empty">Select a recording below to load it here</span>
+            }
+            @* Over the waveform, not in the flow: nothing here may move the list *@
+            @if (_note != null)
+            {
+                <div class="al-note @(_noteError ? "error" : "")">
+                    <span title="@_note">@_note</span>
+                    <button type="button" class="al-icon-btn" title="Dismiss" @onclick="() => _note = null"><i class="bi bi-x"></i></button>
+                </div>
+            }
+        </div>
+
+        <div class="al-row al-transport al-needs-rec">
+            <button type="button" class="al-tbtn" data-act="start" title="To the start (Home)"><i class="bi bi-skip-start-fill"></i></button>
+            <button type="button" class="al-tbtn" data-act="back" title="Back 10 s (J; ← 5 s, Shift+← 30 s)"><i class="bi bi-skip-backward-fill"></i></button>
+            <button type="button" class="al-tbtn al-play-main" data-act="play" data-role="play" title="Play (Space)"><i class="bi bi-play-fill" data-role="playIcon"></i></button>
+            <button type="button" class="al-tbtn" data-act="fwd" title="Forward 10 s (→ 5 s, Shift+→ 30 s)"><i class="bi bi-skip-forward-fill"></i></button>
+            <span class="al-clock"><span data-role="time"></span><span class="al-clock-sep">/</span><span data-role="duration"></span></span>
+            <button type="button" class="al-live" data-act="live" data-role="behind" title="Jump to what is being recorded now (End)"></button>
+            <select class="al-rate" data-role="rate" title="Playback speed (the pitch stays)">
+                <option value="0.5">0.5×</option>
+                <option value="0.75">0.75×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+            </select>
+        </div>
+
+        <div class="al-row al-mix">
+            <button type="button" class="al-tbtn al-mute" data-act="mute" title="Mute the player (the master mute silences it too)"><i class="bi bi-volume-up-fill" data-role="muteIcon"></i></button>
+            <input type="range" class="al-volume" min="0" max="100" step="1" data-role="volume" aria-label="Player volume"
+                   title="Player volume: under the master volume, as a station's is" />
+            <div class="al-meter" data-role="meter" title="Player level: left and right, after the player volume (shown while muted too)">
+                <span class="al-meter-bar"></span>
+                <span class="al-meter-bar right"></span>
+            </div>
+            <span class="al-sep"></span>
+            <button type="button" class="al-tbtn al-toggle al-needs-rec" data-act="follow" title="Follow the playhead: the waveform scrolls as it plays"><i class="bi bi-arrow-right-square"></i></button>
+            <button type="button" class="al-tbtn al-toggle al-needs-rec" data-act="silence" title="Skip silence: jump over quiet stretches (2 s or more, shaded)"><i class="bi bi-fast-forward"></i></button>
+            <button type="button" class="al-tbtn al-toggle al-needs-rec" data-act="spectro" title="Spectrogram instead of the waveform (0–16 kHz)"><i class="bi bi-rainbow"></i></button>
+            <span class="al-sep"></span>
+            <button type="button" class="al-tbtn al-needs-rec" data-act="zoomOut" title="Zoom out (−, or the mouse wheel)"><i class="bi bi-zoom-out"></i></button>
+            <button type="button" class="al-tbtn al-needs-rec" data-act="zoomIn" title="Zoom in (+, or the mouse wheel)"><i class="bi bi-zoom-in"></i></button>
+            <button type="button" class="al-tbtn al-needs-rec" data-act="fit" title="Show all of it (0)"><i class="bi bi-arrows-angle-expand"></i></button>
+        </div>
+
+        <div class="al-row al-sel al-needs-rec">
+            <button type="button" class="al-tbtn" data-act="in" title="Selection starts at the playhead (I or [)"><i class="bi bi-chevron-bar-left"></i></button>
+            <button type="button" class="al-tbtn" data-act="out" title="Selection ends at the playhead (O or ])"><i class="bi bi-chevron-bar-right"></i></button>
+            <span class="al-selinfo" data-role="selinfo"></span>
+            <button type="button" class="al-tbtn al-needs-sel" data-act="playSel" title="Play the selection"><i class="bi bi-play-circle"></i></button>
+            <button type="button" class="al-tbtn al-toggle al-needs-sel" data-act="loop" title="Loop the selection"><i class="bi bi-repeat"></i></button>
+            <button type="button" class="al-tbtn al-needs-sel" data-act="wav" title="Download the selection as a WAV"><i class="bi bi-filetype-wav"></i></button>
+            <button type="button" class="al-tbtn al-needs-sel al-clip" title="Save the selection as a new recording (no re-encoding)" disabled="@_cutBusy" @onclick="SaveClip"><i class="bi bi-scissors"></i></button>
+            <button type="button" class="al-tbtn al-needs-sel" data-act="clearSel" title="Clear the selection (Esc)"><i class="bi bi-x-square"></i></button>
+            <button type="button" class="al-tbtn al-bookmark" data-act="bookmark" title="Bookmark the playhead (M)"><i class="bi bi-bookmark-plus"></i></button>
+        </div>
+    </section>
+
+    @if (_details && _selected is { } d)
+    {
+        <section class="al-details">
+            <div class="al-facts">
+                @foreach (var (label, value) in Facts(d))
+                {
+                    <span class="al-fact-label">@label</span>
+                    <span class="al-fact-value" title="@value">@value</span>
+                }
+            </div>
+            @if (_tag.Count > 0)
+            {
+                <div class="al-subhead">MP3 tag</div>
+                <div class="al-facts">
+                    @foreach (var frame in _tag)
+                    {
+                        <span class="al-fact-label" title="@frame.Id">@FrameName(frame)</span>
+                        <span class="al-fact-value" title="@frame.Value">@frame.Value</span>
+                    }
+                </div>
+            }
+            <div class="al-subhead">Events <span class="al-subcount">@_events.Count</span></div>
+            <div class="al-events">
+                <Virtualize Items="_events" ItemSize="20" Context="ev">
+                    <div class="al-event @ev.Event" @key="ev">
+                        <button type="button" class="al-event-time" title="Play from here" @onclick="() => SeekTo(ev.T)">@Clock(ev.T)</button>
+                        <span class="al-event-kind">@EventName(ev.Event)</span>
+                        <span class="al-event-value" title="@ev.Value">@ev.Value</span>
+                        @if (ev.Event == "bookmark" && Post.ActiveRecordingSeconds(d.FileName) == null)
+                        {
+                            <button type="button" class="al-icon-btn al-event-x" title="Remove this bookmark" @onclick="() => RemoveBookmark(ev)"><i class="bi bi-x"></i></button>
+                        }
+                    </div>
+                </Virtualize>
+            </div>
+        </section>
     }
 
     <div class="al-list">
@@ -36,12 +157,12 @@
         @foreach (var entry in _entries)
         {
             double? live = Post.ActiveRecordingSeconds(entry.FileName);
-            bool selected = _playing?.FileName == entry.FileName;
-            <div class="al-item @(selected ? "selected" : "")" @key="entry.FileName">
-                <button type="button" class="al-play" title="Play" @onclick="() => Play(entry)">
+            bool selected = _selected?.FileName == entry.FileName;
+            <div class="al-item @(selected ? "selected" : "")" @key="entry.FileName" data-file="@entry.FileName">
+                <button type="button" class="al-play" title="@(selected ? "Play" : "Load and play")" @onclick="() => Select(entry, true)">
                     <i class="bi @(selected ? "bi-soundwave" : "bi-play-fill")"></i>
                 </button>
-                <div class="al-info" @onclick="() => Play(entry)">
+                <div class="al-info" title="Load into the player" @onclick="() => Select(entry, false)">
                     <div class="al-line">
                         <span class="al-title">@Title(entry)</span>
                         <span class="al-freq">@Frequency(entry) MHz</span>
@@ -56,6 +177,10 @@
                         else if (entry.Sidecar.State == "recording")
                         {
                             <span class="al-badge" title="Being completed">finishing</span>
+                        }
+                        @if (entry.Sidecar.Clip != null)
+                        {
+                            <span class="al-badge" title="Cut from @entry.Sidecar.Clip.From">clip</span>
                         }
                     </div>
                     <div class="al-line al-sub">
@@ -95,8 +220,18 @@
     [Parameter] public EventCallback OnCollapse { get; set; }
 
     private IReadOnlyList<AudioLibrary.Entry> _entries = Array.Empty<AudioLibrary.Entry>();
-    private AudioLibrary.Entry? _playing;
+    private AudioLibrary.Entry? _selected;
     private string? _confirmDelete;
+    private bool _details;
+    private List<RecordingEvent> _events = new();
+    private List<Id3v2Tag.Frame> _tag = new();
+    private bool _cutBusy;
+    private string? _note;
+    private bool _noteError;
+    private ElementReference _player;
+    private DotNetObjectReference<AudioLibraryPane>? _self;
+    private bool _jsReady;
+    private int _ticks;
     private readonly CancellationTokenSource _cts = new();
 
     protected override void OnInitialized()
@@ -104,6 +239,22 @@
         Post.Changed += OnChanged;
         Reload();
         _ = TickAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        _self = DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("audioLibraryPlayer.init", _player, _self);
+            _jsReady = true;
+        }
+        catch (JSException ex)
+        {
+            Console.WriteLine($"[AudioLibrary] The player did not start: {ex.Message}");
+        }
     }
 
     /// <summary>A recording started, stopped or was completed: the folder has changed.</summary>
@@ -123,8 +274,14 @@
             {
                 if (Post.RecordingCount > 0)
                 {
-                    Reload();
-                    StateHasChanged();
+                    await InvokeAsync(async () =>
+                    {
+                        Reload();
+                        // The one playing gets new events too (a new song title) every few seconds
+                        if (_selected != null && Post.ActiveRecordingSeconds(_selected.FileName) != null && ++_ticks % 5 == 0)
+                            await RefreshEventsAsync();
+                        StateHasChanged();
+                    });
                 }
             }
         }
@@ -134,20 +291,260 @@
     private void Reload()
     {
         _entries = AudioLibrary.List(Post.AudioLibraryDirectory);
-        if (_playing != null && !_entries.Any(e => e.FileName == _playing.FileName))
-            _playing = null;
+        if (_selected != null)
+        {
+            var now = _entries.FirstOrDefault(e => e.FileName == _selected.FileName);
+            if (now == null)
+            {
+                _selected = null;
+                _details = false;
+                _ = UnloadAsync();
+            }
+            else
+            {
+                _selected = now;
+            }
+        }
     }
 
-    private void Play(AudioLibrary.Entry entry) => _playing = entry;
+    private async Task Select(AudioLibrary.Entry entry, bool play)
+    {
+        _selected = entry;
+        _confirmDelete = null;
+        LoadDetails(entry);
+        if (!_jsReady)
+            return;
+        try
+        {
+            await JS.InvokeVoidAsync("audioLibraryPlayer.load", PlayerInfo(entry), play);
+        }
+        catch (JSException ex)
+        {
+            Console.WriteLine($"[AudioLibrary] Could not load {entry.FileName}: {ex.Message}");
+        }
+    }
 
-    private void Delete(AudioLibrary.Entry entry)
+    private async Task Close()
+    {
+        _selected = null;
+        _details = false;
+        await UnloadAsync();
+    }
+
+    private async Task UnloadAsync()
+    {
+        if (!_jsReady)
+            return;
+        try { await JS.InvokeVoidAsync("audioLibraryPlayer.unload"); } catch (JSException) { } catch (JSDisconnectedException) { }
+    }
+
+    private void ToggleDetails()
+    {
+        _details = !_details;
+        if (_details && _selected != null)
+            LoadDetails(_selected);
+    }
+
+    private void LoadDetails(AudioLibrary.Entry entry)
+    {
+        _events = AudioLibrary.ReadEvents(Post.AudioLibraryDirectory, entry.Sidecar);
+        try
+        {
+            string? path = AudioLibrary.ResolveAudioPath(Post.AudioLibraryDirectory, entry.FileName);
+            _tag = path == null ? new() : Id3v2Tag.Read(path);
+        }
+        catch (IOException)
+        {
+            _tag = new();
+        }
+    }
+
+    private async Task RefreshEventsAsync()
+    {
+        if (_selected == null)
+            return;
+        _events = AudioLibrary.ReadEvents(Post.AudioLibraryDirectory, _selected.Sidecar);
+        if (_jsReady)
+        {
+            try { await JS.InvokeVoidAsync("audioLibraryPlayer.setEvents", Markers(_events)); } catch (JSException) { }
+        }
+    }
+
+    /// <summary>What the player needs to stream, draw and mark a recording.</summary>
+    private object PlayerInfo(AudioLibrary.Entry entry)
+    {
+        var layout = Mp3Layout.For(entry.Sidecar);
+        string url = Url(entry);
+        return new
+        {
+            name = entry.FileName,
+            url,
+            statusUrl = url + "/status",
+            peaksUrl = url + "/peaks",
+            wavUrl = url + "/wav",
+            spectrogramUrl = url + "/spectrogram",
+            tagBytes = entry.Sidecar.TagBytes,
+            frameBytes = layout?.FrameBytes ?? 0,
+            samplesPerFrame = layout?.SamplesPerFrame ?? 0,
+            sampleRate = layout?.SampleRateHz ?? 0,
+            size = entry.SizeBytes,
+            live = Post.ActiveRecordingSeconds(entry.FileName) != null,
+            stereo = entry.Sidecar.Stereo,
+            events = Markers(_events),
+        };
+    }
+
+    private static object[] Markers(IEnumerable<RecordingEvent> events) =>
+        events.Select(e => (object)new { t = e.T, e = e.Event, v = e.Value }).ToArray();
+
+    private async Task SeekTo(double seconds)
+    {
+        if (!_jsReady)
+            return;
+        try
+        {
+            await JS.InvokeVoidAsync("audioLibraryPlayer.seek", seconds);
+            await JS.InvokeVoidAsync("audioLibraryPlayer.play");
+        }
+        catch (JSException) { }
+    }
+
+    /// <summary>audioLibraryPlayer.js: the bookmark button or M was pressed at <paramref name="seconds"/>.</summary>
+    [JSInvokable]
+    public async Task AddBookmarkFromPlayer(double seconds)
+    {
+        if (_selected == null)
+            return;
+        if (!Post.AddBookmark(_selected.FileName, seconds, null))
+        {
+            ShowNote("Could not add the bookmark", true);
+            StateHasChanged();
+            return;
+        }
+        // A recording still running writes it from its recorder thread: give that a moment
+        if (Post.ActiveRecordingSeconds(_selected.FileName) != null)
+            await Task.Delay(250);
+        await RefreshEventsAsync();
+        StateHasChanged();
+    }
+
+    private async Task RemoveBookmark(RecordingEvent ev)
+    {
+        if (_selected == null)
+            return;
+        Post.RemoveBookmark(_selected.FileName, ev.T);
+        await RefreshEventsAsync();
+    }
+
+    private async Task SaveClip()
+    {
+        if (_selected == null || !_jsReady || _cutBusy)
+            return;
+        double[]? range;
+        try { range = await JS.InvokeAsync<double[]?>("audioLibraryPlayer.selection"); }
+        catch (JSException) { return; }
+        if (range is not { Length: 2 })
+            return;
+        _cutBusy = true;
+        try
+        {
+            var source = _selected;
+            var (clip, error) = await Task.Run(() => Post.CutRecording(source.FileName, range[0], range[1]));
+            if (clip == null)
+            {
+                ShowNote($"Could not save the clip: {error}", true);
+                return;
+            }
+            Reload();
+            ShowNote($"Saved {Duration(range[1] - range[0])} as {clip}", false);
+            if (_entries.FirstOrDefault(e => e.FileName == clip) is { } entry)
+            {
+                await Select(entry, false);
+                StateHasChanged();
+                try { await JS.InvokeVoidAsync("audioLibraryPlayer.reveal", clip); } catch (JSException) { }
+            }
+        }
+        finally
+        {
+            _cutBusy = false;
+        }
+    }
+
+    private int _noteSerial;
+
+    /// <summary>Shows a note over the waveform for a few seconds.</summary>
+    private void ShowNote(string text, bool error)
+    {
+        _note = text;
+        _noteError = error;
+        int serial = ++_noteSerial;
+        _ = Task.Delay(error ? 10_000 : 5_000, _cts.Token).ContinueWith(_ => InvokeAsync(() =>
+        {
+            if (serial != _noteSerial)
+                return;
+            _note = null;
+            StateHasChanged();
+        }), TaskContinuationOptions.OnlyOnRanToCompletion);
+    }
+
+    private async Task Delete(AudioLibrary.Entry entry)
     {
         _confirmDelete = null;
-        if (_playing?.FileName == entry.FileName)
-            _playing = null;
+        if (_selected?.FileName == entry.FileName)
+            await Close();
         Post.DeleteRecording(entry.FileName);
         Reload();
     }
+
+    private IEnumerable<(string, string)> Facts(AudioLibrary.Entry entry)
+    {
+        var s = entry.Sidecar;
+        double? live = Post.ActiveRecordingSeconds(entry.FileName);
+        yield return ("File", entry.FileName);
+        yield return ("Frequency", $"{s.FrequencyMHz.ToString("F1", CultureInfo.InvariantCulture)} MHz {s.Modulation}");
+        if (s.Station.Name is { } name) yield return ("Station", name);
+        if (s.Station.CallSign is { } call) yield return ("Call sign", call);
+        if (s.Station.ProgramId is { } pi) yield return ("RDS PI", pi);
+        if (s.Station.ProgramType is { } pty) yield return ("Programme type", pty);
+        if (s.Station.RadioText is { } rt) yield return ("Radio text", rt);
+        yield return ("Started", s.StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
+        if (s.EndedUtc is { } ended) yield return ("Ended", ended.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
+        yield return ("Length", live != null ? Duration(live) + " so far" : Duration(s.DurationSeconds));
+        yield return ("Size", Size(entry.SizeBytes));
+        yield return ("Audio", $"{s.Audio.Codec.ToUpperInvariant()} {s.Audio.BitrateKbps} kbps, {s.Audio.SampleRateHz / 1000.0:0.#} kHz, {(s.Audio.Channels == 2 ? "2 ch" : "mono")}" + (s.Stereo ? ", stereo received" : ""));
+        if (s.SnrDbMin is { } lo && s.SnrDbMax is { } hi) yield return ("SNR", $"{lo:0.0} to {hi:0.0} dB");
+        yield return ("Source", s.Source);
+        yield return ("State", live != null ? "recording" : s.State);
+        if (s.Clip is { } clip) yield return ("Cut from", $"{clip.From}, {Clock(clip.StartSeconds)} to {Clock(clip.EndSeconds)}");
+    }
+
+    private static string FrameName(Id3v2Tag.Frame frame) => frame.Id switch
+    {
+        "TIT2" => "Title",
+        "TPE1" => "Artist",
+        "TALB" => "Album",
+        "TYER" or "TDRC" => "Year",
+        "TCON" => "Genre",
+        "COMM" => "Comment",
+        "TXXX" => frame.Description ?? "TXXX",
+        _ => frame.Id,
+    };
+
+    private static string EventName(string name) => name switch
+    {
+        "start" => "Start",
+        "stop" => "Stop",
+        "name" => "Name",
+        "callSign" => "Call sign",
+        "programType" => "Programme",
+        "radioText" => "Radio text",
+        "stereo" => "Stereo",
+        "mono" => "Mono",
+        "onAir" => "On air",
+        "offAir" => "Off air",
+        "bookmark" => "Bookmark",
+        _ => name,
+    };
 
     private static string Url(AudioLibrary.Entry entry) =>
         ListeningPostEndpoint.LibraryPath.TrimStart('/') + "/" + Uri.EscapeDataString(entry.FileName);
@@ -163,23 +560,30 @@
         return local.Date == DateTime.Today ? local.ToString("HH:mm:ss") : local.ToString("MMM d, HH:mm");
     }
 
-    private static string Duration(double? seconds)
+    private static string Clock(double seconds)
     {
-        if (seconds is not double s)
-            return "";
-        int total = (int)s;
+        int total = (int)Math.Max(0, seconds);
         return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
     }
+
+    private static string Duration(double? seconds) => seconds is double s ? Clock(s) : "";
 
     private static string Size(long bytes) =>
         bytes >= 1 << 30 ? $"{bytes / (double)(1 << 30):F1} GB"
         : bytes >= 1 << 20 ? $"{bytes / (double)(1 << 20):F1} MB"
         : $"{Math.Max(1, bytes / 1024)} KB";
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         Post.Changed -= OnChanged;
         _cts.Cancel();
         _cts.Dispose();
+        if (_jsReady)
+        {
+            try { await JS.InvokeVoidAsync("audioLibraryPlayer.dispose"); }
+            catch (JSException) { }
+            catch (JSDisconnectedException) { }
+        }
+        _self?.Dispose();
     }
 }

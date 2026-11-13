@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net.WebSockets;
 using System.Text;
 
@@ -25,6 +26,114 @@ public static class ListeningPostEndpoint
             return path == null
                 ? Results.NotFound()
                 : Results.File(path, "audio/mpeg", fileDownloadName: download == true ? name : null, enableRangeProcessing: true);
+        });
+
+        // How far a recording has got: its size, where its audio starts, and whether it is still being recorded.
+        // The player polls this to follow a recording that is still growing.
+        endpoints.MapGet(LibraryPath + "/{name}/status", (string name, ListeningPostService service) =>
+        {
+            string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
+            var sidecar = path == null ? null : AudioLibrary.ReadSidecar(service.AudioLibraryDirectory, name);
+            if (path == null || sidecar == null)
+                return Results.NotFound();
+            return Results.Json(new
+            {
+                size = new FileInfo(path).Length,
+                tagBytes = sidecar.TagBytes,
+                live = service.ActiveRecordingSeconds(name) != null,
+            });
+        });
+
+        // The waveform: the peaks file (built from the MP3 the first time for a recording made before there were
+        // peaks), served in byte ranges so a growing one can be fetched a piece at a time
+        endpoints.MapGet(LibraryPath + "/{name}/peaks", async (string name, ListeningPostService service) =>
+        {
+            string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
+            var sidecar = path == null ? null : AudioLibrary.ReadSidecar(service.AudioLibraryDirectory, name);
+            if (path == null || sidecar == null)
+                return Results.NotFound();
+            string? peaks = service.ActiveRecordingSeconds(name) != null
+                ? RecordingPeaks.PathFor(path) is var live && File.Exists(live) ? live : null
+                : await AudioLibraryAnalysis.EnsurePeaksAsync(path, sidecar);
+            return peaks == null
+                ? Results.NotFound()
+                : Results.File(peaks, "application/octet-stream", enableRangeProcessing: true);
+        });
+
+        // A spectrogram tile for the player: ?start=seconds&columns=n&cps=columns-a-second
+        endpoints.MapGet(LibraryPath + "/{name}/spectrogram", (string name, double start, int columns, double cps,
+            ListeningPostService service, HttpContext context) =>
+        {
+            string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
+            var sidecar = path == null ? null : AudioLibrary.ReadSidecar(service.AudioLibraryDirectory, name);
+            if (path == null || sidecar == null || Mp3Layout.For(sidecar) is not { } layout || cps <= 0 || cps > 200)
+                return Results.NotFound();
+            try
+            {
+                var bytes = AudioLibraryAnalysis.Spectrogram(path, layout, Math.Max(0, start), columns, cps, context.RequestAborted);
+                return Results.Bytes(bytes, "application/octet-stream");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return Results.Problem($"Could not decode: {ex.Message}");
+            }
+        });
+
+        // A stretch of a recording (or all of it) decoded to a 16-bit stereo WAV: ?start=seconds&end=seconds
+        endpoints.MapGet(LibraryPath + "/{name}/wav", async (string name, double? start, double? end,
+            ListeningPostService service, HttpContext context) =>
+        {
+            string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
+            var sidecar = path == null ? null : AudioLibrary.ReadSidecar(service.AudioLibraryDirectory, name);
+            if (path == null || sidecar == null || Mp3Layout.For(sidecar) is not { } layout)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            long frames = layout.FramesIn(new FileInfo(path).Length);
+            long f0 = Math.Clamp(layout.FrameAt(start ?? 0), 0, frames);
+            long f1 = Math.Clamp(end is double e ? (long)Math.Ceiling(e / layout.FrameSeconds - 1e-9) : frames, f0, frames);
+            long samples = (f1 - f0) * layout.SamplesPerFrame;
+            long dataBytes = samples * 4;
+
+            string fileName = Path.GetFileNameWithoutExtension(name) +
+                (start != null || end != null ? $"_{(int)(f0 * layout.FrameSeconds)}s-{(int)(f1 * layout.FrameSeconds)}s" : "") + ".wav";
+            context.Response.ContentType = "audio/wav";
+            context.Response.ContentLength = 44 + dataBytes;
+            context.Response.Headers.ContentDisposition = $"attachment; filename=\"{fileName}\"; filename*=UTF-8''{Uri.EscapeDataString(fileName)}";
+            var body = context.Response.Body;
+            await body.WriteAsync(AudioLibraryAnalysis.WavHeader(layout.SampleRateHz, 2, dataBytes), context.RequestAborted);
+
+            // Exactly as many samples as promised: the decoder's own start-up delay is made up with silence at the end
+            var buffer = new byte[1152 * 4 * 8];
+            int fill = 0;
+            long written = 0;
+            foreach (var block in Mp3Decoding.Blocks(path, layout, f0, f1, context.RequestAborted))
+            {
+                for (int i = 0; i < block.Count && written < samples; i++, written++)
+                {
+                    BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(fill), (short)Math.Clamp(block.Left[i] * 32767f, -32768f, 32767f));
+                    BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(fill + 2), (short)Math.Clamp(block.Right[i] * 32767f, -32768f, 32767f));
+                    fill += 4;
+                    if (fill == buffer.Length)
+                    {
+                        await body.WriteAsync(buffer.AsMemory(0, fill), context.RequestAborted);
+                        fill = 0;
+                    }
+                }
+            }
+            Array.Clear(buffer, fill, buffer.Length - fill);
+            while (written < samples)
+            {
+                int n = (int)Math.Min((buffer.Length - fill) / 4, samples - written);
+                fill += n * 4;
+                written += n;
+                await body.WriteAsync(buffer.AsMemory(0, fill), context.RequestAborted);
+                fill = 0;
+                Array.Clear(buffer);
+            }
+            if (fill > 0)
+                await body.WriteAsync(buffer.AsMemory(0, fill), context.RequestAborted);
         });
 
         endpoints.Map(AudioPath, async (HttpContext context, ListeningPostService service) =>

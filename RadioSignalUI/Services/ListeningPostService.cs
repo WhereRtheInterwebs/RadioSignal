@@ -566,6 +566,66 @@ public sealed class ListeningPostService : IDisposable
         return deleted;
     }
 
+    /// <summary>
+    /// Cuts a stretch of a recording (finished or still running) into a new recording in the library. Returns the
+    /// clip's file name, or the reason it could not be made.
+    /// </summary>
+    public (string? FileName, string? Error) CutRecording(string fileName, double startSeconds, double endSeconds)
+    {
+        try
+        {
+            string clip = AudioLibrary.Cut(AudioLibraryDirectory, fileName, startSeconds, endSeconds);
+            Changed?.Invoke();
+            return (clip, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+                                       or NotSupportedException or InvalidDataException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not cut {fileName}: {ex.Message}");
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>Marks a moment of a recording in its event log. A recording still running gets it through its recorder.</summary>
+    public bool AddBookmark(string fileName, double seconds, string? label)
+    {
+        foreach (var recording in _recordings.Values)
+        {
+            if (string.Equals(Path.GetFileName(recording.AudioPath), fileName, StringComparison.OrdinalIgnoreCase))
+                return _recorderQueue.Writer.TryWrite(() => recording.AddEvent(seconds, "bookmark", label));
+        }
+        var sidecar = AudioLibrary.ReadSidecar(AudioLibraryDirectory, fileName);
+        if (sidecar == null)
+            return false;
+        try
+        {
+            AudioLibrary.AppendEvent(AudioLibraryDirectory, sidecar,
+                new RecordingEvent { T = Math.Round(seconds, 2), Utc = DateTime.UtcNow, Event = "bookmark", Value = label });
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not bookmark {fileName}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Takes a bookmark out of a finished recording's event log (the log of one still running is left alone).</summary>
+    public bool RemoveBookmark(string fileName, double seconds)
+    {
+        if (ActiveRecordingSeconds(fileName) != null || AudioLibrary.ReadSidecar(AudioLibraryDirectory, fileName) is not { } sidecar)
+            return false;
+        try
+        {
+            return AudioLibrary.RemoveBookmark(AudioLibraryDirectory, sidecar, seconds);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not remove a bookmark from {fileName}: {ex.Message}");
+            return false;
+        }
+    }
+
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
 
     private static StationSnapshot Snapshot(ListeningPostEngine.Station station) => new(

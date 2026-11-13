@@ -532,15 +532,55 @@ window.listeningPost = (function () {
 
     let masterMeter = null;         // { el, left, right }: the meter in the top bar
 
-    /** Feeds the master meter the summed peaks of the stations listened to, this tick. */
+    /** Feeds the master meter the summed peaks of the stations listened to, this tick (and the Audio Library player's). */
     function updateMasterMeter(sumLeft, sumRight, dt) {
         const m = masterMeter;
+        const extLeft = externalLeft, extRight = externalRight;
+        externalLeft = externalRight = 0;
         if (!m) return;
         const g = MIX_GAIN * masterGain();
         const fall = METER_FALL_DB_PER_S * dt;
-        m.left = Math.max(toDb(Math.min(1, sumLeft * g)), m.left - fall);
-        m.right = Math.max(toDb(Math.min(1, sumRight * g)), m.right - fall);
+        m.left = Math.max(toDb(Math.min(1, sumLeft * g + extLeft)), m.left - fall);
+        m.right = Math.max(toDb(Math.min(1, sumRight * g + extRight)), m.right - fall);
         setMeter(m);
+    }
+
+    // The Audio Library player (audioLibraryPlayer.js) plays through the master volume and mute too, and its level,
+    // after them, joins the master meter: added to the stations' at the next tick, or shown at once when no
+    // station frames are coming
+    let externalLeft = 0, externalRight = 0;
+
+    function feedMaster(left, right) {
+        externalLeft = Math.max(externalLeft, left);
+        externalRight = Math.max(externalRight, right);
+        if (rafId) return;
+        const m = masterMeter;
+        if (m) {
+            m.left = Math.max(toDb(Math.min(1, externalLeft)), m.left);
+            m.right = Math.max(toDb(Math.min(1, externalRight)), m.right);
+            setMeter(m);
+            startMeterFall();
+        }
+        externalLeft = externalRight = 0;
+    }
+
+    const masterListeners = new Set();
+
+    function notifyMaster() {
+        for (const fn of masterListeners) {
+            try { fn(); } catch (e) { console.error(e); }
+        }
+    }
+
+    /** The master volume (0..100), mute and output device, for the Audio Library player. */
+    function masterState() {
+        return { volume: masterVolume, muted: masterMuted, output: outputId || '' };
+    }
+
+    /** Calls fn whenever the master volume, mute or output device changes. Returns the way to stop. */
+    function onMaster(fn) {
+        masterListeners.add(fn);
+        return () => masterListeners.delete(fn);
     }
 
     /** Returns the station's peaks after its volume (for the master meter), or null with no meter. */
@@ -861,12 +901,14 @@ window.listeningPost = (function () {
     function setMasterMute(on) {
         masterMuted = on;
         if (audio) audio.mixer.port.postMessage({ muted: on });
+        notifyMaster();
     }
 
     /** The overall volume, 0..100, over every station's own. */
     function setMasterVolume(volume) {
         masterVolume = volume;
         sendMaster();
+        notifyMaster();
     }
 
     /** Replaces every volume: an array of [khz, volume] pairs. */
@@ -919,6 +961,7 @@ window.listeningPost = (function () {
     async function setOutput(id) {
         outputId = id || '';
         setPref('output', outputId);
+        notifyMaster();
         return audio ? applyOutput(audio.context, outputId) : true;
     }
 
@@ -965,6 +1008,7 @@ window.listeningPost = (function () {
     return {
         getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, frame: frame, setListen: setListen,
         setMono: setMono, setMonoList: setMonoList, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
-        stopAudio: stopAudio, audioState: audioState, dispose: dispose
+        stopAudio: stopAudio, audioState: audioState, dispose: dispose,
+        masterState: masterState, onMaster: onMaster, feedMaster: feedMaster
     };
 })();
