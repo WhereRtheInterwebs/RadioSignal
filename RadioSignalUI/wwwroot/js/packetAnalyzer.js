@@ -87,7 +87,8 @@
             };
         },
 
-        initRightSplitter: function (splitterEl, containerEl, defaultWidth = 480, minWidth = 320, maxWidth = 960) {
+        // Also used by Listening Post for its Audio Library pane, with its own width variable
+        initRightSplitter: function (splitterEl, containerEl, defaultWidth = 480, minWidth = 320, maxWidth = 960, widthVar = '--pa-dissector-width') {
             if (!splitterEl || !containerEl) return null;
 
             let isDragging = false;
@@ -100,7 +101,7 @@
                 if (e.button !== 0) return;
                 isDragging = true;
                 startX = e.clientX;
-                const currentVal = getComputedStyle(containerEl).getPropertyValue('--pa-dissector-width').trim();
+                const currentVal = getComputedStyle(containerEl).getPropertyValue(widthVar).trim();
                 startWidth = parseInt(currentVal, 10) || defaultWidth;
                 document.body.style.userSelect = 'none';
                 document.body.style.cursor = 'col-resize';
@@ -122,7 +123,7 @@
                 if (!rafId) {
                     rafId = requestAnimationFrame(() => {
                         if (pendingWidth !== null) {
-                            containerEl.style.setProperty('--pa-dissector-width', `${pendingWidth}px`);
+                            containerEl.style.setProperty(widthVar, `${pendingWidth}px`);
                         }
                         rafId = null;
                     });
@@ -137,7 +138,7 @@
                     rafId = null;
                 }
                 if (pendingWidth !== null) {
-                    containerEl.style.setProperty('--pa-dissector-width', `${pendingWidth}px`);
+                    containerEl.style.setProperty(widthVar, `${pendingWidth}px`);
                     pendingWidth = null;
                 }
                 document.body.style.userSelect = '';
@@ -154,7 +155,7 @@
             }
 
             function onDblClick() {
-                containerEl.style.setProperty('--pa-dissector-width', `${defaultWidth}px`);
+                containerEl.style.setProperty(widthVar, `${defaultWidth}px`);
             }
 
             splitterEl.addEventListener('pointerdown', onPointerDown);

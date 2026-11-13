@@ -640,34 +640,15 @@
 }
 
 /* The collapsed Audio Library: a rail along the right edge */
+/* (the rail itself is .side-rail in app.css) */
+
+/* The drag bar before the open Audio Library (.side-splitter in app.css) takes the place of the gap */
+.lp-library-splitter {
+    margin: 0 -0.5rem;
+}
 .lp-library-rail {
-    flex: 0 0 30px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.6rem;
-    padding: 0.5rem 0;
-    border: 1px solid #334155;
-    border-radius: 8px;
-    background: #111a27;
-    color: #94a3b8;
-    font-size: 0.78rem;
-}
-
-.lp-library-rail:hover {
-    border-color: #38bdf8;
-    color: #e2e8f0;
-}
-
-.lp-library-rail-label {
-    writing-mode: vertical-rl;
-    white-space: nowrap;
-    letter-spacing: 0.03em;
-}
-
-.lp-library-rail-label i {
-    color: #38bdf8;
-    margin-bottom: 0.3rem;
+    flex: 0 0 38px;
+    height: auto;
 }
 
 .lp-gain {
