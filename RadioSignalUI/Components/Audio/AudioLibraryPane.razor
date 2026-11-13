@@ -655,7 +655,7 @@
         var s = entry.Sidecar;
         double? live = Post.ActiveRecordingSeconds(entry.FileName);
         yield return ("File", entry.FileName);
-        yield return ("Frequency", $"{s.FrequencyMHz.ToString("F1", CultureInfo.InvariantCulture)} MHz {s.Modulation}");
+        yield return ("Frequency", $"{RadioSignal.ListeningPost.ListeningPostBand.FormatMHz(s.FrequencyMHz)} MHz {s.Modulation}");
         // What the station said (name, text...) is under RDS, as it stood at the playhead
         yield return ("Started", s.StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         if (s.EndedUtc is { } ended) yield return ("Ended", ended.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
@@ -716,7 +716,7 @@
     private static string Title(AudioLibrary.Entry entry) =>
         entry.Sidecar.Station.Name ?? entry.Sidecar.Station.CallSign ?? entry.Sidecar.Modulation;
 
-    private static string Frequency(AudioLibrary.Entry entry) => entry.Sidecar.FrequencyMHz.ToString("F1", CultureInfo.InvariantCulture);
+    private static string Frequency(AudioLibrary.Entry entry) => RadioSignal.ListeningPost.ListeningPostBand.FormatMHz(entry.Sidecar.FrequencyMHz);
 
     private static string Started(AudioLibrary.Entry entry)
     {

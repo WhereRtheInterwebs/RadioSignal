@@ -29,7 +29,10 @@ public sealed class ListeningPostService : IDisposable
     /// <summary>The spectrum is sent as one byte per point: dB = value / 3 − 40.</summary>
     public const float SpectrumByteOffsetDb = 40f, SpectrumByteScale = 3f;
 
-    private const int BlockSamples = 1_000_000; // 50 ms at 20 MSPS
+    /// <summary>Air time per block read from the radio: 1,000,000 samples at 20 MSPS.</summary>
+    private const double BlockSeconds = 0.05;
+
+    private static int BlockSamplesFor(ListeningPostOptions options) => (int)Math.Round(options.SampleRateMHz * 1e6 * BlockSeconds);
 
     /// <summary>One browser's audio connection: the stations it listens to and its outgoing frames.</summary>
     public sealed class AudioClient
@@ -107,6 +110,60 @@ public sealed class ListeningPostService : IDisposable
 
     public ListeningPostEngine? Engine { get; private set; }
 
+    /// <summary>The radio's frequency correction, learned from FM broadcast stations and applied to every band.</summary>
+    public TuningCorrection Tuning { get; } = new();
+
+    /// <summary>True while the samples come from simulated air, not the radio.</summary>
+    public bool IsSimulated => _simulated;
+
+    /// <summary>The correction the radio was tuned with for the run in progress (or the last one), in ppm.</summary>
+    public double AppliedTuningPpm { get; private set; }
+
+    /// <summary>
+    /// While FM broadcast plays from the radio: every 5 s (the first after 3 s, once the stations' offsets have
+    /// settled), the stations' common offset is measured and the correction moved to take it out.
+    /// </summary>
+    private void LearnTuningFrom(ListeningPostEngine engine, double appliedPpm)
+    {
+        int blocks = 0;
+        engine.BlockProcessed += () =>
+        {
+            if (++blocks < 60 || (blocks - 60) % 100 != 0)
+                return;
+            if (TuningErrorEstimator.EstimatePpm(engine.Stations) is double residual)
+            {
+                double before = Tuning.Ppm;
+                Tuning.Learn(appliedPpm + residual);
+                if (Math.Abs(Tuning.Ppm - before) >= 0.1)
+                {
+                    Console.WriteLine($"[ListeningPost] Radio frequency error {appliedPpm + residual:+0.0;-0.0} ppm measured on FM stations; correction now {Tuning.Ppm:+0.0;-0.0} ppm");
+                    Changed?.Invoke();
+                }
+            }
+        };
+    }
+
+    /// <summary>The band listened to, or to be listened to on the next start. Shared by every page.</summary>
+    public ListeningPostBand Band { get; private set; } = ListeningPostBand.FmBroadcast;
+
+    /// <summary>
+    /// Moves to another band. While running it stops and starts again on the same source (radio or simulated air);
+    /// recordings in progress finish first.
+    /// </summary>
+    public async Task SetBandAsync(ListeningPostBand band)
+    {
+        ArgumentNullException.ThrowIfNull(band);
+        if (band == Band)
+            return;
+        bool wasRunning = IsRunning, wasSimulated = _simulated;
+        if (wasRunning)
+            await StopAsync();
+        Band = band;
+        Changed?.Invoke();
+        if (wasRunning)
+            await StartAsync(wasSimulated);
+    }
+
     public bool IsRunning => _worker is { IsCompleted: false };
 
     /// <summary>Where the samples come from, for display: the radio's name or "Simulated air".</summary>
@@ -176,7 +233,8 @@ public sealed class ListeningPostService : IDisposable
             _cts = new CancellationTokenSource();
         }
         var token = _cts.Token;
-        var options = new ListeningPostOptions();
+        var band = Band;
+        var options = band.Options;
         var engine = new ListeningPostEngine(options);
         engine.StationFound += station =>
         {
@@ -198,8 +256,14 @@ public sealed class ListeningPostService : IDisposable
             Changed?.Invoke();
             try
             {
-                // 20 MHz baseband filter: the band's edge channels sit at ±9.9 MHz
-                lease = await _radio.OpenRawRxAsync(options.CenterFrequencyMHz, options.SampleRateMHz, 20.0, enableAmp: Amp, cancellationToken: token);
+                // Tuned for the radio's own frequency error, as last measured on FM broadcast. The baseband filter
+                // just clears the band's edge channels (±9.9 MHz for FM broadcast).
+                double appliedPpm = Tuning.Ppm;
+                AppliedTuningPpm = appliedPpm;
+                if (band.IsBroadcast)
+                    LearnTuningFrom(engine, appliedPpm);
+                lease = await _radio.OpenRawRxAsync(TuningErrorEstimator.CorrectedTuningMHz(options.CenterFrequencyMHz, appliedPpm),
+                    options.SampleRateMHz, options.FilterBandwidthMHz, enableAmp: Amp, cancellationToken: token);
             }
             catch (OperationCanceledException)
             {
@@ -252,7 +316,7 @@ public sealed class ListeningPostService : IDisposable
         try
         {
             try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
-            engine.Run(lease.Stream, token, BlockSamples);
+            engine.Run(lease.Stream, token, BlockSamplesFor(engine.Options));
             Status = "";
         }
         catch (Exception ex)
@@ -303,11 +367,13 @@ public sealed class ListeningPostService : IDisposable
             const int blocks = 32;
             int blockSamples = (int)Math.Round(rateHz * 1976 / 1187.5 / blocks);
             double loopSeconds = blocks * blockSamples / rateHz;
-            var air = new FmBandSynthesizer(rateHz, plan.Select(s => new FmBandSynthesizer.Station(
-                (s.MHz - engine.Options.CenterFrequencyMHz) * 1e6, s.Amplitude, Math.Round(s.ToneHz * loopSeconds) / loopSeconds,
-                RdsChips: s.Call == null ? null : RadioSignal.Dsp.RdsEncoder.Chips(
-                    RadioSignal.Dsp.RdsEncoder.StationBits(ProgramIdOf(s.Call), s.Type, s.Name, s.Text)),
-                RightToneHz: s.RightHz is double right ? Math.Round(right * loopSeconds) / loopSeconds : null)));
+            var air = engine.Options.Modulation != ListeningPostModulation.WidebandFm
+                ? VoiceAir(engine.Options, loopSeconds)
+                : new FmBandSynthesizer(rateHz, plan.Select(s => new FmBandSynthesizer.Station(
+                    (s.MHz - engine.Options.CenterFrequencyMHz) * 1e6, s.Amplitude, Math.Round(s.ToneHz * loopSeconds) / loopSeconds,
+                    RdsChips: s.Call == null ? null : RadioSignal.Dsp.RdsEncoder.Chips(
+                        RadioSignal.Dsp.RdsEncoder.StationBits(ProgramIdOf(s.Call), s.Type, s.Name, s.Text)),
+                    RightToneHz: s.RightHz is double right ? Math.Round(right * loopSeconds) / loopSeconds : null)));
             var loop = new byte[blocks][];
             for (int b = 0; b < blocks && !token.IsCancellationRequested; b++)
             {
@@ -351,6 +417,31 @@ public sealed class ListeningPostService : IDisposable
         {
             Changed?.Invoke();
         }
+    }
+
+    /// <summary>
+    /// Simulated air for a voice band: eight channels spread across it, each holding one note in the band's own
+    /// modulation (AM 70% deep, or FM at 60% of the band's deviation), at a spread of strengths.
+    /// </summary>
+    private static FmBandSynthesizer VoiceAir(ListeningPostOptions options, double loopSeconds)
+    {
+        double rateHz = options.SampleRateMHz * 1e6;
+        double reachHz = rateHz / 2 - options.ChannelBandwidthKHz * 1e3;
+        var channels = ListeningPostEngine.ChannelList(options)
+            .Where(mhz => Math.Abs(mhz - options.CenterFrequencyMHz) * 1e6 < reachHz).ToArray();
+        double[] tones = { 262, 294, 330, 349, 392, 440, 494, 523 };
+        double[] amplitudes = { 14, 8, 20, 6, 24, 10, 16, 5 };
+        var stations = new List<FmBandSynthesizer.Station>();
+        for (int k = 0; k < tones.Length && channels.Length > 0; k++)
+        {
+            // Not quite evenly spaced, so neighbours on a tight raster still turn up now and then
+            double mhz = channels[Math.Min(channels.Length - 1, (int)((k + 0.37) * channels.Length / tones.Length))];
+            double tone = Math.Round(tones[k] * loopSeconds) / loopSeconds;
+            stations.Add(options.Modulation == ListeningPostModulation.Am
+                ? new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, amplitudes[k], tone, AmDepth: 0.7)
+                : new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, amplitudes[k], tone, options.DeviationKHz * 1e3 * 0.6));
+        }
+        return new FmBandSynthesizer(rateHz, stations);
     }
 
     /// <summary>The RBDS programme identification that carries four call letters starting with K or W.</summary>
@@ -502,7 +593,7 @@ public sealed class ListeningPostService : IDisposable
             return false;
         try
         {
-            var recording = new StationRecording(AudioLibraryDirectory, station.FrequencyMHz, SourceLabel, Snapshot(station));
+            var recording = new StationRecording(AudioLibraryDirectory, station.FrequencyMHz, SourceLabel, Snapshot(station), modulation: Band.Mode);
             if (!_recordings.TryAdd(frequencyKHz, recording))
             {
                 recording.Finish();
@@ -511,7 +602,7 @@ public sealed class ListeningPostService : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException)
         {
-            Console.WriteLine($"[ListeningPost] Could not start recording {station.FrequencyMHz:F1} MHz: {ex.Message}");
+            Console.WriteLine($"[ListeningPost] Could not start recording {ListeningPostBand.FormatMHz(station.FrequencyMHz)} MHz: {ex.Message}");
             Status = $"Could not record: {ex.Message}";
             return false;
         }

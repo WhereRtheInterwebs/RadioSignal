@@ -47,11 +47,39 @@
     display: inline-flex;
 }
 
+.lp-band-pick {
+    min-width: 0;
+    display: flex;
+}
+
+/* The band picker reads as the band's name beside the title, and opens the other bands */
 .lp-band-name {
-    color: #64748b;
+    min-width: 0;
+    max-width: 100%;
+    height: 26px;
+    padding: 0 22px 0 6px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Cpath fill=%27%2364748b%27 d=%27M4 6l4 4 4-4z%27/%3E%3C/svg%3E") no-repeat right 4px center / 12px;
+    color: #94a3b8;
+    font-size: 0.85rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    appearance: none;
+    cursor: pointer;
+}
+
+.lp-band-name:hover:not(:disabled),
+.lp-band-name:focus-visible {
+    border-color: #334155;
+    background-color: #0f172a;
+    color: #cbd5e1;
+}
+
+.lp-band-name option {
+    background: #0f172a;
+    color: #cbd5e1;
 }
 
 .lp-status {
@@ -135,6 +163,37 @@
     width: 100%;
     height: 100%;
     pointer-events: none;
+}
+
+/* The frequency under the pointer (listeningPost.js adds these, so they carry no scope attribute: hence ::deep) */
+.lp-band ::deep .lp-cursor {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(226, 232, 240, 0.55);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.lp-band ::deep .lp-cursor-label {
+    position: absolute;
+    bottom: 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid #334155;
+    background: rgba(15, 23, 42, 0.88);
+    color: #e2e8f0;
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 2;
+}
+
+.lp-band ::deep .lp-cursor[hidden],
+.lp-band ::deep .lp-cursor-label[hidden] {
+    display: none;
 }
 
 /* The channel card, over the band beside the channel it describes */
@@ -309,10 +368,15 @@
     --lp-accent: var(--lp-full);
 }
 
+/* Voice channels are named to the kHz and beyond (121.775, 462.5625): a wider frequency column */
+.lp-workbench.band-voice {
+    --lp-freq-width: 122px;
+}
+
 .lp-row {
     flex: 0 0 auto;
     display: grid;
-    grid-template-columns: auto 62px 92px 78px 132px 16px minmax(0, 1fr);
+    grid-template-columns: auto 62px var(--lp-freq-width, 92px) 78px 132px 16px minmax(0, 1fr);
     align-items: center;
     gap: 0.6rem;
     height: 48px;
@@ -934,7 +998,6 @@ button.lp-stereo.mono:hover {
     .lp-tabs { grid-area: tabs; }
 
     .lp-tools-label,
-    .lp-band-name,
     .lp-brand-icon,
     .lp-control-group,
     .lp-amp,
@@ -944,6 +1007,12 @@ button.lp-stereo.mono:hover {
 
     .lp-brand h4 {
         font-size: 0.98rem;
+    }
+
+    .lp-band-name {
+        max-width: 6.2rem;
+        padding-right: 18px;
+        font-size: 0.76rem;
     }
 
     .lp-status {

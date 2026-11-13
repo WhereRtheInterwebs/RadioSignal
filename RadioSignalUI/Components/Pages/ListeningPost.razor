@@ -11,7 +11,7 @@
 <PageFavicon Href="favicons/soundwave.svg" />
 <PageTitle>Listening Post — RadioSignal</PageTitle>
 
-<div class="lp-workbench @(_masterMuted ? "master-muted" : "") @(_libraryTab ? "tab-library" : "tab-live")" @ref="_root">
+<div class="lp-workbench @(_masterMuted ? "master-muted" : "") @(Post.Band.IsBroadcast ? "" : "band-voice") @(_libraryTab ? "tab-library" : "tab-live")" @ref="_root">
     <!-- Topbar: brand | status | controls -->
     <header class="lp-topbar">
         <div class="lp-brand">
@@ -21,14 +21,26 @@
             </a>
             <span class="lp-brand-icon"><i class="bi bi-soundwave"></i></span>
             <h4>Listening Post</h4>
-            <span class="lp-band-name">FM broadcast · 88–108 MHz</span>
+            <label class="lp-band-pick" title="@($"{Post.Band.Name}, {Post.Band.Range}, {Post.Band.Mode}: {Post.Band.Description}. Choosing another band retunes the radio; recordings running stop.")">
+                <select class="lp-band-name" value="@Post.Band.Id" @onchange="OnBandChanged" disabled="@(_starting || _switchingBand)" aria-label="Band">
+                    @foreach (var band in ListeningPostBand.All)
+                    {
+                        <option value="@band.Id">@band.Name · @band.Range</option>
+                    }
+                </select>
+            </label>
         </div>
 
         <div class="lp-status">
             @if (Post.IsRunning)
             {
                 <span class="lp-dot on"></span>
-                <span class="lp-source">@Post.SourceLabel</span>
+                <span class="lp-source" title="@(Post.IsSimulated ? "Synthetic stations, no radio" : Post.Tuning.LearnedUtc != null ? $"Tuned {Post.AppliedTuningPpm:+0.0;-0.0} ppm to make up for the radio's own frequency error, as measured on FM broadcast stations" : "The radio's frequency error is not measured yet: listen to FM broadcast for a few seconds and it is measured on the stations there")">@Post.SourceLabel</span>
+                @if (!Post.IsSimulated && !Post.Band.IsBroadcast && Post.Tuning.LearnedUtc == null)
+                {
+                    <span class="lp-sep">·</span>
+                    <span class="lp-warn" title="The radio's frequency error is not measured yet, so narrow channels may sound distorted. Listen to FM broadcast for a few seconds: the error is measured on the stations there and corrected on every band from then on.">tuning not calibrated</span>
+                }
                 <span class="lp-sep lp-source">·</span>
                 <span>@Stations.Count station@(Stations.Count == 1 ? "" : "s")</span>
                 <span class="lp-sep">·</span>
@@ -123,12 +135,12 @@
             else
             {
                 <button type="button" class="btn btn-sm btn-info py-0 px-2" style="height: 26px;" disabled="@(!radio.IsHardwareConnected || radio.IsProbeConnected || _starting)"
-                        title="@(radio.IsProbeConnected ? "A remote probe sends one channel, not the whole band" : radio.IsHardwareConnected ? "Tune the radio to the FM band and listen to all of it" : "No radio connected")"
+                        title="@(radio.IsProbeConnected ? "A remote probe sends one channel, not the whole band" : radio.IsHardwareConnected ? $"Tune the radio to the {Post.Band.Name} band and listen to all of it" : "No radio connected")"
                         @onclick="() => Start(simulate: false)">
                     <i class="bi bi-broadcast"></i> Listen on @(radio.RadioName ?? "radio")
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" disabled="@_starting"
-                        title="Ten synthetic stations, each holding one note. Uses no radio." @onclick="() => Start(simulate: true)">
+                        title="@(Post.Band.IsBroadcast ? "Ten synthetic stations, each holding one note. Uses no radio." : $"Eight synthetic {Post.Band.Mode} channels, each holding one note. Uses no radio.")" @onclick="() => Start(simulate: true)">
                     <i class="bi bi-cpu"></i> Simulated air
                 </button>
             }
@@ -175,7 +187,7 @@
         <div class="lp-card @(listening ? "listening" : "") @(onAir ? "" : "off") @(card.Pinned ? "pinned" : "")"
              style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%; left: @(card.Left.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px;">
             <div class="lp-card-head">
-                <span class="lp-card-freq">@cardStation.FrequencyMHz.ToString("F1")<small>MHz</small></span>
+                <span class="lp-card-freq">@ListeningPostBand.FormatMHz(cardStation.FrequencyMHz)<small>MHz</small></span>
                 <span class="lp-name">@cardStation.Rds.ProgramService</span>
                 @if (card.Pinned)
                 {
@@ -183,7 +195,7 @@
                 }
             </div>
             <div class="lp-card-meta">
-                <span class="lp-mode">FM @StereoButton(cardStation, khz, onAir)</span>
+                <span class="lp-mode">@Post.Band.Mode @StereoButton(cardStation, khz, onAir)</span>
                 <span class="lp-sep">·</span>
                 <span>@(onAir ? $"{cardStation.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
                 @SignalBar(cardStation, onAir)
@@ -226,12 +238,12 @@
                 @if (Post.IsRunning)
                 {
                     <i class="bi bi-search"></i>
-                    <span>Looking for stations…</span>
+                    <span>@(Post.Band.IsBroadcast ? "Looking for stations…" : "Listening on every channel… A channel appears here the first time someone talks on it clearly enough to hear.")</span>
                 }
                 else
                 {
                     <i class="bi bi-soundwave"></i>
-                    <span>Start listening and every station in the band appears here on its own, in frequency order.</span>
+                    <span>Start listening and every @(Post.Band.IsBroadcast ? "station" : "channel in use") in the band appears here on its own, in frequency order.</span>
                 }
             </div>
         }
@@ -267,10 +279,10 @@
                         <span>@Elapsed(seconds)</span>
                     }
                 </button>
-                <div class="lp-freq">@station.FrequencyMHz.ToString("F1")<small>MHz</small></div>
+                <div class="lp-freq">@ListeningPostBand.FormatMHz(station.FrequencyMHz)<small>MHz</small></div>
                 <div class="lp-meta">
-                    <span class="lp-mode">FM @StereoButton(station, khz, onAir)</span>
-                    <span class="lp-snr" title="Signal above the band's noise floor">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
+                    <span class="lp-mode">@Post.Band.Mode @StereoButton(station, khz, onAir)</span>
+                    <span class="lp-snr" title="Signal above the band's noise floor. Carrier @(station.CarrierOffsetHz.ToString("+0;-0")) Hz from the channel centre." data-offset-hz="@station.CarrierOffsetHz.ToString("F0", System.Globalization.CultureInfo.InvariantCulture)">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
                     @SignalBar(station, onAir)
                 </div>
                 <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">
@@ -613,15 +625,17 @@
     {
         if (!firstRender)
         {
+            await SendBandAsync();
             await SendFavoritesAsync();
             await SyncLibrarySplitterAsync();
             return;
         }
-        var options = Post.Engine?.Options ?? new ListeningPostOptions();
+        var band = Post.Band;
         try
         {
             _self = DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("listeningPost.init", _root, options.CenterFrequencyMHz, options.SampleRateMHz, _self);
+            await JS.InvokeVoidAsync("listeningPost.init", _root, band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, _self, band.ChannelWidthMHz);
+            _sentBand = band;
             _jsReady = true;
             await SendFavoritesAsync();
             // The pane stays as this browser last left it
@@ -722,6 +736,40 @@
     {
         await ClearListening();
         await Post.StopAsync();
+    }
+
+    // ---- Band ----
+
+    /// <summary>The band the display was last drawn for.</summary>
+    private ListeningPostBand? _sentBand;
+    private bool _switchingBand;
+
+    /// <summary>Another band was chosen (here or on another page): the display moves to it.</summary>
+    private async Task SendBandAsync()
+    {
+        var band = Post.Band;
+        if (!_jsReady || band == _sentBand)
+            return;
+        _sentBand = band;
+        _card = null;
+        try { await JS.InvokeVoidAsync("listeningPost.setBand", band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, band.ChannelWidthMHz); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private async Task OnBandChanged(ChangeEventArgs e)
+    {
+        if (ListeningPostBand.Find(e.Value?.ToString()) is not { } band || band == Post.Band)
+            return;
+        _switchingBand = true;
+        try
+        {
+            await ClearListening();
+            await Post.SetBandAsync(band);
+        }
+        finally
+        {
+            _switchingBand = false;
+        }
     }
 
     /// <summary>The band display stars favourite channels: send the list again whenever it changes.</summary>
