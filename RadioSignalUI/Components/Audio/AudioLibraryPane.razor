@@ -261,6 +261,9 @@
     /// <summary>Raised by the pane's collapse button.</summary>
     [Parameter] public EventCallback OnCollapse { get; set; }
 
+    /// <summary>A recording (MP3 file name) to load into the player once it is ready, as Listening Post's ?file= asks.</summary>
+    [Parameter] public string? InitialFile { get; set; }
+
     private IReadOnlyList<AudioLibrary.Entry> _entries = Array.Empty<AudioLibrary.Entry>();
     private AudioLibrary.Entry? _selected;
     private string? _confirmDelete;
@@ -300,6 +303,21 @@
         catch (JSException ex)
         {
             Console.WriteLine($"[AudioLibrary] The player did not start: {ex.Message}");
+        }
+
+        if (!string.IsNullOrEmpty(InitialFile))
+        {
+            if (_entries.FirstOrDefault(e => string.Equals(e.FileName, InitialFile, StringComparison.OrdinalIgnoreCase)) is { } entry)
+            {
+                await Select(entry, false);
+                StateHasChanged();
+                try { await JS.InvokeVoidAsync("audioLibraryPlayer.reveal", entry.FileName); } catch (JSException) { }
+            }
+            else
+            {
+                ShowNote($"{InitialFile} is not in the Audio Library", true);
+                StateHasChanged();
+            }
         }
     }
 

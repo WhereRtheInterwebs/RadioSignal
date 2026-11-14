@@ -328,7 +328,7 @@
         <div class="side-splitter lp-library-splitter" @ref="_librarySplitter" title="Drag to resize the Audio Library (double-click to reset)">
             <div class="side-splitter-handle"></div>
         </div>
-        <AudioLibraryPane OnCollapse="CollapseLibrary" />
+        <AudioLibraryPane OnCollapse="CollapseLibrary" InitialFile="@_openFile" />
     }
     else
     {
@@ -359,6 +359,16 @@
     }
 
     private bool _libraryOpen;
+
+    /// <summary>
+    /// <c>?file=</c>: a recording to load into the Audio Library player (Capture Vault opens recordings this way).
+    /// The library pane opens for it, on the Library tab on a narrow screen.
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "file")]
+    public string? FileQuery { get; set; }
+
+    /// <summary>The recording the pane loads when it opens: the one asked for, until the pane is collapsed.</summary>
+    private string? _openFile;
 
     /// <summary>A local radio streams the whole band; a remote probe packs it on the phone (a probe app new enough).</summary>
     private bool CanListenOnRadio => radio.IsHardwareConnected && (!radio.IsProbeConnected || radio.CanPackBand);
@@ -676,6 +686,7 @@
     private async Task CollapseLibrary()
     {
         _libraryTab = false;
+        _openFile = null;
         await SetLibraryOpen(false);
     }
 
@@ -761,6 +772,13 @@
             // The pane stays as this browser last left it
             if (await JS.InvokeAsync<string?>("listeningPost.getPref", "libraryOpen") == "1")
                 _libraryOpen = true;
+            // A recording asked for in the address: the pane opens to play it
+            if (!string.IsNullOrEmpty(FileQuery))
+            {
+                _openFile = FileQuery;
+                _libraryOpen = true;
+                _libraryTab = true;
+            }
             // So do the stations switched to mono and the output device
             string? mono = await JS.InvokeAsync<string?>("listeningPost.getPref", "mono");
             foreach (string part in (mono ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))

@@ -8,6 +8,7 @@
 @using RadioSignal.Capture
 @using RadioSignalUI.Services
 @inject ToastService ToastService
+@inject ListeningPostService Post
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -40,8 +41,9 @@
 
             <div class="cv-segment" role="radiogroup" aria-label="File type">
                 <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.All)" class="@(_typeFilter == TypeFilter.All ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.All">All <span>@_all.Count</span></button>
-                <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.RawIq)" class="@(_typeFilter == TypeFilter.RawIq ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.RawIq" title=".cs8 and .iq raw I/Q captures">.cs8 / .iq <span>@_all.Count(r => !r.IsSub)</span></button>
+                <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.RawIq)" class="@(_typeFilter == TypeFilter.RawIq ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.RawIq" title=".cs8 and .iq raw I/Q captures">.cs8 / .iq <span>@_all.Count(r => r.IsRawIq)</span></button>
                 <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.Sub)" class="@(_typeFilter == TypeFilter.Sub ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.Sub" title="Flipper Zero .sub files">.sub <span>@_all.Count(r => r.IsSub)</span></button>
+                <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.Audio)" class="@(_typeFilter == TypeFilter.Audio ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.Audio" title="Listening Post recordings in the Audio Library">.mp3 <span>@_all.Count(r => r.IsAudio)</span></button>
             </div>
 
             <label class="cv-toggle @(_backupsOnly ? "on" : "")" title="Narrow the list to captures that have overwrite backups">
@@ -52,7 +54,7 @@
         </div>
 
         <div class="cv-topbar-stats">
-            <span title="@CaptureManager.DefaultCaptureDirectory">@_all.Count files · @CaptureManager.FormatFileSize(_all.Sum(r => r.SizeBytes))</span>
+            <span title="@($"Captures: {CaptureManager.DefaultCaptureDirectory}\nAudio Library: {Post.AudioLibraryDirectory}")">@_all.Count files · @CaptureManager.FormatFileSize(_all.Sum(r => r.SizeBytes))</span>
             <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="Refresh" title="Rescan the capture folder">
                 <i class="bi bi-arrow-clockwise"></i>
             </button>
@@ -85,7 +87,7 @@
                     <thead>
                         <tr>
                             <th class="cv-col-type" @onclick="() => SortBy(SortColumn.Type)">Type@(SortIndicator(SortColumn.Type))</th>
-                            <th class="cv-col-mod" @onclick="() => SortBy(SortColumn.Modulation)" title="Modulation: OOK or 2-FSK">Mod@(SortIndicator(SortColumn.Modulation))</th>
+                            <th class="cv-col-mod" @onclick="() => SortBy(SortColumn.Modulation)" title="Modulation: OOK or 2-FSK, or what a recording was received as (FM, AM...)">Mod@(SortIndicator(SortColumn.Modulation))</th>
                             <th @onclick="() => SortBy(SortColumn.Name)">Name@(SortIndicator(SortColumn.Name))</th>
                             <th class="cv-col-proto" @onclick="() => SortBy(SortColumn.Protocol)">Protocol@(SortIndicator(SortColumn.Protocol))</th>
                             <th class="cv-col-code" @onclick="() => SortBy(SortColumn.Code)">Code@(SortIndicator(SortColumn.Code))</th>
@@ -110,8 +112,18 @@
                                     {
                                         <span class="cv-badge @(fsk ? "cv-badge-fsk" : "cv-badge-ook")">@(fsk ? "2-FSK" : "OOK")</span>
                                     }
+                                    else if (row.AudioModulation != null)
+                                    {
+                                        <span class="cv-badge cv-badge-audio-mod">@row.AudioModulation</span>
+                                    }
                                 </td>
-                                <td class="cv-name" title="@NameTooltip(row)">@row.FileName</td>
+                                <td class="cv-name" title="@NameTooltip(row)">
+                                    @row.FileName
+                                    @if (row.IsAudio && Post.ActiveRecordingSeconds(row.FileName) != null)
+                                    {
+                                        <span class="cv-rec-tag" title="Being recorded now">REC</span>
+                                    }
+                                </td>
                                 <td class="cv-col-proto">
                                     @if (!string.IsNullOrEmpty(row.Protocol))
                                     {
@@ -172,6 +184,10 @@
                     {
                         <span class="cv-badge @(selFsk ? "cv-badge-fsk" : "cv-badge-ook")">@(selFsk ? "2-FSK" : "OOK")</span>
                     }
+                    else if (sel.AudioModulation != null)
+                    {
+                        <span class="cv-badge cv-badge-audio-mod">@sel.AudioModulation</span>
+                    }
                     <h5 title="@sel.FileName">@sel.FileName</h5>
                     @if (!string.IsNullOrEmpty(sel.Protocol))
                     {
@@ -181,22 +197,33 @@
 
                 <div class="cv-action-group">
                     <div class="cv-action-label">Open in new window</div>
-                    <div class="cv-action-grid cv-grid-2">
-                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("oscilloscope", sel)" target="_blank" title="Open in RF Oscilloscope in a new window">
-                            <i class="bi bi-activity"></i> Oscilloscope <i class="bi bi-box-arrow-up-right cv-ext"></i>
-                        </a>
-                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("packet-analyzer", sel)" target="_blank" title="Open in Packet Analyzer in a new window">
-                            <i class="bi bi-cpu"></i> Packet Analyzer <i class="bi bi-box-arrow-up-right cv-ext"></i>
-                        </a>
-                    </div>
+                    @if (sel.IsAudio)
+                    {
+                        <div class="cv-action-grid">
+                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("listening-post", sel)" target="_blank" title="Open in Listening Post in a new window, loaded into the Audio Library player">
+                                <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                            </a>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="cv-action-grid cv-grid-2">
+                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("oscilloscope", sel)" target="_blank" title="Open in RF Oscilloscope in a new window">
+                                <i class="bi bi-activity"></i> Oscilloscope <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                            </a>
+                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("packet-analyzer", sel)" target="_blank" title="Open in Packet Analyzer in a new window">
+                                <i class="bi bi-cpu"></i> Packet Analyzer <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                            </a>
+                        </div>
+                    }
                 </div>
 
                 <div class="cv-action-group">
                     <div class="cv-action-label">Manage file</div>
                     <div class="cv-action-grid cv-grid-3">
-                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => DownloadAsync(sel.FilePath)" title="Download this capture"><i class="bi bi-download"></i> Download</button>
-                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="BeginRename" title="Rename the capture, its sidecars and its backups"><i class="bi bi-pencil"></i> Rename</button>
-                        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="BeginDelete" title="Delete the capture, its sidecars and its backups"><i class="bi bi-trash"></i> Delete</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => DownloadAsync(sel)" title="Download this @(sel.IsAudio ? "recording" : "capture")"><i class="bi bi-download"></i> Download</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="BeginRename" title="@(sel.IsAudio ? "Rename the recording and its sidecars" : "Rename the capture, its sidecars and its backups")"><i class="bi bi-pencil"></i> Rename</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="BeginDelete" title="@(sel.IsAudio ? "Delete the recording and its sidecars" : "Delete the capture, its sidecars and its backups")"><i class="bi bi-trash"></i> Delete</button>
                     </div>
                 </div>
 
@@ -224,6 +251,10 @@
                         {
                             <dt>Content</dt><dd>@d.ContentSummary</dd>
                         }
+                        @foreach (var (label, value) in d.AudioFacts)
+                        {
+                            <dt>@label</dt><dd title="@value">@value</dd>
+                        }
                     </dl>
                 </div>
 
@@ -231,7 +262,7 @@
                     <div class="cv-section-title">Sidecars <span class="cv-count">@d.Sidecars.Count</span></div>
                     @if (d.Sidecars.Count == 0)
                     {
-                        <div class="cv-muted">No sidecar files. This capture has no saved metadata.</div>
+                        <div class="cv-muted">No sidecar files. This @(sel.IsAudio ? "recording" : "capture") has no saved metadata.</div>
                     }
                     else
                     {
@@ -242,7 +273,7 @@
                                 <span class="cv-muted">@sc.Kind · @CaptureManager.FormatFileSize(sc.SizeBytes) · @sc.LastModified.ToString("yyyy-MM-dd HH:mm")</span>
                             </div>
                         }
-                        @if (sel.Metadata is { } m)
+                        @if (sel.Metadata is { } m && !sel.IsAudio)
                         {
                             <dl class="cv-kv cv-kv-meta">
                                 @if (m.CapturedAtUtc != default)
@@ -284,6 +315,8 @@
                     }
                 </div>
 
+                @if (!sel.IsAudio)
+                {
                 <div class="cv-section">
                     <div class="cv-section-title">Backups</div>
                     @if (!d.Backups.HasAny)
@@ -308,7 +341,7 @@
                                         <div class="cv-backup-summary">@(string.IsNullOrEmpty(b.Summary) ? "—" : b.Summary)</div>
                                         <div class="cv-backup-actions">
                                             <button type="button" class="btn btn-sm btn-outline-warning cv-restore-btn" @onclick="() => BeginRestore(b.Kind)" title="Make this version the current capture"><i class="bi bi-arrow-counterclockwise"></i> Restore</button>
-                                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => DownloadAsync(b.FilePath)" title="Download this version"><i class="bi bi-download"></i> Download</button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => DownloadPathAsync(b.FilePath)" title="Download this version"><i class="bi bi-download"></i> Download</button>
                                             <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => BeginDiscardBackup(b.Kind)" title="Delete this backup"><i class="bi bi-trash"></i> Discard</button>
                                         </div>
                                     }
@@ -347,6 +380,7 @@
                         }
                     }
                 </div>
+                }
             }
         </aside>
     </div>
@@ -357,7 +391,7 @@
     var renameError = RenameValidationError();
     <div class="cv-modal-backdrop" @onclick="CancelRename">
         <div class="cv-modal" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="cv-rename-title">
-            <h6 id="cv-rename-title">Rename capture</h6>
+            <h6 id="cv-rename-title">Rename @(_selected.IsAudio ? "recording" : "capture")</h6>
             <input class="form-control form-control-sm cv-modal-input" @bind="_renameValue" @bind:event="oninput" @onkeydown="OnRenameKeyDown" autofocus />
             <div class="cv-muted" style="margin-top: 0.25rem;">The @_selected.Extension extension is kept if you leave it off.</div>
             @if (renameError != null)
@@ -421,28 +455,37 @@
     <div class="cv-ctx-backdrop" @onclick="CloseContextMenu" @oncontextmenu="CloseContextMenu" @oncontextmenu:preventDefault="true" @onwheel="CloseContextMenu"></div>
     <div class="cv-ctx-menu" role="menu" style="left: @(_menuX.ToString(CultureInfo.InvariantCulture))px; top: @(_menuY.ToString(CultureInfo.InvariantCulture))px;" @oncontextmenu:preventDefault="true">
         <div class="cv-ctx-label">Open in new window</div>
-        <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("oscilloscope", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in RF Oscilloscope in a new window">
-            <i class="bi bi-activity"></i><span>Oscilloscope</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
-        </a>
-        <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("packet-analyzer", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in Packet Analyzer in a new window">
-            <i class="bi bi-cpu"></i><span>Packet Analyzer</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
-        </a>
+        @if (ctxRow.IsAudio)
+        {
+            <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("listening-post", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in Listening Post in a new window, loaded into the Audio Library player">
+                <i class="bi bi-soundwave"></i><span>Listening Post</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+            </a>
+        }
+        else
+        {
+            <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("oscilloscope", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in RF Oscilloscope in a new window">
+                <i class="bi bi-activity"></i><span>Oscilloscope</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+            </a>
+            <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("packet-analyzer", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in Packet Analyzer in a new window">
+                <i class="bi bi-cpu"></i><span>Packet Analyzer</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+            </a>
+        }
         <div class="cv-ctx-divider"></div>
         <div class="cv-ctx-label">Manage file</div>
-        <button type="button" class="cv-ctx-item" role="menuitem" @onclick="ContextDownload" title="Download this capture">
+        <button type="button" class="cv-ctx-item" role="menuitem" @onclick="ContextDownload" title="Download this @(ctxRow.IsAudio ? "recording" : "capture")">
             <i class="bi bi-download"></i><span>Download</span>
         </button>
-        <button type="button" class="cv-ctx-item" role="menuitem" @onclick="ContextRename" title="Rename the capture, its sidecars and its backups">
+        <button type="button" class="cv-ctx-item" role="menuitem" @onclick="ContextRename" title="@(ctxRow.IsAudio ? "Rename the recording and its sidecars" : "Rename the capture, its sidecars and its backups")">
             <i class="bi bi-pencil"></i><span>Rename</span><kbd>F2</kbd>
         </button>
-        <button type="button" class="cv-ctx-item cv-ctx-danger" role="menuitem" @onclick="ContextDelete" title="Delete the capture, its sidecars and its backups">
+        <button type="button" class="cv-ctx-item cv-ctx-danger" role="menuitem" @onclick="ContextDelete" title="@(ctxRow.IsAudio ? "Delete the recording and its sidecars" : "Delete the capture, its sidecars and its backups")">
             <i class="bi bi-trash"></i><span>Delete</span><kbd>Del</kbd>
         </button>
     </div>
 }
 
 @code {
-    private enum TypeFilter { All, RawIq, Sub }
+    private enum TypeFilter { All, RawIq, Sub, Audio }
     private enum SortColumn { Name, Protocol, Code, Modified, Created, Size, Duration, Frequency, Type, Modulation }
 
     private sealed class CaptureRow
@@ -451,6 +494,12 @@
         public string FileName { get; init; } = string.Empty;
         public string Extension { get; init; } = string.Empty;
         public bool IsSub { get; init; }
+        /// <summary>A Listening Post recording (.mp3) in the Audio Library, not a capture.</summary>
+        public bool IsAudio { get; init; }
+        public bool IsRawIq => !IsSub && !IsAudio;
+        /// <summary>A recording's demodulation as its sidecar says (FM, AM, NFM...); null for captures.</summary>
+        public string? AudioModulation { get; init; }
+        public RecordingSidecar? AudioSidecar { get; init; }
         public long SizeBytes { get; init; }
         public DateTime Created { get; init; }
         public DateTime Modified { get; init; }
@@ -484,6 +533,8 @@
         public CaptureBackupInfo Backups { get; init; } = new();
         public List<CaptureRemoteReference> Remotes { get; init; } = new();
         public string ContentSummary { get; init; } = string.Empty;
+        /// <summary>What a recording's sidecar says about it (station, audio format, state...).</summary>
+        public List<(string Label, string Value)> AudioFacts { get; init; } = new();
     }
 
     private sealed class ConfirmState
@@ -523,6 +574,8 @@
         string? selectedPath = _selected?.FilePath;
         var remotesByCapture = CaptureReferenceService.MapRemotesByCaptureFileName();
         _all = CaptureManager.ListSavedCapturesDetailed().Select(info => BuildRow(info, remotesByCapture)).ToList();
+        string audioDir = Post.AudioLibraryDirectory;
+        _all.AddRange(AudioLibrary.List(audioDir).Select(entry => BuildAudioRow(audioDir, entry)));
         _selected = selectedPath == null ? null : _all.FirstOrDefault(r => SamePath(r.FilePath, selectedPath));
         LoadDetails();
     }
@@ -591,11 +644,36 @@
         };
     }
 
-    private static string TypeBadgeClass(CaptureRow row) => row.IsSub ? "cv-badge-sub" : "cv-badge-cs8";
+    /// <summary>A Listening Post recording: its MP3, with what its .json sidecar says.</summary>
+    private static CaptureRow BuildAudioRow(string directory, AudioLibrary.Entry entry)
+    {
+        string path = Path.Combine(directory, entry.FileName);
+        var fi = new FileInfo(path);
+        var s = entry.Sidecar;
+        string? station = s.Station.Name ?? s.Station.CallSign;
+        return new CaptureRow
+        {
+            FilePath = path,
+            FileName = entry.FileName,
+            Extension = ".mp3",
+            IsAudio = true,
+            AudioModulation = string.IsNullOrWhiteSpace(s.Modulation) ? null : s.Modulation.Trim(),
+            AudioSidecar = s,
+            SizeBytes = entry.SizeBytes,
+            Created = fi.Exists ? fi.CreationTime : s.StartedUtc.ToLocalTime(),
+            Modified = fi.Exists ? fi.LastWriteTime : s.StartedUtc.ToLocalTime(),
+            DurationMs = s.DurationSeconds is double sec && sec > 0 ? sec * 1000 : null,
+            FrequencyMHz = s.FrequencyMHz > 0 ? s.FrequencyMHz : null,
+            Protocol = string.IsNullOrWhiteSpace(station) ? null : station.Trim(),
+            SidecarCount = AudioLibrary.SidecarPaths(path).Count(File.Exists),
+        };
+    }
+
+    private static string TypeBadgeClass(CaptureRow row) => row.IsAudio ? "cv-badge-mp3" : row.IsSub ? "cv-badge-sub" : "cv-badge-cs8";
 
     private static string NameTooltip(CaptureRow row)
     {
-        string? description = row.Metadata?.Description;
+        string? description = row.Metadata?.Description ?? row.AudioSidecar?.Station.RadioText;
         return string.IsNullOrWhiteSpace(description) ? row.FileName : $"{row.FileName}\n{description.Trim()}";
     }
 
@@ -610,8 +688,9 @@
         }
         rows = _typeFilter switch
         {
-            TypeFilter.RawIq => rows.Where(r => !r.IsSub),
+            TypeFilter.RawIq => rows.Where(r => r.IsRawIq),
             TypeFilter.Sub => rows.Where(r => r.IsSub),
+            TypeFilter.Audio => rows.Where(r => r.IsAudio),
             _ => rows
         };
         if (_backupsOnly)
@@ -628,7 +707,7 @@
             SortColumn.Duration => r => r.DurationMs ?? -1,
             SortColumn.Frequency => r => r.FrequencyMHz ?? -1,
             SortColumn.Type => r => r.Extension,
-            SortColumn.Modulation => r => r.IsFsk switch { false => 0, true => 1, null => 2 },
+            SortColumn.Modulation => r => r.IsFsk switch { false => "0", true => "1", null => r.AudioModulation is { } m ? "2" + m : "3" },
             _ => r => r.Modified
         };
         var ordered = _sortDescending ? rows.OrderByDescending(key) : rows.OrderBy(key);
@@ -725,7 +804,7 @@
     private Task ContextDownload()
     {
         _menuOpen = false;
-        return _selected == null ? Task.CompletedTask : DownloadAsync(_selected.FilePath);
+        return _selected == null ? Task.CompletedTask : DownloadAsync(_selected);
     }
 
     private void ContextRename()
@@ -748,7 +827,61 @@
             return;
         }
 
+        if (_selected.IsAudio)
+        {
+            LoadAudioDetails(_selected);
+            return;
+        }
+
         var sidecars = CaptureManager.GetSidecars(_selected.FilePath);
+        _details = new CaptureDetails
+        {
+            Sidecars = sidecars,
+            SidecarJson = ReadSidecarJson(sidecars),
+            Backups = CaptureManager.GetBackupInfo(_selected.FilePath),
+            Remotes = CaptureReferenceService.FindRemotesReferencing(_selected.FilePath),
+            ContentSummary = _selected.IsSub ? CaptureManager.SummarizeCaptureContent(_selected.FilePath) : string.Empty
+        };
+    }
+
+    /// <summary>A recording's sidecars (metadata, event log, peaks, raw RDS) and what its metadata says.</summary>
+    private void LoadAudioDetails(CaptureRow row)
+    {
+        var sidecars = AudioLibrary.SidecarPaths(row.FilePath)
+            .Select(p => new FileInfo(p))
+            .Where(f => f.Exists)
+            .Select(f => new CaptureSidecarInfo(f.FullName, AudioLibrary.SidecarKind(f.FullName), f.Length, f.LastWriteTime))
+            .ToList();
+
+        var facts = new List<(string, string)>();
+        if (row.AudioSidecar is { } s)
+        {
+            double? live = Post.ActiveRecordingSeconds(row.FileName);
+            if (s.Station.Name is { Length: > 0 } name) facts.Add(("Station", name));
+            if (s.Station.CallSign is { Length: > 0 } call) facts.Add(("Call sign", call));
+            if (s.Station.ProgramType is { Length: > 0 } pty) facts.Add(("Programme", pty));
+            if (s.Station.RadioText is { Length: > 0 } rt) facts.Add(("Radio text", rt));
+            facts.Add(("Started", s.StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")));
+            if (s.EndedUtc is { } ended) facts.Add(("Ended", ended.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")));
+            facts.Add(("Audio", $"{s.Audio.Codec.ToUpperInvariant()} {s.Audio.BitrateKbps} kbps, {s.Audio.SampleRateHz / 1000.0:0.#} kHz, {(s.Audio.Channels == 2 ? "2 ch" : "mono")}" + (s.Stereo ? ", stereo received" : "")));
+            if (s.SnrDbMin is { } lo && s.SnrDbMax is { } hi) facts.Add(("SNR", $"{lo:0.0} to {hi:0.0} dB"));
+            if (!string.IsNullOrWhiteSpace(s.Source)) facts.Add(("Source", s.Source));
+            facts.Add(("State", live != null ? "recording now" : s.State));
+            if (s.Clip is { } clip) facts.Add(("Cut from", clip.From));
+        }
+
+        // The metadata sidecar is small; the event log, peaks and raw RDS are long or binary
+        var metadata = sidecars.Where(sc => sc.FilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)).ToList();
+        _details = new CaptureDetails
+        {
+            Sidecars = sidecars,
+            SidecarJson = ReadSidecarJson(metadata),
+            AudioFacts = facts,
+        };
+    }
+
+    private static List<(string Name, string Json)> ReadSidecarJson(IEnumerable<CaptureSidecarInfo> sidecars)
+    {
         var json = new List<(string, string)>();
         foreach (var sc in sidecars)
         {
@@ -770,27 +903,28 @@
                 json.Add((sc.FileName, $"Couldn't read this file: {ex.Message}"));
             }
         }
-
-        _details = new CaptureDetails
-        {
-            Sidecars = sidecars,
-            SidecarJson = json,
-            Backups = CaptureManager.GetBackupInfo(_selected.FilePath),
-            Remotes = CaptureReferenceService.FindRemotesReferencing(_selected.FilePath),
-            ContentSummary = _selected.IsSub ? CaptureManager.SummarizeCaptureContent(_selected.FilePath) : string.Empty
-        };
+        return json;
     }
 
     // --- Open / download -----------------------------------------------------------------------
 
     private static string OpenUrl(string page, CaptureRow row) => $"{page}?file={Uri.EscapeDataString(row.FileName)}";
 
-    private async Task DownloadAsync(string filePath)
+    private Task DownloadAsync(CaptureRow row) => row.IsAudio
+        // Recordings are served from the Audio Library, as Listening Post's own Download does
+        ? DownloadUrlAsync($"{ListeningPostEndpoint.LibraryPath}/{Uri.EscapeDataString(row.FileName)}?download=true", row.FileName)
+        : DownloadPathAsync(row.FilePath);
+
+    private Task DownloadPathAsync(string filePath)
     {
         // Backups live in a subfolder, so they are addressed by full path (the endpoint accepts paths inside the capture folder)
         string fileName = Path.GetFileName(filePath);
         bool topLevel = SamePath(Path.GetDirectoryName(filePath) ?? string.Empty, CaptureManager.DefaultCaptureDirectory);
-        string url = $"/api/captures/download?file={Uri.EscapeDataString(topLevel ? fileName : filePath)}";
+        return DownloadUrlAsync($"/api/captures/download?file={Uri.EscapeDataString(topLevel ? fileName : filePath)}", fileName);
+    }
+
+    private async Task DownloadUrlAsync(string url, string fileName)
+    {
         try
         {
             await JS.InvokeVoidAsync("signalChartZoom.downloadFile", url, fileName);
@@ -806,8 +940,15 @@
     private void BeginRename()
     {
         if (_selected == null) return;
+        if (_selected.IsAudio && Post.ActiveRecordingSeconds(_selected.FileName) != null)
+        {
+            ToastService.Show("Stop the recording in Listening Post before renaming it.");
+            return;
+        }
         _renameValue = Path.GetFileNameWithoutExtension(_selected.FileName);
-        _renameFiles = CaptureManager.GetAllCaptureFiles(_selected.FilePath);
+        _renameFiles = _selected.IsAudio
+            ? AudioLibrary.FilesOf(Post.AudioLibraryDirectory, _selected.FileName)
+            : CaptureManager.GetAllCaptureFiles(_selected.FilePath);
         _renameRemotes = _details?.Remotes ?? new();
         _renameOpen = true;
     }
@@ -850,6 +991,20 @@
     {
         if (_selected == null) return Task.CompletedTask;
         string oldPath = _selected.FilePath;
+        if (_selected.IsAudio)
+        {
+            var (renamed, renameError) = Post.RenameRecording(_selected.FileName, _renameValue);
+            if (renamed == null)
+            {
+                ToastService.Show($"Couldn't rename: {renameError}");
+                return Task.CompletedTask;
+            }
+            _renameOpen = false;
+            _selected = new CaptureRow { FilePath = Path.Combine(Post.AudioLibraryDirectory, renamed) };
+            Refresh();
+            ToastService.Show($"Renamed to {renamed}.");
+            return Task.CompletedTask;
+        }
         if (!CaptureManager.TryRenameCapture(oldPath, _renameValue, out string newPath, out string error))
         {
             ToastService.Show($"Couldn't rename: {error}");
@@ -883,6 +1038,11 @@
     private void BeginDelete()
     {
         if (_selected == null) return;
+        if (_selected.IsAudio)
+        {
+            BeginDeleteRecording(_selected);
+            return;
+        }
         var path = _selected.FilePath;
         var files = CaptureManager.GetAllCaptureFiles(path);
         _confirm = new ConfirmState
@@ -904,6 +1064,38 @@
                 ToastService.Show(deleted && left.Count == 0
                     ? $"Deleted {name}."
                     : $"Couldn't delete every file of {name}. {left.Count} file(s) are still there; one may be open in another tool.", 8000);
+                return Task.CompletedTask;
+            }
+        };
+    }
+
+    private void BeginDeleteRecording(CaptureRow row)
+    {
+        if (Post.ActiveRecordingSeconds(row.FileName) != null)
+        {
+            ToastService.Show("Stop the recording in Listening Post before deleting it.");
+            return;
+        }
+        string name = row.FileName;
+        string dir = Post.AudioLibraryDirectory;
+        var files = AudioLibrary.FilesOf(dir, name);
+        _confirm = new ConfirmState
+        {
+            Title = $"Delete {name}?",
+            Message = "The recording and its sidecars will be deleted permanently. This can't be undone.",
+            FilesHeading = $"{files.Count} file(s)",
+            Files = files,
+            ConfirmLabel = files.Count == 1 ? "Delete 1 file" : $"Delete {files.Count} files",
+            Danger = true,
+            Action = () =>
+            {
+                bool deleted = Post.DeleteRecording(name);
+                var left = AudioLibrary.FilesOf(dir, name);
+                _selected = null;
+                Refresh();
+                ToastService.Show(deleted && left.Count == 0
+                    ? $"Deleted {name}."
+                    : $"Couldn't delete {name}. It may be playing or open in another tool.", 8000);
                 return Task.CompletedTask;
             }
         };
@@ -992,8 +1184,14 @@
     private static bool SamePath(string a, string b) =>
         string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
 
-    private static string RelativeToCaptureDir(string path) =>
-        Path.GetRelativePath(CaptureManager.DefaultCaptureDirectory, path);
+    /// <summary>A path as shown in the dialogs: relative to the capture folder, or to the Audio Library for a recording.</summary>
+    private string RelativeToCaptureDir(string path)
+    {
+        string audioDir = Post.AudioLibraryDirectory;
+        return SamePath(Path.GetDirectoryName(path) ?? string.Empty, audioDir)
+            ? Path.Combine(Path.GetFileName(audioDir), Path.GetFileName(path))
+            : Path.GetRelativePath(CaptureManager.DefaultCaptureDirectory, path);
+    }
 
     private static readonly Regex JsonToken = new(
         @"(?<key>""(?:\\.|[^""\\])*"")(?=\s*:)|(?<str>""(?:\\.|[^""\\])*"")|(?<lit>\b(?:true|false|null)\b)|(?<num>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)",
