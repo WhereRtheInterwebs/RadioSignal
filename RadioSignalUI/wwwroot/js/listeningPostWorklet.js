@@ -3,6 +3,9 @@
 // starts once TARGET seconds are buffered and re-buffers after an underrun. The radio's clock and the sound card's
 // clock are never quite the same, so the read rate follows the (smoothed) buffer level by up to ±0.5%: the buffer
 // neither drains nor grows, with no clicks.
+//
+// A station with the noise remover on (noiseRemover.js, loaded into this worklet first) is cleaned as its audio
+// arrives, before it goes into the ring. What is recorded is never touched: this is only what is heard.
 const RING_SECONDS = 2;
 const TARGET_SECONDS = 0.2;
 const SOURCE_RATE = 48000;
@@ -18,8 +21,14 @@ class ListeningPostMixer extends AudioWorkletProcessor {
         this.volumes = new Map();
         this.master = 1;
         this.muted = false;
+        this.noise = new Map(); // khz -> { engine, strength }: the stations whose noise remover is on
         this.port.onmessage = (e) => {
             const m = e.data;
+            if (m.noise !== undefined) {
+                this.noise = new Map(m.noise.map(([khz, engine, strength]) => [khz, { engine: engine, strength: strength }]));
+                for (const [khz, s] of this.stations) this.applyNoise(khz, s);
+                return;
+            }
             if (m.mono !== undefined) {
                 this.mono = new Set(m.mono);
                 return;
@@ -47,8 +56,10 @@ class ListeningPostMixer extends AudioWorkletProcessor {
                     written: 0, read: 0, playing: false, level: this.target
                 };
                 this.stations.set(m.khz, s);
+                this.applyNoise(m.khz, s);
             }
             const left = m.left, right = m.right;
+            if (s.remover) s.remover.process(left, right, left, right, left.length);
             for (let i = 0; i < left.length; i++) {
                 const at = s.written % this.ringSize;
                 s.left[at] = left[i];
@@ -61,6 +72,36 @@ class ListeningPostMixer extends AudioWorkletProcessor {
                 s.level = this.target;
             }
         };
+    }
+
+    /**
+     * Brings a station's remover in line with its setting. One is made the first time the remover is switched on and
+     * kept after (switched off it only delays the audio, at no cost). A remover made while the station is already
+     * playing takes over seamlessly: it is primed with the newest samples in the ring, which are then written again
+     * as they come out of it, so the delay it adds is never heard as a gap.
+     */
+    applyNoise(khz, s) {
+        const setting = this.noise.get(khz);
+        if (!setting && !s.remover) return;
+        if (!s.remover) {
+            if (typeof NoiseRemover !== 'function') return;
+            s.remover = new NoiseRemover(SOURCE_RATE);
+            const latency = NoiseRemover.LATENCY;
+            const back = Math.min(latency, s.written);
+            if (back > 0) {
+                const l = new Float32Array(latency), r = new Float32Array(latency);
+                for (let i = 0; i < back; i++) {
+                    const at = (s.written - back + i) % this.ringSize;
+                    l[latency - back + i] = s.left[at];
+                    r[latency - back + i] = s.right[at];
+                }
+                s.remover.process(l, r, l, r, latency);
+                s.written -= back;
+                if (s.read > s.written) s.read = s.written;
+            }
+        }
+        if (setting) s.remover.set(true, setting.engine, setting.strength);
+        else s.remover.set(false);
     }
 
     process(inputs, outputs) {

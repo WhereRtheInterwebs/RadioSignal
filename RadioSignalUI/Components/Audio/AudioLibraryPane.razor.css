@@ -301,6 +301,89 @@
     font-size: 0.9rem;
 }
 
+/* Noise remover: teal while on, as on the stations */
+.al-nr-btn {
+    width: auto;
+    min-width: 30px;
+    padding: 0 4px;
+    font-size: 0.66rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+}
+
+.al-nr-btn[aria-pressed="true"] {
+    background: #14b8a6;
+    border-color: #5eead4;
+    color: #042f2e;
+}
+
+.al-nr-engine {
+    flex: 0 0 auto;
+    height: 24px;
+    padding: 0 2px;
+    border-radius: 5px;
+    border: 1px solid #334155;
+    background: #0f172a;
+    color: #cbd5e1;
+    font-size: 0.72rem;
+}
+
+.al-nr-strength {
+    flex: 1 1 60px;
+    min-width: 40px;
+    max-width: 130px;
+    height: 14px;
+    margin: 0 2px;
+    accent-color: #14b8a6;
+    cursor: pointer;
+}
+
+.al-player:not(.nr-on) .al-nr-engine,
+.al-player:not(.nr-on) .al-nr-strength {
+    opacity: 0.55;
+}
+
+.al-nr-value {
+    flex: 0 0 auto;
+    width: 2.6em;
+    color: #94a3b8;
+    font-size: 0.7rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.al-nr-source {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-left: 4px;
+    overflow: hidden;
+    color: #64748b;
+    font-size: 0.66rem;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.al-nr-recorded {
+    flex: 0 0 auto;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid #334155;
+    background: #0f172a;
+    color: #94a3b8;
+    font-size: 0.66rem;
+}
+
+.al-nr-recorded:hover {
+    border-color: #2dd4bf;
+    color: #5eead4;
+}
+
+/* Only offered once the setting has been changed here */
+.al-player:not([data-nr-mine]) .al-nr-recorded {
+    display: none;
+}
+
 .al-player.player-muted .al-mute {
     background: #dc2626;
     border-color: #f87171;

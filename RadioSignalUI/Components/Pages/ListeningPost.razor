@@ -201,6 +201,7 @@
             {
                 <div class="lp-card-text">@cardStation.Rds.RadioText</div>
             }
+            @NoisePanel(khz, inCard: true)
             <div class="lp-card-actions">
                 <button type="button" class="lp-fav @(favorite ? "on" : "")" aria-pressed="@(favorite ? "true" : "false")"
                         title="@(favorite ? "Remove from favourites" : "Add to favourites")" @onclick="() => Post.ToggleFavorite(khz)">
@@ -258,6 +259,7 @@
                     </button>
                     <input type="range" class="lp-volume" min="0" max="100" step="1" value="@VolumeOf(khz)"
                            title="Volume: @VolumeOf(khz)%" aria-label="Volume" @oninput="e => SetVolume(khz, e)" />
+                    @NoiseButtons(khz)
                 </div>
                 <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
                         disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
@@ -293,6 +295,11 @@
                         <span class="lp-text" title="Radio text, as the station sends it over RDS">@station.Rds.RadioText</span>
                     }
                 </div>
+                @* Over the waveform on a wide screen; a line of its own under the station on a phone *@
+                @if (_noisePanel == khz)
+                {
+                    <div class="lp-nr-overlay">@NoisePanel(khz, inCard: false)</div>
+                }
             </div>
         }
     </section>
@@ -368,6 +375,109 @@
             await JS.InvokeVoidAsync("listeningPost.setPref", "mono", string.Join(",", _mono));
         }
         catch (JSException) { }
+    }
+
+    // ---- Noise remover ----
+    // Set per frequency on the server (Post.Noise), so every page and every recording of the station sees the same
+    // setting. Only what is heard is cleaned, in the browser (noiseRemover.js in the mixer); recordings note the setting.
+
+    /// <summary>The station whose row shows the noise remover's settings over its waveform, if any.</summary>
+    private int? _noisePanel;
+
+    /// <summary>What was last sent to listeningPost.setNoise, to send again only when it changes.</summary>
+    private string? _sentNoise;
+
+    private static readonly (string Engine, string Label, string Title)[] NoiseEngines =
+    {
+        (NoiseSetting.Auto, "Auto", "Picks Voice or Music from what the station sends over RDS"),
+        (NoiseSetting.Music, "Music", "Learns the noise over 3 s and cuts gently: keeps music natural"),
+        (NoiseSetting.Voice, "Voice", "Learns the noise faster and cuts deeper between words: for speech"),
+    };
+
+    private string NoiseEngineLabel(int khz, NoiseSetting setting)
+    {
+        string engine = Post.NoiseEngine(khz);
+        string name = engine == NoiseSetting.Voice ? "Voice" : "Music";
+        return setting.Engine == NoiseSetting.Auto ? $"Auto: {name}" : name;
+    }
+
+    private string NoiseTitle(int khz, NoiseSetting setting) => setting.On
+        ? $"Noise remover on: {NoiseEngineLabel(khz, setting)}, {setting.Strength}%. Click to switch off. Only what you hear is cleaned; recordings keep the audio as received and note this setting."
+        : "Noise remover: takes out steady hiss, for what you hear only (recordings keep the audio as received). Kept for this frequency.";
+
+    /// <summary>The row's NR switch and the button that opens its settings.</summary>
+    private RenderFragment NoiseButtons(int khz) => __builder =>
+    {
+        var setting = Post.Noise.Get(khz);
+        bool open = _noisePanel == khz;
+        <span class="lp-nr-group">
+            <button type="button" class="lp-nr @(setting.On ? "on" : "")" aria-pressed="@(setting.On ? "true" : "false")"
+                    title="@NoiseTitle(khz, setting)" @onclick="() => ToggleNoise(khz)">NR</button>
+            <button type="button" class="lp-nr-more @(open ? "open" : "")" aria-expanded="@(open ? "true" : "false")"
+                    title="@(open ? "Close the noise remover settings" : "Noise remover settings: engine and strength")"
+                    @onclick="() => _noisePanel = open ? null : khz"><i class="bi bi-sliders2"></i></button>
+        </span>
+    };
+
+    /// <summary>The noise remover's settings: on or off, the engine, and the strength.</summary>
+    private RenderFragment NoisePanel(int khz, bool inCard) => __builder =>
+    {
+        var setting = Post.Noise.Get(khz);
+        var (autoEngine, autoReason) = Post.NoiseAuto.For(khz);
+        <div class="lp-nr-panel @(setting.On ? "on" : "")">
+            <button type="button" class="lp-nr @(setting.On ? "on" : "")" aria-pressed="@(setting.On ? "true" : "false")"
+                    title="@NoiseTitle(khz, setting)" @onclick="() => ToggleNoise(khz)" @onclick:stopPropagation="true">NR</button>
+            <span class="lp-nr-engines" role="radiogroup" aria-label="Noise remover engine">
+                @foreach (var (engine, label, title) in NoiseEngines)
+                {
+                    bool chosen = setting.Engine == engine;
+                    string shown = engine == NoiseSetting.Auto && chosen ? $"Auto: {(autoEngine == NoiseSetting.Voice ? "voice" : "music")}" : label;
+                    string tip = engine == NoiseSetting.Auto && autoReason.Length > 0 ? $"{title}. Now {autoEngine}: {autoReason}." : title;
+                    <button type="button" role="radio" class="@(chosen ? "on" : "")" aria-checked="@(chosen ? "true" : "false")" title="@tip"
+                            @onclick="() => SetNoise(khz, setting with { Engine = engine })" @onclick:stopPropagation="true">@shown</button>
+                }
+            </span>
+            <input type="range" class="lp-nr-strength" min="0" max="100" step="5" value="@setting.Strength" aria-label="Noise remover strength"
+                   title="Strength: how much is taken out. Higher removes more hiss, but can make music sound watery."
+                   @oninput="e => SetNoiseStrength(khz, e)" />
+            <span class="lp-nr-value">@setting.Strength%</span>
+            @if (!inCard)
+            {
+                <button type="button" class="lp-nr-close" title="Close" @onclick="() => _noisePanel = null"><i class="bi bi-x-lg"></i></button>
+            }
+        </div>
+    };
+
+    private void ToggleNoise(int khz)
+    {
+        var setting = Post.Noise.Get(khz);
+        SetNoise(khz, setting with { On = !setting.On });
+    }
+
+    private void SetNoise(int khz, NoiseSetting setting) => Post.SetNoise(khz, setting);
+
+    private void SetNoiseStrength(int khz, ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int strength))
+            SetNoise(khz, Post.Noise.Get(khz) with { Strength = strength });
+    }
+
+    /// <summary>Sends the browser the stations to clean and how, whenever that changes (a setting, or Auto's pick).</summary>
+    private async Task SendNoiseAsync()
+    {
+        if (!_jsReady)
+            return;
+        var list = Stations.Select(KHz).Distinct()
+            .Select(khz => (khz, setting: Post.Noise.Get(khz)))
+            .Where(p => p.setting.On)
+            .Select(p => new { khz = p.khz, engine = Post.NoiseEngine(p.khz), strength = p.setting.Strength })
+            .ToArray();
+        string signature = string.Join(";", list.Select(n => $"{n.khz}:{n.engine}:{n.strength}"));
+        if (signature == _sentNoise)
+            return;
+        _sentNoise = signature;
+        try { await JS.InvokeVoidAsync("listeningPost.setNoise", (object)list); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { _sentNoise = null; }
     }
 
     // ---- Volume ----
@@ -614,6 +724,7 @@
         if (!firstRender)
         {
             await SendFavoritesAsync();
+            await SendNoiseAsync();
             await SyncLibrarySplitterAsync();
             return;
         }
@@ -624,6 +735,7 @@
             await JS.InvokeVoidAsync("listeningPost.init", _root, options.CenterFrequencyMHz, options.SampleRateMHz, _self);
             _jsReady = true;
             await SendFavoritesAsync();
+            await SendNoiseAsync();
             // The pane stays as this browser last left it
             if (await JS.InvokeAsync<string?>("listeningPost.getPref", "libraryOpen") == "1")
                 _libraryOpen = true;

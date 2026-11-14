@@ -21,12 +21,29 @@ public static partial class AudioLibrary
     private static string? FieldOf(RecordingEvent e) => e.Event switch
     {
         "name" or "callSign" or "programId" or "programType" or "radioText" or "tp" or "ta" or "ms" or "di" or "af" or "ecc"
-            or "ptyn" or "longName" or "oda" => e.Event,
+            or "ptyn" or "longName" or "oda" or "noise" => e.Event,
         "stereo" or "mono" => "stereo",
         "onAir" or "offAir" => "onAir",
         "rtPlus" => "rtPlus:" + (e.Value is { } v && v.IndexOf(':') is int i and > 0 ? v[..i] : ""),
         _ => null,
     };
+
+    /// <summary>
+    /// Sets how the player removes noise from a finished recording (null: as noted while recording), in its sidecar.
+    /// False when there is no such recording.
+    /// </summary>
+    public static bool SetPlaybackNoise(string directory, string fileName, NoiseSetting? setting)
+    {
+        string? audioPath = ResolveAudioPath(directory, fileName);
+        var sidecar = ReadSidecar(directory, fileName);
+        if (audioPath == null || sidecar == null)
+            return false;
+        sidecar.PlaybackNoise = setting;
+        string path = Path.ChangeExtension(audioPath, ".json"), temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(sidecar, Json));
+        File.Move(temp, path, overwrite: true);
+        return true;
+    }
 
     /// <summary>The sidecar of the recording whose MP3 is <paramref name="fileName"/>, or null.</summary>
     public static RecordingSidecar? ReadSidecar(string directory, string fileName)
@@ -243,6 +260,9 @@ public static partial class AudioLibrary
             EndedUtc = endedUtc,
             DurationSeconds = Math.Round(s1 - s0, 3),
             Stereo = state.Stereo == true || stereoInside,
+            // The noise removal it was heard with at the cut, and any the player was set to for the original
+            Noise = state.Events.LastOrDefault(e => e.Event == "noise")?.Value ?? sidecar.Noise,
+            PlaybackNoise = sidecar.PlaybackNoise,
             Audio = new RecordingSidecar.AudioInfo
             {
                 Codec = sidecar.Audio.Codec, SampleRateHz = sidecar.Audio.SampleRateHz,

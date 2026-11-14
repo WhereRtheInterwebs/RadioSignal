@@ -843,10 +843,13 @@ window.listeningPost = (function () {
         if (audioStarting) return audioStarting;
         audioStarting = (async function () {
             const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+            // The noise remover first: the mixer makes one for each station that has it on
+            await context.audioWorklet.addModule('js/noiseRemover.js');
             await context.audioWorklet.addModule('js/listeningPostWorklet.js');
             const mixer = new AudioWorkletNode(context, 'listening-post-mixer', { numberOfInputs: 0, outputChannelCount: [2] });
             mixer.connect(context.destination);
             mixer.port.postMessage({ mono: Array.from(mono) });
+            mixer.port.postMessage({ noise: noise });
             sendVolumes(mixer);
             sendMaster(mixer);
             mixer.port.postMessage({ muted: masterMuted });
@@ -999,6 +1002,17 @@ window.listeningPost = (function () {
         return audio ? applyOutput(audio.context, outputId) : true;
     }
 
+    // ---- Noise remover ----
+    // The stations whose noise remover is on, as the server keeps them per frequency: [khz, 'music' | 'voice', 0..1].
+    // Only what is heard is cleaned (in the mixer); recordings keep the audio as received.
+
+    let noise = [];
+
+    function setNoise(list) {
+        noise = (list || []).map((n) => [n.khz, n.engine, n.strength / 100]);
+        if (audio) audio.mixer.port.postMessage({ noise: noise });
+    }
+
     function stopAudio() {
         listening = new Set();
         if (!audio) return;
@@ -1012,7 +1026,7 @@ window.listeningPost = (function () {
         return audio
             ? { context: audio.context.state, sampleRate: audio.context.sampleRate, socket: audio.socket.readyState,
                 received: audio.received, peak: audio.peak, difference: audio.difference, listening: Array.from(listening),
-                mono: Array.from(mono), sinkId: audio.context.sinkId === undefined ? null : String(audio.context.sinkId) }
+                mono: Array.from(mono), noise: noise, sinkId: audio.context.sinkId === undefined ? null : String(audio.context.sinkId) }
             : { context: 'none', listening: Array.from(listening) };
     }
 
@@ -1041,7 +1055,7 @@ window.listeningPost = (function () {
 
     return {
         getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, frame: frame, setListen: setListen,
-        setMono: setMono, setMonoList: setMonoList, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
+        setMono: setMono, setMonoList: setMonoList, setNoise: setNoise, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
         stopAudio: stopAudio, audioState: audioState, dispose: dispose,
         masterState: masterState, onMaster: onMaster, feedMaster: feedMaster
     };

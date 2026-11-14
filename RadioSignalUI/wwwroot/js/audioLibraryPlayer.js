@@ -117,7 +117,8 @@ window.audioLibraryPlayer = (function () {
         on(audio, 'ended', showState);
         on(audio, 'waiting', showState);
         on(audio, 'playing', showState);
-        on(audio, 'timeupdate', () => { enforce(); if (stream) pump(stream); savePosition(false); showNow(audio.currentTime); });
+        on(audio, 'timeupdate', () => { enforce(); if (stream) pump(stream); savePosition(false); showNow(audio.currentTime); applyNoise(); });
+        on(audio, 'seeked', applyNoise);
         on(audio, 'error', () => console.warn('Audio Library player: the audio element failed', audio.error));
 
         on(root, 'click', onClick);
@@ -144,6 +145,7 @@ window.audioLibraryPlayer = (function () {
         sizeCanvases();
         showState();
         showToggles();
+        applyNoise();
         loopFrame();
     }
 
@@ -181,6 +183,11 @@ window.audioLibraryPlayer = (function () {
             live: !!info.live, stereo: !!info.stereo, frames: 0, constant: !!(info.frameBytes && info.samplesPerFrame),
         };
         rec.frames = rec.constant ? Math.max(0, Math.floor((info.size - rec.tagBytes) / rec.frameBytes)) : 0;
+        // Another recording: its own noise setting, and the remover forgets the noise it learned
+        const own = info.playbackNoise;
+        noiseOverride = own ? { on: !!own.on, engine: own.engine === 'voice' ? 'voice' : 'music', strength: Math.max(0, Math.min(100, own.strength | 0)) } : null;
+        noiseSent = '';
+        if (graph && graph.noise) graph.noise.port.postMessage({ reset: true });
         setEvents(info.events);
         const resume = positions()[rec.name];
         const start = typeof resume === 'number' && resume < duration() - 1 ? resume : 0;
@@ -217,6 +224,8 @@ window.audioLibraryPlayer = (function () {
             try { audio.load(); } catch (e) { }
         }
         rec = null;
+        noiseOverride = null;
+        clearTimeout(noiseSaveTimer);
         peaks = null;
         silences = [];
         silenceScan = { at: 0, runStart: -1 };
@@ -248,6 +257,7 @@ window.audioLibraryPlayer = (function () {
         events = all.filter((e) => e.e !== 'signal');
         nowIndex = -2;
         dirty();
+        applyNoise();
     }
 
     let signal = [];                    // [{ t, snr, bler, locked }]
@@ -1046,6 +1056,7 @@ window.audioLibraryPlayer = (function () {
         signal = signal.concat(samples).sort((x, y) => x.t - y.t);
         nowIndex = -2;
         dirty();
+        applyNoise();
     }
 
     function showState() {
@@ -1099,13 +1110,118 @@ window.audioLibraryPlayer = (function () {
             const gain = ctx.createGain();
             source.connect(gain);
             gain.connect(ctx.destination);
-            graph = { ctx: ctx, gain: gain, left: left, right: right, buf: new Float32Array(2048), sink: null };
+            graph = { ctx: ctx, gain: gain, left: left, right: right, buf: new Float32Array(2048), sink: null, noise: null };
             applyGain(true);
             applyOutput();
+            insertNoise(graph, source, split);
         } catch (e) {
             console.error('Audio Library player: Web Audio failed', e);
         }
         return graph;
+    }
+
+    // ---- Noise remover ----
+    // A recording's audio is as received. What it was heard with live is in its event log ('noise': 'off', or
+    // 'voice 60 (auto)'), so playback applies the same, changing where it changed. A setting made here (kept in the
+    // recording's sidecar) replaces that for the whole recording, until "As recorded" puts it back. The remover runs
+    // in its own node (noiseRemover.js) between the audio element and the volume, so the meter shows what is heard.
+
+    const NOISE_OFF = { on: false, engine: 'music', strength: 50 };
+    let noiseOverride = null;           // { on, engine, strength } set in the player, or null: as recorded
+    let noiseSent = '';
+    let noiseShown = '';
+    let noiseSaveTimer = 0;
+
+    /** Puts the remover between the source and the rest once its module has loaded (the sound is unaffected until then). */
+    async function insertNoise(g, source, split) {
+        try {
+            await g.ctx.audioWorklet.addModule('js/noiseRemover.js');
+            if (graph !== g) return;
+            const node = new AudioWorkletNode(g.ctx, 'noise-remover', {
+                numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+                channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers',
+            });
+            source.disconnect();
+            source.connect(node);
+            node.connect(split);
+            node.connect(g.gain);
+            g.noise = node;
+            noiseSent = '';
+            applyNoise();
+        } catch (e) {
+            console.warn('Audio Library player: the noise remover did not load', e);
+        }
+    }
+
+    function parseNoise(v) {
+        if (!v || v === 'off') return NOISE_OFF;
+        const m = /^(music|voice) (\d+)/.exec(v);
+        return m ? { on: true, engine: m[1], strength: Math.max(0, Math.min(100, parseInt(m[2], 10))) } : null;
+    }
+
+    /** The setting noted in the event log at t (events are in time order), with the value as logged. */
+    function recordedNoiseAt(t) {
+        let found = null, value = null;
+        for (const e of events) {
+            if (e.t > t + 1e-6) break;
+            if (e.e !== 'noise') continue;
+            const n = parseNoise(e.v);
+            if (n) { found = n; value = e.v; }
+        }
+        return { setting: found || NOISE_OFF, value: value };
+    }
+
+    function noiseNow() {
+        if (noiseOverride) return { setting: noiseOverride, mine: true, value: null };
+        const recorded = recordedNoiseAt(audio ? audio.currentTime : 0);
+        return { setting: recorded.setting, mine: false, value: recorded.value };
+    }
+
+    /** Sends the remover the setting for the playhead when it changes, and shows it. */
+    function applyNoise() {
+        if (!root) return;
+        const now = noiseNow(), s = now.setting;
+        const key = (s.on ? '1' : '0') + s.engine + s.strength;
+        if (graph && graph.noise && key !== noiseSent) {
+            noiseSent = key;
+            graph.noise.port.postMessage({ on: s.on, engine: s.engine, strength: s.strength / 100 });
+        }
+        const shown = key + (now.mine ? 'm' : 'r') + (rec ? 1 : 0);
+        if (shown === noiseShown) return;
+        noiseShown = shown;
+        const button = root.querySelector('[data-act="nr"]');
+        if (button) {
+            button.setAttribute('aria-pressed', s.on ? 'true' : 'false');
+            button.title = (s.on ? 'Noise remover on: click to switch it off' : 'Noise remover: takes out steady hiss as it plays (the recording is not changed)') +
+                (now.mine ? '. Set here for this recording.' : '. As it was heard while recording' + (now.value && now.value.indexOf('(auto)') > 0 ? ' (engine picked by Auto)' : '') + '.');
+        }
+        if (el.nrEngine && document.activeElement !== el.nrEngine) el.nrEngine.value = s.engine;
+        if (el.nrStrength && document.activeElement !== el.nrStrength) el.nrStrength.value = s.strength;
+        setText('nrValue', s.strength + '%');
+        setText('nrSource', !rec ? '' : now.mine ? 'set here' : 'as recorded');
+        if (now.mine) root.dataset.nrMine = '1'; else delete root.dataset.nrMine;
+        root.classList.toggle('nr-on', s.on);
+    }
+
+    /** A change made in the player: it becomes this recording's own setting, saved to its sidecar. */
+    function changeNoise(change) {
+        if (!rec) return;
+        noiseOverride = Object.assign({}, noiseNow().setting, change);
+        applyNoise();
+        const name = rec.name, s = noiseOverride;
+        clearTimeout(noiseSaveTimer);
+        noiseSaveTimer = setTimeout(() => {
+            if (dotnet) dotnet.invokeMethodAsync('SetPlaybackNoise', name, s.on, s.engine, s.strength).catch(() => { });
+        }, 400);
+    }
+
+    /** Back to what was noted while recording. */
+    function useRecordedNoise() {
+        if (!rec) return;
+        noiseOverride = null;
+        clearTimeout(noiseSaveTimer);
+        applyNoise();
+        if (dotnet) dotnet.invokeMethodAsync('ClearPlaybackNoise', rec.name).catch(() => { });
     }
 
     function playerGain() { return (volume / 100) * (volume / 100); }
@@ -1286,6 +1402,8 @@ window.audioLibraryPlayer = (function () {
             case 'clearSel': setSel(null, null); break;
             case 'wav': exportWav(); break;
             case 'bookmark': bookmark(); break;
+            case 'nr': changeNoise({ on: !noiseNow().setting.on }); break;
+            case 'nrRecorded': useRecordedNoise(); break;
         }
     }
 
@@ -1298,6 +1416,11 @@ window.audioLibraryPlayer = (function () {
             applyGain();
         } else if (t === el.rate) {
             if (audio) audio.playbackRate = parseFloat(t.value) || 1;
+        } else if (t === el.nrEngine) {
+            changeNoise({ engine: t.value === 'voice' ? 'voice' : 'music' });
+        } else if (t === el.nrStrength) {
+            const strength = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
+            if (strength !== noiseNow().setting.strength) changeNoise({ strength: strength });
         }
     }
 
@@ -1509,7 +1632,7 @@ window.audioLibraryPlayer = (function () {
             buffered: audio && audio.buffered.length ? [audio.buffered.start(0), audio.buffered.end(audio.buffered.length - 1)] : null,
             peaks: peaks ? peaks.n : 0, silences: silences.length, signal: signal.length, markers: events.length, view: { start: view.start, span: view.span }, follow: follow,
             selection: selection(), volume: volume, muted: muted, gain: graph ? graph.gain.gain.value : null,
-            context: graph ? graph.ctx.state : 'none', meter: meter, stream: stream ? { next: stream.next, ended: stream.ended } : null,
+            context: graph ? graph.ctx.state : 'none', meter: meter, noise: Object.assign({ node: !!(graph && graph.noise) }, noiseNow()), stream: stream ? { next: stream.next, ended: stream.ended } : null,
         };
     }
 
