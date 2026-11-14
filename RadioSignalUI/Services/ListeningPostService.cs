@@ -187,6 +187,36 @@ public sealed class ListeningPostService : IDisposable
         Changed?.Invoke();
     }
 
+    /// <summary>The noise remover's setting for each frequency, shared by every page and noted in recordings.</summary>
+    public StationNoiseSettings Noise { get; } = new();
+
+    /// <summary>The engine the noise remover's Auto setting picks for each station, from its RDS.</summary>
+    public NoiseAutoEngine NoiseAuto { get; } = new();
+
+    /// <summary>A frequency's noise remover setting in the band listened to.</summary>
+    public NoiseSetting GetNoise(int frequencyKHz) => Noise.Get(frequencyKHz, Band.Id);
+
+    /// <summary>Sets a frequency's noise remover (in the band listened to) for every page, and from now on in what is recorded of it.</summary>
+    public void SetNoise(int frequencyKHz, NoiseSetting setting)
+    {
+        Noise.Set(frequencyKHz, setting, Band.Id);
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// What Auto picks for a frequency and why: from RDS on FM broadcast; Voice on the other bands, which carry
+    /// speech (towers, ships, walkie-talkies) and no RDS.
+    /// </summary>
+    public (string Engine, string Reason) NoiseAutoFor(int frequencyKHz) =>
+        Band.IsBroadcast ? NoiseAuto.For(frequencyKHz) : (NoiseSetting.Voice, $"{Band.Name} is a voice band");
+
+    /// <summary>The engine a frequency's noise remover uses now: its own, or the one Auto picked.</summary>
+    public string NoiseEngine(int frequencyKHz)
+    {
+        var setting = GetNoise(frequencyKHz);
+        return setting.Engine == NoiseSetting.Auto ? NoiseAutoFor(frequencyKHz).Engine : setting.Engine;
+    }
+
     /// <summary>Raised (on any thread) when the running state, the status or the station list changes.</summary>
     public event Action? Changed;
 
@@ -474,6 +504,10 @@ public sealed class ListeningPostService : IDisposable
     private void OnAudio(ListeningPostEngine.Station station, ReadOnlySpan<float> audio, ReadOnlySpan<float> right)
     {
         int khz = KHz(station);
+        // Auto noise removal follows what an FM broadcast station says it is sending; a page shows the engine it picked
+        if (Band.IsBroadcast && station.Active && NoiseAuto.Update(khz, station.Rds.Music, station.Rds.ProgramType, station.Rds.ProgramTypeName,
+                audio.Length / (double)StationRecording.SampleRateHz) && GetNoise(khz).Engine == NoiseSetting.Auto)
+            Changed?.Invoke();
         Record(station, khz, audio, right);
 
         // Waveform peaks for the page, per channel so a stereo station can be drawn (and metered) as two
@@ -701,6 +735,30 @@ public sealed class ListeningPostService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Sets how the Audio Library player removes noise from a recording, in place of what was noted while it was
+    /// recorded; null goes back to that. Kept in the recording's sidecar (its audio is never changed). A recording
+    /// still running gets it through its recorder, which owns its sidecar until it finishes.
+    /// </summary>
+    public bool SetPlaybackNoise(string fileName, NoiseSetting? setting)
+    {
+        setting = setting?.Normalized();
+        foreach (var recording in _recordings.Values)
+        {
+            if (string.Equals(Path.GetFileName(recording.AudioPath), fileName, StringComparison.OrdinalIgnoreCase))
+                return _recorderQueue.Writer.TryWrite(() => recording.SetPlaybackNoise(setting));
+        }
+        try
+        {
+            return AudioLibrary.SetPlaybackNoise(AudioLibraryDirectory, fileName, setting);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not save the noise setting of {fileName}: {ex.Message}");
+            return false;
+        }
+    }
+
     /// <summary>Takes a bookmark out of a finished recording's event log (the log of one still running is left alone).</summary>
     public bool RemoveBookmark(string fileName, double seconds)
     {
@@ -719,11 +777,17 @@ public sealed class ListeningPostService : IDisposable
 
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
 
-    private static StationSnapshot Snapshot(ListeningPostEngine.Station station) => new(
-        // What is kept uses the confirmed name and text: the name only once it is whole and holding still (a station
-        // scrolling text through it gives no usable name), the text only once it has repeated. The page shows the live ones.
-        station.Rds.StableName, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
-        station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb, RdsOf(station.Rds));
+    private StationSnapshot Snapshot(ListeningPostEngine.Station station)
+    {
+        int khz = KHz(station);
+        return new(
+            // What is kept uses the confirmed name and text: the name only once it is whole and holding still (a station
+            // scrolling text through it gives no usable name), the text only once it has repeated. The page shows the live ones.
+            station.Rds.StableName, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
+            station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb, RdsOf(station.Rds),
+            // The noise remover as it is set for what is heard: the recording keeps the audio as received
+            GetNoise(khz).EventValue(NoiseEngine(khz)));
+    }
 
     private static StationRds RdsOf(RadioSignal.Dsp.RdsDecoder rds) => new(
         rds.TrafficProgram, rds.TrafficAnnouncement, rds.Music, rds.DecoderInfo,
@@ -808,6 +872,7 @@ public sealed class ListeningPostService : IDisposable
         _lease?.Dispose();
         // Complete the recordings in progress before the process goes
         StopAllRecordings();
+        Noise.Flush();
         _recorderQueue.Writer.TryComplete();
         try { _recorder.Wait(TimeSpan.FromSeconds(5)); } catch { }
     }

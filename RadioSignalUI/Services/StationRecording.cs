@@ -163,6 +163,16 @@ public sealed class RecordingSidecar
     public DateTime? EndedUtc { get; set; }
     public double? DurationSeconds { get; set; }
     public bool Stereo { get; set; }
+
+    /// <summary>
+    /// The noise remover as it was set for listening when the recording began (<see cref="NoiseSetting.EventValue"/>;
+    /// the event log has each change after). The audio itself is as received: the player applies this on playback.
+    /// </summary>
+    public string? Noise { get; set; }
+
+    /// <summary>How the player removes noise from this recording when set there, in place of what was noted while recording.</summary>
+    public NoiseSetting? PlaybackNoise { get; set; }
+
     public double? SnrDbMin { get; set; }
     public double? SnrDbMax { get; set; }
 
@@ -222,8 +232,9 @@ public sealed class RecordingEvent
 }
 
 /// <summary>What a station is saying about itself and how it is being received, as a recording sees it.</summary>
+/// <remarks><see cref="Noise"/>: the noise remover as set for listening to it (<see cref="NoiseSetting.EventValue"/>), or null when unknown.</remarks>
 public readonly record struct StationSnapshot(string Name, string? CallSign, int? ProgramId, string ProgramType, string RadioText,
-    bool Stereo, bool OnAir, double SnrDb, StationRds? Rds = null);
+    bool Stereo, bool OnAir, double SnrDb, StationRds? Rds = null, string? Noise = null);
 
 /// <summary>The rest of what a station sends over RDS, beyond its name and text, as a recording sees it.</summary>
 public sealed record StationRds(
@@ -324,6 +335,7 @@ public sealed class StationRecording : IDisposable
             StartedUtc = started,
             TagBytes = ReservedTagBytes,
             Stereo = station.Stereo,
+            Noise = station.Noise,
             Audio = new RecordingSidecar.AudioInfo { SampleRateHz = SampleRateHz, Channels = 2, BitrateKbps = BitrateKbps },
             Files = new RecordingSidecar.FileNames { Audio = unique + ".mp3", Events = unique + ".events.jsonl" },
         };
@@ -355,6 +367,7 @@ public sealed class StationRecording : IDisposable
         if (station.RadioText.Length > 0) Log("radioText", station.RadioText);
         Log(station.Stereo ? "stereo" : "mono", null);
         Log(station.OnAir ? "onAir" : "offAir", null);
+        if (station.Noise != null) Log("noise", station.Noise);
         if (station.Rds is { } rds)
         {
             foreach (var (name, value) in rds.State())
@@ -412,6 +425,7 @@ public sealed class StationRecording : IDisposable
         if (now.ProgramId != _last.ProgramId && now.ProgramId is int pi) Log("programId", pi.ToString("X4"));
         if (now.Stereo != _last.Stereo) Log(now.Stereo ? "stereo" : "mono", null);
         if (now.OnAir != _last.OnAir) Log(now.OnAir ? "onAir" : "offAir", null);
+        if (now.Noise != _last.Noise && now.Noise != null) Log("noise", now.Noise);
         if (now.Rds is { } rds)
             ObserveRds(now, rds, _last.Rds);
         if (now.OnAir)
@@ -545,6 +559,13 @@ public sealed class StationRecording : IDisposable
             return;
         var entry = new RecordingEvent { T = Math.Round(seconds, 2), Utc = DateTime.UtcNow, Event = name, Value = value };
         _events.WriteLine(JsonSerializer.Serialize(entry, LineJson));
+    }
+
+    /// <summary>Sets how the player removes noise from this recording (null: as noted while recording).</summary>
+    public void SetPlaybackNoise(NoiseSetting? setting)
+    {
+        _sidecar.PlaybackNoise = setting;
+        _sidecarDirty = !TryWriteSidecar();
     }
 
     private void CopyStation(StationSnapshot station)

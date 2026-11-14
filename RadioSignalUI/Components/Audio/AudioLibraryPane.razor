@@ -102,6 +102,22 @@
             <button type="button" class="al-tbtn al-needs-rec" data-act="fit" title="Show all of it (0)"><i class="bi bi-arrows-angle-expand"></i></button>
         </div>
 
+        @* The noise remover for playback: as it was heard while recording (from the event log), or set here for this
+           recording. The recording itself is never changed. audioLibraryPlayer.js sets the values and states. *@
+        <div class="al-row al-nr al-needs-rec">
+            <button type="button" class="al-tbtn al-nr-btn" data-act="nr">NR</button>
+            <select class="al-nr-engine" data-role="nrEngine" aria-label="Noise remover engine"
+                    title="Music learns the noise slowly and cuts gently; Voice learns it faster and cuts deeper between words">
+                <option value="music">Music</option>
+                <option value="voice">Voice</option>
+            </select>
+            <input type="range" class="al-nr-strength" min="0" max="100" step="5" data-role="nrStrength" aria-label="Noise remover strength"
+                   title="Strength: how much is taken out. Higher removes more hiss, but can make music sound watery." />
+            <span class="al-nr-value" data-role="nrValue"></span>
+            <span class="al-nr-source" data-role="nrSource" title="Where the setting comes from: as the station was heard while recording, or set here for this recording"></span>
+            <button type="button" class="al-nr-recorded" data-act="nrRecorded" title="Go back to the noise removal it was heard with while recording">As recorded</button>
+        </div>
+
         <div class="al-row al-sel al-needs-rec">
             <button type="button" class="al-tbtn" data-act="in" title="Selection starts at the playhead (I or [)"><i class="bi bi-chevron-bar-left"></i></button>
             <button type="button" class="al-tbtn" data-act="out" title="Selection ends at the playhead (O or ])"><i class="bi bi-chevron-bar-right"></i></button>
@@ -561,7 +577,33 @@
             live = Post.ActiveRecordingSeconds(entry.FileName) != null,
             stereo = entry.Sidecar.Stereo,
             events = Markers(_events),
+            playbackNoise = entry.Sidecar.PlaybackNoise is { } own
+                ? new { on = own.On, engine = own.Engine, strength = own.Strength }
+                : null,
         };
+    }
+
+    /// <summary>audioLibraryPlayer.js: the noise remover was set in the player for this recording.</summary>
+    [JSInvokable]
+    public void SetPlaybackNoise(string fileName, bool on, string engine, int strength) =>
+        SavePlaybackNoise(fileName, new NoiseSetting(on, engine == NoiseSetting.Voice ? NoiseSetting.Voice : NoiseSetting.Music, strength));
+
+    /// <summary>audioLibraryPlayer.js: back to the noise removal noted while recording.</summary>
+    [JSInvokable]
+    public void ClearPlaybackNoise(string fileName) => SavePlaybackNoise(fileName, null);
+
+    private void SavePlaybackNoise(string fileName, NoiseSetting? setting)
+    {
+        if (!Post.SetPlaybackNoise(fileName, setting))
+        {
+            ShowNote("Could not save the noise setting for this recording.", error: true);
+            StateHasChanged();
+            return;
+        }
+        // The list holds each recording's sidecar: keep it current, so loading it again brings the setting with it
+        var updated = _entries.FirstOrDefault(e => e.FileName == fileName);
+        if (updated != null)
+            updated.Sidecar.PlaybackNoise = setting;
     }
 
     /// <summary>
@@ -686,7 +728,12 @@
         yield return ("Source", s.Source);
         yield return ("State", live != null ? "recording" : s.State);
         if (s.Clip is { } clip) yield return ("Cut from", $"{clip.From}, {Clock(clip.StartSeconds)} to {Clock(clip.EndSeconds)}");
+        yield return ("Noise removal", (s.Noise is { } heard ? $"heard with {NoiseText(heard)} at the start (changes are in the events)" : "not noted")
+            + (s.PlaybackNoise is { } own ? $"; playing with {NoiseText(own.EventValue(own.Engine))}, set in the player" : "")
+            + ". The audio is as received.");
     }
+
+    private static string NoiseText(string value) => value == "off" ? "it off" : value;
 
     private static string FrameName(Id3v2Tag.Frame frame) => frame.Id switch
     {
@@ -717,6 +764,7 @@
         "tp" => "TP",
         "ta" => "TA",
         "ms" => "Music/speech",
+        "noise" => "Noise removal",
         "di" => "DI",
         "af" => "Alt. freqs",
         "ecc" => "ECC",

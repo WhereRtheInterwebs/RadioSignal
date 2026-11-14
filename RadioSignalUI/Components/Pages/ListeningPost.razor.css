@@ -547,6 +547,181 @@
     text-shadow: 0 0 6px rgba(251, 191, 36, 0.55);
 }
 
+/* Noise remover: NR switch (teal while on) and the button that opens its settings */
+.lp-nr-group {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 4px;
+}
+
+.lp-nr {
+    height: 30px;
+    min-width: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0b1220;
+    color: #94a3b8;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    padding: 0 4px;
+}
+
+.lp-nr-group .lp-nr {
+    border-radius: 6px 0 0 6px;
+}
+
+.lp-nr:hover {
+    border-color: #2dd4bf;
+    color: #5eead4;
+}
+
+.lp-nr.on {
+    background: #14b8a6;
+    border-color: #5eead4;
+    color: #042f2e;
+    box-shadow: 0 0 8px rgba(45, 212, 191, 0.4);
+}
+
+.lp-nr-more {
+    width: 20px;
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #334155;
+    border-left: none;
+    border-radius: 0 6px 6px 0;
+    background: #0b1220;
+    color: #64748b;
+    font-size: 0.7rem;
+    padding: 0;
+}
+
+.lp-nr-more:hover, .lp-nr-more.open {
+    color: #5eead4;
+    border-color: #2dd4bf;
+}
+
+/* The settings: in the waveform's grid cell, over it, or in the channel card */
+.lp-nr-overlay {
+    grid-column: -2 / -1;
+    grid-row: 1;
+    align-self: center;
+    height: 38px;
+    min-width: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    padding: 0 4px;
+    background: rgba(10, 16, 26, 0.94);
+    border: 1px solid rgba(45, 212, 191, 0.45);
+    border-radius: 4px;
+}
+
+.lp-nr-panel {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+    font-size: 0.72rem;
+    color: #cbd5e1;
+}
+
+.lp-nr-panel .lp-nr {
+    height: 24px;
+}
+
+.lp-nr-engines {
+    display: inline-flex;
+    flex: 0 0 auto;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.lp-nr-engines button {
+    height: 22px;
+    padding: 0 7px;
+    border: none;
+    background: #0b1220;
+    color: #94a3b8;
+    font-size: 0.7rem;
+    white-space: nowrap;
+}
+
+.lp-nr-engines button + button {
+    border-left: 1px solid #334155;
+}
+
+.lp-nr-engines button:hover {
+    color: #e2e8f0;
+}
+
+.lp-nr-engines button.on {
+    background: #134e4a;
+    color: #5eead4;
+    font-weight: 600;
+}
+
+.lp-nr-strength {
+    flex: 1 1 60px;
+    min-width: 40px;
+    height: 14px;
+    accent-color: #14b8a6;
+    cursor: pointer;
+}
+
+.lp-nr-panel:not(.on) .lp-nr-strength,
+.lp-nr-panel:not(.on) .lp-nr-engines {
+    opacity: 0.55;
+}
+
+.lp-nr-value {
+    flex: 0 0 auto;
+    width: 2.6em;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: #94a3b8;
+}
+
+.lp-nr-close {
+    flex: 0 0 auto;
+    border: none;
+    background: transparent;
+    color: #64748b;
+    padding: 0 2px;
+}
+
+.lp-nr-close:hover {
+    color: #e2e8f0;
+}
+
+/* Over a row the row's own NR switch is right beside it */
+.lp-nr-overlay .lp-nr {
+    display: none;
+}
+
+/* The card is narrow: the strength goes on a line of its own under the switch and the engines */
+.lp-card .lp-nr-panel {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+
+.lp-card .lp-nr-strength {
+    flex: 1 1 150px;
+}
+
+.lp-card .lp-nr-panel {
+    margin-top: 2px;
+    padding-top: 5px;
+    border-top: 1px solid #1e293b;
+}
+
 .lp-freq {
     font-size: 1.15rem;
     font-weight: 700;
@@ -631,6 +806,9 @@
 .lp-track {
     position: relative;
     min-width: 0;
+    /* Placed, not flowed: the noise remover's settings share this cell when open */
+    grid-column: -2 / -1;
+    grid-row: 1;
 }
 
 .lp-text {
@@ -1152,6 +1330,38 @@ button.lp-stereo.mono:hover {
     .lp-row .lp-solo { grid-area: solo; }
     .lp-row .lp-fav { grid-area: fav; }
     .lp-row .lp-record { grid-area: rec; }
+
+    /* The noise remover sits at the end of the mode and signal line */
+    .lp-row .lp-nr-group {
+        grid-area: meta;
+        justify-self: end;
+        z-index: 1;
+    }
+
+    .lp-row .lp-nr-group .lp-nr,
+    .lp-row .lp-nr-more {
+        height: 30px;
+    }
+
+    .lp-row .lp-nr-group .lp-nr {
+        min-width: 38px;
+    }
+
+    .lp-row .lp-nr-more {
+        width: 30px;
+    }
+
+    .lp-nr-engines button {
+        height: 30px;
+        padding: 0 9px;
+    }
+
+    .lp-row .lp-nr-overlay {
+        grid-column: 1 / -1;
+        grid-row: 4;
+        height: auto;
+        padding: 4px 6px;
+    }
 
     .lp-row .lp-listen,
     .lp-row .lp-solo,
