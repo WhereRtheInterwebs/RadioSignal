@@ -125,6 +125,10 @@
             </button>
             @if (Post.IsRunning)
             {
+                <button type="button" class="lp-record-all lp-listen-all @(_listenAll ? "on" : "")" aria-pressed="@(_listenAll ? "true" : "false")"
+                        title="@(_listenAll ? "Stop unmuting new stations, and mute every station" : "Unmute every station, and each new station as it is found. A station you mute afterwards stays muted.")" @onclick="ToggleListenAll">
+                    <i class="bi @(_listenAll ? "bi-volume-up-fill" : "bi-volume-up")"></i> Unmute all
+                </button>
                 <button type="button" class="lp-record-all @(Post.RecordAll ? "on" : "")" aria-pressed="@(Post.RecordAll ? "true" : "false")"
                         title="Record every station to MP3, including stations found later. Recordings go to @Post.AudioLibraryDirectory" @onclick="ToggleRecordAll">
                     <i class="bi bi-record-circle"></i> Record all
@@ -758,6 +762,7 @@
             await SendFavoritesAsync();
             await SendNoiseAsync();
             await SyncLibrarySplitterAsync();
+            await UnmuteNewStationsAsync();
             return;
         }
         var band = Post.Band;
@@ -944,6 +949,7 @@
         _solo = null;
         _beforeSolo = null;
         _listening.Clear();
+        _seenStations.Clear();
         if (_jsReady)
         {
             try { await JS.InvokeVoidAsync("listeningPost.stopAudio"); } catch (JSException) { }
@@ -959,6 +965,44 @@
     }
 
     private void ToggleRecordAll() => Post.RecordAll = !Post.RecordAll;
+
+    // ---- Unmute all ----
+    // Like Record all, but for what this page hears: unmutes every station when switched on, then each station as
+    // it is first found. A station muted afterwards is left muted: only a station not seen before is unmuted.
+
+    private bool _listenAll;
+
+    /// <summary>The stations this page has seen since listening started, so only ones found later count as new.</summary>
+    private readonly HashSet<int> _seenStations = new();
+
+    private async Task ToggleListenAll()
+    {
+        _listenAll = !_listenAll;
+        foreach (var station in Stations)
+            _seenStations.Add(KHz(station));
+        _solo = null;
+        _beforeSolo = null;
+        await SetListening(_listenAll ? Stations.Select(KHz).ToHashSet() : new HashSet<int>());
+    }
+
+    /// <summary>After each render: unmutes the stations found since the last one, while Unmute all is on.</summary>
+    private async Task UnmuteNewStationsAsync()
+    {
+        if (!Post.IsRunning)
+            return;
+        var found = Stations.Select(KHz).Where(_seenStations.Add).ToList();
+        if (!_listenAll || found.Count == 0)
+            return;
+        foreach (int khz in found)
+        {
+            // A solo stays a solo: the new station plays once it ends
+            if (_solo != null)
+                _beforeSolo?.Add(khz);
+            else
+                await SetListen(khz, true);
+        }
+        StateHasChanged();
+    }
 
     private static string Elapsed(double seconds)
     {

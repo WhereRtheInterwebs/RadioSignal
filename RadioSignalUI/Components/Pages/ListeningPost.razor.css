@@ -909,6 +909,20 @@
     color: #ef4444;
 }
 
+.lp-listen-all:hover {
+    border-color: #34d399;
+}
+
+.lp-listen-all.on {
+    border-color: #10b981;
+    background: rgba(16, 185, 129, 0.16);
+    color: #a7f3d0;
+}
+
+.lp-listen-all.on i {
+    color: #10b981;
+}
+
 .lp-record-count {
     min-width: 1.2rem;
     padding: 0 4px;
