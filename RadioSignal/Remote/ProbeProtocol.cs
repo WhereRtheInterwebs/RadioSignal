@@ -70,7 +70,8 @@ namespace RadioSignal.Remote
 
         /// <summary>
         /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
-        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox. Readers ignore what they don't know.
+        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking. Readers ignore what they
+        /// don't know.
         /// </summary>
         ServerHello = 2,
 
@@ -100,6 +101,12 @@ namespace RadioSignal.Remote
         /// string reason. What it recorded is kept and uploaded.
         /// </summary>
         RecordingEnded = 8,
+
+        /// <summary>
+        /// Server → client, while receiving packed (<see cref="ProbeOp.StartPackedRx"/>): one block of the band, the
+        /// wanted channels only. See <see cref="PackedBlockCodec"/> for the layout.
+        /// </summary>
+        PackedBlock = 9,
     }
 
     internal enum ProbeOp : byte
@@ -126,6 +133,16 @@ namespace RadioSignal.Remote
         StopRecording = 12,
         /// <summary>Response message: "bytes;droppedBytes;capBytes" of the recording in progress (empty when none).</summary>
         RecordingStatus = 13,
+        /// <summary>
+        /// Receive the band packed (<see cref="RadioSignal.Dsp.BandPacker"/>): a = FFT size, c = enableAmp (0/1). Sends
+        /// <see cref="ProbeMessageType.PackedBlock"/>s instead of Channel and Spectrum messages.
+        /// </summary>
+        StartPackedRx = 14,
+        /// <summary>
+        /// The channels to pack, replacing the previous list: text = <see cref="PackedBlockCodec.FormatChannels"/>.
+        /// Applies from the next block.
+        /// </summary>
+        SetPackedChannels = 15,
     }
 
     internal enum ProbeStatus : byte

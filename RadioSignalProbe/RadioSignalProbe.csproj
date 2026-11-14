@@ -12,7 +12,11 @@
   -->
 
   <PropertyGroup>
-    <TargetFramework>net10.0-android</TargetFramework>
+    <!--
+      .NET 11: Visual Studio 18.12 ships only the .NET 11 SDK and its Android workload, whose ReadyToRun step can't
+      compile for net10.0-android (crossgen2 10 rejects "targetos:android"). The RadioSignal library stays net10.0.
+    -->
+    <TargetFramework>net11.0-android</TargetFramework>
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
@@ -27,7 +31,7 @@
     <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <!--
-      CoreCLR instead of the default Mono runtime (experimental in .NET 10: warning XA1040). On a Pixel 9 it ran the
+      CoreCLR instead of the default Mono runtime (experimental in .NET 10 with warning XA1040; no warning on .NET 11). On a Pixel 9 it ran the
       DSP 2.5-5x faster than Mono (shifted FIR, all cores: 203 -> 79 ms per second of 20 MSPS; span copies 1.1 ->
       35 GB/s) and cut live 20 MSPS channelizing from 55% to 39% of real time. Build with -p:UseMonoRuntime=true to
       compare against Mono.

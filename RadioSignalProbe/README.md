@@ -40,6 +40,11 @@ Measured on a Pixel 9 at 8 MSPS with M=16: **16 Mbit/s instead of 128 Mbit/s raw
 over TCP on home Wi-Fi, and the same over the WebSocket (12.7%). Every 2 s while streaming, the app logs the
 link rate against the raw rate.
 
+For the desktop's **Listening Post**, the phone packs the whole band instead: it splits it with the same channel
+bank the desktop uses and sends only the stations the desktop has found, plus the band's power spectrum (see
+[Packed band](../RadioSignal/Remote/README.md#packed-band-the-listening-post-over-a-probe)). FM broadcast with
+five stations is about 51 Mbit/s instead of 320 Mbit/s raw.
+
 Not yet over the probe link: frequency sweep, transmit and hopper following. The desktop falls back for
 those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
 Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band.
@@ -178,7 +183,8 @@ This project is not in `RadioSignal.sln`, so desktop builds don't need the Andro
 
 ## Runtime: CoreCLR (Mono available)
 
-The app builds on **CoreCLR**, which is experimental on Android in .NET 10 (the build warns XA1040). Add
+The app targets .NET 11 and builds on **CoreCLR** (experimental on Android in .NET 10, with warning XA1040; the
+build no longer warns on .NET 11). Add
 `-p:UseMonoRuntime=true` to get the default Mono runtime instead. Pixel 9, Release builds:
 
 | | Mono | CoreCLR |
@@ -189,6 +195,30 @@ The app builds on **CoreCLR**, which is experimental on Android in .NET 10 (the 
 | Span copy of samples | 1.1 GB/s | 35 GB/s |
 | Live RX 20 MSPS + channelizing | 55% of real time | 39% of real time |
 
+**Re-measured on .NET 11** (2026-11-13, Pixel 9, Android 17, Release, CoreCLR):
+
+| | .NET 10 | .NET 11 |
+|---|---|---|
+| Shifted FIR, 1 s of 20 MSPS, all cores | 79 ms | 81 ms |
+| Shifted FIR kernel, one core (NEON) | 179 ms | 178 ms |
+| 8-bit → float conversion, 1 s of 20 MSPS | 10 ms | 6.7 ms |
+| Span copy of samples | 35 GB/s | 37 GB/s |
+| RX 10 / 20 MSPS | 99.9%, 0 drops | 99.9%, 0 drops, 0 shortfalls |
+| Live RX 20 MSPS + channelizing | 39% of real time | 37% of real time |
+| Live RX 10 MSPS + channelizing | — | 27% of real time |
+| Live RX 20 MSPS, Listening Post packed band, 5 stations | — | 60% of real time, 50.5 Mbit/s link |
+| Live RX 20 MSPS, Listening Post packed band, 25 stations | — | 70% of real time, 249 Mbit/s link |
+
+The packed band (*RX 20 + packed* buttons) costs mostly its forward FFT. Each station adds only about half a
+percent. *Packed benchmark* splits the cost on 1 s of 20 MSPS with no radio: conversion 10 ms, bank 192 ms with no
+channels, 199 ms with 5, 302 ms with 25, and encoding 6–27 ms. Live it takes about 2.7 times as long. That's the
+same ratio as the channelizer (81 ms benchmarked, 37% live), so it's most likely the cores and clock the phone
+gives a streaming thread, not the work itself.
+
+Spreading the bank over the cores was tried and was slower on the Pixel. Each 4096-point transform takes about
+21 µs, too little to hand to another core. With 25 channels, spreading them over the cores took 390–435 ms against
+about 300 ms on one core. So the bank stays on one core.
+
 ## Build
 
 ```powershell
@@ -196,10 +226,10 @@ The app builds on **CoreCLR**, which is experimental on Android in .NET 10 (the 
 dotnet build RadioSignalProbe -c Release "-p:JavaSdkDirectory=C:\Program Files\Android\openjdk\jdk-21.0.8"
 ```
 
-.NET for Android 36.1 needs JDK 21. Android Studio's bundled `jbr` is JDK 25, which the build rejects
+.NET for Android (the .NET 11 workload, 37.2) needs JDK 21. Android Studio's bundled `jbr` is JDK 25, which the build rejects
 (XA0030), so point `JavaSdkDirectory` at a JDK 21.
 
-The APK is `bin\Release\net10.0-android\com.radiosignal.probe-Signed.apk`, signed with the debug key.
+The APK is `bin\Release\net11.0-android\com.radiosignal.probe-Signed.apk`, signed with the debug key.
 
 ## Install
 
@@ -209,7 +239,7 @@ The HackRF takes the phone's only USB port, so use wireless debugging:
    pairing code**.
 2. `adb pair <ip>:<pairing-port> <code>`, then `adb connect <ip>:<port>`. The connect port is the one shown on
    the Wireless debugging screen itself, not the pairing port.
-3. `adb install -r bin\Release\net10.0-android\com.radiosignal.probe-Signed.apk`
+3. `adb install -r bin\Release\net11.0-android\com.radiosignal.probe-Signed.apk`
 
 Or copy the APK to the phone and open it (allow installs from that app).
 

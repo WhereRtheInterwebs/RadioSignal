@@ -168,6 +168,44 @@ channel now travels as 16-bit (128 counts per 8-bit step) and is processed as fl
 `RemoteProbeTests.ChannelKeepsItsNoiseFloor_SameAsProcessingTheRawBandLocally` guards this: it fails on 8-bit
 (−11 vs +13.5 dB) and passes on 16-bit (within 1.5 dB).
 
+## Packed band: the Listening Post over a probe
+
+The Listening Post listens to a whole band, which the link can't carry (20 MSPS is 320 Mbit/s raw). So the
+phone *packs* the band: it drops the noise between the stations and sends only the stations, side by side. The
+desktop puts each one back at its own frequency and demodulates it as if it had the whole band.
+
+How it works:
+1. **Start:** `StartPackedRx` (op 14, `a` = FFT size, 4096) instead of `StartRx`. The phone runs a
+   `BandPacker`: the same `FftChannelBank` the Listening Post uses locally, with the same power spectrum
+   (`BandPowerAccumulator`).
+2. **Search:** about every 100 ms the phone sends the band's power spectrum at full resolution (4096 bins,
+   0.01 dB steps, ≈8 KB). The desktop's `StationDetector` searches it exactly as it searches a local band.
+3. **Ask:** each station the desktop finds (and each voice channel it's listening for) is added to the list it
+   sends with `SetPackedChannels` (op 15). Each entry is an id (the raster index), offset, bandwidth and FFT
+   bins, so both ends agree on the channel's rate.
+4. **Send:** every ~50 ms block, a `PackedBlock` (type 9) carries the samples of each channel asked for. They
+   are scaled to their own peak in each block, so weak and strong stations both keep their noise floor and
+   neither clips.
+5. **Demodulate:** `ListeningPostEngine.RunPacked` feeds each station its samples. Stereo, RDS, recording, the
+   noise remover and tuning calibration all work as on a local radio.
+
+The link then carries what's on the air, not the band:
+
+| Band | Per station | Example |
+|---|---|---|
+| FM broadcast, 20 MSPS | 64 bins, 312.5 kSPS, ≈10 Mbit/s | 5 stations: 51 Mbit/s measured, against 320 Mbit/s raw |
+| Voice bands | ≈1 Mbit/s per channel | 20 channels: ≈20 Mbit/s, against 128 Mbit/s raw at 8 MSPS |
+
+The page shows the link rate while the band is packed. `PackedBandTests` checks that the packed engine finds the
+same stations as the local one, with the same audio and spectrum, and that over a loopback probe only the
+stations cross the network.
+
+Not yet:
+- **Silent voice channels are still sent.** Once found, a channel streams even while nobody talks. A squelch on
+  the phone would cut that.
+- **Every station found is sent.** In a city full of FM stations that can exceed Wi-Fi. Sending only the
+  stations listened to or recorded would cut it.
+
 ## Outbox: full-rate recordings
 
 The link carries only the channel, so the two recording modes split:
@@ -227,12 +265,15 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 6 `Spectrum` | phone → desktop | f64 centreMHz, f64 rateMHz, u16 bins, bins × (f32 powerDb, f32 peakDb) |
 | 7 `RxEnded` | phone → desktop | reason (the phone's radio stopped, e.g. unplugged) |
 | 8 `RecordingEnded` | phone → desktop | reason (the outbox recording stopped on the phone's side, e.g. its cap) |
+| 9 `PackedBlock` | phone → desktop | i64 dropped, f32 ringFill, f64 centreMHz, f64 rateMHz, u32 inputSamples, u16 fftSize, u16 powerBlocks, [fftSize × u16 power], u16 channels, per channel: u16 id, u32 count, f32 scale, count × (i16, i16) |
 
-`ServerHello` from newer phones adds `u8 supportsOutbox`, and a `Request` may end with `string text`. Older
-readers ignore both.
+`ServerHello` from newer phones adds `u8 supportsOutbox` and `u8 supportsPacking`, and a `Request` may end with
+`string text`. Older readers ignore them. A desktop that doesn't see `supportsPacking` doesn't offer the Listening
+Post on that probe.
 
 Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, channel; start RX; stop RX;
-start recording (text: name), stop recording (`c` = 1 discards), recording status.
+start recording (text: name), stop recording (`c` = 1 discards), recording status; start packed RX (`a` = FFT
+size); set packed channels (text: `id:offsetHz:bandwidthHz:bins` joined by `;`).
 Desktop setters wait for the response, so errors keep their meaning: `OutOfRange` becomes
 `ArgumentOutOfRangeException` (the pipeline ignores it), and anything else, including a lost link, becomes
 `IOException` (the pipeline disconnects the radio). Sample formats: `Cs16` (what the probe sends) and `Cs8`

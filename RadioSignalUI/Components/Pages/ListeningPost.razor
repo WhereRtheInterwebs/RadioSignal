@@ -45,6 +45,11 @@
                 <span>@Stations.Count station@(Stations.Count == 1 ? "" : "s")</span>
                 <span class="lp-sep">·</span>
                 <span class="@(Post.Load > 0.85 ? "lp-warn" : "")" title="Processing time as a share of real time. Above 100% samples are lost.">load @((Post.Load * 100).ToString("F0"))%</span>
+                @if (Post.IsPacked)
+                {
+                    <span class="lp-sep">·</span>
+                    <span title="What the probe link carries: the band's spectrum and only the stations found, packed on the phone. The whole band, raw, would take @((Post.Band.Options.SampleRateMHz * 16).ToString("F0")) Mbit/s.">link @Post.LinkMbps.ToString("F1") Mbit/s</span>
+                }
                 @if (Post.DroppedTransfers > 0)
                 {
                     <span class="lp-sep">·</span>
@@ -134,8 +139,8 @@
             }
             else
             {
-                <button type="button" class="btn btn-sm btn-info py-0 px-2" style="height: 26px;" disabled="@(!radio.IsHardwareConnected || radio.IsProbeConnected || _starting)"
-                        title="@(radio.IsProbeConnected ? "A remote probe sends one channel, not the whole band" : radio.IsHardwareConnected ? $"Tune the radio to the {Post.Band.Name} band and listen to all of it" : "No radio connected")"
+                <button type="button" class="btn btn-sm btn-info py-0 px-2" style="height: 26px;" disabled="@(!CanListenOnRadio || _starting)"
+                        title="@(!radio.IsHardwareConnected ? "No radio connected" : radio.IsProbeConnected ? radio.CanPackBand ? $"Tune the probe's radio to the {Post.Band.Name} band. The phone packs the band: only the stations found cross the network." : "This probe app can't pack a band: update it on the phone" : $"Tune the radio to the {Post.Band.Name} band and listen to all of it")"
                         @onclick="() => Start(simulate: false)">
                     <i class="bi bi-broadcast"></i> Listen on @(radio.RadioName ?? "radio")
                 </button>
@@ -354,6 +359,9 @@
     }
 
     private bool _libraryOpen;
+
+    /// <summary>A local radio streams the whole band; a remote probe packs it on the phone (a probe app new enough).</summary>
+    private bool CanListenOnRadio => radio.IsHardwareConnected && (!radio.IsProbeConnected || radio.CanPackBand);
 
     // ---- Stereo or mono ----
 
@@ -784,7 +792,7 @@
 
         // A radio that can stream the whole band is already connected: start listening without being asked.
         // Otherwise the Start buttons (radio or simulated air) are offered as before.
-        if (!Post.IsRunning && !_starting && radio.IsHardwareConnected && !radio.IsProbeConnected)
+        if (!Post.IsRunning && !_starting && CanListenOnRadio)
         {
             _starting = true;
             StateHasChanged();

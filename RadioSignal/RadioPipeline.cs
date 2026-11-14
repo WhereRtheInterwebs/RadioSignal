@@ -920,6 +920,73 @@ namespace RadioSignal
             }
         }
 
+        /// <summary>True when the radio can pack a whole band (a remote probe new enough): see <see cref="OpenPackedRxAsync"/>.</summary>
+        public bool CanPackBand => device is IPackingRadio { SupportsPacking: true };
+
+        /// <summary>
+        /// Takes the radio for a consumer of a packed band (Listening Post on a remote probe): tunes it as
+        /// <see cref="OpenRawRxAsync"/> does and starts receiving packed, split by an FFT of <paramref name="fftSize"/>
+        /// bins. Returns null when the radio cannot pack (<see cref="CanPackBand"/>). Dispose the lease to stop.
+        /// </summary>
+        public async Task<PackedRxLease?> OpenPackedRxAsync(double centerFrequencyMHz, double sampleRateMHz, double filterBandwidthMHz,
+            int fftSize, bool enableAmp = false, CancellationToken cancellationToken = default)
+        {
+            await TxRxLock.WaitAsync(cancellationToken);
+            PackedRxLease? lease = null;
+            try
+            {
+                var hw = device;
+                if (hw is not IPackingRadio { SupportsPacking: true } packing)
+                    return null;
+                try
+                {
+                    await WaitFinishStreaming();
+                    hw.SampleFrequencyMHz = sampleRateMHz;
+                    hw.FilterBandwidthMHz = filterBandwidthMHz; // after the sample rate, which may reset it
+                    hw.CarrierFrequencyMHz = centerFrequencyMHz;
+                    hw.LNAGainDb = _LNAGainDb;
+                    hw.VGAGainDb = _VGAGainDb;
+                    var stream = packing.StartPackedRx(fftSize, enableAmp);
+                    _AMPEnable = enableAmp;
+                    lease = new PackedRxLease(this, stream);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Packed RX setup failed: {ex.Message}");
+                    DisconnectHardware($"Streaming setup failed: {ex.Message}");
+                }
+                return lease;
+            }
+            finally
+            {
+                if (lease == null)
+                    EndRawRx();
+            }
+        }
+
+        /// <summary>The radio, held for one packed-band consumer (see <see cref="OpenPackedRxAsync"/>).</summary>
+        public sealed class PackedRxLease : IDisposable
+        {
+            private readonly RadioPipeline _owner;
+            private int _disposed;
+
+            internal PackedRxLease(RadioPipeline owner, IPackedRxStream stream)
+            {
+                _owner = owner;
+                Stream = stream;
+            }
+
+            public IPackedRxStream Stream { get; }
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                    return;
+                try { Stream.Dispose(); } catch { }
+                _owner.EndRawRx();
+            }
+        }
+
         /// <summary>Amplifier off, the radio back on this pipeline's tuning, and the radio released.</summary>
         private void EndRawRx()
         {

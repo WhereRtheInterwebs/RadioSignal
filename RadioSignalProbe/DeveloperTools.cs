@@ -87,6 +87,124 @@ public partial class MainActivity
     }
 
     /// <summary>
+    /// The Listening Post's packed band on live RX: streams 10 s at <paramref name="rateMHz"/> and packs every ~50 ms
+    /// block as the probe does (<see cref="BandPacker"/>, 4096-point bank, power spectrum every 100 ms, encoded for
+    /// the wire), with <paramref name="channels"/> FM-broadcast-sized channels (200 kHz) spread across the band.
+    /// Reports the share of real time it took and what the link would carry.
+    /// </summary>
+    private void PackedRxTest(double rateMHz, int channels)
+    {
+        var device = _hackrf ?? throw new InvalidOperationException("Connect the HackRF first.");
+        const double seconds = 10.0;
+        const int transferBytes = 256 * 1024;
+        const int fftSize = 4096;
+        double rateHz = rateMHz * 1e6;
+        int readBytes = Math.Max(1, (int)Math.Round(rateHz * 2 * 0.05 / transferBytes)) * transferBytes;
+        Log($"RX {rateMHz} MSPS at 98 MHz for {seconds:0} s, packed band: {channels} channels of 200 kHz, {readBytes / 1024} KB reads...");
+
+        device.SampleFrequencyMHz = rateMHz;
+        device.FilterBandwidthMHz = rateMHz * 0.75;
+        device.CarrierFrequencyMHz = 98.0;
+        device.LNAGainDb = 16;
+        device.VGAGainDb = 20;
+
+        var packer = new BandPacker(rateHz, fftSize);
+        int bins = FftChannelBank.DefaultBins(rateHz, fftSize, 2, 200e3);
+        double span = rateHz - 400e3;
+        packer.SetChannels(Enumerable.Range(0, channels)
+            .Select(i => new PackedChannelRequest(i, -span / 2 + span * (i + 0.5) / channels, 200e3, bins)).ToList());
+
+        var buffer = new byte[readBytes];
+        var iq = new ComplexF[buffer.Length / 2];
+        byte[] body = Array.Empty<byte>();
+        long bytes = 0, wireBytes = 0, samplesSincePower = 0;
+        long dspTicks = 0;
+        var sw = Stopwatch.StartNew();
+        double nextReport = 1.0;
+        using (var rx = device.StartRx(enableAmp: false))
+        {
+            while (sw.Elapsed.TotalSeconds < seconds)
+            {
+                rx.Read(buffer);
+                bytes += buffer.Length;
+                long t0 = Stopwatch.GetTimestamp();
+                int n = ComplexF.ConvertFromHackRfBytes(buffer, iq, removeDc: true);
+                packer.Process(iq.AsSpan(0, n));
+                samplesSincePower += n;
+                bool withPower = packer.Power.Count > 0 && samplesSincePower >= 0.1 * rateHz;
+                int length = RadioSignal.Remote.PackedBlockCodec.Encode(packer, withPower, rx.DroppedTransfers, (float)rx.RingFill, 98.0, n, ref body);
+                if (withPower)
+                {
+                    packer.Power.Clear();
+                    samplesSincePower = 0;
+                }
+                dspTicks += Stopwatch.GetTimestamp() - t0;
+                wireBytes += length + 5;
+                double t = sw.Elapsed.TotalSeconds;
+                if (t >= nextReport)
+                {
+                    Log($"  {t,4:0.0} s  {bytes / t / 1e6,6:0.0} MB/s  ring {rx.RingFill * 100,3:0}%  dropped {rx.DroppedTransfers}");
+                    nextReport += 1.0;
+                }
+            }
+            double elapsed = sw.Elapsed.TotalSeconds;
+            double dspSeconds = (double)dspTicks / Stopwatch.Frequency;
+            double mbps = bytes / elapsed / 1e6;
+            Log($"Result: {mbps:0.00} MB/s of {rateMHz * 2:0.00} expected ({mbps / (rateMHz * 2) * 100:0.0}%), host drops {rx.DroppedTransfers}");
+            Log($"  packer: {dspSeconds * 1000:0} ms for {elapsed:0.0} s of air time = {dspSeconds / elapsed * 100:0.0}% of real time");
+            Log($"  link: {wireBytes * 8 / elapsed / 1e6:0.0} Mbit/s (raw band {rateMHz * 16:0} Mbit/s)");
+        }
+        Log("");
+    }
+
+    /// <summary>
+    /// Where the packed band's time goes, on 1 s of 20 MSPS noise in 50 ms blocks (as the probe reads): byte
+    /// conversion, the bank with no channels (forward FFTs and the power spectrum), with 5 and 25 channels, and the
+    /// wire encoding. Best of 3. Needs no HackRF.
+    /// </summary>
+    private void PackedBenchmark()
+    {
+        const double rateHz = 20e6;
+        const int fftSize = 4096, blockSamples = 1_048_576;
+        int blocks = (int)(rateHz / blockSamples);
+        var raw = new byte[blockSamples * 2];
+        new Random(1).NextBytes(raw);
+        var iq = new ComplexF[blockSamples];
+        Log($"Packed band benchmark: {blocks} blocks of {blockSamples / 1024}K samples (~1 s of 20 MSPS), best of 3");
+
+        double Time(Action<int> perBlock)
+        {
+            double best = double.MaxValue;
+            for (int round = 0; round < 3; round++)
+            {
+                var sw = Stopwatch.StartNew();
+                for (int b = 0; b < blocks; b++)
+                    perBlock(b);
+                best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+            }
+            return best;
+        }
+
+        Log($"  convert (DC removed): {Time(_ => ComplexF.ConvertFromHackRfBytes(raw, iq, removeDc: true)):0} ms");
+        foreach (int channels in new[] { 0, 5, 25 })
+        {
+            var packer = new BandPacker(rateHz, fftSize);
+            int bins = FftChannelBank.DefaultBins(rateHz, fftSize, 2, 200e3);
+            double span = rateHz - 400e3;
+            packer.SetChannels(Enumerable.Range(0, channels)
+                .Select(i => new PackedChannelRequest(i, -span / 2 + span * (i + 0.5) / channels, 200e3, bins)).ToList());
+            double ms = Time(_ => packer.Process(iq));
+            byte[] body = Array.Empty<byte>();
+            double encode = channels > 0
+                ? Time(_ => RadioSignal.Remote.PackedBlockCodec.Encode(packer, true, 0, 0, 98.0, blockSamples, ref body))
+                : 0;
+            Log($"  {channels,2} channels: bank {ms,5:0} ms{(channels > 0 ? $", encode {encode:0} ms" : "")}");
+        }
+        Log("  (each figure is the time for 1 s of signal; under 1000 ms keeps up)");
+        Log("");
+    }
+
+    /// <summary>
     /// The same CPU benchmark as on the desktop (1 s of 20 MSPS: byte conversion, real-tap FIR, shifted FIR, 511
     /// taps, M=16, all cores), plus a single-core comparison of the scalar and Vector128 complex-tap kernels.
     /// Needs no HackRF.

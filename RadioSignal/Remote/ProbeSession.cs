@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
@@ -24,11 +25,15 @@ namespace RadioSignal.Remote
         private const int TransferBytes = 256 * 1024;
         private const int SpectrumIntervalMs = 100;
         private const int SpectrumFftSize = 512;
+        /// <summary>Packed band: air time between power spectra (the desktop searches the band about 4 times a second).</summary>
+        private const double PackedPowerSeconds = 0.1;
 
         private readonly IRadioDevice _radio;
         private readonly Action<string> _log;
         private readonly object _rxGate = new();
         private volatile ChannelRequest _channel = new(0, 200_000, 16);
+        /// <summary>The channels the desktop wants packed (<see cref="ProbeOp.SetPackedChannels"/>). Swapped whole.</summary>
+        private volatile IReadOnlyList<PackedChannelRequest> _packedChannels = Array.Empty<PackedChannelRequest>();
         private double _carrierMHz;
         private IRadioRxStream? _rx;
         private Thread? _pump;
@@ -113,6 +118,7 @@ namespace RadioSignal.Remote
                 w.Write((byte)0); // sweep: not over the probe link yet
                 w.Write((byte)0); // transmit: not over the probe link yet
                 w.Write((byte)(_outbox != null ? 1 : 0)); // full-rate recording into the outbox
+                w.Write((byte)1); // packed band (StartPackedRx)
             });
             if (version != ProbeProtocol.Version)
             {
@@ -195,7 +201,19 @@ namespace RadioSignal.Remote
                     _channel = new ChannelRequest(a, b, c);
                     break;
                 case ProbeOp.StartRx:
-                    StartRx(c != 0);
+                    StartRx(c != 0, packedFftSize: 0);
+                    break;
+                case ProbeOp.StartPackedRx:
+                {
+                    int fftSize = (int)a;
+                    if (fftSize < 256 || fftSize > 65536 || (fftSize & (fftSize - 1)) != 0)
+                        throw new ArgumentOutOfRangeException(nameof(a), "The FFT size must be a power of two from 256 to 65536.");
+                    _packedChannels = Array.Empty<PackedChannelRequest>();
+                    StartRx(c != 0, fftSize);
+                    break;
+                }
+                case ProbeOp.SetPackedChannels:
+                    _packedChannels = PackedBlockCodec.ParseChannels(text);
                     break;
                 case ProbeOp.StopRx:
                     StopRx();
@@ -233,7 +251,7 @@ namespace RadioSignal.Remote
             try { Connection.Send(ProbeMessageType.RecordingEnded, w => ProbeProtocol.WriteString(w, reason)); } catch { }
         }
 
-        private void StartRx(bool enableAmp)
+        private void StartRx(bool enableAmp, int packedFftSize)
         {
             lock (_rxGate)
             {
@@ -241,7 +259,8 @@ namespace RadioSignal.Remote
                 var rx = _radio.StartRx(enableAmp);
                 _rx = rx;
                 _pumpStop = false;
-                _pump = new Thread(() => Pump(rx)) { IsBackground = true, Name = "Probe RX pump", Priority = ThreadPriority.AboveNormal };
+                ThreadStart run = packedFftSize > 0 ? () => PumpPacked(rx, packedFftSize) : () => Pump(rx);
+                _pump = new Thread(run) { IsBackground = true, Name = "Probe RX pump", Priority = ThreadPriority.AboveNormal };
                 _pump.Start();
             }
         }
@@ -285,31 +304,8 @@ namespace RadioSignal.Remote
             {
                 while (!_pumpStop)
                 {
-                    double rateMHz = _radio.SampleFrequencyMHz;
-                    int blockBytes = Math.Max(1, (int)Math.Round(rateMHz * 1e6 * 2 * BlockSeconds / TransferBytes)) * TransferBytes;
-                    if (raw.Length != blockBytes)
-                    {
-                        raw = new byte[blockBytes];
-                        iq = new ComplexF[blockBytes / 2];
-                    }
-
-                    try
-                    {
-                        rx.Read(raw);
-                    }
-                    catch (Exception ex) when (!_pumpStop && !_closed)
-                    {
-                        RadioStreamFailed(rx, ex);
+                    if (!ReadBlock(rx, ref raw, ref iq, out int n, out double rateMHz))
                         return;
-                    }
-                    if (_pumpStop)
-                        break;
-                    Interlocked.Add(ref _radioBytesRead, raw.Length);
-                    // Full rate into the outbox, before anything else touches the block
-                    if (_recording && _outbox != null && !_outbox.Write(raw))
-                        EndRecording("the phone's outbox reached its storage cap");
-                    // The HackRF's DC spike is removed here: the channel at the offset must not carry it
-                    int n = ComplexF.ConvertFromHackRfBytes(raw, iq, removeDc: true);
 
                     var request = _channel;
                     if (channelizer == null || request != channelizerFor || Math.Abs(rateMHz - channelizerRateMHz) > 1e-9)
@@ -381,6 +377,105 @@ namespace RadioSignal.Remote
             catch (Exception ex)
             {
                 // A DSP or configuration failure: report it like a radio failure rather than die silently
+                RadioStreamFailed(rx, ex);
+            }
+        }
+
+        /// <summary>
+        /// Reads the next ~50 ms of the band, writes it to the outbox when recording, and converts it (DC removed).
+        /// False when the pump is to stop: stopped on purpose, or the radio failed (reported).
+        /// </summary>
+        private bool ReadBlock(IRadioRxStream rx, ref byte[] raw, ref ComplexF[] iq, out int n, out double rateMHz)
+        {
+            n = 0;
+            rateMHz = _radio.SampleFrequencyMHz;
+            int blockBytes = Math.Max(1, (int)Math.Round(rateMHz * 1e6 * 2 * BlockSeconds / TransferBytes)) * TransferBytes;
+            if (raw.Length != blockBytes)
+            {
+                raw = new byte[blockBytes];
+                iq = new ComplexF[blockBytes / 2];
+            }
+
+            try
+            {
+                rx.Read(raw);
+            }
+            catch (Exception ex) when (!_pumpStop && !_closed)
+            {
+                RadioStreamFailed(rx, ex);
+                return false;
+            }
+            if (_pumpStop)
+                return false;
+            Interlocked.Add(ref _radioBytesRead, raw.Length);
+            // Full rate into the outbox, before anything else touches the block
+            if (_recording && _outbox != null && !_outbox.Write(raw))
+                EndRecording("the phone's outbox reached its storage cap");
+            // The HackRF's DC spike is removed here: the channel at the offset must not carry it
+            n = ComplexF.ConvertFromHackRfBytes(raw, iq, removeDc: true);
+            return true;
+        }
+
+        /// <summary>
+        /// The packed band: reads ~50 ms blocks, splits each with a <see cref="BandPacker"/> and sends one
+        /// <see cref="ProbeMessageType.PackedBlock"/> with the channels the desktop wants, and the band's power
+        /// spectrum every ~100 ms. The desktop does all the demodulating.
+        /// </summary>
+        private void PumpPacked(IRadioRxStream rx, int fftSize)
+        {
+            BandPacker? packer = null;
+            IReadOnlyList<PackedChannelRequest>? applied = null;
+            byte[] raw = Array.Empty<byte>();
+            var iq = Array.Empty<ComplexF>();
+            byte[] body = Array.Empty<byte>();
+            long samplesSincePower = 0;
+
+            try
+            {
+                while (!_pumpStop)
+                {
+                    if (!ReadBlock(rx, ref raw, ref iq, out int n, out double rateMHz))
+                        return;
+
+                    double rateHz = rateMHz * 1e6;
+                    if (packer == null || Math.Abs(packer.InputSampleRateHz - rateHz) > 1e-3)
+                    {
+                        packer = new BandPacker(rateHz, fftSize);
+                        applied = null;
+                        samplesSincePower = 0;
+                    }
+                    var wanted = _packedChannels;
+                    if (!ReferenceEquals(wanted, applied))
+                    {
+                        int refused = packer.SetChannels(wanted);
+                        if (refused > 0)
+                            _log($"Packed band: {refused} channel(s) left out (off the band's edge or malformed)");
+                        applied = wanted;
+                    }
+
+                    packer.Process(iq.AsSpan(0, n));
+                    samplesSincePower += n;
+                    bool withPower = packer.Power.Count > 0 && samplesSincePower >= PackedPowerSeconds * rateHz;
+                    int length = PackedBlockCodec.Encode(packer, withPower, rx.DroppedTransfers, (float)rx.RingFill,
+                        Volatile.Read(ref _carrierMHz), n, ref body);
+                    if (withPower)
+                    {
+                        packer.Power.Clear();
+                        samplesSincePower = 0;
+                    }
+                    Connection.Send(ProbeMessageType.PackedBlock, null, body.AsSpan(0, length));
+                }
+            }
+            catch (Exception) when (_pumpStop || _closed)
+            {
+                // Stopped on purpose, or the session is closing
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            {
+                // Sending failed: the connection is gone, and the session's reader sees that too and closes
+            }
+            catch (Exception ex)
+            {
                 RadioStreamFailed(rx, ex);
             }
         }
