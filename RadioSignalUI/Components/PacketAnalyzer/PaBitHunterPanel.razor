@@ -175,7 +175,8 @@
                                 @ondragover="() => HandleDragOver(rowIndex)"
                                 @ondragover:preventDefault="true"
                                 @ondrop="() => HandleDrop(rowIndex)"
-                                @ondragend="HandleDragEnd">
+                                @ondragend="HandleDragEnd"
+                                @ondblclick="() => HandleSignalClickAsync(pkt)">
                                 <td class="pa-bh-sticky-col pa-bh-sig-td"
                                     @onclick="() => HandleSignalClickAsync(pkt)"
                                     @oncontextmenu="e => OpenContextMenu(e, pkt)"
@@ -187,6 +188,7 @@
                                         <button type="button"
                                                 class="pa-bh-row-remove ms-auto flex-shrink-0"
                                                 @onclick:stopPropagation="true"
+                                                @ondblclick:stopPropagation="true"
                                                 @onclick="() => HandleRemoveAt(rowIndex)"
                                                 title="Remove this signal from Bit Hunter">
                                             ✕
@@ -224,7 +226,7 @@
                                         @onclick="() => HandleBitCellClicked(bitIndexCopy)"
                                         @oncontextmenu="e => OpenFieldPopover(e, rowIndex, bitIndexCopy)"
                                         @oncontextmenu:preventDefault="true"
-                                        title="Row #@(rowIndex + 1) Bit #@b = '@bitChar' @(flippedFromPrev ? "(Flipped vs previous row!)" : "") · Right-click: decode field">
+                                        title="Row #@(rowIndex + 1) Bit #@b = '@bitChar' @(flippedFromPrev ? "(Flipped vs previous row!)" : "") · Double-click: load row into Protocol Dissection · Right-click: decode field">
                                         @bitChar
                                     </td>
                                 }
