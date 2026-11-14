@@ -104,7 +104,7 @@
                     <tbody>
                         @foreach (var row in rows)
                         {
-                            <tr class="@(IsSelected(row) ? "selected" : "")" @onclick="() => Select(row)"
+                            <tr class="@(IsSelected(row) ? "selected" : "")" @onclick="e => OnRowClick(row, e)"
                                 @oncontextmenu="e => OpenContextMenu(row, e)" @oncontextmenu:preventDefault="true">
                                 <td class="cv-col-type"><span class="cv-badge @TypeBadgeClass(row)">@row.Extension</span></td>
                                 <td class="cv-col-mod">
@@ -167,7 +167,48 @@
 
         <!-- Details panel -->
         <aside class="cv-details">
-            @if (_selected == null || _details == null)
+            @{
+                var multi = SelectedRows();
+            }
+            @if (multi.Count > 1)
+            {
+                var foot = SelectionFootprint(multi);
+                <div class="cv-detail-head">
+                    <span class="cv-badge cv-badge-multi"><i class="bi bi-check2-all"></i></span>
+                    <h5>@multi.Count items selected</h5>
+                </div>
+
+                <div class="cv-action-group">
+                    <div class="cv-action-label">Manage selection</div>
+                    <div class="cv-action-grid cv-grid-2">
+                        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="BeginDelete" title="Delete the selected items, their sidecars and their backups"><i class="bi bi-trash"></i> Delete @multi.Count items</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ClearSelection" title="Deselect everything"><i class="bi bi-x-lg"></i> Clear selection</button>
+                    </div>
+                </div>
+
+                <div class="cv-section">
+                    <div class="cv-section-title">Selection</div>
+                    <dl class="cv-kv">
+                        <dt>Items</dt><dd>@TypeBreakdown(multi)</dd>
+                        <dt>Files</dt><dd>@CaptureManager.FormatFileSize(multi.Sum(r => r.SizeBytes))</dd>
+                        <dt>On disk</dt><dd>@CaptureManager.FormatFileSize(foot.Bytes) <span class="cv-muted">in @foot.Files file@(foot.Files == 1 ? "" : "s"), with sidecars and backups</span></dd>
+                    </dl>
+                </div>
+
+                <div class="cv-section">
+                    <div class="cv-section-title">Selected <span class="cv-count">@multi.Count</span></div>
+                    @foreach (var row in multi)
+                    {
+                        <button type="button" class="cv-multi-row" @onclick="() => Select(row)" title="Select only @row.FileName">
+                            <span class="cv-badge @TypeBadgeClass(row)">@row.Extension</span>
+                            <span class="cv-multi-name">@row.FileName</span>
+                            <span class="cv-muted">@CaptureManager.FormatFileSize(row.SizeBytes)</span>
+                        </button>
+                    }
+                    <div class="cv-muted" style="margin-top: 0.5rem;">Ctrl+click adds or removes an item, Shift+click selects a range, Ctrl+A selects everything listed.</div>
+                </div>
+            }
+            else if (_selected == null || _details == null)
             {
                 <div class="cv-empty">
                     <i class="bi bi-hand-index"></i>
@@ -421,24 +462,48 @@
 {
     var c = _confirm;
     <div class="cv-modal-backdrop" @onclick="() => _confirm = null">
-        <div class="cv-modal" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="cv-confirm-title">
+        <div class="cv-modal cv-confirm-modal @(c.Groups.Count > 0 ? "cv-confirm-files" : "")" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="cv-confirm-title">
             <h6 id="cv-confirm-title">@c.Title</h6>
             <p class="cv-modal-body">@c.Message</p>
-            @if (c.Files.Count > 0)
+            @if (c.Groups.Count > 0)
             {
-                <div class="cv-modal-subtitle">@c.FilesHeading</div>
-                <ul class="cv-file-list">
-                    @foreach (var f in c.Files)
+                int fileCount = c.Groups.Sum(g => g.Files.Count);
+                <div class="cv-delete-groups">
+                    @foreach (var g in c.Groups)
                     {
-                        <li class="cv-mono">@RelativeToCaptureDir(f)</li>
+                        <div class="cv-delete-group">
+                            <div class="cv-delete-group-head">
+                                @if (g.BadgeClass != null)
+                                {
+                                    <span class="cv-badge @g.BadgeClass">@g.Badge</span>
+                                }
+                                <span class="cv-delete-group-name" title="@g.Title">@g.Title</span>
+                                <span class="cv-muted">@g.Files.Count file@(g.Files.Count == 1 ? "" : "s") · @CaptureManager.FormatFileSize(g.TotalBytes)</span>
+                            </div>
+                            <ul class="cv-delete-files">
+                                @foreach (var f in g.Files)
+                                {
+                                    <li>
+                                        <i class="bi @RoleIcon(f.Role)"></i>
+                                        <span class="cv-mono" title="@f.Path">@RelativeToCaptureDir(f.Path)</span>
+                                        <span class="cv-muted">@f.Role · @CaptureManager.FormatFileSize(f.SizeBytes)</span>
+                                    </li>
+                                }
+                            </ul>
+                            @if (g.Remotes.Count > 0)
+                            {
+                                <div class="cv-modal-note cv-modal-warn">
+                                    <i class="bi bi-exclamation-triangle"></i>
+                                    Used by @string.Join(", ", g.Remotes.Select(r => r.RemoteName)). Those buttons will show a missing capture.
+                                </div>
+                            }
+                        </div>
                     }
-                </ul>
-            }
-            @if (c.Remotes.Count > 0)
-            {
-                <div class="cv-modal-note cv-modal-warn">
-                    <i class="bi bi-exclamation-triangle"></i>
-                    Used by @string.Join(", ", c.Remotes.Select(r => r.RemoteName)). Those buttons will show a missing capture.
+                </div>
+                <div class="cv-reclaim">
+                    <i class="bi bi-hdd"></i>
+                    <span>Frees <strong>@CaptureManager.FormatFileSize(c.Groups.Sum(g => g.TotalBytes))</strong></span>
+                    <span class="cv-muted">@fileCount file@(fileCount == 1 ? "" : "s")@(c.Groups.Count > 1 ? $" from {c.Groups.Count} items" : "")</span>
                 </div>
             }
             <div class="cv-modal-footer">
@@ -449,7 +514,20 @@
     </div>
 }
 
-@if (_menuOpen && _selected != null)
+@if (_menuOpen && SelectedRows() is { Count: > 1 } ctxRows)
+{
+    <div class="cv-ctx-backdrop" @onclick="CloseContextMenu" @oncontextmenu="CloseContextMenu" @oncontextmenu:preventDefault="true" @onwheel="CloseContextMenu"></div>
+    <div class="cv-ctx-menu" role="menu" style="left: @(_menuX.ToString(CultureInfo.InvariantCulture))px; top: @(_menuY.ToString(CultureInfo.InvariantCulture))px;" @oncontextmenu:preventDefault="true">
+        <div class="cv-ctx-label">@ctxRows.Count items selected</div>
+        <button type="button" class="cv-ctx-item cv-ctx-danger" role="menuitem" @onclick="ContextDelete" title="Delete the selected items, their sidecars and their backups">
+            <i class="bi bi-trash"></i><span>Delete @ctxRows.Count items</span><kbd>Del</kbd>
+        </button>
+        <button type="button" class="cv-ctx-item" role="menuitem" @onclick="() => { _menuOpen = false; ClearSelection(); }">
+            <i class="bi bi-x-lg"></i><span>Clear selection</span>
+        </button>
+    </div>
+}
+else if (_menuOpen && _selected != null)
 {
     var ctxRow = _selected;
     <div class="cv-ctx-backdrop" @onclick="CloseContextMenu" @oncontextmenu="CloseContextMenu" @oncontextmenu:preventDefault="true" @onwheel="CloseContextMenu"></div>
@@ -541,16 +619,32 @@
     {
         public string Title { get; init; } = string.Empty;
         public string Message { get; init; } = string.Empty;
-        public string FilesHeading { get; init; } = string.Empty;
-        public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
-        public List<CaptureRemoteReference> Remotes { get; init; } = new();
+        /// <summary>The files that go, one section per capture or recording (or backup); empty for a restore.</summary>
+        public IReadOnlyList<DeleteGroup> Groups { get; init; } = Array.Empty<DeleteGroup>();
         public string ConfirmLabel { get; init; } = "Confirm";
         public bool Danger { get; init; }
         public Func<Task> Action { get; init; } = () => Task.CompletedTask;
     }
 
+    private sealed record DeleteFile(string Path, string Role, long SizeBytes);
+
+    private sealed class DeleteGroup
+    {
+        public string Title { get; init; } = string.Empty;
+        public string? Badge { get; init; }
+        public string? BadgeClass { get; init; }
+        public IReadOnlyList<DeleteFile> Files { get; init; } = Array.Empty<DeleteFile>();
+        public List<CaptureRemoteReference> Remotes { get; init; } = new();
+        public long TotalBytes => Files.Sum(f => f.SizeBytes);
+    }
+
     private List<CaptureRow> _all = new();
+    /// <summary>The focused row: the one the details pane shows, and the one arrow keys move from.</summary>
     private CaptureRow? _selected;
+    /// <summary>Paths of every selected row (Ctrl+click, Shift+click); always holds the focused row's path.</summary>
+    private readonly HashSet<string> _multi = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Where a Shift+click range starts: the last row clicked without Shift.</summary>
+    private string? _anchorPath;
     private CaptureDetails? _details;
     private bool _showRawJson;
 
@@ -577,6 +671,14 @@
         string audioDir = Post.AudioLibraryDirectory;
         _all.AddRange(AudioLibrary.List(audioDir).Select(entry => BuildAudioRow(audioDir, entry)));
         _selected = selectedPath == null ? null : _all.FirstOrDefault(r => SamePath(r.FilePath, selectedPath));
+        // Drop selected files that are gone; a single selection follows the focused row (it may have been renamed)
+        if (_multi.Count <= 1)
+            _multi.Clear();
+        else
+            _multi.RemoveWhere(p => !_all.Any(r => SamePath(r.FilePath, p)));
+        if (_selected != null)
+            _multi.Add(_selected.FilePath);
+        _footprintKey = null;
         LoadDetails();
     }
 
@@ -731,13 +833,116 @@
     private string SortIndicator(SortColumn column) =>
         _sortColumn != column ? string.Empty : (_sortDescending ? " ▾" : " ▴");
 
-    private bool IsSelected(CaptureRow row) => _selected != null && SamePath(_selected.FilePath, row.FilePath);
+    private bool IsSelected(CaptureRow row) => _multi.Contains(row.FilePath);
 
+    private bool IsFocused(CaptureRow row) => _selected != null && SamePath(_selected.FilePath, row.FilePath);
+
+    /// <summary>The selected rows the list shows, in list order. Rows hidden by the search or filters are left out,
+    /// so a bulk delete only takes what is on screen.</summary>
+    private List<CaptureRow> SelectedRows() =>
+        _multi.Count == 0 ? new() : VisibleRows().Where(IsSelected).ToList();
+
+    /// <summary>Selects just this row.</summary>
     private void Select(CaptureRow row)
     {
+        _multi.Clear();
+        _multi.Add(row.FilePath);
+        _anchorPath = row.FilePath;
+        Focus(row);
+    }
+
+    private void Focus(CaptureRow? row)
+    {
+        if (row != null && _selected != null && SamePath(row.FilePath, _selected.FilePath)) return;
         _selected = row;
         _showRawJson = false;
         LoadDetails();
+    }
+
+    private void ClearSelection()
+    {
+        _multi.Clear();
+        _anchorPath = null;
+        Focus(null);
+    }
+
+    /// <summary>Click selects one row, Ctrl+click adds or removes a row, Shift+click selects the range from the
+    /// last row clicked (Ctrl+Shift+click adds that range to the selection).</summary>
+    private void OnRowClick(CaptureRow row, MouseEventArgs e)
+    {
+        bool ctrl = e.CtrlKey || e.MetaKey;
+        if (e.ShiftKey)
+        {
+            var rows = VisibleRows().ToList();
+            int to = rows.FindIndex(r => SamePath(r.FilePath, row.FilePath));
+            int from = _anchorPath == null ? -1 : rows.FindIndex(r => SamePath(r.FilePath, _anchorPath));
+            if (from < 0) from = to;
+            if (!ctrl) _multi.Clear();
+            for (int i = Math.Min(from, to); i <= Math.Max(from, to); i++)
+                _multi.Add(rows[i].FilePath);
+            _anchorPath ??= row.FilePath;
+            Focus(row);
+        }
+        else if (ctrl)
+        {
+            _anchorPath = row.FilePath;
+            if (_multi.Remove(row.FilePath))
+            {
+                // Removed the focused row: focus moves to the nearest selected row still listed
+                if (IsFocused(row))
+                    Focus(SelectedRows().FirstOrDefault());
+            }
+            else
+            {
+                _multi.Add(row.FilePath);
+                Focus(row);
+            }
+        }
+        else
+        {
+            Select(row);
+        }
+    }
+
+    /// <summary>Ctrl+A: selects every row the list shows.</summary>
+    [JSInvokable]
+    public void SelectAll()
+    {
+        if (_renameOpen || _confirm != null || _menuOpen) return;
+        var rows = VisibleRows().ToList();
+        if (rows.Count == 0) return;
+        _multi.Clear();
+        foreach (var r in rows) _multi.Add(r.FilePath);
+        if (_selected == null || !rows.Any(IsFocused))
+            Focus(rows[0]);
+        _anchorPath ??= _selected?.FilePath;
+        StateHasChanged();
+    }
+
+    /// <summary>Selected files on disk, counting sidecars and backups. Cached, as it reads the folder.</summary>
+    private (int Files, long Bytes) SelectionFootprint(List<CaptureRow> rows)
+    {
+        string key = string.Join("|", rows.Select(r => r.FilePath));
+        if (key != _footprintKey)
+        {
+            var groups = rows.Select(BuildDeleteGroup).ToList();
+            _footprint = (groups.Sum(g => g.Files.Count), groups.Sum(g => g.TotalBytes));
+            _footprintKey = key;
+        }
+        return _footprint;
+    }
+
+    private string? _footprintKey;
+    private (int Files, long Bytes) _footprint;
+
+    private static string TypeBreakdown(List<CaptureRow> rows)
+    {
+        var parts = new List<string>();
+        int raw = rows.Count(r => r.IsRawIq), sub = rows.Count(r => r.IsSub), audio = rows.Count(r => r.IsAudio);
+        if (raw > 0) parts.Add($"{raw} raw I/Q");
+        if (sub > 0) parts.Add($"{sub} .sub");
+        if (audio > 0) parts.Add($"{audio} recording{(audio == 1 ? "" : "s")}");
+        return string.Join(" · ", parts);
     }
 
     /// <summary>Up/Down arrow keys: select the previous or next row in the list as it is filtered and sorted.</summary>
@@ -746,11 +951,12 @@
     {
         var rows = VisibleRows().ToList();
         if (rows.Count == 0) return;
-        int index = _selected == null ? -1 : rows.FindIndex(IsSelected);
+        int index = _selected == null ? -1 : rows.FindIndex(IsFocused);
         int next = index < 0
             ? (delta > 0 ? 0 : rows.Count - 1)
             : Math.Clamp(index + delta, 0, rows.Count - 1);
-        if (next == index) return;
+        // From a multi-selection, the arrow keys go back to a single selection
+        if (next == index && _multi.Count <= 1) return;
         Select(rows[next]);
         _scrollSelectedIntoView = true;
         StateHasChanged();
@@ -760,12 +966,14 @@
     [JSInvokable]
     public void RunShortcut(string key)
     {
-        // The buttons only exist while a capture is selected and its details are shown
-        if (_selected == null || _details == null || _renameOpen || _confirm != null || _menuOpen) return;
+        if (_renameOpen || _confirm != null || _menuOpen) return;
+        bool many = SelectedRows().Count > 1;
+        // The single-item buttons only exist while a capture is selected and its details are shown
+        if (!many && (_selected == null || _details == null)) return;
         switch (key)
         {
             case "Delete": BeginDelete(); break;
-            case "F2": BeginRename(); break;
+            case "F2" when !many: BeginRename(); break;
             default: return;
         }
         StateHasChanged();
@@ -782,6 +990,15 @@
         StateHasChanged();
     }
 
+    /// <summary>Enter key: runs the open confirm dialog's action (same as clicking its confirm button).</summary>
+    [JSInvokable]
+    public async Task ConfirmOverlay()
+    {
+        if (_confirm == null || _menuOpen) return;
+        await RunConfirmAsync();
+        StateHasChanged();
+    }
+
     // --- Row context menu ----------------------------------------------------------------------
 
     private bool _menuOpen;
@@ -791,8 +1008,11 @@
 
     private void OpenContextMenu(CaptureRow row, MouseEventArgs e)
     {
+        // Right-clicking inside a multi-selection keeps it; anywhere else selects just that row
         if (!IsSelected(row))
             Select(row);
+        else
+            Focus(row);
         _menuX = e.ClientX;
         _menuY = e.ClientY;
         _menuOpen = true;
@@ -951,6 +1171,7 @@
             : CaptureManager.GetAllCaptureFiles(_selected.FilePath);
         _renameRemotes = _details?.Remotes ?? new();
         _renameOpen = true;
+        _selectRenameText = true;
     }
 
     private void CancelRename() => _renameOpen = false;
@@ -1035,70 +1256,160 @@
 
     // --- Delete, restore, discard --------------------------------------------------------------
 
+    /// <summary>Delete button, Del key and context menu: deletes the selected rows (one or many) after a confirm
+    /// that lists every file going, grouped per capture or recording, with the space it frees.</summary>
     private void BeginDelete()
     {
-        if (_selected == null) return;
-        if (_selected.IsAudio)
+        var rows = SelectedRows();
+        if (rows.Count == 0 && _selected != null)
+            rows = new() { _selected };
+        if (rows.Count == 0) return;
+
+        // A recording still being written can't be deleted; leave it out of a bulk delete
+        var recording = rows.Where(r => r.IsAudio && Post.ActiveRecordingSeconds(r.FileName) != null).ToList();
+        var targets = rows.Except(recording).ToList();
+        if (targets.Count == 0)
         {
-            BeginDeleteRecording(_selected);
+            ToastService.Show(recording.Count == 1
+                ? "Stop the recording in Listening Post before deleting it."
+                : "Those recordings are being recorded now. Stop them in Listening Post before deleting them.");
             return;
         }
-        var path = _selected.FilePath;
-        var files = CaptureManager.GetAllCaptureFiles(path);
+
+        var groups = targets.Select(BuildDeleteGroup).ToList();
+        int fileCount = groups.Sum(g => g.Files.Count);
+        bool single = targets.Count == 1;
+        string message = single
+            ? (targets[0].IsAudio
+                ? "The recording and its sidecars will be deleted permanently. This can't be undone."
+                : "These files will be deleted permanently, including any backups. This can't be undone.")
+            : $"These {targets.Count} items, their sidecars and their backups will be deleted permanently. This can't be undone.";
+        if (recording.Count > 0)
+            message += $" {recording.Count} recording{(recording.Count == 1 ? " is" : "s are")} being recorded now and {(recording.Count == 1 ? "is" : "are")} left out.";
+
+        var paths = targets.Select(r => r.FilePath).ToList();
         _confirm = new ConfirmState
         {
-            Title = $"Delete {_selected.FileName}?",
-            Message = "These files will be deleted permanently, including any backups. This can't be undone.",
-            FilesHeading = $"{files.Count} file(s)",
-            Files = files,
-            Remotes = _details?.Remotes ?? new(),
-            ConfirmLabel = files.Count == 1 ? "Delete 1 file" : $"Delete {files.Count} files",
+            Title = single ? $"Delete {targets[0].FileName}?" : $"Delete {targets.Count} items?",
+            Message = message,
+            Groups = groups,
+            ConfirmLabel = single
+                ? (fileCount == 1 ? "Delete 1 file" : $"Delete {fileCount} files")
+                : $"Delete {targets.Count} items ({fileCount} files)",
             Danger = true,
             Action = () =>
             {
-                string name = Path.GetFileName(path);
-                bool deleted = CaptureManager.DeleteCapture(path);
-                var left = CaptureManager.GetAllCaptureFiles(path);
-                _selected = null;
-                Refresh();
-                ToastService.Show(deleted && left.Count == 0
-                    ? $"Deleted {name}."
-                    : $"Couldn't delete every file of {name}. {left.Count} file(s) are still there; one may be open in another tool.", 8000);
+                string? nextPath = NeighbourPath(paths);
+                var failed = new List<string>();
+                foreach (var row in targets)
+                {
+                    if (!DeleteRow(row))
+                        failed.Add(row.FileName);
+                }
+                SelectAfterDelete(paths, nextPath);
+                if (failed.Count == 0)
+                    ToastService.Show(single ? $"Deleted {targets[0].FileName}." : $"Deleted {targets.Count} items.");
+                else if (single)
+                    ToastService.Show(targets[0].IsAudio
+                        ? $"Couldn't delete {failed[0]}. It may be playing or open in another tool."
+                        : $"Couldn't delete every file of {failed[0]}. Some are still there; one may be open in another tool.", 8000);
+                else
+                    ToastService.Show($"Deleted {targets.Count - failed.Count} of {targets.Count} items. Couldn't delete every file of {string.Join(", ", failed)}; one may be open in another tool. Those stay selected.", 10000);
                 return Task.CompletedTask;
             }
         };
     }
 
-    private void BeginDeleteRecording(CaptureRow row)
+    /// <summary>Deletes a capture (with its sidecars and backups) or a recording (with its sidecars).
+    /// True when none of its files are left.</summary>
+    private bool DeleteRow(CaptureRow row)
     {
-        if (Post.ActiveRecordingSeconds(row.FileName) != null)
+        try
         {
-            ToastService.Show("Stop the recording in Listening Post before deleting it.");
-            return;
-        }
-        string name = row.FileName;
-        string dir = Post.AudioLibraryDirectory;
-        var files = AudioLibrary.FilesOf(dir, name);
-        _confirm = new ConfirmState
-        {
-            Title = $"Delete {name}?",
-            Message = "The recording and its sidecars will be deleted permanently. This can't be undone.",
-            FilesHeading = $"{files.Count} file(s)",
-            Files = files,
-            ConfirmLabel = files.Count == 1 ? "Delete 1 file" : $"Delete {files.Count} files",
-            Danger = true,
-            Action = () =>
+            if (row.IsAudio)
             {
-                bool deleted = Post.DeleteRecording(name);
-                var left = AudioLibrary.FilesOf(dir, name);
-                _selected = null;
-                Refresh();
-                ToastService.Show(deleted && left.Count == 0
-                    ? $"Deleted {name}."
-                    : $"Couldn't delete {name}. It may be playing or open in another tool.", 8000);
-                return Task.CompletedTask;
+                bool ok = Post.DeleteRecording(row.FileName);
+                return ok && AudioLibrary.FilesOf(Post.AudioLibraryDirectory, row.FileName).Count == 0;
             }
+            bool deleted = CaptureManager.DeleteCapture(row.FilePath);
+            return deleted && CaptureManager.GetAllCaptureFiles(row.FilePath).Count == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>One section of the delete dialog: the file, its sidecars and its backups, with their sizes.</summary>
+    private DeleteGroup BuildDeleteGroup(CaptureRow row)
+    {
+        IEnumerable<string> paths = row.IsAudio
+            ? AudioLibrary.FilesOf(Post.AudioLibraryDirectory, row.FileName)
+            : CaptureManager.GetAllCaptureFiles(row.FilePath);
+        string rowDir = Path.GetDirectoryName(row.FilePath) ?? string.Empty;
+        var files = paths.Select(p =>
+        {
+            var fi = new FileInfo(p);
+            string role = SamePath(p, row.FilePath) ? (row.IsAudio ? "recording" : "capture")
+                : SamePath(Path.GetDirectoryName(p) ?? string.Empty, rowDir) ? "sidecar"
+                : "backup";
+            return new DeleteFile(p, role, fi.Exists ? fi.Length : 0);
+        })
+        // The file itself first, then its sidecars, then backups
+        .OrderBy(f => f.Role switch { "capture" or "recording" => 0, "sidecar" => 1, _ => 2 })
+        .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+        List<CaptureRemoteReference> remotes = row.IsAudio
+            ? new()
+            : IsFocused(row) && _details != null ? _details.Remotes : CaptureReferenceService.FindRemotesReferencing(row.FilePath);
+        return new DeleteGroup
+        {
+            Title = row.FileName,
+            Badge = row.Extension,
+            BadgeClass = TypeBadgeClass(row),
+            Files = files,
+            Remotes = remotes
         };
+    }
+
+    private static string RoleIcon(string role) => role switch
+    {
+        "capture" => "bi-file-earmark-binary",
+        "recording" => "bi-file-earmark-music",
+        "backup" => "bi-clock-history",
+        _ => "bi-filetype-json"
+    };
+
+    /// <summary>The first listed row after the last one being deleted, or failing that the nearest one before it.</summary>
+    private string? NeighbourPath(IReadOnlyCollection<string> deleting)
+    {
+        var rows = VisibleRows().ToList();
+        bool Deleting(CaptureRow r) => deleting.Any(p => SamePath(p, r.FilePath));
+        int last = rows.FindLastIndex(Deleting);
+        if (last < 0) return null;
+        for (int i = last + 1; i < rows.Count; i++)
+            if (!Deleting(rows[i])) return rows[i].FilePath;
+        for (int i = last - 1; i >= 0; i--)
+            if (!Deleting(rows[i])) return rows[i].FilePath;
+        return null;
+    }
+
+    /// <summary>After a delete: rescan, then select the row that followed the deleted ones. Any that couldn't
+    /// be fully deleted are still listed and stay selected instead, so they're easy to retry.</summary>
+    private void SelectAfterDelete(IReadOnlyCollection<string> deletedPaths, string? nextPath)
+    {
+        _selected = null;
+        _multi.Clear();
+        Refresh();
+        var leftOver = _all.Where(r => deletedPaths.Any(p => SamePath(p, r.FilePath))).ToList();
+        var keep = leftOver.Count > 0
+            ? leftOver
+            : _all.Where(r => nextPath != null && SamePath(r.FilePath, nextPath)).ToList();
+        foreach (var r in keep) _multi.Add(r.FilePath);
+        _anchorPath = keep.FirstOrDefault()?.FilePath;
+        Focus(keep.FirstOrDefault());
+        _scrollSelectedIntoView = _selected != null;
     }
 
     private void BeginRestore(CaptureBackupKind kind)
@@ -1143,14 +1454,14 @@
         if (_selected == null || _details == null) return;
         var path = _selected.FilePath;
         var backup = kind == CaptureBackupKind.Original ? _details.Backups.Original : _details.Backups.Previous;
-        var files = new List<string> { backup.FilePath };
-        files.AddRange(backup.Sidecars.Select(s => s.FilePath));
+        var files = new List<DeleteFile> { new(backup.FilePath, "backup", backup.SizeBytes) };
+        files.AddRange(backup.Sidecars.Select(s => new DeleteFile(s.FilePath, "sidecar", s.SizeBytes)));
+        string label = kind == CaptureBackupKind.Original ? "Original backup" : "Previous backup";
         _confirm = new ConfirmState
         {
             Title = $"Discard the {(kind == CaptureBackupKind.Original ? "original" : "previous")} backup?",
             Message = "The current capture isn't changed. This backup can't be recovered afterwards.",
-            FilesHeading = "Files to delete",
-            Files = files,
+            Groups = new[] { new DeleteGroup { Title = $"{label} of {_selected.FileName}", Files = files } },
             ConfirmLabel = "Discard backup",
             Danger = true,
             Action = () =>
@@ -1242,6 +1553,12 @@
             try { await JS.InvokeVoidAsync("captureVault.scrollSelectedIntoView"); } catch { }
         }
 
+        if (_selectRenameText)
+        {
+            _selectRenameText = false;
+            try { await JS.InvokeVoidAsync("captureVault.selectRenameText"); } catch { }
+        }
+
         if (_fitMenu)
         {
             _fitMenu = false;
@@ -1252,6 +1569,7 @@
     private DotNetObjectReference<CaptureVault>? _selfRef;
     private IJSObjectReference? _keysHandle;
     private bool _scrollSelectedIntoView;
+    private bool _selectRenameText;
 
     public async ValueTask DisposeAsync()
     {

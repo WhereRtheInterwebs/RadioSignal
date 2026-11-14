@@ -3,7 +3,20 @@
 // Escape dismisses an open dialog or the row context menu.
 window.captureVault = {
     attachKeys: function (dotNetRef) {
+        function isTyping(t) {
+            return t && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName));
+        }
+
         function onKeyDown(e) {
+            // Ctrl+A selects every listed capture (not while typing, or with a dialog or menu open)
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
+                if (isTyping(e.target) || document.querySelector('.cv-modal, .cv-ctx-menu')) return;
+                if (!document.querySelector('.cv-table')) return;
+                e.preventDefault();
+                dotNetRef.invokeMethodAsync('SelectAll');
+                return;
+            }
+
             if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
 
             if (e.key === 'Escape') {
@@ -14,12 +27,25 @@ window.captureVault = {
                 return;
             }
 
+            // Enter confirms an open confirm dialog (Delete, Restore, Discard), unless one of the dialog's own
+            // buttons has focus: then the browser clicks that button, so Enter on Cancel still cancels.
+            // A focused button behind the dialog (the Delete button just clicked) must not be clicked again.
+            if (e.key === 'Enter') {
+                if (e.repeat) return;
+                if (e.target && e.target.tagName === 'BUTTON' && e.target.closest('.cv-modal')) return;
+                if (document.querySelector('.cv-confirm-modal') && !document.querySelector('.cv-ctx-menu')) {
+                    e.preventDefault();
+                    dotNetRef.invokeMethodAsync('ConfirmOverlay');
+                }
+                return;
+            }
+
             const isArrow = e.key === 'ArrowUp' || e.key === 'ArrowDown';
             const isShortcut = e.key === 'Delete' || e.key === 'F2';
             if (!isArrow && !isShortcut) return;
             const t = e.target;
             // Leave keys alone while typing, in the sort menu, or with a dialog or the context menu open
-            if (t && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))) return;
+            if (isTyping(t)) return;
             if (document.querySelector('.cv-modal, .cv-ctx-menu')) return;
             e.preventDefault();
             if (isArrow)
@@ -27,10 +53,28 @@ window.captureVault = {
             else
                 dotNetRef.invokeMethodAsync('RunShortcut', e.key);
         }
+        // Shift+click selects a range of rows; stop the browser also selecting the text in between
+        function onMouseDown(e) {
+            if (e.shiftKey && e.button === 0 && e.target.closest && e.target.closest('.cv-table tbody tr'))
+                e.preventDefault();
+        }
+
         document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('mousedown', onMouseDown);
         return {
-            dispose: function () { document.removeEventListener('keydown', onKeyDown); }
+            dispose: function () {
+                document.removeEventListener('keydown', onKeyDown);
+                document.removeEventListener('mousedown', onMouseDown);
+            }
         };
+    },
+
+    // Focuses the rename box with its text selected, so typing replaces the whole name
+    selectRenameText: function () {
+        const input = document.querySelector('.cv-modal-input');
+        if (!input) return;
+        input.focus();
+        input.select();
     },
 
     scrollSelectedIntoView: function () {
