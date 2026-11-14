@@ -635,6 +635,184 @@
     height: 18px;
 }
 
+/* ---- Sized by the drag bar under them (audioLibraryPlayer.js sets .al-details-sized and --al-details-height) ---- */
+
+.al-details-splitter {
+    flex: 0 0 7px;
+    position: relative;
+    cursor: row-resize;
+    background: #1e293b;
+    border-bottom: 1px solid #334155;
+    touch-action: none;
+}
+
+.al-details-splitter::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 2px;
+    width: 36px;
+    height: 2px;
+    margin-left: -18px;
+    border-radius: 1px;
+    background: #64748b;
+}
+
+.al-details-splitter:hover,
+.al-details-splitter.active {
+    background: #26354a;
+}
+
+.al-details-splitter.active::after {
+    background: #38bdf8;
+}
+
+/* The details keep the height dragged to, giving way first when the window is short; the event list takes what
+   the facts above it leave */
+.al-pane.al-details-sized .al-details {
+    flex: 0 1 var(--al-details-height);
+    max-height: none;
+    min-height: 80px;
+    display: flex;
+    flex-direction: column;
+    border-bottom: none;
+}
+
+.al-pane.al-details-sized .al-details > * {
+    flex: 0 0 auto;
+}
+
+.al-pane.al-details-sized .al-details > .al-events {
+    flex: 1 0 80px;
+    max-height: none;
+}
+
+.al-pane.al-details-sized .al-list {
+    min-height: 60px;
+}
+
+/* The event list's own drag bar, hung from its bottom edge like the band's (audioLibraryPlayer.js sets
+   .al-events-sized and --al-events-height) */
+.al-events {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.al-events-splitter {
+    position: relative;
+    height: 7px;
+    cursor: row-resize;
+    background: #1e293b;
+    border: 1px solid #1e293b;
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    touch-action: none;
+}
+
+.al-events-splitter::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 2px;
+    width: 28px;
+    height: 2px;
+    margin-left: -14px;
+    border-radius: 1px;
+    background: #475569;
+}
+
+.al-events-splitter:hover,
+.al-events-splitter.active {
+    background: #26354a;
+}
+
+.al-events-splitter.active::after {
+    background: #38bdf8;
+}
+
+/* A height dragged to beats both the 180 px it starts with and filling sized details */
+.al-pane.al-events-sized .al-details > .al-events {
+    flex: 0 0 var(--al-events-height);
+    height: var(--al-events-height);
+    max-height: none;
+}
+
+/* ---- Find in the events ---- */
+
+.al-events-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.al-event-search {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    text-transform: none;
+    letter-spacing: normal;
+    font-weight: 400;
+}
+
+.al-event-search input {
+    width: 130px;
+    min-width: 60px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid #334155;
+    background: #0b1220;
+    color: #e2e8f0;
+    font-size: 0.7rem;
+}
+
+.al-event-search input:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
+
+.al-event-search input::placeholder {
+    color: #475569;
+}
+
+/* Nothing matches */
+.al-event-search input.nomatch,
+.al-event-search input.nomatch:focus {
+    border-color: #ef4444;
+    background: rgba(127, 29, 29, 0.55);
+    color: #fecaca;
+}
+
+.al-match-count {
+    min-width: 2.6em;
+    color: #94a3b8;
+    font-size: 0.64rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.al-match-btn {
+    width: 18px;
+    height: 20px;
+    font-size: 0.7rem;
+}
+
+.al-event.match {
+    background: rgba(56, 189, 248, 0.13);
+}
+
+.al-event.match .al-event-value {
+    color: #e0f2fe;
+}
+
+.al-event.current-match {
+    background: rgba(56, 189, 248, 0.3);
+    box-shadow: inset 2px 0 0 #38bdf8, inset 0 0 0 1px rgba(56, 189, 248, 0.55);
+}
+
 .al-list {
     flex: 1 1 0;
     min-height: 0;

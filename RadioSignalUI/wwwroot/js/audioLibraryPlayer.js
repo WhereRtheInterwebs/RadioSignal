@@ -126,6 +126,7 @@ window.audioLibraryPlayer = (function () {
         on(root, 'input', onInput);
         on(root, 'change', onInput);
         on(document, 'keydown', onKey);
+        initDetailsSplitter(on);
         for (const canvas of [el.overview, el.detail]) {
             if (!canvas) continue;
             on(canvas, 'pointerdown', onPointerDown);
@@ -1044,11 +1045,106 @@ window.audioLibraryPlayer = (function () {
     /** Keeps the details' event list on the event at the playhead, unless the pointer is in it. */
     function scrollEventList(index) {
         const list = root && root.parentElement ? root.parentElement.querySelector('[data-role="eventList"]') : null;
-        if (!list || index < 0 || list.matches(':hover')) return;
+        // Not while the event search is stepping through its matches
+        if (!list || index < 0 || list.matches(':hover') || list.dataset.searching) return;
         // The listed events are the markers less the reception samples, in the same order; rows are 20 px
         const row = 20, top = index * row;
         if (top < list.scrollTop || top + row > list.scrollTop + list.clientHeight)
             list.scrollTop = Math.max(0, top - list.clientHeight / 2);
+    }
+
+    /** The event search: brings the listed event at <index> to the middle of the list. */
+    function scrollEventsTo(index) {
+        const list = root && root.parentElement ? root.parentElement.querySelector('[data-role="eventList"]') : null;
+        if (!list || index < 0) return;
+        const row = 20, top = index * row;
+        if (top < list.scrollTop || top + row > list.scrollTop + list.clientHeight)
+            list.scrollTop = Math.max(0, top - (list.clientHeight - row) / 2);
+    }
+
+    /**
+     * The drag bars of the details: one between the details and the list of recordings, one under the event list.
+     * The details come and go, so the pane listens for the bars rather than the bars themselves. Each height is kept
+     * as a custom property on the pane (with a class saying it is set), and across visits; a double click on a bar
+     * goes back to sizing itself.
+     */
+    function initDetailsSplitter(on) {
+        const pane = root.closest('.al-pane');
+        if (!pane) return;
+        const MIN_LIST = 60;
+        const bars = [
+            {
+                // The details against the list of recordings: the list keeps at least MIN_LIST
+                selector: '.al-details-splitter', target: '.al-details', prop: '--al-details-height', sized: 'al-details-sized',
+                pref: 'detailsHeight', min: 80,
+                max: (box) => {
+                    const list = pane.querySelector('.al-list');
+                    if (!list) return box.height;
+                    // Whatever lies between the details and the list (the bar, the filter) keeps its height
+                    const listBox = list.getBoundingClientRect();
+                    return listBox.bottom - box.top - (listBox.top - box.bottom) - MIN_LIST;
+                },
+            },
+            {
+                // The event list on its own: the details scroll if it outgrows them
+                selector: '.al-events-splitter', target: '.al-events', prop: '--al-events-height', sized: 'al-events-sized',
+                pref: 'eventsHeight', min: 60, max: () => Math.max(200, window.innerHeight - 120),
+            },
+        ];
+        const apply = (b, px) => {
+            if (px > 0) {
+                pane.style.setProperty(b.prop, px + 'px');
+                pane.classList.add(b.sized);
+            } else {
+                pane.style.removeProperty(b.prop);
+                pane.classList.remove(b.sized);
+            }
+        };
+        for (const b of bars) apply(b, parseInt(getPref(b.pref, '0'), 10) || 0);
+        const barAt = (e) => e.target.closest ? bars.find((b) => e.target.closest(b.selector)) : null;
+
+        let drag = null;
+        const move = (e) => {
+            if (!drag) return;
+            drag.px = Math.round(Math.max(drag.b.min, Math.min(drag.max, drag.start + e.clientY - drag.y)));
+            if (!drag.raf) drag.raf = requestAnimationFrame(() => { if (drag) { drag.raf = 0; apply(drag.b, drag.px); } });
+        };
+        const end = () => {
+            if (!drag) return;
+            if (drag.raf) cancelAnimationFrame(drag.raf);
+            apply(drag.b, drag.px);
+            setPref(drag.b.pref, drag.px);
+            drag.bar.classList.remove('active');
+            document.body.style.userSelect = '';
+            document.body.style.cursor = '';
+            drag = null;
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', end);
+            window.removeEventListener('pointercancel', end);
+        };
+        on(pane, 'pointerdown', (e) => {
+            const b = e.button === 0 ? barAt(e) : null;
+            const target = b && pane.querySelector(b.target);
+            if (!target) return;
+            const box = target.getBoundingClientRect();
+            const max = Math.max(b.min, b.max(box));
+            const bar = e.target.closest(b.selector);
+            drag = { b: b, bar: bar, y: e.clientY, start: box.height, px: Math.round(box.height), max: max, raf: 0 };
+            bar.classList.add('active');
+            document.body.style.userSelect = 'none';
+            document.body.style.cursor = 'row-resize';
+            window.addEventListener('pointermove', move);
+            window.addEventListener('pointerup', end);
+            window.addEventListener('pointercancel', end);
+            e.preventDefault();
+        });
+        on(pane, 'dblclick', (e) => {
+            const b = barAt(e);
+            if (!b) return;
+            apply(b, 0);
+            setPref(b.pref, 0);
+        });
+        cleanup.push(end);
     }
 
     /** Markers logged since the recording was loaded (it is still being recorded). */
@@ -1650,6 +1746,6 @@ window.audioLibraryPlayer = (function () {
 
     return {
         init: init, load: load, unload: () => unload(false), play: () => playPause(true), pause: () => audio && audio.pause(),
-        seek: seek, setEvents: setEvents, addEvents: addEvents, selection: selection, position: position, reveal: reveal, dispose: dispose, state: state,
+        seek: seek, setEvents: setEvents, addEvents: addEvents, selection: selection, position: position, reveal: reveal, scrollEventsTo: scrollEventsTo, dispose: dispose, state: state,
     };
 })();

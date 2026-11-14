@@ -167,10 +167,31 @@
                     }
                 </div>
             }
-            <div class="al-subhead">Events <span class="al-subcount">@_listed.Count</span></div>
-            <div class="al-events" data-role="eventList">
+            @{
+                var matches = EventMatches();
+                bool searching = _eventQuery.Trim().Length > 0;
+                var currentMatch = matches.Count > 0 ? _listed[matches[Math.Clamp(_matchIndex, 0, matches.Count - 1)]] : null;
+            }
+            <div class="al-subhead al-events-head">
+                <span>Events <span class="al-subcount">@_listed.Count</span></span>
+                @* Find in the events: every match lit, the current one marked; Enter for the next, Shift+Enter the one before *@
+                <div class="al-event-search">
+                    <input type="search" class="@(searching && matches.Count == 0 ? "nomatch" : "")" placeholder="Find in events"
+                           aria-label="Find in events" title="Lights every event that says this and goes to the first (Enter: next, Shift+Enter: previous, Esc: clear)"
+                           @bind="_eventQuery" @bind:event="oninput" @bind:after="OnEventQueryChanged" @onkeydown="OnEventSearchKey" />
+                    @if (searching)
+                    {
+                        <span class="al-match-count">@(matches.Count == 0 ? "0" : $"{Math.Clamp(_matchIndex, 0, matches.Count - 1) + 1}/{matches.Count}")</span>
+                    }
+                    <button type="button" class="al-icon-btn al-match-btn" title="Previous match (Shift+Enter)" disabled="@(matches.Count == 0)"
+                            @onclick="() => StepMatch(-1)"><i class="bi bi-chevron-up"></i></button>
+                    <button type="button" class="al-icon-btn al-match-btn" title="Next match (Enter)" disabled="@(matches.Count == 0)"
+                            @onclick="() => StepMatch(1)"><i class="bi bi-chevron-down"></i></button>
+                </div>
+            </div>
+            <div class="al-events" data-role="eventList" data-searching="@(searching ? "1" : null)">
                 <Virtualize Items="_listed" ItemSize="20" Context="ev">
-                    <div class="al-event @ev.Event @(ReferenceEquals(ev, _current) ? "now" : "")" @key="ev">
+                    <div class="al-event @ev.Event @(ReferenceEquals(ev, _current) ? "now" : "") @(searching && _matchSet.Contains(ev) ? (ReferenceEquals(ev, currentMatch) ? "match current-match" : "match") : "")" @key="ev">
                         <button type="button" class="al-event-time" title="Play from here" @onclick="() => SeekTo(ev.T)">@Clock(ev.T)</button>
                         @if (SystemTime(ev) is DateTime at)
                         {
@@ -185,7 +206,13 @@
                     </div>
                 </Virtualize>
             </div>
+            <div class="al-events-splitter" role="separator" aria-orientation="horizontal"
+                 title="Drag to resize the event list (double click to reset)"></div>
         </section>
+        @* Drag to size the details against the list of recordings; a double click lets the details size themselves
+           (audioLibraryPlayer.js) *@
+        <div class="al-details-splitter" role="separator" aria-orientation="horizontal"
+             title="Drag to resize the details and the list (double click to reset)"></div>
     }
 
     @* Filter and sort: text (event text, frequency, call sign, name), modulation, and the order *@
@@ -523,7 +550,10 @@
     private async Task Select(AudioLibrary.Entry entry, bool play)
     {
         if (_selected?.FileName != entry.FileName)
+        {
             _at = null; // the player says where it starts once loaded
+            _matchIndex = 0;
+        }
         _selected = entry;
         _confirmDelete = null;
         LoadDetails(entry);
@@ -615,6 +645,72 @@
 
     private static string SystemTimeTitle(DateTime local) =>
         $"System time: {local:yyyy-MM-dd HH:mm:ss} local ({local.ToUniversalTime():yyyy-MM-dd HH:mm:ss}Z)";
+
+    // ---- Find in the events ----
+
+    private string _eventQuery = "";
+    private int _matchIndex;                        // which of the matches is the current one
+    private List<int> _matches = new();             // indices into _listed of the events that match, in time order
+    private readonly HashSet<RecordingEvent> _matchSet = new(ReferenceEqualityComparer.Instance);
+    private (string Query, List<RecordingEvent>? Listed, int Count) _matchedFor;
+
+    /// <summary>The listed events that say what the find box holds (their kind or their value), worked out again only when either changes.</summary>
+    private List<int> EventMatches()
+    {
+        string query = _eventQuery.Trim();
+        if (_matchedFor.Query == query && ReferenceEquals(_matchedFor.Listed, _listed) && _matchedFor.Count == _listed.Count)
+            return _matches;
+        _matchedFor = (query, _listed, _listed.Count);
+        _matches = new();
+        _matchSet.Clear();
+        if (query.Length > 0)
+        {
+            for (int i = 0; i < _listed.Count; i++)
+            {
+                var ev = _listed[i];
+                if ((ev.Value?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || EventName(ev.Event).Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    _matches.Add(i);
+                    _matchSet.Add(ev);
+                }
+            }
+        }
+        if (_matchIndex >= _matches.Count)
+            _matchIndex = Math.Max(0, _matches.Count - 1);
+        return _matches;
+    }
+
+    /// <summary>The find text changed: the first match becomes the current one and is scrolled to.</summary>
+    private async Task OnEventQueryChanged()
+    {
+        _matchIndex = 0;
+        await ShowMatchAsync();
+    }
+
+    private async Task OnEventSearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await StepMatch(e.ShiftKey ? -1 : 1);
+    }
+
+    /// <summary>The previous (-1) or next (+1) match, round from the last to the first.</summary>
+    private async Task StepMatch(int step)
+    {
+        int count = EventMatches().Count;
+        if (count == 0)
+            return;
+        _matchIndex = ((_matchIndex + step) % count + count) % count;
+        await ShowMatchAsync();
+    }
+
+    private async Task ShowMatchAsync()
+    {
+        var matches = EventMatches();
+        if (matches.Count == 0 || !_jsReady)
+            return;
+        try { await JS.InvokeVoidAsync("audioLibraryPlayer.scrollEventsTo", matches[_matchIndex]); } catch (JSException) { }
+    }
 
     private RecordingEvent? CurrentAt(double? seconds) =>
         seconds is double t ? _listed.LastOrDefault(e => e.T <= t + 1e-6) : null;
