@@ -763,6 +763,32 @@ public sealed class ListeningPostService : IDisposable
     }
 
     /// <summary>
+    /// Renames a finished recording and its sidecars. Returns the new MP3 file name, or the reason it could not be
+    /// renamed.
+    /// </summary>
+    public (string? FileName, string? Error) RenameRecording(string fileName, string newName)
+    {
+        if (ActiveRecordingSeconds(fileName) != null)
+            return (null, "It is still being recorded.");
+        string target = newName.Trim();
+        if (!target.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
+            target += ".mp3";
+        if (ActiveRecordingSeconds(target) != null)
+            return (null, "That name belongs to a recording running now.");
+        try
+        {
+            string renamed = AudioLibrary.Rename(AudioLibraryDirectory, fileName, newName);
+            Changed?.Invoke();
+            return (renamed, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.WriteLine($"[ListeningPost] Could not rename {fileName}: {ex.Message}");
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>
     /// Cuts a stretch of a recording (finished or still running) into a new recording in the library. Returns the
     /// clip's file name, or the reason it could not be made.
     /// </summary>

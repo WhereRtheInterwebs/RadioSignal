@@ -404,6 +404,29 @@
     border-color: rgba(245, 158, 11, 0.4);
 }
 
+/* Listening Post recordings from the Audio Library */
+.cv-badge-mp3 {
+    background: rgba(236, 72, 153, 0.22);
+    color: #f472b6;
+    border-color: rgba(236, 72, 153, 0.4);
+}
+
+.cv-badge-audio-mod {
+    background: rgba(148, 163, 184, 0.18);
+    color: #cbd5e1;
+}
+
+.cv-rec-tag {
+    display: inline-block;
+    margin-left: 0.4rem;
+    font-size: 0.62rem;
+    font-weight: 700;
+    padding: 0 0.3rem;
+    border-radius: 3px;
+    background: rgba(239, 68, 68, 0.25);
+    color: #f87171;
+}
+
 .cv-badge-ook {
     background: rgba(56, 189, 248, 0.18);
     color: #38bdf8;

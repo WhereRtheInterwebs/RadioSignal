@@ -91,6 +91,107 @@ public static partial class AudioLibrary
     }
 
     /// <summary>
+    /// Every file of a recording that is there: the MP3 first, then its sidecar, event log, waveform peaks and raw
+    /// RDS. Empty when <paramref name="fileName"/> is not a recording's MP3 in <paramref name="directory"/>.
+    /// </summary>
+    public static IReadOnlyList<string> FilesOf(string directory, string fileName)
+    {
+        string? audioPath = ResolveAudioPath(directory, fileName);
+        if (audioPath == null)
+            return Array.Empty<string>();
+        var files = new List<string> { audioPath };
+        foreach (string path in SidecarPaths(audioPath))
+        {
+            if (File.Exists(path))
+                files.Add(path);
+        }
+        return files;
+    }
+
+    /// <summary>Where a recording's sidecars go, existing or not, with what each one is.</summary>
+    public static IEnumerable<string> SidecarPaths(string audioPath) => new[]
+    {
+        Path.ChangeExtension(audioPath, ".json"),
+        Path.ChangeExtension(audioPath, ".events.jsonl"),
+        RecordingPeaks.PathFor(audioPath),
+        RecordingRds.PathFor(audioPath),
+    };
+
+    /// <summary>What a recording's sidecar file holds, from its name.</summary>
+    public static string SidecarKind(string path) =>
+        path.EndsWith(".events.jsonl", StringComparison.OrdinalIgnoreCase) ? "Event log"
+        : path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? "Recording metadata"
+        : path.EndsWith(".peaks", StringComparison.OrdinalIgnoreCase) ? "Waveform peaks"
+        : path.EndsWith(".rds", StringComparison.OrdinalIgnoreCase) ? "Raw RDS groups"
+        : "Sidecar";
+
+    /// <summary>
+    /// Renames a recording: its MP3 and every sidecar, and the file names its sidecar records. <paramref name="newName"/>
+    /// may leave off the .mp3. Returns the new MP3 file name, or throws with the reason it could not be renamed.
+    /// </summary>
+    public static string Rename(string directory, string fileName, string newName)
+    {
+        string audioPath = ResolveAudioPath(directory, fileName) ?? throw new FileNotFoundException("No such recording", fileName);
+        string target = newName.Trim();
+        if (!target.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
+            target += ".mp3";
+        if (target.Length <= 4 || target != Path.GetFileName(target) || target.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new ArgumentException("The name contains characters that aren't allowed in file names.");
+        string newAudio = Path.Combine(directory, target);
+        if (string.Equals(newAudio, audioPath, StringComparison.Ordinal))
+            return target;
+        bool caseOnly = string.Equals(newAudio, audioPath, StringComparison.OrdinalIgnoreCase);
+
+        var moves = new List<(string From, string To)> { (audioPath, newAudio) };
+        foreach (var (from, to) in SidecarPaths(audioPath).Zip(SidecarPaths(newAudio)))
+        {
+            if (File.Exists(from))
+                moves.Add((from, to));
+        }
+        if (!caseOnly && moves.Any(m => File.Exists(m.To)))
+            throw new IOException($"A recording named {target} already exists.");
+
+        var done = new List<(string From, string To)>();
+        try
+        {
+            foreach (var move in moves)
+            {
+                File.Move(move.From, move.To);
+                done.Add(move);
+            }
+        }
+        catch
+        {
+            // Put back what had moved, so the recording stays whole under its old name
+            foreach (var (from, to) in Enumerable.Reverse(done))
+            {
+                try { File.Move(to, from); } catch (IOException) { }
+            }
+            throw;
+        }
+
+        // The sidecar names the MP3 and the event log: point it at the new names
+        string sidecarPath = Path.ChangeExtension(newAudio, ".json");
+        if (File.Exists(sidecarPath))
+        {
+            try
+            {
+                var sidecar = JsonSerializer.Deserialize<RecordingSidecar>(File.ReadAllText(sidecarPath), Json);
+                if (sidecar != null)
+                {
+                    sidecar.Files.Audio = target;
+                    sidecar.Files.Events = Path.GetFileName(Path.ChangeExtension(newAudio, ".events.jsonl"));
+                    string temp = sidecarPath + ".tmp";
+                    File.WriteAllText(temp, JsonSerializer.Serialize(sidecar, Json));
+                    File.Move(temp, sidecarPath, overwrite: true);
+                }
+            }
+            catch (JsonException) { }
+        }
+        return target;
+    }
+
+    /// <summary>
     /// Finishes recordings that were cut off (the app was killed, the power went): their sidecars still say
     /// "recording". The MP3 itself is whole up to its last frame; this fills in its tag from the sidecar and the
     /// event log and marks the sidecar "recovered". Returns how many were recovered.
