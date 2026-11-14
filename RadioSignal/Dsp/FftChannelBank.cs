@@ -96,11 +96,7 @@ namespace RadioSignal.Dsp
 
             int minBins = 2 * Overlap; // the kept part of each block must be a whole, even number of outputs
             if (bins == 0)
-            {
-                bins = minBins;
-                while (bins < FftSize && bins * BinHz < bandwidthHz * 1.5)
-                    bins <<= 1;
-            }
+                bins = DefaultBins(InputSampleRateHz, FftSize, Overlap, bandwidthHz);
             if (bins < minBins || bins > FftSize || (bins & (bins - 1)) != 0)
                 throw new ArgumentOutOfRangeException(nameof(bins), $"Bins must be a power of two from {minBins} to {FftSize}.");
             if (bandwidthHz / 2 >= (bins / 2 - 0.5) * BinHz)
@@ -111,6 +107,20 @@ namespace RadioSignal.Dsp
             var channel = new Channel(this, inverse, offsetHz, bandwidthHz);
             _channels.Add(channel);
             return channel;
+        }
+
+        /// <summary>
+        /// The bins <see cref="AddChannel"/> picks for <paramref name="bandwidthHz"/> when given none: the fewest (a
+        /// power of two) that leave a transition band of at least a quarter of the bandwidth on each side. Lets a
+        /// receiver of channels split elsewhere (a probe's <see cref="BandPacker"/>) know their rate in advance.
+        /// </summary>
+        public static int DefaultBins(double inputSampleRateHz, int fftSize, int overlap, double bandwidthHz)
+        {
+            double binHz = inputSampleRateHz / fftSize;
+            int bins = 2 * overlap;
+            while (bins < fftSize && bins * binHz < bandwidthHz * 1.5)
+                bins <<= 1;
+            return bins;
         }
 
         public bool RemoveChannel(Channel channel) => _channels.Remove(channel);
@@ -147,6 +157,9 @@ namespace RadioSignal.Dsp
             int n = FftSize;
             int pos = 0;
             var handler = SpectrumReady;
+            // One core throughout: a 4096-point transform takes ~21 µs on a Pixel 9, too little to hand to another
+            // core, and spreading the transforms or the channels over the cores measured slower there (25 channels at
+            // 20 MSPS: ~300 ms per second of signal on one core, ~390 ms spread out)
             while (_workCount - pos >= n)
             {
                 _fft.Forward(_work.AsSpan(pos, n), _spectrum);
@@ -264,7 +277,7 @@ namespace RadioSignal.Dsp
             internal void ClearOutput() => _outputCount = 0;
 
             /// <summary>Takes this channel's bins from one block's spectrum and appends the block's outputs.</summary>
-            internal void Extract(ComplexF[] spectrum, long block, long blockStart)
+            internal void Extract(ReadOnlySpan<ComplexF> spectrum, long block, long blockStart)
             {
                 int bins = _in.Length;
                 for (int q = 0; q < bins; q++)

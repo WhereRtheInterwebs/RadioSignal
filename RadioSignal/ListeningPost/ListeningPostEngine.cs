@@ -102,7 +102,10 @@ namespace RadioSignal.ListeningPost
         public sealed class Station
         {
             private readonly StationDetector.Channel _detected;
-            internal readonly FftChannelBank.Channel Channel;
+            /// <summary>The station's channel in this engine's own bank; null when the channel arrives packed (<see cref="PackedSamples"/>).</summary>
+            internal readonly FftChannelBank.Channel? Channel;
+            /// <summary>Packed input: this block's samples of the station's channel, split on the probe.</summary>
+            internal ComplexF[] PackedSamples = Array.Empty<ComplexF>();
             internal readonly WfmDemodulator? Demodulator;
             internal readonly NarrowbandDemodulator? Voice;
             internal float[] Left = Array.Empty<float>(), Right = Array.Empty<float>();
@@ -112,7 +115,7 @@ namespace RadioSignal.ListeningPost
             /// <summary>The multiplex rate of the RDS decoder a voice station has (never fed: only broadcast FM carries RDS).</summary>
             private const int NoRdsRateHz = 250_000;
 
-            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel channel, WfmDemodulator demodulator)
+            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel? channel, WfmDemodulator demodulator)
             {
                 FrequencyMHz = frequencyMHz;
                 _detected = detected;
@@ -121,7 +124,7 @@ namespace RadioSignal.ListeningPost
                 Rds = new RdsDecoder(demodulator.ChannelSampleRateHz);
             }
 
-            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel channel, NarrowbandDemodulator voice)
+            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel? channel, NarrowbandDemodulator voice)
             {
                 FrequencyMHz = frequencyMHz;
                 _detected = detected;
@@ -175,7 +178,7 @@ namespace RadioSignal.ListeningPost
 
             internal void Demodulate()
             {
-                var samples = Channel.Output;
+                ReadOnlySpan<ComplexF> samples = Channel != null ? Channel.Output : PackedSamples;
                 if (Voice != null)
                 {
                     int room = Voice.MaxAudioCount(samples.Length);
@@ -226,17 +229,15 @@ namespace RadioSignal.ListeningPost
         /// </summary>
         public delegate void AudioHandler(Station station, ReadOnlySpan<float> left, ReadOnlySpan<float> right);
 
-        /// <summary>One block of the channel bank in this many goes into the spectrum (about 300 a second at 20 MSPS).</summary>
-        private const int SpectrumBlockStride = 32;
-        private uint _spectrumRandom = 0x9E3779B9;
-
         private readonly ListeningPostOptions _options;
         private readonly FftChannelBank _bank;
+        private readonly BandPowerAccumulator _blockPower;
         private readonly StationDetector _detector;
         private readonly double[] _rasterMHz;
         private readonly Station?[] _stationOfChannel;
-        private readonly float[] _blockPower, _detectPower;
-        private int _blockPowerCount, _detectPowerCount;
+        private readonly float[] _detectPower;
+        private int _detectPowerCount;
+        private volatile PackedChannelRequest[] _packedChannels = Array.Empty<PackedChannelRequest>();
         private long _samplesSinceDetect;
         private ComplexF[] _samples = Array.Empty<ComplexF>();
         private volatile Station[] _stations = Array.Empty<Station>();
@@ -271,26 +272,23 @@ namespace RadioSignal.ListeningPost
             };
             _stationOfChannel = new Station?[_rasterMHz.Length];
 
-            _blockPower = new float[_options.FftSize];
+            _blockPower = new BandPowerAccumulator(_bank);
             _detectPower = new float[_options.FftSize];
-            _bank.SpectrumReady = (spectrum, block) =>
-            {
-                // Blocks are picked at random, not every 32nd: a fixed stride strobes against steady modulation (a
-                // test tone), catching the carrier at the same point of its swing every time, so the station looks
-                // one-sided to the detector.
-                uint x = _spectrumRandom;
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                _spectrumRandom = x;
-                if (x % SpectrumBlockStride != 0)
-                    return;
-                _bank.AccumulatePower(spectrum, _blockPower);
-                _blockPowerCount++;
-            };
         }
 
         public ListeningPostOptions Options => _options;
+
+        /// <summary>
+        /// Packed input (<see cref="ProcessPacked"/>): the band is split elsewhere (on a probe), which sends the power
+        /// spectrum and only the channels in <see cref="PackedChannels"/>. Set before the first block.
+        /// </summary>
+        public bool PackedInput { get; init; }
+
+        /// <summary>
+        /// Packed input: the channels this engine needs from the band now (every station found, and every voice
+        /// channel being listened for), by raster index. A new array whenever it changes.
+        /// </summary>
+        public IReadOnlyList<PackedChannelRequest> PackedChannels => _packedChannels;
 
         /// <summary>Every channel the options name, in ascending order, whether or not it fits in the captured span.</summary>
         public static IReadOnlyList<double> ChannelList(ListeningPostOptions options)
@@ -382,21 +380,103 @@ namespace RadioSignal.ListeningPost
                 return;
             if (_samples.Length < n)
                 _samples = new ComplexF[n];
+            if (PackedInput)
+                throw new InvalidOperationException("This engine takes packed input: use ProcessPacked.");
             ComplexF.ConvertFromHackRfBytes(iq, _samples.AsSpan(0, n), removeDc: true);
             _bank.Process(_samples.AsSpan(0, n));
+            FinishBlock(n);
+        }
 
-            if (_blockPowerCount > 0)
+        /// <summary>
+        /// Processes the next block of a band packed on a probe: its power spectrum (when the block carries one) and
+        /// the samples of the channels in <see cref="PackedChannels"/>, split exactly as this engine's own bank would.
+        /// A station whose channel the block lacks (asked for too recently) hears nothing this block.
+        /// </summary>
+        public void ProcessPacked(PackedBlock block)
+        {
+            ArgumentNullException.ThrowIfNull(block);
+            if (!PackedInput)
+                throw new InvalidOperationException("This engine splits the band itself: use ProcessBlock.");
+            if (block.PowerDb is { } power && block.PowerBlocks > 0 && power.Length == _options.FftSize)
+                _blockPower.AddAverageDb(power, block.PowerBlocks);
+
+            foreach (var station in _stationOfChannel)
             {
-                var db = new float[_blockPower.Length];
-                float scale = 1f / _blockPowerCount;
+                if (station != null)
+                    station.PackedSamples = Array.Empty<ComplexF>();
+            }
+            foreach (var (id, samples) in block.Channels)
+            {
+                if ((uint)id < (uint)_stationOfChannel.Length && _stationOfChannel[id] is { } station)
+                    station.PackedSamples = samples;
+            }
+            FinishBlock(block.InputSamples);
+        }
+
+        /// <summary>
+        /// Packed input: reads <paramref name="stream"/> block by block and processes it until
+        /// <paramref name="cancellationToken"/> is cancelled or the stream ends (which throws, as
+        /// <see cref="IPackedRxStream.ReadBlock"/> does), telling the stream which channels to pack whenever a station
+        /// is found. Blocks the calling thread: give it one of its own.
+        /// </summary>
+        public void RunPacked(IPackedRxStream stream, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(stream);
+            if (!PackedInput)
+                throw new InvalidOperationException("This engine splits the band itself: use Run.");
+            PackedChannelRequest[]? sent = null;
+            long drops = stream.DroppedTransfers;
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var wanted = _packedChannels;
+                if (!ReferenceEquals(wanted, sent))
+                {
+                    stream.SetChannels(wanted);
+                    sent = wanted;
+                }
+
+                PackedBlock block;
+                try
+                {
+                    block = stream.ReadBlock();
+                }
+                catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                if (cancellationToken.IsCancellationRequested)
+                    break;
+
+                long now = stream.DroppedTransfers;
+                Interlocked.Add(ref _droppedTransfers, now - drops);
+                drops = now;
+
+                long started = Stopwatch.GetTimestamp();
+                ProcessPacked(block);
+                double airSeconds = block.InputSamples / (_options.SampleRateMHz * 1e6);
+                if (airSeconds > 0)
+                {
+                    double load = Stopwatch.GetElapsedTime(started).TotalSeconds / airSeconds;
+                    Volatile.Write(ref _load, _load == 0 ? load : _load + (load - _load) * 0.1);
+                }
+            }
+        }
+
+        /// <summary>After the band's block is split (here or on a probe): the spectrum, the search for stations, and the demodulating.</summary>
+        private void FinishBlock(int n)
+        {
+            if (_blockPower.Count > 0)
+            {
+                var db = new float[_options.FftSize];
+                var power = _blockPower.Power;
+                float scale = 1f / _blockPower.Count;
                 for (int i = 0; i < db.Length; i++)
                 {
-                    db[i] = 10f * MathF.Log10(_blockPower[i] * scale + 1e-12f);
-                    _detectPower[i] += _blockPower[i];
+                    db[i] = 10f * MathF.Log10(power[i] * scale + 1e-12f);
+                    _detectPower[i] += power[i];
                 }
-                _detectPowerCount += _blockPowerCount;
-                Array.Clear(_blockPower);
-                _blockPowerCount = 0;
+                _detectPowerCount += _blockPower.Count;
+                _blockPower.Clear();
                 _spectrumDb = db;
                 SpectrumUpdated?.Invoke();
             }
@@ -444,17 +524,35 @@ namespace RadioSignal.ListeningPost
         private void AddStation(int rasterIndex)
         {
             var detected = _detector.Channels[rasterIndex];
-            var channel = _bank.AddChannel(detected.OffsetHz, _options.ChannelBandwidthKHz * 1e3);
+            double bandwidthHz = _options.ChannelBandwidthKHz * 1e3;
+            FftChannelBank.Channel? channel = null;
+            double channelRateHz;
+            if (PackedInput)
+            {
+                // Split on the probe, with the bins this engine's own bank would have picked
+                int bins = FftChannelBank.DefaultBins(_bank.InputSampleRateHz, _bank.FftSize, _bank.Overlap, bandwidthHz);
+                channelRateHz = bins * _bank.BinHz;
+                var requests = new List<PackedChannelRequest>(_packedChannels)
+                {
+                    new PackedChannelRequest(rasterIndex, detected.OffsetHz, bandwidthHz, bins),
+                };
+                _packedChannels = requests.ToArray();
+            }
+            else
+            {
+                channel = _bank.AddChannel(detected.OffsetHz, bandwidthHz);
+                channelRateHz = channel.OutputSampleRateHz;
+            }
             Station station;
             if (_options.Modulation == ListeningPostModulation.WidebandFm)
             {
-                var demodulator = new WfmDemodulator(channel.OutputSampleRateHz, _options.AudioSampleRateHz,
+                var demodulator = new WfmDemodulator(channelRateHz, _options.AudioSampleRateHz,
                     deemphasisSeconds: _options.DeemphasisMicroseconds * 1e-6);
                 station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator) { StereoMinimumSnrDb = _options.StereoMinimumSnrDb, StereoFullSnrDb = _options.StereoFullSnrDb };
             }
             else
             {
-                var voice = new NarrowbandDemodulator(channel.OutputSampleRateHz,
+                var voice = new NarrowbandDemodulator(channelRateHz,
                     _options.Modulation == ListeningPostModulation.Am ? NarrowbandDemodulator.Mode.Am : NarrowbandDemodulator.Mode.Fm,
                     _options.AudioSampleRateHz, _options.DeviationKHz * 1e3);
                 station = new Station(_rasterMHz[rasterIndex], detected, channel, voice);

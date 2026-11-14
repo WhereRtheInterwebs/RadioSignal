@@ -438,7 +438,10 @@ public partial class MainActivity : Activity
         AddDevButton(grid, "RX 20 MSPS", () => RunTest(() => RxTest(20.0, channelize: false)));
         AddDevButton(grid, "RX 10 + channel", () => RunTest(() => RxTest(10.0, channelize: true)));
         AddDevButton(grid, "RX 20 + channel", () => RunTest(() => RxTest(20.0, channelize: true)));
+        AddDevButton(grid, "RX 20 + packed 5", () => RunTest(() => PackedRxTest(20.0, 5)));
+        AddDevButton(grid, "RX 20 + packed 25", () => RunTest(() => PackedRxTest(20.0, 25)));
         AddDevButton(grid, "DSP benchmark", () => RunTest(DspBenchmark));
+        AddDevButton(grid, "Packed benchmark", () => RunTest(PackedBenchmark));
         AddDevButton(grid, "Copy speeds", () => RunTest(CopyBenchmark));
         AddDevButton(grid, "Soak: old FIR", () => RunTest(() => ChannelizerSoak(0)));
         AddDevButton(grid, "Soak: streaming", () => RunTest(() => ChannelizerSoak(1)));

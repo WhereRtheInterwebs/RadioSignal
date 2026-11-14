@@ -169,6 +169,16 @@ public class TransmitSinkTests : IDisposable
         Assert.Equal(433.92, ReadSidecar(files[0]).CenterFrequencyMHz, 3);
         Assert.Equal(315.0, ReadSidecar(files[1]).CenterFrequencyMHz, 3);
         Assert.Empty(pipeline.LastTxSession.Stats.Underruns);
+
+        // Each segment starts with the same 1 MB silence lead-in, so the stream restarts after a retune with headroom
+        // rather than with only its 2 ms burst queued: then the burst, then the 1 MB drain cushion
+        byte[] burst = TxModulator.GenerateTxBuffer(new[] { 500, 500, 1000 }, SampleRate, false, 30.0, 0, out _);
+        foreach (string file in files)
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(file);
+            Assert.Equal(2 * 1024 * 1024 + burst.Length, bytes.Length);
+            Assert.True(bytes.AsSpan(0, 1024 * 1024).IndexOfAnyExcept((byte)0) < 0, $"{Path.GetFileName(file)}: no silent lead-in");
+        }
     }
 
     [Fact]

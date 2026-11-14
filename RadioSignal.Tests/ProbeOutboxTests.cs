@@ -58,6 +58,24 @@ public class ProbeOutboxTests : IDisposable
         await live.Streaming;
     }
 
+    /// <summary>How far a recorded tone turns per sample (radians), over the first <paramref name="samples"/> of a .cs8 file.</summary>
+    private static double PhaseStepPerSample(string path, int samples)
+    {
+        var bytes = new byte[samples * 2];
+        using (var file = File.OpenRead(path))
+            file.ReadExactly(bytes);
+        double re = 0, im = 0;
+        for (int i = 1; i < samples; i++)
+        {
+            double i0 = (sbyte)bytes[2 * i - 2], q0 = (sbyte)bytes[2 * i - 1];
+            double i1 = (sbyte)bytes[2 * i], q1 = (sbyte)bytes[2 * i + 1];
+            // x[n] · conj(x[n−1])
+            re += i1 * i0 + q1 * q0;
+            im += q1 * i0 - i1 * q0;
+        }
+        return Math.Atan2(im, re);
+    }
+
     private static string Sha256Of(string path)
     {
         using var file = File.OpenRead(path);
@@ -81,18 +99,23 @@ public class ProbeOutboxTests : IDisposable
         var info = await desktop.Pipeline.StartProbeRecordingAsync("garage");
         Assert.True(desktop.Pipeline.IsRecordingOnProbe);
         Assert.Equal(8.0, info.SampleRateMHz);
-        await Task.Delay(1500);
-        await WaitFor(() => desktop.Pipeline.ProbeRecordingProgress?.Bytes > 0, "the phone's progress report");
+        // Waits on what the phone has recorded, not on the clock: on a busy machine the paced test radio delivers
+        // less than real time, and a fixed delay then records too little
+        await WaitFor(() => desktop.Pipeline.ProbeRecordingProgress?.Bytes >= 4_000_000, "the phone to record 4 MB", timeoutMs: 30_000);
         var (bytes, dropped) = await desktop.Pipeline.StopProbeRecordingAsync();
         Assert.False(desktop.Pipeline.IsRecordingOnProbe);
-        // Around 1.5 s of 8 MSPS at 2 bytes a sample (16 MB/s): the full band. The channel at M = 16 would be ~1.5 MB.
-        Assert.InRange(bytes, 8_000_000, 40_000_000);
+        Assert.True(bytes >= 4_000_000, $"recorded {bytes} bytes");
         Assert.Equal(0, dropped);
 
         var staged = Assert.Single(outbox.Items);
         Assert.Equal("garage", staged.RequestedName);
         Assert.Equal(433.92, staged.CenterFrequencyMHz, 6);
-        string phoneHash = Sha256Of(Path.Combine(_outboxDir, staged.Id + ".cs8"));
+        string phoneFile = Path.Combine(_outboxDir, staged.Id + ".cs8");
+        string phoneHash = Sha256Of(phoneFile);
+        // The full band, not the channel, whatever the timing: the radio's tone sits 150 kHz from the centre and turns
+        // 2π · 150 kHz / 8 MSPS per sample there. The channel is centred on the tone, where it barely turns at all.
+        double turn = PhaseStepPerSample(phoneFile, 8192);
+        Assert.InRange(turn, 2 * Math.PI * 150e3 / 8e6 * 0.98, 2 * Math.PI * 150e3 / 8e6 * 1.02);
 
         // Nothing uploads while the desktop streams from the phone
         Assert.Equal(0, await outbox.UploadAsync(desktop.LastPairing!, () => !uplink.IsStreaming));

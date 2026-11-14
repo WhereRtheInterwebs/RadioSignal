@@ -7,6 +7,17 @@ namespace RadioSignal.Tests;
 
 public class TelecommandKeyBindingTests
 {
+    /// <summary>
+    /// Releasing a held button cancels its transmission, and the transmission's own task clears the active button
+    /// when it ends: wait for that (up to 5 s) rather than a fixed time, which a busy machine can overrun.
+    /// </summary>
+    private static async Task WaitForNoContinuousButton(TelecommandStudioService service)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (service.ActiveContinuousButtonId != null && clock.ElapsedMilliseconds < 5_000)
+            await Task.Delay(10);
+    }
+
     [Theory]
     [InlineData("w", "W")]
     [InlineData("1", "1")]
@@ -237,7 +248,7 @@ public class TelecommandKeyBindingTests
 
         // 4. Release W
         service.ReleaseButtonByKey("W");
-        await Task.Delay(100);
+        await WaitForNoContinuousButton(service);
         Assert.Null(service.ActiveContinuousButtonId);
     }
 
@@ -275,7 +286,7 @@ public class TelecommandKeyBindingTests
 
         // Release W
         service.ReleaseButtonByKey("W");
-        await Task.Delay(100);
+        await WaitForNoContinuousButton(service);
         Assert.Null(service.ActiveContinuousButtonId);
     }
 }

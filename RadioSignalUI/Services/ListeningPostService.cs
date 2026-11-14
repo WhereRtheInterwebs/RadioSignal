@@ -82,6 +82,7 @@ public sealed class ListeningPostService : IDisposable
     private CancellationTokenSource? _cts;
     private Task? _worker;
     private RadioPipeline.RawRxLease? _lease;
+    private RadioPipeline.PackedRxLease? _packedLease;
     private int _viewers;
     private long _sequence;
     private double _simulatedLoad;
@@ -265,21 +266,12 @@ public sealed class ListeningPostService : IDisposable
         var token = _cts.Token;
         var band = Band;
         var options = band.Options;
-        var engine = new ListeningPostEngine(options);
-        engine.StationFound += station =>
-        {
-            if (RecordAll)
-                StartRecording(KHz(station));
-            Changed?.Invoke();
-        };
-        engine.SpectrumUpdated += () => PackSpectrum(engine);
-        engine.AudioReady += OnAudio;
-        engine.BlockProcessed += FinishFrame;
-        Engine = engine;
         _sequence = 0;
         ResetFrame();
 
         RadioPipeline.RawRxLease? lease = null;
+        RadioPipeline.PackedRxLease? packedLease = null;
+        double appliedPpm = Tuning.Ppm;
         if (!simulate)
         {
             Status = "Waiting for the radio…";
@@ -288,12 +280,19 @@ public sealed class ListeningPostService : IDisposable
             {
                 // Tuned for the radio's own frequency error, as last measured on FM broadcast. The baseband filter
                 // just clears the band's edge channels (±9.9 MHz for FM broadcast).
-                double appliedPpm = Tuning.Ppm;
                 AppliedTuningPpm = appliedPpm;
-                if (band.IsBroadcast)
-                    LearnTuningFrom(engine, appliedPpm);
-                lease = await _radio.OpenRawRxAsync(TuningErrorEstimator.CorrectedTuningMHz(options.CenterFrequencyMHz, appliedPpm),
-                    options.SampleRateMHz, options.FilterBandwidthMHz, enableAmp: Amp, cancellationToken: token);
+                double tuneMHz = TuningErrorEstimator.CorrectedTuningMHz(options.CenterFrequencyMHz, appliedPpm);
+                // A remote probe can't send the band, so it packs it: only the stations found cross the network
+                if (_radio.CanPackBand)
+                {
+                    packedLease = await _radio.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
+                        options.FftSize, enableAmp: Amp, cancellationToken: token);
+                }
+                else
+                {
+                    lease = await _radio.OpenRawRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
+                        enableAmp: Amp, cancellationToken: token);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -303,16 +302,36 @@ public sealed class ListeningPostService : IDisposable
             }
         }
 
+        var engine = new ListeningPostEngine(options) { PackedInput = packedLease != null };
+        engine.StationFound += station =>
+        {
+            if (RecordAll)
+                StartRecording(KHz(station));
+            Changed?.Invoke();
+        };
+        engine.SpectrumUpdated += () => PackSpectrum(engine);
+        engine.AudioReady += OnAudio;
+        engine.BlockProcessed += FinishFrame;
+        if ((lease != null || packedLease != null) && band.IsBroadcast)
+            LearnTuningFrom(engine, appliedPpm);
+        Engine = engine;
+
         lock (_gate)
         {
             _lease = lease;
-            _simulated = lease == null;
-            SourceLabel = lease != null ? _radio.RadioName ?? "Radio" : "Simulated air";
-            Status = lease != null ? "" : simulate ? "Preparing simulated air…" : "No radio available: preparing simulated air…";
+            _packedLease = packedLease;
+            _simulated = lease == null && packedLease == null;
+            _linkBytes = 0;
+            _linkClock.Restart();
+            LinkMbps = 0;
+            SourceLabel = !_simulated ? _radio.RadioName ?? "Radio" : "Simulated air";
+            Status = !_simulated ? "" : simulate ? "Preparing simulated air…" : "No radio available: preparing simulated air…";
             _worker = Task.Factory.StartNew(
                 () =>
                 {
-                    if (lease != null)
+                    if (packedLease != null)
+                        RunPacked(engine, packedLease, token);
+                    else if (lease != null)
                         RunRadio(engine, lease, token);
                     else
                         RunSimulated(engine, token);
@@ -320,6 +339,56 @@ public sealed class ListeningPostService : IDisposable
                 CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         Changed?.Invoke();
+    }
+
+    /// <summary>True while listening through a remote probe that packs the band (only the stations cross the network).</summary>
+    public bool IsPacked => _packedLease != null;
+
+    /// <summary>What the probe link carries while the band is packed, in Mbit/s (measured over the last second or so).</summary>
+    public double LinkMbps { get; private set; }
+
+    private readonly Stopwatch _linkClock = new();
+    private long _linkBytes;
+
+    /// <summary>A packed band from a remote probe: the engine searches the probe's spectrum and asks it for each station it finds.</summary>
+    private void RunPacked(ListeningPostEngine engine, RadioPipeline.PackedRxLease lease, CancellationToken token)
+    {
+        void MeasureLink()
+        {
+            double seconds = _linkClock.Elapsed.TotalSeconds;
+            if (seconds < 1.0)
+                return;
+            long bytes = lease.Stream.BytesReceived;
+            LinkMbps = (bytes - _linkBytes) * 8 / seconds / 1e6;
+            _linkBytes = bytes;
+            _linkClock.Restart();
+        }
+
+        engine.BlockProcessed += MeasureLink;
+        try
+        {
+            try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+            engine.RunPacked(lease.Stream, token);
+            Status = "";
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ListeningPost] Probe stream ended: {ex.Message}");
+            Status = $"The probe stopped: {ex.Message}";
+            if (!token.IsCancellationRequested)
+                _radio.DisconnectHardware(ex.Message);
+        }
+        finally
+        {
+            engine.BlockProcessed -= MeasureLink;
+            lease.Dispose();
+            lock (_gate)
+            {
+                if (ReferenceEquals(_packedLease, lease))
+                    _packedLease = null;
+            }
+            Changed?.Invoke();
+        }
     }
 
     public async Task StopAsync()
@@ -331,6 +400,8 @@ public sealed class ListeningPostService : IDisposable
             worker = _worker;
             // Closing the stream is what wakes a reader blocked on the radio
             _lease?.Dispose();
+            _packedLease?.Dispose();
+            _packedLease = null;
             _lease = null;
         }
         if (worker != null)
@@ -870,6 +941,7 @@ public sealed class ListeningPostService : IDisposable
     {
         _cts?.Cancel();
         _lease?.Dispose();
+        _packedLease?.Dispose();
         // Complete the recordings in progress before the process goes
         StopAllRecordings();
         Noise.Flush();

@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Threading;
@@ -25,7 +26,7 @@ namespace RadioSignal.Remote
     /// connection, throws <see cref="IOException"/>.
     /// </para>
     /// </summary>
-    public sealed class RemoteProbeRadio : IRadioDevice, IChannelizingRadio
+    public sealed class RemoteProbeRadio : IRadioDevice, IChannelizingRadio, IPackingRadio
     {
         private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
 
@@ -34,6 +35,7 @@ namespace RadioSignal.Remote
         private readonly Thread _reader;
         private readonly object _rxGate = new();
         private RemoteRxStream? _rx;
+        private RemotePackedStream? _packed;
         private uint _nextId;
         private double _sampleRateMHz = 10.0;
         private (double OffsetHz, double BandwidthHz, int Decimation)? _channelSent;
@@ -118,7 +120,8 @@ namespace RadioSignal.Remote
                 string description = ProbeProtocol.ReadString(ref span);
                 bool sweep = span[0] != 0, transmit = span[1] != 0;
                 bool outbox = span.Length > 2 && span[2] != 0; // older probes send no outbox flag
-                return new RemoteProbeRadio(connection, name, description, sweep, transmit) { SupportsOutbox = outbox };
+                bool packing = span.Length > 3 && span[3] != 0; // nor a packing flag
+                return new RemoteProbeRadio(connection, name, description, sweep, transmit) { SupportsOutbox = outbox, SupportsPacking = packing };
             }
             catch (Exception ex)
             {
@@ -167,7 +170,7 @@ namespace RadioSignal.Remote
 
         public bool AMPEnable { set => Call(ProbeOp.SetAmp, c: value ? 1 : 0); }
 
-        public bool IsStreaming => _rx is { Ended: false };
+        public bool IsStreaming => _rx is { Ended: false } || _packed is { Ended: false };
 
         public void SetChannel(double offsetHz, double bandwidthHz, int decimation)
         {
@@ -183,7 +186,7 @@ namespace RadioSignal.Remote
             RemoteRxStream rx;
             lock (_rxGate)
             {
-                if (_rx is { Ended: false })
+                if (_rx is { Ended: false } || _packed is { Ended: false })
                     throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
                 rx = new RemoteRxStream(this);
                 _rx = rx;
@@ -202,6 +205,52 @@ namespace RadioSignal.Remote
                 throw;
             }
             return rx;
+        }
+
+        /// <summary>The probe packs its band on the phone (<see cref="StartPackedRx"/>); false for an older probe app.</summary>
+        public bool SupportsPacking { get; private init; }
+
+        public IPackedRxStream StartPackedRx(int fftSize, bool enableAmp)
+        {
+            if (!SupportsPacking)
+                throw new NotSupportedException("This probe can't pack the band: update the probe app.");
+            RemotePackedStream stream;
+            lock (_rxGate)
+            {
+                if (_rx is { Ended: false } || _packed is { Ended: false })
+                    throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
+                stream = new RemotePackedStream(this);
+                _packed = stream;
+            }
+            try
+            {
+                Call(ProbeOp.StartPackedRx, fftSize, c: enableAmp ? 1 : 0);
+            }
+            catch
+            {
+                lock (_rxGate)
+                {
+                    if (_packed == stream)
+                        _packed = null;
+                }
+                throw;
+            }
+            return stream;
+        }
+
+        /// <summary>Called by a packed stream being disposed: stops it on the probe (best effort).</summary>
+        private void StopPacked(RemotePackedStream stream)
+        {
+            lock (_rxGate)
+            {
+                if (_packed != stream)
+                    return;
+                _packed = null;
+            }
+            if (_failure == null && !_disposed)
+            {
+                try { Call(ProbeOp.StopRx); } catch { }
+            }
         }
 
         public IRadioRxStream StartSweepRx(HackRfSweepConfig config, bool enableAmp) =>
@@ -341,11 +390,15 @@ namespace RadioSignal.Remote
                         case ProbeMessageType.Spectrum:
                             _rx?.AcceptSpectrum(body);
                             break;
+                        case ProbeMessageType.PackedBlock:
+                            _packed?.Accept(body);
+                            break;
                         case ProbeMessageType.RxEnded:
                         {
                             var span = (ReadOnlySpan<byte>)body;
                             string reason = ProbeProtocol.ReadString(ref span);
                             _rx?.End(new IOException($"The probe's radio stopped: {reason}"));
+                            _packed?.End(new IOException($"The probe's radio stopped: {reason}"));
                             break;
                         }
                         case ProbeMessageType.RecordingEnded:
@@ -367,6 +420,7 @@ namespace RadioSignal.Remote
                 foreach (var tcs in _pending.Values)
                     tcs.TrySetException(lost);
                 _rx?.End(lost);
+                _packed?.End(lost);
             }
             finally
             {
@@ -379,14 +433,19 @@ namespace RadioSignal.Remote
             if (_disposed)
                 return;
             RemoteRxStream? rx;
+            RemotePackedStream? packed;
             lock (_rxGate)
+            {
                 rx = _rx;
-            if (rx != null && _failure == null)
+                packed = _packed;
+            }
+            if ((rx != null || packed != null) && _failure == null)
             {
                 try { Call(ProbeOp.StopRx); } catch { }
             }
             _disposed = true;
             rx?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
+            packed?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             _connection.Dispose();
             foreach (var tcs in _pending.Values)
                 tcs.TrySetException(new ObjectDisposedException(nameof(RemoteProbeRadio)));
@@ -598,6 +657,152 @@ namespace RadioSignal.Remote
                     Monitor.PulseAll(_gate);
                 }
                 _owner.StopStream(this);
+            }
+        }
+
+        /// <summary>
+        /// The packed band arriving from the probe (<see cref="StartPackedRx"/>), decoded as each block (~50 ms)
+        /// arrives and queued. When the reader falls more than <see cref="CapacityBlocks"/> behind, new blocks are
+        /// dropped and counted. Channel lists go to the probe on a worker so the reader never waits on the link;
+        /// only the newest list is sent.
+        /// </summary>
+        private sealed class RemotePackedStream : IPackedRxStream
+        {
+            /// <summary>~8 s of 50 ms blocks.</summary>
+            private const int CapacityBlocks = 160;
+
+            private readonly RemoteProbeRadio _owner;
+            private readonly object _gate = new();
+            private readonly Queue<PackedBlock> _blocks = new();
+            private long _remoteDrops, _localDrops, _bytes;
+            private float _remoteFill;
+            private Exception? _endReason;
+            private bool _disposed;
+            private IReadOnlyList<PackedChannelRequest>? _pendingChannels;
+            private bool _sendingChannels;
+
+            public RemotePackedStream(RemoteProbeRadio owner) => _owner = owner;
+
+            public bool Ended
+            {
+                get
+                {
+                    lock (_gate)
+                        return _endReason != null || _disposed;
+                }
+            }
+
+            public long DroppedTransfers => Interlocked.Read(ref _remoteDrops) + Interlocked.Read(ref _localDrops);
+
+            public double RingFill
+            {
+                get
+                {
+                    lock (_gate)
+                        return Math.Max(_remoteFill, (double)_blocks.Count / CapacityBlocks);
+                }
+            }
+
+            public long BytesReceived => Interlocked.Read(ref _bytes);
+
+            public void Accept(byte[] body)
+            {
+                Interlocked.Add(ref _bytes, body.Length + ProbeProtocol.HeaderBytes);
+                var block = PackedBlockCodec.Decode(body, out long dropped, out float fill);
+                if (block == null)
+                    return;
+                Interlocked.Exchange(ref _remoteDrops, dropped);
+                lock (_gate)
+                {
+                    _remoteFill = fill;
+                    if (_endReason != null || _disposed)
+                        return;
+                    if (_blocks.Count >= CapacityBlocks)
+                    {
+                        Interlocked.Increment(ref _localDrops);
+                        return;
+                    }
+                    _blocks.Enqueue(block);
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public void End(Exception reason)
+            {
+                lock (_gate)
+                {
+                    _endReason ??= reason;
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public PackedBlock ReadBlock()
+            {
+                lock (_gate)
+                {
+                    while (true)
+                    {
+                        if (_disposed)
+                            throw new ObjectDisposedException(nameof(RemotePackedStream));
+                        if (_blocks.Count > 0)
+                            return _blocks.Dequeue();
+                        if (_endReason != null)
+                            throw new IOException(_endReason.Message, _endReason);
+                        Monitor.Wait(_gate, 250);
+                    }
+                }
+            }
+
+            public void SetChannels(IReadOnlyList<PackedChannelRequest> channels)
+            {
+                lock (_gate)
+                {
+                    _pendingChannels = channels.ToArray();
+                    if (_sendingChannels)
+                        return;
+                    _sendingChannels = true;
+                }
+                _ = Task.Run(SendChannels);
+            }
+
+            private void SendChannels()
+            {
+                while (true)
+                {
+                    IReadOnlyList<PackedChannelRequest>? next;
+                    lock (_gate)
+                    {
+                        next = _pendingChannels;
+                        _pendingChannels = null;
+                        if (next == null || _endReason != null || _disposed)
+                        {
+                            _sendingChannels = false;
+                            return;
+                        }
+                    }
+                    try
+                    {
+                        _owner.Call(ProbeOp.SetPackedChannels, text: PackedBlockCodec.FormatChannels(next));
+                    }
+                    catch (Exception ex)
+                    {
+                        // A link that is down ends the stream through the reader; anything else is worth a line
+                        Console.WriteLine($"[Probe] Packed channels not applied: {ex.Message}");
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                        return;
+                    _disposed = true;
+                    _blocks.Clear();
+                    Monitor.PulseAll(_gate);
+                }
+                _owner.StopPacked(this);
             }
         }
     }

@@ -138,6 +138,68 @@ namespace RadioSignal.Hardware
         WidebandSpectrum? LatestSpectrum { get; }
     }
 
+    /// <summary>
+    /// A radio that can pack its band (a remote probe): it splits the whole band with a
+    /// <see cref="RadioSignal.Dsp.BandPacker"/> and delivers only the channels asked for, each at its own low rate,
+    /// plus the band's power spectrum. So the Listening Post can hear every station of a band over a link that could
+    /// never carry the band itself.
+    /// </summary>
+    public interface IPackingRadio
+    {
+        /// <summary>False for a radio that cannot pack (an older probe app).</summary>
+        bool SupportsPacking { get; }
+
+        /// <summary>
+        /// Starts receiving the band packed (tune it first, as for <see cref="IRadioDevice.StartRx"/>), split by an FFT
+        /// of <paramref name="fftSize"/> bins. No channel is packed until <see cref="IPackedRxStream.SetChannels"/>.
+        /// </summary>
+        IPackedRxStream StartPackedRx(int fftSize, bool enableAmp);
+    }
+
+    /// <summary>One block of a packed band: what each wanted channel received, and (now and then) the band's power.</summary>
+    public sealed class PackedBlock
+    {
+        public double CenterMHz { get; init; }
+
+        public double SampleRateMHz { get; init; }
+
+        /// <summary>Samples of the band this block covers (air time = this / the sample rate).</summary>
+        public int InputSamples { get; init; }
+
+        /// <summary>
+        /// The band's power spectrum, the average per block in dB, bins from −rate/2 to +rate/2, over
+        /// <see cref="PowerBlocks"/> blocks of the bank; null in blocks that carry none.
+        /// </summary>
+        public float[]? PowerDb { get; init; }
+
+        public int PowerBlocks { get; init; }
+
+        /// <summary>The samples of each packed channel, by request id, in 8-bit (HackRF) units.</summary>
+        public IReadOnlyList<(int Id, RadioSignal.Dsp.ComplexF[] Samples)> Channels { get; init; } = Array.Empty<(int, RadioSignal.Dsp.ComplexF[])>();
+    }
+
+    /// <summary>A running packed receive (<see cref="IPackingRadio.StartPackedRx"/>). Dispose stops it.</summary>
+    public interface IPackedRxStream : IDisposable
+    {
+        /// <summary>
+        /// Blocks until the next block arrives. Throws <see cref="ObjectDisposedException"/> once the stream is disposed
+        /// and an <see cref="System.IO.IOException"/> if the radio stops streaming.
+        /// </summary>
+        PackedBlock ReadBlock();
+
+        /// <summary>Packs exactly these channels from the next blocks on. Returns at once; the newest list wins.</summary>
+        void SetChannels(IReadOnlyList<RadioSignal.Dsp.PackedChannelRequest> channels);
+
+        /// <summary>Transfers or blocks lost on the way (a running total).</summary>
+        long DroppedTransfers { get; }
+
+        /// <summary>Fraction of the receive buffers holding unread data (0..1).</summary>
+        double RingFill { get; }
+
+        /// <summary>Bytes received for this stream so far: what the link carried.</summary>
+        long BytesReceived { get; }
+    }
+
     /// <summary>A running transmit stream of interleaved signed 8-bit I/Q bytes. Dispose flushes and stops it.</summary>
     public interface IRadioTxStream : IDisposable
     {
