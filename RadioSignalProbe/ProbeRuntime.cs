@@ -182,17 +182,20 @@ internal static class ProbeRuntime
     {
         get
         {
+            if (Server is { ClientEndPoint: { } client } server)
+            {
+                return server.IsStreaming
+                    ? $"Streaming to {PeerName} on the LAN · {LinkMbps:0.0} Mbit/s"
+                    : $"Connected to {PeerName} on the LAN ({client})";
+            }
             if (Uplink is { } uplink)
             {
-                return uplink.State == ProbeUplinkState.Connected && uplink.IsStreaming
+                string line = uplink.State == ProbeUplinkState.Connected && uplink.IsStreaming
                     ? $"Streaming to {PeerName} · {LinkMbps:0.0} Mbit/s"
                     : uplink.StatusMessage;
-            }
-            if (Server is { } server)
-            {
-                return server.ClientEndPoint is { } client
-                    ? server.IsStreaming ? $"Streaming to {client} · {LinkMbps:0.0} Mbit/s" : $"Serving {client}"
-                    : $"Listening on port {server.Port}";
+                return Server is { } listening && uplink.State != ProbeUplinkState.Connected
+                    ? $"{line} · listening on LAN port {listening.Port}"
+                    : line;
             }
             return HackRf != null ? "HackRF connected, probe stopped" : "No HackRF";
         }
@@ -242,17 +245,58 @@ internal static class ProbeRuntime
         CloseDevice();
     }
 
-    /// <summary>Starts dialing the paired desktop, and the foreground service that keeps it going.</summary>
+    /// <summary>This phone's name as desktops show it.</summary>
+    public static string DeviceName => $"{Android.OS.Build.Manufacturer} {Android.OS.Build.Model}".Trim();
+
+    /// <summary>
+    /// The phone's LAN listener as the desktop should dial it ("ip:port"), on Wi-Fi or Ethernet; null when on neither
+    /// (a cellular address is no use to a desktop on the LAN).
+    /// </summary>
+    public static string? PhoneLanAddress(int port)
+    {
+        foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                !(nic.Name.StartsWith("wlan", StringComparison.OrdinalIgnoreCase) || nic.Name.StartsWith("eth", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+            {
+                if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(ua.Address))
+                    return $"{ua.Address}:{port}";
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Starts the probe for the paired desktop, and the foreground service that keeps it going: the phone dials the
+    /// desktop (its LAN address first, then its public one), and listens on the LAN for the desktop to dial it. A LAN
+    /// link from the desktop takes the radio; the dial-out waits until it ends.
+    /// </summary>
     public static void StartUplink(Context context, PairedDesktop desktop)
     {
         var hackrf = HackRf ?? throw new InvalidOperationException("Connect the HackRF first.");
         var endpoint = ProbeAddress.StreamUri(desktop.Address);
+        Uri? lanEndpoint = null;
+        if (!string.IsNullOrEmpty(desktop.LanAddress))
+        {
+            try { lanEndpoint = ProbeAddress.StreamUri(desktop.LanAddress); } catch (FormatException) { }
+        }
+
+        // The probe's own listener takes the LAN port over from the responder
+        StopResponder();
+        ProbeServer? server = null;
+        if (desktop.LanIdentity(DeviceName) is { } identity)
+            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}")) { Outbox = Outbox(context), Identity = identity };
+
         var uplink = new ProbeUplink(hackrf, endpoint, m => Log($"[probe] {m}"))
         {
             DeviceToken = desktop.DeviceToken,
             // A publicly trusted certificate (through Cloudflare), or the desktop's own key from pairing (LAN)
             CertificateValidation = desktop.CertificateValidator,
             Outbox = Outbox(context),
+            LanEndpoint = lanEndpoint,
+            PhoneLanAddress = () => Server is { } listening ? PhoneLanAddress(listening.Port) : null,
         };
         uplink.StateChanged += () =>
         {
@@ -261,24 +305,65 @@ internal static class ProbeRuntime
                 DesktopRefusedThisPhone(desktop);
             RaiseChanged();
         };
+        uplink.DesktopLanAddressSeen += address => RememberDesktopLanAddress(context, desktop.ServerId, address);
+
+        if (server != null)
+        {
+            server.LinkStarted += () =>
+            {
+                uplink.Suspend(); // frees the radio before the desktop's LAN session uses it
+                Log($"[lan] {desktop.ServerName} connected on the LAN");
+                RaiseChanged();
+            };
+            server.LinkEnded += () =>
+            {
+                Log($"[lan] {desktop.ServerName} left the LAN link; dialing it again");
+                uplink.Resume();
+                RaiseChanged();
+            };
+            try
+            {
+                server.Start();
+            }
+            catch (Exception ex)
+            {
+                // The port is taken, or no network: the dial-out still works
+                Log($"[lan] Can't listen on the LAN: {ex.Message}");
+                server.Dispose();
+                server = null;
+            }
+        }
+        else
+        {
+            Log("Paired before LAN links: the desktop can't dial this phone until it pairs again.");
+        }
+
         Refusal = null;
         Uplink = uplink;
+        Server = server;
         PeerName = desktop.ServerName;
-        Log($"Dialing {desktop.ServerName} at {endpoint}");
+        Log($"Dialing {desktop.ServerName} at {(lanEndpoint != null ? $"{lanEndpoint.Authority} (LAN), then " : "")}{endpoint}");
         Begin(context);
         uplink.Start();
     }
 
-    /// <summary>The direct mode: the desktop dials this phone on the LAN.</summary>
-    public static ProbeServer StartServer(Context context)
+    /// <summary>The desktop's LAN HTTPS address changed: kept with the pairing, used from the next start.</summary>
+    private static void RememberDesktopLanAddress(Context context, string serverId, string address)
     {
-        var hackrf = HackRf ?? throw new InvalidOperationException("Connect the HackRF first.");
-        var server = new ProbeServer(hackrf, log: m => Log($"[probe] {m}")) { Outbox = Outbox(context) };
-        server.Start();
-        Server = server;
-        PeerName = "the LAN";
-        Begin(context);
-        return server;
+        try
+        {
+            ProbeAddress.BaseUri(address);
+            var store = new DesktopPairingStore(context.ApplicationContext!);
+            if (store.Load() is { } paired && paired.ServerId == serverId && paired.LanAddress != address)
+            {
+                store.Save(paired with { LanAddress = address });
+                Log($"{paired.ServerName}'s LAN address is now {address}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"Desktop LAN address not kept: {ex.Message}");
+        }
     }
 
     public static void StopProbe()
@@ -295,7 +380,113 @@ internal static class ProbeRuntime
         try { uplink?.Dispose(); } catch { }
         try { server?.Dispose(); } catch { }
         Log("Probe stopped.");
+        if (_context != null)
+            StartResponder(_context); // the LAN port answers desktops again
         RaiseChanged(); // the service stops itself
+    }
+
+    // ---- The LAN port while the probe isn't running: answers desktops that dial, so pairing can start from them --------
+
+    private static ProbeLanResponder? _responder;
+
+    /// <summary>
+    /// Raised (on a background thread) when a desktop dials this phone while the probe isn't running: its name, and
+    /// whether it's the paired one (else it wants to pair).
+    /// </summary>
+    public static event Action<string, bool>? DesktopKnocked;
+
+    /// <summary>
+    /// Listens on the LAN port while the probe isn't running, so a desktop that dials this phone learns it isn't
+    /// paired (and shows its pairing code) or that the probe is stopped, instead of finding nothing. No-op while the
+    /// probe runs (its own listener has the port then) or when already listening.
+    /// </summary>
+    public static void StartResponder(Context context)
+    {
+        lock (Gate)
+        {
+            if (_responder != null || IsRunning)
+                return;
+            var app = context.ApplicationContext!;
+            _context ??= app;
+            var store = new DesktopPairingStore(app);
+            var responder = new ProbeLanResponder(store.DeviceId, DeviceName, () => new DesktopPairingStore(app).Load()?.ServerId,
+                log: m => Log($"[lan] {m}"))
+            {
+                PendingInvite = () => PendingInvite,
+                StorePairing = paired => new DesktopPairingStore(app).Save(paired),
+            };
+            responder.PairedOverLan += paired =>
+            {
+                lock (Gate)
+                    _pendingInvite = null;
+                Refusal = null;
+                try { PairedOverLan?.Invoke(paired); } catch (Exception ex) { Log($"[lan] {ex.Message}"); }
+                RaiseChanged();
+            };
+            responder.DesktopKnocked += (name, _, paired) =>
+            {
+                try { DesktopKnocked?.Invoke(name, paired); } catch (Exception ex) { Log($"[lan] {ex.Message}"); }
+            };
+            try
+            {
+                responder.Start();
+                _responder = responder;
+            }
+            catch (Exception ex)
+            {
+                responder.Dispose();
+                Log($"[lan] Can't answer on LAN port {ProbeProtocol.DefaultPort}: {ex.Message}");
+            }
+        }
+    }
+
+    // ---- Pairing over the LAN: the scanned invite waits here until its desktop dials this phone ------------------------
+
+    private static ProbeInvite? _pendingInvite;
+    private static DateTime _pendingUntil;
+
+    /// <summary>Raised (on a background thread) when a desktop finished pairing this phone over the LAN; it's stored already.</summary>
+    public static event Action<PairedDesktop>? PairedOverLan;
+
+    /// <summary>The scanned invite a desktop can still finish over the LAN (one with a secret, within the code's lifetime), or null.</summary>
+    public static ProbeInvite? PendingInvite
+    {
+        get
+        {
+            lock (Gate)
+                return _pendingInvite != null && DateTime.UtcNow < _pendingUntil ? _pendingInvite : null;
+        }
+    }
+
+    /// <summary>
+    /// Keeps a scanned invite so its desktop can finish pairing over the LAN when this phone can't reach the desktop's
+    /// address (no VPN). Also makes sure the LAN port answers (the responder runs while the probe is stopped).
+    /// </summary>
+    public static void WaitForLanPairing(Context context, ProbeInvite invite)
+    {
+        if (string.IsNullOrEmpty(invite.PairingSecret))
+            return;
+        lock (Gate)
+        {
+            _pendingInvite = invite;
+            _pendingUntil = DateTime.UtcNow + ProbeDeviceRegistry.CodeLifetime;
+        }
+        StartResponder(context);
+    }
+
+    public static void ClearPendingInvite()
+    {
+        lock (Gate)
+            _pendingInvite = null;
+    }
+
+    private static void StopResponder()
+    {
+        lock (Gate)
+        {
+            _responder?.Dispose();
+            _responder = null;
+        }
     }
 
     private static void Begin(Context context)
@@ -314,10 +505,10 @@ internal static class ProbeRuntime
         bool streaming;
         long sent, read;
         string peer;
-        if (Uplink is { } uplink)
-            (streaming, sent, read, peer) = (uplink.IsStreaming, uplink.BytesSent, uplink.RadioBytesRead, uplink.Endpoint.Authority);
-        else if (Server is { } server)
-            (streaming, sent, read, peer) = (server.IsStreaming, server.BytesSent, server.RadioBytesRead, server.ClientEndPoint ?? "?");
+        if (Server is { ClientEndPoint: { } client } server)
+            (streaming, sent, read, peer) = (server.IsStreaming, server.BytesSent, server.RadioBytesRead, $"{client} (LAN)");
+        else if (Uplink is { } uplink)
+            (streaming, sent, read, peer) = (uplink.IsStreaming, uplink.BytesSent, uplink.RadioBytesRead, uplink.CurrentEndpoint.Authority);
         else
             return;
         double linkMbps = (sent - _lastSent) * 8 / 2.0 / 1e6, rawMbps = (read - _lastRead) * 8 / 2.0 / 1e6;

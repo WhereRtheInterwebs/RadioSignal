@@ -27,8 +27,12 @@ works only through a publicly trusted address (it learns the key from the answer
 certificate trust (unsafe)** on. That accepts any certificate: still encrypted, but not proof it's your
 desktop, and the app asks first.
 
-**Serve on LAN** is the direct mode: the phone listens on port 5317 and logs its address, and the desktop
-dials it with Home > **Probe**. It has no authentication, so use it only on networks you trust.
+**On the LAN the desktop can dial the phone too.** While the probe runs, the phone also listens on port 5317
+for its paired desktop. The desktop dials it whenever its Probes page is open (or on **Connect** there), at
+the LAN address the phone reported. Only the paired desktop gets through: both sides prove they hold the LAN
+key from pairing, and the link is encrypted (see `RadioSignal/Remote/ProbeLanSecurity.cs`). While that link
+is up, the phone's own dial-out waits, and it dials again when the LAN link ends. The phone also tries the
+desktop's LAN HTTPS address before its public one. A phone paired before LAN links needs pairing once more.
 
 **Testing against a desktop on the PC running adb:** run `adb reverse tcp:5306 tcp:5306` and pair with
 `http://localhost:5306`. To test pairing without the camera, send a desktop's invite straight to the app:

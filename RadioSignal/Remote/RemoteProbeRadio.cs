@@ -62,11 +62,66 @@ namespace RadioSignal.Remote
         public static RemoteProbeRadio Connect(string host, int port = ProbeProtocol.DefaultPort, TimeSpan? timeout = null)
         {
             var limit = timeout ?? TimeSpan.FromSeconds(5);
+            var socket = OpenSocket(host, port, limit);
+            return Handshake(new ProbeConnection(socket), $"{host}:{port}", limit);
+        }
+
+        /// <summary>
+        /// Dials a paired phone's LAN listener (<see cref="ProbeServer"/> with an identity): the paired LAN handshake
+        /// (<see cref="ProbeLanSecurity"/>), then the probe handshake over the encrypted link. <see cref="DeviceId"/>
+        /// says which phone answered. Throws <see cref="ProbeLanException"/> when the pairing check fails (the phone
+        /// isn't paired with this desktop, or the keys differ), <see cref="IOException"/> or
+        /// <see cref="SocketException"/> when nothing usable answers.
+        /// </summary>
+        /// <param name="serverId">This desktop's id (<see cref="ProbeDeviceRegistry.ServerId"/>).</param>
+        /// <param name="lanKeyFor">A paired phone's LAN key by device id, or null for one this desktop doesn't know.</param>
+        /// <param name="serverName">This desktop's name, which an unpaired phone shows when it offers to pair.</param>
+        public static RemoteProbeRadio ConnectLan(string host, int port, string serverId, Func<string, string?> lanKeyFor, TimeSpan? timeout = null,
+            string serverName = "")
+        {
+            var limit = timeout ?? TimeSpan.FromSeconds(5);
+            string who = $"{host}:{port}";
+            var raw = new SocketFrameLink(OpenSocket(host, port, limit));
+            int outcome = 0; // 0 = waiting, 1 = done, 2 = timed out (the timer closed the connection)
+            IProbeFrameLink link;
+            string deviceId;
+            using (new Timer(_ =>
+            {
+                if (Interlocked.CompareExchange(ref outcome, 2, 0) == 0)
+                    raw.Dispose();
+            }, null, limit, Timeout.InfiniteTimeSpan))
+            {
+                try
+                {
+                    (link, deviceId, _) = ProbeLanSecurity.Dial(raw, serverId, serverName, lanKeyFor);
+                    if (Interlocked.CompareExchange(ref outcome, 1, 0) != 0)
+                        throw new ObjectDisposedException(nameof(SocketFrameLink));
+                }
+                catch (Exception ex)
+                {
+                    raw.Dispose();
+                    if (ex is ProbeLanException)
+                        throw;
+                    if (Volatile.Read(ref outcome) == 2)
+                        throw new IOException($"No answer from a probe at {who} within {limit.TotalSeconds:0} s.", ex);
+                    if (ex is EndOfStreamException or SocketException or ObjectDisposedException)
+                        throw new IOException($"{who} closed the connection during the LAN handshake (an older probe app, or not a probe).", ex);
+                    throw;
+                }
+            }
+            var radio = Handshake(new ProbeConnection(link), who, limit);
+            radio.DeviceId = deviceId;
+            return radio;
+        }
+
+        internal static Socket OpenSocket(string host, int port, TimeSpan limit)
+        {
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
             try
             {
                 using var cts = new CancellationTokenSource(limit);
                 socket.ConnectAsync(host, port, cts.Token).AsTask().GetAwaiter().GetResult();
+                return socket;
             }
             catch (OperationCanceledException)
             {
@@ -78,8 +133,10 @@ namespace RadioSignal.Remote
                 socket.Dispose();
                 throw;
             }
-            return Handshake(new ProbeConnection(socket), $"{host}:{port}", limit);
         }
+
+        /// <summary>The paired phone on the other end (set for LAN links and for phones that dialed in), or null.</summary>
+        public string? DeviceId { get; internal set; }
 
         /// <summary>
         /// Takes a WebSocket a probe opened to the desktop (<see cref="ProbeUplink"/>; the desktop accepted it at

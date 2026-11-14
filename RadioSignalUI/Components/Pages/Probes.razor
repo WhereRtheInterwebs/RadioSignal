@@ -7,6 +7,7 @@
 @inject RadioPipeline Radio
 @inject NavigationManager Navigation
 @inject ProbeLanHttps Lan
+@inject ProbeLanDialer Dialer
 @implements IDisposable
 
 <PageTitle>Probes — RadioSignal</PageTitle>
@@ -27,6 +28,7 @@
     </header>
 
     <div class="pr-columns">
+        <div class="pr-stack">
         <section class="pr-card">
             <h5><i class="bi bi-qr-code"></i> Pair a phone</h5>
             @if (Registry.ActiveCode is { } active)
@@ -61,7 +63,7 @@
                 </p>
                 <label class="pr-label" for="pr-address">Desktop address</label>
                 <div class="pr-row">
-                    <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" placeholder="https://radio.example.com" />
+                    <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" @onblur="RememberAddress" placeholder="https://radio.example.com" />
                     <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
                 </div>
                 @if (Lan.Enabled)
@@ -97,7 +99,49 @@
         </section>
 
         <section class="pr-card">
-            <h5><i class="bi bi-phone-vibrate"></i> Paired phones</h5>
+            <h5><i class="bi bi-broadcast"></i> Connect on the LAN</h5>
+            <form class="pr-dial" @onsubmit="ConnectProbe">
+                <label class="pr-label" for="pr-dial-address">Connect to a phone on the LAN</label>
+                <div class="pr-row">
+                    <input id="pr-dial-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="phone IP[:port]"
+                           disabled="@_dialing" />
+                    <button type="submit" class="btn btn-sm btn-info" disabled="@(_dialing || string.IsNullOrWhiteSpace(_dialAddress))">
+                        @(_dialing ? "Connecting…" : "Connect")
+                    </button>
+                </div>
+            </form>
+            @if (_dialError != null)
+            {
+                <p class="pr-error">@_dialError</p>
+            }
+            else if (_dialSuccess != null)
+            {
+                <p class="pr-success"><i class="bi bi-check-circle"></i> @_dialSuccess</p>
+            }
+            @if (_pairTarget != null && Registry.ActiveCode != null)
+            {
+                <p class="pr-help pr-waiting-note"><span class="spinner-border spinner-border-sm"></span> Waiting for the phone at @_pairTarget to scan the code: it pairs over the LAN, no VPN needed.</p>
+            }
+            <p class="pr-help pr-note">
+                Dials the probe app on a phone at this address (port @ProbeProtocol.DefaultPort unless you give one) and makes it
+                the radio. The link is encrypted, and only a phone paired with this desktop answers. For one that isn't, the
+                pairing code shows above, and once the phone scans it they pair right over the LAN. Paired phones are also
+                looked for at their last LAN address whenever this page opens.
+            </p>
+        </section>
+        </div>
+
+        <section class="pr-card">
+            <h5>
+                <i class="bi bi-phone-vibrate"></i> Paired phones
+                @if (Registry.Devices.Count > 0)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-info py-0 pr-h5-action" disabled="@Dialer.Scanning"
+                            title="Dial every paired phone at its last LAN address" @onclick="ScanLan">
+                        @(Dialer.Scanning ? "Scanning…" : "Scan LAN")
+                    </button>
+                }
+            </h5>
             @if (Registry.Devices.Count == 0)
             {
                 <p class="pr-help">No phones yet. Pair one to use its HackRF as this desktop's radio.</p>
@@ -106,26 +150,77 @@
             {
                 <table class="pr-table">
                     <thead>
-                        <tr><th>Phone</th><th>Status</th><th>Paired</th><th>Last connected</th><th></th></tr>
+                        <tr><th>Phone</th><th>Status</th><th>LAN address</th><th>Connects</th><th></th></tr>
                     </thead>
                     <tbody>
                         @foreach (var device in Registry.Devices.OrderBy(d => d.Name))
                         {
-                            bool connected = Links.IsConnected(device.DeviceId);
+                            string? path = Links.PathOf(device.DeviceId);
+                            var scan = Dialer.ScanResult(device.DeviceId);
+                            bool canDial = device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan && !Links.IsOnLan(device.DeviceId);
+                            bool inUse = Radio.ProbeDeviceInUse == device.DeviceId;
+                            bool waitingToUse = !inUse && Radio.AvailableProbe?.DeviceId == device.DeviceId;
                             <tr>
-                                <td>@device.Name</td>
+                                <td title="Paired @When(device.PairedAt)">
+                                    @device.Name
+                                    <div class="pr-dim">Last connected @(device.LastSeen is { } seen ? When(seen) : "never")</div>
+                                </td>
                                 <td>
-                                    @if (connected)
+                                    @if (path != null)
                                     {
-                                        <span class="pr-status pr-online">@(Radio.IsProbeConnected ? "Connected" : "Connected, not in use")</span>
+                                        <span class="pr-status @(inUse ? "pr-online" : "pr-waiting")">@(inUse ? "In use" : "Connected, not in use")</span>
+                                        <div class="pr-dim" title="How the link runs">@path</div>
+                                    }
+                                    else if (Dialer.Scanning && canDial)
+                                    {
+                                        <span class="pr-status pr-waiting">Looking on the LAN…</span>
+                                    }
+                                    else if (scan is { Connected: false, Answered: true })
+                                    {
+                                        <span class="pr-status pr-waiting" title="@scan.Message">@(scan.NotPaired ? "On the LAN, pair again" : "On the LAN, probe stopped")</span>
+                                    }
+                                    else if (scan is { Connected: false })
+                                    {
+                                        <span class="pr-status" title="@scan.Message">Not on the LAN</span>
                                     }
                                     else
                                     {
                                         <span class="pr-status">Offline</span>
                                     }
+                                    @if (device.LanKey == null)
+                                    {
+                                        <div class="pr-subnote" title="Paired before LAN links: pair the phone again to let this desktop dial it">Pair again for LAN links</div>
+                                    }
                                 </td>
-                                <td>@When(device.PairedAt)</td>
-                                <td>@(device.LastSeen is { } seen ? When(seen) : "never")</td>
+                                <td class="pr-nowrap">
+                                    @if (_editingLan == device.DeviceId)
+                                    {
+                                        <form class="pr-inline-edit" @onsubmit="() => SaveLanAddress(device.DeviceId)">
+                                            <input class="pr-input pr-input-sm" @bind="_lanDraft" @bind:event="oninput" placeholder="IP[:port]" aria-label="LAN address" />
+                                            <button type="submit" class="btn btn-sm btn-info py-0">Save</button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => _editingLan = null">Cancel</button>
+                                        </form>
+                                        @if (_lanError != null)
+                                        {
+                                            <div class="pr-error">@_lanError</div>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="pr-mono">@(device.LanAddress ?? "unknown")</span>
+                                        <button type="button" class="pr-icon-btn" title="Change the address the desktop dials. The pairing stays."
+                                                @onclick="() => EditLanAddress(device)"><i class="bi bi-pencil"></i></button>
+                                    }
+                                </td>
+                                <td>
+                                    <select class="pr-select" value="@device.Mode" aria-label="How @device.Name connects"
+                                            title="Auto: LAN when the phone is on it, else WAN (the public address). LAN only / WAN only: just that way."
+                                            @onchange="e => SetMode(device.DeviceId, e.Value)">
+                                        <option value="@ProbeLinkMode.Auto">Auto</option>
+                                        <option value="@ProbeLinkMode.Lan">LAN only</option>
+                                        <option value="@ProbeLinkMode.Wan">WAN only</option>
+                                    </select>
+                                </td>
                                 <td class="pr-actions">
                                     @if (_confirmRevoke == device.DeviceId)
                                     {
@@ -134,16 +229,41 @@
                                     }
                                     else
                                     {
+                                        @if (inUse)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-warning py-0"
+                                                    title="Stop using @device.Name (Sim / Replay mode). If it reconnects, it waits here until you choose Use."
+                                                    @onclick="DisconnectProbe">Disconnect</button>
+                                        }
+                                        else if (waitingToUse)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-info py-0"
+                                                    title="@(Radio.IsHardwareConnected ? $"Use {device.Name} instead of {Radio.RadioName}" : $"Make {device.Name} this desktop's radio")"
+                                                    @onclick="UseProbe">Use</button>
+                                        }
+                                        @if (canDial)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-info py-0" disabled="@(_rowDialing == device.DeviceId)"
+                                                    title="Dial @device.Name at @device.LanAddress and make it the radio" @onclick="() => DialDevice(device)">
+                                                @(_rowDialing == device.DeviceId ? "…" : "Connect")
+                                            </button>
+                                        }
                                         <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Stop accepting this phone. It can pair again later."
                                                 @onclick="() => _confirmRevoke = device.DeviceId">Revoke</button>
                                     }
                                 </td>
                             </tr>
+                            @if (_rowMessage is { } note && note.DeviceId == device.DeviceId)
+                            {
+                                <tr class="pr-row-note"><td colspan="5" class="@(note.Connected ? "pr-success" : "pr-error")">@note.Message</td></tr>
+                            }
                         }
                     </tbody>
                 </table>
                 <p class="pr-help">
-                    Revoking closes the phone's link at once, and the phone stops redialing until it pairs again.
+                    A phone's LAN address updates itself when the phone connects or answers; change it here if the phone
+                    moved and hasn't connected since. Revoking closes the phone's link at once, and the phone stops
+                    redialing until it pairs again.
                 </p>
             }
         </section>
@@ -162,13 +282,18 @@
 
     protected override void OnInitialized()
     {
-        // What the browser used to reach this page: from the phone's network, usually the right address too
-        _address = Navigation.BaseUri.TrimEnd('/');
+        // The address last typed in, else what the browser used to reach this page (from the phone's network,
+        // usually the right address too)
+        _address = Registry.PairingAddress ?? Navigation.BaseUri.TrimEnd('/');
+        _dialAddress = Registry.DialAddress ?? "";
+        Dialer.Changed += OnDialerChanged;
         Registry.Changed += OnChanged;
         Links.Changed += OnChanged;
         Radio.HardwareConnected += OnRadioChanged;
         Radio.HardwareDisconnected += OnRadioChanged;
+        Radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
         _tick = new Timer(_ => { if (Registry.ActiveCode != null) InvokeAsync(StateHasChanged); }, null, 1000, 1000);
+        _pairTimer = new Timer(_ => InvokeAsync(PairTick), null, 2000, 2000);
     }
 
     private bool AddressIsValid
@@ -209,7 +334,7 @@
     {
         if (_qrCode != active.Code)
         {
-            var invite = new ProbeInvite(active.Address, active.Code, Registry.ServerId, Registry.ServerName, Lan.KeyPin);
+            var invite = new ProbeInvite(active.Address, active.Code, Registry.ServerId, Registry.ServerName, Lan.KeyPin, active.Secret);
             using var generator = new QRCoder.QRCodeGenerator();
             using var data = generator.CreateQrCode(invite.ToUri(), QRCoder.QRCodeGenerator.ECCLevel.M);
             byte[] png = new QRCoder.PngByteQRCode(data).GetGraphic(8);
@@ -221,6 +346,147 @@
     }
 
     private void CancelPairing() => Registry.CancelPairing();
+
+    /// <summary>Keeps a valid address once it's typed, so the next visit (or a restart) starts with it.</summary>
+    private void RememberAddress()
+    {
+        try
+        {
+            Registry.RememberPairingAddress(ProbeAddress.BaseUri(_address).ToString().TrimEnd('/'));
+        }
+        catch (FormatException)
+        {
+            // Not an address yet: keep the last good one
+        }
+    }
+
+    private string _dialAddress = "";
+    private string? _dialError;
+    private string? _dialSuccess;
+    private bool _dialing;
+
+    private async Task ConnectProbe()
+    {
+        if (_dialing || string.IsNullOrWhiteSpace(_dialAddress))
+            return;
+        _dialing = true;
+        _dialError = _dialSuccess = null;
+        _awaitingDevice = null;
+        _pairTarget = _connectTarget = null;
+        StateHasChanged();
+        try
+        {
+            Registry.RememberDialAddress(_dialAddress);
+            var result = await Dialer.DialAsync(_dialAddress);
+            if (result.Connected)
+            {
+                _dialSuccess = result.Message;
+            }
+            else
+            {
+                _dialError = result.Message;
+                // A phone that answered but isn't paired with this desktop: show it the code to scan, and clear
+                // this message once it pairs or connects
+                _awaitingDevice = result.Answered ? result.DeviceId : null;
+                if (result.NotPaired)
+                {
+                    if (Registry.ActiveCode == null && AddressIsValid)
+                        StartPairing();
+                    // Once the phone scans the code, finish pairing over this LAN connection (no VPN needed)
+                    _pairTarget = _dialAddress.Trim();
+                }
+            }
+        }
+        finally
+        {
+            _dialing = false;
+        }
+    }
+
+    // ---- Paired phones: LAN scan, address, mode --------------------------------------------------------------------
+
+    private string? _editingLan;
+    private string _lanDraft = "";
+    private string? _lanError;
+    private string? _rowDialing;
+    private ProbeDialResult? _rowMessage;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // The desktop looks for its phones on the LAN only while someone has this page open
+        if (firstRender)
+            _ = Dialer.ScanAsync();
+    }
+
+    private void ScanLan()
+    {
+        _rowMessage = null;
+        _ = Dialer.ScanAsync();
+    }
+
+    private async Task DialDevice(ProbeDevice device)
+    {
+        if (_rowDialing != null || device.LanAddress == null)
+            return;
+        _rowDialing = device.DeviceId;
+        _rowMessage = null;
+        StateHasChanged();
+        try
+        {
+            var result = await Dialer.DialAsync(device.LanAddress);
+            // A different phone at that address answers under its own row
+            _rowMessage = result with { DeviceId = device.DeviceId };
+        }
+        finally
+        {
+            _rowDialing = null;
+        }
+    }
+
+    private void EditLanAddress(ProbeDevice device)
+    {
+        _editingLan = device.DeviceId;
+        _lanDraft = device.LanAddress ?? "";
+        _lanError = null;
+    }
+
+    private void SaveLanAddress(string deviceId)
+    {
+        try
+        {
+            Registry.SetLanAddress(deviceId, _lanDraft);
+            _editingLan = null;
+            _lanError = null;
+        }
+        catch (FormatException ex)
+        {
+            _lanError = ex.Message;
+        }
+    }
+
+    private void SetMode(string deviceId, object? value)
+    {
+        if (Enum.TryParse<ProbeLinkMode>(value?.ToString(), out var mode))
+            Registry.SetMode(deviceId, mode);
+    }
+
+    private void OnDialerChanged() => InvokeAsync(StateHasChanged);
+
+    private void DisconnectProbe()
+    {
+        // A phone that redials after this shouldn't take the radio back: it waits under "Use probe"
+        Radio.AutoUseProbe = false;
+        Radio.DisconnectHardware("disconnected by the user");
+    }
+
+    private void UseProbe()
+    {
+        _dialError = null;
+        if (!Radio.UseAvailableProbe())
+            _dialError = Radio.HardwareStatusMessage;
+    }
+
+    private void OnProbeAvailabilityChanged() => InvokeAsync(StateHasChanged);
 
     private void Revoke(string deviceId)
     {
@@ -236,8 +502,92 @@
         {
             _justPaired = paired.Name;
             _qrCode = null;
+            if (_awaitingDevice == null || _awaitingDevice == paired.DeviceId)
+            {
+                _dialError = null;
+                _dialSuccess = $"Paired {paired.Name}. Start the probe on the phone to connect.";
+            }
+        }
+        // The phone the last dial was about connected (after pairing, or once its probe started)
+        if (_awaitingDevice is { } waiting && Links.PathOf(waiting) is { } path)
+        {
+            _dialError = null;
+            _dialSuccess = $"{Registry.Find(waiting)?.Name ?? "The phone"} is connected ({path}).";
+            _awaitingDevice = null;
         }
         InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>The phone the last dial reached but couldn't use (not paired, or probe stopped), until it can be.</summary>
+    private string? _awaitingDevice;
+
+    // ---- Pairing over the LAN: while the code is on show, dial the phone again until it has scanned it; then dial it
+    // until its probe starts and the link is up. Only while this page is open, like every other LAN dial.
+
+    private Timer? _pairTimer;
+    private string? _pairTarget;      // the phone's address while waiting for it to scan the code
+    private string? _connectTarget;   // its address after pairing, until the link is up
+    private DateTime _connectUntil;
+    private bool _pairBusy;
+
+    private async Task PairTick()
+    {
+        if (_pairBusy)
+            return;
+        if (_pairTarget is { } pairAt)
+        {
+            if (Registry.ActiveCode == null)
+            {
+                // Cancelled, expired, or used (paired some other way)
+                _pairTarget = null;
+                StateHasChanged();
+                return;
+            }
+            _pairBusy = true;
+            try
+            {
+                var result = await Dialer.PairAsync(pairAt);
+                if (result.Connected)
+                {
+                    _pairTarget = null;
+                    _dialError = null;
+                    _dialSuccess = $"{result.Message} Connecting once its probe starts…";
+                    _awaitingDevice = result.DeviceId;
+                    _connectTarget = pairAt;
+                    _connectUntil = DateTime.UtcNow.AddMinutes(2);
+                }
+            }
+            finally
+            {
+                _pairBusy = false;
+            }
+            StateHasChanged();
+            return;
+        }
+        if (_connectTarget is { } connectAt)
+        {
+            if (DateTime.UtcNow > _connectUntil || (_awaitingDevice != null && Links.IsOnLan(_awaitingDevice)))
+            {
+                _connectTarget = null;
+                return;
+            }
+            _pairBusy = true;
+            try
+            {
+                var result = await Dialer.DialAsync(connectAt);
+                if (result.Connected)
+                {
+                    _connectTarget = null;
+                    _dialError = null;
+                    _dialSuccess = result.Message;
+                }
+            }
+            finally
+            {
+                _pairBusy = false;
+            }
+            StateHasChanged();
+        }
     }
 
     private void OnRadioChanged(string _) => InvokeAsync(StateHasChanged);
@@ -259,9 +609,12 @@
     public void Dispose()
     {
         _tick?.Dispose();
+        _pairTimer?.Dispose();
         Registry.Changed -= OnChanged;
         Links.Changed -= OnChanged;
         Radio.HardwareConnected -= OnRadioChanged;
         Radio.HardwareDisconnected -= OnRadioChanged;
+        Radio.ProbeAvailabilityChanged -= OnProbeAvailabilityChanged;
+        Dialer.Changed -= OnDialerChanged;
     }
 }

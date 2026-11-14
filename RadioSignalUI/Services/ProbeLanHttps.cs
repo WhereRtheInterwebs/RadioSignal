@@ -54,6 +54,31 @@ public sealed partial class ProbeLanHttps
         }
     }
 
+    /// <summary>
+    /// This desktop's LAN HTTPS address for a phone (null when the LAN endpoint is off): the one on the phone's subnet
+    /// when <paramref name="phoneLan"/> ("ip[:port]") says which, else the first.
+    /// </summary>
+    public string? AddressFor(string? phoneLan)
+    {
+        var addresses = SuggestedAddresses().ToList();
+        if (addresses.Count == 0)
+            return null;
+        if (!string.IsNullOrWhiteSpace(phoneLan))
+        {
+            try
+            {
+                var (host, _) = ProbeAddress.LanEndpoint(phoneLan);
+                int lastDot = host.LastIndexOf('.');
+                if (lastDot > 0 && addresses.FirstOrDefault(a => a.Contains($"//{host[..(lastDot + 1)]}", StringComparison.Ordinal)) is { } same)
+                    return same;
+            }
+            catch (FormatException)
+            {
+            }
+        }
+        return addresses[0];
+    }
+
     /// <summary>Reads <c>Probe:LanHttpsUrl</c> and, when set, sets Kestrel up with it plus the configured URLs.</summary>
     public static ProbeLanHttps Configure(WebApplicationBuilder builder)
     {

@@ -186,6 +186,9 @@ namespace RadioSignal
 
         /// <summary>True when the radio in use is a remote probe.</summary>
         public bool IsProbeConnected => device is Remote.RemoteProbeRadio;
+
+        /// <summary>The paired phone whose probe is the radio in use, or null.</summary>
+        public string? ProbeDeviceInUse => (device as Remote.RemoteProbeRadio)?.DeviceId;
         public string HardwareStatusMessage { get; private set; } = "Not initialized";
 
         public DsoSettings DsoSettings { get; } = new();
@@ -244,52 +247,6 @@ namespace RadioSignal
             return ConnectRadio(opened);
         }
 
-        /// <summary>The last probe address passed to <see cref="ConnectProbeAsync"/> ("host" or "host:port").</summary>
-        public string LastProbeAddress { get; private set; } = "";
-
-        /// <summary>
-        /// Connects to a remote probe (a phone running the probe server with the HackRF) at
-        /// <paramref name="address"/> ("host" or "host:port", default port <see cref="Remote.ProbeProtocol.DefaultPort"/>)
-        /// and makes it the pipeline's radio, replacing a local one. Never throws: on failure returns false with the
-        /// reason in <see cref="HardwareStatusMessage"/>, and any radio already connected stays connected.
-        /// </summary>
-        public async Task<bool> ConnectProbeAsync(string address)
-        {
-            address = (address ?? "").Trim();
-            LastProbeAddress = address;
-            string host = address;
-            int port = Remote.ProbeProtocol.DefaultPort;
-            int colon = address.LastIndexOf(':');
-            if (colon > 0 && address.IndexOf(':') == colon) // host:port (a lone colon; IPv6 literals need no port)
-            {
-                if (!int.TryParse(address.AsSpan(colon + 1), out port) || port is < 1 or > 65535)
-                {
-                    HardwareStatusMessage = $"\"{address}\" is not host:port";
-                    return false;
-                }
-                host = address[..colon];
-            }
-            if (host.Length == 0)
-            {
-                HardwareStatusMessage = "Enter the probe's address (shown in the probe app)";
-                return false;
-            }
-
-            Remote.RemoteProbeRadio probe;
-            try
-            {
-                probe = await Task.Run(() => Remote.RemoteProbeRadio.Connect(host, port)).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                HardwareStatusMessage = $"Probe at {host}:{port} unavailable ({ex.Message})";
-                return false;
-            }
-            if (device != null)
-                DisconnectHardware($"switching to {probe.Name}");
-            return ConnectRadio(probe);
-        }
-
         private readonly object _probeGate = new();
         private Remote.RemoteProbeRadio? _availableProbe;
 
@@ -320,7 +277,8 @@ namespace RadioSignal
         /// lost its connection and redialed looks like. The pipeline owns <paramref name="socket"/> from here. Never
         /// throws for a failed link.
         /// </summary>
-        public async Task AcceptProbeAsync(System.Net.WebSockets.WebSocket socket, string remoteEndPoint, CancellationToken cancellationToken = default)
+        public async Task AcceptProbeAsync(System.Net.WebSockets.WebSocket socket, string remoteEndPoint, CancellationToken cancellationToken = default,
+            string? deviceId = null)
         {
             Remote.RemoteProbeRadio probe;
             try
@@ -333,7 +291,20 @@ namespace RadioSignal
                 Console.WriteLine($"[RadioPipeline] Probe link from {remoteEndPoint} refused: {ex.Message}");
                 return;
             }
+            probe.DeviceId = deviceId;
             Console.WriteLine($"[RadioPipeline] Probe {probe.Name} dialed in from {remoteEndPoint}");
+            await ServeProbeAsync(probe, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Serves one probe link that's already through its handshake, whichever side dialed, and returns when it ends:
+        /// makes the probe the radio (see <see cref="AutoUseProbe"/>) or holds it as <see cref="AvailableProbe"/>. A
+        /// newer link replaces an older one. The pipeline owns <paramref name="probe"/> from here; cancelling closes it.
+        /// With <paramref name="takeOver"/> (the user asked for this probe) it becomes the radio whatever is in use.
+        /// </summary>
+        public async Task ServeProbeAsync(Remote.RemoteProbeRadio probe, CancellationToken cancellationToken = default, bool takeOver = false)
+        {
+            ArgumentNullException.ThrowIfNull(probe);
 
             Remote.RemoteProbeRadio? replaced;
             lock (_probeGate)
@@ -343,7 +314,7 @@ namespace RadioSignal
             }
             replaced?.Dispose();
             ProbeAvailabilityChanged?.Invoke();
-            if (AutoUseProbe && (device == null || device is Remote.RemoteProbeRadio))
+            if (takeOver || (AutoUseProbe && (device == null || device is Remote.RemoteProbeRadio)))
                 UseAvailableProbe();
 
             try
