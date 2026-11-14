@@ -87,8 +87,120 @@ namespace RadioSignal.ListeningPost
                 DetectIntervalSeconds = 0.1,
             });
 
-        /// <summary>Every band, in the order offered.</summary>
-        public static IReadOnlyList<ListeningPostBand> All { get; } = new[] { FmBroadcast, Airband, MarineWeather, FrsGmrs };
+        /// <summary>
+        /// Citizens Band: the 40 channels from 26.965 to 27.405 MHz (10 kHz apart, skipping the five radio-control
+        /// slots), AM voice. Channel 19 (27.185) is the highway channel. SSB on 36–40 is heard but not understood.
+        /// The radio is tuned below the band so its DC spike sits on no channel.
+        /// </summary>
+        public static readonly ListeningPostBand CitizensBand = new("cb", "CB radio", "26.965–27.405 MHz", "AM",
+            "Truckers, farmers and hobbyists on the 40 CB channels",
+            new ListeningPostOptions
+            {
+                CenterFrequencyMHz = 26.8,
+                SampleRateMHz = 4.0,
+                FftSize = 4096,
+                ChannelsMHz = Steps(26.965, 10, 3).Concat(Steps(27.005, 10, 4)).Concat(Steps(27.055, 10, 4))
+                    .Concat(Steps(27.105, 10, 4)).Concat(Steps(27.155, 10, 4)).Concat(Steps(27.205, 10, 21)).ToArray(),
+                ChannelBandwidthKHz = 8.0,
+                OccupiedWidthKHz = 6.0,
+                MaxAsymmetryDb = 100.0,
+                Modulation = ListeningPostModulation.Am,
+                FilterBandwidthMHz = 3.5,
+                DetectIntervalSeconds = 0.1,
+            });
+
+        /// <summary>
+        /// The FM part of the 2 m amateur band, US band plan: repeater outputs 145.11 to 145.49 MHz (20 kHz apart),
+        /// the ISS voice downlink on 145.800, and 146.01 to 147.99 MHz every 15 kHz (repeater inputs and outputs and
+        /// the simplex channels, 146.52 the national calling frequency). FM voice at 5 kHz deviation.
+        /// </summary>
+        public static readonly ListeningPostBand TwoMeters = new("2m", "2 m amateur", "145.1–148 MHz", "NFM",
+            "Ham repeaters, simplex and the ISS",
+            new ListeningPostOptions
+            {
+                CenterFrequencyMHz = 146.1975,
+                SampleRateMHz = 8.0,
+                FftSize = 8192,
+                ChannelsMHz = Steps(145.110, 20, 20).Append(145.800).Concat(Steps(146.010, 15, 133)).ToArray(),
+                ChannelBandwidthKHz = 10.0,
+                OccupiedWidthKHz = 10.0,
+                MaxAsymmetryDb = 100.0,
+                Modulation = ListeningPostModulation.NarrowbandFm,
+                DeviationKHz = 5.0,
+                FilterBandwidthMHz = 7.0,
+                DetectIntervalSeconds = 0.1,
+            });
+
+        /// <summary>
+        /// MURS, the licence-free VHF channels: 151.820, 151.880 and 151.940 MHz (narrow) and 154.570 and 154.600
+        /// (wide, the "blue dot" and "green dot" of business radios). FM voice.
+        /// </summary>
+        public static readonly ListeningPostBand Murs = new("murs", "MURS", "151.8–154.6 MHz", "NFM",
+            "Licence-free VHF: farms, shops, drive-throughs and hunters",
+            new ListeningPostOptions
+            {
+                CenterFrequencyMHz = 153.2,
+                SampleRateMHz = 8.0,
+                FftSize = 8192,
+                ChannelsMHz = new[] { 151.820, 151.880, 151.940, 154.570, 154.600 },
+                ChannelBandwidthKHz = 12.0,
+                OccupiedWidthKHz = 8.0,
+                MaxAsymmetryDb = 100.0,
+                Modulation = ListeningPostModulation.NarrowbandFm,
+                DeviationKHz = 2.5,
+                FilterBandwidthMHz = 7.0,
+                DetectIntervalSeconds = 0.1,
+            });
+
+        /// <summary>
+        /// North American railroads: the AAR channels 007 to 097, 160.215 to 161.565 MHz every 15 kHz, narrowband FM
+        /// voice. Road, yard and dispatcher channels, and the automated defect detectors that call out each train.
+        /// </summary>
+        public static readonly ListeningPostBand Railroad = new("rail", "Railroad", "160.2–161.6 MHz", "NFM",
+            "Train crews, dispatchers, yards and trackside defect detectors",
+            new ListeningPostOptions
+            {
+                CenterFrequencyMHz = 160.8975,
+                SampleRateMHz = 8.0,
+                FftSize = 8192,
+                ChannelsMHz = Steps(160.215, 15, 91).ToArray(),
+                ChannelBandwidthKHz = 10.0,
+                OccupiedWidthKHz = 8.0,
+                MaxAsymmetryDb = 100.0,
+                Modulation = ListeningPostModulation.NarrowbandFm,
+                DeviationKHz = 2.5,
+                FilterBandwidthMHz = 7.0,
+                DetectIntervalSeconds = 0.1,
+            });
+
+        /// <summary>
+        /// The FM repeater part of the 70 cm amateur band, US band plan: 442 to 450 MHz on a 12.5 kHz raster, so
+        /// repeaters on either 25 kHz alignment and the narrowband splits are all heard; 446.000 is the national
+        /// simplex frequency. FM voice at 5 kHz deviation. The radio sits below the band, as for airband, so its DC
+        /// spike is on no channel.
+        /// </summary>
+        public static readonly ListeningPostBand SeventyCentimeters = new("70cm", "70 cm amateur", "442–450 MHz", "NFM",
+            "Ham repeaters and simplex",
+            new ListeningPostOptions
+            {
+                CenterFrequencyMHz = 440.5,
+                SampleRateMHz = 20.0,
+                FftSize = 16384,
+                ChannelsMHz = Steps(442.000, 12.5, 640).ToArray(),
+                ChannelBandwidthKHz = 12.0,
+                OccupiedWidthKHz = 10.0,
+                MaxAsymmetryDb = 100.0,
+                Modulation = ListeningPostModulation.NarrowbandFm,
+                DeviationKHz = 5.0,
+                FilterBandwidthMHz = 20.0,
+                DetectIntervalSeconds = 0.1,
+            });
+
+        /// <summary>Every band, in the order offered: by frequency.</summary>
+        public static IReadOnlyList<ListeningPostBand> All { get; } = new[]
+        {
+            CitizensBand, FmBroadcast, Airband, TwoMeters, Murs, MarineWeather, Railroad, SeventyCentimeters, FrsGmrs,
+        };
 
         /// <summary>The band with this <see cref="Id"/>, or null.</summary>
         public static ListeningPostBand? Find(string? id) => All.FirstOrDefault(b => string.Equals(b.Id, id, StringComparison.OrdinalIgnoreCase));

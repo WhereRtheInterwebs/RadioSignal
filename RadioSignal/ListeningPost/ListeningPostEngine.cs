@@ -13,9 +13,9 @@ namespace RadioSignal.ListeningPost
     {
         /// <summary>Broadcast FM: 75 kHz deviation, stereo and RDS.</summary>
         WidebandFm,
-        /// <summary>Two-way voice FM (marine, weather, FRS/GMRS): a few kHz of deviation, voice band only.</summary>
+        /// <summary>Two-way voice FM (marine, weather, amateur, railroad, MURS, FRS/GMRS): a few kHz of deviation, voice band only.</summary>
         NarrowbandFm,
-        /// <summary>AM voice (aviation).</summary>
+        /// <summary>AM voice (aviation, CB).</summary>
         Am,
     }
 

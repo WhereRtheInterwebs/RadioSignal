@@ -327,6 +327,11 @@ public class ListeningPostTests
     [InlineData("air", new[] { 118.0, 121.5, 121.525, 136.975 })]
     [InlineData("marine", new[] { 156.0, 156.8, 156.825, 162.55 })]
     [InlineData("frs", new[] { 462.55, 462.5625, 462.575, 467.725 })]
+    [InlineData("cb", new[] { 26.965, 27.005, 27.015, 27.405 })]
+    [InlineData("2m", new[] { 145.11, 146.52, 146.535, 147.99 })]
+    [InlineData("murs", new[] { 151.82, 151.88, 154.57, 154.6 })]
+    [InlineData("rail", new[] { 160.215, 160.8, 160.815, 161.565 })]
+    [InlineData("70cm", new[] { 442.0, 446.0, 446.025, 449.9875 })]
     public void Engine_FindsTheVoiceChannelsOfABand_AndDemodulatesEachInItsOwnMode(string bandId, double[] channelsMHz)
     {
         var band = ListeningPostBand.Find(bandId)!;
@@ -386,6 +391,10 @@ public class ListeningPostTests
     [InlineData("air")]
     [InlineData("marine")]
     [InlineData("frs")]
+    [InlineData("cb")]
+    [InlineData("2m")]
+    [InlineData("rail")]
+    [InlineData("70cm")]
     public void Squelch_StaysShutOnNoise_AndListsAChannelOnlyOnceItIsHeardClearly(string bandId)
     {
         // Real noise and interference on the radio put power in channels that carry nothing to hear: played, it is
@@ -419,6 +428,9 @@ public class ListeningPostTests
     [Theory]
     [InlineData("air")]
     [InlineData("marine")]
+    [InlineData("2m")]
+    [InlineData("rail")]
+    [InlineData("70cm")]
     public void Squelch_ClosesWhenTheTransmissionEnds_AndTheRowStays(string bandId)
     {
         var options = ListeningPostBand.Find(bandId)!.Options;
