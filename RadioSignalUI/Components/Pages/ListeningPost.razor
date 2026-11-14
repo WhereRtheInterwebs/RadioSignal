@@ -11,7 +11,7 @@
 <PageFavicon Href="favicons/soundwave.svg" />
 <PageTitle>Listening Post — RadioSignal</PageTitle>
 
-<div class="lp-workbench @(_masterMuted ? "master-muted" : "") @(Post.Band.IsBroadcast ? "" : "band-voice") @(_libraryTab ? "tab-library" : "tab-live")" @ref="_root">
+<div class="lp-workbench @(Post.Playback != null ? "playing-capture" : "") @(_masterMuted ? "master-muted" : "") @(Post.Band.IsBroadcast ? "" : "band-voice") @(_libraryTab ? "tab-library" : "tab-live")" @ref="_root">
     <!-- Topbar: brand | status | controls -->
     <header class="lp-topbar">
         <div class="lp-brand">
@@ -21,22 +21,31 @@
             </a>
             <span class="lp-brand-icon"><i class="bi bi-soundwave"></i></span>
             <h4>Listening Post</h4>
-            <label class="lp-band-pick" title="@($"{Post.Band.Name}, {Post.Band.Range}, {Post.Band.Mode}: {Post.Band.Description}. Choosing another band retunes the radio; recordings running stop.")">
-                <select class="lp-band-name" value="@Post.Band.Id" @onchange="OnBandChanged" disabled="@(_starting || _switchingBand)" aria-label="Band">
-                    @foreach (var band in ListeningPostBand.All)
-                    {
-                        <option value="@band.Id">@band.Name · @band.Range</option>
-                    }
-                </select>
-            </label>
+            @if (Post.Playback is { } playing)
+            {
+                <span class="lp-band-pick lp-capture-band" title="@($"Playing {playing.Name}: {Post.Band.Range}, {Post.Band.Description}. Back to live returns to the radio.")">
+                    <i class="bi bi-file-earmark-play"></i> Recorded capture · @Post.Band.Range
+                </span>
+            }
+            else
+            {
+                <label class="lp-band-pick" title="@($"{Post.Band.Name}, {Post.Band.Range}, {Post.Band.Mode}: {Post.Band.Description}. Choosing another band retunes the radio; recordings running stop.")">
+                    <select class="lp-band-name" value="@Post.Band.Id" @onchange="OnBandChanged" disabled="@(_starting || _switchingBand)" aria-label="Band">
+                        @foreach (var band in ListeningPostBand.All)
+                        {
+                            <option value="@band.Id">@band.Name · @band.Range</option>
+                        }
+                    </select>
+                </label>
+            }
         </div>
 
         <div class="lp-status">
             @if (Post.IsRunning)
             {
                 <span class="lp-dot on"></span>
-                <span class="lp-source" title="@(Post.IsSimulated ? "Synthetic stations, no radio" : Post.Tuning.LearnedUtc != null ? $"Tuned {Post.AppliedTuningPpm:+0.0;-0.0} ppm to make up for the radio's own frequency error, as measured on FM broadcast stations" : "The radio's frequency error is not measured yet: listen to FM broadcast for a few seconds and it is measured on the stations there")">@Post.SourceLabel</span>
-                @if (!Post.IsSimulated && !Post.Band.IsBroadcast && Post.Tuning.LearnedUtc == null)
+                <span class="lp-source" title="@(Post.Playback is { } source ? $"Playing the recorded capture {source.Path}, at the pace it was received. The radio is not used." : Post.IsSimulated ? "Synthetic stations, no radio" : Post.Tuning.LearnedUtc != null ? $"Tuned {Post.AppliedTuningPpm:+0.0;-0.0} ppm to make up for the radio's own frequency error, as measured on FM broadcast stations" : "The radio's frequency error is not measured yet: listen to FM broadcast for a few seconds and it is measured on the stations there")">@Post.SourceLabel</span>
+                @if (!Post.IsSimulated && Post.Playback == null && !Post.Band.IsBroadcast && Post.Tuning.LearnedUtc == null)
                 {
                     <span class="lp-sep">·</span>
                     <span class="lp-warn" title="The radio's frequency error is not measured yet, so narrow channels may sound distorted. Listen to FM broadcast for a few seconds: the error is measured on the stations there and corrected on every band from then on.">tuning not calibrated</span>
@@ -65,6 +74,11 @@
             {
                 <span class="lp-sep">·</span>
                 <span class="lp-note">@Post.Status</span>
+            }
+            @if (_captureError != null)
+            {
+                <span class="lp-sep">·</span>
+                <span class="lp-warn">@_captureError</span>
             }
         </div>
 
@@ -102,6 +116,8 @@
                     }
                 </select>
             </label>
+            @if (Post.Playback == null)
+            {
             <div class="lp-control-group" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones. Steps of 8 dB, 0 to 40.">
                 <label><i class="bi bi-reception-4 me-1"></i>LNA:</label>
                 <div class="lp-input-box">
@@ -123,6 +139,7 @@
                 <i class="bi @(Post.Amp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
                 AMP (+14 dB)
             </button>
+            }
             @if (Post.IsRunning)
             {
                 <button type="button" class="lp-record-all lp-listen-all @(_listenAll ? "on" : "")" aria-pressed="@(_listenAll ? "true" : "false")"
@@ -137,9 +154,19 @@
                         <span class="lp-record-count">@Post.RecordingCount</span>
                     }
                 </button>
-                <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" style="height: 26px;" @onclick="Stop">
-                    <i class="bi bi-stop-fill"></i> Stop
-                </button>
+                @if (Post.Playback != null)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="BackToLive" disabled="@_starting"
+                            title="@(CanListenOnRadio ? $"Close the capture and listen to {radio.RadioName ?? "the radio"} again" : "Close the capture (no radio is connected to go back to)")">
+                        <i class="bi bi-broadcast"></i> Back to live
+                    </button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" style="height: 26px;" @onclick="Stop">
+                        <i class="bi bi-stop-fill"></i> Stop
+                    </button>
+                }
             }
             else
             {
@@ -178,6 +205,50 @@
 
     <div class="lp-body" @ref="_body">
     <div class="lp-main">
+    <!-- Playing a recorded capture: the transport, over the capture's overview (time across, frequency up) -->
+    @if (Post.Playback is { } pb)
+    {
+        var choice = pb.BandChoice;
+        <section class="lp-transport">
+            <div class="lp-transport-buttons">
+                <button type="button" class="lp-tbtn lp-play @(pb.Paused ? "" : "on")" aria-pressed="@(pb.Paused ? "false" : "true")"
+                        title="@(pb.Paused ? "Play" : "Pause")" @onclick="() => Post.SetCapturePaused(!pb.Paused)">
+                    <i class="bi @(pb.Paused ? "bi-play-fill" : "bi-pause-fill")"></i>
+                </button>
+                <button type="button" class="lp-tbtn" title="Back 10 seconds" @onclick="() => Post.SeekCapture(pb.PositionSeconds - 10)"><i class="bi bi-skip-backward-fill"></i></button>
+                <button type="button" class="lp-tbtn" title="Forward 10 seconds" @onclick="() => Post.SeekCapture(pb.PositionSeconds + 10)"><i class="bi bi-skip-forward-fill"></i></button>
+                <button type="button" class="lp-tbtn @(pb.Loop ? "on" : "")" aria-pressed="@(pb.Loop ? "true" : "false")"
+                        title="@(pb.Loop ? "Looping: starts again at the end. Click to stop at the end." : "Loop: start again from the beginning at the end")" @onclick="() => Post.SetCaptureLoop(!pb.Loop)">
+                    <i class="bi bi-repeat"></i>
+                </button>
+                <span class="lp-time font-monospace" data-time></span>
+            </div>
+            <div class="lp-overview" @ref="_overview" title="The whole capture: time across, frequency up. Click or drag to play from there.">
+                <canvas></canvas>
+                <div class="lp-playhead"></div>
+                <div class="lp-overview-tip" hidden></div>
+                @if (pb.Overview == null)
+                {
+                    <span class="lp-overview-note">@(pb.OverviewError is { } error ? $"No overview: {error}" : $"Building the overview… {pb.OverviewProgress:P0}")</span>
+                }
+            </div>
+            <div class="lp-transport-info">
+                <label class="lp-mod-pick" title="@($"How every channel in the capture is demodulated. {(choice.Guessed ? $"Guessed: {choice.Reason}." : "Chosen by you.")} {(choice.Preset != null ? $"Channels of the {choice.Preset.Name} band." : "A channel every " + RasterLabel(choice.Band) + (pb.Metadata.Tuning != null ? ", and the one the scope was tuned to." : "."))}")">
+                    <select value="@choice.Modulation" @onchange="OnCaptureModulationChanged" disabled="@_switchingBand" aria-label="Modulation">
+                        @foreach (var mode in CaptureModes)
+                        {
+                            <option value="@mode.Mode">@mode.Label@(choice.Guessed && choice.Modulation == mode.Mode ? " (guess)" : "")</option>
+                        }
+                    </select>
+                </label>
+                <span class="lp-capture-meta" title="@pb.Path">
+                    @pb.Metadata.SampleRateMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) MSPS ·
+                    @pb.StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                </span>
+            </div>
+        </section>
+    }
+
     <!-- The whole band: spectrum over waterfall -->
     <section class="lp-band">
         <canvas class="lp-spectrum"></canvas>
@@ -348,6 +419,38 @@
     </div>
 </div>
 
+@* A capture with no sidecar: its frequency and sample rate are asked for once, and kept in a sidecar written for it *@
+@if (_sidecarAsk is { } ask)
+{
+    <div class="lp-modal-backdrop">
+        <div class="lp-modal" role="dialog" aria-modal="true" aria-labelledby="lp-sidecar-title">
+            <h5 id="lp-sidecar-title"><i class="bi bi-filetype-json me-2"></i>Describe this capture</h5>
+            <p>
+                <span class="font-monospace">@Path.GetFileName(ask.Path)</span> has no sidecar saying where the radio was
+                tuned and how fast it sampled. Both are needed to hear it: a wrong sample rate plays it at the wrong speed.
+                @(ask.FromName ? "The values below are read from its name." : "The values below are the radio's current settings: change them if the capture was made elsewhere.")
+            </p>
+            <div class="lp-modal-fields">
+                <label>Centre frequency
+                    <span class="lp-input-box"><input type="number" step="any" min="1" class="lp-bare-input font-monospace" @bind="ask.CenterMHz" /><span class="lp-unit-tag">MHz</span></span>
+                </label>
+                <label>Sample rate
+                    <span class="lp-input-box"><input type="number" step="any" min="0.1" max="20" class="lp-bare-input font-monospace" @bind="ask.RateMHz" /><span class="lp-unit-tag">MSPS</span></span>
+                </label>
+            </div>
+            <p class="lp-modal-note">A sidecar (<span class="font-monospace">@(Path.GetFileName(ask.Path)).json</span>) is saved beside it, so the Oscilloscope and Capture Vault read it right too.</p>
+            @if (ask.Error != null)
+            {
+                <p class="lp-warn">@ask.Error</p>
+            }
+            <div class="lp-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _sidecarAsk = null">Cancel</button>
+                <button type="button" class="btn btn-sm btn-info" @onclick="SaveSidecarAndOpen"><i class="bi bi-play-fill"></i> Save and play</button>
+            </div>
+        </div>
+    </div>
+}
+
 @code {
     // The gain boxes take typed values: kept within the range and rounded to the step the radio has
     private int LnaGain
@@ -373,6 +476,216 @@
 
     /// <summary>The recording the pane loads when it opens: the one asked for, until the pane is collapsed.</summary>
     private string? _openFile;
+
+    // ---- Playing a recorded capture ----
+
+    /// <summary><c>?iq=</c>: a raw capture (.cs8) in the capture folder to play in place of the radio (Capture Vault opens captures this way).</summary>
+    [SupplyParameterFromQuery(Name = "iq")]
+    public string? CaptureQuery { get; set; }
+
+    /// <summary>Why the capture asked for could not be played, shown in the status line.</summary>
+    private string? _captureError;
+
+    private ElementReference _overview;
+    /// <summary>The overview element capturePlayback.js was set up on, if any.</summary>
+    private string? _overviewFor;
+    private bool? _listenAllBeforeCapture;
+    private CaptureSpectrogram? _sentOverview;
+    private (double Position, double Duration, bool Playing)? _sentTransport;
+
+    private static readonly (ListeningPostModulation Mode, string Label)[] CaptureModes =
+    {
+        (ListeningPostModulation.NarrowbandFm, "NFM · voice FM"),
+        (ListeningPostModulation.Am, "AM"),
+        (ListeningPostModulation.WidebandFm, "FM · broadcast"),
+    };
+
+    private static string RasterLabel(ListeningPostBand band)
+    {
+        var list = band.Options.ChannelsMHz;
+        double spacingKHz = list is { Count: > 2 } ? Math.Round((list[2] - list[1]) * 1000, 2) : band.Options.ChannelSpacingKHz;
+        return $"{spacingKHz:0.##} kHz";
+    }
+
+    /// <summary>Plays a capture from the capture folder, or asks for its frequency and rate when it has no sidecar.</summary>
+    private async Task OpenCaptureAsync(string? name)
+    {
+        string? path = PacketAnalyzerService.ResolveSafeCapturePath(name);
+        if (path == null || !File.Exists(path))
+        {
+            _captureError = $"No capture called {Path.GetFileName(name ?? "")} in the capture folder.";
+            return;
+        }
+        if (RadioSignal.Capture.CaptureManager.TryLoadMetadata(path) == null)
+        {
+            _sidecarAsk = SidecarAsk.For(path, radio.CenterFrequencyMHz, radio.SampleRateMHz);
+            return;
+        }
+        _starting = true;
+        try
+        {
+            await ClearListening();
+            _captureError = await Post.OpenCaptureAsync(path);
+            // A capture is opened to be heard: every channel found in it plays (Back to live puts the choice back)
+            if (_captureError == null)
+            {
+                _listenAllBeforeCapture ??= _listenAll;
+                _listenAll = true;
+            }
+        }
+        finally
+        {
+            _starting = false;
+        }
+    }
+
+    private async Task OnCaptureModulationChanged(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse(e.Value?.ToString(), out ListeningPostModulation mode))
+            return;
+        _switchingBand = true;
+        try
+        {
+            // The channels are found again on the new modulation: what was listened to is listened to again as it turns up
+            _captureError = await Post.SetCaptureModulationAsync(mode);
+        }
+        finally
+        {
+            _switchingBand = false;
+        }
+    }
+
+    private async Task BackToLive()
+    {
+        _captureError = null;
+        await ClearListening();
+        await Post.StopAsync();
+        _listenAll = _listenAllBeforeCapture ?? _listenAll;
+        _listenAllBeforeCapture = null;
+        if (CanListenOnRadio)
+            await Start(simulate: false);
+    }
+
+    /// <summary>capturePlayback.js: the overview was clicked or dragged to a time.</summary>
+    [JSInvokable]
+    public void SeekCapture(double seconds) => Post.SeekCapture(seconds);
+
+    /// <summary>After each render: hooks up the overview while a capture plays, and sends it its picture and the transport.</summary>
+    private async Task SyncPlaybackAsync()
+    {
+        if (!_jsReady)
+            return;
+        try
+        {
+            var pb = Post.Playback;
+            if (pb == null)
+            {
+                if (_overviewFor != null)
+                {
+                    _overviewFor = null;
+                    _sentOverview = null;
+                    _sentTransport = null;
+                    await JS.InvokeVoidAsync("capturePlayback.dispose");
+                }
+                return;
+            }
+            // The strip is drawn afresh when the capture is reopened (another modulation): set up the new one
+            if (_overview.Id == null)
+                return;
+            if (_overview.Id != _overviewFor)
+            {
+                _overviewFor = _overview.Id;
+                _sentOverview = null;
+                _sentTransport = null;
+                await JS.InvokeVoidAsync("capturePlayback.init", _overview, _self);
+            }
+            if (pb.Overview is { } overview && !ReferenceEquals(overview, _sentOverview))
+            {
+                _sentOverview = overview;
+                await JS.InvokeVoidAsync("capturePlayback.setOverview", overview.Columns, overview.Bins, overview.Levels,
+                    pb.Metadata.CenterFrequencyMHz, pb.Metadata.SampleRateMHz);
+            }
+            var transport = (Math.Round(pb.PositionSeconds, 2), pb.DurationSeconds, !pb.Paused && Post.IsRunning);
+            if (transport != _sentTransport)
+            {
+                _sentTransport = transport;
+                await JS.InvokeVoidAsync("capturePlayback.setState", transport.Item1, transport.Item2, transport.Item3);
+            }
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    /// <summary>A capture with no sidecar, waiting for its frequency and sample rate.</summary>
+    private sealed class SidecarAsk
+    {
+        public required string Path { get; init; }
+        public double CenterMHz { get; set; }
+        public double RateMHz { get; set; }
+        /// <summary>True when the values were read from the file's name.</summary>
+        public bool FromName { get; init; }
+        public string? Error { get; set; }
+
+        /// <summary>The values for a capture: from its name when it gives them (433.92MHz_8MSPS, 433920000Hz, 8Msps), else the radio's.</summary>
+        public static SidecarAsk For(string path, double radioCenterMHz, double radioRateMHz)
+        {
+            string name = System.IO.Path.GetFileNameWithoutExtension(path);
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            double? center = null, rate = null;
+            var rateMatch = System.Text.RegularExpressions.Regex.Match(name, @"(\d+(?:\.\d+)?)\s*M(?:S/?s|sps|SPS|Sps|sa)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (rateMatch.Success && double.TryParse(rateMatch.Groups[1].Value, inv, out double r))
+                rate = r;
+            var mhzMatch = System.Text.RegularExpressions.Regex.Match(name, @"(\d+(?:\.\d+)?)\s*MHz", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var hzMatch = System.Text.RegularExpressions.Regex.Match(name, @"(?<![\d.])(\d{6,11})\s*Hz", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (mhzMatch.Success && double.TryParse(mhzMatch.Groups[1].Value, inv, out double m))
+                center = m;
+            else if (hzMatch.Success && double.TryParse(hzMatch.Groups[1].Value, inv, out double hz))
+                center = hz / 1e6;
+            return new SidecarAsk
+            {
+                Path = path,
+                CenterMHz = center ?? radioCenterMHz,
+                RateMHz = rate is > 0 and <= 20 ? rate.Value : radioRateMHz,
+                FromName = center != null || rate != null,
+            };
+        }
+    }
+
+    private SidecarAsk? _sidecarAsk;
+
+    private async Task SaveSidecarAndOpen()
+    {
+        if (_sidecarAsk is not { } ask)
+            return;
+        if (ask.CenterMHz <= 0 || ask.RateMHz <= 0 || ask.RateMHz > 20)
+        {
+            ask.Error = "Give a centre frequency above 0 and a sample rate from 0.1 to 20 MSPS.";
+            return;
+        }
+        try
+        {
+            long samples = new FileInfo(ask.Path).Length / 2;
+            var metadata = new RadioSignal.Capture.CaptureMetadata
+            {
+                FileName = Path.GetFileName(ask.Path),
+                CenterFrequencyMHz = ask.CenterMHz,
+                SampleRateMHz = ask.RateMHz,
+                SampleCount = (int)Math.Min(int.MaxValue, samples),
+                DurationMs = Math.Round(samples / (ask.RateMHz * 1000.0), 2),
+                // As a recording's sidecar is written when it ends
+                CapturedAtUtc = File.GetLastWriteTimeUtc(ask.Path),
+                Description = $"{ask.CenterMHz:F3} MHz @ {ask.RateMHz:F2} MSPS (entered in Listening Post)",
+            };
+            await File.WriteAllTextAsync(ask.Path + ".json",
+                System.Text.Json.JsonSerializer.Serialize(metadata, RadioSignal.Capture.CaptureJsonContext.Default.CaptureMetadata));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ask.Error = $"Could not save the sidecar: {ex.Message}";
+            return;
+        }
+        _sidecarAsk = null;
+        await OpenCaptureAsync(Path.GetFileName(ask.Path));
+    }
 
     /// <summary>A local radio streams the whole band; a remote probe packs it on the phone (a probe app new enough).</summary>
     private bool CanListenOnRadio => radio.IsHardwareConnected && (!radio.IsProbeConnected || radio.CanPackBand);
@@ -777,6 +1090,7 @@
             await SendFavoritesAsync();
             await SendNoiseAsync();
             await SyncLibrarySplitterAsync();
+            await SyncPlaybackAsync();
             await UnmuteNewStationsAsync();
             return;
         }
@@ -827,6 +1141,15 @@
         catch (JSException) { }
         _pump = PumpFramesAsync();
         _ = RefreshLoopAsync();
+
+        // A capture asked for in the address is played in place of the radio
+        if (!string.IsNullOrEmpty(CaptureQuery))
+        {
+            await OpenCaptureAsync(CaptureQuery);
+            if (!_cts.IsCancellationRequested)
+                StateHasChanged();
+            return;
+        }
 
         // A radio that can stream the whole band is already connected: start listening without being asked.
         // Otherwise the Start buttons (radio or simulated air) are offered as before.
@@ -1090,6 +1413,7 @@
         await DisposeLibrarySplitterAsync();
         try
         {
+            await JS.InvokeVoidAsync("capturePlayback.dispose");
             await JS.InvokeVoidAsync("listeningPost.dispose");
         }
         catch

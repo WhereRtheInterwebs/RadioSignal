@@ -156,6 +156,14 @@ public sealed class ListeningPostService : IDisposable
         ArgumentNullException.ThrowIfNull(band);
         if (band == Band)
             return;
+        // A capture being played is closed: the band chosen is the one to listen to live
+        if (Playback != null)
+        {
+            await StopAsync();
+            Band = band;
+            Changed?.Invoke();
+            return;
+        }
         bool wasRunning = IsRunning, wasSimulated = _simulated;
         if (wasRunning)
             await StopAsync();
@@ -174,7 +182,7 @@ public sealed class ListeningPostService : IDisposable
     public string Status { get; private set; } = "";
 
     /// <summary>Processing time as a fraction of air time: above 1.0 the engine cannot keep up.</summary>
-    public double Load => _simulated ? Volatile.Read(ref _simulatedLoad) : Engine?.Load ?? 0;
+    public double Load => _simulated || Playback != null ? Volatile.Read(ref _simulatedLoad) : Engine?.Load ?? 0;
 
     public long DroppedTransfers => Engine?.DroppedTransfers ?? 0;
 
@@ -257,6 +265,14 @@ public sealed class ListeningPostService : IDisposable
     /// </summary>
     public async Task StartAsync(bool simulate)
     {
+        // Live listening ends a capture being played
+        if (Playback != null)
+            await StopAsync();
+        await StartCoreAsync(simulate, null);
+    }
+
+    private async Task StartCoreAsync(bool simulate, CapturePlayback? playback)
+    {
         lock (_gate)
         {
             if (IsRunning)
@@ -272,7 +288,7 @@ public sealed class ListeningPostService : IDisposable
         RadioPipeline.RawRxLease? lease = null;
         RadioPipeline.PackedRxLease? packedLease = null;
         double appliedPpm = Tuning.Ppm;
-        if (!simulate)
+        if (!simulate && playback == null)
         {
             Status = "Waiting for the radio…";
             Changed?.Invoke();
@@ -320,16 +336,18 @@ public sealed class ListeningPostService : IDisposable
         {
             _lease = lease;
             _packedLease = packedLease;
-            _simulated = lease == null && packedLease == null;
+            _simulated = lease == null && packedLease == null && playback == null;
             _linkBytes = 0;
             _linkClock.Restart();
             LinkMbps = 0;
-            SourceLabel = !_simulated ? _radio.RadioName ?? "Radio" : "Simulated air";
+            SourceLabel = playback != null ? playback.Name : !_simulated ? _radio.RadioName ?? "Radio" : "Simulated air";
             Status = !_simulated ? "" : simulate ? "Preparing simulated air…" : "No radio available: preparing simulated air…";
             _worker = Task.Factory.StartNew(
                 () =>
                 {
-                    if (packedLease != null)
+                    if (playback != null)
+                        RunCapture(engine, playback, token);
+                    else if (packedLease != null)
                         RunPacked(engine, packedLease, token);
                     else if (lease != null)
                         RunRadio(engine, lease, token);
@@ -409,7 +427,231 @@ public sealed class ListeningPostService : IDisposable
             try { await worker.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
             StopAllRecordings();
         }
+        // A capture being played is closed, and the band listened to before it comes back
+        var playback = Playback;
+        if (playback != null)
+        {
+            playback.OverviewCts.Cancel();
+            Playback = null;
+            // Its channels are not the live band's: they are not left listed as stopped stations
+            Engine = null;
+            if (_liveBand != null)
+                Band = _liveBand;
+            _liveBand = null;
+        }
         Changed?.Invoke();
+    }
+
+    // ---- Playing a recorded capture ----
+
+    /// <summary>The recorded capture played in place of the radio, while one is open. Null while listening live.</summary>
+    public CapturePlayback? Playback { get; private set; }
+
+    /// <summary>The band listened to before the capture was opened, brought back when it is closed.</summary>
+    private ListeningPostBand? _liveBand;
+
+    /// <summary>The last capture's overview, kept so that reopening it (on another modulation) does not build it again.</summary>
+    private (string Path, DateTime Written, CaptureSpectrogram Overview)? _overviewCache;
+
+    /// <summary>
+    /// Plays a recorded capture (interleaved signed 8-bit I/Q) in place of the radio, which is let go. Its sidecar
+    /// must give its centre frequency and sample rate. <paramref name="modulation"/> null guesses it. Starts at
+    /// <paramref name="startSeconds"/>, paused when <paramref name="paused"/>. Returns why it could not be opened, or null.
+    /// </summary>
+    public async Task<string?> OpenCaptureAsync(string path, ListeningPostModulation? modulation = null, double startSeconds = 0, bool paused = false)
+    {
+        if (!File.Exists(path))
+            return "The capture is not there any more.";
+        var metadata = RadioSignal.Capture.CaptureManager.TryLoadMetadata(path);
+        if (metadata == null || metadata.SampleRateMHz <= 0)
+            return "The capture has no sidecar giving its frequency and sample rate.";
+        long totalSamples = new FileInfo(path).Length / 2;
+        if (totalSamples < metadata.SampleRateMHz * 1e6 * 0.01)
+            return "The capture is too short to listen to.";
+
+        CaptureBand.Result choice;
+        try
+        {
+            choice = CaptureBand.For(metadata.CenterFrequencyMHz, metadata.SampleRateMHz,
+                metadata.Tuning != null ? metadata.TunedFrequencyMHz : null, modulation,
+                metadata.Tuning?.DemodulationMode ?? RadioSignal.Dsp.DemodulationMode.Auto);
+        }
+        catch (ArgumentException ex)
+        {
+            return ex.Message;
+        }
+
+        var previous = Playback;
+        await StopAsync();
+        // Closing the previous capture brought back the live band: that is the one to come back to
+        _liveBand = Band;
+        var playback = new CapturePlayback(path, metadata, totalSamples, choice) { Paused = paused, Loop = previous?.Loop ?? false };
+        playback.Seek(startSeconds);
+        Playback = playback;
+        Band = choice.Band;
+        await StartCoreAsync(simulate: false, playback);
+        BuildOverview(playback);
+        return null;
+    }
+
+    /// <summary>
+    /// Plays the open capture again on another modulation, from where it is. It plays even if it was paused: the
+    /// channels are found afresh, so nothing would show until it did.
+    /// </summary>
+    public async Task<string?> SetCaptureModulationAsync(ListeningPostModulation modulation)
+    {
+        if (Playback is not { } playback || playback.BandChoice.Modulation == modulation)
+            return null;
+        double from = playback.PositionSamples >= playback.TotalSamples - 1 ? 0 : playback.PositionSeconds;
+        return await OpenCaptureAsync(playback.Path, modulation, from);
+    }
+
+    public void SetCapturePaused(bool paused)
+    {
+        if (Playback is not { } playback)
+            return;
+        // Play at the end starts again from the beginning
+        if (!paused && playback.PositionSamples >= playback.TotalSamples - 1)
+            playback.Seek(0);
+        playback.Paused = paused;
+        Changed?.Invoke();
+    }
+
+    public void SeekCapture(double seconds)
+    {
+        Playback?.Seek(seconds);
+        Changed?.Invoke();
+    }
+
+    public void SetCaptureLoop(bool loop)
+    {
+        if (Playback is { } playback)
+            playback.Loop = loop;
+        Changed?.Invoke();
+    }
+
+    private void BuildOverview(CapturePlayback playback)
+    {
+        DateTime written = File.GetLastWriteTimeUtc(playback.Path);
+        if (_overviewCache is { } cached && cached.Path == playback.Path && cached.Written == written)
+        {
+            playback.Overview = cached.Overview;
+            playback.OverviewProgress = 1;
+            Changed?.Invoke();
+            return;
+        }
+        var token = playback.OverviewCts.Token;
+        var progress = new Progress<double>(share =>
+        {
+            playback.OverviewProgress = share;
+            Changed?.Invoke();
+        });
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var overview = await CaptureSpectrogram.BuildAsync(playback.Path, progress: progress, cancellationToken: token);
+                playback.Overview = overview;
+                playback.OverviewProgress = 1;
+                _overviewCache = (playback.Path, written, overview);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                playback.OverviewError = ex.Message;
+            }
+            Changed?.Invoke();
+        });
+    }
+
+    /// <summary>
+    /// The capture, block by block at the pace it was received: seeks are made between blocks, nothing is read while
+    /// paused, and at the end it pauses (or starts again, looping). The engine is the same as on the radio.
+    /// </summary>
+    private void RunCapture(ListeningPostEngine engine, CapturePlayback playback, CancellationToken token)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(playback.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            int blockSamples = BlockSamplesFor(engine.Options);
+            var buffer = new byte[blockSamples * 2];
+            double rateHz = engine.Options.SampleRateMHz * 1e6;
+            long position = Interlocked.Exchange(ref playback.SeekTo, -1) is long first and >= 0 ? first : 0;
+            var clock = Stopwatch.StartNew();
+            double due = 0;
+            bool wasPaused = false;
+            Volatile.Write(ref _simulatedLoad, 0);
+
+            while (!token.IsCancellationRequested)
+            {
+                if (Interlocked.Exchange(ref playback.SeekTo, -1) is long seek and >= 0)
+                {
+                    position = seek;
+                    clock.Restart();
+                    due = 0;
+                }
+                if (playback.Paused)
+                {
+                    wasPaused = true;
+                    Thread.Sleep(15);
+                    continue;
+                }
+                if (wasPaused)
+                {
+                    wasPaused = false;
+                    clock.Restart();
+                    due = 0;
+                }
+
+                double ahead = due - clock.Elapsed.TotalSeconds;
+                if (ahead > 0.001)
+                    Thread.Sleep(TimeSpan.FromSeconds(Math.Min(ahead, 0.05)));
+                else if (ahead < -0.5)
+                {
+                    clock.Restart();
+                    due = 0;
+                }
+                if (due - clock.Elapsed.TotalSeconds > 0.001)
+                    continue; // woken early, or to look for a seek or a pause
+
+                int read = RandomAccess.Read(handle, buffer, position * 2) & ~1;
+                if (read < 2)
+                {
+                    if (playback.Loop && position > 0)
+                    {
+                        position = 0;
+                        continue;
+                    }
+                    playback.Paused = true;
+                    Interlocked.Exchange(ref playback.PositionSamples, playback.TotalSamples);
+                    Changed?.Invoke();
+                    continue;
+                }
+
+                long started = Stopwatch.GetTimestamp();
+                engine.ProcessBlock(buffer.AsSpan(0, read));
+                double blockSeconds = read / 2 / rateHz;
+                double load = Stopwatch.GetElapsedTime(started).TotalSeconds / blockSeconds;
+                Volatile.Write(ref _simulatedLoad, _simulatedLoad == 0 ? load : _simulatedLoad + (load - _simulatedLoad) * 0.1);
+                position += read / 2;
+                due += blockSeconds;
+                // A seek asked for meanwhile keeps the position it set
+                if (Interlocked.Read(ref playback.SeekTo) < 0)
+                    Interlocked.Exchange(ref playback.PositionSamples, position);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ListeningPost] Capture playback stopped: {ex}");
+            Status = $"Playback stopped: {ex.Message}";
+        }
+        finally
+        {
+            Changed?.Invoke();
+        }
     }
 
     private void RunRadio(ListeningPostEngine engine, RadioPipeline.RawRxLease lease, CancellationToken token)
@@ -698,7 +940,9 @@ public sealed class ListeningPostService : IDisposable
             return false;
         try
         {
-            var recording = new StationRecording(AudioLibraryDirectory, station.FrequencyMHz, SourceLabel, Snapshot(station), modulation: Band.Mode);
+            // Off a capture, the recording is dated when the capture heard it, not when it is played
+            DateTime? startedUtc = Playback is { } playback ? playback.StartedUtc + TimeSpan.FromSeconds(playback.PositionSeconds) : null;
+            var recording = new StationRecording(AudioLibraryDirectory, station.FrequencyMHz, SourceLabel, Snapshot(station), startedUtc, modulation: Band.Mode);
             if (!_recordings.TryAdd(frequencyKHz, recording))
             {
                 recording.Finish();
