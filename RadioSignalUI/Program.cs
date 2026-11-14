@@ -16,6 +16,7 @@ builder.Services.AddSingleton<ListeningPostService>();
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
     builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
 builder.Services.AddSingleton<ProbeLinks>();
+builder.Services.AddSingleton<ProbeLanDialer>();
 // Full-rate recordings uploaded from a phone's outbox land in Captures
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeOutboxReceiver(RadioSignal.Capture.CaptureManager.DefaultCaptureDirectory));
 // Optional HTTPS for phones on the LAN, with the desktop's own certificate (pinned by the pairing QR code)

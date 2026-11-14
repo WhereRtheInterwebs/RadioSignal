@@ -22,7 +22,9 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbeProtocol.cs` | both | wire format and `ProbeConnection`: framed messages over a TCP socket or a WebSocket |
 | `ProbeSession.cs` | phone | serves any `IRadioDevice` over one connection; channelizes and computes the spectrum on the phone |
 | `ProbeUplink.cs` | phone | dials the desktop's WebSocket endpoint and keeps the link up (reconnects with backoff) |
-| `ProbeServer.cs` | phone | the direct mode: a TCP listener on the LAN that the desktop dials |
+| `ProbeServer.cs` | phone | the LAN listener the paired desktop dials (runs beside the uplink) |
+| `ProbeLanSecurity.cs` | both | the paired LAN handshake (LAN key + ECDH) and the AES-GCM sealed link after it |
+| `RadioSignalUI/Services/ProbeLanDialer.cs` | desktop | dials paired phones on the LAN, only from the Probes page |
 | `RemoteProbeRadio.cs` | desktop | `IRadioDevice` + `IChannelizingRadio` that the pipeline drives like a local HackRF |
 | `ProbeOutbox.cs` | phone | full-rate recordings staged on the phone, the cap, and the resumable upload |
 | `ProbeOutboxReceiver.cs` | desktop | puts uploads back together, checks them, and files them in Captures |
@@ -58,12 +60,20 @@ The link stays up on its own:
   (Cloudflare closes after 100 s idle) from dropping a probe that isn't streaming.
 - **Desktop:** a phone that redials replaces its stale link. A lost link stops the phone's stream and turns the
   RF amplifier off.
-- **Disconnecting on the desktop:** with Home's ✕, a phone that redials waits under *Use probe* rather than
-  taking the radio back.
+- **Disconnecting on the desktop:** with *Disconnect* on the Probes page, a phone that redials waits under *Use
+  probe* rather than taking the radio back.
 
-**Direct mode (development):** *Serve on LAN* on the phone opens a TCP listener on port 5317. Home's *Probe*
-button dials it by `host[:port]` (`RadioPipeline.ConnectProbeAsync`). Both modes run the same `ProbeSession` and
-the same protocol.
+**The desktop dials the phone on the LAN too.** While the probe runs, the phone also listens on port 5317
+(`ProbeServer` with the pairing's `ProbeLanIdentity`). The desktop dials it only while the Probes page is open:
+once on opening, on *Scan LAN*, on a phone's *Connect*, or by address under *Probe link* (`ProbeLanDialer`,
+`RemoteProbeRadio.ConnectLan`). Both sides prove they hold the LAN key from pairing and the link is encrypted
+(`ProbeLanSecurity`); a phone that isn't paired says so, and the page shows the pairing code. When the LAN link
+starts, the phone's uplink steps aside (`ProbeUplink.Suspend`), and it dials again when the LAN link ends: the
+LAN wins. The phone reports its LAN listener on every uplink (`X-RadioSignal-Probe-Lan`), the desktop answers
+with its own LAN HTTPS address (`X-RadioSignal-Desktop-Lan`), and the uplink tries that before the public
+address. Each paired phone has a mode on the Probes page: *Auto*, *LAN only* or *WAN only*; the desktop refuses
+an uplink that arrives the other way with 409 (a LAN uplink is one with no proxy headers from a private address).
+All links run the same `ProbeSession` and the same protocol.
 
 ## Pairing
 
@@ -213,7 +223,8 @@ One connection. Every message is `u32 bodyLength` (little-endian), `u8 type`, th
 `u16 length` + UTF-8.
 - **WebSocket:** each message is one binary WebSocket message. Large ones are sent in 64 KB fragments, so no
   proxy sees a huge frame.
-- **TCP (direct mode):** messages follow each other on the stream.
+- **TCP (the desktop dials the phone):** after the LAN handshake (`LanHello`, `LanReply`, `LanConfirm`, see
+  `ProbeLanSecurity`), every message travels inside a `Sealed` message: AES-256-GCM over the whole frame.
 
 Who dialed doesn't change the roles. The desktop always sends `ClientHello` first, and the phone answers.
 
@@ -245,8 +256,9 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   arrival times don't give air time, so there's no transfer log for following a hopper.
 - **Wideband envelope:** with *Filter Envelope* off, the envelope is the channel's. A channel-only link can't
   carry the whole band.
-- **Direct mode has no authentication:** anyone who can reach the phone's LAN listener (*Serve on LAN*) can
-  drive its radio. Use it on networks you trust. The usual link needs a paired token.
+- **LAN key at rest:** the desktop keeps each phone's LAN key as is in `probe-devices.json` (the handshake needs
+  it), so that file admits its holder to the phones' LAN listeners. A phone paired before LAN links has no key:
+  pair it again.
 - **Plain `http://` desktops:** a desktop paired at an `http://` address gets the token in clear. Use the LAN
   HTTPS endpoint or the public hostname instead.
 - **After the process is killed:** the probe doesn't restart by itself. The HackRF's USB connection belongs to

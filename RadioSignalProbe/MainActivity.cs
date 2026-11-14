@@ -37,7 +37,6 @@ public partial class MainActivity : Activity
 
     private const string UiPrefs = "ui";
     private const string DevModeKey = "developer_mode";
-    private const string ServeOnLanKey = "serve_on_lan";
 
     private TextView _log = null!;
     private ScrollView _logScroll = null!;
@@ -75,6 +74,11 @@ public partial class MainActivity : Activity
         ProbeRuntime.Changed += OnRuntimeChanged;
         // Recordings staged earlier upload while the app is open, even before a probe link starts
         ProbeRuntime.StartUploader(this);
+        // A desktop that dials this phone before it's paired (or with the probe stopped) gets an answer, and this
+        // screen offers to scan its code
+        ProbeRuntime.DesktopKnocked += OnDesktopKnocked;
+        ProbeRuntime.PairedOverLan += OnPairedOverLan;
+        ProbeRuntime.StartResponder(this);
 
         if (history.Length == 0)
         {
@@ -110,6 +114,8 @@ public partial class MainActivity : Activity
     {
         ProbeRuntime.Logged -= OnRuntimeLogged;
         ProbeRuntime.Changed -= OnRuntimeChanged;
+        ProbeRuntime.DesktopKnocked -= OnDesktopKnocked;
+        ProbeRuntime.PairedOverLan -= OnPairedOverLan;
         if (_receiver != null)
             UnregisterReceiver(_receiver);
         // A running probe carries on in ProbeService; otherwise nothing needs the HackRF any more
@@ -117,6 +123,35 @@ public partial class MainActivity : Activity
             ProbeRuntime.CloseDevice();
         base.OnDestroy();
     }
+
+    private DateTime _lastKnockPrompt;
+
+    /// <summary>
+    /// A desktop dialed this phone on the LAN while the probe wasn't running. Not paired with it: offer to scan its
+    /// code (the desktop shows it). The paired one: say the probe has to start. At most one prompt per 20 s, since a
+    /// desktop's Probes page dials again on every visit.
+    /// </summary>
+    private void OnDesktopKnocked(string desktopName, bool paired) => RunOnUiThread(() =>
+    {
+        if (IsFinishing || IsDestroyed || DateTime.UtcNow - _lastKnockPrompt < TimeSpan.FromSeconds(20))
+            return;
+        _lastKnockPrompt = DateTime.UtcNow;
+        if (paired)
+        {
+            Toast.MakeText(this, $"{desktopName} is looking for this phone: tap Start probe.", ToastLength.Long)!.Show();
+            return;
+        }
+        if (_pairingInProgress)
+            return;
+        new AlertDialog.Builder(this)
+            .SetTitle($"Pair with {desktopName}?")!
+            .SetMessage(_paired == null
+                ? $"{desktopName} found this phone on the LAN and is showing a pairing code on its Probes page. Scan it to pair."
+                : $"{desktopName} found this phone on the LAN, but this phone is paired with {_paired.ServerName}. Scanning {desktopName}'s code pairs with it instead.")!
+            .SetPositiveButton("Scan code", (_, _) => ScanToPair())!
+            .SetNegativeButton("Not now", (_, _) => { })!
+            .Show();
+    });
 
     private void OnRuntimeLogged(string line) => RunOnUiThread(() =>
     {
@@ -165,7 +200,6 @@ public partial class MainActivity : Activity
     // Settings card
     private LinearLayout _settingsBody = null!;
     private Button _settingsToggle = null!;
-    private Switch _serveOnLan = null!;
     private TextView _backgroundState = null!;
     private Button _backgroundButton = null!;
     private EditText _outboxCap = null!;
@@ -395,15 +429,6 @@ public partial class MainActivity : Activity
         bgRow.AddView(_backgroundButton);
         body.AddView(bgRow);
 
-        // Direct mode: the desktop dials the phone on the LAN instead of the phone dialing the paired desktop
-        _serveOnLan = Ui.Switch(this, "Serve on LAN instead (no authentication)", Prefs.GetBoolean(ServeOnLanKey, false));
-        _serveOnLan.CheckedChange += (_, e) =>
-        {
-            Prefs.Edit()!.PutBoolean(ServeOnLanKey, e.IsChecked)!.Apply();
-            RefreshUi();
-        };
-        body.AddView(_serveOnLan, Stacked(this, 8));
-
         // Accept any certificate (for a desktop whose key the phone doesn't have): encrypted, but not authenticated
         _ignoreTrust = Ui.Switch(this, "Ignore certificate trust (unsafe)", _paired?.IgnoreTrust ?? false);
         _ignoreTrust.CheckedChange += OnIgnoreTrustChanged;
@@ -471,7 +496,6 @@ public partial class MainActivity : Activity
     {
         var hackrf = _hackrf;
         bool running = ProbeRuntime.IsRunning;
-        bool lanMode = _serveOnLan.Checked;
 
         // HackRF
         if (hackrf != null)
@@ -520,14 +544,15 @@ public partial class MainActivity : Activity
         _probeDetail.Text = running
             ? ProbeRuntime.StatusLine
             : hackrf == null ? "Connect the HackRF to start."
-            : lanMode ? "Starts listening on the LAN for the desktop to dial in."
             : _paired == null ? "Pair with a desktop to start."
-            : $"Starts streaming to {_paired.ServerName} when it asks.";
+            : _paired.LanKey == null
+                ? $"Starts streaming to {_paired.ServerName} when it asks. Pair again so it can also reach this phone on the LAN."
+            : $"Starts streaming to {_paired.ServerName} when it asks, through its address or on the LAN.";
         _probeToggle.Text = running ? "Stop probe" : "Start probe";
         Restyle(_probeToggle, running ? ButtonKind.Stop : ButtonKind.Run);
         int v = Dp(this, 14);
         _probeToggle.SetPadding(_probeToggle.PaddingLeft, v, _probeToggle.PaddingRight, v);
-        Ui.SetEnabled(_probeToggle, running || (!_busy && hackrf != null && (lanMode || _paired != null)));
+        Ui.SetEnabled(_probeToggle, running || (!_busy && hackrf != null && _paired != null));
         string cap = ProbeRuntime.CapGigabytes(this) is { } gb ? $"cap {gb:0.#} GB" : "cap: half the free space";
         _outboxStatus.Text = $"{ProbeRuntime.OutboxLine ?? "Outbox: empty"} ({cap})";
 
@@ -536,7 +561,6 @@ public partial class MainActivity : Activity
         _backgroundState.Text = exempt ? "Allowed: streams with the screen off" : "Restricted: Android may slow the probe with the screen off";
         _backgroundState.SetTextColor(exempt ? GreenText : Amber);
         _backgroundButton.Visibility = exempt ? ViewStates.Gone : ViewStates.Visible;
-        Ui.SetEnabled(_serveOnLan, !running);
         Ui.SetEnabled(_ignoreTrust, _paired != null);
 
         foreach (var b in _devButtons)
@@ -546,6 +570,13 @@ public partial class MainActivity : Activity
     /// <summary>The link to/from the desktop as the top bar shows it: text, color and whether the dot pulses.</summary>
     private static (string Text, Color Color, bool Pulse) LinkIndicator()
     {
+        // The desktop's LAN link, when it has one, is the link in use (the uplink waits meanwhile)
+        if (ProbeRuntime.Server is { ClientEndPoint: not null } server)
+        {
+            return server.IsStreaming
+                ? ($"Streaming on LAN · {ProbeRuntime.LinkMbps:0.0} Mbit/s", Accent, true)
+                : ("Connected on LAN", GreenText, false);
+        }
         if (ProbeRuntime.Uplink is { } uplink)
         {
             return uplink.State switch
@@ -554,15 +585,10 @@ public partial class MainActivity : Activity
                 ProbeUplinkState.Connected => ("Connected", GreenText, false),
                 ProbeUplinkState.Connecting => ("Connecting…", Amber, true),
                 ProbeUplinkState.Retrying => ("Reconnecting…", Amber, true),
+                ProbeUplinkState.Paused => ("Connected on LAN", GreenText, false),
                 ProbeUplinkState.Unpaired => ("Refused", RedText, false),
                 _ => ("Offline", Muted, false),
             };
-        }
-        if (ProbeRuntime.Server is { } server)
-        {
-            return server.ClientEndPoint == null
-                ? ($"Listening :{server.Port}", Amber, true)
-                : server.IsStreaming ? ($"Streaming · {ProbeRuntime.LinkMbps:0.0} Mbit/s", Accent, true) : ("Connected", GreenText, false);
         }
         return ("Offline", Muted, false);
     }
@@ -835,7 +861,7 @@ public partial class MainActivity : Activity
     private static void CloseDevice() => ProbeRuntime.CloseDevice();
 
     // ---------------------------------------------------------------------------------------------------------------
-    // Probe: the phone dials the paired desktop, or (Serve on LAN) the desktop dials the phone
+    // Probe: the phone dials the paired desktop, and listens on the LAN for the desktop to dial it
     // ---------------------------------------------------------------------------------------------------------------
 
     private EditText _desktopAddress = null!;
@@ -845,8 +871,6 @@ public partial class MainActivity : Activity
     {
         if (ProbeRuntime.IsRunning)
             StopServing();
-        else if (_serveOnLan.Checked)
-            StartServing();
         else
             StartUplink();
     }
@@ -890,25 +914,6 @@ public partial class MainActivity : Activity
             Log(ex.Message);
             return;
         }
-        PrepareForBackground();
-    }
-
-    private void StartServing()
-    {
-        if (!CanServe())
-            return;
-        RadioSignal.Remote.ProbeServer server;
-        try
-        {
-            server = ProbeRuntime.StartServer(this);
-        }
-        catch (Exception ex)
-        {
-            Log($"Serve FAILED: {ex.Message}");
-            return;
-        }
-        foreach (var address in LocalAddresses())
-            Log($"Probe ready: on the desktop, Home > Probe > {address}:{server.Port}");
         PrepareForBackground();
     }
 
@@ -965,24 +970,6 @@ public partial class MainActivity : Activity
         }
     }
 
-    /// <summary>This phone's IPv4 addresses on the networks that are up (Wi-Fi first), for the desktop to connect to.</summary>
-    private static IEnumerable<string> LocalAddresses()
-    {
-        var found = new List<(bool Wifi, string Address)>();
-        foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
-                nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
-                continue;
-            foreach (var ua in nic.GetIPProperties().UnicastAddresses)
-            {
-                if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-                    found.Add((nic.Name.StartsWith("wlan", StringComparison.OrdinalIgnoreCase), ua.Address.ToString()));
-            }
-        }
-        return found.OrderByDescending(f => f.Wifi).Select(f => f.Address).DefaultIfEmpty("(no network)");
-    }
-
     // ---------------------------------------------------------------------------------------------------------------
     // Pairing: the desktop's Probes page shows a QR code (or its address and a 6-digit code)
     // ---------------------------------------------------------------------------------------------------------------
@@ -1024,7 +1011,8 @@ public partial class MainActivity : Activity
     {
         if (_paired == null || _paired.IgnoreTrust == ignore)
             return;
-        _paired = _paired with { IgnoreTrust = ignore };
+        // From the store: the runtime may have updated the desktop's LAN address since this screen loaded it
+        _paired = (_pairing.Load() ?? _paired) with { IgnoreTrust = ignore };
         _pairing.Save(_paired);
         RefreshUi();
         Log(ignore ? "Certificate trust is ignored for this desktop (from the next connection)." : "Certificate trust is checked again (from the next connection).");
@@ -1065,6 +1053,10 @@ public partial class MainActivity : Activity
             return;
         }
         _desktopAddress.Text = invite.Address;
+        // If the desktop's address can't be reached from here (no VPN), the desktop finishes the pairing over the LAN
+        if (ProbeRuntime.Uplink != null)
+            StopServing(); // the LAN port has to answer, and the new pairing replaces the one the running link uses
+        ProbeRuntime.WaitForLanPairing(this, invite);
         _ = PairAsync(invite.Address, invite.Code, invite.ServerId,
             string.IsNullOrEmpty(invite.ServerName) ? invite.Address : invite.ServerName, invite.KeyPin);
     }
@@ -1108,33 +1100,59 @@ public partial class MainActivity : Activity
         try
         {
             var paired = await Task.Run(() => RadioSignal.Remote.ProbePairingClient.PairAsync(
-                address, code, _pairing.DeviceId, $"{Build.Manufacturer} {Build.Model}".Trim(), expectedServerId, keyPin, ignoreTrust));
+                address, code, _pairing.DeviceId, ProbeRuntime.DeviceName, expectedServerId, keyPin, ignoreTrust,
+                lanAddress: ProbeRuntime.PhoneLanAddress(RadioSignal.Remote.ProbeProtocol.DefaultPort)));
+            ProbeRuntime.ClearPendingInvite();
             _pairing.Save(paired);
-            _paired = paired;
-            RunOnUiThread(() =>
-            {
-                _desktopNote = null;
-                OnPairingChanged();
-                Log($"Paired with {paired.ServerName}.");
-                if (_hackrf != null && !_serveOnLan.Checked)
-                    StartUplink();
-                else if (_hackrf == null)
-                    Log("Connect the HackRF, then Start probe.");
-            });
-        }
-        catch (RadioSignal.Remote.ProbePairingException ex)
-        {
-            Log(ex.Message);
+            RunOnUiThread(() => OnPaired(paired));
         }
         catch (Exception ex)
         {
-            Log($"Pairing failed: {ex.Message}");
+            string reason = ex is RadioSignal.Remote.ProbePairingException ? ex.Message : $"Pairing failed: {ex.Message}";
+            if (expectedServerId != null && _pairing.Load()?.ServerId == expectedServerId && _paired?.ServerId == expectedServerId &&
+                ProbeRuntime.PendingInvite == null)
+            {
+                // Paired over the LAN meanwhile: this attempt lost the race for the code, nothing's wrong
+            }
+            else if (expectedServerId != null && ProbeRuntime.PendingInvite?.ServerId == expectedServerId)
+            {
+                Log($"{reason} Waiting for {label} to finish pairing over the LAN: keep its Probes page open.");
+            }
+            else
+            {
+                Log(reason);
+            }
         }
         finally
         {
             _pairingInProgress = false;
         }
     }
+
+    /// <summary>A pairing is stored (through the desktop's address, or over the LAN): show it and start the probe.</summary>
+    private void OnPaired(RadioSignal.Remote.PairedDesktop paired)
+    {
+        _paired = paired;
+        _desktopNote = null;
+        OnPairingChanged();
+        Log($"Paired with {paired.ServerName}.");
+        if (_hackrf != null)
+        {
+            if (ProbeRuntime.IsRunning)
+                StopServing();
+            StartUplink();
+        }
+        else
+        {
+            Log("Connect the HackRF, then Start probe.");
+        }
+    }
+
+    private void OnPairedOverLan(RadioSignal.Remote.PairedDesktop paired) => RunOnUiThread(() =>
+    {
+        if (!IsFinishing && !IsDestroyed)
+            OnPaired(paired);
+    });
 
     private void ConfirmForgetDesktop()
     {

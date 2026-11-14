@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +19,8 @@ namespace RadioSignal.Remote
         Retrying,
         /// <summary>The desktop refused this phone's device token (revoked, or never paired). The uplink has stopped: pair again.</summary>
         Unpaired,
+        /// <summary>A LAN link from the desktop has the radio (<see cref="ProbeServer"/>): the uplink waits until it ends.</summary>
+        Paused,
     }
 
     /// <summary>
@@ -86,6 +90,67 @@ namespace RadioSignal.Remote
         public Uri Endpoint { get; }
 
         /// <summary>
+        /// The desktop's probe endpoint on the LAN (its own HTTPS listener), tried before <see cref="Endpoint"/> on every
+        /// attempt with a short timeout: at home the link then skips the proxy. Null: <see cref="Endpoint"/> only.
+        /// </summary>
+        public Uri? LanEndpoint { get; init; }
+
+        /// <summary>This phone's LAN listener ("ip:port") as of now, sent to the desktop so it can dial it; null sends nothing.</summary>
+        public Func<string?>? PhoneLanAddress { get; init; }
+
+        /// <summary>Raised with the desktop's LAN HTTPS address when its answer carries one (<see cref="ProbeAddress.DesktopLanHeader"/>).</summary>
+        public event Action<string>? DesktopLanAddressSeen;
+
+        /// <summary>The endpoint of the link up now (or last tried).</summary>
+        public Uri CurrentEndpoint
+        {
+            get { lock (_gate) return _current ?? Endpoint; }
+        }
+
+        private static readonly TimeSpan LanConnectTimeout = TimeSpan.FromSeconds(4);
+        private Uri? _current;
+        private bool _suspended;
+        private readonly ManualResetEventSlim _resumed = new(true);
+
+        /// <summary>
+        /// Lets go of the radio for a LAN link the desktop opened (<see cref="ProbeServer.LinkStarted"/>): closes the
+        /// current link, if any, and waits, without dialing, until <see cref="Resume"/>. Returns once the radio is free.
+        /// </summary>
+        public void Suspend()
+        {
+            ProbeSession? session;
+            lock (_gate)
+            {
+                if (_suspended)
+                    return;
+                _suspended = true;
+                _resumed.Reset();
+                _suspendedSignal.Set();
+                session = _session;
+            }
+            session?.Close();
+            SetState(ProbeUplinkState.Paused, "On the LAN with the desktop");
+        }
+
+        /// <summary>Dials again after <see cref="Suspend"/> (the LAN link ended).</summary>
+        public void Resume()
+        {
+            lock (_gate)
+            {
+                if (!_suspended)
+                    return;
+                _suspended = false;
+                _suspendedSignal.Reset();
+            }
+            _resumed.Set();
+        }
+
+        private bool Suspended
+        {
+            get { lock (_gate) return _suspended; }
+        }
+
+        /// <summary>
         /// Lets the caller adjust each connection attempt's options: the device token (pairing) and the server
         /// certificate check go here.
         /// </summary>
@@ -129,72 +194,170 @@ namespace RadioSignal.Remote
             var token = _stop.Token;
             while (!token.IsCancellationRequested)
             {
-                SetState(ProbeUplinkState.Connecting, $"Connecting to {Endpoint.Authority}…");
-                ClientWebSocket? socket = new ClientWebSocket();
-                try
+                // While a LAN link the desktop opened has the radio: wait, don't dial
+                while (Suspended && !token.IsCancellationRequested)
                 {
-                    socket.Options.KeepAliveInterval = KeepAlive;
-                    socket.Options.KeepAliveTimeout = KeepAlive;
-                    socket.Options.CollectHttpResponseDetails = true; // to tell "not paired" from other refusals
-                    if (!string.IsNullOrEmpty(DeviceToken))
-                        socket.Options.SetRequestHeader("Authorization", $"Bearer {DeviceToken}");
-                    if (CertificateValidation != null)
-                        socket.Options.RemoteCertificateValidationCallback = CertificateValidation;
-                    ConfigureWebSocket?.Invoke(socket.Options);
-                    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    attempt.CancelAfter(ConnectTimeout);
-                    socket.ConnectAsync(Endpoint, attempt.Token).GetAwaiter().GetResult();
+                    SetState(ProbeUplinkState.Paused, "On the LAN with the desktop");
+                    WaitHandle.WaitAny(new[] { _resumed.WaitHandle, token.WaitHandle });
                 }
-                catch (Exception ex)
+                if (token.IsCancellationRequested)
+                    break;
+
+                ClientWebSocket? socket = null;
+                Uri endpoint = Endpoint;
+                string? failure = null;
+                foreach (var (candidate, timeout) in Candidates())
                 {
-                    int status = (int)socket.HttpStatusCode;
-                    bool unpaired = ProbePairingClient.IsUnpairedResponse(status, socket.HttpResponseHeaders);
-                    socket.Dispose();
+                    var (opened, reason, unpaired) = Dial(candidate, timeout, token);
                     if (token.IsCancellationRequested)
+                    {
+                        opened?.Dispose();
                         break;
+                    }
                     if (unpaired)
                     {
                         // Retrying can't help: the desktop has to pair this phone again (it was revoked, or never paired)
-                        SetState(ProbeUplinkState.Unpaired, $"{Endpoint.Authority} doesn't accept this phone any more. Pair it again.");
-                        _log($"{Endpoint.Authority} refused this phone's token");
+                        SetState(ProbeUplinkState.Unpaired, $"{candidate.Authority} doesn't accept this phone any more. Pair it again.");
+                        _log($"{candidate.Authority} refused this phone's token");
                         return;
                     }
-                    string reason = ex is OperationCanceledException ? $"no answer within {ConnectTimeout.TotalSeconds:0} s"
-                        : ProbeTrust.IsCertificateFailure(ex) ? ProbeTrust.CertificateFailureHelp
-                        : status != 0 ? DescribeHttpStatus(status)
-                        : Describe(ex);
-                    Retry($"Can't reach {Endpoint.Authority}: {reason}", ref delay);
+                    if (opened != null)
+                    {
+                        socket = opened;
+                        endpoint = candidate;
+                        break;
+                    }
+                    failure = failure == null ? $"Can't reach {candidate.Authority}: {reason}" : $"{failure}; {candidate.Authority}: {reason}";
+                }
+                if (token.IsCancellationRequested)
+                    break;
+                if (socket == null)
+                {
+                    Retry(failure ?? "Can't reach the desktop", ref delay);
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, Endpoint.Authority), _log, Outbox);
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox);
+                bool suspended;
                 lock (_gate)
-                    _session = session;
-                SetState(ProbeUplinkState.Connected, $"Connected to {Endpoint.Authority}");
+                {
+                    suspended = _suspended;
+                    if (!suspended)
+                    {
+                        _session = session;
+                        _current = endpoint;
+                    }
+                }
+                if (suspended)
+                {
+                    // A LAN link took the radio while this one was opening
+                    session.Close();
+                    continue;
+                }
+                bool onLan = endpoint == LanEndpoint;
+                SetState(ProbeUplinkState.Connected, $"Connected to {endpoint.Authority}{(onLan ? " on the LAN" : "")}");
                 var connectedAt = DateTime.UtcNow;
                 session.Run(); // until the link ends
                 lock (_gate)
                     _session = null;
                 if (token.IsCancellationRequested)
                     break;
+                if (Suspended)
+                    continue; // closed for a LAN link: no retry delay
 
                 if (DateTime.UtcNow - connectedAt >= StableLink)
                     delay = MinRetryDelay;
                 Retry(session.HandshakeDone
-                        ? $"Link to {Endpoint.Authority} closed"
-                        : $"{Endpoint.Authority} didn't complete the probe handshake (is it RadioSignal, and the same version?)",
+                        ? $"Link to {endpoint.Authority} closed"
+                        : $"{endpoint.Authority} didn't complete the probe handshake (is it RadioSignal, and the same version?)",
                     ref delay);
             }
             SetState(ProbeUplinkState.Stopped, "Stopped");
         }
 
+        /// <summary>Where to dial, in order: the desktop's LAN address (briefly), then the main one.</summary>
+        private IEnumerable<(Uri Endpoint, TimeSpan Timeout)> Candidates()
+        {
+            if (LanEndpoint != null && LanEndpoint != Endpoint)
+                yield return (LanEndpoint, LanConnectTimeout);
+            yield return (Endpoint, ConnectTimeout);
+        }
+
+        /// <summary>One connection attempt: the open socket, or why not (and whether the desktop refused the token).</summary>
+        private (ClientWebSocket? Socket, string Reason, bool Unpaired) Dial(Uri endpoint, TimeSpan timeout, CancellationToken token)
+        {
+            SetState(ProbeUplinkState.Connecting, $"Connecting to {endpoint.Authority}…");
+            var socket = new ClientWebSocket();
+            try
+            {
+                socket.Options.KeepAliveInterval = KeepAlive;
+                socket.Options.KeepAliveTimeout = KeepAlive;
+                socket.Options.CollectHttpResponseDetails = true; // to tell "not paired" from other refusals
+                if (!string.IsNullOrEmpty(DeviceToken))
+                    socket.Options.SetRequestHeader("Authorization", $"Bearer {DeviceToken}");
+                if (PhoneLanAddress?.Invoke() is { Length: > 0 } lan)
+                    socket.Options.SetRequestHeader(ProbeAddress.PhoneLanHeader, lan);
+                if (CertificateValidation != null)
+                    socket.Options.RemoteCertificateValidationCallback = CertificateValidation;
+                ConfigureWebSocket?.Invoke(socket.Options);
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+                attempt.CancelAfter(timeout);
+                socket.ConnectAsync(endpoint, attempt.Token).GetAwaiter().GetResult();
+                ReportDesktopLan(socket.HttpResponseHeaders);
+                return (socket, "", false);
+            }
+            catch (Exception ex)
+            {
+                int status = (int)socket.HttpStatusCode;
+                var headers = socket.HttpResponseHeaders;
+                socket.Dispose();
+                if (ProbePairingClient.IsUnpairedResponse(status, headers))
+                    return (null, "", true);
+                ReportDesktopLan(headers);
+                string reason = ex is OperationCanceledException ? $"no answer within {timeout.TotalSeconds:0} s"
+                    : ProbeTrust.IsCertificateFailure(ex) ? ProbeTrust.CertificateFailureHelp
+                    : RefusalValue(headers) is { } refusal ? DescribeRefusal(refusal)
+                    : status != 0 ? DescribeHttpStatus(status)
+                    : Describe(ex);
+                return (null, reason, false);
+            }
+        }
+
+        private void ReportDesktopLan(IReadOnlyDictionary<string, IEnumerable<string>>? headers)
+        {
+            if (headers == null)
+                return;
+            foreach (var (key, values) in headers)
+            {
+                if (key.Equals(ProbeAddress.DesktopLanHeader, StringComparison.OrdinalIgnoreCase) && values.FirstOrDefault() is { Length: > 0 } address)
+                {
+                    try { DesktopLanAddressSeen?.Invoke(address); } catch { }
+                    return;
+                }
+            }
+        }
+
+        private static string? RefusalValue(IReadOnlyDictionary<string, IEnumerable<string>>? headers) =>
+            headers?.FirstOrDefault(h => h.Key.Equals(ProbePairingClient.RefusalHeader, StringComparison.OrdinalIgnoreCase)).Value?.FirstOrDefault();
+
+        private static string DescribeRefusal(string refusal) => refusal switch
+        {
+            ProbePairingClient.LanOnlyValue => "the desktop takes this phone on the LAN only (its Probes page says so)",
+            ProbePairingClient.WanOnlyValue => "the desktop takes this phone through its public address only (its Probes page says so)",
+            _ => $"the desktop refused ({refusal})",
+        };
+
         private void Retry(string reason, ref TimeSpan delay)
         {
             // Reported through StateChanged / StatusMessage, not the log: the app shows the status itself
             SetState(ProbeUplinkState.Retrying, $"{reason}. Retrying in {delay.TotalSeconds:0} s");
-            _stop.Token.WaitHandle.WaitOne(delay);
+            WaitHandle.WaitAny(new[] { _stop.Token.WaitHandle, SuspendedSignal }, delay);
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
         }
+
+        /// <summary>Set while suspended, so a retry wait ends at once when a LAN link takes over.</summary>
+        private WaitHandle SuspendedSignal => _suspendedSignal.WaitHandle;
+        private readonly ManualResetEventSlim _suspendedSignal = new(false);
 
         /// <summary>
         /// An HTTP answer instead of the WebSocket upgrade, in words (the trimmed Android build has no text for .NET's

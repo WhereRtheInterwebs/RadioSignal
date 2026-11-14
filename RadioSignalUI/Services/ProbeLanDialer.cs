@@ -1,0 +1,184 @@
+using System.Collections.Concurrent;
+using RadioSignal;
+using RadioSignal.Remote;
+
+namespace RadioSignalUI.Services;
+
+/// <summary>The outcome of dialing a phone on the LAN, ready to show.</summary>
+/// <param name="NotPaired">The phone answered but isn't paired with this desktop (or the keys differ): pairing would fix it.</param>
+/// <param name="Answered">A phone answered (even if it refused): it's on the LAN at that address.</param>
+public sealed record ProbeDialResult(bool Connected, string Message, bool NotPaired = false, string? DeviceId = null, bool Answered = false);
+
+/// <summary>
+/// The desktop dialing paired phones on the LAN (<see cref="RemoteProbeRadio.ConnectLan"/>): one address on request,
+/// or every paired phone at its last LAN address (<see cref="ScanAsync"/>). Only the Probes page calls it, so the
+/// desktop reaches out on the LAN only while someone looks at that page. A phone that answers becomes a probe link
+/// like one that dialed in, and replaces that phone's WAN link: the LAN wins.
+/// </summary>
+public sealed class ProbeLanDialer
+{
+    private static readonly TimeSpan DialTimeout = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan ScanTimeout = TimeSpan.FromSeconds(3);
+
+    private readonly ProbeDeviceRegistry _registry;
+    private readonly ProbeLinks _links;
+    private readonly RadioPipeline _radio;
+    private readonly ProbeLanHttps _lan;
+    private readonly ConcurrentDictionary<string, ProbeDialResult> _scanResults = new();
+    private int _scanning;
+
+    public ProbeLanDialer(ProbeDeviceRegistry registry, ProbeLinks links, RadioPipeline radio, ProbeLanHttps lan)
+    {
+        _lan = lan;
+        _registry = registry;
+        _links = links;
+        _radio = radio;
+        registry.DeviceRemoved += id => _scanResults.TryRemove(id, out _);
+    }
+
+    /// <summary>Raised when a scan starts or ends.</summary>
+    public event Action? Changed;
+
+    public bool Scanning => Volatile.Read(ref _scanning) != 0;
+
+    /// <summary>When the last scan ended (null: none yet).</summary>
+    public DateTimeOffset? LastScan { get; private set; }
+
+    /// <summary>What the last scan found for a phone, or null when it wasn't dialed.</summary>
+    public ProbeDialResult? ScanResult(string deviceId) => _scanResults.TryGetValue(deviceId, out var result) ? result : null;
+
+    /// <summary>
+    /// Dials <paramref name="address"/> ("host" or "host:port"). A paired phone that answers becomes a probe link and
+    /// its LAN address is remembered. With <paramref name="takeOver"/> (the user asked for it) it becomes the radio
+    /// whatever is in use; otherwise the usual rules decide (<see cref="RadioPipeline.AutoUseProbe"/>).
+    /// </summary>
+    public async Task<ProbeDialResult> DialAsync(string address, bool takeOver = true, TimeSpan? timeout = null)
+    {
+        string host;
+        int port;
+        try
+        {
+            (host, port) = ProbeAddress.LanEndpoint(address);
+        }
+        catch (FormatException ex)
+        {
+            return new ProbeDialResult(false, ex.Message);
+        }
+
+        RemoteProbeRadio probe;
+        try
+        {
+            probe = await Task.Run(() => RemoteProbeRadio.ConnectLan(host, port, _registry.ServerId,
+                id => _registry.Find(id)?.LanKey, timeout ?? DialTimeout, _registry.ServerName));
+        }
+        catch (ProbeLanException ex)
+        {
+            return new ProbeDialResult(false, ex.Message, NotPaired: ex.Refusal != ProbeLanRefusal.ProbeStopped, ex.DeviceId, Answered: true);
+        }
+        catch (Exception ex)
+        {
+            return new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}");
+        }
+
+        var device = probe.DeviceId is { } id ? _registry.Find(id) : null;
+        if (device == null)
+        {
+            // Revoked in the moment since the handshake
+            probe.Dispose();
+            return new ProbeDialResult(false, "That phone isn't paired with this desktop any more.", NotPaired: true);
+        }
+        if (device.Mode == ProbeLinkMode.Wan)
+        {
+            probe.Dispose();
+            return new ProbeDialResult(false, $"{device.Name} is set to WAN only. Set it to Auto or LAN to connect on the LAN.", DeviceId: device.DeviceId);
+        }
+        try
+        {
+            _registry.SetLanAddress(device.DeviceId, port == ProbeProtocol.DefaultPort ? host : $"{host}:{port}");
+        }
+        catch (FormatException)
+        {
+            // Parsed above: can't happen
+        }
+        _registry.Touch(device.DeviceId);
+        var link = _links.Open(device.DeviceId, CancellationToken.None, onLan: true, "LAN, desktop dialed");
+        _ = Task.Run(async () =>
+        {
+            using (link)
+                await _radio.ServeProbeAsync(probe, link.Token, takeOver);
+        });
+        return new ProbeDialResult(true, $"Connected to {device.Name} on the LAN.", DeviceId: device.DeviceId);
+    }
+
+    /// <summary>
+    /// Pairs the phone at <paramref name="address"/> over the LAN with the code on show (<see cref="ProbeLanPairing"/>),
+    /// once it has scanned the code. Until then the phone answers that it isn't paired: the result says
+    /// <see cref="ProbeDialResult.NotPaired"/>, and the caller tries again shortly.
+    /// </summary>
+    public async Task<ProbeDialResult> PairAsync(string address)
+    {
+        string host;
+        int port;
+        try
+        {
+            (host, port) = ProbeAddress.LanEndpoint(address);
+        }
+        catch (FormatException ex)
+        {
+            return new ProbeDialResult(false, ex.Message);
+        }
+        if (_registry.ActiveCode is not { Secret.Length: > 0 } code)
+            return new ProbeDialResult(false, "No pairing code is on show.");
+        string phoneLan = port == ProbeProtocol.DefaultPort ? host : $"{host}:{port}";
+        try
+        {
+            var (deviceId, name) = await Task.Run(() => ProbeLanPairing.PairPhone(host, port, _registry.ServerId, _registry.ServerName, code.Secret,
+                (id, phoneName) =>
+                {
+                    var (token, device) = _registry.PairOverLan(code.Secret, id, phoneName, phoneLan);
+                    return new ProbeLanPairOffer(token, _registry.ServerId, _registry.ServerName, device.LanKey!, _lan.KeyPin, _lan.AddressFor(phoneLan));
+                }, ScanTimeout));
+            return new ProbeDialResult(true, $"Paired {name} over the LAN.", DeviceId: deviceId, Answered: true);
+        }
+        catch (ProbeLanException ex)
+        {
+            return new ProbeDialResult(false, ex.Message, NotPaired: true, ex.DeviceId, Answered: true);
+        }
+        catch (ProbePairingException ex)
+        {
+            return new ProbeDialResult(false, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Dials every paired phone that may use the LAN (not <see cref="ProbeLinkMode.Wan"/>), has a LAN key and a
+    /// known LAN address, and isn't on the LAN already. Phones found join as links; none takes over a radio in use.
+    /// </summary>
+    public async Task ScanAsync()
+    {
+        if (Interlocked.Exchange(ref _scanning, 1) != 0)
+            return;
+        Changed?.Invoke();
+        try
+        {
+            var targets = _registry.Devices
+                .Where(d => d.Mode != ProbeLinkMode.Wan && d.LanKey != null && d.LanAddress != null && !_links.IsOnLan(d.DeviceId))
+                .ToList();
+            await Task.WhenAll(targets.Select(async device =>
+            {
+                var result = await DialAsync(device.LanAddress!, takeOver: false, ScanTimeout);
+                _scanResults[device.DeviceId] = result;
+            }));
+        }
+        finally
+        {
+            LastScan = DateTimeOffset.UtcNow;
+            Volatile.Write(ref _scanning, 0);
+            Changed?.Invoke();
+        }
+    }
+}

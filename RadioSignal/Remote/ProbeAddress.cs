@@ -63,5 +63,50 @@ namespace RadioSignal.Remote
         /// <summary>An HTTP endpoint on the desktop (e.g. <see cref="PairPath"/>).</summary>
         public static Uri HttpUri(string address, string path) =>
             new(BaseUri(address), path.TrimStart('/'));
+
+        /// <summary>Request header on the phone's uplink: its LAN listener ("ip:port"), so the desktop can dial it there.</summary>
+        public const string PhoneLanHeader = "X-RadioSignal-Probe-Lan";
+
+        /// <summary>Response header on the desktop's answer to the uplink: its LAN HTTPS address, for the phone to try first.</summary>
+        public const string DesktopLanHeader = "X-RadioSignal-Desktop-Lan";
+
+        /// <summary>
+        /// A probe's LAN listener as typed: <c>host</c> or <c>host:port</c> (default port
+        /// <see cref="ProbeProtocol.DefaultPort"/>); a bracketed IPv6 literal may carry a port, a bare one can't. Throws
+        /// <see cref="FormatException"/> for something that isn't one.
+        /// </summary>
+        public static (string Host, int Port) LanEndpoint(string address)
+        {
+            address = (address ?? "").Trim();
+            if (address.Length == 0)
+                throw new FormatException("Enter the phone's address (the probe app shows it).");
+            string host = address;
+            int port = ProbeProtocol.DefaultPort;
+            if (address.StartsWith('['))
+            {
+                int close = address.IndexOf(']');
+                if (close < 0)
+                    throw new FormatException($"\"{address}\" is not host:port.");
+                host = address[1..close];
+                string rest = address[(close + 1)..];
+                if (rest.Length > 0 && (!rest.StartsWith(':') || !int.TryParse(rest.AsSpan(1), out port)))
+                    throw new FormatException($"\"{address}\" is not host:port.");
+            }
+            else
+            {
+                int colon = address.LastIndexOf(':');
+                if (colon > 0 && address.IndexOf(':') == colon) // host:port (a lone colon; IPv6 literals need no port)
+                {
+                    if (!int.TryParse(address.AsSpan(colon + 1), out port))
+                        throw new FormatException($"\"{address}\" is not host:port.");
+                    host = address[..colon];
+                }
+            }
+            if (port is < 1 or > 65535)
+                throw new FormatException($"Port {port} is out of range.");
+            if (host.Length == 0 || Uri.CheckHostName(host) == UriHostNameType.Unknown)
+                throw new FormatException($"\"{host}\" isn't an IP address or host name.");
+            return (host, port);
+        }
     }
 }

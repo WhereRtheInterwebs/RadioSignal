@@ -23,9 +23,11 @@ namespace RadioSignal.Remote
 
     /// <summary>
     /// What the desktop's QR code carries: <c>rsprobe://pair?v=1&amp;a=&lt;address&gt;&amp;c=&lt;code&gt;&amp;s=&lt;serverId&gt;&amp;n=&lt;name&gt;</c>.
-    /// The address is the desktop as the phone should reach it (see <see cref="ProbeAddress.BaseUri"/>).
+    /// The address is the desktop as the phone should reach it (see <see cref="ProbeAddress.BaseUri"/>). <c>p</c>, the
+    /// one-time pairing secret, lets the phone pair over the LAN link when it can't reach that address (<see cref="ProbeLanPairing"/>).
     /// </summary>
-    public sealed record ProbeInvite(string Address, string Code, string ServerId, string ServerName, string? KeyPin = null)
+    public sealed record ProbeInvite(string Address, string Code, string ServerId, string ServerName, string? KeyPin = null,
+        string? PairingSecret = null)
     {
         public const string Scheme = "rsprobe";
         private const string Version = "1";
@@ -34,7 +36,8 @@ namespace RadioSignal.Remote
         public string ToUri() =>
             $"{Scheme}://pair?v={Version}&a={Uri.EscapeDataString(Address)}&c={Uri.EscapeDataString(Code)}" +
             $"&s={Uri.EscapeDataString(ServerId)}&n={Uri.EscapeDataString(ServerName)}" +
-            (string.IsNullOrEmpty(KeyPin) ? "" : $"&k={Uri.EscapeDataString(KeyPin)}");
+            (string.IsNullOrEmpty(KeyPin) ? "" : $"&k={Uri.EscapeDataString(KeyPin)}") +
+            (string.IsNullOrEmpty(PairingSecret) ? "" : $"&p={Uri.EscapeDataString(PairingSecret)}");
 
         /// <summary>Reads a scanned invite; false for anything else (another QR code, a newer invite version).</summary>
         public static bool TryParse(string? text, out ProbeInvite invite)
@@ -63,7 +66,8 @@ namespace RadioSignal.Remote
                 return false;
             }
             invite = new ProbeInvite(address, code, serverId, query.GetValueOrDefault("n", ""),
-                query.TryGetValue("k", out var pin) && pin.Length > 0 ? pin : null);
+                query.TryGetValue("k", out var pin) && pin.Length > 0 ? pin : null,
+                query.TryGetValue("p", out var secret) && secret.Length > 0 ? secret : null);
             return true;
         }
     }
@@ -71,13 +75,38 @@ namespace RadioSignal.Remote
     /// <summary>
     /// A desktop this phone is paired with: what the phone stores to reconnect. <see cref="KeyPin"/> is the desktop's
     /// own certificate key (for the LAN path); <see cref="IgnoreTrust"/> accepts any certificate (see <see cref="ProbeTrust"/>).
+    /// <see cref="LanKey"/> admits this desktop to the phone's LAN listener (<see cref="ProbeLanSecurity"/>); null for a
+    /// pairing made before LAN links, which needs pairing again for them. <see cref="LanAddress"/> is the desktop's own
+    /// LAN HTTPS address, which the uplink tries before <see cref="Address"/> (null when it has none).
     /// </summary>
     public sealed record PairedDesktop(string Address, string ServerId, string ServerName, string DeviceId, string DeviceToken,
-        string? KeyPin = null, bool IgnoreTrust = false)
+        string? KeyPin = null, bool IgnoreTrust = false, string? LanKey = null, string? LanAddress = null)
     {
         /// <summary>The server certificate check for this desktop (not stored: built from <see cref="KeyPin"/> and <see cref="IgnoreTrust"/>).</summary>
         [JsonIgnore]
         public System.Net.Security.RemoteCertificateValidationCallback CertificateValidator => ProbeTrust.Validator(KeyPin, IgnoreTrust);
+
+        /// <summary>What this phone's LAN listener accepts, or null for a pairing without a LAN key.</summary>
+        public ProbeLanIdentity? LanIdentity(string deviceName) =>
+            string.IsNullOrEmpty(LanKey) ? null : new ProbeLanIdentity(DeviceId, deviceName, ServerId, LanKey);
+    }
+
+    /// <summary>
+    /// How a paired phone may reach this desktop, set per phone on the Probes page:
+    /// <list type="bullet">
+    /// <item><see cref="Auto"/>: any way. The desktop dials the phone on the LAN while the Probes page is open; the
+    /// phone dials the desktop's LAN address or its public one. A LAN link wins over a WAN one.</item>
+    /// <item><see cref="Lan"/>: only over the LAN (the desktop dials, or the phone dials the desktop's LAN address).</item>
+    /// <item><see cref="Wan"/>: only through the public address (Cloudflare): the desktop doesn't dial, and refuses the
+    /// phone's links that arrive on the LAN.</item>
+    /// </list>
+    /// </summary>
+    [JsonConverter(typeof(JsonStringEnumConverter<ProbeLinkMode>))]
+    public enum ProbeLinkMode
+    {
+        Auto,
+        Lan,
+        Wan,
     }
 
     /// <summary>The desktop refused to pair: the message says why, ready to show.</summary>
@@ -88,10 +117,16 @@ namespace RadioSignal.Remote
         }
     }
 
-    public sealed record ProbePairRequest(string Code, string DeviceId, string DeviceName);
+    /// <summary><see cref="LanAddress"/>: the phone's LAN listener ("ip:port"), for the desktop to dial; null when it has none.</summary>
+    public sealed record ProbePairRequest(string Code, string DeviceId, string DeviceName, string? LanAddress = null);
 
-    /// <summary><see cref="KeyPin"/>: the desktop's own certificate key, so a phone paired through a proxy can later reach it directly on the LAN.</summary>
-    public sealed record ProbePairResponse(string Token, string ServerId, string ServerName, string? KeyPin = null);
+    /// <summary>
+    /// <see cref="KeyPin"/>: the desktop's own certificate key, so a phone paired through a proxy can later reach it
+    /// directly on the LAN. <see cref="LanKey"/>: the shared key for the phone's LAN listener. <see cref="LanAddress"/>:
+    /// the desktop's LAN HTTPS address (null when it has none).
+    /// </summary>
+    public sealed record ProbePairResponse(string Token, string ServerId, string ServerName, string? KeyPin = null,
+        string? LanKey = null, string? LanAddress = null);
 
     public sealed record ProbePairError(string Error);
 
@@ -101,6 +136,7 @@ namespace RadioSignal.Remote
     [JsonSerializable(typeof(ProbePairError))]
     [JsonSerializable(typeof(ProbeDeviceRegistry.StoredState))]
     [JsonSerializable(typeof(PairedDesktop))]
+    [JsonSerializable(typeof(ProbeLanPairOffer))]
     [JsonSerializable(typeof(ProbeUploadStatus))]
     [JsonSerializable(typeof(ProbeUploadComplete))]
     [JsonSerializable(typeof(ProbeUploadDone))]
@@ -117,6 +153,12 @@ namespace RadioSignal.Remote
         public const string RefusalHeader = "X-RadioSignal-Probe";
         public const string UnpairedValue = "unpaired";
 
+        /// <summary><see cref="RefusalHeader"/> on a 409: this phone is set to <see cref="ProbeLinkMode.Lan"/> and dialed the public address.</summary>
+        public const string LanOnlyValue = "lan-only";
+
+        /// <summary><see cref="RefusalHeader"/> on a 409: this phone is set to <see cref="ProbeLinkMode.Wan"/> and dialed the LAN address.</summary>
+        public const string WanOnlyValue = "wan-only";
+
         private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
         /// <summary>True for the desktop's "this token isn't paired" answer (not a proxy's or Cloudflare Access's 401/403).</summary>
@@ -132,8 +174,10 @@ namespace RadioSignal.Remote
         /// </summary>
         /// <param name="keyPin">The desktop's certificate key from the QR code (<see cref="ProbeTrust"/>); without one, only a publicly trusted certificate passes.</param>
         /// <param name="ignoreTrust">Accept any certificate (and take the desktop's key from its answer).</param>
+        /// <param name="lanAddress">The phone's LAN listener ("ip:port") for the desktop to dial, or null.</param>
         public static async Task<PairedDesktop> PairAsync(string address, string code, string deviceId, string deviceName,
-            string? expectedServerId = null, string? keyPin = null, bool ignoreTrust = false, CancellationToken cancellationToken = default)
+            string? expectedServerId = null, string? keyPin = null, bool ignoreTrust = false, CancellationToken cancellationToken = default,
+            string? lanAddress = null)
         {
             Uri url;
             try
@@ -149,7 +193,7 @@ namespace RadioSignal.Remote
             HttpResponseMessage response;
             try
             {
-                response = await http.PostAsJsonAsync(url, new ProbePairRequest(code.Trim(), deviceId, deviceName),
+                response = await http.PostAsJsonAsync(url, new ProbePairRequest(code.Trim(), deviceId, deviceName, lanAddress),
                     ProbeJsonContext.Default.ProbePairRequest, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -193,7 +237,8 @@ namespace RadioSignal.Remote
                 // The key to pin for the direct (LAN) path: the QR code's, else the one the desktop gave over this
                 // connection, which was itself trusted (public certificate, or the user chose to ignore trust)
                 string? pin = !string.IsNullOrEmpty(keyPin) ? keyPin : paired.KeyPin;
-                return new PairedDesktop(address.Trim(), paired.ServerId, paired.ServerName, deviceId, paired.Token, pin, ignoreTrust);
+                return new PairedDesktop(address.Trim(), paired.ServerId, paired.ServerName, deviceId, paired.Token, pin, ignoreTrust,
+                    paired.LanKey, paired.LanAddress);
             }
         }
 
@@ -231,11 +276,17 @@ namespace RadioSignal.Remote
         }
     }
 
-    /// <summary>A phone paired with this desktop. Only the token's SHA-256 is kept.</summary>
-    public sealed record ProbeDevice(string DeviceId, string Name, string TokenHash, DateTimeOffset PairedAt, DateTimeOffset? LastSeen);
+    /// <summary>
+    /// A phone paired with this desktop. Only the token's SHA-256 is kept. <see cref="LanKey"/> is kept as is (the LAN
+    /// handshake needs it); null for a phone paired before LAN links. <see cref="LanAddress"/> is where its LAN
+    /// listener was last seen ("host" or "host:port"); it changes with the phone's network, the pairing doesn't.
+    /// </summary>
+    public sealed record ProbeDevice(string DeviceId, string Name, string TokenHash, DateTimeOffset PairedAt, DateTimeOffset? LastSeen,
+        string? LanKey = null, string? LanAddress = null, ProbeLinkMode Mode = ProbeLinkMode.Auto);
 
     /// <summary>A pairing code on show: valid until <see cref="ExpiresAt"/>, once. <see cref="Address"/> is the desktop address the invite gives the phone.</summary>
-    public sealed record ProbePairingCode(string Code, DateTimeOffset ExpiresAt, string Address);
+    /// <remarks><see cref="Secret"/> (only in the QR code) lets the phone pair over the LAN link instead, when it can't reach <see cref="Address"/> (<see cref="ProbeLanPairing"/>).</remarks>
+    public sealed record ProbePairingCode(string Code, DateTimeOffset ExpiresAt, string Address, string Secret = "");
 
     /// <summary>
     /// The desktop's side of pairing: the phones it accepts (a JSON file, by default under the user's local app
@@ -261,8 +312,51 @@ namespace RadioSignal.Remote
             var state = Load(filePath);
             ServerId = state?.ServerId is { Length: > 0 } id ? id : Guid.NewGuid().ToString("N");
             _devices = state?.Devices?.ToList() ?? new List<ProbeDevice>();
+            _pairingAddress = state?.PairingAddress;
+            _dialAddress = state?.DialAddress;
             if (state == null)
                 Save();
+        }
+
+        private string? _pairingAddress;
+        private string? _dialAddress;
+
+        /// <summary>The desktop address last used for a pairing code (<see cref="StartPairing"/>), or null. Kept in the file.</summary>
+        public string? PairingAddress
+        {
+            get { lock (_gate) return _pairingAddress; }
+        }
+
+        /// <summary>The probe LAN listener address ("host" or "host:port") last dialed from the desktop, or null. Kept in the file.</summary>
+        public string? DialAddress
+        {
+            get { lock (_gate) return _dialAddress; }
+        }
+
+        /// <summary>Remembers <paramref name="address"/> as <see cref="PairingAddress"/> (blank is ignored).</summary>
+        public void RememberPairingAddress(string address)
+        {
+            address = (address ?? "").Trim();
+            lock (_gate)
+            {
+                if (address.Length == 0 || address == _pairingAddress)
+                    return;
+                _pairingAddress = address;
+                Save();
+            }
+        }
+
+        /// <summary>Remembers <paramref name="address"/> as <see cref="DialAddress"/> (blank is ignored).</summary>
+        public void RememberDialAddress(string address)
+        {
+            address = (address ?? "").Trim();
+            lock (_gate)
+            {
+                if (address.Length == 0 || address == _dialAddress)
+                    return;
+                _dialAddress = address;
+                Save();
+            }
         }
 
         /// <summary>%LOCALAPPDATA%\RadioSignal\probe-devices.json (or the platform's equivalent).</summary>
@@ -301,10 +395,12 @@ namespace RadioSignal.Remote
             ProbePairingCode code;
             lock (_gate)
             {
-                code = new ProbePairingCode(RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6"), _clock() + CodeLifetime, address);
+                code = new ProbePairingCode(RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6"), _clock() + CodeLifetime, address,
+                    ProbeLanSecurity.NewKey());
                 _code = code;
                 _wrongAttempts = 0;
             }
+            RememberPairingAddress(address);
             Changed?.Invoke();
             return code;
         }
@@ -321,7 +417,8 @@ namespace RadioSignal.Remote
         /// <see cref="ProbePairingException"/> with the reason. A phone pairing again (same device id) gets a new
         /// token, and its old one stops working.
         /// </summary>
-        public (string Token, ProbeDevice Device) Pair(string code, string deviceId, string deviceName)
+        /// <param name="lanAddress">The phone's LAN listener, when it sent one (else the address it had stays).</param>
+        public (string Token, ProbeDevice Device) Pair(string code, string deviceId, string deviceName, string? lanAddress = null)
         {
             if (string.IsNullOrWhiteSpace(deviceId))
                 throw new ProbePairingException("The phone sent no device id.");
@@ -347,27 +444,59 @@ namespace RadioSignal.Remote
                     throw new ProbePairingException("Wrong pairing code.");
                 }
                 _code = null; // once
-                token = Base64Url(RandomNumberGenerator.GetBytes(32));
-                string name = string.IsNullOrWhiteSpace(deviceName) ? "Phone" : deviceName.Trim();
-                if (name.Length > 64)
-                    name = name[..64];
-                device = new ProbeDevice(deviceId, name, Hash(token), _clock(), null);
-                int existing = _devices.FindIndex(d => d.DeviceId == deviceId);
-                if (existing >= 0)
-                {
-                    _devices[existing] = device;
-                    replaced = deviceId;
-                }
-                else
-                {
-                    _devices.Add(device);
-                }
+                (token, device, replaced) = IssueLocked(deviceId, deviceName, lanAddress);
                 Save();
             }
             if (replaced != null)
                 DeviceRemoved?.Invoke(replaced); // the old token's link, if any, closes
             Changed?.Invoke();
             return (token, device);
+        }
+
+        /// <summary>
+        /// Pairs a phone over the LAN link (<see cref="ProbeLanPairing"/>): the phone proved in the handshake that it
+        /// holds <paramref name="secret"/> from the QR code on show. Throws <see cref="ProbePairingException"/> when
+        /// that code is gone or expired.
+        /// </summary>
+        public (string Token, ProbeDevice Device) PairOverLan(string secret, string deviceId, string deviceName, string? lanAddress)
+        {
+            if (string.IsNullOrWhiteSpace(deviceId))
+                throw new ProbePairingException("The phone sent no device id.");
+            string token;
+            ProbeDevice device;
+            string? replaced;
+            lock (_gate)
+            {
+                if (_code == null || _code.ExpiresAt <= _clock() || string.IsNullOrEmpty(secret) ||
+                    !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(_code.Secret)))
+                    throw new ProbePairingException("The pairing code is no longer on show. Show a new one on the desktop.");
+                _code = null; // once
+                (token, device, replaced) = IssueLocked(deviceId, deviceName, lanAddress);
+                Save();
+            }
+            if (replaced != null)
+                DeviceRemoved?.Invoke(replaced);
+            Changed?.Invoke();
+            return (token, device);
+        }
+
+        /// <summary>A new token and LAN key for a phone, under the lock (the caller saves).</summary>
+        private (string Token, ProbeDevice Device, string? Replaced) IssueLocked(string deviceId, string deviceName, string? lanAddress)
+        {
+            string token = Base64Url(RandomNumberGenerator.GetBytes(32));
+            string name = string.IsNullOrWhiteSpace(deviceName) ? "Phone" : deviceName.Trim();
+            if (name.Length > 64)
+                name = name[..64];
+            int existing = _devices.FindIndex(d => d.DeviceId == deviceId);
+            var before = existing >= 0 ? _devices[existing] : null;
+            // A phone pairing again keeps its LAN address and link mode; it gets a new token and LAN key
+            var device = new ProbeDevice(deviceId, name, Hash(token), _clock(), null, ProbeLanSecurity.NewKey(),
+                NormalizeLanAddress(lanAddress) ?? before?.LanAddress, before?.Mode ?? ProbeLinkMode.Auto);
+            if (existing >= 0)
+                _devices[existing] = device;
+            else
+                _devices.Add(device);
+            return (token, device, existing >= 0 ? deviceId : null);
         }
 
         /// <summary>The paired phone holding <paramref name="token"/>, or null.</summary>
@@ -403,6 +532,62 @@ namespace RadioSignal.Remote
             Changed?.Invoke();
         }
 
+        /// <summary>The paired phone with this id, or null.</summary>
+        public ProbeDevice? Find(string deviceId)
+        {
+            lock (_gate)
+                return _devices.Find(d => d.DeviceId == deviceId);
+        }
+
+        /// <summary>
+        /// Sets where a paired phone's LAN listener is ("host" or "host:port"; blank clears it). False when the phone
+        /// isn't paired; throws <see cref="FormatException"/> for something that isn't an address.
+        /// </summary>
+        public bool SetLanAddress(string deviceId, string? address)
+        {
+            string? normalized = string.IsNullOrWhiteSpace(address) ? null : NormalizeLanAddress(address)
+                ?? throw new FormatException($"\"{address.Trim()}\" isn't an IP address or host name, with an optional :port.");
+            return Update(deviceId, d => d with { LanAddress = normalized });
+        }
+
+        /// <summary>Sets how a paired phone may connect. False when it isn't paired.</summary>
+        public bool SetMode(string deviceId, ProbeLinkMode mode) => Update(deviceId, d => d with { Mode = mode });
+
+        private bool Update(string deviceId, Func<ProbeDevice, ProbeDevice> change)
+        {
+            lock (_gate)
+            {
+                int i = _devices.FindIndex(d => d.DeviceId == deviceId);
+                if (i < 0)
+                    return false;
+                var changed = change(_devices[i]);
+                if (changed == _devices[i])
+                    return true;
+                _devices[i] = changed;
+                Save();
+            }
+            Changed?.Invoke();
+            return true;
+        }
+
+        /// <summary>"host" or "host:port" (the default port dropped), or null when it isn't one.</summary>
+        private static string? NormalizeLanAddress(string? address)
+        {
+            if (string.IsNullOrWhiteSpace(address))
+                return null;
+            try
+            {
+                var (host, port) = ProbeAddress.LanEndpoint(address);
+                if (host.Contains(':'))
+                    host = $"[{host}]";
+                return port == ProbeProtocol.DefaultPort ? host : $"{host}:{port}";
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
+        }
+
         /// <summary>Forgets a phone: its token stops working and its live link closes. False when it wasn't paired.</summary>
         public bool Revoke(string deviceId)
         {
@@ -422,7 +607,8 @@ namespace RadioSignal.Remote
         private static string Base64Url(byte[] bytes) =>
             Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-        public sealed record StoredState(string ServerId, List<ProbeDevice> Devices);
+        /// <summary>The file's contents. The addresses are optional so files written before they existed still load.</summary>
+        public sealed record StoredState(string ServerId, List<ProbeDevice> Devices, string? PairingAddress = null, string? DialAddress = null);
 
         private static StoredState? Load(string path)
         {
@@ -447,7 +633,8 @@ namespace RadioSignal.Remote
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
             string temp = _path + ".tmp";
-            File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(new StoredState(ServerId, _devices), ProbeJsonContext.Default.StoredState));
+            File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(
+                new StoredState(ServerId, _devices, _pairingAddress, _dialAddress), ProbeJsonContext.Default.StoredState));
             File.Move(temp, _path, overwrite: true);
         }
     }

@@ -1,0 +1,142 @@
+using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace RadioSignal.Remote
+{
+    /// <summary>
+    /// Holds the phone's LAN port while the probe isn't running (<see cref="ProbeServer"/> takes it when the probe
+    /// starts), so a desktop that dials the phone gets an answer instead of a refused connection: "not paired with
+    /// you" (the desktop then shows its pairing code) or "paired, but the probe isn't started". It never touches the
+    /// radio and runs no probe session. A desktop that dials raises <see cref="DesktopKnocked"/>, so the phone can
+    /// offer to scan that desktop's code.
+    /// </summary>
+    public sealed class ProbeLanResponder : IDisposable
+    {
+        private static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
+
+        private readonly string _deviceId;
+        private readonly string _deviceName;
+        private readonly Func<string?> _pairedServerId;
+        private readonly Action<string> _log;
+        private TcpListener? _listener;
+        private volatile bool _disposed;
+
+        /// <param name="pairedServerId">The id of the desktop this phone is paired with now, or null when none.</param>
+        public ProbeLanResponder(string deviceId, string deviceName, Func<string?> pairedServerId, int port = ProbeProtocol.DefaultPort, Action<string>? log = null)
+        {
+            _deviceId = deviceId;
+            _deviceName = deviceName;
+            _pairedServerId = pairedServerId;
+            Port = port;
+            _log = log ?? (m => Console.WriteLine($"[ProbeLanResponder] {m}"));
+        }
+
+        /// <summary>
+        /// The invite the phone scanned and is waiting to finish over the LAN (<see cref="ProbeLanPairing"/>), or null.
+        /// A desktop with that code's secret pairs the phone when it dials.
+        /// </summary>
+        public Func<ProbeInvite?>? PendingInvite { get; init; }
+
+        /// <summary>Keeps a pairing made over the LAN (before the phone confirms it to the desktop).</summary>
+        public Action<PairedDesktop>? StorePairing { get; init; }
+
+        /// <summary>Raised (on a background thread) once a pairing over the LAN is stored.</summary>
+        public event Action<PairedDesktop>? PairedOverLan;
+
+        /// <summary>The TCP port (after <see cref="Start"/>, the bound one, also when 0 asked for any free port).</summary>
+        public int Port { get; private set; }
+
+        /// <summary>
+        /// Raised (on a background thread) when a desktop dials: its name, its address, and whether it's the paired one
+        /// (which was told to wait for Start probe) or another (told this phone isn't paired with it).
+        /// </summary>
+        public event Action<string, string, bool>? DesktopKnocked;
+
+        public void Start()
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _listener = new TcpListener(IPAddress.Any, Port);
+            // The responder and the probe listener hand the port to each other: rebind at once, even with closed
+            // connections still in TIME_WAIT (Windows allows that already, and there the option means something else)
+            if (!OperatingSystem.IsWindows())
+                _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Factory.StartNew(AcceptLoop, TaskCreationOptions.LongRunning);
+        }
+
+        private void AcceptLoop()
+        {
+            while (!_disposed)
+            {
+                Socket socket;
+                try
+                {
+                    socket = _listener!.AcceptSocket();
+                }
+                catch when (_disposed)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _log($"Accept failed: {ex.Message}");
+                    continue;
+                }
+                _ = Task.Run(() => Answer(socket));
+            }
+        }
+
+        private void Answer(Socket socket)
+        {
+            var link = new SocketFrameLink(socket);
+            string who = link.RemoteEndPoint;
+            using var timer = new Timer(_ => link.Dispose(), null, HelloTimeout, Timeout.InfiniteTimeSpan);
+            try
+            {
+                var hello = ProbeLanSecurity.ReadHello(link);
+                if (hello.Type == ProbeMessageType.LanPairHello)
+                {
+                    if (PendingInvite?.Invoke() is { PairingSecret.Length: > 0 } invite && invite.ServerId == hello.ServerId && StorePairing != null)
+                    {
+                        var stored = ProbeLanPairing.Answer(link, hello, invite, _deviceId, _deviceName, StorePairing);
+                        _log($"Paired with {stored.ServerName} over the LAN ({who})");
+                        try { PairedOverLan?.Invoke(stored); } catch (Exception ex) { _log($"PairedOverLan handler: {ex.Message}"); }
+                    }
+                    else
+                    {
+                        // The desktop asks again every few seconds until the code is scanned: no log line, no prompt
+                        ProbeLanSecurity.Refuse(link, paired: false, _deviceId, _deviceName);
+                    }
+                    return;
+                }
+                bool paired = hello.ServerId == _pairedServerId();
+                ProbeLanSecurity.Refuse(link, paired, _deviceId, _deviceName);
+                string name = string.IsNullOrWhiteSpace(hello.ServerName) ? "A desktop" : hello.ServerName;
+                _log(paired
+                    ? $"{name} ({who}) dialed this phone on the LAN: start the probe to connect"
+                    : $"{name} ({who}) dialed this phone on the LAN, but this phone isn't paired with it");
+                try { DesktopKnocked?.Invoke(name, who, paired); } catch (Exception ex) { _log($"DesktopKnocked handler: {ex.Message}"); }
+            }
+            catch (Exception ex)
+            {
+                _log($"{who}: {ex.Message}");
+            }
+            finally
+            {
+                link.Dispose();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            try { _listener?.Stop(); } catch { }
+        }
+    }
+}

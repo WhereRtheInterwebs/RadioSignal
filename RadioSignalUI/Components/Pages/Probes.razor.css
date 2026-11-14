@@ -270,3 +270,124 @@
 .pr-online::before {
     background: #4ade80;
 }
+
+.pr-waiting {
+    color: #fbbf24;
+}
+
+.pr-waiting::before {
+    background: #fbbf24;
+}
+
+.pr-link-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-bottom: 0.6rem;
+}
+
+.pr-dial {
+    margin-top: 0.2rem;
+}
+
+/* One grid column holding several cards */
+.pr-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-width: 0;
+}
+
+/* Paired phones: scan button, inline LAN address edit, link mode */
+.pr-h5-action {
+    margin-left: auto;
+    font-size: 0.74rem;
+}
+
+.pr-subnote {
+    color: #fbbf24;
+    font-size: 0.72rem;
+    margin-top: 0.15rem;
+}
+
+.pr-inline-edit {
+    display: flex;
+    gap: 0.3rem;
+    align-items: center;
+    flex-wrap: wrap;
+    margin: 0;
+}
+
+.pr-input-sm {
+    flex: 0 1 9.5rem;
+    padding: 0.1rem 0.4rem;
+    font-size: 0.78rem;
+}
+
+.pr-icon-btn {
+    background: none;
+    border: none;
+    color: #64748b;
+    padding: 0 0.3rem;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.pr-icon-btn:hover {
+    color: #38bdf8;
+}
+
+.pr-select {
+    background: #0b1220;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    padding: 0.1rem 0.3rem;
+    font-size: 0.78rem;
+}
+
+.pr-select:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
+
+.pr-table .pr-row-note td {
+    padding-top: 0;
+    font-size: 0.78rem;
+    margin: 0;
+}
+
+/* The table can be wider than a phone screen: let it scroll inside its card */
+.pr-card:has(.pr-table) {
+    overflow-x: auto;
+}
+
+.pr-dim {
+    color: #64748b;
+    font-size: 0.72rem;
+    white-space: nowrap;
+}
+
+.pr-table .pr-status,
+.pr-nowrap {
+    white-space: nowrap;
+}
+
+/* Connect / Revoke (and Revoke / Keep) side by side in a row */
+.pr-actions .btn + .btn {
+    margin-left: 0.4rem;
+}
+
+.pr-waiting-note {
+    color: #fbbf24;
+    margin: 0.5rem 0 0;
+}
+
+.pr-waiting-note .spinner-border {
+    width: 0.8rem;
+    height: 0.8rem;
+    border-width: 0.12em;
+    margin-right: 0.35rem;
+    vertical-align: -0.1em;
+}

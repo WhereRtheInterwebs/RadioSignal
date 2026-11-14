@@ -43,11 +43,13 @@ public static class ProbeEndpoint
                 return Results.Json(new ProbePairError("Not a pairing request."), ProbeJsonContext.Default.ProbePairError, statusCode: 400);
             try
             {
-                var (token, device) = registry.Pair(request.Code, request.DeviceId, request.DeviceName);
+                var (token, device) = registry.Pair(request.Code, request.DeviceId, request.DeviceName, request.LanAddress);
                 Console.WriteLine($"[Probe] Paired {device.Name} ({DescribePeer(context)})");
-                // The LAN certificate's key: a phone pairing through Cloudflare can then also reach the desktop directly
+                // The LAN certificate's key and address: a phone pairing through Cloudflare can then also reach the
+                // desktop directly; the LAN key admits this desktop to the phone's own listener
                 string? keyPin = context.RequestServices.GetService<ProbeLanHttps>()?.KeyPin;
-                return Results.Json(new ProbePairResponse(token, registry.ServerId, registry.ServerName, keyPin), ProbeJsonContext.Default.ProbePairResponse);
+                return Results.Json(new ProbePairResponse(token, registry.ServerId, registry.ServerName, keyPin,
+                    device.LanKey, DesktopLanAddress(context, request.LanAddress)), ProbeJsonContext.Default.ProbePairResponse);
             }
             catch (ProbePairingException ex)
             {
@@ -140,6 +142,30 @@ public static class ProbeEndpoint
                 return;
             }
 
+            // The phone's LAN listener, for the desktop to dial (Probes page); and this desktop's own, for the phone to try first
+            string? phoneLan = context.Request.Headers[ProbeAddress.PhoneLanHeader].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(phoneLan))
+            {
+                try { registry.SetLanAddress(device.DeviceId, phoneLan); } catch (FormatException) { }
+            }
+            if (DesktopLanAddress(context, phoneLan) is { } desktopLan)
+                context.Response.Headers[ProbeAddress.DesktopLanHeader] = desktopLan;
+
+            bool onLan = ArrivedOnLan(context);
+            string? refusal = (device.Mode, onLan) switch
+            {
+                (ProbeLinkMode.Lan, false) => ProbePairingClient.LanOnlyValue,
+                (ProbeLinkMode.Wan, true) => ProbePairingClient.WanOnlyValue,
+                _ => null,
+            };
+            if (refusal != null)
+            {
+                context.Response.Headers[ProbePairingClient.RefusalHeader] = refusal;
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                await context.Response.WriteAsync($"{device.Name} is set to {(refusal == ProbePairingClient.LanOnlyValue ? "LAN" : "WAN")} only on this desktop.");
+                return;
+            }
+
             var pipeline = context.RequestServices.GetRequiredService<RadioPipeline>();
             var links = context.RequestServices.GetRequiredService<ProbeLinks>();
             WebSocket socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
@@ -148,10 +174,39 @@ public static class ProbeEndpoint
                 KeepAliveTimeout = KeepAlive,
             });
             registry.Touch(device.DeviceId);
-            using var link = links.Open(device.DeviceId, context.RequestAborted);
-            await pipeline.AcceptProbeAsync(socket, $"{device.Name} at {DescribePeer(context)}", link.Token);
+            using var link = links.Open(device.DeviceId, context.RequestAborted, onLan, onLan ? "LAN, phone dialed" : "WAN");
+            await pipeline.AcceptProbeAsync(socket, $"{device.Name} at {DescribePeer(context)}", link.Token, device.DeviceId);
         });
     }
+
+    /// <summary>
+    /// True when the request came straight from the LAN: no proxy in between (Cloudflare and reverse proxies add
+    /// forwarding headers; cloudflared connects from this machine), from a private, link-local or loopback address.
+    /// </summary>
+    private static bool ArrivedOnLan(HttpContext context)
+    {
+        var headers = context.Request.Headers;
+        if (headers.ContainsKey("CF-Connecting-IP") || headers.ContainsKey("X-Forwarded-For") || headers.ContainsKey("Forwarded"))
+            return false;
+        var ip = context.Connection.RemoteIpAddress;
+        if (ip == null)
+            return false;
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        if (System.Net.IPAddress.IsLoopback(ip))
+            return true;
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            return ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6SiteLocal;
+        byte[] b = ip.GetAddressBytes();
+        return b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
+    }
+
+    /// <summary>
+    /// This desktop's LAN HTTPS address for a phone (null when the LAN endpoint is off): the one on the phone's
+    /// subnet when its LAN address says which, else the first.
+    /// </summary>
+    private static string? DesktopLanAddress(HttpContext context, string? phoneLan) =>
+        context.RequestServices.GetService<ProbeLanHttps>()?.AddressFor(phoneLan);
 
     private static string? BearerToken(HttpContext context)
     {
@@ -203,13 +258,21 @@ public sealed class ProbeLinks
 
     public bool IsConnected(string deviceId) => _links.ContainsKey(deviceId);
 
+    /// <summary>How the phone's link runs now (e.g. "LAN, desktop dialed"), or null when it has none.</summary>
+    public string? PathOf(string deviceId) => _links.TryGetValue(deviceId, out var link) ? link.Path : null;
+
+    /// <summary>True when the phone's link runs over the LAN.</summary>
+    public bool IsOnLan(string deviceId) => _links.TryGetValue(deviceId, out var link) && link.OnLan;
+
     /// <summary>
     /// Registers a link for <paramref name="deviceId"/>; its token cancels when the request ends or the device is
     /// revoked. A newer link from the same phone closes the older one. Dispose when the link ends.
     /// </summary>
-    public Link Open(string deviceId, CancellationToken requestAborted)
+    /// <param name="onLan">The link runs over the LAN (not through the public address).</param>
+    /// <param name="path">How it runs, for display.</param>
+    public Link Open(string deviceId, CancellationToken requestAborted, bool onLan, string path)
     {
-        var link = new Link(this, deviceId, requestAborted);
+        var link = new Link(this, deviceId, requestAborted) { OnLan = onLan, Path = path };
         Link? previous = null;
         _links.AddOrUpdate(deviceId, link, (_, old) =>
         {
@@ -241,6 +304,10 @@ public sealed class ProbeLinks
         }
 
         public CancellationToken Token => _cts.Token;
+
+        public bool OnLan { get; init; }
+
+        public string Path { get; init; } = "";
 
         internal void Cancel()
         {

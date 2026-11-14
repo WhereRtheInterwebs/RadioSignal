@@ -100,6 +100,27 @@ namespace RadioSignal.Remote
         /// string reason. What it recorded is kept and uploaded.
         /// </summary>
         RecordingEnded = 8,
+
+        /// <summary>Paired LAN link, desktop → phone, before <see cref="ClientHello"/>: see <see cref="ProbeLanSecurity"/>.</summary>
+        LanHello = 9,
+
+        /// <summary>Paired LAN link, phone → desktop: see <see cref="ProbeLanSecurity"/>.</summary>
+        LanReply = 10,
+
+        /// <summary>Paired LAN link, desktop → phone: see <see cref="ProbeLanSecurity"/>.</summary>
+        LanConfirm = 11,
+
+        /// <summary>Paired LAN link, both ways after the handshake: one encrypted frame (see <see cref="ProbeLanSecurity"/>).</summary>
+        Sealed = 12,
+
+        /// <summary>LAN pairing, desktop → phone: a <see cref="LanHello"/> keyed by the QR code's secret (see <see cref="ProbeLanPairing"/>).</summary>
+        LanPairHello = 13,
+
+        /// <summary>LAN pairing, desktop → phone, sealed: what the phone stores (JSON <see cref="ProbeLanPairOffer"/>).</summary>
+        LanPairOffer = 14,
+
+        /// <summary>LAN pairing, phone → desktop, sealed: stored (empty body).</summary>
+        LanPairDone = 15,
     }
 
     internal enum ProbeOp : byte
@@ -181,7 +202,7 @@ namespace RadioSignal.Remote
         {
         }
 
-        private ProbeConnection(IProbeFrameLink link)
+        internal ProbeConnection(IProbeFrameLink link)
         {
             _link = link;
             _scratchWriter = new BinaryWriter(_scratch, Encoding.UTF8, leaveOpen: true);

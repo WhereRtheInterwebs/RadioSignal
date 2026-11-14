@@ -147,6 +147,58 @@ public class ProbePairingTests
         }
     }
 
+    [Fact]
+    public void PairingAndDialAddresses_SurviveARestart()
+    {
+        string path = TempRegistryPath();
+        try
+        {
+            var first = new ProbeDeviceRegistry(path);
+            Assert.Null(first.PairingAddress);
+            first.StartPairing("https://radio.example.com");
+            first.RememberDialAddress(" 192.168.1.40:5600 ");
+
+            var second = new ProbeDeviceRegistry(path);
+
+            Assert.Equal("https://radio.example.com", second.PairingAddress);
+            Assert.Equal("192.168.1.40:5600", second.DialAddress);
+            second.RememberPairingAddress("https://192.168.1.10:7443");
+            Assert.Equal("https://192.168.1.10:7443", new ProbeDeviceRegistry(path).PairingAddress);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void PairingAgain_KeepsTheLanAddressAndMode_ButIssuesANewLanKey()
+    {
+        string path = TempRegistryPath();
+        try
+        {
+            var registry = new ProbeDeviceRegistry(path);
+            var (_, first) = registry.Pair(registry.StartPairing().Code, "phone-1", "Pixel 9", "192.168.1.40:5317");
+            Assert.True(registry.SetMode("phone-1", ProbeLinkMode.Lan));
+            Assert.True(registry.SetLanAddress("phone-1", "192.168.1.41:6000"));
+
+            var (_, again) = registry.Pair(registry.StartPairing().Code, "phone-1", "Pixel 9");
+
+            Assert.NotNull(first.LanKey);
+            Assert.NotEqual(first.LanKey, again.LanKey);
+            var reloaded = new ProbeDeviceRegistry(path).Find("phone-1")!;
+            Assert.Equal("192.168.1.41:6000", reloaded.LanAddress);
+            Assert.Equal(ProbeLinkMode.Lan, reloaded.Mode);
+            Assert.Equal(again.LanKey, reloaded.LanKey);
+            Assert.Throws<FormatException>(() => registry.SetLanAddress("phone-1", "not an address"));
+            Assert.False(registry.SetMode("phone-2", ProbeLinkMode.Wan));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     // ---- The invite (QR code) ------------------------------------------------------------------------------------
 
     [Fact]

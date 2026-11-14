@@ -268,32 +268,7 @@
     }
 }
 
-/* Remote probe address entry, inline in the hardware pill */
-.hw-probe-form {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    margin: 0;
-}
-
-.hw-probe-input {
-    width: 11.5rem;
-    max-width: 42vw;
-    background: rgba(2, 6, 23, 0.6);
-    border: 1px solid rgba(56, 189, 248, 0.4);
-    border-radius: 4px;
-    color: #e2e8f0;
-    font: inherit;
-    font-size: 0.72rem;
-    padding: 0.1rem 0.4rem;
-}
-
-.hw-probe-input:focus {
-    outline: none;
-    border-color: #38bdf8;
-}
-
-.hw-connect-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
+/* The Probes links in the hardware pill look like its buttons */
+a.hw-connect-btn {
+    text-decoration: none;
 }

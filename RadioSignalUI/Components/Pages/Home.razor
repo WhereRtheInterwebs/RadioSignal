@@ -26,37 +26,28 @@
                 {
                     <span class="hw-indicator hw-online"></span>
                     <span class="hw-text">@radio.RadioName</span>
-                    <button type="button" class="hw-connect-btn" title="Disconnect the radio (Sim / Replay mode)"
-                            @onclick="DisconnectRadio" @onclick:stopPropagation="true">✕</button>
-                    @if (radio.AvailableProbe is { } waiting)
+                    @if (radio.IsProbeConnected)
                     {
-                        <button type="button" class="hw-connect-btn" title="@($"{waiting.Description} is connected: switch to it")"
-                                @onclick="UseProbe" @onclick:stopPropagation="true">Use probe</button>
+                        <a href="probes" class="hw-connect-btn" title="Connect or disconnect probes on the Probes page"
+                           @onclick:stopPropagation="true">Probes</a>
                     }
-                }
-                else if (_probeFormOpen)
-                {
-                    <span class="hw-indicator hw-sim"></span>
-                    <form class="hw-probe-form" @onsubmit="ConnectProbe" @onclick:stopPropagation="true">
-                        <input class="hw-probe-input" @bind="_probeAddress" placeholder="phone IP[:port]" aria-label="Probe address"
-                               disabled="@_probeConnecting" autofocus />
-                        <button type="submit" class="hw-connect-btn" disabled="@_probeConnecting">@(_probeConnecting ? "…" : "Go")</button>
-                        <button type="button" class="hw-connect-btn" @onclick="() => _probeFormOpen = false" disabled="@_probeConnecting">✕</button>
-                    </form>
+                    else
+                    {
+                        <button type="button" class="hw-connect-btn" title="Disconnect the HackRF (Sim / Replay mode)"
+                                @onclick="DisconnectRadio" @onclick:stopPropagation="true">✕</button>
+                    }
                 }
                 else
                 {
                     <span class="hw-indicator hw-sim"></span>
                     <span class="hw-text">Sim / Replay</span>
-                    @if (radio.AvailableProbe is { } waiting)
-                    {
-                        <button type="button" class="hw-connect-btn" title="@($"{waiting.Description} is connected: use it")"
-                                @onclick="UseProbe" @onclick:stopPropagation="true">Use probe</button>
-                    }
                     <button type="button" class="hw-connect-btn" title="Connect a HackRF on USB"
                             @onclick="ReconnectHardware" @onclick:stopPropagation="true">Connect</button>
-                    <button type="button" class="hw-connect-btn" title="Dial a probe's LAN listener (the phone app's Serve on LAN). Phones that connect to this desktop's address appear on their own."
-                            @onclick="OpenProbeForm" @onclick:stopPropagation="true">Probe</button>
+                }
+                @if (!radio.IsProbeConnected && radio.AvailableProbe is { } waiting)
+                {
+                    <a href="probes" class="hw-connect-btn" title="@($"{waiting.Description} is connected: use it from the Probes page")"
+                       @onclick:stopPropagation="true">Probe waiting</a>
                 }
             </div>
         </header>
@@ -223,43 +214,12 @@
         StateHasChanged();
     }
 
-    private bool _probeFormOpen;
-    private bool _probeConnecting;
-    private string _probeAddress = "";
-
-    private void OpenProbeForm()
-    {
-        _probeAddress = radio.LastProbeAddress;
-        _probeFormOpen = true;
-    }
-
-    private async Task ConnectProbe()
-    {
-        _probeConnecting = true;
-        StateHasChanged();
-        try
-        {
-            if (await radio.ConnectProbeAsync(_probeAddress))
-                _probeFormOpen = false;
-        }
-        finally
-        {
-            _probeConnecting = false;
-        }
-    }
-
+    // Probes connect and disconnect on the Probes page: this only disconnects a local HackRF
     private void DisconnectRadio()
     {
-        // A phone that redials after this shouldn't take the radio back: it waits under "Use probe"
         if (radio.IsProbeConnected)
-            radio.AutoUseProbe = false;
+            return;
         radio.DisconnectHardware("disconnected by the user");
-        StateHasChanged();
-    }
-
-    private void UseProbe()
-    {
-        radio.UseAvailableProbe();
         StateHasChanged();
     }
 

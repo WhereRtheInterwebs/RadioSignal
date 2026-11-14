@@ -8,17 +8,23 @@ using RadioSignal.Hardware;
 namespace RadioSignal.Remote
 {
     /// <summary>
-    /// Serves a local radio (the HackRF on the phone) to a desktop that dials it over TCP on the LAN: the direct
-    /// mode, for development and for a desktop on the same network. The usual mode is the other direction, the
-    /// phone dialing the desktop's HTTPS address (<see cref="ProbeUplink"/>); both run the same
-    /// <see cref="ProbeSession"/>.
+    /// Serves a local radio (the HackRF on the phone) to a desktop that dials it over TCP on the LAN. The other
+    /// direction is the phone dialing the desktop's HTTPS address (<see cref="ProbeUplink"/>); both run the same
+    /// <see cref="ProbeSession"/>, and the phone runs both at once so either side can open the link.
+    /// <para>
+    /// With an <see cref="Identity"/> (the paired desktop), every connection must pass the paired LAN handshake
+    /// (<see cref="ProbeLanSecurity"/>) and is encrypted from then on; anyone else is turned away before any probe
+    /// message. Without one the listener takes any desktop, unauthenticated: for tests and development only.
+    /// </para>
     /// <para>
     /// One desktop at a time: a new connection replaces the current one (a desktop that restarted reconnects
-    /// without waiting for a timeout). There is no authentication: run it on a network you trust.
+    /// without waiting for a timeout).
     /// </para>
     /// </summary>
     public sealed class ProbeServer : IDisposable
     {
+        private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
+
         private readonly IRadioDevice _radio;
         private readonly Action<string> _log;
         private readonly object _sessionGate = new();
@@ -36,6 +42,9 @@ namespace RadioSignal.Remote
         /// <summary>Where the desktop's full-rate recordings are staged (null: this probe doesn't offer them).</summary>
         public ProbeOutbox? Outbox { get; init; }
 
+        /// <summary>The paired desktop this listener accepts (null: any desktop, unauthenticated; tests only).</summary>
+        public ProbeLanIdentity? Identity { get; init; }
+
         /// <summary>The TCP port (after <see cref="Start"/>, the bound one, also when 0 asked for any free port).</summary>
         public int Port { get; private set; }
 
@@ -50,14 +59,27 @@ namespace RadioSignal.Remote
         /// <summary>Raw sample bytes read from the radio in the current session: what full-bandwidth streaming would have sent.</summary>
         public long RadioBytesRead => _session?.RadioBytesRead ?? 0;
 
+        /// <summary>
+        /// Raised (on the link's thread) when a desktop's link is about to use the radio, before the session starts:
+        /// a handler that serves the radio elsewhere (the uplink) must let go of it before returning.
+        /// </summary>
+        public event Action? LinkStarted;
+
+        /// <summary>Raised when the last desktop link ended (not when a newer link replaced it).</summary>
+        public event Action? LinkEnded;
+
         /// <summary>Starts listening on every interface.</summary>
         public void Start()
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _listener = new TcpListener(IPAddress.Any, Port);
+            // The responder and the probe listener hand the port to each other: rebind at once, even with closed
+            // connections still in TIME_WAIT (Windows allows that already, and there the option means something else)
+            if (!OperatingSystem.IsWindows())
+                _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            _log($"Listening on port {Port}");
+            _log($"Listening on port {Port}{(Identity != null ? " for the paired desktop" : " (no authentication)")}");
             _ = Task.Factory.StartNew(AcceptLoop, TaskCreationOptions.LongRunning);
         }
 
@@ -80,28 +102,85 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket), _log, Outbox);
-                ProbeSession? previous;
-                lock (_sessionGate)
+                if (Identity is not { } identity)
                 {
-                    previous = _session;
-                    _session = session;
+                    StartSession(new ProbeConnection(socket));
+                    continue;
                 }
-                if (previous != null)
-                {
-                    _log($"{session.Connection.RemoteEndPoint} replaces {previous.Connection.RemoteEndPoint}");
-                    previous.Close();
-                }
+                // The handshake on its own thread: a slow or silent caller mustn't hold up the next one
                 _ = Task.Factory.StartNew(() =>
                 {
-                    session.Run();
-                    lock (_sessionGate)
-                    {
-                        if (_session == session)
-                            _session = null;
-                    }
+                    var link = Secure(new SocketFrameLink(socket), identity);
+                    if (link != null && !_disposed)
+                        StartSession(new ProbeConnection(link));
+                    else
+                        link?.Dispose();
                 }, TaskCreationOptions.LongRunning);
             }
+        }
+
+        /// <summary>The paired LAN handshake, bounded in time; null (connection closed) for anyone but the paired desktop.</summary>
+        private IProbeFrameLink? Secure(SocketFrameLink raw, ProbeLanIdentity identity)
+        {
+            string who = raw.RemoteEndPoint;
+            int outcome = 0; // 0 = waiting, 1 = done, 2 = timed out (the timer closed the connection)
+            using var timer = new Timer(_ =>
+            {
+                if (Interlocked.CompareExchange(ref outcome, 2, 0) == 0)
+                    raw.Dispose();
+            }, null, HandshakeTimeout, Timeout.InfiniteTimeSpan);
+            try
+            {
+                var link = ProbeLanSecurity.Answer(raw, identity);
+                if (Interlocked.CompareExchange(ref outcome, 1, 0) != 0)
+                    throw new TimeoutException();
+                if (link == null)
+                {
+                    _log($"{who} is another desktop than the paired one: told it this phone isn't paired with it");
+                    raw.Dispose();
+                }
+                return link;
+            }
+            catch (Exception ex)
+            {
+                raw.Dispose();
+                _log(Volatile.Read(ref outcome) == 2
+                    ? $"{who} didn't finish the LAN handshake in time"
+                    : $"{who} refused: {ex.Message}");
+                return null;
+            }
+        }
+
+        private void StartSession(ProbeConnection connection)
+        {
+            var session = new ProbeSession(_radio, connection, _log, Outbox);
+            ProbeSession? previous;
+            lock (_sessionGate)
+            {
+                previous = _session;
+                _session = session;
+            }
+            if (previous != null)
+            {
+                _log($"{session.Connection.RemoteEndPoint} replaces {previous.Connection.RemoteEndPoint}");
+                previous.Close();
+            }
+            _ = Task.Factory.StartNew(() =>
+            {
+                try { LinkStarted?.Invoke(); } catch (Exception ex) { _log($"LinkStarted handler: {ex.Message}"); }
+                session.Run();
+                bool last;
+                lock (_sessionGate)
+                {
+                    last = _session == session;
+                    if (last)
+                        _session = null;
+                }
+                if (last)
+                {
+                    try { LinkEnded?.Invoke(); } catch (Exception ex) { _log($"LinkEnded handler: {ex.Message}"); }
+                }
+            }, TaskCreationOptions.LongRunning);
         }
 
         public void Dispose()
