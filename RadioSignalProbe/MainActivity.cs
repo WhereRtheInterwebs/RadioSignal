@@ -678,11 +678,15 @@ public partial class MainActivity : Activity
 
     private bool DeveloperMode => Prefs.GetBoolean(DevModeKey, false);
 
+    /// <summary>
+    /// The countdown shows in the version line itself, replaced at each tap: Toasts queue (each waits for the last to
+    /// finish), so a quick run of taps kept flashing counts long after it, and they covered the version.
+    /// </summary>
     private void OnVersionTapped()
     {
         if (DeveloperMode)
         {
-            Toast.MakeText(this, "Developer tools are already shown.", ToastLength.Short)!.Show();
+            ShowVersionNote("developer tools are shown");
             return;
         }
         _versionTaps++;
@@ -694,15 +698,39 @@ public partial class MainActivity : Activity
         }
         else if (left <= 3)
         {
-            Toast.MakeText(this, $"{left} more tap{(left == 1 ? "" : "s")} to show developer tools.", ToastLength.Short)!.Show();
+            ShowVersionNote($"{left} more tap{(left == 1 ? "" : "s")} for developer tools");
         }
+        else
+        {
+            ShowVersionNote(null); // early taps: just (re)start the pause timer
+        }
+    }
+
+    private readonly Android.OS.Handler _versionNoteHandler = new(Android.OS.Looper.MainLooper!);
+
+    /// <summary>
+    /// Puts a note after the version (null: the version alone), then the version alone again after a pause in the
+    /// taps, which also starts the count over, as in Android's own settings.
+    /// </summary>
+    private void ShowVersionNote(string? note)
+    {
+        _version.Text = note == null ? $"Version {AppVersion}" : $"Version {AppVersion} · {note}";
+        _versionNoteHandler.RemoveCallbacksAndMessages(null);
+        _versionNoteHandler.PostDelayed(() =>
+        {
+            _versionTaps = 0;
+            _version.Text = $"Version {AppVersion}";
+        }, 3000);
     }
 
     private void SetDeveloperMode(bool on)
     {
         Prefs.Edit()!.PutBoolean(DevModeKey, on)!.Apply();
         _devCard.Visibility = on ? ViewStates.Visible : ViewStates.Gone;
-        Toast.MakeText(this, on ? "Developer tools shown." : "Developer tools hidden.", ToastLength.Short)!.Show();
+        if (on)
+            ShowVersionNote("developer tools shown"); // where the taps were
+        else
+            Toast.MakeText(this, "Developer tools hidden.", ToastLength.Short)!.Show(); // from the card's Hide button
     }
 
     private void SaveOutboxCap()

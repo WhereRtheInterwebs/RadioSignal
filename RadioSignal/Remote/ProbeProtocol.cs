@@ -128,7 +128,17 @@ namespace RadioSignal.Remote
 
         /// <summary>LAN pairing, phone → desktop, sealed: stored (empty body).</summary>
         LanPairDone = 16,
+
+        /// <summary>
+        /// Server → client, after the handshake and then every ~30 s: i8 batteryPercent (−1 unknown), u8 charging.
+        /// Older desktops ignore it; older probes don't send it.
+        /// </summary>
+        DeviceStatus = 17,
     }
+
+    /// <summary>The phone's own state, as the probe reports it (<see cref="ProbeMessageType.DeviceStatus"/>).</summary>
+    /// <param name="BatteryPercent">0–100, or −1 when the phone can't say.</param>
+    public readonly record struct ProbeDeviceStatus(int BatteryPercent, bool Charging);
 
     internal enum ProbeOp : byte
     {

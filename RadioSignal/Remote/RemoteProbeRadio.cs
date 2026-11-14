@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
@@ -421,6 +422,50 @@ namespace RadioSignal.Remote
             }
         }
 
+        private object? _deviceStatus; // boxed ProbeDeviceStatus: swapped whole across threads
+        private long _bytesReceived;
+        private readonly object _rateGate = new();
+        private long _rateMarkBytes;
+        private long _rateMarkTicks = Stopwatch.GetTimestamp();
+        private double _receiveBytesPerSecond;
+
+        /// <summary>The phone's battery as it last reported it; null until it does (older probe apps never do).</summary>
+        public ProbeDeviceStatus? DeviceStatus => _deviceStatus as ProbeDeviceStatus?;
+
+        /// <summary>Raised (on the link's reader thread) when the phone reports its battery.</summary>
+        public event Action? DeviceStatusChanged;
+
+        /// <summary>Bytes received from the probe on this link so far, framing included.</summary>
+        public long BytesReceived => Interlocked.Read(ref _bytesReceived);
+
+        /// <summary>What the link carries from the probe now, bytes a second (over the last second or so; 0 when quiet).</summary>
+        public double ReceiveBytesPerSecond
+        {
+            get
+            {
+                lock (_rateGate)
+                {
+                    // Nothing arrived for a while: the rate went to zero without a frame to say so
+                    double quiet = Stopwatch.GetElapsedTime(_rateMarkTicks).TotalSeconds;
+                    return quiet > 3 ? 0 : _receiveBytesPerSecond;
+                }
+            }
+        }
+
+        private void CountReceived(int bytes)
+        {
+            long total = Interlocked.Add(ref _bytesReceived, bytes);
+            lock (_rateGate)
+            {
+                double elapsed = Stopwatch.GetElapsedTime(_rateMarkTicks).TotalSeconds;
+                if (elapsed < 1)
+                    return;
+                _receiveBytesPerSecond = (total - _rateMarkBytes) / elapsed;
+                _rateMarkBytes = total;
+                _rateMarkTicks = Stopwatch.GetTimestamp();
+            }
+        }
+
         private void ReadLoop()
         {
             try
@@ -428,8 +473,13 @@ namespace RadioSignal.Remote
                 while (!_disposed)
                 {
                     var (type, body) = _connection.Receive();
+                    CountReceived(body.Length + ProbeProtocol.HeaderBytes);
                     switch (type)
                     {
+                        case ProbeMessageType.DeviceStatus when body.Length >= 2:
+                            _deviceStatus = new ProbeDeviceStatus((sbyte)body[0], body[1] != 0);
+                            try { DeviceStatusChanged?.Invoke(); } catch { }
+                            break;
                         case ProbeMessageType.Response:
                         {
                             var span = (ReadOnlySpan<byte>)body;

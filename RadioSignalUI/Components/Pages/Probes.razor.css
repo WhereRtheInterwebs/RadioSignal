@@ -369,6 +369,18 @@
     white-space: nowrap;
 }
 
+/* A connected phone's battery and stream rate */
+.pr-live {
+    display: flex;
+    gap: 0.6rem;
+    margin-top: 0.1rem;
+    color: #94a3b8;
+}
+
+.pr-battery-low {
+    color: #f87171;
+}
+
 .pr-table .pr-status,
 .pr-nowrap {
     white-space: nowrap;

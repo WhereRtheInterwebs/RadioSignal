@@ -189,6 +189,15 @@ namespace RadioSignal
 
         /// <summary>The paired phone whose probe is the radio in use, or null.</summary>
         public string? ProbeDeviceInUse => (device as Remote.RemoteProbeRadio)?.DeviceId;
+
+        /// <summary>The live probe link of a paired phone, in use or waiting as <see cref="AvailableProbe"/>; null when it has none.</summary>
+        public Remote.RemoteProbeRadio? ProbeLinkOf(string deviceId)
+        {
+            if (device is Remote.RemoteProbeRadio inUse && inUse.DeviceId == deviceId)
+                return inUse;
+            var waiting = AvailableProbe;
+            return waiting?.DeviceId == deviceId ? waiting : null;
+        }
         public string HardwareStatusMessage { get; private set; } = "Not initialized";
 
         public DsoSettings DsoSettings { get; } = new();

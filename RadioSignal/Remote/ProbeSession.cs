@@ -45,12 +45,41 @@ namespace RadioSignal.Remote
         /// <summary>This session started the outbox recording in progress (and stops it if the link ends).</summary>
         private volatile bool _recording;
 
-        public ProbeSession(IRadioDevice radio, ProbeConnection connection, Action<string> log, ProbeOutbox? outbox = null)
+        public ProbeSession(IRadioDevice radio, ProbeConnection connection, Action<string> log, ProbeOutbox? outbox = null,
+            Func<ProbeDeviceStatus?>? deviceStatus = null)
         {
             _radio = radio;
             Connection = connection;
             _log = log;
             _outbox = outbox;
+            _deviceStatus = deviceStatus;
+        }
+
+        /// <summary>How often the phone's battery level goes to the desktop.</summary>
+        private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
+
+        private readonly Func<ProbeDeviceStatus?>? _deviceStatus;
+        private Timer? _statusTimer;
+
+        /// <summary>Sends the phone's battery level (best effort: a failed send is the reader's business).</summary>
+        private void SendDeviceStatus()
+        {
+            if (_closed || _deviceStatus == null)
+                return;
+            try
+            {
+                if (_deviceStatus() is not { } status)
+                    return;
+                Connection.Send(ProbeMessageType.DeviceStatus, w =>
+                {
+                    w.Write((sbyte)Math.Clamp(status.BatteryPercent, -1, 100));
+                    w.Write((byte)(status.Charging ? 1 : 0));
+                });
+            }
+            catch
+            {
+                // The link is going, or the phone couldn't read its battery
+            }
         }
 
         /// <summary>The channel the desktop asked for. Immutable: swapped whole, read by the pump once per block.</summary>
@@ -76,6 +105,8 @@ namespace RadioSignal.Remote
                     return;
                 HandshakeDone = true;
                 _log($"{who} connected");
+                if (_deviceStatus != null)
+                    _statusTimer = new Timer(_ => SendDeviceStatus(), null, TimeSpan.Zero, DeviceStatusInterval);
                 while (!_closed)
                 {
                     var (type, body) = Connection.Receive();
@@ -514,6 +545,7 @@ namespace RadioSignal.Remote
             if (_closed)
                 return;
             _closed = true;
+            _statusTimer?.Dispose();
             StopRx();
             // The desktop is gone mid-recording: what was recorded is still worth uploading
             if (_recording && _outbox != null)

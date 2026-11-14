@@ -87,6 +87,9 @@ namespace RadioSignal.Remote
         /// <summary>Where the desktop's full-rate recordings are staged (null: this probe doesn't offer them).</summary>
         public ProbeOutbox? Outbox { get; init; }
 
+        /// <summary>The phone's battery level, sent to the desktop every ~30 s (null: none sent).</summary>
+        public Func<ProbeDeviceStatus?>? DeviceStatus { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -237,7 +240,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox);
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus);
                 bool suspended;
                 lock (_gate)
                 {

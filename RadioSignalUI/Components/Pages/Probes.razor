@@ -170,6 +170,24 @@
                                     {
                                         <span class="pr-status @(inUse ? "pr-online" : "pr-waiting")">@(inUse ? "In use" : "Connected, not in use")</span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
+                                        @if (Radio.ProbeLinkOf(device.DeviceId) is { } probe)
+                                        {
+                                            <div class="pr-dim pr-live">
+                                                @if (probe.DeviceStatus is { BatteryPercent: >= 0 } battery)
+                                                {
+                                                    <span class="@(battery is { BatteryPercent: <= 15, Charging: false } ? "pr-battery-low" : null)"
+                                                          title="@(battery.Charging ? "The phone's battery, charging" : "The phone's battery")">
+                                                        <i class="bi @BatteryIcon(battery)"></i> @battery.BatteryPercent%
+                                                    </span>
+                                                }
+                                                @if (probe.IsStreaming)
+                                                {
+                                                    <span title="What the link carries from the phone now (the filtered channel, or the packed band, plus spectra), and the band the phone's HackRF samples">
+                                                        <i class="bi bi-activity"></i> @DataRate(probe.ReceiveBytesPerSecond) · @probe.SampleFrequencyMHz.ToString("0.##") MSPS band
+                                                    </span>
+                                                }
+                                            </div>
+                                        }
                                     }
                                     else if (Dialer.Scanning && canDial)
                                     {
@@ -292,7 +310,12 @@
         Radio.HardwareConnected += OnRadioChanged;
         Radio.HardwareDisconnected += OnRadioChanged;
         Radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
-        _tick = new Timer(_ => { if (Registry.ActiveCode != null) InvokeAsync(StateHasChanged); }, null, 1000, 1000);
+        // Each second: the code's countdown, and a connected phone's battery and stream rate
+        _tick = new Timer(_ =>
+        {
+            if (Registry.ActiveCode != null || Registry.Devices.Any(d => Links.IsConnected(d.DeviceId)))
+                InvokeAsync(StateHasChanged);
+        }, null, 1000, 1000);
         _pairTimer = new Timer(_ => InvokeAsync(PairTick), null, 2000, 2000);
     }
 
@@ -598,6 +621,20 @@
         if (left < TimeSpan.Zero)
             left = TimeSpan.Zero;
         return $"{(int)left.TotalMinutes}:{left.Seconds:00}";
+    }
+
+    private static string BatteryIcon(ProbeDeviceStatus battery) => battery switch
+    {
+        { Charging: true } => "bi-battery-charging",
+        { BatteryPercent: >= 75 } => "bi-battery-full",
+        { BatteryPercent: >= 25 } => "bi-battery-half",
+        _ => "bi-battery",
+    };
+
+    private static string DataRate(double bytesPerSecond)
+    {
+        double bits = bytesPerSecond * 8;
+        return bits >= 1e6 ? $"{bits / 1e6:0.0} Mbit/s" : $"{bits / 1e3:0} kbit/s";
     }
 
     private static string When(DateTimeOffset at)
