@@ -188,6 +188,31 @@
         </section>
     }
 
+    @* Filter and sort: text (event text, frequency, call sign, name), modulation, and the order *@
+    <div class="al-filter">
+        <div class="al-search">
+            <i class="bi bi-search"></i>
+            <input type="search" placeholder="Search events, frequency, call sign" aria-label="Search recordings"
+                   title="Matches what the recording's events say (names, radio text, song titles, bookmarks), its frequency and its call sign"
+                   @bind="_query" @bind:event="oninput" />
+        </div>
+        <select class="al-filter-select" aria-label="Modulation" title="Only recordings of this modulation" @bind="_modulation">
+            <option value="">All</option>
+            @foreach (var mode in _entries.Select(e => e.Sidecar.Modulation).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+            {
+                <option value="@mode">@mode</option>
+            }
+        </select>
+        <select class="al-filter-select" aria-label="Sort by" title="Order of the list" @bind="_sort">
+            <option value="@SortStarted">Started</option>
+            <option value="@SortSize">Size</option>
+            <option value="@SortDuration">Duration</option>
+        </select>
+        <button type="button" class="al-icon-btn" title="@(_ascending ? SortTitle(true) + ": click to reverse" : SortTitle(false) + ": click to reverse")"
+                @onclick="() => _ascending = !_ascending"><i class="bi @(_ascending ? "bi-sort-up-alt" : "bi-sort-down")"></i></button>
+    </div>
+
+    @{ var shown = Shown(); }
     <div class="al-list">
         @if (_entries.Count == 0)
         {
@@ -196,11 +221,25 @@
                 <span>Nothing recorded yet. Press a station's record button, or Record all.</span>
             </div>
         }
-        @foreach (var entry in _entries)
+        else if (shown.Count == 0)
+        {
+            <div class="al-empty">
+                <i class="bi bi-funnel"></i>
+                <span>No recording matches the filter.</span>
+                <button type="button" class="al-clear-filter" @onclick="ClearFilter">Clear the filter</button>
+            </div>
+        }
+        else if (shown.Count < _entries.Count)
+        {
+            <div class="al-filter-count">@shown.Count of @_entries.Count shown</div>
+        }
+        @foreach (var entry in shown)
         {
             double? live = Post.ActiveRecordingSeconds(entry.FileName);
             bool selected = _selected?.FileName == entry.FileName;
-            <div class="al-item @(selected ? "selected" : "")" @key="entry.FileName" data-file="@entry.FileName">
+            var accent = live != null && LiveAccents != null && LiveAccents.TryGetValue(entry.FileName, out var a) ? a : null;
+            <div class="al-item @(selected ? "selected" : "") @(accent != null ? "live-accent" : "")" @key="entry.FileName" data-file="@entry.FileName"
+                 data-khz="@accent?.KHz" style="@(accent != null ? $"--al-accent: {accent.Color};" : null)">
                 <button type="button" class="al-play" title="@(selected ? "Play" : "Load and play")" @onclick="() => Select(entry, true)">
                     <i class="bi @(selected ? "bi-soundwave" : "bi-play-fill")"></i>
                 </button>
@@ -263,6 +302,89 @@
 
     /// <summary>A recording (MP3 file name) to load into the player once it is ready, as Listening Post's ?file= asks.</summary>
     [Parameter] public string? InitialFile { get; set; }
+
+    /// <summary>
+    /// Listening Post's colour for each recording running now, by file name: the item takes its station's colour,
+    /// and its kHz so hovering the station's row lights it (listeningPost.js).
+    /// </summary>
+    [Parameter] public IReadOnlyDictionary<string, LiveAccent>? LiveAccents { get; set; }
+
+    /// <summary>A station's colour (a CSS colour) and frequency, for the recording it is making.</summary>
+    public sealed record LiveAccent(int KHz, string Color);
+
+    // ---- Filter and sort ----
+
+    private const string SortStarted = "started", SortSize = "size", SortDuration = "duration";
+    private string _query = "";
+    private string _modulation = "";
+    private string _sort = SortStarted;
+    private bool _ascending;
+
+    /// <summary>Each recording's event text, lower case, and how far into its log it has been read (it grows while recording).</summary>
+    private readonly Dictionary<string, (long Read, System.Text.StringBuilder Text)> _eventText = new(StringComparer.OrdinalIgnoreCase);
+
+    private string SortTitle(bool ascending) => _sort switch
+    {
+        SortSize => ascending ? "Smallest first" : "Largest first",
+        SortDuration => ascending ? "Shortest first" : "Longest first",
+        _ => ascending ? "Oldest first" : "Newest first",
+    };
+
+    private void ClearFilter()
+    {
+        _query = "";
+        _modulation = "";
+    }
+
+    /// <summary>The recordings the filter lets through, in the order chosen.</summary>
+    private List<AudioLibrary.Entry> Shown()
+    {
+        string query = _query.Trim();
+        IEnumerable<AudioLibrary.Entry> shown = _entries;
+        if (_modulation.Length > 0)
+            shown = shown.Where(e => string.Equals(e.Sidecar.Modulation, _modulation, StringComparison.OrdinalIgnoreCase));
+        if (query.Length > 0)
+        {
+            var words = query.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            shown = shown.Where(e => words.All(w => Matches(e, w)));
+        }
+        double Length(AudioLibrary.Entry e) => Post.ActiveRecordingSeconds(e.FileName) ?? e.Sidecar.DurationSeconds ?? 0;
+        IOrderedEnumerable<AudioLibrary.Entry> ordered = _sort switch
+        {
+            SortSize => _ascending ? shown.OrderBy(e => e.SizeBytes) : shown.OrderByDescending(e => e.SizeBytes),
+            SortDuration => _ascending ? shown.OrderBy(Length) : shown.OrderByDescending(Length),
+            _ => _ascending ? shown.OrderBy(e => e.Sidecar.StartedUtc) : shown.OrderByDescending(e => e.Sidecar.StartedUtc),
+        };
+        // Ties (two the same size) keep the newest first
+        return ordered.ThenByDescending(e => e.Sidecar.StartedUtc).ToList();
+    }
+
+    /// <summary>One word of the search (lower case) against a recording's frequency, call sign, name and events.</summary>
+    private bool Matches(AudioLibrary.Entry entry, string word)
+    {
+        var s = entry.Sidecar;
+        bool Has(string? text) => text != null && text.Contains(word, StringComparison.OrdinalIgnoreCase);
+        return Has(Frequency(entry)) || Has(s.Station.CallSign) || Has(s.Station.Name) || Has(s.Station.RadioText)
+            || Has(s.Station.Artist) || Has(s.Station.Title) || Has(s.Station.ProgramType)
+            || EventText(entry).Contains(word, StringComparison.Ordinal);
+    }
+
+    /// <summary>What a recording's events say, read once and then only what was logged since.</summary>
+    private string EventText(AudioLibrary.Entry entry)
+    {
+        if (!_eventText.TryGetValue(entry.FileName, out var cached))
+            cached = (0, new System.Text.StringBuilder());
+        var added = new List<RecordingEvent>();
+        long read = AudioLibrary.ReadEventsFrom(Post.AudioLibraryDirectory, entry.Sidecar, cached.Read, added);
+        foreach (var ev in added)
+        {
+            // The reception samples are numbers only
+            if (ev.Event != "signal" && !string.IsNullOrEmpty(ev.Value))
+                cached.Text.Append(ev.Value.ToLowerInvariant()).Append('\n');
+        }
+        _eventText[entry.FileName] = (read, cached.Text);
+        return cached.Text.ToString();
+    }
 
     private IReadOnlyList<AudioLibrary.Entry> _entries = Array.Empty<AudioLibrary.Entry>();
     private AudioLibrary.Entry? _selected;
@@ -374,6 +496,8 @@
     private void Reload()
     {
         _entries = AudioLibrary.List(Post.AudioLibraryDirectory);
+        foreach (string gone in _eventText.Keys.Where(k => _entries.All(e => !string.Equals(e.FileName, k, StringComparison.OrdinalIgnoreCase))).ToList())
+            _eventText.Remove(gone);
         if (_selected != null)
         {
             var now = _entries.FirstOrDefault(e => e.FileName == _selected.FileName);
@@ -568,6 +692,8 @@
         if (_selected == null)
             return;
         ReadAllEvents(_selected);
+        // A bookmark removed rewrites the log: the search reads it again
+        _eventText.Remove(_selected.FileName);
         if (_jsReady)
         {
             try { await JS.InvokeVoidAsync("audioLibraryPlayer.setEvents", Markers(_events)); } catch (JSException) { }

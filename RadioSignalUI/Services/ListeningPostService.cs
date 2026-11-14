@@ -743,6 +743,10 @@ public sealed class ListeningPostService : IDisposable
         return null;
     }
 
+    /// <summary>The library file each station being recorded now writes to (bare file name), by its frequency in kHz.</summary>
+    public IReadOnlyDictionary<int, string> ActiveRecordingFiles() =>
+        _recordings.ToDictionary(p => p.Key, p => Path.GetFileName(p.Value.AudioPath));
+
     /// <summary>Deletes a finished recording from the library. False for one still being recorded or not there.</summary>
     public bool DeleteRecording(string fileName)
     {

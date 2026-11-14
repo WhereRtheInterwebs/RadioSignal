@@ -16,6 +16,7 @@ window.audioLibraryPlayer = (function () {
     const PEAKS_HEADER = 16;
     const AHEAD_SECONDS = 30;           // audio fetched ahead of the playhead
     const KEEP_BEHIND_SECONDS = 60;     // audio kept behind it before it is let go
+    const LIVE_SECONDS = 3;             // this close to what is being recorded counts as live (and a fast speed drops to 1×)
     const CHUNK_FRAMES = 400;           // frames a fetch (about 10 s at 48 kHz)
     const DEFAULT_SPAN = 180;           // the detail view's width at first: three minutes
     const MIN_SPAN = 1, FOLLOW_AT = 0.25;
@@ -918,6 +919,17 @@ window.audioLibraryPlayer = (function () {
                 if (t > s.a + 0.3 && t < s.b - 0.6) { audio.currentTime = s.b - 0.3; break; }
             }
         }
+        catchUp(t);
+    }
+
+    /**
+     * Played faster than real time, a recording still running catches up with what is being recorded: back to 1×
+     * there (where the clock says live), or it would keep running into the end of what has been written.
+     */
+    function catchUp(t) {
+        if (!rec.live || audio.playbackRate <= 1 || duration() - t >= LIVE_SECONDS) return;
+        audio.playbackRate = 1;
+        if (el.rate) el.rate.value = '1';
     }
 
     function loopFrame() {
@@ -967,10 +979,10 @@ window.audioLibraryPlayer = (function () {
         setText('time', clock(t, true));
         setText('duration', clock(d, false));
         if (rec.live) {
-            const behind = Math.max(0, d - t);
-            setText('behind', behind < 3 ? 'live' : '−' + clock(behind, false));
-            if (el.behind) el.behind.title = behind < 3 ? 'Playing what is being recorded now' : clock(behind, false) + ' behind what is being recorded: click to jump to now (End)';
-            if (el.behind) el.behind.classList.toggle('at-live', behind < 3);
+            const behind = Math.max(0, d - t), atLive = behind < LIVE_SECONDS;
+            setText('behind', atLive ? 'live' : '−' + clock(behind, false));
+            if (el.behind) el.behind.title = atLive ? 'Playing what is being recorded now' : clock(behind, false) + ' behind what is being recorded: click to jump to now (End)';
+            if (el.behind) el.behind.classList.toggle('at-live', atLive);
         } else {
             setText('behind', '');
         }

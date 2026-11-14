@@ -793,3 +793,108 @@
         display: none !important;
     }
 }
+
+/* ---- Filter and sort, over the list ---- */
+
+.al-filter {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.35rem 0.35rem 0.3rem;
+    border-top: 1px solid #1e293b;
+    border-bottom: 1px solid #1e293b;
+    background: #0f1724;
+}
+
+.al-search {
+    flex: 1 1 auto;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.al-search i {
+    position: absolute;
+    left: 7px;
+    color: #64748b;
+    font-size: 0.72rem;
+    pointer-events: none;
+}
+
+.al-search input {
+    width: 100%;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px 0 23px;
+    border-radius: 5px;
+    border: 1px solid #334155;
+    background: #0b1220;
+    color: #e2e8f0;
+    font-size: 0.74rem;
+}
+
+.al-search input:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
+
+.al-search input::placeholder {
+    color: #475569;
+}
+
+.al-filter-select {
+    flex: 0 0 auto;
+    max-width: 92px;
+    height: 24px;
+    padding: 0 2px;
+    border-radius: 5px;
+    border: 1px solid #334155;
+    background: #0f172a;
+    color: #cbd5e1;
+    font-size: 0.72rem;
+}
+
+.al-filter-count {
+    flex: 0 0 auto;
+    padding: 0 0.2rem;
+    color: #64748b;
+    font-size: 0.68rem;
+}
+
+.al-clear-filter {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    border: 1px solid #334155;
+    background: #0b1220;
+    color: #cbd5e1;
+    font-size: 0.72rem;
+}
+
+.al-clear-filter:hover {
+    border-color: #38bdf8;
+}
+
+/* ---- A recording running now, in its station's colour (Listening Post's --lp-full for that station) ---- */
+
+.al-item.live-accent {
+    border-left: 4px solid var(--al-accent);
+    padding-left: calc(0.4rem - 3px);
+}
+
+.al-item.live-accent .al-freq {
+    color: var(--al-accent);
+}
+
+/* Lit while the pointer is over its station's row (listeningPost.js sets .linked) */
+.al-item.linked {
+    border-color: var(--al-accent, #38bdf8);
+    background: color-mix(in srgb, var(--al-accent, #38bdf8) 14%, #0d1520);
+    box-shadow: 0 0 0 1px var(--al-accent, #38bdf8), 0 0 10px color-mix(in srgb, var(--al-accent, #38bdf8) 40%, transparent);
+}
+
+.al-item.selected.live-accent {
+    border-left-color: var(--al-accent);
+}

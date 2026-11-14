@@ -265,8 +265,13 @@ window.listeningPost = (function () {
             const row = el && el.closest ? el.closest('[data-row-khz]') : null;
             return row ? parseInt(row.getAttribute('data-row-khz'), 10) : null;
         };
-        const onRowOver = (e) => { const k = rowKhz(e.target); if (k !== rowHoverKhz) { rowHoverKhz = k; drawOverlay(); } };
-        const onRowLeave = () => { if (rowHoverKhz !== null) { rowHoverKhz = null; drawOverlay(); } };
+        // ...and its recording running now is lit in the Audio Library (the pane gives a live item its station's kHz)
+        const linkLibrary = (k) => {
+            root.querySelectorAll('.al-item.linked').forEach(el => el.classList.remove('linked'));
+            if (k !== null) root.querySelectorAll(`.al-item[data-khz="${k}"]`).forEach(el => el.classList.add('linked'));
+        };
+        const onRowOver = (e) => { const k = rowKhz(e.target); if (k !== rowHoverKhz) { rowHoverKhz = k; drawOverlay(); linkLibrary(k); } };
+        const onRowLeave = () => { if (rowHoverKhz !== null) { rowHoverKhz = null; drawOverlay(); linkLibrary(null); } };
         root.addEventListener('pointerover', onRowOver);
         root.addEventListener('pointerleave', onRowLeave);
         cleanup.push(() => {

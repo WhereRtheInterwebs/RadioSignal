@@ -332,7 +332,7 @@
         <div class="side-splitter lp-library-splitter" @ref="_librarySplitter" title="Drag to resize the Audio Library (double-click to reset)">
             <div class="side-splitter-handle"></div>
         </div>
-        <AudioLibraryPane OnCollapse="CollapseLibrary" InitialFile="@_openFile" />
+        <AudioLibraryPane OnCollapse="CollapseLibrary" InitialFile="@_openFile" LiveAccents="@LiveAccents()" />
     }
     else
     {
@@ -663,6 +663,21 @@
             await handle.DisposeAsync();
         }
         catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    /// <summary>
+    /// Each recording running now, in its station's colour (the row's full colour), so the Audio Library shows which
+    /// station it is. Only stations on the list now have a colour: one that has gone keeps the library's own.
+    /// </summary>
+    private Dictionary<string, AudioLibraryPane.LiveAccent> LiveAccents()
+    {
+        var accents = new Dictionary<string, AudioLibraryPane.LiveAccent>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (khz, file) in Post.ActiveRecordingFiles())
+        {
+            if (Stations.Any(s => KHz(s) == khz))
+                accents[file] = new AudioLibraryPane.LiveAccent(khz, $"hsl({Hue(khz)} {Sat(khz)}% {Light(khz)}%)");
+        }
+        return accents;
     }
 
     private async Task SetLibraryOpen(bool open)
