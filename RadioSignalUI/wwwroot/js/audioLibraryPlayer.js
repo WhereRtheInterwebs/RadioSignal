@@ -322,7 +322,7 @@ window.audioLibraryPlayer = (function () {
 
     function openStream(at) {
         closeStream();
-        const s = { ms: new MediaSource(), sb: null, next: 0, token: 0, ctrl: null, fetching: false, ended: false, pendingSeek: null, url: null, retry: 0 };
+        const s = { ms: new MediaSource(), sb: null, next: 0, token: 0, ctrl: null, fetching: false, moving: false, ended: false, pendingSeek: null, url: null, retry: 0 };
         stream = s;
         s.url = URL.createObjectURL(s.ms);
         s.ms.addEventListener('sourceopen', () => {
@@ -369,9 +369,15 @@ window.audioLibraryPlayer = (function () {
         return null;
     }
 
-    /** Starts the stream over from time t: drops what is buffered and fetches from the frame before t. */
+    /**
+     * Starts the stream over from time t: drops what is buffered and fetches from the frame before t. Nothing else
+     * may fetch or append until it is done (s.moving): the buffer's updateend after the remove would otherwise start
+     * a fetch from where the old stretch ended, and those bytes would be appended at the new time, so for a chunk
+     * (about 10 s) the player would sound one place while showing another.
+     */
     async function reposition(s, t) {
         const token = ++s.token;
+        s.moving = true;
         if (s.ctrl) try { s.ctrl.abort(); } catch (e) { }
         s.ctrl = null;
         s.fetching = false;
@@ -389,6 +395,7 @@ window.audioLibraryPlayer = (function () {
         s.next = frame;
         s.ended = false;
         s.pendingSeek = t;
+        s.moving = false;
         pump(s);
     }
 
@@ -402,7 +409,7 @@ window.audioLibraryPlayer = (function () {
     }
 
     async function pump(s) {
-        if (stream !== s || !s.sb || s.fetching || s.sb.updating || !rec) return;
+        if (stream !== s || !s.sb || s.moving || s.fetching || s.sb.updating || !rec) return;
         const now = s.pendingSeek !== null ? s.pendingSeek : audio.currentTime;
         const around = bufferedAround(now);
         if (around && around.end - now > AHEAD_SECONDS) return;
@@ -450,7 +457,8 @@ window.audioLibraryPlayer = (function () {
     }
 
     function onUpdateEnd(s) {
-        if (stream !== s) return;
+        // While starting over, reposition carries on from here itself
+        if (stream !== s || s.moving) return;
         if (s.pendingSeek !== null && s.sb.buffered.length && audio.readyState >= 1) {
             const t = s.pendingSeek;
             s.pendingSeek = null;
