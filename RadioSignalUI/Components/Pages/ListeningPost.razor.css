@@ -1439,3 +1439,229 @@ button.lp-stereo.mono:hover {
         height: 40px;
     }
 }
+
+/* ---- Playing a recorded capture ---- */
+
+.lp-capture-band {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: #fcd34d;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The transport over the capture's overview: buttons | overview | modulation and facts */
+.lp-transport {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: stretch;
+    gap: 0.6rem;
+    margin-bottom: 0.45rem;
+    padding: 0.4rem 0.55rem;
+    background: #111827;
+    border: 1px solid #78530f;
+    border-radius: 8px;
+}
+
+.lp-transport-buttons,
+.lp-transport-info {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    white-space: nowrap;
+}
+
+.lp-transport-info {
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 0.25rem;
+}
+
+.lp-tbtn {
+    width: 30px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 0.9rem;
+}
+
+.lp-tbtn:hover {
+    border-color: #fbbf24;
+}
+
+.lp-tbtn.on {
+    border-color: #f59e0b;
+    background: rgba(245, 158, 11, 0.16);
+    color: #fde68a;
+}
+
+.lp-play {
+    width: 38px;
+    font-size: 1.05rem;
+}
+
+.lp-time {
+    min-width: 7.5em;
+    margin-left: 0.3rem;
+    color: #e2e8f0;
+    font-size: 0.8rem;
+}
+
+.lp-overview {
+    position: relative;
+    height: 64px;
+    min-width: 0;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #04080f;
+}
+
+.lp-overview canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    touch-action: none;
+}
+
+.lp-playhead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: #fbbf24;
+    box-shadow: 0 0 6px rgba(251, 191, 36, 0.9);
+    pointer-events: none;
+}
+
+.lp-overview-tip {
+    position: absolute;
+    top: 3px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid #475569;
+    color: #f1f5f9;
+    font-size: 0.72rem;
+    font-family: var(--bs-font-monospace, monospace);
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.lp-overview-tip[hidden] {
+    display: none;
+}
+
+.lp-overview-note {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #94a3b8;
+    font-size: 0.76rem;
+    pointer-events: none;
+}
+
+.lp-mod-pick select {
+    height: 26px;
+    padding: 0 0.4rem;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #090d14;
+    color: #e2e8f0;
+    font-size: 0.78rem;
+}
+
+.lp-capture-meta {
+    color: #94a3b8;
+    font-size: 0.72rem;
+}
+
+/* The sidecar dialog */
+.lp-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1050;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(2, 6, 23, 0.7);
+}
+
+.lp-modal {
+    width: min(440px, 100%);
+    padding: 1rem 1.1rem;
+    border-radius: 10px;
+    border: 1px solid #334155;
+    background: #111827;
+    color: #e2e8f0;
+    font-size: 0.84rem;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+
+.lp-modal h5 {
+    margin: 0 0 0.6rem;
+    font-size: 1rem;
+    color: #f8fafc;
+}
+
+.lp-modal p {
+    margin: 0 0 0.6rem;
+    color: #cbd5e1;
+}
+
+.lp-modal-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    margin-bottom: 0.6rem;
+}
+
+.lp-modal-fields label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.lp-modal-fields .lp-input-box {
+    width: 140px;
+}
+
+.lp-modal-note {
+    font-size: 0.74rem;
+    color: #94a3b8 !important;
+}
+
+.lp-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+@media (max-width: 760px) {
+    .lp-transport {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .lp-overview {
+        grid-column: 1 / -1;
+        grid-row: 2;
+    }
+}
