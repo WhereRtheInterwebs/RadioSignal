@@ -137,6 +137,24 @@ public class RemoteProbeTests
         public void Dispose() => Disposed = true;
     }
 
+    [Fact]
+    public async Task PhoneBatteryReachesTheDesktop()
+    {
+        using var server = new ProbeServer(new ToneRadio(), port: 0, log: _ => { })
+        {
+            DeviceStatus = () => new ProbeDeviceStatus(42, Charging: true),
+        };
+        server.Start();
+        using var probe = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        var reported = new TaskCompletionSource();
+        probe.DeviceStatusChanged += () => reported.TrySetResult();
+        if (probe.DeviceStatus == null)
+            await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new ProbeDeviceStatus(42, true), probe.DeviceStatus);
+        Assert.True(probe.BytesReceived > 0);
+    }
+
     private static ProbeServer StartServer(ToneRadio radio)
     {
         var server = new ProbeServer(radio, port: 0, log: _ => { });

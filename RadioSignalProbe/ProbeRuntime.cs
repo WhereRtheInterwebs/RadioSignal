@@ -268,6 +268,15 @@ internal static class ProbeRuntime
         return null;
     }
 
+    /// <summary>The phone's battery level and whether it's charging, for the desktop's Probes page (null if unreadable).</summary>
+    private static ProbeDeviceStatus? BatteryStatus(Context context)
+    {
+        if (context.ApplicationContext?.GetSystemService(Context.BatteryService) is not Android.OS.BatteryManager battery)
+            return null;
+        int percent = battery.GetIntProperty((int)Android.OS.BatteryProperty.Capacity);
+        return new ProbeDeviceStatus(percent is >= 0 and <= 100 ? percent : -1, battery.IsCharging);
+    }
+
     /// <summary>
     /// Starts the probe for the paired desktop, and the foreground service that keeps it going: the phone dials the
     /// desktop (its LAN address first, then its public one), and listens on the LAN for the desktop to dial it. A LAN
@@ -287,10 +296,16 @@ internal static class ProbeRuntime
         StopResponder();
         ProbeServer? server = null;
         if (desktop.LanIdentity(DeviceName) is { } identity)
-            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}")) { Outbox = Outbox(context), Identity = identity };
+            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}"))
+            {
+                Outbox = Outbox(context),
+                Identity = identity,
+                DeviceStatus = () => BatteryStatus(context),
+            };
 
         var uplink = new ProbeUplink(hackrf, endpoint, m => Log($"[probe] {m}"))
         {
+            DeviceStatus = () => BatteryStatus(context),
             DeviceToken = desktop.DeviceToken,
             // A publicly trusted certificate (through Cloudflare), or the desktop's own key from pairing (LAN)
             CertificateValidation = desktop.CertificateValidator,
