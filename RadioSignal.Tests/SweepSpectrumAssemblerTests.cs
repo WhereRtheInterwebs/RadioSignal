@@ -86,8 +86,10 @@ public class SweepSpectrumAssemblerTests
 
         var frame = RunPass(assembler, burstOff, continuing: true)!;
         Assert.Contains(frame.Peaks, p => Math.Abs(p.FrequencyMHz - 433.92) < 0.02);
-        // The display trace (max since last update) no longer shows it
-        Assert.True(frame.Spectrum.MaxBy(p => p.y)!.x is < 433.8 or > 434.0);
+        // The display trace (max since last update) no longer shows it: back near the noise floor there. (Not "the
+        // highest point is elsewhere": with only noise left, the highest point lands near 433.92 MHz now and then.)
+        var at433 = frame.Spectrum.MinBy(p => Math.Abs(p.x - 433.92))!;
+        Assert.True(at433.y < frame.NoiseFloorDb + 10, $"433.92 MHz at {at433.y:F1} dB, floor {frame.NoiseFloorDb:F1} dB");
 
         assembler.ResetMaxHold();
         frame = RunPass(assembler, burstOff, continuing: true)!;
@@ -150,7 +152,8 @@ public class SweepSpectrumAssemblerTests
     /// </summary>
     private static SweepFrame? RunPass(SweepSpectrumAssembler assembler, DateTime nowUtc, bool continuing = false, DateTime? nextPassUtc = null)
     {
-        var sim = new SweepSignalSimulator();
+        // Seeded from the pass's time: new noise each pass, and the same noise every run
+        var sim = new SweepSignalSimulator(seed: (int)(nowUtc.TimeOfDay.Ticks / TimeSpan.TicksPerMillisecond));
         var tunings = sim.TuningOrder(assembler.StartMHz, assembler.StopMHz).ToArray();
         foreach (var tuning in tunings.Skip(continuing ? 1 : 0))
             assembler.ProcessBlock(sim.GenerateBlock(tuning, nowUtc), nowUtc);

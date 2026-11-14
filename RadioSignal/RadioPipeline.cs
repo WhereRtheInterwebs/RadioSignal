@@ -2472,8 +2472,11 @@ namespace RadioSignal
                 {
                     // Samples sit in the ring ~200 ms ahead of the air, so retuning on the fly would move
                     // queued bursts onto the wrong carrier. Drain each frequency segment to silence first.
-                    // A 1 MB silence lead-in starts the stream with headroom, like the prime buffer does.
-                    sink.Write(new byte[1024 * 1024], 0, 1024 * 1024);
+                    // A 1 MB silence lead-in starts each segment with headroom, like the prime buffer does: after
+                    // a drain the stream restarts empty, and a short burst alone would leave the ring dry at the
+                    // first scheduling hiccup.
+                    var leadIn = new byte[1024 * 1024];
+                    sink.Write(leadIn, 0, leadIn.Length);
                     double currentFreq = targetFreq;
 
                     do
@@ -2487,6 +2490,7 @@ namespace RadioSignal
                                 if (cancellationToken.IsCancellationRequested) break;
                                 currentFreq = stepFreqs[stepIdx];
                                 sink.Retune(currentFreq);
+                                sink.Write(leadIn, 0, leadIn.Length); // one write, so the clock restarts with all of it queued
                             }
 
                             onStepStarting?.Invoke(stepIdx, s);

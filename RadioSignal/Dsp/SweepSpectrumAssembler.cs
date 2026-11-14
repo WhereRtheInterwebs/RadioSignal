@@ -754,7 +754,10 @@ namespace RadioSignal.Dsp
         /// <summary>The simulated hopper's fixed pseudo-random channel order.</summary>
         public static readonly int[] HopSequence = BuildHopSequence();
 
-        private readonly Random _rng = new();
+        private readonly Random _rng;
+
+        /// <param name="seed">Seeds the noise and the hopper's deviation, for repeatable tests; null for a different run each time.</param>
+        public SweepSignalSimulator(int? seed = null) => _rng = seed is int s ? new Random(s) : new Random();
 
         private static int[] BuildHopSequence()
         {
