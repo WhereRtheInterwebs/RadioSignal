@@ -61,6 +61,13 @@
     gap: 0.5rem;
 }
 
+.brand-logo {
+    width: 28px;
+    height: 28px;
+    display: block;
+    filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.35));
+}
+
 .brand-title {
     font-family: 'Cascadia Mono', 'Consolas', monospace;
     font-size: 0.95rem;

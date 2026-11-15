@@ -66,9 +66,8 @@ internal sealed class DesktopAppContext : ApplicationContext
 
     private static Icon? LoadIcon()
     {
-        using var stream = typeof(DesktopAppContext).Assembly.GetManifestResourceStream("favicon.png");
-        if (stream is null) return null;
-        using var bitmap = new Bitmap(stream);
-        return Icon.FromHandle(bitmap.GetHicon());
+        // Multi-size .ico (16-256 px), so Windows picks a sharp frame for the title bar, taskbar and Alt-Tab
+        using var stream = typeof(DesktopAppContext).Assembly.GetManifestResourceStream("radiosignal.ico");
+        return stream is null ? null : new Icon(stream);
     }
 }

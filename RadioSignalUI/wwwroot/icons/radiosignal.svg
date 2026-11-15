@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- RadioSignal app icon: an emitter radiating arcs above a wave packet, cyan on the launcher's dark navy -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#13243a"/>
+      <stop offset="1" stop-color="#0b1017"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#bg)"/>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="8"/>
+  <g fill="none" stroke="#38bdf8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="256" cy="200" r="28" fill="#38bdf8" stroke="none"/>
+    <path stroke-width="28" d="M312.6 143.4A80 80 0 0 1 312.6 256.6M199.4 143.4A80 80 0 0 0 199.4 256.6"/>
+    <path stroke-width="28" stroke-opacity="0.55" d="M355 101A140 140 0 0 1 355 299M157 101A140 140 0 0 0 157 299"/>
+    <path stroke-width="24" stroke="#7dd3fc" d="M96 380H144Q160 356 176 380Q192 432 208 380Q224 300 240 380Q256 472 272 380Q288 300 304 380Q320 432 336 380Q352 356 368 380H416"/>
+  </g>
+</svg>

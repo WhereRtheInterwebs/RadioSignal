@@ -105,7 +105,7 @@ public sealed class ProbeService : Service
             new Intent(this, typeof(ProbeService)).SetAction(ActionStop),
             PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
         var builder = new Notification.Builder(this, ChannelId)
-            .SetSmallIcon(Android.Resource.Drawable.StatNotifySync)!
+            .SetSmallIcon(Resource.Drawable.ic_stat_radiosignal)!
             .SetContentTitle("RadioSignal probe")!
             .SetContentText(text.Split('\n')[0])!
             .SetStyle(new Notification.BigTextStyle().BigText(text))!

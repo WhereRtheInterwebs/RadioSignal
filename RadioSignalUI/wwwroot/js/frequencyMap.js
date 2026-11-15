@@ -3,7 +3,7 @@
 // frequency badges: resting the pointer on one opens the Frequency Directory card (freqCard.js), clicking one
 // looks it up on the page. Tiles load only as the map is browsed, and the browser caches them.
 (function () {
-    const COLORS = { aviation: '#fbbf24', licence: '#38bdf8', broadcast: '#f472b6' };
+    const COLORS = { aviation: '#fbbf24', licence: '#4ade80', broadcast: '#f472b6' };
     const NAMES = { aviation: 'Aviation (FAA)', licence: 'Licences (FCC)', broadcast: 'Broadcast (FCC)' };
 
     let map = null, dotNet = null, layers = {}, control = null, home = null, rings = null;
@@ -150,22 +150,47 @@
         return result;
     }
 
+    // Esc leaves the full-page map
+    function onEsc(e) {
+        if (e.key === 'Escape' && dotNet) dotNet.invokeMethodAsync('ExitMapFull');
+    }
+
     window.frequencyMap = {
         async init(el, ref) {
             if (map) this.dispose();
             dotNet = ref;
+            document.addEventListener('keydown', onEsc);
             // The wheel scrolls the page until the map is clicked (then it zooms, until the pointer leaves), so
             // scrolling past the map doesn't zoom it
             map = L.map(el, { preferCanvas: true, zoomControl: true, worldCopyJump: true, scrollWheelZoom: false });
             map.on('click', () => map.scrollWheelZoom.enable());
             map.on('mouseout', () => map.scrollWheelZoom.disable());
+            // Right click (long press on touch): offer to move "home" to that spot
+            map.on('contextmenu', e => {
+                const at = e.latlng.wrap();
+                const box = document.createElement('div');
+                const text = document.createElement('div');
+                text.textContent = `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-sm btn-info mt-1';
+                btn.textContent = "I'm here";
+                btn.onclick = () => {
+                    map.closePopup();
+                    if (dotNet) dotNet.invokeMethodAsync('SetHomeFromMap', at.lat, at.lng);
+                };
+                box.append(text, btn);
+                L.popup().setLatLng(e.latlng).setContent(box).openOn(map);
+            });
             L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 maxZoom: 19,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
             }).addTo(map);
             for (const kind of Object.keys(COLORS)) layers[kind] = L.layerGroup().addTo(map);
             rings = L.layerGroup().addTo(map);
-            home = L.circleMarker([0, 0], { radius: 6, color: '#f8fafc', weight: 2, fillColor: '#0ea5e9', fillOpacity: 1, interactive: false }).addTo(map);
+            // Own pane (and canvas) above the site dots so "you are here" is never hidden behind them
+            map.createPane('homePane').style.zIndex = 650;
+            home = L.circleMarker([0, 0], { pane: 'homePane', renderer: L.canvas({ pane: 'homePane' }), radius: 7, color: '#f8fafc', weight: 2, fillColor: '#ef4444', fillOpacity: 1, interactive: false }).addTo(map);
             map.setView([39.5, -98.35], 4);
             return await load();
         },
@@ -211,9 +236,10 @@
         view() { return map ? { center: map.getCenter(), zoom: map.getZoom(), size: map.getSize() } : null; },
 
         /** The card's container changed size (e.g. the window). */
-        resize() { if (map) map.invalidateSize(); },
+        resize() { setTimeout(() => { if (map) map.invalidateSize(); }, 50); },
 
         dispose() {
+            document.removeEventListener('keydown', onEsc);
             if (map) map.remove();
             map = null; dotNet = null; layers = {}; control = null; home = null; rings = null; markers = [];
         },

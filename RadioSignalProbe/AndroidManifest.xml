@@ -14,7 +14,7 @@
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
   <!-- profileable: lets `simpleperf` sample this Release build from adb shell (unlike debuggable, it doesn't slow it) -->
-  <application android:label="Radio Signal Probe" android:allowBackup="false">
+  <application android:label="Radio Signal Probe" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="false">
     <profileable android:shell="true" />
     <!-- Have Play services install the code scanner's UI with the app, so the first Scan QR to pair works at once -->
     <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />

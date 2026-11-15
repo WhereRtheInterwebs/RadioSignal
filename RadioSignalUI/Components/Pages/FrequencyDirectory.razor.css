@@ -365,6 +365,23 @@
     border: 1px solid rgba(148, 163, 184, 0.2);
 }
 
+/* Full page: the map box covers the whole browser viewport (not the F11 fullscreen API) */
+.fd-map-full {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: flex;
+    flex-direction: column;
+    padding: 0.5rem;
+    background: #0f172a;
+}
+
+.fd-map-full .fd-map {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+}
+
 .fd-map-foot {
     display: flex;
     align-items: center;

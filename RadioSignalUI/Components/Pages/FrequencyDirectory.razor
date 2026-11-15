@@ -266,6 +266,7 @@
                 }
                 else
                 {
+                    <div class="@(_mapFull ? "fd-map-box fd-map-full" : "fd-map-box")">
                     <div class="fd-map" @ref="_mapEl"></div>
                     <div class="fd-map-foot">
                         @if (_mapHighlight is { } highlight)
@@ -280,10 +281,15 @@
                         <button type="button" class="btn btn-sm btn-outline-info fd-map-btn" title="Load the sites again" @onclick="ReloadMapAsync">
                             <i class="bi bi-arrow-repeat"></i>
                         </button>
+                        <button type="button" class="btn btn-sm btn-outline-info fd-map-btn" title="@(_mapFull ? "Back to the page (Esc)" : "Fill the whole page")" @onclick="ToggleMapFullAsync">
+                            <i class="bi @(_mapFull ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")"></i>
+                        </button>
+                    </div>
                     </div>
                     <p class="fd-help fd-note">
                         Click a dot for what transmits there; rest the pointer on a frequency for its card, or click it to
-                        look it up. A lookup highlights the sites that use that frequency.
+                        look it up. A lookup highlights the sites that use that frequency. Right-click the map and choose
+                        “I'm here” to move your location.
                     </p>
                 }
             </section>
@@ -581,6 +587,34 @@
             _mapNeedsReload = false;
             await ReloadMapAsync();
         }
+    }
+
+    private bool _mapFull;
+
+    private async Task ToggleMapFullAsync()
+    {
+        _mapFull = !_mapFull;
+        StateHasChanged();
+        await JS.InvokeVoidAsync("frequencyMap.resize");
+    }
+
+    /// <summary>"I'm here" from the map's right-click popup: saves that point as the location.</summary>
+    [JSInvokable]
+    public void SetHomeFromMap(double lat, double lon)
+    {
+        _latText = lat.ToString("0.#####", CultureInfo.InvariantCulture);
+        _lonText = lon.ToString("0.#####", CultureInfo.InvariantCulture);
+        SaveSettings();
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task ExitMapFull()
+    {
+        if (!_mapFull) return;
+        _mapFull = false;
+        StateHasChanged();
+        await JS.InvokeVoidAsync("frequencyMap.resize");
     }
 
     private async Task ReloadMapAsync()

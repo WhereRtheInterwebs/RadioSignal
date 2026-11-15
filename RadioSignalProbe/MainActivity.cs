@@ -20,7 +20,7 @@ namespace RadioSignalProbe;
 /// Plugging the HackRF in launches the app (USB device filter), and Android then asks once whether this app may
 /// use it. The developer tools (benchmarks) stay hidden until the version in Settings is tapped seven times.
 /// </summary>
-[Activity(Label = "Radio Signal Probe", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop,
+[Activity(Label = "Radio Signal Probe", Icon = "@mipmap/ic_launcher", RoundIcon = "@mipmap/ic_launcher_round", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop,
     Theme = "@android:style/Theme.Material.NoActionBar",
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout)]
 [IntentFilter(new[] { UsbManager.ActionUsbDeviceAttached })]

@@ -13,6 +13,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Platforms>AnyCPU;x64</Platforms>
+    <!-- Explorer / taskbar / Alt-Tab icon for the .exe (same artwork as RadioSignalUI/wwwroot/icons/radiosignal.svg) -->
+    <ApplicationIcon>radiosignal.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -38,7 +40,7 @@
   </Target>
 
   <ItemGroup>
-    <EmbeddedResource Include="..\RadioSignalUI\wwwroot\favicon.png" LogicalName="favicon.png" />
+    <EmbeddedResource Include="radiosignal.ico" LogicalName="radiosignal.ico" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "RadioSignal Lab",
+  "short_name": "RadioSignal",
+  "description": "Software-defined radio workbench: spectrum and decoding, packet analysis, telecommand, band-wide listening, captures, remote probes and a frequency directory.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1017",
+  "theme_color": "#0b1017",
+  "categories": [ "utilities", "productivity" ],
+  "icons": [
+    { "src": "icons/icon-48.png", "sizes": "48x48", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-64.png", "sizes": "64x64", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-128.png", "sizes": "128x128", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "RF Oscilloscope & Decoder", "short_name": "Oscilloscope", "url": "/oscilloscope", "icons": [ { "src": "favicons/oscilloscope.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Packet Analyzer & Dissector", "short_name": "Packet Analyzer", "url": "/packet-analyzer", "icons": [ { "src": "favicons/packet-analyzer.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Telecommand Studio", "short_name": "Telecommand", "url": "/telecommand", "icons": [ { "src": "favicons/broadcast-pin.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Telecommand Deck", "short_name": "Deck", "url": "/telecommand-deck", "icons": [ { "src": "favicons/controller.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Listening Post", "short_name": "Listening Post", "url": "/listening-post", "icons": [ { "src": "favicons/soundwave.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Capture Vault", "short_name": "Captures", "url": "/capture-vault", "icons": [ { "src": "favicons/safe2.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Probes", "short_name": "Probes", "url": "/probes", "icons": [ { "src": "favicons/phone.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Frequency Directory", "short_name": "Directory", "url": "/frequency-directory", "icons": [ { "src": "favicons/journal-text.svg", "sizes": "any", "type": "image/svg+xml" } ] }
+  ]
+}
