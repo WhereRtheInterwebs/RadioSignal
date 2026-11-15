@@ -122,7 +122,13 @@ public class TelecommandGamepadBindingTests
         Assert.Equal("hold", service.ActiveContinuousButtonId);
 
         service.ReleaseButtonByGamepad("RT");
-        await Task.Delay(100);
+
+        // The background transmit task clears the id asynchronously; poll with a generous deadline
+        // instead of a fixed delay so slow/loaded machines don't cause flakiness.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (service.ActiveContinuousButtonId != null && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+
         Assert.Null(service.ActiveContinuousButtonId);
     }
 
