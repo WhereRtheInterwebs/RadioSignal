@@ -24,6 +24,11 @@ class ListeningPostMixer extends AudioWorkletProcessor {
         this.noise = new Map(); // khz -> { engine, strength }: the stations whose noise remover is on
         this.port.onmessage = (e) => {
             const m = e.data;
+            if (m.rnnoise !== undefined) {
+                // RNNoise for the Voice AI engine, compiled by the page
+                if (typeof NoiseRemover === 'function') NoiseRemover.useRnnoise(m.rnnoise);
+                return;
+            }
             if (m.noise !== undefined) {
                 this.noise = new Map(m.noise.map(([khz, engine, strength]) => [khz, { engine: engine, strength: strength }]));
                 for (const [khz, s] of this.stations) this.applyNoise(khz, s);
@@ -59,7 +64,10 @@ class ListeningPostMixer extends AudioWorkletProcessor {
                 this.applyNoise(m.khz, s);
             }
             const left = m.left, right = m.right;
-            if (s.remover) s.remover.process(left, right, left, right, left.length);
+            if (s.remover) {
+                if (m.fmNoise) s.remover.setFmNoise(m.fmNoise.density, m.fmNoise.width, m.fmNoise.tau);
+                s.remover.process(left, right, left, right, left.length);
+            }
             for (let i = 0; i < left.length; i++) {
                 const at = s.written % this.ringSize;
                 s.left[at] = left[i];

@@ -29,6 +29,9 @@ public class NoiseRemoverSettingsTests : IDisposable
 
         Assert.Equal(new NoiseSetting(true, NoiseSetting.Voice, 60), NoiseSetting.FromEventValue("voice 60 (auto)"));
         Assert.Equal(NoiseSetting.Default, NoiseSetting.FromEventValue("off"));
+        Assert.Equal("ai 80", new NoiseSetting(true, NoiseSetting.Ai, 80).EventValue(NoiseSetting.Ai));
+        Assert.Equal(new NoiseSetting(true, NoiseSetting.Ai, 80), NoiseSetting.FromEventValue("ai 80"));
+        Assert.Equal(new NoiseSetting(true, NoiseSetting.Ai, 80), new NoiseSetting(true, NoiseSetting.Ai, 80).Normalized());
         Assert.Null(NoiseSetting.FromEventValue("loud 60"));
         Assert.Null(NoiseSetting.FromEventValue(null));
 
@@ -153,6 +156,46 @@ public class NoiseRemoverSettingsTests : IDisposable
         // Cut before the change: the setting from the start
         var early = AudioLibrary.ReadSidecar(_dir, AudioLibrary.Cut(_dir, fileName, 0.5, 1.5))!;
         Assert.Equal("voice 60 (auto)", early.Noise);
+    }
+
+    [Fact]
+    public void FmNoise_EventValue_ReadsBack()
+    {
+        var reading = new FmNoiseReading(1.2345e-18, 0.83, 75e-6);
+        Assert.Equal("1.235e-18 0.83 75", reading.EventValue);
+        var back = FmNoiseReading.FromEventValue(reading.EventValue)!.Value;
+        Assert.Equal(1.235e-18, back.Density, 1e-21);
+        Assert.Equal(0.83, back.Width, 1e-9);
+        Assert.Equal(75e-6, back.DeemphasisSeconds, 1e-12);
+        Assert.Null(FmNoiseReading.FromEventValue("0 0.5 75"));
+        Assert.Null(FmNoiseReading.FromEventValue("1e-18 0.5"));
+        Assert.Null(FmNoiseReading.FromEventValue(null));
+    }
+
+    [Fact]
+    public void Recording_LogsTheFmNoise_AtTheStartAndOnlyWhenItMovesAudibly_AndAClipStartsWithIt()
+    {
+        var start = new FmNoiseReading(1e-18, 1.0, 75e-6);
+        var recording = new StationRecording(_dir, 99.0, "Simulated air", Talk with { FmNoise = start });
+        WriteSilence(recording, 1.0);
+        recording.Observe(Talk with { FmNoise = start with { Density = 1.15e-18 } }); // +0.6 dB: not logged
+        WriteSilence(recording, 1.0);
+        recording.Observe(Talk with { FmNoise = start with { Density = 1.4e-18 } });  // +1.5 dB: logged
+        WriteSilence(recording, 1.0);
+        recording.Observe(Talk with { FmNoise = start with { Density = 1.4e-18, Width = 0.7 } }); // narrower: logged
+        WriteSilence(recording, 1.0);
+        recording.Observe(Talk with { FmNoise = null });                                // off the air: nothing
+        WriteSilence(recording, 1.0);
+        recording.Finish();
+
+        string fileName = Path.GetFileName(recording.AudioPath);
+        var sidecar = AudioLibrary.ReadSidecar(_dir, fileName)!;
+        var logged = AudioLibrary.ReadEvents(_dir, sidecar).Where(e => e.Event == "fmNoise").Select(e => (e.T, e.Value)).ToList();
+        Assert.Equal(new[] { (0.0, (string?)"1e-18 1.00 75"), (2.0, "1.4e-18 1.00 75"), (3.0, "1.4e-18 0.70 75") }, logged);
+
+        // A clip from the middle starts with the noise as it stood there
+        var clip = AudioLibrary.ReadSidecar(_dir, AudioLibrary.Cut(_dir, fileName, 2.5, 3.5))!;
+        Assert.Contains(AudioLibrary.ReadEvents(_dir, clip), e => e.Event == "fmNoise" && e.T == 0 && e.Value == "1.4e-18 1.00 75");
     }
 
     [Fact]

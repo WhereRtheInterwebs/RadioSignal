@@ -888,11 +888,12 @@
 
 .lp-record.on i {
     color: #ef4444;
-    animation: lp-recording 1.6s ease-in-out infinite;
+    transition: opacity 0.4s ease-in-out;
 }
 
-@keyframes lp-recording {
-    50% { opacity: 0.35; }
+/* Dimmed by the page's refresh tick, so all record lights blink in step */
+.lp-record.on i.dim {
+    opacity: 0.35;
 }
 
 .lp-record-all {
@@ -950,7 +951,7 @@
 
 @media (prefers-reduced-motion: reduce) {
     .lp-record.on i {
-        animation: none;
+        transition: none;
     }
 }
 

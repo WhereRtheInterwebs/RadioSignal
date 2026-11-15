@@ -360,7 +360,7 @@
                 </div>
                 <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
                         disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
-                    <i class="bi bi-record-fill"></i>
+                    <i class="bi bi-record-fill @(recordedSeconds != null && _recBlinkDim ? "dim" : "")"></i>
                     @if (recordedSeconds is double seconds)
                     {
                         <span>@Elapsed(seconds)</span>
@@ -748,12 +748,13 @@
         (NoiseSetting.Auto, "Auto", "Picks Voice or Music from what the station sends over RDS"),
         (NoiseSetting.Music, "Music", "Learns the noise over 3 s and cuts gently: keeps music natural"),
         (NoiseSetting.Voice, "Voice", "Learns the noise faster and cuts deeper between words: for speech"),
+        (NoiseSetting.Ai, "Voice AI", "A speech network (RNNoise) blended with Voice: also takes out noise that changes, not just steady hiss. For talk and voice channels; music can sound robotic. Strength 0 is half and half, 100 all network"),
     };
 
     private string NoiseEngineLabel(int khz, NoiseSetting setting)
     {
         string engine = Post.NoiseEngine(khz);
-        string name = engine == NoiseSetting.Voice ? "Voice" : "Music";
+        string name = engine switch { NoiseSetting.Voice => "Voice", NoiseSetting.Ai => "Voice AI", _ => "Music" };
         return setting.Engine == NoiseSetting.Auto ? $"Auto: {name}" : name;
     }
 
@@ -1038,6 +1039,9 @@
     private readonly CancellationTokenSource _cts = new();
     private Task? _pump;
     private PeriodicTimer? _refresh;
+    /// <summary>Flipped by the refresh tick so every record light dims and brightens together (a CSS animation
+    /// would start when each light appears, leaving them out of step).</summary>
+    private bool _recBlinkDim;
     private bool _starting;
     private bool _jsReady;
     private DotNetObjectReference<ListeningPost>? _self;
@@ -1239,6 +1243,7 @@
         {
             while (await _refresh.WaitForNextTickAsync(_cts.Token))
             {
+                _recBlinkDim = !_recBlinkDim;
                 if (Post.IsRunning)
                     await InvokeAsync(StateHasChanged);
             }

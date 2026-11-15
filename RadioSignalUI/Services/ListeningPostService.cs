@@ -847,7 +847,9 @@ public sealed class ListeningPostService : IDisposable
         _frame.Write(entry);
         _frameStations++;
 
-        // PCM for the browsers listening to this station
+        // PCM for the browsers listening to this station, after a header: the kHz, then for broadcast FM the noise
+        // measured in the multiplex, the stereo width and the de-emphasis (NaN, 0, 0 otherwise), from which the
+        // Music noise remover knows the hiss at every frequency (noiseRemover.js)
         byte[]? pcm = null;
         foreach (var client in _audioClients.Keys)
         {
@@ -855,17 +857,25 @@ public sealed class ListeningPostService : IDisposable
                 continue;
             if (pcm == null)
             {
-                pcm = new byte[4 + 4 * audio.Length];
+                pcm = new byte[AudioHeaderBytes + 4 * audio.Length];
                 BinaryPrimitives.WriteInt32LittleEndian(pcm, khz);
+                bool measured = Band.IsBroadcast && station.Active && !double.IsNaN(station.NoiseDensity);
+                BinaryPrimitives.WriteSingleLittleEndian(pcm.AsSpan(4), measured ? (float)station.NoiseDensity : float.NaN);
+                BinaryPrimitives.WriteSingleLittleEndian(pcm.AsSpan(8), station.Stereo ? (float)station.StereoWidth : 0f);
+                BinaryPrimitives.WriteSingleLittleEndian(pcm.AsSpan(12), (float)station.DeemphasisSeconds);
+                var samples = pcm.AsSpan(AudioHeaderBytes);
                 for (int i = 0; i < audio.Length; i++)
                 {
-                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(4 + 4 * i), (short)Math.Clamp(audio[i] * 32767f, -32767f, 32767f));
-                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(6 + 4 * i), (short)Math.Clamp(right[i] * 32767f, -32767f, 32767f));
+                    BinaryPrimitives.WriteInt16LittleEndian(samples.Slice(4 * i), (short)Math.Clamp(audio[i] * 32767f, -32767f, 32767f));
+                    BinaryPrimitives.WriteInt16LittleEndian(samples.Slice(2 + 4 * i), (short)Math.Clamp(right[i] * 32767f, -32767f, 32767f));
                 }
             }
             client.Frames.Writer.TryWrite(pcm);
         }
     }
+
+    /// <summary>An audio packet's header: kHz (int32), noise density, stereo width, de-emphasis seconds (float32 each).</summary>
+    private const int AudioHeaderBytes = 16;
 
     private static byte PeakByte(float value) => unchecked((byte)(sbyte)Math.Clamp(value * 127f, -127f, 127f));
 
@@ -1131,8 +1141,15 @@ public sealed class ListeningPostService : IDisposable
             station.Rds.StableName, station.Rds.CallSign, station.Rds.ProgramId, station.Rds.ProgramTypeName,
             station.Rds.StableRadioText, station.Stereo, station.Active, station.SnrDb, RdsOf(station.Rds),
             // The noise remover as it is set for what is heard: the recording keeps the audio as received
-            GetNoise(khz).EventValue(NoiseEngine(khz)));
+            GetNoise(khz).EventValue(NoiseEngine(khz)),
+            FmNoiseOf(station));
     }
+
+    /// <summary>Broadcast FM's noise as measured in the station's multiplex, while it is on the air; null otherwise.</summary>
+    private FmNoiseReading? FmNoiseOf(ListeningPostEngine.Station station) =>
+        Band.IsBroadcast && station.Active && station.NoiseDensity > 0
+            ? new FmNoiseReading(station.NoiseDensity, station.Stereo ? station.StereoWidth : 0, station.DeemphasisSeconds)
+            : null;
 
     private static StationRds RdsOf(RadioSignal.Dsp.RdsDecoder rds) => new(
         rds.TrafficProgram, rds.TrafficAnnouncement, rds.Music, rds.DecoderInfo,

@@ -333,9 +333,45 @@ public sealed class RecordingEvent
 }
 
 /// <summary>What a station is saying about itself and how it is being received, as a recording sees it.</summary>
-/// <remarks><see cref="Noise"/>: the noise remover as set for listening to it (<see cref="NoiseSetting.EventValue"/>), or null when unknown.</remarks>
+/// <remarks>
+/// <see cref="Noise"/>: the noise remover as set for listening to it (<see cref="NoiseSetting.EventValue"/>), or null
+/// when unknown. <see cref="FmNoise"/>: broadcast FM's noise as measured in the multiplex, or null when there is none.
+/// </remarks>
 public readonly record struct StationSnapshot(string Name, string? CallSign, int? ProgramId, string ProgramType, string RadioText,
-    bool Stereo, bool OnAir, double SnrDb, StationRds? Rds = null, string? Noise = null);
+    bool Stereo, bool OnAir, double SnrDb, StationRds? Rds = null, string? Noise = null, FmNoiseReading? FmNoise = null);
+
+/// <summary>
+/// Broadcast FM's noise as the server measured it in the station's multiplex (<c>FmNoiseMeter</c>): the density k
+/// (the multiplex's one-sided noise density at f is k·f²), the stereo width applied to the difference (0 for mono) and
+/// the de-emphasis. The Music noise remover works out the hiss at every frequency from it, live and, from the
+/// <c>fmNoise</c> events a recording keeps, on playback.
+/// </summary>
+public readonly record struct FmNoiseReading(double Density, double Width, double DeemphasisSeconds)
+{
+    /// <summary>A change this big (in dB of density, or in width) is worth a new event; smaller ones are not heard.</summary>
+    public const double LogStepDb = 1.0, LogStepWidth = 0.05;
+
+    /// <summary>As the event log keeps it: <c>1.234e-18 0.83 75</c> (density, width, de-emphasis in µs).</summary>
+    public string EventValue => string.Create(CultureInfo.InvariantCulture, $"{Density:0.###e+00} {Width:0.00} {DeemphasisSeconds * 1e6:0}");
+
+    /// <summary>Reads an <see cref="EventValue"/> back: null when it is not one.</summary>
+    public static FmNoiseReading? FromEventValue(string? value)
+    {
+        string[] parts = (value ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 3
+            || !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double density) || !(density > 0)
+            || !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double width)
+            || !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double micros))
+            return null;
+        return new FmNoiseReading(density, Math.Clamp(width, 0, 1), Math.Max(0, micros) * 1e-6);
+    }
+
+    /// <summary>Whether this has moved far enough from <paramref name="logged"/> to be logged again.</summary>
+    public bool DiffersFrom(FmNoiseReading logged) =>
+        Math.Abs(10 * Math.Log10(Density / logged.Density)) >= LogStepDb
+        || Math.Abs(Width - logged.Width) >= LogStepWidth
+        || Math.Abs(DeemphasisSeconds - logged.DeemphasisSeconds) > 1e-6;
+}
 
 /// <summary>The rest of what a station sends over RDS, beyond its name and text, as a recording sees it.</summary>
 public sealed record StationRds(
@@ -469,6 +505,7 @@ public sealed class StationRecording : IDisposable
         Log(station.Stereo ? "stereo" : "mono", null);
         Log(station.OnAir ? "onAir" : "offAir", null);
         if (station.Noise != null) Log("noise", station.Noise);
+        LogFmNoise(station);
         if (station.Rds is { } rds)
         {
             foreach (var (name, value) in rds.State())
@@ -493,6 +530,20 @@ public sealed class StationRecording : IDisposable
     {
         if (!_finished && groups.Length > 0)
             _rds.Write(Seconds, groups);
+    }
+
+    private FmNoiseReading? _fmNoiseLogged;
+
+    /// <summary>
+    /// Logs broadcast FM's measured noise (<c>fmNoise</c>) when it is first known and whenever it moves by a step
+    /// that can be heard, so the player removes noise on playback as it was removed live.
+    /// </summary>
+    private void LogFmNoise(StationSnapshot now)
+    {
+        if (now.FmNoise is not { } reading || (_fmNoiseLogged is { } logged && !reading.DiffersFrom(logged)))
+            return;
+        Log("fmNoise", reading.EventValue);
+        _fmNoiseLogged = reading;
     }
 
     /// <summary>A reception sample: SNR in dB, the share of RDS blocks that failed, and whether RDS is locked.</summary>
@@ -527,6 +578,7 @@ public sealed class StationRecording : IDisposable
         if (now.Stereo != _last.Stereo) Log(now.Stereo ? "stereo" : "mono", null);
         if (now.OnAir != _last.OnAir) Log(now.OnAir ? "onAir" : "offAir", null);
         if (now.Noise != _last.Noise && now.Noise != null) Log("noise", now.Noise);
+        LogFmNoise(now);
         if (now.Rds is { } rds)
             ObserveRds(now, rds, _last.Rds);
         if (now.OnAir)
