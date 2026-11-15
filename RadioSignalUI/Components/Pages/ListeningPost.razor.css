@@ -798,6 +798,20 @@
     text-overflow: ellipsis;
 }
 
+/* What the Frequency Directory says: the named channel and the likely licensee or station near here */
+.lp-fcc {
+    font-size: 0.68rem;
+    color: #7dd3fc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: help;
+}
+
+.lp-row.off .lp-fcc {
+    color: #64748b;
+}
+
 .lp-row.off .lp-name {
     color: #64748b;
 }
@@ -1665,4 +1679,9 @@ button.lp-stereo.mono:hover {
         grid-column: 1 / -1;
         grid-row: 2;
     }
+}
+
+/* The channel rows' frequencies still open the Frequency Directory card, without the badge underline */
+.lp-freq [data-freq-mhz] {
+    text-decoration: none;
 }

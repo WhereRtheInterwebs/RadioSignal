@@ -1923,6 +1923,22 @@
             ctx.restore();
         }
 
+        // Resting the pointer on a marker (a sweep peak) opens the Frequency Directory card for it (freqCard.js)
+        hoverFrequencyCard(markerHit, e) {
+            if (!window.freqCard) return;
+            if (markerHit && e && this.config.xUnit === 'MHz') {
+                const key = `chart:${this.canvas?.id || ''}:${markerHit.x}`;
+                if (this.freqCardKey && this.freqCardKey !== key) window.freqCard.unhover(this.freqCardKey);
+                this.freqCardKey = key;
+                const r = this.canvas.getBoundingClientRect();
+                window.freqCard.hover(key, markerHit.x, this.config.freqCardWidthKHz || 12.5,
+                    r.left + markerHit.cx, r.top + markerHit.cy, { label: 'Detected signal', px: e.clientX, py: e.clientY });
+            } else if (this.freqCardKey) {
+                window.freqCard.unhover(this.freqCardKey);
+                this.freqCardKey = null;
+            }
+        }
+
         hitTestMarker(cx, cy) {
             if (!this.markerHitBoxes) return null;
             for (const h of this.markerHitBoxes) {
@@ -3108,6 +3124,7 @@
                     this.hoveredInteractive = hit;
                     const markerHit = this.hitTestMarker(curCanvasX, curCanvasY);
                     this.hoveredMarkerX = markerHit ? markerHit.x : null;
+                    this.hoverFrequencyCard(markerHit, e);
                     if (this.canvas) {
                         if (markerHit) {
                             this.canvas.style.cursor = 'pointer';
@@ -3246,6 +3263,7 @@
                 this.hoverPos = null;
                 this.hoveredInteractive = null;
                 this.hoveredMarkerX = null;
+                this.hoverFrequencyCard(null, null);
                 if (!isSelecting && !isPanning && !this.draggingInteractive) {
                     this.renderCanvas();
                 }
@@ -3366,6 +3384,12 @@
             addItem('🎯', `Tune here (${label})`, () => {
                 if (this.dotNet) this.dotNet.invokeMethodAsync('TuneHereClicked', freq).catch(() => { });
             });
+            if (unit === 'MHz' && window.freqCard) {
+                addItem('📖', `Frequency Directory (${label})`, () => {
+                    // As precise as the menu says (0.1 kHz); the raw cursor position carries meaningless digits
+                    window.freqCard.open(Math.round(freq * 1e4) / 1e4, this.config.freqCardWidthKHz || 12.5, clientX, clientY, { pinned: true });
+                });
+            }
             if (this.config.canDragFilterBand) {
                 addItem('⊙', '0 offset', () => {
                     this.config.filterBandCenter = this.config.baseFrequencyMHz ?? this.config.filterBandCenter;

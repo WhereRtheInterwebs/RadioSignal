@@ -23,7 +23,7 @@
             <i class="bi bi-music-note-beamed"></i>
             @if (_selected is { } s)
             {
-                <span class="al-pt-name" title="@s.FileName">@Title(s) · @Frequency(s) MHz · @Started(s)</span>
+                <span class="al-pt-name" title="@s.FileName">@Title(s) · <span @attributes="FreqBadge(s)">@Frequency(s) MHz</span> · @Started(s)</span>
                 @if (Post.ActiveRecordingSeconds(s.FileName) != null)
                 {
                     <span class="al-badge rec" title="Still being recorded: the player keeps up as it grows">REC</span>
@@ -274,7 +274,7 @@
                 <div class="al-info" title="Load into the player" @onclick="() => Select(entry, false)">
                     <div class="al-line">
                         <span class="al-title">@Title(entry)</span>
-                        <span class="al-freq">@Frequency(entry) MHz</span>
+                        <span class="al-freq" @attributes="FreqBadge(entry)">@Frequency(entry) MHz</span>
                         @if (live != null)
                         {
                             <span class="al-badge rec" title="Being recorded now">REC</span>
@@ -1032,6 +1032,33 @@
         entry.Sidecar.Station.Name ?? entry.Sidecar.Station.CallSign ?? entry.Sidecar.Modulation;
 
     private static string Frequency(AudioLibrary.Entry entry) => RadioSignal.ListeningPost.ListeningPostBand.FormatMHz(entry.Sidecar.FrequencyMHz);
+
+    /// <summary>
+    /// Makes an element open the Frequency Directory card for the recording's frequency (freqCard.js). The width
+    /// follows the modulation: broadcast FM 200 kHz, NFM a 12.5 kHz channel, AM an airband or broadcast channel.
+    /// The empty title keeps the row's own tooltip from covering the card.
+    /// </summary>
+    private static Dictionary<string, object> FreqBadge(AudioLibrary.Entry entry)
+    {
+        var s = entry.Sidecar;
+        double widthKHz = s.Modulation.ToUpperInvariant() switch
+        {
+            "FM" or "WFM" => 200,
+            "AM" => s.FrequencyMHz >= 108 ? 8.33 : 10,
+            _ => 12.5,
+        };
+        var attributes = new Dictionary<string, object>
+        {
+            ["data-freq-mhz"] = s.FrequencyMHz.ToString("0.######", CultureInfo.InvariantCulture),
+            ["data-freq-bw"] = widthKHz.ToString("0.##", CultureInfo.InvariantCulture),
+            ["title"] = "",
+        };
+        if (s.Station.CallSign is { Length: > 0 } call)
+            attributes["data-freq-call"] = call;
+        if (s.Station.Name is { Length: > 0 } name)
+            attributes["data-freq-label"] = name;
+        return attributes;
+    }
 
     private static string Started(AudioLibrary.Entry entry)
     {

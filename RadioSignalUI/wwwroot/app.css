@@ -585,3 +585,149 @@ body:has(.launcher-shell) article.content {
         right: -6px;
     }
 }
+
+/* Frequency badges: rest the pointer on one (or right-click it) for the Frequency Directory card (freqCard.js) */
+[data-freq-mhz] {
+    text-decoration: underline dotted rgba(125, 211, 252, 0.45);
+    text-underline-offset: 3px;
+    cursor: help;
+}
+
+/* Frequency Directory map (frequencyMap.js): OpenStreetMap tiles darkened to match the app */
+.fd-map .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.85) saturate(0.6);
+}
+
+.fd-map.leaflet-container {
+    background: #0b1220;
+    font: inherit;
+}
+
+.fd-map .leaflet-control-layers,
+.fd-map .leaflet-bar a,
+.fd-map .leaflet-control-attribution {
+    background: rgba(11, 18, 32, 0.9);
+    color: #cbd5e1;
+    border-color: rgba(148, 163, 184, 0.25);
+}
+
+.fd-map .leaflet-control-attribution a,
+.fm-popup a {
+    color: #7dd3fc;
+}
+
+.fd-map .leaflet-control-layers {
+    font-size: 0.72rem;
+    line-height: 1.5;
+}
+
+.fm-key {
+    display: inline-block;
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 50%;
+    margin: 0 0.3rem 0 0.15rem;
+    background: var(--fm-color);
+    vertical-align: -1px;
+}
+
+.fm-popup .leaflet-popup-content-wrapper,
+.fm-popup .leaflet-popup-tip {
+    background: rgba(11, 18, 32, 0.97);
+    color: #e2e8f0;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.fm-popup .leaflet-popup-content {
+    margin: 0.55rem 0.7rem;
+    font-size: 0.76rem;
+    line-height: 1.35;
+}
+
+.fm-popup a.leaflet-popup-close-button {
+    color: #94a3b8;
+}
+
+.fm-pop-title {
+    font-weight: 600;
+    color: #f8fafc;
+    padding-right: 1rem;
+    border-left: 3px solid var(--fm-color);
+    padding-left: 0.4rem;
+}
+
+.fm-pop-sub,
+.fm-pop-where,
+.fm-pop-more {
+    color: #94a3b8;
+}
+
+.fm-pop-where {
+    font-size: 0.7rem;
+    margin-top: 0.1rem;
+}
+
+.fm-pop-list {
+    margin-top: 0.4rem;
+    max-height: 220px;
+    overflow-y: auto;
+    border-top: 1px solid rgba(148, 163, 184, 0.15);
+    padding-top: 0.3rem;
+}
+
+.fm-pop-row {
+    display: flex;
+    gap: 0.45rem;
+    align-items: baseline;
+}
+
+.fm-pop-freq {
+    flex: 0 0 4.6rem;
+    text-align: right;
+    border: none;
+    background: transparent;
+    padding: 0;
+    color: #7dd3fc;
+    font-family: var(--bs-font-monospace, monospace);
+    font-size: 0.74rem;
+}
+
+.fm-pop-freq:hover {
+    color: #f8fafc;
+}
+
+.fm-pop-label {
+    color: #cbd5e1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.fm-pop-more {
+    margin-top: 0.25rem;
+    font-style: italic;
+}
+
+.fm-tip {
+    background: rgba(11, 18, 32, 0.95);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    font-size: 0.72rem;
+}
+
+.fm-tip::before {
+    border-top-color: rgba(11, 18, 32, 0.95);
+}
+
+.fd-map .leaflet-control-layers-toggle {
+    filter: invert(0.85);
+}
+
+.fd-map.leaflet-container:focus {
+    outline: none;
+}
+
+.fd-map.leaflet-container:focus-visible {
+    outline: 1px solid rgba(56, 189, 248, 0.6);
+}

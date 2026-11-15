@@ -6,6 +6,7 @@
 @inject ListeningPostService Post
 @inject RadioPipeline radio
 @inject IJSRuntime JS
+@inject RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService Info
 @implements IAsyncDisposable
 
 <PageFavicon Href="favicons/soundwave.svg" />
@@ -267,7 +268,7 @@
         <div class="lp-card @(listening ? "listening" : "") @(onAir ? "" : "off") @(card.Pinned ? "pinned" : "")"
              style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%; left: @(card.Left.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px;">
             <div class="lp-card-head">
-                <span class="lp-card-freq">@ListeningPostBand.FormatMHz(cardStation.FrequencyMHz)<small>MHz</small></span>
+                <span class="lp-card-freq" @attributes="FreqBadge(cardStation)">@ListeningPostBand.FormatMHz(cardStation.FrequencyMHz)<small>MHz</small></span>
                 <span class="lp-name">@cardStation.Rds.ProgramService</span>
                 @if (card.Pinned)
                 {
@@ -288,6 +289,10 @@
             @if (Ident(cardStation) is { Length: > 0 } ident)
             {
                 <div class="lp-call">@ident</div>
+            }
+            @if (FccLine(cardStation) is { } cardFcc)
+            {
+                <div class="lp-fcc" @attributes="FreqBadge(cardStation)">@cardFcc</div>
             }
             @if (cardStation.Rds.RadioText.Length > 0)
             {
@@ -361,7 +366,7 @@
                         <span>@Elapsed(seconds)</span>
                     }
                 </button>
-                <div class="lp-freq">@ListeningPostBand.FormatMHz(station.FrequencyMHz)<small>MHz</small></div>
+                <div class="lp-freq"><span @attributes="FreqBadge(station)">@ListeningPostBand.FormatMHz(station.FrequencyMHz)<small>MHz</small></span></div>
                 <div class="lp-meta">
                     <span class="lp-mode">@Post.Band.Mode @StereoButton(station, khz, onAir)</span>
                     <span class="lp-snr" title="Signal above the band's noise floor. Carrier @(station.CarrierOffsetHz.ToString("+0;-0")) Hz from the channel centre." data-offset-hz="@station.CarrierOffsetHz.ToString("F0", System.Globalization.CultureInfo.InvariantCulture)">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
@@ -370,6 +375,10 @@
                 <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">
                     <span class="lp-name">@station.Rds.ProgramService</span>
                     <span class="lp-call">@Ident(station)</span>
+                    @if (FccLine(station) is { } fcc)
+                    {
+                        <span class="lp-fcc" @attributes="FreqBadge(station)">@fcc</span>
+                    }
                 </div>
                 @{ bool twoMeters = onAir && station.Stereo && !_mono.Contains(khz); }
                 <div class="lp-meter @(twoMeters ? "stereo" : "")" data-khz="@khz"
@@ -1071,6 +1080,45 @@
 
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
 
+    /// <summary>
+    /// What the Frequency Directory knows about the station's frequency: the named channel (voice bands) and the
+    /// most likely licensee or broadcast station near the saved location. Null until the answer is ready (it is
+    /// worked out in the background, then the page renders again) or when there is nothing useful to say.
+    /// </summary>
+    private string? FccLine(ListeningPostEngine.Station station)
+    {
+        double widthKHz = Post.Band.ChannelWidthMHz * 1000;
+        if (Info.Peek(station.FrequencyMHz, widthKHz, station.Rds.CallSign) is not { } answer)
+            return null;
+        var parts = new List<string>();
+        // A named channel ("Marine ch 16"); on broadcast bands the band name alone says nothing new
+        if (answer.PlanEntry is { FrequencyHz: not null } channel)
+            parts.Add(channel.Title);
+        if (answer.Best is { } best)
+            parts.Add(best.Where is { } where ? $"{best.Title} {where}" : best.Title);
+        // Nothing specific on a voice band: the narrowest band-plan entry still says what the spectrum is for
+        if (parts.Count == 0 && !Post.Band.IsBroadcast && answer.PlanEntry is { } segment)
+            parts.Add(segment.Title);
+        // The details are in the Frequency Directory card (rest the pointer on the line, or right-click it)
+        return parts.Count == 0 ? null : string.Join(" · ", parts);
+    }
+
+    /// <summary>Makes an element open the Frequency Directory card for the station (freqCard.js).</summary>
+    private Dictionary<string, object> FreqBadge(ListeningPostEngine.Station station)
+    {
+        var attributes = new Dictionary<string, object>
+        {
+            ["data-freq-mhz"] = station.FrequencyMHz.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture),
+            ["data-freq-bw"] = (Post.Band.ChannelWidthMHz * 1000).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+            ["title"] = "", // the row's own tooltip would cover the card
+        };
+        if (station.Rds.CallSign is { Length: > 0 } call)
+            attributes["data-freq-call"] = call;
+        if (station.Rds.ProgramService is { Length: > 0 } name && name.Trim().Length > 0)
+            attributes["data-freq-label"] = name.Trim();
+        return attributes;
+    }
+
     /// <summary>Call letters and programme type, whichever the station has sent so far.</summary>
     private static string Ident(ListeningPostEngine.Station station)
     {
@@ -1083,6 +1131,7 @@
     {
         Post.AddViewer();
         Post.Changed += OnChanged;
+        Info.Changed += OnChanged;
         Post.FrameReady += OnFrame;
     }
 
@@ -1410,6 +1459,7 @@
     public async ValueTask DisposeAsync()
     {
         Post.Changed -= OnChanged;
+        Info.Changed -= OnChanged;
         Post.FrameReady -= OnFrame;
         _cts.Cancel();
         _refresh?.Dispose();

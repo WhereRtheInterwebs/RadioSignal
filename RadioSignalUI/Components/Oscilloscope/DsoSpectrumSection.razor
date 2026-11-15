@@ -236,6 +236,7 @@
                                  Waterfall="@CurrentWaterfall"
                                  HopTrack="@CurrentHopTrack"
                                  OnMarkerClicked="TuneToFrequencyAsync"
+                                 FrequencyCardWidthKHz="@(SweepFrame?.BinWidthKHz ?? 12.5)"
                                  OnTuneHere="TuneToFrequencyAsync"
                                  XUnit="MHz" />
                 }
@@ -391,7 +392,7 @@
                                     var status = GetSeenStatus(peak);
                                     bool watched = _watchMHz is double wm && Math.Abs(wm - peak.FrequencyMHz) <= 0.1;
                                     <div @key="peak.FrequencyMHz" class="dso-sweep-peak-row @(watched ? "dso-sweep-row-watched" : "")">
-                                        <span class="dso-sweep-cell dso-sweep-freq-@status">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)@(watched ? " 👁" : "")</span>
+                                        <span class="dso-sweep-cell dso-sweep-freq-@status" data-freq-mhz="@peak.FrequencyMHz.ToString("0.######", CultureInfo.InvariantCulture)" data-freq-bw="@PeakWidthKHz" data-freq-label="Detected signal">@peak.FrequencyMHz.ToString("F3", CultureInfo.InvariantCulture)@(watched ? " 👁" : "")</span>
                                         <span class="dso-sweep-cell dso-sweep-type" title="On in @peak.DutyCycle.ToString("P0", CultureInfo.InvariantCulture) of recent passes@(peak.IsHopperAnomaly ? " · on a hopper channel, but something else is there too: " + AnomalyReason(peak) : peak.IsHopperChannel ? " · hopper channel" : "")">
                                             @(peak.IsHopperAnomaly ? "⚠" : peak.IsHopperChannel ? "📡" : peak.IsBurst ? "⚡" : "━")
                                         </span>
@@ -1133,6 +1134,9 @@
         "recent" => "#fbbf24",
         _ => "#f87171"
     };
+
+    /// <summary>A detected signal is as wide as a sweep bin, at least a narrowband channel (for the Frequency Directory card).</summary>
+    private string PeakWidthKHz => Math.Max(12.5, SweepFrame?.BinWidthKHz ?? 0).ToString("0.##", CultureInfo.InvariantCulture);
 
     private static List<ChartMarker> GetPeakMarkers(List<SweepPeak> peaks) =>
         peaks.Select(p =>

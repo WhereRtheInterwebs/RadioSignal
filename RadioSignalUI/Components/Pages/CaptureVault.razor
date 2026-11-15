@@ -133,7 +133,14 @@
                                 <td class="cv-col-code cv-mono" title="@row.CodeTooltip">@row.Code</td>
                                 <td class="cv-col-num">@CaptureManager.FormatFileSize(row.SizeBytes)</td>
                                 <td class="cv-col-num">@FormatDuration(row.DurationMs)</td>
-                                <td class="cv-col-num">@(row.FrequencyMHz is double f ? f.ToString("F2", CultureInfo.InvariantCulture) : "—")</td>
+                                <td class="cv-col-num">@if (row.FrequencyMHz is double f)
+                                    {
+                                        <span @attributes="FreqBadge(row, f)">@f.ToString("F2", CultureInfo.InvariantCulture)</span>
+                                    }
+                                    else
+                                    {
+                                        @("—")
+                                    }</td>
                                 <td class="cv-col-date cv-col-created" title="@row.Created.ToString("yyyy-MM-dd HH:mm:ss")">@row.Created.ToString("yyyy-MM-dd HH:mm")</td>
                                 <td class="cv-col-date" title="@row.Modified.ToString("yyyy-MM-dd HH:mm:ss")">@row.Modified.ToString("yyyy-MM-dd HH:mm")</td>
                                 <td class="cv-col-flag" title="@(row.SidecarCount > 0 ? $"{row.SidecarCount} sidecar file{(row.SidecarCount == 1 ? "" : "s")}" : "No sidecar")">
@@ -261,6 +268,14 @@
                                     <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
                                 </a>
                             }
+                        </div>
+                    }
+                    @if (DirectoryUrl(sel) is { } directoryUrl)
+                    {
+                        <div class="cv-action-grid cv-action-next">
+                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@directoryUrl" target="_blank" title="Look up @sel.FrequencyMHz!.Value.ToString("0.0###", CultureInfo.InvariantCulture) MHz in the Frequency Directory in a new window: the band plan, and who is licensed on it near you">
+                                <i class="bi bi-journal-text"></i> Frequency Directory <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                            </a>
                         </div>
                     }
                 </div>
@@ -559,6 +574,12 @@ else if (_menuOpen && _selected != null)
                     <i class="bi bi-soundwave"></i><span>Listening Post</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
                 </a>
             }
+        }
+        @if (DirectoryUrl(ctxRow) is { } ctxDirectoryUrl)
+        {
+            <a class="cv-ctx-item" role="menuitem" href="@ctxDirectoryUrl" target="_blank" @onclick="CloseContextMenu" title="Look up this frequency in the Frequency Directory in a new window">
+                <i class="bi bi-journal-text"></i><span>Frequency Directory</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+            </a>
         }
         <div class="cv-ctx-divider"></div>
         <div class="cv-ctx-label">Manage file</div>
@@ -1139,6 +1160,39 @@ else if (_menuOpen && _selected != null)
     }
 
     // --- Open / download -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The signal width the Frequency Directory assumes for a file: a recording's channel from its modulation;
+    /// for a capture, a narrowband channel at its centre (what the capture was tuned to).
+    /// </summary>
+    private static double DirectoryWidthKHz(CaptureRow row, double mhz) => row.AudioModulation?.ToUpperInvariant() switch
+    {
+        "FM" or "WFM" => 200,
+        "AM" => mhz >= 108 ? 8.33 : 10,
+        _ => 12.5,
+    };
+
+    private static string? DirectoryUrl(CaptureRow row) => row.FrequencyMHz is double mhz && mhz > 0
+        ? $"frequency-directory?mhz={mhz.ToString("0.######", CultureInfo.InvariantCulture)}&bw={DirectoryWidthKHz(row, mhz).ToString("0.##", CultureInfo.InvariantCulture)}"
+        : null;
+
+    /// <summary>
+    /// Makes the frequency cell open the Frequency Directory card when the pointer rests on it (freqCard.js).
+    /// Right-click stays the row's menu, which has its own Frequency Directory item.
+    /// </summary>
+    private static Dictionary<string, object> FreqBadge(CaptureRow row, double mhz)
+    {
+        var attributes = new Dictionary<string, object>
+        {
+            ["data-freq-mhz"] = mhz.ToString("0.######", CultureInfo.InvariantCulture),
+            ["data-freq-bw"] = DirectoryWidthKHz(row, mhz).ToString("0.##", CultureInfo.InvariantCulture),
+            ["data-freq-ctx"] = "off",
+            ["data-freq-label"] = row.FileName,
+        };
+        if (row.AudioSidecar?.Station.CallSign is { Length: > 0 } call)
+            attributes["data-freq-call"] = call;
+        return attributes;
+    }
 
     private static string OpenUrl(string page, CaptureRow row) => $"{page}?file={Uri.EscapeDataString(row.FileName)}";
 
