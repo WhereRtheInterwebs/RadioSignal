@@ -937,6 +937,7 @@ window.listeningPost = (function () {
             await context.audioWorklet.addModule('js/listeningPostWorklet.js');
             const mixer = new AudioWorkletNode(context, 'listening-post-mixer', { numberOfInputs: 0, outputChannelCount: [2] });
             mixer.connect(context.destination);
+            sendRnnoise(mixer.port);
             mixer.port.postMessage({ mono: Array.from(mono) });
             mixer.port.postMessage({ noise: noise });
             sendVolumes(mixer);
@@ -951,10 +952,14 @@ window.listeningPost = (function () {
                 for (const khz of listening) socket.send('listen ' + khz);
             };
             socket.onmessage = (e) => {
-                const khz = new DataView(e.data).getInt32(0, true);
+                const view = new DataView(e.data);
+                const khz = view.getInt32(0, true);
                 if (!listening.has(khz)) return;
+                // Broadcast FM: the noise the server measured in the multiplex, the stereo width and the de-emphasis,
+                // for the Music noise remover (NaN density when there is no measurement)
+                const fmNoise = { density: view.getFloat32(4, true), width: view.getFloat32(8, true), tau: view.getFloat32(12, true) };
                 // Interleaved left, right
-                const pcm = new Int16Array(e.data, 4);
+                const pcm = new Int16Array(e.data, 16);
                 const frames = pcm.length >> 1;
                 const left = new Float32Array(frames), right = new Float32Array(frames);
                 let peak = 0, difference = 0;
@@ -967,7 +972,7 @@ window.listeningPost = (function () {
                 audio.received += frames;
                 audio.peak = peak;
                 audio.difference = difference;
-                mixer.port.postMessage({ khz: khz, left: left, right: right }, [left.buffer, right.buffer]);
+                mixer.port.postMessage({ khz: khz, left: left, right: right, fmNoise: fmNoise }, [left.buffer, right.buffer]);
             };
             audio = { context: context, mixer: mixer, socket: socket, received: 0, peak: 0, difference: 0 };
             return audio;
@@ -1092,10 +1097,28 @@ window.listeningPost = (function () {
     }
 
     // ---- Noise remover ----
-    // The stations whose noise remover is on, as the server keeps them per frequency: [khz, 'music' | 'voice', 0..1].
-    // Only what is heard is cleaned (in the mixer); recordings keep the audio as received.
+    // The stations whose noise remover is on, as the server keeps them per frequency: [khz, 'music' | 'voice' | 'ai',
+    // 0..1]. Only what is heard is cleaned (in the mixer); recordings keep the audio as received.
 
     let noise = [];
+
+    /**
+     * Hands a worklet RNNoise for the Voice AI engine: fetched and compiled once per page (shared with the Audio
+     * Library player), sent compiled, or as bytes where a compiled module cannot be sent. Until it arrives, or if it
+     * cannot load, Voice AI works as Voice.
+     */
+    function sendRnnoise(port) {
+        if (!window.radioSignalRnnoise) {
+            window.radioSignalRnnoise = fetch('lib/rnnoise/rnnoise.wasm')
+                .then((r) => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status)))
+                .then((bytes) => WebAssembly.compile(bytes).then((module) => ({ module: module, bytes: bytes })))
+                .catch((e) => { console.warn('RNNoise did not load; Voice AI works as Voice', e); return null; });
+        }
+        return window.radioSignalRnnoise.then((r) => {
+            if (!r) return;
+            try { port.postMessage({ rnnoise: r.module }); } catch (e) { port.postMessage({ rnnoise: r.bytes.slice(0) }); }
+        });
+    }
 
     function setNoise(list) {
         noise = (list || []).map((n) => [n.khz, n.engine, n.strength / 100]);
@@ -1144,7 +1167,7 @@ window.listeningPost = (function () {
 
     return {
         getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, setBand: setBand, frame: frame, setListen: setListen,
-        setMono: setMono, setMonoList: setMonoList, setNoise: setNoise, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
+        setMono: setMono, setMonoList: setMonoList, setNoise: setNoise, sendRnnoise: sendRnnoise, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
         stopAudio: stopAudio, audioState: audioState, dispose: dispose,
         masterState: masterState, onMaster: onMaster, feedMaster: feedMaster
     };
