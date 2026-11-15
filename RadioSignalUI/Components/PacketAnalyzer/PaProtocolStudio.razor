@@ -619,11 +619,15 @@
                                 title="Algorithm used by the protocol to verify packet transmission integrity:&#10;• None: No checksum verification&#10;• LFSR-8: Linear Feedback Shift Register (e.g. AcuRite 0x98 poly)&#10;• CRC-8: Standard 8-bit Cyclic Redundancy Check&#10;• Sum8: Modulo-256 additive byte sum&#10;• Xor8: Bitwise XOR of all bytes&#10;• NibbleSum4: 4-bit nibble summation&#10;• Inverted Copy: checksum bits are the bitwise NOT of the data bits (e.g. NEC / Samsung IR command followed by ~command); set Data Bit Length to 8.">
                             <option value="@PacketChecksumAlgorithm.None">None</option>
                             <option value="@PacketChecksumAlgorithm.Lfsr8">LFSR-8 (AcuRite 0x98 / Init 0xF1)</option>
-                            <option value="@PacketChecksumAlgorithm.Crc8">CRC-8 (Configurable Poly/Init)</option>
+                            <option value="@PacketChecksumAlgorithm.Crc8">CRC-8 legacy (MSB-first, data padded to whole bytes)</option>
                             <option value="@PacketChecksumAlgorithm.Sum8">Modulo-256 Byte Sum (Sum8)</option>
                             <option value="@PacketChecksumAlgorithm.Xor8">Byte XOR (Xor8)</option>
                             <option value="@PacketChecksumAlgorithm.NibbleSum4">4-Bit Nibble Sum (NibbleSum4)</option>
                             <option value="@PacketChecksumAlgorithm.InvertedCopy">Inverted Copy (NOT of data, e.g. IR ~command)</option>
+                            <option value="@PacketChecksumAlgorithm.Crc">CRC, any width 1-32 bits (poly / init / reflect / final XOR)</option>
+                            <option value="@PacketChecksumAlgorithm.Lfsr">LFSR digest, any width (rtl_433 lfsr_digest8/16, normal or reflected)</option>
+                            <option value="@PacketChecksumAlgorithm.Sum">Word sum, any width (bytes / nibbles / 16-bit, optionally negated)</option>
+                            <option value="@PacketChecksumAlgorithm.LinearMap">Linear map (found by Bit Hunter's Find Checksum)</option>
                         </select>
                     </div>
 
@@ -662,24 +666,29 @@
                             <span>Digest stored in field <strong style="color:@ChecksumDigestColor;">@digestField.Name</strong>
                                 (bits @digestField.BitOffset..@(digestField.BitOffset + digestField.BitLength - 1)).
                                 Set its location in the field list above.</span>
-                            @if (digestField.BitLength > 16)
+                            @if (digestField.BitLength > 32)
                             {
-                                <span style="color:#fbbf24;"> Only the first 16 bits are validated.</span>
+                                <span style="color:#fbbf24;"> Only the first 32 bits are validated.</span>
                             }
                         }
                     </div>
                 }
 
-                @if (State.ChecksumAlgorithm == PacketChecksumAlgorithm.Lfsr8 || State.ChecksumAlgorithm == PacketChecksumAlgorithm.Crc8)
+                @if (UsesPoly || UsesInit || UsesXor)
                 {
                     <div class="pa-form-grid-4" style="margin-top:0.5rem;">
+                        @if (UsesPoly)
+                        {
                         <div class="pa-form-field">
-                            <label title="CRC generator polynomial in hexadecimal (e.g. '0x98' for AcuRite LFSR, '0x31' for Dallas 1-Wire CRC-8, '0x07' for CRC-8-CCITT).">Polynomial (Hex)</label>
+                            <label title="CRC generator polynomial / LFSR generator in hexadecimal, without the top x^W term (e.g. '0x98' AcuRite LFSR, '0x07' CRC-8, '0x31' with Reflect in/out = Dallas 1-Wire, '0x1021' CRC-16 CCITT, '0x8005' CRC-16 IBM/Modbus).">Polynomial (Hex)</label>
                             <input type="text" class="pa-input" value="@State.ChecksumPolyHex"
                                    @oninput="e => { NotifyFieldBeforeEdit(); State.ChecksumPolyHex = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                    placeholder="0x98"
-                                   title="CRC generator polynomial in hexadecimal (e.g. '0x98' for AcuRite LFSR, '0x31' for Dallas 1-Wire CRC-8, '0x07' for CRC-8-CCITT)." />
+                                   title="CRC generator polynomial / LFSR generator in hexadecimal, without the top x^W term (e.g. '0x98' AcuRite LFSR, '0x07' CRC-8, '0x31' with Reflect in/out = Dallas 1-Wire, '0x1021' CRC-16 CCITT, '0x8005' CRC-16 IBM/Modbus)." />
                         </div>
+                        }
+                        @if (UsesInit)
+                        {
                         <div class="pa-form-field">
                             <label title="Initial shift register value / seed in hexadecimal (e.g. '0xF1' for AcuRite, '0x00' or '0xFF' for standard CRC-8).">Initial Seed (Hex)</label>
                             <input type="text" class="pa-input" value="@State.ChecksumInitHex"
@@ -687,6 +696,9 @@
                                    placeholder="0xF1"
                                    title="Initial shift register value / seed in hexadecimal (e.g. '0xF1' for AcuRite, '0x00' or '0xFF' for standard CRC-8)." />
                         </div>
+                        }
+                        @if (UsesXor)
+                        {
                         <div class="pa-form-field">
                             <label title="Hexadecimal value XOR'd with the checksum output before comparison (e.g. '0x00' for none, '0xFF' for inverted output).">Final XOR (Hex)</label>
                             <input type="text" class="pa-input" value="@State.ChecksumXorHex"
@@ -694,7 +706,9 @@
                                    placeholder="0x00"
                                    title="Hexadecimal value XOR'd with the checksum output before comparison (e.g. '0x00' for none, '0xFF' for inverted output)." />
                         </div>
+                        }
                     </div>
+                    <ChecksumExtraOptions State="State" OnBeforeEdit="NotifyFieldBeforeEdit" OnEdited="NotifyFieldEdited" />
                 }
             </div>
         }
@@ -1210,12 +1224,16 @@
         fld.Name = "Checksum";
         fld.FieldType = PacketFieldType.Checksum;
         fld.BitOffset = State.ChecksumBitOffset;
-        fld.BitLength = Math.Clamp(State.ChecksumBitLength, 1, 16);
+        fld.BitLength = Math.Clamp(State.ChecksumBitLength, 1, ChecksumEngine.MaxWidth);
         _selectedField = fld;
         _selectedChecksum = ChecksumTarget.None;
         State.IsDirty = true;
         State.NotifyDraftUpdated();
     }
+
+    private bool UsesPoly => State.ChecksumAlgorithm is PacketChecksumAlgorithm.Lfsr8 or PacketChecksumAlgorithm.Crc8 or PacketChecksumAlgorithm.Crc or PacketChecksumAlgorithm.Lfsr;
+    private bool UsesInit => UsesPoly || State.ChecksumAlgorithm == PacketChecksumAlgorithm.Sum;
+    private bool UsesXor => UsesInit || State.ChecksumAlgorithm == PacketChecksumAlgorithm.LinearMap;
 
     private void OnChecksumAlgorithmChanged(ChangeEventArgs e)
     {

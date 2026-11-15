@@ -214,6 +214,7 @@ else
                 }
                 @if (Packets.Count > 0)
                 {
+                    <SaveAllPacketsButtons Packets="FilteredPackets" FilterText="@FilterButtonText" OnSaveAllCs8="SaveAllCs8" OnSaveAllSub="SaveAllSub" />
                     <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="ClearHistory">
                         Clear
                     </button>
@@ -292,6 +293,7 @@ else
                 }
                 @if (Packets.Count > 0)
                 {
+                    <SaveAllPacketsButtons Packets="FilteredPackets" FilterText="@FilterButtonText" OnSaveAllCs8="SaveAllCs8" OnSaveAllSub="SaveAllSub" />
                     <button class="btn btn-sm btn-outline-secondary py-0" style="font-size: 0.72rem; text-transform: none;" @onclick="ClearHistory">
                         Clear History
                     </button>
@@ -460,11 +462,22 @@ else
     // rows are put in the DOM
     private const int MaxDisplayedRows = 200;
 
-    private IEnumerable<DecodedPacket> DisplayedPackets =>
-        (!_filterApplied
+    private IEnumerable<DecodedPacket> FilteredPackets =>
+        !_filterApplied
             ? Packets
-            : Packets.Where(p => _selectedProtocols.Contains(p.ProtocolName)))
-        .OrderByDescending(p => p.Timestamp);
+            : Packets.Where(p => _selectedProtocols.Contains(p.ProtocolName));
+
+    private IEnumerable<DecodedPacket> DisplayedPackets => FilteredPackets.OrderByDescending(p => p.Timestamp);
+
+    [Parameter]
+    public EventCallback<IReadOnlyList<DecodedPacket>> OnSaveAllCs8 { get; set; }
+
+    [Parameter]
+    public EventCallback<IReadOnlyList<DecodedPacket>> OnSaveAllSub { get; set; }
+
+    // Every packet the filter matches, oldest first (not only the newest rows put in the DOM)
+    private Task SaveAllCs8() => OnSaveAllCs8.InvokeAsync(FilteredPackets.OrderBy(p => p.Timestamp).ToList());
+    private Task SaveAllSub() => OnSaveAllSub.InvokeAsync(FilteredPackets.OrderBy(p => p.Timestamp).ToList());
 
     private bool IsProtocolSelected(string proto)
     {

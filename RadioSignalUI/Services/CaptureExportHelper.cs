@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Components.Forms;
 using RadioSignal;
@@ -245,6 +247,108 @@ public static class CaptureExportHelper
         }
 
         return result;
+    }
+
+    /// <summary>Outcome of a Save All: files written, packets skipped, and the bit-listing .csv written alongside.</summary>
+    public sealed record BatchSaveResult(int Saved, int Skipped, string CsvPath, string FirstPath);
+
+    /// <summary>
+    /// Saves every packet in <paramref name="packets"/> as .cs8 (raw RF window) or .sub (Flipper), named
+    /// {protocol}_{batch time}_{nnn} so one batch sorts together and is easy to find or delete. Packets already saved in that
+    /// format, or that cannot be (no raw window / no timings), are skipped. A {protocol}_{batch time}_packets.csv listing the
+    /// decoded bits of every packet is written too, for bulk offline analysis (checksum hunting...).
+    /// </summary>
+    public static BatchSaveResult SaveAllDecodedPackets(
+        IReadOnlyList<DecodedPacket> packets,
+        bool asSub,
+        double centerFrequencyMHz,
+        string? directory = null,
+        DateTime? batchTime = null)
+    {
+        string dir = directory ?? CaptureManager.DefaultCaptureDirectory;
+        Directory.CreateDirectory(dir);
+        string stamp = (batchTime ?? DateTime.Now).ToString("yyyyMMdd_HHmmss");
+
+        var protocols = packets.Select(p => p.ProtocolName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        string prefix = SafeFilePart(protocols.Count == 1 ? protocols[0] : "Mixed") + "_" + stamp;
+
+        int saved = 0, skipped = 0;
+        string first = string.Empty;
+        var csv = new System.Text.StringBuilder();
+        csv.AppendLine("index,timestamp,protocol,bits,hex,binary,repeats,confidence,file");
+
+        for (int i = 0; i < packets.Count; i++)
+        {
+            var pkt = packets[i];
+            string name = $"{prefix}_{i + 1:000}";
+            string path = string.Empty;
+            bool alreadySaved = asSub ? pkt.IsSubSaved : pkt.IsCs8Saved;
+            if (!alreadySaved)
+            {
+                if (asSub)
+                {
+                    if (pkt.ReplayTimingsUs.Length > 0 || pkt.ProtocolName == "AcuRite 606TX")
+                    {
+                        var (timings, repeats) = GetSubExportTimings(pkt);
+                        path = CaptureManager.ExportFlipperSubFileFromAlternating(
+                            timings, centerFrequencyMHz, repeats: repeats,
+                            customName: UniqueCaptureName(name, ".sub", dir), directory: dir,
+                            isFsk: pkt.IsFrequencyModulated, fskDeviationKHz: pkt.MeasuredFskDeviationKHz);
+                    }
+                }
+                else if (pkt.HasRawCapture && pkt.RawIqWindowBytes.Length > 0)
+                {
+                    path = CaptureManager.SaveRawIqCapture(
+                        pkt.RawIqWindowBytes, pkt.CaptureCenterFrequencyMHz, pkt.CaptureSampleRateMHz,
+                        UniqueCaptureName(name, ".cs8", dir), directory: dir, tuning: pkt.CaptureTuning);
+                }
+            }
+
+            if (string.IsNullOrEmpty(path))
+            {
+                skipped++;
+            }
+            else
+            {
+                saved++;
+                if (first.Length == 0) first = path;
+                if (asSub) pkt.IsSubSaved = true; else pkt.IsCs8Saved = true;
+            }
+
+            csv.Append(i + 1).Append(',')
+               .Append(pkt.Timestamp.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append(',')
+               .Append(CsvField(pkt.ProtocolName)).Append(',')
+               .Append(pkt.Binary?.Length ?? pkt.BitCount).Append(',')
+               .Append(pkt.Hex).Append(',')
+               .Append(pkt.Binary).Append(',')
+               .Append(pkt.RepeatCount).Append(',')
+               .Append(pkt.Confidence.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(',')
+               .Append(CsvField(Path.GetFileName(path)))
+               .AppendLine();
+        }
+
+        string csvPath = string.Empty;
+        if (packets.Count > 0)
+        {
+            csvPath = Path.Combine(dir, $"{prefix}_{(asSub ? "sub" : "cs8")}_packets.csv");
+            File.WriteAllText(csvPath, csv.ToString());
+        }
+
+        return new BatchSaveResult(saved, skipped, csvPath, first);
+    }
+
+    private static string SafeFilePart(string s)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var chars = s.Trim().Select(c => invalid.Contains(c) || c == ' ' ? '_' : c).ToArray();
+        string r = new string(chars);
+        return r.Length == 0 ? "Packets" : r;
+    }
+
+    private static string CsvField(string? s)
+    {
+        s ??= string.Empty;
+        return s.IndexOfAny(new[] { ',', '"', '\n', '\r' }) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
     }
 
     public static async Task<string> SaveUploadedFileAsync(IBrowserFile file, long maxAllowedSize = 64 * 1024 * 1024)

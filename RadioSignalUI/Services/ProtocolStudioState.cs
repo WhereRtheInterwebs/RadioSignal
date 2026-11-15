@@ -81,6 +81,13 @@ public sealed class ProtocolStudioState
     public string ChecksumPolyHex { get; set; } = "0x98";
     public string ChecksumInitHex { get; set; } = "0xF1";
     public string ChecksumXorHex { get; set; } = "0x00";
+    public bool ChecksumReflectIn { get; set; }
+    public bool ChecksumReflectOut { get; set; }
+    public bool ChecksumLittleEndian { get; set; }
+    public int ChecksumWordBits { get; set; } = 8;
+    public bool ChecksumNegate { get; set; }
+    // Linear-map checksum (from the checksum finder): digest contribution of each data bit
+    public List<uint>? ChecksumLinearColumns { get; set; }
 
     // Golden Vectors & Version History
     public List<GoldenTestVector> GoldenVectors { get; set; } = new();
@@ -230,6 +237,12 @@ public sealed class ProtocolStudioState
             ChecksumPolyHex = ChecksumPolyHex,
             ChecksumInitHex = ChecksumInitHex,
             ChecksumXorHex = ChecksumXorHex,
+            ChecksumReflectIn = ChecksumReflectIn,
+            ChecksumReflectOut = ChecksumReflectOut,
+            ChecksumLittleEndian = ChecksumLittleEndian,
+            ChecksumWordBits = ChecksumWordBits,
+            ChecksumNegate = ChecksumNegate,
+            ChecksumLinearColumns = ChecksumLinearColumns,
             ActiveSubTab = ActiveSubTab
         };
     }
@@ -291,6 +304,12 @@ public sealed class ProtocolStudioState
         ChecksumPolyHex = snap.ChecksumPolyHex;
         ChecksumInitHex = snap.ChecksumInitHex;
         ChecksumXorHex = snap.ChecksumXorHex;
+        ChecksumReflectIn = snap.ChecksumReflectIn;
+        ChecksumReflectOut = snap.ChecksumReflectOut;
+        ChecksumLittleEndian = snap.ChecksumLittleEndian;
+        ChecksumWordBits = snap.ChecksumWordBits;
+        ChecksumNegate = snap.ChecksumNegate;
+        ChecksumLinearColumns = snap.ChecksumLinearColumns;
         ActiveSubTab = snap.ActiveSubTab;
     }
 
@@ -332,6 +351,12 @@ public sealed class ProtocolStudioState
         public string ChecksumPolyHex { get; init; } = string.Empty;
         public string ChecksumInitHex { get; init; } = string.Empty;
         public string ChecksumXorHex { get; init; } = string.Empty;
+        public bool ChecksumReflectIn { get; init; }
+        public bool ChecksumReflectOut { get; init; }
+        public bool ChecksumLittleEndian { get; init; }
+        public int ChecksumWordBits { get; init; } = 8;
+        public bool ChecksumNegate { get; init; }
+        public List<uint>? ChecksumLinearColumns { get; init; }
         public int ActiveSubTab { get; init; }
     }
 
@@ -591,9 +616,7 @@ public sealed class ProtocolStudioState
             ChecksumDataBitLength = sig.Checksum.DataBitLength;
             ChecksumBitOffset = sig.Checksum.ChecksumBitOffset;
             ChecksumBitLength = sig.Checksum.ChecksumBitLength;
-            ChecksumPolyHex = $"0x{sig.Checksum.Polynomial:X2}";
-            ChecksumInitHex = $"0x{sig.Checksum.InitialValue:X2}";
-            ChecksumXorHex = $"0x{sig.Checksum.FinalXor:X2}";
+            LoadChecksumParameters(sig.Checksum);
         }
         else
         {
@@ -824,10 +847,16 @@ public sealed class ProtocolStudioState
                 DataStartBit = Math.Max(0, ChecksumDataStartBit),
                 DataBitLength = Math.Max(1, ChecksumDataBitLength),
                 ChecksumBitOffset = Math.Max(0, EffectiveChecksumBitOffset),
-                ChecksumBitLength = Math.Clamp(EffectiveChecksumBitLength, 1, 16),
-                Polynomial = ParseHexByte(ChecksumPolyHex, 0x98),
-                InitialValue = ParseHexByte(ChecksumInitHex, 0xF1),
-                FinalXor = ParseHexByte(ChecksumXorHex, 0x00)
+                ChecksumBitLength = Math.Clamp(EffectiveChecksumBitLength, 1, ChecksumEngine.MaxWidth),
+                Polynomial = ParseHex(ChecksumPolyHex, 0x98),
+                InitialValue = ParseHex(ChecksumInitHex, 0xF1),
+                FinalXor = ParseHex(ChecksumXorHex, 0x00),
+                ReflectIn = ChecksumReflectIn,
+                ReflectOut = ChecksumReflectOut,
+                DigestLittleEndian = ChecksumLittleEndian,
+                WordBits = ChecksumWordBits is 4 or 8 or 16 ? ChecksumWordBits : 8,
+                Negate = ChecksumNegate,
+                LinearColumns = ChecksumAlgorithm == PacketChecksumAlgorithm.LinearMap ? ChecksumLinearColumns : null
             };
         }
 
@@ -1023,12 +1052,66 @@ public sealed class ProtocolStudioState
         }
     }
 
-    private static byte ParseHexByte(string? text, byte fallback)
+    private static uint ParseHex(string? text, uint fallback)
     {
         if (string.IsNullOrWhiteSpace(text)) return fallback;
         string clean = text.Trim();
         if (clean.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
             clean = clean[2..];
-        return byte.TryParse(clean, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b) ? b : fallback;
+        return uint.TryParse(clean, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint b) ? b : fallback;
+    }
+
+    private void LoadChecksumParameters(PacketChecksumDefinition c)
+    {
+        int hex = Math.Max(2, (Math.Clamp(c.ChecksumBitLength, 1, ChecksumEngine.MaxWidth) + 3) / 4);
+        ChecksumPolyHex = "0x" + c.Polynomial.ToString("X" + hex);
+        ChecksumInitHex = "0x" + c.InitialValue.ToString("X" + hex);
+        ChecksumXorHex = "0x" + c.FinalXor.ToString("X" + hex);
+        ChecksumReflectIn = c.ReflectIn;
+        ChecksumReflectOut = c.ReflectOut;
+        ChecksumLittleEndian = c.DigestLittleEndian;
+        ChecksumWordBits = c.WordBits;
+        ChecksumNegate = c.Negate;
+        ChecksumLinearColumns = c.LinearColumns?.ToList();
+    }
+
+    /// <summary>
+    /// Applies a checksum found by the checksum finder: algorithm, data range and parameters, and points the Checksum / Digest
+    /// field at the digest bits (moving the existing digest field, or adding one). Undoable.
+    /// </summary>
+    public void ApplyChecksumDefinition(string? protocolName, PacketChecksumDefinition c, string label, ProtocolRepository repo)
+    {
+        if (!string.IsNullOrWhiteSpace(protocolName) && !string.Equals(LastLoadedProtocol, protocolName, StringComparison.OrdinalIgnoreCase))
+        {
+            LoadProtocolIntoForm(protocolName, repo);
+        }
+
+        RecordSnapshot();
+        ChecksumAlgorithm = c.Algorithm;
+        ChecksumDataStartBit = c.DataStartBit;
+        ChecksumDataBitLength = c.DataBitLength;
+        ChecksumBitOffset = c.ChecksumBitOffset;
+        ChecksumBitLength = c.ChecksumBitLength;
+        LoadChecksumParameters(c);
+
+        var digest = Fields.FirstOrDefault(f => f.FieldType == PacketFieldType.Checksum);
+        if (digest == null)
+        {
+            digest = new EditableFieldModel { Name = "Checksum", FieldType = PacketFieldType.Checksum, ColorHex = "#f43f5e" };
+            Fields.Add(digest);
+        }
+        digest.BitOffset = c.ChecksumBitOffset;
+        digest.BitLength = c.ChecksumBitLength;
+        Fields = Fields.OrderBy(f => f.BitOffset).ToList();
+
+        ActiveSubTab = 1;
+        StatusMessage = $"Applied checksum {label} from Bit Hunter (digest bits {c.ChecksumBitOffset}..{c.ChecksumBitOffset + c.ChecksumBitLength - 1}).";
+        StatusIsError = false;
+        IsDirty = true;
+        NotifyChanged();
+        if (IsPreviewActive)
+        {
+            NotifyDraftUpdated();
+        }
     }
 }

@@ -3012,7 +3012,11 @@ namespace RadioSignal.Protocols
             return (byte)((sum ^ finalXor) & 0x0F);
         }
 
-        public static byte ComputeChecksumValue(string binary, PacketChecksumDefinition checksum)
+        /// <summary>
+        /// The digest the checksum definition expects for this packet, as it should appear in the digest field (up to 32 bits for the
+        /// generic algorithms, 8 for the legacy ones).
+        /// </summary>
+        public static ulong ComputeChecksumValue(string binary, PacketChecksumDefinition checksum)
         {
             if (checksum.Algorithm == PacketChecksumAlgorithm.None || string.IsNullOrEmpty(binary))
                 return 0;
@@ -3023,9 +3027,13 @@ namespace RadioSignal.Protocols
                 return 0;
 
             string dataSlice = binary.Substring(start, len);
+            ulong? generic = ChecksumEngine.Compute(dataSlice, checksum);
+            if (generic.HasValue)
+                return generic.Value;
+
             if (checksum.Algorithm == PacketChecksumAlgorithm.NibbleSum4)
             {
-                return ComputeNibbleSum4(dataSlice, checksum.InitialValue, checksum.FinalXor);
+                return ComputeNibbleSum4(dataSlice, (byte)checksum.InitialValue, (byte)checksum.FinalXor);
             }
 
             if (checksum.Algorithm == PacketChecksumAlgorithm.InvertedCopy)
@@ -3052,11 +3060,11 @@ namespace RadioSignal.Protocols
 
             return checksum.Algorithm switch
             {
-                PacketChecksumAlgorithm.Lfsr8 => (byte)(ComputeLfsr8(bytes, checksum.Polynomial, checksum.InitialValue) ^ checksum.FinalXor),
-                PacketChecksumAlgorithm.Crc8 => ComputeCrc8(bytes, checksum.Polynomial, checksum.InitialValue, checksum.FinalXor),
-                PacketChecksumAlgorithm.Sum8 => ComputeSum8(bytes, checksum.InitialValue, checksum.FinalXor),
-                PacketChecksumAlgorithm.Xor8 => ComputeXor8(bytes, checksum.InitialValue, checksum.FinalXor),
-                _ => 0
+                PacketChecksumAlgorithm.Lfsr8 => (byte)(ComputeLfsr8(bytes, (byte)checksum.Polynomial, (byte)checksum.InitialValue) ^ (byte)checksum.FinalXor),
+                PacketChecksumAlgorithm.Crc8 => ComputeCrc8(bytes, (byte)checksum.Polynomial, (byte)checksum.InitialValue, (byte)checksum.FinalXor),
+                PacketChecksumAlgorithm.Sum8 => ComputeSum8(bytes, (byte)checksum.InitialValue, (byte)checksum.FinalXor),
+                PacketChecksumAlgorithm.Xor8 => ComputeXor8(bytes, (byte)checksum.InitialValue, (byte)checksum.FinalXor),
+                _ => 0UL
             };
         }
 
@@ -3072,7 +3080,7 @@ namespace RadioSignal.Protocols
             if (offset < 0 || length < 1 || length > 64 || (long)offset + length > binary.Length)
                 return false;
 
-            byte expected = ComputeChecksumValue(binary, checksum);
+            ulong expected = ComputeChecksumValue(binary, checksum);
             ulong actual = ParseBinaryValue(binary.AsSpan(offset, length));
             ulong mask = length >= 64 ? ulong.MaxValue : (1UL << length) - 1UL;
             return (expected & mask) == (actual & mask);

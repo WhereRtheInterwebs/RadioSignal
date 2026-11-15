@@ -110,6 +110,7 @@
                                   HighlightEndBit="PaService.HighlightEndBit"
                                   OnBitRangeSelected="HandleBitRangeSelected"
                                   OnPromoteRegion="HandlePromoteRegionToStudio"
+                                  OnApplyChecksum="HandleApplyChecksumToStudio"
                                   OnStateUpdated="StateHasChanged" />
 
                 @if (!EffectiveDockDissectorRight && PaService.ShowDissector && !PaService.IsBitHunterCollapsed && !_isDissectorBottomCollapsed)
@@ -507,6 +508,16 @@
                 _dualSlicer?.ZoomToTimeRange(syms.Min(s => s.StartTimeMs), syms.Max(s => s.EndTimeMs));
             }
         }
+    }
+
+    private void HandleApplyChecksumToStudio(ChecksumCandidate candidate)
+    {
+        PaService.ShowDissector = true;
+        _isDissectorCollapsed = false;
+        _isDissectorBottomCollapsed = false;
+        _dissectorTab = PaPacketDissector.DissectorPaneTab.Studio;
+        StudioState.ApplyChecksumDefinition(GetActiveProtocolBaseName(), candidate.Definition, candidate.Name, Repo);
+        StateHasChanged();
     }
 
     private void HandlePromoteRegionToStudio(BitHunterCandidateRegion region)

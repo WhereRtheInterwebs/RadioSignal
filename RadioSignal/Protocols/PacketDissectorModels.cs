@@ -35,7 +35,18 @@ namespace RadioSignal.Protocols
         Sum8,
         Xor8,
         NibbleSum4,
-        InvertedCopy
+        InvertedCopy,
+        /// <summary>CRC of any width 1..32 (the digest length) over the exact data bits, Rocksoft model: poly, init, reflect in/out, final XOR.</summary>
+        Crc,
+        /// <summary>LFSR digest (rtl_433 lfsr_digest8/16 style) of any width: Polynomial = generator, InitialValue = key, ReflectIn = the reflected variant.</summary>
+        Lfsr,
+        /// <summary>Modular sum of WordBits-wide words (4, 8 or 16) into a digest-width total, optionally negated (two's complement).</summary>
+        Sum,
+        /// <summary>
+        /// Any linear/affine checksum, as found by the checksum finder: digest = FinalXor XOR the LinearColumns entry of every set data bit.
+        /// Covers CRCs, LFSR digests and XOR checks of unknown structure.
+        /// </summary>
+        LinearMap
     }
 
     /// <summary>
@@ -84,9 +95,22 @@ namespace RadioSignal.Protocols
         public int DataBitLength { get; init; } = 24;
         public int ChecksumBitOffset { get; init; } = 24;
         public int ChecksumBitLength { get; init; } = 8;
-        public byte Polynomial { get; init; } = 0x98;
-        public byte InitialValue { get; init; } = 0xF1;
-        public byte FinalXor { get; init; } = 0x00;
+        public uint Polynomial { get; init; } = 0x98;
+        public uint InitialValue { get; init; } = 0xF1;
+        public uint FinalXor { get; init; } = 0x00;
+
+        /// <summary>Crc: each data byte is fed LSB-first. Lfsr: the reflected digest (bits processed last to first, key rolled left).</summary>
+        public bool ReflectIn { get; init; }
+        /// <summary>Crc: the register is bit-reversed before the final XOR.</summary>
+        public bool ReflectOut { get; init; }
+        /// <summary>The digest is sent low byte first (16/24/32-bit digests).</summary>
+        public bool DigestLittleEndian { get; init; }
+        /// <summary>Sum: width of each summed word (4 = nibbles, 8 = bytes, 16).</summary>
+        public int WordBits { get; init; } = 8;
+        /// <summary>Sum: the digest is the two's-complement negation of the total.</summary>
+        public bool Negate { get; init; }
+        /// <summary>LinearMap: digest contribution of each data bit, in data order.</summary>
+        public List<uint>? LinearColumns { get; init; }
     }
 
     /// <summary>

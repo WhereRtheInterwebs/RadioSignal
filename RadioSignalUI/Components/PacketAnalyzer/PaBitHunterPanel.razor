@@ -99,6 +99,15 @@
                 </div>
             }
 
+            @if (Packets.Count >= 2)
+            {
+                <PaChecksumFinderStrip Packets="Packets"
+                                       SelectedStart="@(HighlightStartBit >= 0 ? HighlightStartBit : Analyzer.HighlightStartBit)"
+                                       SelectedEnd="@(HighlightStartBit >= 0 ? HighlightEndBit : Analyzer.HighlightEndBit)"
+                                       OnApply="c => OnApplyChecksum.InvokeAsync(c)"
+                                       OnHighlight="r => OnBitRangeSelected.InvokeAsync(r)" />
+            }
+
             <!-- Draft Candidate Fields Strip (Active when Live Preview is toggled ON) -->
             @if (StudioState.IsPreviewActive && StudioState.Fields.Count > 0)
             {
@@ -733,6 +742,7 @@
     [Parameter] public int HighlightEndBit { get; set; } = -1;
     [Parameter] public EventCallback<(int StartBit, int EndBit)> OnBitRangeSelected { get; set; }
     [Parameter] public EventCallback<BitHunterCandidateRegion> OnPromoteRegion { get; set; }
+    [Parameter] public EventCallback<ChecksumCandidate> OnApplyChecksum { get; set; }
     [Parameter] public EventCallback OnStateUpdated { get; set; }
 
     private IReadOnlyList<DecodedPacket> Packets => Analyzer.BitHunterPackets;

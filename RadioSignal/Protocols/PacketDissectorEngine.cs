@@ -49,7 +49,7 @@ namespace RadioSignal.Protocols
 
             if (hasChecksum && checksumDef != null && totalBits >= checksumDef.ChecksumBitOffset + checksumDef.ChecksumBitLength)
             {
-                byte expected = ProtocolDecoderEngine.ComputeChecksumValue(binary, checksumDef);
+                ulong expected = ProtocolDecoderEngine.ComputeChecksumValue(binary, checksumDef);
                 string actualSlice = binary.Substring(checksumDef.ChecksumBitOffset, checksumDef.ChecksumBitLength);
                 ulong actual = Convert.ToUInt64(actualSlice, 2);
                 ulong mask = (1UL << checksumDef.ChecksumBitLength) - 1UL;
@@ -204,7 +204,7 @@ namespace RadioSignal.Protocols
                 if (targetBits >= crcDef.ChecksumBitOffset + crcDef.ChecksumBitLength)
                 {
                     string currentBin = new string(bitBuffer);
-                    byte crcVal = ProtocolDecoderEngine.ComputeChecksumValue(currentBin, crcDef);
+                    ulong crcVal = ProtocolDecoderEngine.ComputeChecksumValue(currentBin, crcDef);
                     WriteBits(bitBuffer, crcDef.ChecksumBitOffset, crcDef.ChecksumBitLength, crcVal);
                 }
             }
