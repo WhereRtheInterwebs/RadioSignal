@@ -355,7 +355,7 @@
                 </div>
                 <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
                         disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
-                    <i class="bi bi-record-fill"></i>
+                    <i class="bi bi-record-fill @(recordedSeconds != null && _recBlinkDim ? "dim" : "")"></i>
                     @if (recordedSeconds is double seconds)
                     {
                         <span>@Elapsed(seconds)</span>
@@ -1029,6 +1029,9 @@
     private readonly CancellationTokenSource _cts = new();
     private Task? _pump;
     private PeriodicTimer? _refresh;
+    /// <summary>Flipped by the refresh tick so every record light dims and brightens together (a CSS animation
+    /// would start when each light appears, leaving them out of step).</summary>
+    private bool _recBlinkDim;
     private bool _starting;
     private bool _jsReady;
     private DotNetObjectReference<ListeningPost>? _self;
@@ -1190,6 +1193,7 @@
         {
             while (await _refresh.WaitForNextTickAsync(_cts.Token))
             {
+                _recBlinkDim = !_recBlinkDim;
                 if (Post.IsRunning)
                     await InvokeAsync(StateHasChanged);
             }
