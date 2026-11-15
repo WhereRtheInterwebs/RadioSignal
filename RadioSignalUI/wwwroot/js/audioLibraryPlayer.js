@@ -187,8 +187,9 @@ window.audioLibraryPlayer = (function () {
         rec.frames = rec.constant ? Math.max(0, Math.floor((info.size - rec.tagBytes) / rec.frameBytes)) : 0;
         // Another recording: its own noise setting, and the remover forgets the noise it learned
         const own = info.playbackNoise;
-        noiseOverride = own ? { on: !!own.on, engine: own.engine === 'voice' ? 'voice' : 'music', strength: Math.max(0, Math.min(100, own.strength | 0)) } : null;
+        noiseOverride = own ? { on: !!own.on, engine: own.engine === 'voice' || own.engine === 'ai' ? own.engine : 'music', strength: Math.max(0, Math.min(100, own.strength | 0)) } : null;
         noiseSent = '';
+        fmNoiseSent = '';
         if (graph && graph.noise) graph.noise.port.postMessage({ reset: true });
         setEvents(info.events);
         const resume = positions()[rec.name];
@@ -233,6 +234,7 @@ window.audioLibraryPlayer = (function () {
         silenceScan = { at: 0, runStart: -1 };
         events = [];
         signal = [];
+        fmNoiseLog = [];
         sel = null;
         stopAtSelEnd = false;
         overviewCache = null;
@@ -256,7 +258,8 @@ window.audioLibraryPlayer = (function () {
             const p = e.v.split(';');
             signal.push({ t: e.t, snr: parseFloat(p[0]), bler: parseFloat(p[1]), locked: p[2] === '1' });
         }
-        events = all.filter((e) => e.e !== 'signal');
+        fmNoiseLog = all.filter((e) => e.e === 'fmNoise').map(parseFmNoise).filter((n) => n);
+        events = all.filter((e) => e.e !== 'signal' && e.e !== 'fmNoise');
         nowIndex = -2;
         dirty();
         applyNoise();
@@ -1160,7 +1163,10 @@ window.audioLibraryPlayer = (function () {
         if (!list || !list.length) return;
         const markers = [], samples = [];
         for (const e of list) {
-            if (e.e === 'signal') {
+            if (e.e === 'fmNoise') {
+                const n = parseFmNoise(e);
+                if (n) fmNoiseLog = fmNoiseLog.concat([n]).sort((x, y) => x.t - y.t);
+            } else if (e.e === 'signal') {
                 if (!e.v) continue;
                 const p = e.v.split(';');
                 samples.push({ t: e.t, snr: parseFloat(p[0]), bler: parseFloat(p[1]), locked: p[2] === '1' });
@@ -1247,6 +1253,27 @@ window.audioLibraryPlayer = (function () {
     let noiseSent = '';
     let noiseShown = '';
     let noiseSaveTimer = 0;
+    // Broadcast FM: the noise the server measured in the station's multiplex while recording ('fmNoise' events:
+    // density, stereo width, de-emphasis in µs), so the remover knows the hiss as it did live
+    let fmNoiseLog = [];                // [{ t, density, width, tau }] in time order
+    let fmNoiseSent = '';
+
+    function parseFmNoise(e) {
+        const p = (e.v || '').trim().split(/\s+/);
+        if (p.length !== 3) return null;
+        const density = parseFloat(p[0]), width = parseFloat(p[1]), micros = parseFloat(p[2]);
+        return density > 0 && isFinite(width) && isFinite(micros) ? { t: e.t, density: density, width: width, tau: micros * 1e-6 } : null;
+    }
+
+    /** The noise measured at t, or null where none was (another band, off the air, or an older recording). */
+    function fmNoiseAt(t) {
+        let found = null;
+        for (const n of fmNoiseLog) {
+            if (n.t > t + 1e-6) break;
+            found = n;
+        }
+        return found;
+    }
 
     /** Puts the remover between the source and the rest once its module has loaded (the sound is unaffected until then). */
     async function insertNoise(g, source, split) {
@@ -1262,7 +1289,10 @@ window.audioLibraryPlayer = (function () {
             node.connect(split);
             node.connect(g.gain);
             g.noise = node;
+            // RNNoise for the Voice AI engine (loaded once per page; listeningPost.js does the loading)
+            if (window.listeningPost && window.listeningPost.sendRnnoise) window.listeningPost.sendRnnoise(node.port);
             noiseSent = '';
+            fmNoiseSent = '';
             applyNoise();
         } catch (e) {
             console.warn('Audio Library player: the noise remover did not load', e);
@@ -1271,7 +1301,7 @@ window.audioLibraryPlayer = (function () {
 
     function parseNoise(v) {
         if (!v || v === 'off') return NOISE_OFF;
-        const m = /^(music|voice) (\d+)/.exec(v);
+        const m = /^(music|voice|ai) (\d+)/.exec(v);
         return m ? { on: true, engine: m[1], strength: Math.max(0, Math.min(100, parseInt(m[2], 10))) } : null;
     }
 
@@ -1301,6 +1331,12 @@ window.audioLibraryPlayer = (function () {
         if (graph && graph.noise && key !== noiseSent) {
             noiseSent = key;
             graph.noise.port.postMessage({ on: s.on, engine: s.engine, strength: s.strength / 100 });
+        }
+        const fm = fmNoiseAt(audio ? audio.currentTime : 0);
+        const fmKey = fm ? fm.density + ' ' + fm.width + ' ' + fm.tau : 'none';
+        if (graph && graph.noise && fmKey !== fmNoiseSent) {
+            fmNoiseSent = fmKey;
+            graph.noise.port.postMessage({ fmNoise: fm ? { density: fm.density, width: fm.width, tau: fm.tau } : { density: NaN, width: 0, tau: 0 } });
         }
         const shown = key + (now.mine ? 'm' : 'r') + (rec ? 1 : 0);
         if (shown === noiseShown) return;
@@ -1533,7 +1569,7 @@ window.audioLibraryPlayer = (function () {
         } else if (t === el.rate) {
             if (audio) audio.playbackRate = parseFloat(t.value) || 1;
         } else if (t === el.nrEngine) {
-            changeNoise({ engine: t.value === 'voice' ? 'voice' : 'music' });
+            changeNoise({ engine: t.value === 'voice' || t.value === 'ai' ? t.value : 'music' });
         } else if (t === el.nrStrength) {
             const strength = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
             if (strength !== noiseNow().setting.strength) changeNoise({ strength: strength });

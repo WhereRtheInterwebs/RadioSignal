@@ -11,14 +11,18 @@ namespace RadioSignalUI.Services;
 /// </summary>
 public sealed record NoiseSetting(bool On, string Engine, int Strength)
 {
-    public const string Auto = "auto", Music = "music", Voice = "voice";
+    /// <summary>Engines: <see cref="Ai"/> is Voice AI, RNNoise's speech network blended with Voice (noiseRemover.js).</summary>
+    public const string Auto = "auto", Music = "music", Voice = "voice", Ai = "ai";
 
     public static readonly NoiseSetting Default = new(false, Auto, 50);
+
+    /// <summary>Whether <paramref name="engine"/> is one of the engines themselves (not Auto).</summary>
+    public static bool IsEngine(string? engine) => engine is Music or Voice or Ai;
 
     /// <summary>The same setting with an engine it knows and the strength within 0..100.</summary>
     public NoiseSetting Normalized() => this with
     {
-        Engine = Engine is Music or Voice ? Engine : Auto,
+        Engine = IsEngine(Engine) ? Engine : Auto,
         Strength = Math.Clamp(Strength, 0, 100),
     };
 
@@ -35,7 +39,7 @@ public sealed record NoiseSetting(bool On, string Engine, int Strength)
         if (value == "off")
             return Default;
         string[] parts = (value ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 2 || parts[0] is not (Music or Voice) || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int strength))
+        if (parts.Length < 2 || !IsEngine(parts[0]) || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int strength))
             return null;
         return new NoiseSetting(true, parts[0], Math.Clamp(strength, 0, 100));
     }

@@ -172,6 +172,12 @@ namespace RadioSignal.ListeningPost
             /// </summary>
             public double StereoWidth => Demodulator?.StereoWidth ?? 0.0;
 
+            /// <summary>Broadcast FM: the noise measured in the multiplex (<see cref="WfmDemodulator.NoiseDensity"/>). NaN for voice bands.</summary>
+            public double NoiseDensity => Demodulator?.NoiseDensity ?? double.NaN;
+
+            /// <summary>Broadcast FM: the de-emphasis applied to the audio, in seconds. 0 for voice bands.</summary>
+            public double DeemphasisSeconds => Demodulator?.DeemphasisSeconds ?? 0.0;
+
             /// <summary>The stereo blend for a signal this far above the noise floor: 0 at the minimum, 1 from full up.</summary>
             internal static double BlendFor(double snrDb, double minimumDb, double fullDb) =>
                 fullDb <= minimumDb ? 1.0 : Math.Clamp((snrDb - minimumDb) / (fullDb - minimumDb), 0.0, 1.0);

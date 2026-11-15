@@ -100,6 +100,8 @@ namespace RadioSignal.Dsp
             _deemphasis = deemphasisSeconds > 0 ? (float)(1.0 - Math.Exp(-1.0 / (audioSampleRateHz * deemphasisSeconds))) : 1f;
             _dcPole = (float)(1.0 - 2.0 * Math.PI * 5.0 / audioSampleRateHz); // 5 Hz high-pass
             _blendStep = (float)(1.0 - Math.Exp(-1.0 / (audioSampleRateHz * BlendSeconds)));
+            DeemphasisSeconds = Math.Max(0, deemphasisSeconds);
+            _noise = new FmNoiseMeter(channelRate);
 
             // About 30 Hz of loop bandwidth, critically damped, updated once per PilotBlock samples. The pilot is
             // within 2 Hz of 19 kHz at the transmitter; the receiver's clock error adds a fraction of a Hz.
@@ -117,6 +119,19 @@ namespace RadioSignal.Dsp
         public int AudioSampleRateHz { get; }
 
         public double DeviationHz { get; }
+
+        /// <summary>The de-emphasis time constant applied to the audio (0 for none).</summary>
+        public double DeemphasisSeconds { get; }
+
+        private readonly FmNoiseMeter _noise;
+
+        /// <summary>
+        /// The station's noise as measured in its multiplex (<see cref="FmNoiseMeter.Density"/>): the multiplex's
+        /// one-sided noise density at f is this times f². With <see cref="StereoWidth"/> and
+        /// <see cref="DeemphasisSeconds"/> it gives the noise in the audio at every frequency: k·f² in the sum,
+        /// 2k·(38 kHz² + f²)·width² in the difference, both times the de-emphasis. NaN until measured.
+        /// </summary>
+        public double NoiseDensity => _noise.Density;
 
         /// <summary>The discriminator output of the last call, at the channel rate; ±1.0 is full deviation.</summary>
         public ReadOnlySpan<float> Multiplex => _multiplex.AsSpan(0, _multiplexCount);
@@ -227,6 +242,7 @@ namespace RadioSignal.Dsp
             }
 
             TrackPilot(n);
+            _noise.Process(_multiplex.AsSpan(0, n));
 
             // Below 15 kHz the multiplex is (left + right) / 2
             int count = _sumResampler.Process(_multiplex.AsSpan(0, n), left);

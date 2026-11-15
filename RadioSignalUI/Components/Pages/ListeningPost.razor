@@ -739,12 +739,13 @@
         (NoiseSetting.Auto, "Auto", "Picks Voice or Music from what the station sends over RDS"),
         (NoiseSetting.Music, "Music", "Learns the noise over 3 s and cuts gently: keeps music natural"),
         (NoiseSetting.Voice, "Voice", "Learns the noise faster and cuts deeper between words: for speech"),
+        (NoiseSetting.Ai, "Voice AI", "A speech network (RNNoise) blended with Voice: also takes out noise that changes, not just steady hiss. For talk and voice channels; music can sound robotic. Strength 0 is half and half, 100 all network"),
     };
 
     private string NoiseEngineLabel(int khz, NoiseSetting setting)
     {
         string engine = Post.NoiseEngine(khz);
-        string name = engine == NoiseSetting.Voice ? "Voice" : "Music";
+        string name = engine switch { NoiseSetting.Voice => "Voice", NoiseSetting.Ai => "Voice AI", _ => "Music" };
         return setting.Engine == NoiseSetting.Auto ? $"Auto: {name}" : name;
     }
 

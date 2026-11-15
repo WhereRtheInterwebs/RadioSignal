@@ -107,9 +107,10 @@
         <div class="al-row al-nr al-needs-rec">
             <button type="button" class="al-tbtn al-nr-btn" data-act="nr">NR</button>
             <select class="al-nr-engine" data-role="nrEngine" aria-label="Noise remover engine"
-                    title="Music learns the noise slowly and cuts gently; Voice learns it faster and cuts deeper between words">
+                    title="Music learns the noise slowly and cuts gently; Voice learns it faster and cuts deeper between words; Voice AI uses a speech network (RNNoise) that also takes out noise that changes">
                 <option value="music">Music</option>
                 <option value="voice">Voice</option>
+                <option value="ai">Voice AI</option>
             </select>
             <input type="range" class="al-nr-strength" min="0" max="100" step="5" data-role="nrStrength" aria-label="Noise remover strength"
                    title="Strength: how much is taken out. Higher removes more hiss, but can make music sound watery." />
@@ -405,8 +406,8 @@
         long read = AudioLibrary.ReadEventsFrom(Post.AudioLibraryDirectory, entry.Sidecar, cached.Read, added);
         foreach (var ev in added)
         {
-            // The reception samples are numbers only
-            if (ev.Event != "signal" && !string.IsNullOrEmpty(ev.Value))
+            // The reception samples and noise measurements are numbers only
+            if (!IsMeasurement(ev) && !string.IsNullOrEmpty(ev.Value))
                 cached.Text.Append(ev.Value.ToLowerInvariant()).Append('\n');
         }
         _eventText[entry.FileName] = (read, cached.Text);
@@ -418,7 +419,13 @@
     private string? _confirmDelete;
     private bool _details;
     private List<RecordingEvent> _events = new();
-    private List<RecordingEvent> _listed = new();   // the events shown in the list, in time order: not the reception samples
+    private List<RecordingEvent> _listed = new();   // the events shown in the list, in time order: not the measurements
+
+    /// <summary>
+    /// Events that are measurements rather than things that happened: reception samples (the strip under the
+    /// waveform) and FM noise (for the noise remover). Kept out of the list and the search.
+    /// </summary>
+    private static bool IsMeasurement(RecordingEvent e) => e.Event is "signal" or "fmNoise";
     private long _eventsRead;                       // how far into the event log has been read (it grows while recording)
     private double? _at;                            // the playhead, as the player last reported it
     private RecordingEvent? _current;               // the last listed event at or before the playhead
@@ -627,7 +634,7 @@
         _events = events;
         _clock = _selected == null ? null : AudioLibrary.UtcClock(events, _selected.Sidecar);
         // In time order (a bookmark added later may be earlier), as the player orders them too
-        _listed = events.Where(e => e.Event != "signal").OrderBy(e => e.T).ToList();
+        _listed = events.Where(e => !IsMeasurement(e)).OrderBy(e => e.T).ToList();
         _current = CurrentAt(_at);
     }
 
@@ -826,7 +833,7 @@
     /// <summary>audioLibraryPlayer.js: the noise remover was set in the player for this recording.</summary>
     [JSInvokable]
     public void SetPlaybackNoise(string fileName, bool on, string engine, int strength) =>
-        SavePlaybackNoise(fileName, new NoiseSetting(on, engine == NoiseSetting.Voice ? NoiseSetting.Voice : NoiseSetting.Music, strength));
+        SavePlaybackNoise(fileName, new NoiseSetting(on, engine is NoiseSetting.Voice or NoiseSetting.Ai ? engine : NoiseSetting.Music, strength));
 
     /// <summary>audioLibraryPlayer.js: back to the noise removal noted while recording.</summary>
     [JSInvokable]

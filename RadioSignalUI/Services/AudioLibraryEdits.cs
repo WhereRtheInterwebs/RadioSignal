@@ -16,12 +16,13 @@ public static partial class AudioLibrary
     /// <summary>
     /// Events that say what a station is, and so are replayed, by the field each sets: a later one of the same field
     /// replaces it. RT+ tags are fields by their content type. The rest (start, stop, bookmark, clock, psText,
-    /// signal) mark moments.
+    /// signal) mark moments. fmNoise (the noise measured in the multiplex) is a field, so a clip starts with the
+    /// station's noise as it stood there.
     /// </summary>
     private static string? FieldOf(RecordingEvent e) => e.Event switch
     {
         "name" or "callSign" or "programId" or "programType" or "radioText" or "tp" or "ta" or "ms" or "di" or "af" or "ecc"
-            or "ptyn" or "longName" or "oda" or "noise" => e.Event,
+            or "ptyn" or "longName" or "oda" or "noise" or "fmNoise" => e.Event,
         "stereo" or "mono" => "stereo",
         "onAir" or "offAir" => "onAir",
         "rtPlus" => "rtPlus:" + (e.Value is { } v && v.IndexOf(':') is int i and > 0 ? v[..i] : ""),
