@@ -396,6 +396,13 @@
     [Parameter]
     public EventCallback<double> OnTuneHere { get; set; }
 
+    /// <summary>
+    /// The signal width (kHz) the Frequency Directory card assumes for a frequency picked on this chart: its
+    /// right-click menu offers the card on MHz charts, and resting the pointer on a marker opens it. Default 12.5.
+    /// </summary>
+    [Parameter]
+    public double? FrequencyCardWidthKHz { get; set; }
+
     [JSInvokable]
     public async Task TuneHereClicked(double x)
     {
@@ -887,6 +894,7 @@
         sampleRateMHz = SampleRateMHz,
         markers = Markers,
         enableTuneHere = OnTuneHere.HasDelegate,
+        freqCardWidthKHz = FrequencyCardWidthKHz,
         nominalTeUs = NominalTeUs,
         nominalBitPeriodUs = NominalBitPeriodUs,
         fontScale = FontScale,

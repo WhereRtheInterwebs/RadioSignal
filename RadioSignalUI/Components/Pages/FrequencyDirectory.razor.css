@@ -1,0 +1,429 @@
+.fd-workbench {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-height: calc(100dvh - 1rem);
+    box-sizing: border-box;
+    padding-bottom: 0.5rem;
+    color: #e2e8f0;
+    font-size: 0.82rem;
+}
+
+/* Topbar (same as Probes) */
+.fd-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.fd-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+}
+
+.fd-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.08rem;
+    letter-spacing: 0.02em;
+}
+
+.fd-brand-icon {
+    color: #38bdf8;
+    font-size: 1.1rem;
+    display: inline-flex;
+}
+
+.fd-topbar-stats {
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.fd-columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+    gap: 0.65rem;
+    align-items: start;
+}
+
+.fd-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-width: 0;
+}
+
+.fd-card {
+    background: #111827;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    min-width: 0;
+}
+
+.fd-card h5 {
+    margin: 0 0 0.7rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.fd-card h5 i {
+    color: #38bdf8;
+}
+
+.fd-help {
+    color: #94a3b8;
+    margin: 0 0 0.6rem;
+    line-height: 1.45;
+}
+
+.fd-note {
+    margin-top: 0.5rem;
+    margin-bottom: 0;
+}
+
+.fd-row {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    margin-bottom: 0.5rem;
+}
+
+.fd-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    flex: 1 1 140px;
+    min-width: 0;
+    color: #cbd5e1;
+}
+
+.fd-field.fd-narrow {
+    flex: 1 1 110px;
+}
+
+.fd-input {
+    min-width: 0;
+    background: #0b1220;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.3rem 0.55rem;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.fd-input:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
+
+.fd-go {
+    height: 31px;
+    white-space: nowrap;
+}
+
+.fd-check {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: #cbd5e1;
+    margin: 0.2rem 0 0.6rem;
+}
+
+.fd-actions {
+    align-items: center;
+    margin-bottom: 0;
+}
+
+.fd-suggest {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-bottom: 0.6rem;
+}
+
+.fd-chip {
+    background: #0b1220;
+    color: #7dd3fc;
+    border: 1px solid #334155;
+    border-radius: 999px;
+    padding: 0.1rem 0.6rem;
+    font-size: 0.76rem;
+}
+
+.fd-chip:hover {
+    border-color: #38bdf8;
+}
+
+.fd-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-bottom: 0.6rem;
+}
+
+.fd-plan-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
+    padding: 0.3rem 0.5rem;
+    background: #0b1220;
+    border-left: 3px solid #38bdf8;
+    border-radius: 4px;
+}
+
+.fd-plan-item + .fd-plan-item {
+    border-left-color: #334155;
+}
+
+.fd-plan-title {
+    font-weight: 600;
+    color: #f8fafc;
+}
+
+.fd-plan-detail {
+    color: #94a3b8;
+}
+
+.fd-tag {
+    font-size: 0.68rem;
+    border-radius: 999px;
+    padding: 0 0.45rem;
+    border: 1px solid;
+}
+
+.fd-tag-free {
+    color: #86efac;
+    border-color: #166534;
+}
+
+.fd-tag-fed {
+    color: #fcd34d;
+    border-color: #854d0e;
+}
+
+.fd-table-wrap {
+    overflow-x: auto;
+}
+
+.fd-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.fd-table th {
+    text-align: left;
+    color: #94a3b8;
+    font-weight: 500;
+    border-bottom: 1px solid #334155;
+    padding: 0.25rem 0.4rem;
+    white-space: nowrap;
+}
+
+.fd-table td {
+    border-bottom: 1px solid #1e293b;
+    padding: 0.3rem 0.4rem;
+    vertical-align: top;
+}
+
+.fd-table tr.fd-matched td {
+    background: rgba(56, 189, 248, 0.08);
+}
+
+.fd-table .bi-check2-circle {
+    color: #38bdf8;
+}
+
+.fd-mono {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    white-space: nowrap;
+}
+
+.fd-sub {
+    color: #64748b;
+    font-size: 0.74rem;
+}
+
+.fd-error {
+    color: #fca5a5;
+}
+
+.fd-ok {
+    color: #86efac;
+}
+
+.fd-warn {
+    color: #fcd34d;
+}
+
+.fd-busy {
+    color: #7dd3fc;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.fd-files {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.fd-file {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.15rem 0.6rem;
+    padding: 0.5rem 0.6rem;
+    background: #0b1220;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+}
+
+.fd-file.have {
+    border-color: #1e3a5f;
+}
+
+.fd-file-head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+
+.fd-file-name {
+    font-weight: 600;
+    color: #f8fafc;
+}
+
+.fd-file-status {
+    grid-column: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fd-file-actions {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    display: flex;
+    gap: 0.3rem;
+    align-items: center;
+}
+
+.fd-bc {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.fd-bc li {
+    display: flex;
+    gap: 0.6rem;
+}
+
+.fd-bc-name {
+    width: 2.5rem;
+    font-weight: 600;
+    color: #f8fafc;
+}
+
+@media (max-width: 560px) {
+    .fd-file {
+        grid-template-columns: 1fr;
+    }
+
+    .fd-file-actions {
+        grid-column: 1;
+        grid-row: auto;
+    }
+}
+
+.fd-map {
+    height: 400px;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.fd-map-foot {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.4rem;
+    font-size: 0.74rem;
+}
+
+.fd-map-foot > span {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.fd-map-hl {
+    color: #f8fafc;
+}
+
+.fd-map-btn {
+    padding: 0 0.45rem;
+    font-size: 0.72rem;
+}
+
+/* Call sign examples: the same chips, told apart by colour */
+.fd-chip-call {
+    color: #f9a8d4;
+}
+
+/* A call sign in the frequency results: click for everything it transmits on */
+.fd-call-link {
+    border: none;
+    background: transparent;
+    padding: 0;
+    color: #7dd3fc;
+    font: inherit;
+    text-align: left;
+}
+
+.fd-call-link:hover {
+    color: #f8fafc;
+    text-decoration: underline;
+}
+
+.fd-freqs {
+    max-width: 260px;
+}
+
+.fd-freq-chip {
+    display: inline-block;
+    margin: 0 0.25rem 0.2rem 0;
+    padding: 0 0.35rem;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    background: #0b1220;
+    color: #7dd3fc;
+    font-family: var(--bs-font-monospace, monospace);
+    font-size: 0.72rem;
+}
+
+.fd-freq-chip:hover {
+    border-color: #38bdf8;
+    color: #f8fafc;
+}

@@ -1,0 +1,846 @@
+@page "/frequency-directory"
+@using System.Globalization
+@using RadioSignalUI.Services.FrequencyInfo
+@inject FrequencyInfoService Info
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageFavicon Href="favicons/journal-text.svg" />
+<PageTitle>Frequency Directory — RadioSignal</PageTitle>
+
+<div class="fd-workbench">
+    <header class="fd-topbar">
+        <div class="fd-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i>
+                <span>Tools</span>
+            </a>
+            <span class="fd-brand-icon"><i class="bi bi-journal-text"></i></span>
+            <h4>Frequency Directory</h4>
+        </div>
+        <div class="fd-topbar-stats" title="Where lookups are made from">
+            @if (Info.Settings.Home is GeoPoint home)
+            {
+                <span><i class="bi bi-geo-alt"></i> @home</span>
+            }
+            else
+            {
+                <span class="fd-warn"><i class="bi bi-geo-alt"></i> No location set: only the band plan answers</span>
+            }
+        </div>
+    </header>
+
+    <div class="fd-columns">
+        <div class="fd-stack">
+            <!-- Lookup -->
+            <section class="fd-card">
+                <h5><i class="bi bi-search"></i> Look up a frequency or call sign</h5>
+                <div class="fd-row">
+                    <label class="fd-field">
+                        <span>Frequency (MHz) or call sign</span>
+                        <input class="fd-input" @bind="_freqText" @bind:event="oninput" @onkeydown="OnLookupKey" placeholder="156.800, WCBS, KJFK"
+                               title="A number is a frequency in MHz. Anything else is a call sign (or the start of one), an FAA identifier like JFK or KJFK, or an airport or facility name." />
+                    </label>
+                    <label class="fd-field fd-narrow">
+                        <span>Width (kHz)</span>
+                        <input class="fd-input" @bind="_widthText" @bind:event="oninput" @onkeydown="OnLookupKey" placeholder="12.5" />
+                    </label>
+                    <button type="button" class="btn btn-sm btn-info fd-go" @onclick="LookupAsync" disabled="@_looking">
+                        <i class="bi bi-search"></i> Look up
+                    </button>
+                </div>
+                <div class="fd-suggest">
+                    @foreach (var (label, mhz, width) in Examples)
+                    {
+                        <button type="button" class="fd-chip" @onclick="() => Example(mhz, width)">@label</button>
+                    }
+                    @foreach (var call in CallExamples)
+                    {
+                        <button type="button" class="fd-chip fd-chip-call" title="Look up the call sign @call" @onclick="() => SearchCall(call)">@call</button>
+                    }
+                </div>
+
+                @if (_lookupError != null)
+                {
+                    <p class="fd-error">@_lookupError</p>
+                }
+                @if (_answer is { } answer)
+                {
+                    <div class="fd-plan">
+                        @foreach (var plan in answer.Plan)
+                        {
+                            <div class="fd-plan-item">
+                                <span class="fd-plan-title">@plan.Title</span>
+                                <span class="fd-plan-detail">@plan.Detail</span>
+                                @if (plan.Unlicensed)
+                                {
+                                    <span class="fd-tag fd-tag-free" title="Nobody is licensed individually here, so the FCC has no record of who transmits">licence-free</span>
+                                }
+                                @if (plan.Federal)
+                                {
+                                    <span class="fd-tag fd-tag-fed" title="Federal users are assigned by the NTIA, not the FCC, and are not in FCC data">federal</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                    @if (answer.Candidates.Count > 0)
+                    {
+                        <div class="fd-table-wrap">
+                            <table class="fd-table">
+                                <thead>
+                                    <tr><th>Call</th><th>Licensee / station</th><th>MHz</th><th>Where</th><th>Power</th><th>Emission</th></tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var m in answer.Candidates.Take(40))
+                                    {
+                                        <tr class="@(m.CallSignMatched ? "fd-matched" : "")">
+                                            <td class="fd-mono">
+                                                @if (m.CallSign is { Length: > 0 } rowCall)
+                                                {
+                                                    <button type="button" class="fd-call-link" title="Everything @rowCall transmits on" @onclick="() => SearchCall(rowCall)">@m.Title</button>
+                                                }
+                                                else
+                                                {
+                                                    @m.Title
+                                                }
+                                                @if (m.CallSignMatched)
+                                                {
+                                                    <i class="bi bi-check2-circle" title="The station sent these call letters over RDS"></i>
+                                                }
+                                            </td>
+                                            <td>
+                                                <div>@(m.Licensee is { Length: > 0 } who ? who : m.Detail)</div>
+                                                <div class="fd-sub">@m.Service@(m.Place is { Length: > 0 } p ? $" · {p}" : "")</div>
+                                            </td>
+                                            <td class="fd-mono">@(m.FrequencyHz is long hz ? (hz / 1e6).ToString("0.000####", CultureInfo.InvariantCulture) : "")</td>
+                                            <td class="fd-mono">@m.Where</td>
+                                            <td class="fd-mono">@Watts(m.PowerWatts)</td>
+                                            <td class="fd-mono fd-sub">@m.Emission</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <p class="fd-help fd-note">
+                            @answer.Candidates.Count candidate@(answer.Candidates.Count == 1 ? "" : "s"). A licence says who may
+                            transmit here, not who is on the air now.
+                        </p>
+                    }
+                    else if (Info.Settings.Home != null)
+                    {
+                        <p class="fd-help fd-note">
+                            No licences or stations on this frequency within range in the data you have.
+                            @if (Info.Uls.Files().Count == 0 && BandPlan.BroadcastServiceFor(answer.Query.FrequencyMHz) == null)
+                            {
+                                <span>Download some FCC licence files to look up two-way radio and marine sites.</span>
+                            }
+                            @if (Info.Faa.LoadedCycle == null)
+                            {
+                                <span>Download the FAA file to look up airports, centres and navaids.</span>
+                            }
+                        </p>
+                    }
+                }
+                @if (_calls is { } calls)
+                {
+                    @if (calls.Count == 0)
+                    {
+                        <p class="fd-help fd-note">
+                            Nothing called “@_callQuery” in the data you have. Licences are searched in the downloaded FCC
+                            files (within the import area), broadcast stations near your location, and FAA facilities
+                            across the US.
+                        </p>
+                    }
+                    else
+                    {
+                        <div class="fd-table-wrap">
+                            <table class="fd-table">
+                                <thead>
+                                    <tr><th>Call</th><th>Licensee / station</th><th>Frequencies (MHz)</th><th>Where</th><th>Power</th></tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var c in calls)
+                                    {
+                                        <tr>
+                                            <td class="fd-mono">
+                                                <div>@c.Call</div>
+                                                <div class="fd-sub">@SourceLabel(c.Source)</div>
+                                            </td>
+                                            <td>
+                                                <div>@c.Name</div>
+                                                <div class="fd-sub">@c.Detail@(c.Place.Length > 0 ? $" · {c.Place}" : "")</div>
+                                            </td>
+                                            <td class="fd-freqs">
+                                                @foreach (var f in c.Frequencies.Take(FreqsShown))
+                                                {
+                                                    double fmhz = f.FrequencyHz / 1e6;
+                                                    <button type="button" class="fd-freq-chip" @onclick="() => Example(fmhz, f.BandwidthKHz)"
+                                                            data-freq-mhz="@fmhz.ToString("0.######", CultureInfo.InvariantCulture)"
+                                                            data-freq-bw="@f.BandwidthKHz.ToString("0.##", CultureInfo.InvariantCulture)"
+                                                            data-freq-label="@($"{c.Call} · {f.Label}")" data-freq-call="@c.Call">@fmhz.ToString("0.0###", CultureInfo.InvariantCulture)</button>
+                                                }
+                                                @if (c.Frequencies.Count > FreqsShown)
+                                                {
+                                                    <span class="fd-sub">+@(c.Frequencies.Count - FreqsShown) more</span>
+                                                }
+                                            </td>
+                                            <td class="fd-mono">
+                                                @c.Where
+                                                @if (c.Sites.Count > 1)
+                                                {
+                                                    <div class="fd-sub" title="The licence lists this many sites; the distance is to the nearest">@c.Sites.Count sites</div>
+                                                }
+                                            </td>
+                                            <td class="fd-mono">@Watts(c.PowerWatts)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <p class="fd-help fd-note">
+                            @calls.Count match@(calls.Count == 1 ? "" : "es")@(calls.Count >= CallSignSearch.MaxResults ? " (the first " + CallSignSearch.MaxResults + ")" : "").
+                            Click a frequency to look it up; the map shows where these stations are.
+                        </p>
+                    }
+                }
+            </section>
+
+            <!-- Location -->
+            <section class="fd-card">
+                <h5><i class="bi bi-geo-alt"></i> Location</h5>
+                <p class="fd-help">
+                    Lookups find licences and stations around this point. It stays on this computer; it is sent to the
+                    FCC only as the centre of the broadcast station query (rounded to about 10 km).
+                </p>
+                <div class="fd-row">
+                    <label class="fd-field">
+                        <span>Latitude</span>
+                        <input class="fd-input" @bind="_latText" @bind:event="oninput" placeholder="40.7128" />
+                    </label>
+                    <label class="fd-field">
+                        <span>Longitude</span>
+                        <input class="fd-input" @bind="_lonText" @bind:event="oninput" placeholder="-74.0060" />
+                    </label>
+                    <button type="button" class="btn btn-sm btn-outline-info fd-go" @onclick="LocateAsync" disabled="@_locating"
+                            title="Ask this browser for its position">
+                        <i class="bi bi-crosshair"></i> @(_locating ? "Locating…" : "Use this browser's location")
+                    </button>
+                </div>
+                <div class="fd-row">
+                    <label class="fd-field fd-narrow">
+                        <span>Licences within (km)</span>
+                        <input class="fd-input" @bind="_licenceKmText" @bind:event="oninput" />
+                    </label>
+                    <label class="fd-field fd-narrow">
+                        <span>Broadcast within (km)</span>
+                        <input class="fd-input" @bind="_broadcastKmText" @bind:event="oninput" />
+                    </label>
+                    <label class="fd-field fd-narrow">
+                        <span>Aviation within (km)</span>
+                        <input class="fd-input" @bind="_aviationKmText" @bind:event="oninput" />
+                    </label>
+                    <label class="fd-field fd-narrow">
+                        <span>Import area (km)</span>
+                        <input class="fd-input" @bind="_importKmText" @bind:event="oninput" />
+                    </label>
+                </div>
+                <label class="fd-check">
+                    <input type="checkbox" @bind="_allowOnline" />
+                    <span>Allow fetching from the FCC and FAA (off: only data already on this computer is used)</span>
+                </label>
+                <div class="fd-row fd-actions">
+                    <button type="button" class="btn btn-sm btn-info" @onclick="SaveSettings">Save</button>
+                    @if (_settingsMessage != null)
+                    {
+                        <span class="@(_settingsError ? "fd-error" : "fd-ok")">@_settingsMessage</span>
+                    }
+                </div>
+            </section>
+
+            <!-- Map -->
+            <section class="fd-card">
+                <h5><i class="bi bi-map"></i> Map</h5>
+                @if (Info.Settings.Home == null)
+                {
+                    <p class="fd-sub">Set your location to map the sites around it.</p>
+                }
+                else
+                {
+                    <div class="fd-map" @ref="_mapEl"></div>
+                    <div class="fd-map-foot">
+                        @if (_mapHighlight is { } highlight)
+                        {
+                            <span class="fd-map-hl">@highlight</span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary fd-map-btn" @onclick="ClearHighlightAsync">Show all</button>
+                        }
+                        else
+                        {
+                            <span class="fd-sub" title="@_mapNotes">@_mapStatus</span>
+                        }
+                        <button type="button" class="btn btn-sm btn-outline-info fd-map-btn" title="Load the sites again" @onclick="ReloadMapAsync">
+                            <i class="bi bi-arrow-repeat"></i>
+                        </button>
+                    </div>
+                    <p class="fd-help fd-note">
+                        Click a dot for what transmits there; rest the pointer on a frequency for its card, or click it to
+                        look it up. A lookup highlights the sites that use that frequency.
+                    </p>
+                }
+            </section>
+        </div>
+
+        <div class="fd-stack">
+            <!-- FAA -->
+            <section class="fd-card">
+                <h5><i class="bi bi-airplane"></i> FAA aviation frequencies</h5>
+                <p class="fd-help">
+                    Towers, ground, approach, ATIS, CTAF/UNICOM, en-route centre sites, flight service, ASOS/AWOS weather
+                    and navaids for the whole US, from the FAA's 28-day NASR data (about 1.5 MB). Kept on this computer;
+                    a new file is published every 28 days. Offered within @Info.Settings.AviationRadiusKm.ToString("F0") km.
+                </p>
+                <div class="fd-file @(Info.Faa.LoadedCycle != null ? "have" : "")">
+                    <div class="fd-file-status">
+                        @if (Info.Faa.Running)
+                        {
+                            <span class="fd-busy"><span class="spinner-border spinner-border-sm"></span> @Info.Faa.Message</span>
+                        }
+                        else if (Info.Faa.Error != null)
+                        {
+                            <span class="fd-error" title="@Info.Faa.Error">@Info.Faa.Error</span>
+                        }
+                        else if (Info.Faa.LoadedCycle is DateOnly cycle)
+                        {
+                            <span>@Info.Faa.Count.ToString("N0") frequencies · cycle effective @cycle.ToString("d MMM yyyy")</span>
+                            @if (!Info.Faa.IsCurrent)
+                            {
+                                <span class="fd-warn"> · the @FaaDirectory.CurrentCycle.ToString("d MMM") cycle is out</span>
+                            }
+                        }
+                        else
+                        {
+                            <span class="fd-sub">Not downloaded</span>
+                        }
+                    </div>
+                    <div class="fd-file-actions">
+                        <button type="button" class="btn btn-sm @(Info.Faa.LoadedCycle == null ? "btn-info" : "btn-outline-info")"
+                                disabled="@(Info.Faa.Running || !Info.Settings.AllowOnline || Info.Faa.IsCurrent)"
+                                title="@(Info.Faa.IsCurrent ? "You have the current cycle" : "Download the current cycle from the FAA")"
+                                @onclick="Info.UpdateFaaAsync">
+                            <i class="bi @(Info.Faa.LoadedCycle == null ? "bi-download" : "bi-arrow-repeat")"></i> @(Info.Faa.LoadedCycle == null ? "Download" : "Update")
+                        </button>
+                        @if (Info.Faa.LoadedCycle != null)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@Info.Faa.Running" title="Delete the FAA file"
+                                    @onclick="Info.RemoveFaa">
+                                <i class="bi bi-trash"></i>
+                            </button>
+                        }
+                    </div>
+                </div>
+            </section>
+
+            <!-- ULS -->
+            <section class="fd-card">
+                <h5><i class="bi bi-database"></i> FCC licence files (ULS)</h5>
+                <p class="fd-help">
+                    The FCC publishes every licence as weekly files. Download the ones you want: each is kept on this
+                    computer and imported for the area around your location, so lookups need no network. Updating asks
+                    the FCC only whether a newer file exists.
+                </p>
+                <div class="fd-files">
+                    @foreach (var file in UlsCatalog.Files)
+                    {
+                        var status = _files.FirstOrDefault(s => string.Equals(s.Code, file.Code, StringComparison.OrdinalIgnoreCase));
+                        var job = Info.Job(file.Code);
+                        bool running = job?.Running == true;
+                        bool haveZip = Info.ZipModified(file.Code) != null;
+                        <div class="fd-file @(status != null ? "have" : "")">
+                            <div class="fd-file-head">
+                                <span class="fd-file-name">@file.Name</span>
+                                <span class="fd-sub">~@file.ApproxMB MB</span>
+                            </div>
+                            <div class="fd-sub">@file.Covers</div>
+                            <div class="fd-file-status">
+                                @if (running)
+                                {
+                                    <span class="fd-busy"><span class="spinner-border spinner-border-sm"></span> @job!.Message</span>
+                                }
+                                else if (job?.Error != null)
+                                {
+                                    <span class="fd-error" title="@job.Error">@job.Error</span>
+                                }
+                                else if (status != null)
+                                {
+                                    <span title="@($"Imported {status.ImportedUtc.ToLocalTime():g} for {status.RadiusKm:F0} km around {status.Center}")">
+                                        @status.Rows.ToString("N0") frequencies · @status.Licences.ToString("N0") licences ·
+                                        FCC file of @(status.ZipModified?.ToLocalTime().ToString("d MMM yyyy") ?? "?")
+                                    </span>
+                                    @if (Info.NeedsReimport(status))
+                                    {
+                                        <span class="fd-warn"> · imported for another area</span>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="fd-sub">Not downloaded</span>
+                                }
+                            </div>
+                            <div class="fd-file-actions">
+                                <button type="button" class="btn btn-sm @(status == null ? "btn-info" : "btn-outline-info")" disabled="@(running || Info.Settings.Home == null || !Info.Settings.AllowOnline)"
+                                        title="@(Info.Settings.Home == null ? "Set your location first" : status == null ? "Download from the FCC and import" : "Check for a newer weekly file and import it")"
+                                        @onclick="() => Info.DownloadAndImportAsync(file.Code)">
+                                    <i class="bi @(status == null ? "bi-download" : "bi-arrow-repeat")"></i> @(status == null ? "Download" : "Update")
+                                </button>
+                                @if (haveZip && status != null && Info.NeedsReimport(status))
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-warning" disabled="@running"
+                                            title="Import the file already on disk for the current location and area (no download)" @onclick="() => Info.ReimportAsync(file.Code)">
+                                        Re-import here
+                                    </button>
+                                }
+                                @if (status != null || haveZip)
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@running" title="Delete this file and its rows"
+                                            @onclick="() => Remove(file.Code)">
+                                        <i class="bi bi-trash"></i>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </section>
+
+            <!-- Broadcast -->
+            <section class="fd-card">
+                <h5><i class="bi bi-broadcast"></i> AM, FM and TV stations</h5>
+                <p class="fd-help">
+                    Fetched from the FCC the first time a broadcast frequency is looked up here: one request per band
+                    for all stations within @Info.Settings.BroadcastRadiusKm.ToString("F0") km, kept for
+                    @Info.Broadcast.MaxAge.TotalDays.ToString("F0") days.
+                </p>
+                @if (Info.Settings.Home is GeoPoint here)
+                {
+                    <ul class="fd-bc">
+                        @foreach (var svc in Enum.GetValues<BroadcastService>())
+                        {
+                            var cached = Info.Broadcast.Cached(svc, here, Info.Settings.BroadcastRadiusKm);
+                            <li>
+                                <span class="fd-bc-name">@svc.ToString().ToUpperInvariant()</span>
+                                @if (cached is { } c)
+                                {
+                                    <span>cached @Age(c.FetchedUtc) ago</span>
+                                }
+                                else
+                                {
+                                    <span class="fd-sub">not fetched yet</span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                    <button type="button" class="btn btn-sm btn-outline-info" disabled="@(_refreshing || !Info.Settings.AllowOnline)" @onclick="RefreshBroadcastAsync"
+                            title="Fetch all three lists again now (three requests)">
+                        <i class="bi bi-arrow-repeat"></i> @(_refreshing ? "Refreshing…" : "Refresh now")
+                    </button>
+                }
+                else
+                {
+                    <p class="fd-sub">Set your location first.</p>
+                }
+            </section>
+        </div>
+    </div>
+</div>
+
+@code {
+    private static readonly (string Label, double MHz, double WidthKHz)[] Examples =
+    [
+        ("Marine 16", 156.800, 12.5),
+        ("NOAA WX1", 162.550, 12.5),
+        ("Airband 121.5", 121.500, 8.33),
+        ("CTAF 122.8", 122.800, 8.33),
+        ("FRS 1", 462.5625, 12.5),
+        ("CB 19", 27.185, 8),
+        ("FM 101.1", 101.1, 200),
+        ("915 ISM", 915.0, 500),
+    ];
+
+    /// <summary><c>?mhz=&amp;bw=</c>: a frequency (and width in kHz) to look up on opening, e.g. from the Frequency Directory card.</summary>
+    [SupplyParameterFromQuery(Name = "mhz")] public double? QueryMHz { get; set; }
+    [SupplyParameterFromQuery(Name = "bw")] public double? QueryWidthKHz { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (QueryMHz is double mhz && mhz > 0)
+        {
+            double width = QueryWidthKHz is double w && w > 0 ? w : 12.5;
+            if (_answer?.Query.FrequencyHz != (long)Math.Round(mhz * 1e6))
+                await Example(mhz, width);
+        }
+        else if (QueryCall is { Length: >= 2 } call && !string.Equals(_callQuery, call.Trim(), StringComparison.OrdinalIgnoreCase))
+            await SearchCall(call.Trim());
+    }
+
+    private string _freqText = "156.800";
+    private string _widthText = "12.5";
+    private string _latText = "", _lonText = "";
+    private string _licenceKmText = "", _broadcastKmText = "", _aviationKmText = "", _importKmText = "";
+    private bool _allowOnline = true;
+    private bool _looking, _locating, _refreshing;
+    private string? _lookupError, _settingsMessage;
+    private bool _settingsError;
+    private FrequencyAnswer? _answer;
+    private IReadOnlyList<UlsStore.FileStatus> _files = Array.Empty<UlsStore.FileStatus>();
+
+    protected override void OnInitialized()
+    {
+        var s = Info.Settings;
+        _latText = s.Latitude?.ToString("0.#####", CultureInfo.InvariantCulture) ?? "";
+        _lonText = s.Longitude?.ToString("0.#####", CultureInfo.InvariantCulture) ?? "";
+        _licenceKmText = s.LicenceRadiusKm.ToString(CultureInfo.InvariantCulture);
+        _broadcastKmText = s.BroadcastRadiusKm.ToString(CultureInfo.InvariantCulture);
+        _aviationKmText = s.AviationRadiusKm.ToString(CultureInfo.InvariantCulture);
+        _importKmText = s.ImportRadiusKm.ToString(CultureInfo.InvariantCulture);
+        _allowOnline = s.AllowOnline;
+        _files = Info.Uls.Files();
+        Info.Changed += OnChanged;
+    }
+
+    public void Dispose()
+    {
+        Info.Changed -= OnChanged;
+        if (_mapStarted)
+        {
+            try { _ = JS.InvokeVoidAsync("frequencyMap.dispose"); }
+            catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException) { }
+        }
+        _self?.Dispose();
+    }
+
+    private DateTime _lastRefresh;
+    private bool _wasBusy;
+
+    private bool Busy => Info.Faa.Running || UlsCatalog.Files.Any(f => Info.Job(f.Code)?.Running == true);
+
+    private void OnChanged()
+    {
+        // A download or import finishing changes what is on the map
+        bool busy = Busy;
+        if (_wasBusy && !busy)
+            _mapNeedsReload = true;
+        _wasBusy = busy;
+        // A running download reports often; a few screen updates a second is plenty. The last report (job done)
+        // always gets through, because by then nothing is running.
+        if (DateTime.UtcNow - _lastRefresh < TimeSpan.FromMilliseconds(250) && busy)
+            return;
+        _lastRefresh = DateTime.UtcNow;
+        _ = InvokeAsync(() =>
+        {
+            _files = Info.Uls.Files();
+            StateHasChanged();
+        });
+    }
+
+    // ---- map ----------------------------------------------------------------------------------------------------
+
+    private sealed record MapCounts(int Sites, int Aviation, int Licence, int Broadcast, string[]? Notes);
+
+    private ElementReference _mapEl;
+    private DotNetObjectReference<FrequencyDirectory>? _self;
+    private bool _mapStarted, _mapNeedsReload;
+    private string _mapStatus = "Loading sites…";
+    private string? _mapNotes, _mapHighlight;
+    private int _broadcastCached = -1;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Info.Settings.Home == null)
+        {
+            // The map element is gone; a new one is made when a location is saved
+            if (_mapStarted)
+            {
+                _mapStarted = false;
+                try { await JS.InvokeVoidAsync("frequencyMap.dispose"); } catch (JSDisconnectedException) { }
+            }
+            return;
+        }
+        if (!_mapStarted)
+        {
+            _mapStarted = true;
+            _mapNeedsReload = false;
+            _self ??= DotNetObjectReference.Create(this);
+            await ShowCounts(await JS.InvokeAsync<MapCounts>("frequencyMap.init", _mapEl, _self));
+            if (_answer != null || _calls != null)
+            {
+                await RefreshHighlightAsync();
+                StateHasChanged();
+            }
+        }
+        else if (_mapNeedsReload)
+        {
+            _mapNeedsReload = false;
+            await ReloadMapAsync();
+        }
+    }
+
+    private async Task ReloadMapAsync()
+    {
+        if (!_mapStarted)
+            return;
+        _mapHighlight = null;
+        await ShowCounts(await JS.InvokeAsync<MapCounts?>("frequencyMap.reload"));
+        if (_answer != null || _calls != null)
+        {
+            await RefreshHighlightAsync();
+            StateHasChanged();
+        }
+    }
+
+    private Task ShowCounts(MapCounts? counts)
+    {
+        if (counts != null)
+        {
+            _mapStatus = counts.Sites == 0
+                ? "No sites yet: download FAA or FCC data, or look up a broadcast frequency"
+                : $"{counts.Sites:N0} sites · {counts.Aviation:N0} aviation · {counts.Licence:N0} licence · {counts.Broadcast:N0} broadcast";
+            _mapNotes = counts.Notes is { Length: > 0 } notes ? "Not on the map: " + string.Join("; ", notes) : null;
+            if (_mapNotes != null)
+                _mapStatus += " (some data missing)";
+        }
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task HighlightAsync(FrequencyAnswer answer)
+    {
+        if (!_mapStarted)
+            return;
+        double mhz = answer.Query.FrequencyMHz;
+        int hits = await JS.InvokeAsync<int>("frequencyMap.highlight", mhz, answer.Query.BandwidthHz / 1000);
+        _mapHighlight = hits == 0
+            ? $"No mapped site uses {mhz.ToString("0.0###", CultureInfo.InvariantCulture)} MHz"
+            : $"{hits} site{(hits == 1 ? "" : "s")} on {mhz.ToString("0.0###", CultureInfo.InvariantCulture)} MHz";
+    }
+
+    /// <summary>Highlights on the map whatever the last lookup found: a frequency's users, or a call sign's sites.</summary>
+    private async Task RefreshHighlightAsync()
+    {
+        try
+        {
+            if (_answer != null)
+                await HighlightAsync(_answer);
+            else if (_calls != null && _mapStarted)
+            {
+                var points = _calls.SelectMany(c => c.Sites).Distinct().Select(p => new[] { p.Latitude, p.Longitude }).ToArray();
+                // Wrapped: an array of arrays would otherwise be spread into separate arguments (params object[])
+                int hits = await JS.InvokeAsync<int>("frequencyMap.highlightSites", new object[] { points });
+                _mapHighlight = hits == 0
+                    ? $"No mapped site for “{_callQuery}”"
+                    : $"{hits} site{(hits == 1 ? "" : "s")} for “{_callQuery}”";
+            }
+        }
+        catch (JSException ex)
+        {
+            // The map is extra: a problem there must not take the lookup (or the page) down with it
+            Console.WriteLine($"[FrequencyDirectory] Map highlight failed: {ex.Message}");
+            _mapHighlight = null;
+        }
+    }
+
+    // ---- call signs ---------------------------------------------------------------------------------------------
+
+    private static readonly string[] CallExamples = ["WCBS", "KJFK"];
+    private const int FreqsShown = 12;
+    private IReadOnlyList<CallSignResult>? _calls;
+    private string _callQuery = "";
+
+    /// <summary><c>?call=</c>: a call sign to look up on opening.</summary>
+    [SupplyParameterFromQuery(Name = "call")] public string? QueryCall { get; set; }
+
+    private async Task SearchCall(string call)
+    {
+        _freqText = call;
+        await LookupAsync();
+    }
+
+    private static string SourceLabel(FrequencySource source) => source switch
+    {
+        FrequencySource.Aviation => "FAA",
+        FrequencySource.Licence => "FCC licence",
+        FrequencySource.Broadcast => "FCC broadcast",
+        _ => "",
+    };
+
+    private async Task ClearHighlightAsync()
+    {
+        _mapHighlight = null;
+        if (_mapStarted)
+            await JS.InvokeVoidAsync("frequencyMap.clearHighlight");
+    }
+
+    /// <summary>A frequency clicked in a map site's popup: looked up here.</summary>
+    [JSInvokable]
+    public async Task LookupFromMap(double mhz, double bandwidthKHz)
+    {
+        await Example(mhz, bandwidthKHz);
+        StateHasChanged();
+    }
+
+    // How many broadcast lists are cached here: a lookup that fetched one has more sites for the map
+    private int BroadcastCached() => Info.Settings.Home is GeoPoint here
+        ? Enum.GetValues<BroadcastService>().Count(s => Info.Broadcast.Cached(s, here, Info.Settings.BroadcastRadiusKm) != null)
+        : 0;
+
+    private async Task OnLookupKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await LookupAsync();
+    }
+
+    private async Task Example(double mhz, double width)
+    {
+        _freqText = mhz.ToString("0.0#####", CultureInfo.InvariantCulture);
+        _widthText = width.ToString("0.##", CultureInfo.InvariantCulture);
+        await LookupAsync();
+    }
+
+    private async Task LookupAsync()
+    {
+        _lookupError = null;
+        string text = _freqText.Trim();
+        // A number is a frequency; anything else is a call sign, FAA identifier or name
+        bool isFrequency = TryParse(text, out double mhz);
+        if (!isFrequency && text.Length < 2)
+        {
+            _lookupError = "Enter a frequency in MHz (e.g. 156.8) or a call sign (e.g. WCBS, KJFK)";
+            return;
+        }
+        if (isFrequency && (mhz <= 0 || mhz > 30_000))
+        {
+            _lookupError = "Enter a frequency in MHz, e.g. 156.8";
+            return;
+        }
+        double width = TryParse(_widthText, out double w) && w > 0 ? w : 12.5;
+        _looking = true;
+        try
+        {
+            if (_broadcastCached < 0)
+                _broadcastCached = BroadcastCached();
+            if (isFrequency)
+            {
+                _calls = null;
+                _answer = await Info.LookupAsync(FrequencyQuery.FromMHz(mhz, width));
+            }
+            else
+            {
+                _answer = null;
+                _callQuery = text;
+                _calls = await CallSignSearch.SearchAsync(Info, text);
+            }
+            int cachedNow = BroadcastCached();
+            if (cachedNow != _broadcastCached && _mapStarted)
+            {
+                // The lookup fetched a broadcast list: those stations go on the map (and it highlights after)
+                _broadcastCached = cachedNow;
+                await ReloadMapAsync();
+            }
+            else
+                await RefreshHighlightAsync();
+        }
+        catch (Exception ex)
+        {
+            _lookupError = ex.Message;
+        }
+        finally
+        {
+            _looking = false;
+        }
+    }
+
+    private async Task LocateAsync()
+    {
+        _locating = true;
+        _settingsMessage = null;
+        try
+        {
+            var p = await JS.InvokeAsync<double[]>("frequencyDirectory.locate");
+            _latText = p[0].ToString("0.#####", CultureInfo.InvariantCulture);
+            _lonText = p[1].ToString("0.#####", CultureInfo.InvariantCulture);
+            _settingsMessage = "Position found: press Save to use it";
+            _settingsError = false;
+        }
+        catch (JSException ex)
+        {
+            _settingsMessage = $"The browser didn't give a position: {ex.Message}";
+            _settingsError = true;
+        }
+        finally
+        {
+            _locating = false;
+        }
+    }
+
+    private void SaveSettings()
+    {
+        double? lat = null, lon = null;
+        if (_latText.Trim().Length > 0 || _lonText.Trim().Length > 0)
+        {
+            if (!TryParse(_latText, out double la) || !TryParse(_lonText, out double lo) || !new GeoPoint(la, lo).IsValid)
+            {
+                _settingsMessage = "Latitude is −90 to 90 and longitude −180 to 180, in decimal degrees (west is negative).";
+                _settingsError = true;
+                return;
+            }
+            (lat, lon) = (la, lo);
+        }
+        var s = Info.Settings with
+        {
+            Latitude = lat,
+            Longitude = lon,
+            LicenceRadiusKm = Km(_licenceKmText, Info.Settings.LicenceRadiusKm),
+            BroadcastRadiusKm = Km(_broadcastKmText, Info.Settings.BroadcastRadiusKm),
+            AviationRadiusKm = Km(_aviationKmText, Info.Settings.AviationRadiusKm),
+            ImportRadiusKm = Km(_importKmText, Info.Settings.ImportRadiusKm),
+            AllowOnline = _allowOnline,
+        };
+        Info.UpdateSettings(s);
+        _answer = null;
+        _mapHighlight = null;
+        _mapNeedsReload = true;
+        _broadcastCached = -1;
+        _settingsMessage = "Saved";
+        _settingsError = false;
+    }
+
+    private async Task RefreshBroadcastAsync()
+    {
+        _refreshing = true;
+        try { await Info.RefreshBroadcastAsync(); }
+        finally { _refreshing = false; }
+        await ReloadMapAsync();
+    }
+
+    private void Remove(string code)
+    {
+        Info.RemoveFile(code);
+        _files = Info.Uls.Files();
+    }
+
+    private static double Km(string text, double fallback) => TryParse(text, out double v) && v is > 0 and <= 2000 ? v : fallback;
+
+    private static bool TryParse(string text, out double value) =>
+        double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+    private static string Watts(double? w) => w switch
+    {
+        null => "",
+        >= 1000 => $"{w / 1000:0.##} kW",
+        _ => $"{w:0.##} W",
+    };
+
+    private static string Age(DateTime utc)
+    {
+        var age = DateTime.UtcNow - utc;
+        return age.TotalDays >= 1 ? $"{age.TotalDays:F0} d" : age.TotalHours >= 1 ? $"{age.TotalHours:F0} h" : $"{Math.Max(1, age.TotalMinutes):F0} min";
+    }
+}

@@ -1,0 +1,270 @@
+@using System.Globalization
+@using RadioSignalUI.Services.FrequencyInfo
+@inject FrequencyInfoService Info
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@* The one Frequency Directory card for the whole app (in MainLayout). freqCard.js opens it: rest the pointer on any
+   element with data-freq-mhz, right-click one, or call freqCard.open() from a menu. *@
+@if (_request is { } req)
+{
+    <div id="freq-card" class="fc-card @(_pinned ? "pinned" : "")" role="dialog" aria-label="Frequency Directory"
+         style="left: @Px(req.X); top: @Px(req.Y); visibility: hidden;">
+        <div class="fc-head">
+            <i class="bi bi-journal-text fc-icon"></i>
+            <div class="fc-head-text">
+                <div class="fc-freq">@FormatMHz(req.MHz)<small>MHz</small>
+                    <span class="fc-width" title="Signal width used to match channels">± @FormatKHz(req.BandwidthKHz / 2) kHz</span>
+                </div>
+                @if (req.Label is { Length: > 0 } label)
+                {
+                    <div class="fc-label">@label</div>
+                }
+            </div>
+            @if (!_pinned)
+            {
+                <button type="button" class="fc-btn" title="Pin: keep this card open" @onclick="Pin"><i class="bi bi-pin-angle"></i></button>
+            }
+            <button type="button" class="fc-btn" title="Close (Esc)" @onclick="CloseFromCard"><i class="bi bi-x-lg"></i></button>
+        </div>
+
+        @if (_answer is not { } answer)
+        {
+            <div class="fc-loading"><span class="spinner-border spinner-border-sm"></span> Looking up…</div>
+        }
+        else
+        {
+            <div class="fc-body">
+                @if (answer.Plan.Count > 0)
+                {
+                    <div class="fc-section">
+                        <div class="fc-section-title">Band plan</div>
+                        @foreach (var plan in answer.Plan)
+                        {
+                            <div class="fc-plan">
+                                <span class="fc-plan-title">@plan.Title</span>
+                                @if (plan.Unlicensed)
+                                {
+                                    <span class="fc-tag free" title="Nobody is licensed individually here, so there is no record of who transmits">licence-free</span>
+                                }
+                                @if (plan.Federal)
+                                {
+                                    <span class="fc-tag fed" title="Federal users are assigned by the NTIA and are not in FCC data">federal</span>
+                                }
+                                @if (plan.Detail.Length > 0)
+                                {
+                                    <div class="fc-sub">@plan.Detail</div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                @foreach (var group in answer.Candidates.GroupBy(c => c.Source))
+                {
+                    var items = group.ToList();
+                    <div class="fc-section">
+                        <div class="fc-section-title">@SourceName(group.Key) <span class="fc-count">@items.Count</span></div>
+                        @foreach (var m in items.Take(PerGroup))
+                        {
+                            <div class="fc-match @(m.CallSignMatched ? "matched" : "")">
+                                <div class="fc-match-head">
+                                    <span class="fc-match-title">@m.Title</span>
+                                    @if (m.CallSignMatched)
+                                    {
+                                        <i class="bi bi-check2-circle fc-ok" title="The station sent these call letters (RDS)"></i>
+                                    }
+                                    <span class="fc-where">@m.Where</span>
+                                </div>
+                                @if (Who(m) is { Length: > 0 } who)
+                                {
+                                    <div class="fc-sub">@who</div>
+                                }
+                                <div class="fc-facts">
+                                    @foreach (var fact in Facts(m, req))
+                                    {
+                                        <span>@fact</span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                        @if (items.Count > PerGroup)
+                        {
+                            <div class="fc-more">…and @(items.Count - PerGroup) more</div>
+                        }
+                    </div>
+                }
+
+                @if (answer.Candidates.Count == 0 && Info.Settings.Home != null)
+                {
+                    <div class="fc-section fc-sub">No licences, stations or aviation frequencies here within range in the data you have.</div>
+                }
+            </div>
+        }
+
+        <div class="fc-foot">
+            <span class="fc-sub">
+                @if (Info.Settings.Home is GeoPoint home)
+                {
+                    @($"Near {home}")
+                    @if (Missing() is { Length: > 0 } missing)
+                    {
+                        <span class="fc-warn"> · @missing</span>
+                    }
+                }
+                else
+                {
+                    <span class="fc-warn">No location set: only the band plan answers</span>
+                }
+            </span>
+            <a class="fc-link" href="@DirectoryUrl(req)" target="_blank" title="Open this frequency in the Frequency Directory in a new window">
+                Frequency Directory <i class="bi bi-box-arrow-up-right"></i>
+            </a>
+        </div>
+    </div>
+}
+
+@code {
+    private const int PerGroup = 6;
+
+    private sealed record CardRequest(double MHz, double BandwidthKHz, string? Call, string? Label, double X, double Y, double Top);
+
+    private CardRequest? _request;
+    private FrequencyAnswer? _answer;
+    private bool _pinned;
+    private bool _place;
+    private int _sequence;
+    private DotNetObjectReference<FrequencyCard>? _self;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _self = DotNetObjectReference.Create(this);
+            try { await JS.InvokeVoidAsync("freqCard.init", _self); }
+            catch (JSDisconnectedException) { }
+        }
+        if (_place && _request is { } req)
+        {
+            _place = false;
+            try { await JS.InvokeVoidAsync("freqCard.place", req.X, req.Y, req.Top); }
+            catch (JSDisconnectedException) { }
+        }
+    }
+
+    [JSInvokable]
+    public async Task Open(double mhz, double bandwidthKHz, string? call, string? label, double x, double y, double top, bool pinned)
+    {
+        int sequence = ++_sequence;
+        _request = new CardRequest(mhz, bandwidthKHz, call, label, x, y, top);
+        _pinned = pinned;
+        _answer = null;
+        _place = true;
+        StateHasChanged();
+        try
+        {
+            var answer = await Info.LookupAsync(FrequencyQuery.FromMHz(mhz, bandwidthKHz, callSignHint: string.IsNullOrWhiteSpace(call) ? null : call.Trim()));
+            if (sequence != _sequence)
+                return;
+            _answer = answer;
+        }
+        catch (Exception ex)
+        {
+            if (sequence != _sequence)
+                return;
+            Console.WriteLine($"[FrequencyCard] Lookup of {mhz} MHz failed: {ex.Message}");
+            _answer = new FrequencyAnswer(FrequencyQuery.FromMHz(mhz, bandwidthKHz), BandPlan.Lookup(mhz, bandwidthKHz), Array.Empty<FrequencyMatch>());
+        }
+        _place = true;
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void Close()
+    {
+        _sequence++;
+        _request = null;
+        _answer = null;
+        StateHasChanged();
+    }
+
+    private async Task Pin()
+    {
+        _pinned = true;
+        try { await JS.InvokeVoidAsync("freqCard.pinned"); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task CloseFromCard()
+    {
+        try { await JS.InvokeVoidAsync("freqCard.close"); }
+        catch (JSDisconnectedException) { Close(); }
+    }
+
+    private static string SourceName(FrequencySource source) => source switch
+    {
+        FrequencySource.Aviation => "Aviation (FAA)",
+        FrequencySource.Licence => "Licences (FCC ULS)",
+        FrequencySource.Broadcast => "Broadcast (FCC)",
+        _ => source.ToString(),
+    };
+
+    // The licensee, or the detail line when that adds something the title doesn't
+    private static string Who(FrequencyMatch m)
+    {
+        var parts = new List<string>();
+        if (m.Licensee is { Length: > 0 } l && !string.Equals(l, m.Title, StringComparison.OrdinalIgnoreCase))
+            parts.Add(l);
+        if (m.Detail.Length > 0 && !parts.Any(p => m.Detail.Contains(p, StringComparison.OrdinalIgnoreCase)))
+            parts.Add(m.Detail);
+        return string.Join(" · ", parts);
+    }
+
+    private static IEnumerable<string> Facts(FrequencyMatch m, CardRequest req)
+    {
+        if (m.Service is { Length: > 0 } service && !m.Detail.StartsWith(service, StringComparison.OrdinalIgnoreCase))
+            yield return service;
+        if (m.Place is { Length: > 0 } place && !m.Detail.Contains(place, StringComparison.OrdinalIgnoreCase))
+            yield return place;
+        if (m.CallSign is { Length: > 0 } call && !string.Equals(call, m.Title, StringComparison.OrdinalIgnoreCase)
+            && m.Source != FrequencySource.Aviation)
+            yield return call;
+        // Only when it isn't exactly the frequency asked about
+        if (m.FrequencyHz is long hz && Math.Abs(hz - req.MHz * 1e6) >= 500)
+            yield return $"{FormatMHz(hz / 1e6)} MHz ({(hz - req.MHz * 1e6) / 1000:+0.#;-0.#} kHz)";
+        if (m.PowerWatts is double w)
+            yield return w >= 1000 ? $"{w / 1000:0.##} kW" : $"{w:0.##} W";
+        if (m.Emission is { Length: > 0 } emission)
+            yield return emission;
+    }
+
+    // What isn't downloaded yet, so an empty answer isn't mistaken for "nobody here"
+    private string Missing()
+    {
+        var missing = new List<string>();
+        if (Info.Faa.LoadedCycle == null)
+            missing.Add("no FAA data");
+        if (Info.Uls.Files().Count == 0)
+            missing.Add("no FCC licence files");
+        return string.Join(", ", missing);
+    }
+
+    private static string DirectoryUrl(CardRequest req) =>
+        $"frequency-directory?mhz={req.MHz.ToString("0.######", CultureInfo.InvariantCulture)}&bw={req.BandwidthKHz.ToString("0.###", CultureInfo.InvariantCulture)}";
+
+    private static string FormatMHz(double mhz) => mhz.ToString(mhz >= 1000 ? "0.000###" : "0.000####", CultureInfo.InvariantCulture);
+
+    private static string FormatKHz(double khz) => khz.ToString(khz >= 100 ? "0" : "0.##", CultureInfo.InvariantCulture);
+
+    private static string Px(double v) => $"{v.ToString("F0", CultureInfo.InvariantCulture)}px";
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_self != null)
+        {
+            try { await JS.InvokeVoidAsync("freqCard.dispose", _self); }
+            catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException) { }
+            _self.Dispose();
+        }
+    }
+}

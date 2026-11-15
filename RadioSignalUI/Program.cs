@@ -12,6 +12,9 @@ builder.Services.AddSingleton<RadioSignal.Protocols.ProtocolRepository>();
 builder.Services.AddSingleton<PacketHistoryManager>();
 // Listening Post: one engine for the server, shared by every page that opens it
 builder.Services.AddSingleton<ListeningPostService>();
+// What a frequency is, here: band plan, FCC licence files and broadcast lists, kept under LocalAppData/RadioSignal/fcc
+builder.Services.AddSingleton(_ => new RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService(
+    builder.Configuration["FrequencyInfo:DataDirectory"]));
 // Phones paired as probes (Probes page); the file is shared by every build of the desktop on this machine
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
     builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
@@ -64,6 +67,12 @@ app.MapListeningPostAudio();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
     .WithStaticAssets();
+
+// The Frequency Directory map: every site with coordinates in the offline data around the saved location
+app.MapGet("/api/frequency-map", async (RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService info, CancellationToken cancel) =>
+    await RadioSignalUI.Services.FrequencyInfo.FrequencyMap.BuildAsync(info, cancel) is { } map
+        ? Results.Json(map)
+        : Results.NotFound("Set a location first."));
 
 app.MapGet("/api/captures/download", (string? file) =>
 {

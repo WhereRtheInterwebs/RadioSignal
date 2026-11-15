@@ -1131,3 +1131,7 @@
     background: rgba(248, 113, 113, 0.12);
     color: #fca5a5;
 }
+
+.cv-action-next {
+    margin-top: 0.35rem;
+}
