@@ -162,6 +162,8 @@
                              OnReplayPacket="ReplayDecodedPacket"
                              OnSavePacketCs8="SaveDecodedPacketCs8"
                              OnExportPacketSub="ExportDecodedPacketSub"
+                             OnSaveAllCs8="pkts => SaveAllDecodedPackets(pkts, asSub: false)"
+                             OnSaveAllSub="pkts => SaveAllDecodedPackets(pkts, asSub: true)"
                              OnRemovePacket="pkt => PacketHistory.Remove(pkt)"
                              OnClearHistory="() => PacketHistory.Clear()" />
         </div>
@@ -1468,6 +1470,29 @@
         RefreshSavedCapturesList();
         _selectedCapturePath = subPath;
         ToastService.Show($"Exported clean {pkt.ProtocolName} ({pkt.Hex}) to Flipper file: {Path.GetFileName(subPath)}");
+        StateHasChanged();
+    }
+
+    private void SaveAllDecodedPackets(IReadOnlyList<DecodedPacket> packets, bool asSub)
+    {
+        if (packets.Count == 0) return;
+        string ext = asSub ? ".sub" : ".cs8";
+        CaptureExportHelper.BatchSaveResult result;
+        try
+        {
+            result = CaptureExportHelper.SaveAllDecodedPackets(packets, asSub, radio.CenterFrequencyMHz);
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Save All {ext} failed: {ex.Message}");
+            return;
+        }
+
+        RefreshSavedCapturesList();
+        if (!string.IsNullOrEmpty(result.FirstPath))
+            _selectedCapturePath = result.FirstPath;
+        string skipped = result.Skipped > 0 ? $", {result.Skipped} skipped (already saved or nothing to save)" : "";
+        ToastService.Show($"Saved {result.Saved} {ext} file(s){skipped}. Bit listing: {Path.GetFileName(result.CsvPath)}");
         StateHasChanged();
     }
 

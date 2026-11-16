@@ -1,0 +1,73 @@
+@using RadioSignal.Protocols
+@using RadioSignalUI.Services
+@* Options of the generic checksum algorithms (CRC / LFSR / Sum / Linear map) beyond poly, init and final XOR *@
+
+@{
+    var algo = State.ChecksumAlgorithm;
+    bool wide = State.EffectiveChecksumBitLength >= 16 && State.EffectiveChecksumBitLength % 8 == 0;
+    bool generic = algo is PacketChecksumAlgorithm.Crc or PacketChecksumAlgorithm.Lfsr or PacketChecksumAlgorithm.Sum or PacketChecksumAlgorithm.LinearMap;
+}
+@if (generic)
+{
+    <div class="d-flex align-items-center flex-wrap gap-3" style="margin-top:0.5rem; font-size:0.74rem; color:#cbd5e1;">
+        <span style="color:#94a3b8;">Width = digest field length (@State.EffectiveChecksumBitLength bits).</span>
+
+        @if (algo == PacketChecksumAlgorithm.Crc)
+        {
+            <label class="d-flex align-items-center gap-1 m-0" title="Feed each data byte LSB-first (refin). Most reflected CRCs (Dallas 1-Wire, Modbus, Kermit, CRC-32) set both Reflect in and Reflect out.">
+                <input type="checkbox" checked="@State.ChecksumReflectIn" @onchange="e => Set(() => State.ChecksumReflectIn = (bool)(e.Value ?? false))" /> Reflect in
+            </label>
+            <label class="d-flex align-items-center gap-1 m-0" title="Bit-reverse the CRC register before the final XOR (refout).">
+                <input type="checkbox" checked="@State.ChecksumReflectOut" @onchange="e => Set(() => State.ChecksumReflectOut = (bool)(e.Value ?? false))" /> Reflect out
+            </label>
+        }
+        else if (algo == PacketChecksumAlgorithm.Lfsr)
+        {
+            <label class="d-flex align-items-center gap-1 m-0" title="Reflected digest (rtl_433 lfsr_digest8_reflect): data processed last bit first, key rolled left.">
+                <input type="checkbox" checked="@State.ChecksumReflectIn" @onchange="e => Set(() => State.ChecksumReflectIn = (bool)(e.Value ?? false))" /> Reflected
+            </label>
+        }
+        else if (algo == PacketChecksumAlgorithm.Sum)
+        {
+            <label class="d-flex align-items-center gap-1 m-0" title="Width of each summed word: nibbles, bytes or 16-bit words, counted from Data Start Bit.">
+                Words
+                <select class="pa-input" style="width:auto; padding:0.1rem 0.3rem;" value="@State.ChecksumWordBits"
+                        @onchange="e => Set(() => State.ChecksumWordBits = int.TryParse(e.Value?.ToString(), out var v) ? v : 8)">
+                    <option value="4">4-bit (nibbles)</option>
+                    <option value="8">8-bit (bytes)</option>
+                    <option value="16">16-bit</option>
+                </select>
+            </label>
+            <label class="d-flex align-items-center gap-1 m-0" title="Digest = two's-complement negation of (init + sum), so that data + digest sums to zero.">
+                <input type="checkbox" checked="@State.ChecksumNegate" @onchange="e => Set(() => State.ChecksumNegate = (bool)(e.Value ?? false))" /> Negate (two's complement)
+            </label>
+        }
+        else if (algo == PacketChecksumAlgorithm.LinearMap)
+        {
+            int cols = State.ChecksumLinearColumns?.Count(c => c != 0) ?? 0;
+            <span title="Each data bit flips a fixed pattern in the digest; Final XOR is the constant. Found by Bit Hunter's Find Checksum and not hand-editable.">
+                Linear map: @cols data bit(s) affect the digest. Final XOR is the constant term.
+            </span>
+        }
+
+        @if (wide)
+        {
+            <label class="d-flex align-items-center gap-1 m-0" title="The digest is transmitted low byte first.">
+                <input type="checkbox" checked="@State.ChecksumLittleEndian" @onchange="e => Set(() => State.ChecksumLittleEndian = (bool)(e.Value ?? false))" /> Digest low byte first
+            </label>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public ProtocolStudioState State { get; set; } = default!;
+    [Parameter] public Action? OnBeforeEdit { get; set; }
+    [Parameter] public Action? OnEdited { get; set; }
+
+    private void Set(Action apply)
+    {
+        OnBeforeEdit?.Invoke();
+        apply();
+        OnEdited?.Invoke();
+    }
+}

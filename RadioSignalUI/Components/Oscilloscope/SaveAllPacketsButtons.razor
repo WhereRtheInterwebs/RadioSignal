@@ -1,0 +1,25 @@
+@using RadioSignal.Protocols
+@* Bulk-save buttons for the Captured Packets list: every packet the protocol filter matches, not only the rows shown *@
+
+@{
+    var list = Packets as IReadOnlyCollection<DecodedPacket> ?? Packets.ToList();
+    int cs8Count = list.Count(p => p.HasRawCapture && !p.IsCs8Saved);
+    int subCount = list.Count(p => !p.IsSubSaved && (p.ReplayTimingsUs.Length > 0 || p.ProtocolName == "AcuRite 606TX"));
+}
+<button class="btn btn-sm btn-outline-warning py-0" style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+        @onclick="() => OnSaveAllCs8.InvokeAsync()" disabled="@(cs8Count == 0)"
+        title="Save the raw RF window (.cs8) of the @cs8Count unsaved packet(s) matching @FilterText. Packets with no raw window stored (Capture Raw RF off) or already saved are skipped. A .csv listing every packet's bits is written alongside.">
+    Save All .cs8 (@cs8Count)
+</button>
+<button class="btn btn-sm btn-outline-info py-0" style="font-size: 0.72rem; text-transform: none; white-space: nowrap;"
+        @onclick="() => OnSaveAllSub.InvokeAsync()" disabled="@(subCount == 0)"
+        title="Export the @subCount unexported packet(s) matching @FilterText to Flipper Zero .sub files. A .csv listing every packet's bits is written alongside.">
+    Save All .sub (@subCount)
+</button>
+
+@code {
+    [Parameter] public IEnumerable<DecodedPacket> Packets { get; set; } = Array.Empty<DecodedPacket>();
+    [Parameter] public string FilterText { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnSaveAllCs8 { get; set; }
+    [Parameter] public EventCallback OnSaveAllSub { get; set; }
+}

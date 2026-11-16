@@ -1,0 +1,144 @@
+@using RadioSignal.Protocols
+@implements IDisposable
+@* Bit Hunter: works out the checksum algorithm from the compared packets and applies it to Protocol Studio *@
+
+<div class="pa-bh-regions-strip pa-csf-strip" @onclick:stopPropagation="true">
+    <span style="font-size:0.7rem; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.05em;">Checksum:</span>
+    <button type="button" class="pa-bh-promote-btn pa-csf-run" disabled="@(_running || Packets.Count < 3)" @onclick="RunAsync"
+            title="Search for the CRC / LFSR / sum / linear checksum that explains every packet below: every digest position and width (4-32 bits) near the end of the packet, both bit orders, both digest byte orders. Needs 3+ distinct packets; 6-20+ for a trustworthy answer.">
+        @(_running ? "Searching…" : "Find Checksum")
+    </button>
+    @if (HasSelection)
+    {
+        <label class="d-flex align-items-center gap-1 m-0" style="font-size:0.72rem; color:#cbd5e1; cursor:pointer;"
+               title="Only test a digest at the bits selected in the matrix (otherwise every location near the end of the packet is tried).">
+            <input type="checkbox" @bind="_onlySelection" />
+            digest = selected bits b@(SelectedStart)..@(SelectedEnd) (@(SelectedEnd - SelectedStart + 1)b)
+        </label>
+    }
+    @if (_running)
+    {
+        <button type="button" class="pa-bh-promote-btn" @onclick="Cancel">Cancel</button>
+    }
+    @if (_result != null && !_running)
+    {
+        <span style="font-size:0.72rem; color:#94a3b8;">
+            @_result.DistinctPackets distinct of @Packets.Count packet(s), @_result.PacketLength bits, @_result.VaryingBits varying · @_elapsedMs ms
+        </span>
+        <button type="button" class="pa-bh-promote-btn" @onclick="() => _result = null" title="Hide results">✕</button>
+    }
+</div>
+
+@if (_error != null)
+{
+    <div class="pa-csf-note" style="color:#f87171;">@_error</div>
+}
+
+@if (_result != null && !_running)
+{
+    <div class="pa-csf-results">
+        @foreach (var c in _result.Candidates)
+        {
+            var cand = c;
+            <div class="pa-csf-row @(cand.IsComplete ? "" : "partial")">
+                <div class="pa-csf-main">
+                    <span class="pa-csf-name">@cand.Name</span>
+                    <span class="pa-csf-score @(cand.Matched == cand.Tested ? "ok" : "warn")"
+                          title="@(cand.Mismatched.Count > 0 ? $"Packets that do not match (usually bit errors): {string.Join(", ", cand.Mismatched.Select(i => i + 1))}" : "Every distinct packet matches")">
+                        @cand.Matched/@cand.Tested match
+                    </span>
+                    <div class="pa-csf-details">@cand.Details</div>
+                </div>
+                <div class="d-flex gap-1">
+                    <button type="button" class="pa-bh-promote-btn" @onclick="() => OnHighlight.InvokeAsync((cand.Definition.ChecksumBitOffset, cand.Definition.ChecksumBitOffset + cand.Definition.ChecksumBitLength - 1))"
+                            title="Select the digest bits in the matrix">
+                        Show
+                    </button>
+                    <button type="button" class="pa-bh-promote-btn" @onclick="() => OnApply.InvokeAsync(cand)"
+                            title="@(cand.IsComplete ? "Set this checksum in Protocol Studio (algorithm, data range, parameters and the Checksum / Digest field). Undoable." : "Partial model: it validates the packets seen but cannot compute digests for bit patterns not captured yet. Capture more varied packets and search again.")">
+                        Apply to Studio
+                    </button>
+                </div>
+            </div>
+        }
+        @foreach (var note in _result.Notes)
+        {
+            <div class="pa-csf-note">@note</div>
+        }
+    </div>
+}
+
+<style>
+    .pa-csf-strip { align-items: center; }
+    .pa-csf-run { font-weight: 700; color: #fbbf24 !important; border-color: rgba(251, 191, 36, 0.5) !important; }
+    .pa-csf-results { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.25rem 0.5rem 0.5rem; }
+    .pa-csf-row { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.3rem 0.5rem;
+                  border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 6px; background: rgba(251, 191, 36, 0.06); }
+    .pa-csf-row.partial { border-style: dashed; opacity: 0.85; }
+    .pa-csf-main { min-width: 0; }
+    .pa-csf-name { font-weight: 700; color: #f8fafc; font-size: 0.78rem; margin-right: 0.5rem; }
+    .pa-csf-score { font-size: 0.7rem; font-weight: 600; }
+    .pa-csf-score.ok { color: #4ade80; }
+    .pa-csf-score.warn { color: #fbbf24; }
+    .pa-csf-details { font-size: 0.7rem; color: #94a3b8; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+    .pa-csf-note { font-size: 0.72rem; color: #94a3b8; padding: 0 0.5rem; }
+</style>
+
+@code {
+    [Parameter] public IReadOnlyList<DecodedPacket> Packets { get; set; } = Array.Empty<DecodedPacket>();
+    [Parameter] public int SelectedStart { get; set; } = -1;
+    [Parameter] public int SelectedEnd { get; set; } = -1;
+    [Parameter] public EventCallback<ChecksumCandidate> OnApply { get; set; }
+    [Parameter] public EventCallback<(int StartBit, int EndBit)> OnHighlight { get; set; }
+
+    private bool HasSelection => SelectedStart >= 0 && SelectedEnd >= SelectedStart && SelectedEnd - SelectedStart + 1 <= ChecksumEngine.MaxWidth;
+
+    private bool _onlySelection;
+    private bool _running;
+    private string? _error;
+    private long _elapsedMs;
+    private ChecksumSearchResult? _result;
+    private CancellationTokenSource? _cts;
+
+    private async Task RunAsync()
+    {
+        _cts?.Cancel();
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        _running = true;
+        _error = null;
+        _result = null;
+
+        var bins = Packets.Select(p => p.Binary ?? string.Empty).ToList();
+        var options = _onlySelection && HasSelection
+            ? new ChecksumSearchOptions { DigestOffset = SelectedStart, DigestLength = SelectedEnd - SelectedStart + 1 }
+            : new ChecksumSearchOptions();
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            _result = await Task.Run(() => ChecksumFinder.Find(bins, options, ct), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            _error = "Search cancelled.";
+        }
+        catch (Exception ex)
+        {
+            _error = $"Checksum search failed: {ex.Message}";
+        }
+        finally
+        {
+            _elapsedMs = sw.ElapsedMilliseconds;
+            _running = false;
+        }
+    }
+
+    private void Cancel() => _cts?.Cancel();
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}
