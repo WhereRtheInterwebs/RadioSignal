@@ -910,6 +910,33 @@
     white-space: nowrap;
 }
 
+.lp-btn-group {
+    display: inline-flex;
+}
+
+.lp-btn-group > .lp-record-all:not(:first-child) {
+    margin-left: -1px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+.lp-btn-group > .lp-record-all:not(:last-child) {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.lp-btn-group > .lp-record-all:hover,
+.lp-btn-group > .lp-record-all.on {
+    position: relative;
+    z-index: 1;
+}
+
+@media (max-width: 760px) {
+    .lp-btn-group .lp-btn-label {
+        display: none;
+    }
+}
+
 .lp-record-all:hover {
     border-color: #f87171;
 }

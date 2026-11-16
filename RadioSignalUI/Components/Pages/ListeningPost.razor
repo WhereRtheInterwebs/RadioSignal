@@ -143,18 +143,22 @@
             }
             @if (Post.IsRunning)
             {
+                <div class="lp-btn-group" role="group">
                 <button type="button" class="lp-record-all lp-listen-all @(_listenAll ? "on" : "")" aria-pressed="@(_listenAll ? "true" : "false")"
+                        aria-label="Unmute all"
                         title="@(_listenAll ? "Stop unmuting new stations, and mute every station" : "Unmute every station, and each new station as it is found. A station you mute afterwards stays muted.")" @onclick="ToggleListenAll">
-                    <i class="bi @(_listenAll ? "bi-volume-up-fill" : "bi-volume-up")"></i> Unmute all
+                    <i class="bi @(_listenAll ? "bi-volume-up-fill" : "bi-volume-up")"></i><span class="lp-btn-label"> Unmute all</span>
                 </button>
                 <button type="button" class="lp-record-all @(Post.RecordAll ? "on" : "")" aria-pressed="@(Post.RecordAll ? "true" : "false")"
+                        aria-label="Record all"
                         title="Record every station to MP3, including stations found later. Recordings go to @Post.AudioLibraryDirectory" @onclick="ToggleRecordAll">
-                    <i class="bi bi-record-circle"></i> Record all
+                    <i class="bi bi-record-circle"></i><span class="lp-btn-label"> Record all</span>
                     @if (Post.RecordingCount > 0)
                     {
                         <span class="lp-record-count">@Post.RecordingCount</span>
                     }
                 </button>
+                </div>
                 @if (Post.Playback != null)
                 {
                     <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="BackToLive" disabled="@_starting"
