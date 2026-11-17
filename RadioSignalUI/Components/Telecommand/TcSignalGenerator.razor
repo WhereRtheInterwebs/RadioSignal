@@ -624,6 +624,8 @@
     private bool _inspectInvertFsk = false;
     private DemodulationMode _slicerDemodMode = DemodulationMode.AmOok;
     private int[]? _lastInspectedTimings = null;
+    // Raw I/Q of an inspected .cs8 capture (shown as recorded, not re-synthesized from timings)
+    private byte[]? _lastInspectedRawIq = null;
     private bool _showFullCaptureOverview = false;
     private bool _showBitAnnotations = true;
 
@@ -1023,6 +1025,7 @@
     private void OpenInspectWindow()
     {
         _lastInspectedTimings = null;
+        _lastInspectedRawIq = null;
         _inspectTitle = _selectedPresetId == "Custom" ? "Custom Signal" : _selectedPresetId;
         _inspectFreqMHz = _frequencyMHz;
         _inspectIsFsk = _isFsk;
@@ -1066,7 +1069,7 @@
 
     private void RefreshPreviewIfOpen()
     {
-        if (_isPreviewModalOpen && _lastInspectedTimings == null)
+        if (_isPreviewModalOpen && _lastInspectedTimings == null && _lastInspectedRawIq == null)
         {
             _inspectTitle = _selectedPresetId == "Custom" ? "Custom Signal" : _selectedPresetId;
             _inspectFreqMHz = _frequencyMHz;
@@ -1085,6 +1088,11 @@
         try
         {
             Radio.DsoSettings.DemodulationMode = _slicerDemodMode;
+            if (_lastInspectedRawIq != null)
+            {
+                _previewFrame = Radio.LoadAndProcessRawBuffer(_lastInspectedRawIq, _inspectTitle, Radio.DsoSettings.Clone());
+                return;
+            }
             var timings = _lastInspectedTimings ?? BuildActiveTimings();
             long totalUs = 0;
             foreach (var t in timings) totalUs += t;
@@ -1113,6 +1121,15 @@
     {
         try
         {
+            if (!string.IsNullOrEmpty(sig.FilePath) && File.Exists(sig.FilePath) &&
+                (sig.FilePath.EndsWith(".cs8", StringComparison.OrdinalIgnoreCase) ||
+                 sig.FilePath.EndsWith(".iq", StringComparison.OrdinalIgnoreCase)))
+            {
+                InspectRawCapture(sig);
+                return;
+            }
+
+            _lastInspectedRawIq = null;
             int[] timings;
             if (sig.TimingsUs != null && sig.TimingsUs.Length > 0)
             {
@@ -1169,10 +1186,39 @@
         }
     }
 
+    private void InspectRawCapture(DragTransferPayload sig)
+    {
+        var path = sig.FilePath!;
+        var meta = CaptureManager.TryLoadMetadata(path);
+        var (rawBytes, _) = CaptureManager.LoadRawIqCapture(path);
+        double rateMHz = meta?.SampleRateMHz ?? Radio.SampleRateMHz;
+        Radio.DsoSettings.SampleRateMHz = rateMHz;
+        CaptureFileLoader.ApplyFileTuning(Radio.DsoSettings, meta, rateMHz);
+
+        _lastInspectedTimings = null;
+        _lastInspectedRawIq = rawBytes;
+        _inspectTitle = !string.IsNullOrEmpty(sig.SourceFileName) ? sig.SourceFileName : sig.Title;
+        _inspectFreqMHz = sig.FrequencyMHz ?? _frequencyMHz;
+        _inspectIsFsk = sig.IsFsk;
+        _inspectFskDevKHz = sig.FskDeviationKHz > 0 ? sig.FskDeviationKHz : 30.0;
+        _inspectInvertFsk = sig.InvertFsk;
+        _slicerDemodMode = sig.IsFsk ? DemodulationMode.FmFsk : DemodulationMode.AmOok;
+        _showFullCaptureOverview = false;
+
+        SynthesizePreviewFrame();
+        _isPreviewModalOpen = true;
+        InvokeAsync(() =>
+        {
+            _envelopeSectionRef?.ResetZoom();
+            StateHasChanged();
+        });
+    }
+
     private async Task ClosePreviewModal()
     {
         _isPreviewModalOpen = false;
         _lastInspectedTimings = null;
+        _lastInspectedRawIq = null;
         _showFullCaptureOverview = false;
         if (_draggableJs != null)
         {
