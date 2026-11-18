@@ -160,8 +160,30 @@ else
                         }
                         else
                         {
-                            <span class="tc-mini-pill tc-pill-sig" title="@act.Label">
-                                <i class="bi bi-broadcast me-1"></i>@(act.ProtocolName ?? "Sig") (@(act.RepeatCount)x)
+                            var fileName = string.IsNullOrWhiteSpace(act.SourceFilePath) ? null : Path.GetFileName(act.SourceFilePath);
+                            var libSig = FindLibrarySignal(act);
+                            <span class="tc-mini-pill tc-pill-sig d-flex align-items-center" title="@(fileName ?? act.Label)">
+                                <i class="bi bi-broadcast me-1"></i>
+                                <span class="text-truncate" style="min-width:0;">@(fileName ?? act.ProtocolName ?? "Sig")</span>
+                                <span class="ms-1 flex-shrink-0">(@(act.RepeatCount)x)</span>
+                                @if (libSig?.GeneratorOptions != null)
+                                {
+                                    <button type="button" class="btn btn-link btn-sm p-0 text-warning ms-auto ps-1 flex-shrink-0"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => StudioService.EditSignal(libSig)"
+                                            title="Edit in Signal Generator">
+                                        <i class="bi bi-pencil"></i>
+                                    </button>
+                                }
+                                @if (libSig != null)
+                                {
+                                    <button type="button" class="btn btn-link btn-sm p-0 text-info @(libSig.GeneratorOptions == null ? "ms-auto" : "") ps-1 flex-shrink-0"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => StudioService.InspectSignal(libSig)"
+                                            title="Inspect signal logic & envelope waveform">
+                                        <i class="bi bi-search"></i>
+                                    </button>
+                                }
                             </span>
                         }
                     }
@@ -299,6 +321,16 @@ else
     [Parameter] public string? GroupId { get; set; }
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
     [Parameter] public bool ReadOnly { get; set; } = false;
+
+    private DragTransferPayload? FindLibrarySignal(RemoteActionBlock act)
+    {
+        if (string.IsNullOrWhiteSpace(act.SourceFilePath)) return null;
+        // Remotes usually store a bare file name while the library holds full paths, so match on the file name.
+        var name = Path.GetFileName(act.SourceFilePath.Trim().Replace('/', Path.DirectorySeparatorChar));
+        return StudioService.AvailableSignals.FirstOrDefault(s =>
+            !string.IsNullOrWhiteSpace(s.FilePath) &&
+            string.Equals(Path.GetFileName(s.FilePath), name, StringComparison.OrdinalIgnoreCase));
+    }
 
     private async Task HandleReadOnlyClick()
     {

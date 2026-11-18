@@ -117,10 +117,22 @@
     align-items: center;
 }
 
+.tc-actions-summary {
+    min-width: 0;
+}
+
 .tc-action-pill-stack {
     display: flex;
     flex-wrap: wrap;
     gap: 0.3rem;
+    min-width: 0;
+    width: 100%;
+}
+
+.tc-mini-pill.tc-pill-sig {
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
 }
 
 .tc-mini-pill {
