@@ -28,6 +28,7 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `RemoteProbeRadio.cs` | desktop | `IRadioDevice` + `IChannelizingRadio` that the pipeline drives like a local HackRF |
 | `ProbeOutbox.cs` | phone | full-rate recordings staged on the phone, the cap, and the resumable upload |
 | `ProbeOutboxReceiver.cs` | desktop | puts uploads back together, checks them, and files them in Captures |
+| `ProbeTransmitter.cs` | phone | one transmission: queues the desktop's samples, keys up once enough are buffered, reports progress |
 | `ProbeAddress.cs` | phone | the desktop's address as typed → its stream and pairing URLs |
 | `ProbeTrust.cs` | both | the key pin and certificate check (phone); the desktop's self-signed LAN certificate |
 | `RadioSignalUI/Services/ProbeLanHttps.cs` | desktop | the optional LAN HTTPS endpoint (`Probe:LanHttpsUrl`), keeping the profile's URLs |
@@ -255,6 +256,33 @@ samples is refused, with a message on the desktop.
 
 Partial uploads wait in `Captures/.incoming`, one per phone and recording.
 
+## Transmit
+
+Every page that transmits (Oscilloscope, Packet Analyzer, Telecommand Studio and Deck) goes through
+`RadioPipeline`, which hands its samples to the radio's TX stream. With a probe in use, that stream is
+`RemoteProbeRadio`'s, so the transmission goes out of the phone's HackRF with no change to the pages. The TX badge
+reads *Probe* instead of *HackRF*.
+
+1. **Start:** `StartTx` (op 16) stops RX on the phone and prepares its radio. Nothing is radiated yet.
+2. **Samples:** the desktop sends them as `TxData`, 256 KB of 8 MSPS I/Q at a time, deflated when that saves at
+   least 10%. OOK and FSK bursts are mostly silence and repeating tones, so they shrink 10–100×; the test burst
+   crosses the link at under a tenth of its size.
+3. **Keying up:** the phone queues the samples and starts its radio once 6 MB (~375 ms) are buffered, or on a
+   drain (`TxIdle`), or at the end, whichever is first. A link stall shorter than that never reaches the air.
+4. **Pacing:** every ~20 ms the phone reports how much it has radiated (`TxStatus`), with any underruns. The
+   desktop's queue depth is everything not yet radiated, here, in flight and on the phone, so the pipeline's
+   rules hold as on a local HackRF:
+   - *drain before retune:* a multi-frequency sequence retunes the phone only once the air is quiet
+   - *stop on release:* cancelling stops within the queue depth, 8 MB (~0.5 s) for a probe against 4 MB locally
+5. **Stop:** `StopTx` (op 17) lets the phone send what's queued, flush and turn the amplifier off; it's answered
+   then, with the last underruns.
+
+On a paired LAN link the samples are sealed like every other frame; compressing first keeps that cheap.
+
+If the link drops mid-transmission, the phone stops at once (its radio's ring, ≤0.5 s, still goes out) and the
+desktop's transmission fails rather than hang. A phone that can't transmit doesn't offer it, and the desktop uses
+loopback as before.
+
 ## Wire format
 
 One connection. Every message is `u32 bodyLength` (little-endian), `u8 type`, then the body. Strings are
@@ -277,14 +305,20 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 7 `RxEnded` | phone → desktop | reason (the phone's radio stopped, e.g. unplugged) |
 | 8 `RecordingEnded` | phone → desktop | reason (the outbox recording stopped on the phone's side, e.g. its cap) |
 | 9 `PackedBlock` | phone → desktop | i64 dropped, f32 ringFill, f64 centreMHz, f64 rateMHz, u32 inputSamples, u16 fftSize, u16 powerBlocks, [fftSize × u16 power], u16 channels, per channel: u16 id, u32 count, f32 scale, count × (i16, i16) |
+| 18 `TxData` | desktop → phone | u8 codec (0 raw, 1 deflate), u32 rawLength, samples (8-bit I/Q at the TX rate) |
+| 19 `TxIdle` | desktop → phone | u8 idleExpected, in order with the samples |
+| 20 `TxStatus` | phone → desktop | i64 bytesRadiated, u16 n, n × (i64 atByte, i64 bytes) underruns; ~every 20 ms |
+| 21 `TxEnded` | phone → desktop | reason (the transmission failed on the phone, e.g. unplugged) |
 
-`ServerHello` from newer phones adds `u8 supportsOutbox` and `u8 supportsPacking`, and a `Request` may end with
-`string text`. Older readers ignore them. A desktop that doesn't see `supportsPacking` doesn't offer the Listening
-Post on that probe.
+`ServerHello` from newer phones adds `u8 supportsOutbox`, `u8 supportsPacking` and `u8 supportsLinkTransmit`, and a
+`Request` may end with `string text`. Older readers ignore them. A desktop that doesn't see `supportsPacking`
+doesn't offer the Listening Post on that probe. The original `supportsTransmit` byte stays 0, so a desktop from
+before transmit over the link keeps using loopback rather than trying and failing.
 
 Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, channel; start RX; stop RX;
 start recording (text: name), stop recording (`c` = 1 discards), recording status; start packed RX (`a` = FFT
-size); set packed channels (text: `id:offsetHz:bandwidthHz:bins` joined by `;`).
+size); set packed channels (text: `id:offsetHz:bandwidthHz:bins` joined by `;`); start TX (`a` = rate,
+`b` = bytes to buffer before keying up, `c` = amp); stop TX (answered once the last sample has left the radio).
 Desktop setters wait for the response, so errors keep their meaning: `OutOfRange` becomes
 `ArgumentOutOfRangeException` (the pipeline ignores it), and anything else, including a lost link, becomes
 `IOException` (the pipeline disconnects the radio). Sample formats: `Cs16` (what the probe sends) and `Cs8`
@@ -292,9 +326,11 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
 
 ## Limits today
 
-- **Not over the link:** frequency sweep, transmit and hopper following. `SupportsSweep` and
-  `SupportsTransmit` are false, so TX falls back to loopback and the sweep reports it's unavailable. Network
-  arrival times don't give air time, so there's no transfer log for following a hopper.
+- **Not over the link:** frequency sweep and hopper following. `SupportsSweep` is false, so the sweep reports
+  it's unavailable. Network arrival times don't give air time, so there's no transfer log for following a hopper.
+- **Transmit needs a fast link for raw replay:** OOK and FSK deflate 10–100×, but replaying a raw capture is
+  noise-like and needs close to the full 128 Mbit/s (8 MSPS). That works on good Wi-Fi, not through Cloudflare or
+  cellular: the phone then runs dry and the gaps show as underruns in the TX summary.
 - **Wideband envelope:** with *Filter Envelope* off, the envelope is the channel's. A channel-only link can't
   carry the whole band.
 - **LAN key at rest:** the desktop keeps each phone's LAN key as is in `probe-devices.json` (the handshake needs

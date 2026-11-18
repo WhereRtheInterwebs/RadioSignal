@@ -45,6 +45,9 @@ namespace RadioSignal.Remote
         /// <summary>This session started the outbox recording in progress (and stops it if the link ends).</summary>
         private volatile bool _recording;
 
+        /// <summary>The transmission in progress (between StartTx and StopTx), if any.</summary>
+        private volatile ProbeTransmitter? _tx;
+
         public ProbeSession(IRadioDevice radio, ProbeConnection connection, Action<string> log, ProbeOutbox? outbox = null,
             Func<ProbeDeviceStatus?>? deviceStatus = null)
         {
@@ -110,8 +113,20 @@ namespace RadioSignal.Remote
                 while (!_closed)
                 {
                     var (type, body) = Connection.Receive();
-                    if (type == ProbeMessageType.Request)
-                        HandleRequest(body);
+                    switch (type)
+                    {
+                        case ProbeMessageType.Request:
+                            HandleRequest(body);
+                            break;
+                        case ProbeMessageType.TxData:
+                            // Samples for a transmission that already ended here are dropped (the desktop got TxEnded)
+                            _tx?.AcceptData(body);
+                            break;
+                        case ProbeMessageType.TxIdle:
+                            if (body.Length >= 1)
+                                _tx?.AcceptIdle(body[0] != 0);
+                            break;
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or EndOfStreamException or ObjectDisposedException or SocketException)
@@ -147,9 +162,10 @@ namespace RadioSignal.Remote
                 ProbeProtocol.WriteString(w, _radio.Name);
                 ProbeProtocol.WriteString(w, _radio.Description);
                 w.Write((byte)0); // sweep: not over the probe link yet
-                w.Write((byte)0); // transmit: not over the probe link yet
+                w.Write((byte)0); // the legacy transmit flag: desktops from before TX over the link would try and fail
                 w.Write((byte)(_outbox != null ? 1 : 0)); // full-rate recording into the outbox
                 w.Write((byte)1); // packed band (StartPackedRx)
+                w.Write((byte)(_radio.SupportsTransmit ? 1 : 0)); // transmit over the link (StartTx / TxData)
             });
             if (version != ProbeProtocol.Version)
             {
@@ -266,10 +282,52 @@ namespace RadioSignal.Remote
                 }
                 case ProbeOp.RecordingStatus:
                     return _recording && _outbox != null ? _outbox.Status : "";
+                case ProbeOp.StartTx:
+                    StartTx(a, (long)b, c != 0);
+                    break;
+                case ProbeOp.StopTx:
+                    return StopTx();
                 default:
                     throw new NotSupportedException($"Unknown probe request {op}.");
             }
             return "";
+        }
+
+        /// <summary>Prepares a transmission: RX stops (one stream at a time), and samples from the desktop queue until the start threshold.</summary>
+        private void StartTx(double sampleRateMHz, long startBytes, bool enableAmp)
+        {
+            if (!_radio.SupportsTransmit)
+                throw new NotSupportedException($"{_radio.Name} can't transmit.");
+            if (!(sampleRateMHz > 0))
+                throw new ArgumentOutOfRangeException(nameof(sampleRateMHz), "TX needs a positive sample rate.");
+            var previous = _tx;
+            _tx = null;
+            previous?.Abort();
+            if (_recording)
+                EndRecording("the desktop started a transmission");
+            StopRx();
+            _tx = new ProbeTransmitter(_radio, Connection, enableAmp, sampleRateMHz, startBytes, _log);
+            _log($"TX started at {sampleRateMHz:0.##} MSPS{(enableAmp ? ", RF amp on" : "")}");
+        }
+
+        /// <summary>Sends what is queued and returns the radio to idle; answers once the last sample has left it.</summary>
+        private string StopTx()
+        {
+            var tx = _tx;
+            if (tx == null)
+                return "0;";
+            try
+            {
+                // At most the desktop's window (~1 s) plus the radio's ring is still to go out
+                string status = tx.Finish(TimeSpan.FromSeconds(10));
+                _log("TX done");
+                return status;
+            }
+            finally
+            {
+                if (_tx == tx)
+                    _tx = null;
+            }
         }
 
         /// <summary>The outbox recording stops on the probe's side: keep what it has, and tell the desktop why.</summary>
@@ -546,6 +604,10 @@ namespace RadioSignal.Remote
                 return;
             _closed = true;
             _statusTimer?.Dispose();
+            // The desktop is gone mid-transmission: stop at once rather than radiate what it queued
+            var tx = _tx;
+            _tx = null;
+            tx?.Abort();
             StopRx();
             // The desktop is gone mid-recording: what was recorded is still worth uploading
             if (_recording && _outbox != null)

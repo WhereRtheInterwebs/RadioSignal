@@ -20,6 +20,9 @@ namespace RadioSignal.Transmit
         /// <summary>Bytes written but not yet radiated.</summary>
         long QueuedBytes { get; }
 
+        /// <summary>Most the scheduler keeps queued ahead of the air (see <see cref="Hardware.IRadioTxStream.QueueHighWaterBytes"/>). Valid after <see cref="Open"/>.</summary>
+        long QueueHighWaterBytes => 4L * 1024 * 1024;
+
         void Write(byte[] buffer, int offset, int count);
 
         /// <summary>Appends a silence cushion and waits for the ring to empty. Never cancellable.</summary>

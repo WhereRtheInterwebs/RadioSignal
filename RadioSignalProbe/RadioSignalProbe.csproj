@@ -5,8 +5,9 @@
     permission flow (HackRfDevice.OpenFromFileDescriptor), measures RX throughput with and without live
     channelizing, and benchmarks the DSP kernels on the phone's CPU.
 
-    It references the RadioSignal library, the same one the desktop uses. Not part of RadioSignal.sln, so desktop
-    builds don't need the Android workload.
+    It references the RadioSignal library, the same one the desktop uses. It is in RadioSignal.sln, so building the
+    solution needs the Android workload (Visual Studio's Android / .NET MAUI workload, or `dotnet workload install
+    android`).
 
     Native libraries: run native/android/build-android.ps1 first (it writes native/android/out/arm64-v8a).
   -->
@@ -42,6 +43,15 @@
 
   <PropertyGroup>
     <NativeLibDir>$(MSBuildThisFileDirectory)..\native\android\out\arm64-v8a\</NativeLibDir>
+  </PropertyGroup>
+
+  <!--
+    .NET for Android needs JDK 21: Android Studio's bundled JDK 25 is rejected (XA0030). When nothing else was chosen,
+    use the JDK 21 that Visual Studio installs, so Visual Studio and command-line builds both work without settings.
+    Pass -p:JavaSdkDirectory=... to use another.
+  -->
+  <PropertyGroup Condition="'$(JavaSdkDirectory)' == '' And Exists('$(ProgramFiles)\Android\openjdk\jdk-21.0.8\bin\java.exe')">
+    <JavaSdkDirectory>$(ProgramFiles)\Android\openjdk\jdk-21.0.8\</JavaSdkDirectory>
   </PropertyGroup>
 
   <ItemGroup>

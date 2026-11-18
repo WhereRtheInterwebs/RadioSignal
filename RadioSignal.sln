@@ -13,6 +13,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RadioSignalDesktop", "Radio
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RadioSignal.Cli", "RadioSignal.Cli\RadioSignal.Cli.csproj", "{D136E21A-1ED8-4903-B487-E3B44FEBF4D0}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RadioSignalProbe", "RadioSignalProbe\RadioSignalProbe.csproj", "{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -83,6 +85,20 @@ Global
 		{D136E21A-1ED8-4903-B487-E3B44FEBF4D0}.Release|x64.Build.0 = Release|x64
 		{D136E21A-1ED8-4903-B487-E3B44FEBF4D0}.Release|x86.ActiveCfg = Release|Any CPU
 		{D136E21A-1ED8-4903-B487-E3B44FEBF4D0}.Release|x86.Build.0 = Release|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Debug|Any CPU.Deploy.0 = Debug|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Debug|x64.Build.0 = Debug|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Debug|x86.Build.0 = Debug|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Release|Any CPU.Deploy.0 = Release|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Release|x64.ActiveCfg = Release|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Release|x64.Build.0 = Release|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Release|x86.ActiveCfg = Release|Any CPU
+		{FF00F2AB-C8F2-437A-9991-CEB17AD92B7D}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

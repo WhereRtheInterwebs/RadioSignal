@@ -28,6 +28,7 @@ namespace RadioSignal.Transmit
         public TxSinkStats Stats => _primary.Stats;
         public IReadOnlyList<string> OutputFiles => _tap.Files;
         public long QueuedBytes => _primary.QueuedBytes;
+        public long QueueHighWaterBytes => _primary.QueueHighWaterBytes;
 
         public void Open(TxSessionInfo info)
         {

@@ -170,6 +170,9 @@ namespace RadioSignal
         // Read it once into a local before using it; the radio itself serializes its calls (IRadioDevice contract).
         private volatile IRadioDevice? device;
 
+        /// <summary>The radio in use (tests).</summary>
+        internal IRadioDevice? CurrentDevice => device;
+
         /// <summary>
         /// How <see cref="TryConnectHardware"/> finds a radio: returns an opened radio, or null when none is
         /// available. Defaults to the first HackRF on local USB.
@@ -2396,7 +2399,9 @@ namespace RadioSignal
                 Console.WriteLine($"[TX {sink.Name}] Transmitting {(loopUntilCancelled ? "continuous loop" : "sequence")} ({validSteps.Count} steps) @ {targetFreq:F3} MHz | TX VGA Gain: {_TXVGAGainDb:F0} dB | RF Front-End Amp (+14dB): {(enableAmp ? "ENGAGED" : "BYPASSED (Safe)")}");
 
                 const int PrimeBytes = 3 * 1024 * 1024;    // 3 MB initial prime (~196 ms @ 8 MSPS)
-                const int HighWaterBytes = 4 * 1024 * 1024; // 4 MB maximum ring depth
+                // Maximum queue depth: 4 MB on a local HackRF, deeper on a radio across a network (a probe)
+                long HighWaterBytes = sink.QueueHighWaterBytes;
+                long LowWaterBytes = HighWaterBytes - 1024 * 1024;
                 const int ChunkSize = 256 * 1024;
 
                 // Cancellation stops feeding new signal but never aborts the stream: returns false so the
@@ -2525,8 +2530,8 @@ namespace RadioSignal
                     int currentStepIdx = 0;
                     while (!cancellationToken.IsCancellationRequested)
                     {
-                        // Keep ring buffer depth filled between 2.5 MB and 4.0 MB
-                        while (sink.QueuedBytes < 3 * 1024 * 1024 && !cancellationToken.IsCancellationRequested)
+                        // Keep the queue topped up to just under its high water mark (3 MB of 4 on a local HackRF)
+                        while (sink.QueuedBytes < LowWaterBytes && !cancellationToken.IsCancellationRequested)
                         {
                             var step = validSteps[currentStepIdx];
                             onStepStarting?.Invoke(currentStepIdx, step);

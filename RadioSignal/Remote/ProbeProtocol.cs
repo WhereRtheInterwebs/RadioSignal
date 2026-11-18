@@ -70,8 +70,9 @@ namespace RadioSignal.Remote
 
         /// <summary>
         /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
-        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking. Readers ignore what they
-        /// don't know.
+        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking, u8 supportsLinkTransmit.
+        /// Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from before transmit over
+        /// the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag (<see cref="ProbeOp.StartTx"/>).
         /// </summary>
         ServerHello = 2,
 
@@ -134,6 +135,38 @@ namespace RadioSignal.Remote
         /// Older desktops ignore it; older probes don't send it.
         /// </summary>
         DeviceStatus = 17,
+
+        /// <summary>
+        /// Client → server, during a transmission: u8 <see cref="ProbeTxCodec"/>, u32 rawLength, then the samples
+        /// (interleaved signed 8-bit I/Q at the TX rate), raw or deflated. Never answered: the probe's
+        /// <see cref="TxStatus"/> is the flow control.
+        /// </summary>
+        TxData = 18,
+
+        /// <summary>
+        /// Client → server, in order with <see cref="TxData"/>: u8 idleExpected. From this point in the sample stream
+        /// an empty TX queue is intended silence (a drain), not an underrun. Also keys up a transmission still
+        /// waiting for its start threshold, since nothing more comes before the drain.
+        /// </summary>
+        TxIdle = 19,
+
+        /// <summary>
+        /// Server → client, ~every 20 ms while transmitting: i64 bytesRadiated (handed to the radio's USB transfers),
+        /// u16 count, then count × (i64 atByte, i64 bytes): underruns since the previous status.
+        /// </summary>
+        TxStatus = 20,
+
+        /// <summary>Server → client: the transmission failed on the probe (radio error, unplugged): string reason.</summary>
+        TxEnded = 21,
+    }
+
+    /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>
+    internal enum ProbeTxCodec : byte
+    {
+        Raw = 0,
+
+        /// <summary>Raw deflate (RFC 1951). OOK and FSK bursts are mostly silence and repeating tones, so they shrink 10–100×.</summary>
+        Deflate = 1,
     }
 
     /// <summary>The phone's own state, as the probe reports it (<see cref="ProbeMessageType.DeviceStatus"/>).</summary>
@@ -174,6 +207,17 @@ namespace RadioSignal.Remote
         /// Applies from the next block.
         /// </summary>
         SetPackedChannels = 15,
+        /// <summary>
+        /// Prepare a transmission: a = sample rate MHz, b = bytes to buffer before keying up, c = enableAmp (0/1).
+        /// Stops RX. Samples follow as <see cref="ProbeMessageType.TxData"/>; the radio starts once b bytes have
+        /// arrived, on a <see cref="ProbeMessageType.TxIdle"/>, or on <see cref="StopTx"/>, whichever comes first.
+        /// </summary>
+        StartTx = 16,
+        /// <summary>
+        /// Send everything queued, flush, and return the radio to idle (amplifier off). Answered once the last sample
+        /// has left the radio. Response message: the final status, "bytesRadiated;at:len,at:len,…" (underruns).
+        /// </summary>
+        StopTx = 17,
     }
 
     internal enum ProbeStatus : byte
