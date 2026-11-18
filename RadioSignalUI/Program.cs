@@ -29,6 +29,8 @@ if (probeLan.OtherHttpsPort is int browserHttpsPort)
     builder.Services.AddHttpsRedirection(o => o.HttpsPort = browserHttpsPort);
 builder.Services.AddScoped<ToastService>();
 builder.Services.AddScoped<CaptureFileLoader>();
+// Fires saved remotes' buttons from HTTP webhooks, independent of any open studio
+builder.Services.AddSingleton<TelecommandWebhookService>();
 builder.Services.AddScoped<TelecommandStudioService>();
 builder.Services.AddScoped<PacketAnalyzerService>();
 builder.Services.AddScoped<ProtocolStudioState>();
@@ -63,6 +65,8 @@ app.UseWebSockets();
 app.MapProbeEndpoint();
 // Listening Post pages play their stations from here
 app.MapListeningPostAudio();
+// Telecommand Studio buttons with "Enable Webhook" on
+app.MapTelecommandWebhooks();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
