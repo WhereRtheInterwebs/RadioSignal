@@ -259,10 +259,10 @@ public partial class MainActivity : Activity
 
         var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         row.SetGravity(GravityFlags.CenterVertical);
-        // The scope's glyph: a pulse trace in a tinted square
-        var glyph = new TextView(this) { Text = "∿", TextSize = 20f, Gravity = GravityFlags.Center };
-        glyph.SetTextColor(Accent);
-        glyph.Background = Rounded(this, WithAlpha(Accent, 0.14f), 6, WithAlpha(Accent, 0.35f));
+        // The same logo as the desktop launcher's top bar
+        var glyph = new ImageView(this);
+        glyph.SetImageResource(Resource.Drawable.brand_logo);
+        glyph.SetScaleType(ImageView.ScaleType.FitCenter);
         int g = Dp(this, 32);
         row.AddView(glyph, new LinearLayout.LayoutParams(g, g) { RightMargin = Dp(this, 10) });
         var title = Label(this, "Radio Signal Probe", 17f, Color.ParseColor("#f8fafc"), bold: true);

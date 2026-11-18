@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Same artwork as RadioSignalUI/wwwroot/icons/radiosignal.svg (the logo in the desktop launcher's top bar) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="32dp" android:height="32dp" android:viewportWidth="512" android:viewportHeight="512">
+    <path android:pathData="M120,8H392A112,112 0 0,1 504,120V392A112,112 0 0,1 392,504H120A112,112 0 0,1 8,392V120A112,112 0 0,1 120,8z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:startY="8" android:endX="0" android:endY="504" android:type="linear">
+                <item android:offset="0" android:color="#13243a" />
+                <item android:offset="1" android:color="#0b1017" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:strokeColor="#5938bdf8" android:strokeWidth="8"
+        android:pathData="M120,8H392A112,112 0 0,1 504,120V392A112,112 0 0,1 392,504H120A112,112 0 0,1 8,392V120A112,112 0 0,1 120,8z" />
+    <path android:fillColor="#38bdf8" android:pathData="M228,200a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+    <path android:strokeColor="#38bdf8" android:strokeWidth="28" android:strokeLineCap="round"
+        android:pathData="M312.6,143.4A80,80 0 0,1 312.6,256.6M199.4,143.4A80,80 0 0,0 199.4,256.6" />
+    <path android:strokeColor="#38bdf8" android:strokeAlpha="0.55" android:strokeWidth="28" android:strokeLineCap="round"
+        android:pathData="M355,101A140,140 0 0,1 355,299M157,101A140,140 0 0,0 157,299" />
+    <path android:strokeColor="#7dd3fc" android:strokeWidth="24" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M96,380H144Q160,356 176,380Q192,432 208,380Q224,300 240,380Q256,472 272,380Q288,300 304,380Q320,432 336,380Q352,356 368,380H416" />
+</vector>
