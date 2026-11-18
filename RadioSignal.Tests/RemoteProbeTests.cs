@@ -196,8 +196,10 @@ public class RemoteProbeTests
         Assert.Equal("Tone HackRF (probe)", remote.Name);
         Assert.Contains("Tone HackRF (test)", remote.Description);
         Assert.Contains("127.0.0.1", remote.Description);
-        // Sweep isn't offered over the link yet, whatever the radio itself can do; transmit is (ProbeTransmitTests)
+        // The raw firmware sweep can't cross the link; the probe sweeps and assembles on the phone instead.
+        // Transmit is offered over the link (ProbeTransmitTests)
         Assert.False(remote.SupportsSweep);
+        Assert.True(remote.SupportsProbeSweep);
         Assert.True(remote.SupportsTransmit);
     }
 

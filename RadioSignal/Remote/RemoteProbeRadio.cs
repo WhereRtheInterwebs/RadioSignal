@@ -22,7 +22,9 @@ namespace RadioSignal.Remote
     /// receives only the channel the probe filters on the phone, plus the probe's wideband spectrum, so the network
     /// carries the channel rate rather than the full sample rate. It transmits on the probe's radio
     /// (<see cref="StartTx"/>, when the probe app supports it: <see cref="SupportsTransmit"/>), with the samples
-    /// deflated and buffered on the phone. Sweep is not available over the probe link yet (<see cref="SupportsSweep"/>).
+    /// deflated and buffered on the phone. The frequency sweep runs and is assembled on the phone
+    /// (<see cref="StartProbeSweep"/>, when <see cref="SupportsProbeSweep"/>); the raw firmware sweep
+    /// (<see cref="SupportsSweep"/>) can't cross the link.
     /// <para>
     /// Setters wait for the probe's answer (a few ms on a LAN) so failures surface as they do for a local radio:
     /// a value the radio refuses throws <see cref="ArgumentOutOfRangeException"/>, anything else, including a lost
@@ -40,6 +42,7 @@ namespace RadioSignal.Remote
         private RemoteRxStream? _rx;
         private RemotePackedStream? _packed;
         private volatile RemoteTxStream? _tx;
+        private ProbeSweepStream? _sweep;
         private uint _nextId;
         private double _sampleRateMHz = 10.0;
         private (double OffsetHz, double BandwidthHz, int Decimation)? _channelSent;
@@ -184,7 +187,14 @@ namespace RadioSignal.Remote
                 bool packing = span.Length > 3 && span[3] != 0; // nor a packing flag
                 // The legacy transmit flag (span[1]) is always 0; probes that transmit over the link say so here
                 bool transmit = span.Length > 4 && span[4] != 0;
-                return new RemoteProbeRadio(connection, name, description, sweep, transmit) { SupportsOutbox = outbox, SupportsPacking = packing };
+                // Likewise the legacy sweep flag (span[0]); probes that sweep and assemble on the phone say so here
+                bool probeSweep = span.Length > 5 && span[5] != 0;
+                return new RemoteProbeRadio(connection, name, description, sweep, transmit)
+                {
+                    SupportsOutbox = outbox,
+                    SupportsPacking = packing,
+                    SupportsProbeSweep = probeSweep,
+                };
             }
             catch (Exception ex)
             {
@@ -236,7 +246,11 @@ namespace RadioSignal.Remote
 
         public bool AMPEnable { set => Call(ProbeOp.SetAmp, c: value ? 1 : 0); }
 
-        public bool IsStreaming => _rx is { Ended: false } || _packed is { Ended: false } || _tx != null;
+        public bool IsStreaming => StreamBusy;
+
+        /// <summary>Some stream holds the probe's radio (RX, packed RX, a sweep or a transmission): one at a time.</summary>
+        private bool StreamBusy =>
+            _rx is { Ended: false } || _packed is { Ended: false } || _sweep is { Ended: false } || _tx != null;
 
         public void SetChannel(double offsetHz, double bandwidthHz, int decimation)
         {
@@ -252,7 +266,7 @@ namespace RadioSignal.Remote
             RemoteRxStream rx;
             lock (_rxGate)
             {
-                if (_rx is { Ended: false } || _packed is { Ended: false } || _tx != null)
+                if (StreamBusy)
                     throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
                 rx = new RemoteRxStream(this);
                 _rx = rx;
@@ -283,7 +297,7 @@ namespace RadioSignal.Remote
             RemotePackedStream stream;
             lock (_rxGate)
             {
-                if (_rx is { Ended: false } || _packed is { Ended: false } || _tx != null)
+                if (StreamBusy)
                     throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
                 stream = new RemotePackedStream(this);
                 _packed = stream;
@@ -319,8 +333,168 @@ namespace RadioSignal.Remote
             }
         }
 
+        /// <summary>
+        /// The raw firmware sweep (~105 Mbit/s of blocks) can't cross the link: a probe sweeps with
+        /// <see cref="StartProbeSweep"/>, assembling the passes on the phone.
+        /// </summary>
         public IRadioRxStream StartSweepRx(HackRfSweepConfig config, bool enableAmp) =>
-            throw new NotSupportedException("Frequency sweep is not available over a probe link yet.");
+            throw new NotSupportedException("A probe can't send the raw sweep: it assembles the sweep on the phone (StartProbeSweep).");
+
+        /// <summary>The probe runs the frequency sweep and assembles it on the phone (<see cref="StartProbeSweep"/>).</summary>
+        public bool SupportsProbeSweep { get; private init; }
+
+        /// <summary>
+        /// Starts the frequency sweep on the probe. The phone does the per-block FFTs and pass assembly and sends
+        /// ~10 updates a second (display trace, peak candidates, each pass's burst events); the caller runs the hop
+        /// analysis on the events. Stops nothing on this side: the caller must have stopped RX first. Disposing the
+        /// stream stops the sweep. Returns the range and FFT size as the probe normalized them.
+        /// </summary>
+        internal ProbeSweepStream StartProbeSweep(double startMHz, double stopMHz, int fftSize, bool enableAmp)
+        {
+            if (!SupportsProbeSweep)
+                throw new NotSupportedException("This probe can't sweep: update the probe app.");
+            ProbeSweepStream sweep;
+            lock (_rxGate)
+            {
+                if (StreamBusy)
+                    throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
+                sweep = new ProbeSweepStream(this);
+                _sweep = sweep;
+            }
+            try
+            {
+                int c = (fftSize & 0xFFFF) | (enableAmp ? ProbeOpFlags.SweepAmpFlag : 0);
+                string normalized = Call(ProbeOp.StartSweep, startMHz, stopMHz, c);
+                var parts = normalized.Split(';');
+                if (parts.Length >= 3 && int.TryParse(parts[0], out int s) && int.TryParse(parts[1], out int e) && int.TryParse(parts[2], out int f))
+                    sweep.Range = (s, e, f);
+            }
+            catch
+            {
+                lock (_rxGate)
+                {
+                    if (_sweep == sweep)
+                        _sweep = null;
+                }
+                throw;
+            }
+            return sweep;
+        }
+
+        /// <summary>Clears the probe sweep's max-hold (peaks, duty cycles); the hop analysis is the caller's to reset.</summary>
+        internal void ResetProbeSweepMaxHold() => Call(ProbeOp.ResetSweepMaxHold);
+
+        private void StopSweep(ProbeSweepStream sweep)
+        {
+            lock (_rxGate)
+            {
+                if (_sweep != sweep)
+                    return;
+                _sweep = null;
+            }
+            if (_failure == null && !_disposed)
+            {
+                try { Call(ProbeOp.StopRx); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// The updates of a sweep running on the probe. The desktop takes them as it renders; if it falls behind, the
+        /// pending update absorbs the next one (<see cref="ProbeSweepUpdate.MergeNewer"/>), so no pass's events are
+        /// lost and the queue never grows.
+        /// </summary>
+        internal sealed class ProbeSweepStream : IDisposable
+        {
+            private readonly RemoteProbeRadio _owner;
+            private readonly object _gate = new();
+            private ProbeSweepUpdate? _pending;
+            private Exception? _endReason;
+            private bool _disposed;
+
+            public ProbeSweepStream(RemoteProbeRadio owner) => _owner = owner;
+
+            /// <summary>The range and FFT size the probe is sweeping, once it answered.</summary>
+            public (int StartMHz, int StopMHz, int FftSize)? Range { get; set; }
+
+            /// <summary>The sweep stopped: disposed, ended on the probe, or the link was lost.</summary>
+            public bool Ended
+            {
+                get
+                {
+                    lock (_gate)
+                        return _endReason != null || _disposed;
+                }
+            }
+
+            public void Accept(byte[] body)
+            {
+                ProbeSweepUpdate update;
+                try
+                {
+                    update = ProbeSweepUpdate.Read(body);
+                }
+                catch (InvalidDataException)
+                {
+                    return; // a malformed update: skip it rather than end the sweep
+                }
+                lock (_gate)
+                {
+                    if (_endReason != null || _disposed)
+                        return;
+                    _pending = _pending == null ? update : _pending.MergeNewer(update);
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public void End(Exception reason)
+            {
+                lock (_gate)
+                {
+                    _endReason ??= reason;
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            /// <summary>
+            /// Waits for the next update. Returns null when <paramref name="cancellationToken"/> fires; throws
+            /// <see cref="IOException"/> once the sweep ended on the probe or the link was lost.
+            /// </summary>
+            public ProbeSweepUpdate? Take(CancellationToken cancellationToken)
+            {
+                lock (_gate)
+                {
+                    while (true)
+                    {
+                        if (_pending != null)
+                        {
+                            var update = _pending;
+                            _pending = null;
+                            return update;
+                        }
+                        if (_disposed)
+                            throw new ObjectDisposedException(nameof(ProbeSweepStream));
+                        if (_endReason != null)
+                            throw new IOException(_endReason.Message, _endReason);
+                        if (cancellationToken.IsCancellationRequested)
+                            return null;
+                        Monitor.Wait(_gate, 100);
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                        return;
+                    _disposed = true;
+                    _pending = null;
+                    Monitor.PulseAll(_gate);
+                }
+                _owner.StopSweep(this);
+            }
+        }
 
         public IRadioTxStream StartTx(bool enableAmp, double sampleRateMHz)
         {
@@ -329,7 +503,7 @@ namespace RadioSignal.Remote
             RemoteTxStream tx;
             lock (_rxGate)
             {
-                if (_rx is { Ended: false } || _packed is { Ended: false } || _tx != null)
+                if (StreamBusy)
                     throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
                 tx = new RemoteTxStream(this, sampleRateMHz);
                 _tx = tx;
@@ -550,6 +724,7 @@ namespace RadioSignal.Remote
                             string reason = ProbeProtocol.ReadString(ref span);
                             _rx?.End(new IOException($"The probe's radio stopped: {reason}"));
                             _packed?.End(new IOException($"The probe's radio stopped: {reason}"));
+                            _sweep?.End(new IOException($"The probe's sweep stopped: {reason}"));
                             break;
                         }
                         case ProbeMessageType.TxStatus:
@@ -562,6 +737,9 @@ namespace RadioSignal.Remote
                             _tx?.Fail(new IOException($"The probe's radio stopped transmitting: {reason}"));
                             break;
                         }
+                        case ProbeMessageType.SweepUpdate:
+                            _sweep?.Accept(body);
+                            break;
                         case ProbeMessageType.RecordingEnded:
                         {
                             var span = (ReadOnlySpan<byte>)body;
@@ -583,6 +761,7 @@ namespace RadioSignal.Remote
                 _rx?.End(lost);
                 _packed?.End(lost);
                 _tx?.Fail(lost);
+                _sweep?.End(lost);
             }
             finally
             {
@@ -596,12 +775,14 @@ namespace RadioSignal.Remote
                 return;
             RemoteRxStream? rx;
             RemotePackedStream? packed;
+            ProbeSweepStream? sweep;
             lock (_rxGate)
             {
                 rx = _rx;
                 packed = _packed;
+                sweep = _sweep;
             }
-            if ((rx != null || packed != null) && _failure == null)
+            if ((rx != null || packed != null || sweep != null) && _failure == null)
             {
                 try { Call(ProbeOp.StopRx); } catch { }
             }
@@ -609,6 +790,7 @@ namespace RadioSignal.Remote
             rx?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             packed?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             _tx?.Fail(new ObjectDisposedException(nameof(RemoteProbeRadio)));
+            sweep?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             _connection.Dispose();
             foreach (var tcs in _pending.Values)
                 tcs.TrySetException(new ObjectDisposedException(nameof(RemoteProbeRadio)));

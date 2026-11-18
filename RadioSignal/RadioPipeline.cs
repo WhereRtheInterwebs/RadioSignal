@@ -1538,9 +1538,22 @@ namespace RadioSignal
 
         /// <summary>
         /// Learn frequency hoppers during sweeps (shown on the waterfall). Off by default since it costs CPU;
-        /// takes effect on the running sweep's next display update.
+        /// takes effect on the running sweep's next display update. Always false while a remote probe is the radio
+        /// (<see cref="HopperFeaturesAvailable"/>); the choice is kept and comes back with a local radio.
         /// </summary>
-        public bool SweepHopDetection { get; set; }
+        public bool SweepHopDetection
+        {
+            get => _sweepHopDetection && HopperFeaturesAvailable;
+            set => _sweepHopDetection = value;
+        }
+        private volatile bool _sweepHopDetection;
+
+        /// <summary>
+        /// Hopper detection, tracking and follow are local-radio features. Following needs the raw band, sample-exact
+        /// air times and retunes timed to ~1 ms, none of which a probe link gives the desktop, so with a probe they are
+        /// off and the UI hides them.
+        /// </summary>
+        public bool HopperFeaturesAvailable => !IsProbeConnected;
 
         /// <summary>
         /// Follows the hoppers the sweep learned after it stops: while tuned, live frames re-sync its clock
@@ -1569,7 +1582,7 @@ namespace RadioSignal
         /// </summary>
         public bool HopFollowEnabled
         {
-            get => _hopFollowEnabled;
+            get => _hopFollowEnabled && HopperFeaturesAvailable;
             set => _hopFollowEnabled = value;
         }
 
@@ -1585,7 +1598,7 @@ namespace RadioSignal
         /// <summary>Should this buffer be followed? Updates the window plan and the reason when not.</summary>
         private bool HopFollowReady(double sampleRateMHz)
         {
-            if (!_hopFollowEnabled)
+            if (!HopFollowEnabled)
             {
                 _hopFollowProblem = "";
                 return false;
@@ -1692,19 +1705,132 @@ namespace RadioSignal
         private static extern uint TimeEndPeriod(uint milliseconds);
         #endregion
 
-        private void HandleSweepRequests(SweepSpectrumAssembler assembler)
+        private void HandleSweepRequests(SweepSpectrumAssembler assembler) =>
+            HandleSweepRequests(assembler.Hops!, assembler.ResetMaxHold);
+
+        /// <summary>Applies the UI's sweep requests (hopper detection on/off, max-hold reset, hop event export) to a running sweep.</summary>
+        private void HandleSweepRequests(SweepHopAnalysis hops, Action resetMaxHold)
         {
-            assembler.HopDetectionEnabled = SweepHopDetection;
+            hops.DetectionEnabled = SweepHopDetection;
             if (_sweepResetRequested)
             {
                 _sweepResetRequested = false;
-                assembler.ResetMaxHold();
+                resetMaxHold();
             }
             var exportPath = Interlocked.Exchange(ref _sweepHopExportPath, null);
             if (exportPath != null)
             {
-                try { assembler.ExportHopEventsCsv(exportPath); }
+                try { hops.ExportEventsCsv(exportPath); }
                 catch (Exception ex) { Console.WriteLine($"[RadioPipeline] Hop event export failed: {ex.Message}"); }
+            }
+        }
+
+        /// <summary>
+        /// The sweep on a remote probe: the phone runs the firmware sweep and assembles the passes (the raw blocks would
+        /// be ~105 Mbit/s); this side builds the burst waterfall from the events each update carries and lists the
+        /// probe's peak candidates. Hopper detection stays off (<see cref="HopperFeaturesAvailable"/>).
+        /// </summary>
+        private async IAsyncEnumerable<SweepFrame> StreamProbeSweepAsync(
+            Remote.RemoteProbeRadio probe,
+            double startMHz,
+            double stopMHz,
+            int fftSize,
+            bool enableAmp,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await WaitFinishStreaming();
+            var stream = StartProbeSweep(probe, startMHz, stopMHz, fftSize, enableAmp);
+            if (stream == null)
+                yield break;
+
+            var (start, stop) = SweepSpectrumAssembler.NormalizeRange(startMHz, stopMHz);
+            int fft = SweepSpectrumAssembler.NormalizeFftSize(fftSize);
+            if (stream.Range is { } range)
+                (start, stop, fft) = range;
+            var hops = new SweepHopAnalysis(SweepSpectrumAssembler.SweepSampleRateMHz * 1000.0 / fft) { Background = true };
+            void ResetMaxHold()
+            {
+                hops.Reset();
+                // The probe owns the max-hold trace and duty cycles; don't hold up the frames for its answer
+                _ = Task.Run(() =>
+                {
+                    try { probe.ResetProbeSweepMaxHold(); }
+                    catch (Exception ex) { Console.WriteLine($"[RadioPipeline] Probe max-hold reset failed: {ex.Message}"); }
+                });
+            }
+
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    Remote.ProbeSweepUpdate? update;
+                    try
+                    {
+                        update = await Task.Run(() => stream.Take(cancellationToken)).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                    {
+                        // The probe's radio failed or the link was lost: as with a local sweep, the radio is gone
+                        Console.WriteLine($"[RadioPipeline] Probe sweep failure: {ex.Message}");
+                        DisconnectHardware(ex.Message);
+                        yield break;
+                    }
+                    if (update == null)
+                        yield break;
+
+                    foreach (var (pass, time, events) in update.Passes)
+                        hops.AddPass(pass, time, events);
+                    // After the passes: a reset clears them too (the probe assembled them before it heard of the reset)
+                    HandleSweepRequests(hops, ResetMaxHold);
+                    var hopping = hops.Refresh(DateTime.UtcNow);
+                    var frame = new SweepFrame
+                    {
+                        Spectrum = update.Spectrum,
+                        Peaks = SweepHopAnalysis.SelectPeaks(update.Candidates, hopping, update.NoiseFloorDb),
+                        PeakCandidates = update.Candidates,
+                        Hopping = hopping,
+                        StartMHz = update.StartMHz,
+                        StopMHz = update.StopMHz,
+                        BinWidthKHz = update.BinWidthKHz,
+                        PassCount = update.PassCount,
+                        PassesPerSecond = update.PassesPerSecond,
+                        NoiseFloorDb = update.NoiseFloorDb,
+                        SourceLabel = $"Probe Sweep ({probe.Name})"
+                    };
+                    if (SweepHopDetection)
+                        HopTracker.LearnFromSweep(frame.Hopping);
+                    yield return frame;
+                }
+            }
+            finally
+            {
+                // Stops the sweep on the probe (a request round trip): off the caller's thread
+                await Task.Run(stream.Dispose).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Starts the sweep on the probe; null (logged) when it can't. A failing link disconnects the probe.</summary>
+        private Remote.RemoteProbeRadio.ProbeSweepStream? StartProbeSweep(Remote.RemoteProbeRadio probe, double startMHz, double stopMHz, int fftSize, bool enableAmp)
+        {
+            try
+            {
+                probe.LNAGainDb = _LNAGainDb;
+                probe.VGAGainDb = _VGAGainDb;
+                // The probe sets the amplifier to exactly enableAmp as the sweep starts
+                var stream = probe.StartProbeSweep(startMHz, stopMHz, fftSize, enableAmp);
+                _AMPEnable = enableAmp;
+                return stream;
+            }
+            catch (Exception ex) when (ex is NotSupportedException or ArgumentOutOfRangeException or InvalidOperationException)
+            {
+                Console.WriteLine($"[RadioPipeline] The probe can't sweep: {ex.Message}");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[RadioPipeline] Probe sweep setup failed: {ex.Message}");
+                DisconnectHardware($"Sweep setup failed: {ex.Message}");
+                return null;
             }
         }
 
@@ -1732,9 +1858,15 @@ namespace RadioSignal
                 lockTaken = true;
 
                 var hw = device;
+                if (hw is Remote.RemoteProbeRadio { SupportsProbeSweep: true } probe)
+                {
+                    await foreach (var frame in StreamProbeSweepAsync(probe, startMHz, stopMHz, fftSize, enableAmp, cancellationToken))
+                        yield return frame;
+                    yield break;
+                }
                 if (hw is { SupportsSweep: false })
                 {
-                    // A connected radio without a sweep mode (e.g. a remote probe): say so rather than simulate
+                    // A connected radio without a sweep mode (e.g. a probe app from before probe sweep): say so rather than simulate
                     Console.WriteLine($"[RadioPipeline] {hw.Name} has no frequency sweep mode.");
                     yield break;
                 }

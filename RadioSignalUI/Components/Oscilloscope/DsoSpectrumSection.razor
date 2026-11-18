@@ -140,13 +140,17 @@
                 <span class="dso-header-badge @(_showWaterfall ? "active-emerald" : "")">@(_showWaterfall ? "ON" : "OFF")</span>
                 <span class="@(_showWaterfall ? "text-emerald-active" : "")">Waterfall</span>
             </span>
-            <span class="dso-header-toggle dso-switch" @onclick="ToggleHopDetection"
-                  title="@(radio.SweepHopDetection
-                      ? "Hopper detection is on: learning channel grid, timing and hop order (see the Hoppers tab; the waterfall colours bursts by hopper). Click to turn off and save CPU."
-                      : "Learn frequency hoppers from the sweep: channel grid, timing, hop order, next-hop prediction and quiet windows. Uses extra CPU while on.")">
-                <span class="dso-header-badge @(radio.SweepHopDetection ? "active-emerald" : "")">@(radio.SweepHopDetection ? "ON" : "OFF")</span>
-                <span class="@(radio.SweepHopDetection ? "text-emerald-active" : "")">Hopper detection</span>
-            </span>
+            @* Hopper features are local-radio only: a probe link can't carry what tracking and follow need *@
+            @if (radio.HopperFeaturesAvailable)
+            {
+                <span class="dso-header-toggle dso-switch" @onclick="ToggleHopDetection"
+                      title="@(radio.SweepHopDetection
+                          ? "Hopper detection is on: learning channel grid, timing and hop order (see the Hoppers tab; the waterfall colours bursts by hopper). Click to turn off and save CPU."
+                          : "Learn frequency hoppers from the sweep: channel grid, timing, hop order, next-hop prediction and quiet windows. Uses extra CPU while on.")">
+                    <span class="dso-header-badge @(radio.SweepHopDetection ? "active-emerald" : "")">@(radio.SweepHopDetection ? "ON" : "OFF")</span>
+                    <span class="@(radio.SweepHopDetection ? "text-emerald-active" : "")">Hopper detection</span>
+                </span>
+            }
             @if (radio.SweepHopDetection)
             {
                 @DimSwitch

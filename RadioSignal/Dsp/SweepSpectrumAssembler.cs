@@ -63,6 +63,12 @@ namespace RadioSignal.Dsp
 
         /// <summary>Frequency-hopping analysis of the recent passes (detected hoppers, hop map, unexplained signals).</summary>
         public HopAnalysis Hopping { get; init; } = HopAnalysis.Empty;
+
+        /// <summary>
+        /// The max-hold peaks before hopper tagging (strongest first, at most <see cref="SweepHopAnalysis.CandidateLimit"/>):
+        /// what a remote probe sends so the desktop can tag them with its own hop analysis.
+        /// </summary>
+        public IReadOnlyList<SweepPeakCandidate> PeakCandidates { get; init; } = Array.Empty<SweepPeakCandidate>();
     }
 
     /// <summary>
@@ -92,18 +98,14 @@ namespace RadioSignal.Dsp
 
         private const double PeakThresholdDb = 10.0;
         private const double PeakSeparationKHz = 150.0;
-        private const int MaxPeaks = 40;
-        // Hopper channels are listed in addition to MaxPeaks so a 50-channel hopper cannot crowd out everything else
-        private const int MaxHopperPeaks = 128;
 
         // Per-pass burst ("hop event") extraction for the hop analyzer. 15 dB keeps single-bin noise spikes out:
         // an unaveraged FFT bin exceeds its median by 15 dB with probability ~1e-10.
         private const double EventThresholdDb = 15.0;
         // Bins below threshold tolerated inside one event: at least 2 bins, and enough to bridge a ~60 kHz dip between FSK tones
         private const double EventMergeGapKHz = 60.0;
-        private const int MaxEventsPerPass = 48;
-        private const double HopAnalysisIntervalMs = 500.0;
-        private const double WaterfallIntervalMs = 150.0;
+        /// <summary>Most burst events one pass reports (the strongest are kept).</summary>
+        public const int MaxEventsPerPass = 48;
 
         /// <summary>Typical time per firmware block (retune + 8192 samples), used to spread a USB read's blocks over time.</summary>
         public const double NominalBlockMs = 1.23;
@@ -146,9 +148,6 @@ namespace RadioSignal.Dsp
 
         // Capture time of the block that produced each bin's value in the current pass
         private readonly long[] _binTicks;
-        private readonly HopAnalyzer _hopAnalyzer;
-        private HopAnalysis _hopAnalysis = HopAnalysis.Empty;
-        private DateTime _lastHopAnalysisWallUtc;
 
         // One USB read holds many blocks captured over the preceding ~20 ms; spread their timestamps across that span
         private DateTime _lastBufferUtc;
@@ -156,7 +155,11 @@ namespace RadioSignal.Dsp
         private double _blockStepMs;
         private DateTime _bufferEndUtc;
 
-        public SweepSpectrumAssembler(double startMHz, double stopMHz, int fftSize)
+        /// <param name="analyzeHops">
+        /// Run the hop analysis here (a local sweep). A remote probe passes false: it only assembles passes and reports
+        /// their burst events (<see cref="PassCompleted"/>), and the desktop analyzes them.
+        /// </param>
+        public SweepSpectrumAssembler(double startMHz, double stopMHz, int fftSize, bool analyzeHops = true)
         {
             (StartMHz, StopMHz) = NormalizeRange(startMHz, stopMHz);
             FftSize = NormalizeFftSize(fftSize);
@@ -186,7 +189,7 @@ namespace RadioSignal.Dsp
             _lastSeenUtc = new DateTime[BinCount];
             _presentWeight = new float[BinCount];
             _binTicks = new long[BinCount];
-            _hopAnalyzer = new HopAnalyzer(BinWidthHz / 1000.0);
+            Hops = analyzeHops ? new SweepHopAnalysis(BinWidthHz / 1000.0) : null;
             Array.Fill(_currentPass, double.NegativeInfinity);
             Array.Fill(_lastPass, double.NegativeInfinity);
             Array.Fill(_heldSinceTake, double.NegativeInfinity);
@@ -389,7 +392,11 @@ namespace RadioSignal.Dsp
             // Floor and burst events come from this pass's own bins only (before back-filling missed bins)
             NoiseFloorDb = EstimateNoiseFloor(_currentPass);
             if (double.IsFinite(NoiseFloorDb))
-                _hopAnalyzer.AddPass(PassCount, nowUtc, ExtractEvents(NoiseFloorDb + EventThresholdDb));
+            {
+                var events = ExtractEvents(NoiseFloorDb + EventThresholdDb);
+                Hops?.AddPass(PassCount, nowUtc, events);
+                PassCompleted?.Invoke(PassCount, nowUtc, events);
+            }
 
             // Fill any bins this pass missed (dropped USB blocks) from the previous pass
             for (int i = 0; i < BinCount; i++)
@@ -512,20 +519,28 @@ namespace RadioSignal.Dsp
             Array.Clear(_lastSeenUtc);
             Array.Clear(_presentWeight);
             _totalWeight = 0f;
-            _hopAnalyzer.Reset();
-            _hopAnalysis = HopAnalysis.Empty;
-            _hopGeneration++; // discard any analysis still running on the old data
+            Hops?.Reset();
         }
 
         /// <summary>Saves the hop analyzer's recent burst events (~20 s) as CSV.</summary>
         public void ExportHopEventsCsv(string path)
         {
-            using var writer = new System.IO.StreamWriter(path);
-            _hopAnalyzer.WriteEventsCsv(writer);
+            if (Hops == null)
+                throw new InvalidOperationException("This assembler doesn't analyze hops (the desktop does, from the probe's events).");
+            Hops.ExportEventsCsv(path);
         }
 
+        /// <summary>The hop analysis this assembler runs, or null when its passes are analyzed elsewhere (a remote probe).</summary>
+        public SweepHopAnalysis? Hops { get; }
+
+        /// <summary>
+        /// Raised for each completed pass with a usable noise floor: the pass index, its completion time and its burst
+        /// events (what the hop analyzer takes). A remote probe forwards these to the desktop.
+        /// </summary>
+        public event Action<long, DateTime, SweepEvent[]>? PassCompleted;
+
         /// <summary>The most recent frequency-hopping analysis (refreshed by <see cref="TakeFrame"/>).</summary>
-        public HopAnalysis HopAnalysis => _hopAnalysis;
+        public HopAnalysis HopAnalysis => Hops?.Current ?? HopAnalysis.Empty;
 
         /// <summary>
         /// Returns the max of all passes completed since the previous call (reduced to at most
@@ -552,10 +567,9 @@ namespace RadioSignal.Dsp
             _passCountAtLastTake = PassCount;
 
             double fallback = double.IsFinite(NoiseFloorDb) ? NoiseFloorDb : 0.0;
-            int bucket = Math.Max(1, (int)Math.Ceiling(BinCount / (double)Math.Max(16, maxPoints)));
+            int bucket = DisplayBucket(BinCount, maxPoints);
             int points = (BinCount + bucket - 1) / bucket;
             var spectrum = new ChartData[points];
-            double startMHz = StartMHz;
             double binMHz = BinWidthHz / 1_000_000.0;
 
             for (int p = 0; p < points; p++)
@@ -569,23 +583,24 @@ namespace RadioSignal.Dsp
                 }
                 if (!double.IsFinite(max)) max = fallback;
 
-                // Fixed bucket-centre x values keep the chart's own peak-hold aligned between frames
                 spectrum[p] = new ChartData
                 {
-                    x = Math.Round(startMHz + (from + (to - from) / 2.0) * binMHz, 4),
+                    x = DisplayPointMHz(StartMHz, binMHz, BinCount, bucket, p),
                     y = Math.Round(max, 2)
                 };
             }
 
             Array.Fill(_heldSinceTake, double.NegativeInfinity);
 
-            RefreshHopAnalysis(nowUtc);
+            var hopping = Hops?.Refresh(nowUtc) ?? HopAnalysis.Empty;
+            var candidates = FindPeakCandidates(SweepHopAnalysis.CandidateLimit);
 
             return new SweepFrame
             {
                 Spectrum = spectrum,
-                Peaks = FindPeaks(_hopAnalysis),
-                Hopping = _hopAnalysis,
+                Peaks = Hops != null ? SweepHopAnalysis.SelectPeaks(candidates, hopping, NoiseFloorDb) : Array.Empty<SweepPeak>(),
+                PeakCandidates = candidates,
+                Hopping = hopping,
                 StartMHz = StartMHz,
                 StopMHz = StopMHz,
                 BinWidthKHz = BinWidthHz / 1000.0,
@@ -596,62 +611,55 @@ namespace RadioSignal.Dsp
             };
         }
 
+        /// <summary>Bins per display point when <paramref name="binCount"/> bins are reduced to at most <paramref name="maxPoints"/>.</summary>
+        public static int DisplayBucket(int binCount, int maxPoints) =>
+            Math.Max(1, (int)Math.Ceiling(binCount / (double)Math.Max(16, maxPoints)));
+
         /// <summary>
-        /// Hop analysis covers ~30 s of bursts and takes tens of ms, so it runs a couple of times a second. With
-        /// <see cref="BackgroundHopAnalysis"/> it runs on a snapshot off the caller's thread (keeping the USB read loop
-        /// responsive) and the frame carries the most recent finished result.
+        /// The frequency of display point <paramref name="point"/>: its bucket's centre. Fixed bucket-centre x values
+        /// keep the chart's own peak-hold aligned between frames, and let a probe send only the y values.
         /// </summary>
-        private void RefreshHopAnalysis(DateTime nowUtc)
+        public static double DisplayPointMHz(double startMHz, double binMHz, int binCount, int bucket, int point)
         {
-            if (_hopTask is { IsCompleted: true })
-            {
-                if (_hopTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && _hopTaskGeneration == _hopGeneration)
-                    _hopAnalysis = _hopTask.Result;
-                _hopTask = null;
-            }
-
-            bool detect = HopDetectionEnabled;
-            double intervalMs = detect ? HopAnalysisIntervalMs : WaterfallIntervalMs;
-            bool modeChanged = _hopAnalysis.HopDetection != detect;
-            bool due = modeChanged || (nowUtc - _lastHopAnalysisWallUtc).TotalMilliseconds >= intervalMs || nowUtc < _lastHopAnalysisWallUtc;
-            if (!due || _hopTask != null)
-                return;
-            _lastHopAnalysisWallUtc = nowUtc;
-
-            // The waterfall alone is cheap (last few seconds, no fitting), so it runs inline; detection runs in the background
-            if (!detect)
-            {
-                _hopAnalysis = _hopAnalyzer.AnalyzeWaterfallOnly();
-                return;
-            }
-            if (!BackgroundHopAnalysis)
-            {
-                _hopAnalysis = _hopAnalyzer.Analyze();
-                return;
-            }
-            var snapshot = _hopAnalyzer.Snapshot();
-            _hopTaskGeneration = _hopGeneration;
-            _hopTask = System.Threading.Tasks.Task.Run(snapshot.Analyze);
+            int from = point * bucket;
+            int to = Math.Min(binCount, from + bucket);
+            return Math.Round(startMHz + (from + (to - from) / 2.0) * binMHz, 4);
         }
 
         /// <summary>Run hop analysis on a background snapshot (live sweeps) instead of inline (tests, offline use).</summary>
-        public bool BackgroundHopAnalysis { get; init; }
+        public bool BackgroundHopAnalysis
+        {
+            get => Hops?.Background ?? false;
+            init
+            {
+                if (Hops != null)
+                    Hops.Background = value;
+            }
+        }
 
         /// <summary>
         /// Learn frequency hoppers (grid, timing, order, prediction) from the bursts. Off by default: only the waterfall
         /// is produced, which costs almost nothing. Can be switched while the sweep runs.
         /// </summary>
-        public bool HopDetectionEnabled { get; set; }
-
-        private System.Threading.Tasks.Task<HopAnalysis>? _hopTask;
-        private int _hopGeneration;
-        private int _hopTaskGeneration;
-
-        private List<SweepPeak> FindPeaks(HopAnalysis hopping)
+        public bool HopDetectionEnabled
         {
-            var peaks = new List<SweepPeak>();
+            get => Hops?.DetectionEnabled ?? false;
+            set
+            {
+                if (Hops != null)
+                    Hops.DetectionEnabled = value;
+            }
+        }
+
+        /// <summary>
+        /// The strongest max-hold peaks, strongest first, each at least <see cref="PeakSeparationKHz"/> from a stronger
+        /// one, with when it was last seen and its duty cycle. Hopper tagging comes after (<see cref="SweepHopAnalysis.SelectPeaks"/>).
+        /// </summary>
+        private List<SweepPeakCandidate> FindPeakCandidates(int limit)
+        {
+            var result = new List<SweepPeakCandidate>();
             if (!double.IsFinite(NoiseFloorDb))
-                return peaks;
+                return result;
 
             // Max-hold noise creeps up with every pass (the max of many noise samples), so judge peaks against
             // the max-hold trace's own median rather than a single pass's floor
@@ -667,9 +675,6 @@ namespace RadioSignal.Dsp
 
             int separationBins = Math.Max(1, (int)Math.Ceiling(PeakSeparationKHz * 1000.0 / BinWidthHz));
             var chosen = new List<int>();
-            var hopperTags = new Dictionary<int, (int Hopper, bool Anomaly)>();
-            int ordinaryCount = 0, hopperCount = 0;
-            double hopperExtraTolKHz = hopping.Hoppers.Count > 0 ? 0.5 * hopping.Hoppers.Max(h => h.ChannelBandwidthKHz) : 0.0;
             foreach (int idx in candidates)
             {
                 bool tooClose = false;
@@ -683,27 +688,8 @@ namespace RadioSignal.Dsp
                 }
                 if (tooClose)
                     continue;
-
-                // A max-hold peak can sit anywhere inside a hopper channel's bandwidth
-                var match = hopping.Hoppers.Count > 0
-                    ? hopping.FindHopperChannel((_startHz + idx * BinWidthHz) / 1_000_000.0, hopperExtraTolKHz)
-                    : null;
-                if (match is { } m)
-                {
-                    if (hopperCount >= MaxHopperPeaks)
-                        continue;
-                    hopperCount++;
-                    hopperTags[idx] = (m.Hopper.Index, m.Channel.IsAnomalous);
-                }
-                else
-                {
-                    if (ordinaryCount >= MaxPeaks)
-                        continue;
-                    ordinaryCount++;
-                }
-
                 chosen.Add(idx);
-                if (ordinaryCount >= MaxPeaks && hopperCount >= MaxHopperPeaks)
+                if (chosen.Count >= limit)
                     break;
             }
 
@@ -717,18 +703,13 @@ namespace RadioSignal.Dsp
                     if (_lastSeenUtc[i] > lastSeen) lastSeen = _lastSeenUtc[i];
                 }
 
-                peaks.Add(new SweepPeak
-                {
-                    FrequencyMHz = Math.Round((_startHz + idx * BinWidthHz) / 1_000_000.0, 4),
-                    PowerDb = Math.Round(_maxHold[idx], 1),
-                    SnrDb = Math.Round(_maxHold[idx] - NoiseFloorDb, 1),
-                    LastSeenUtc = lastSeen,
-                    DutyCycle = _totalWeight > 0f ? Math.Clamp(_presentWeight[idx] / _totalWeight, 0.0, 1.0) : 0.0,
-                    HopperIndex = hopperTags.TryGetValue(idx, out var tag) ? tag.Hopper : -1,
-                    IsHopperAnomaly = hopperTags.TryGetValue(idx, out var tag2) && tag2.Anomaly
-                });
+                result.Add(new SweepPeakCandidate(
+                    (_startHz + idx * BinWidthHz) / 1_000_000.0,
+                    _maxHold[idx],
+                    lastSeen,
+                    _totalWeight > 0f ? Math.Clamp(_presentWeight[idx] / _totalWeight, 0.0, 1.0) : 0.0));
             }
-            return peaks;
+            return result;
         }
     }
 
