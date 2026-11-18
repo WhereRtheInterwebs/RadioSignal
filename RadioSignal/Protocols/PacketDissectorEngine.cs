@@ -991,6 +991,13 @@ namespace RadioSignal.Protocols
                 }
             }
 
+            if (input.StartsWith("0b", StringComparison.OrdinalIgnoreCase))
+            {
+                string bits = input[2..].Replace("_", "").Replace(" ", "");
+                if (bits.Length is > 0 and <= 64 && bits.All(c => c == '0' || c == '1'))
+                    return Convert.ToUInt64(bits, 2) & mask;
+            }
+
             if (input.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
             {
                 if (ulong.TryParse(input[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong hexVal))
