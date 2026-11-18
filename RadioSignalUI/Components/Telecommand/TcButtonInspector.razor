@@ -1,5 +1,7 @@
 @using System.Globalization
 @using System.IO
+@using RadioSignal.Protocols
+@using RadioSignalUI.Components.PacketAnalyzer
 @using RadioSignalUI.Models
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
@@ -467,9 +469,22 @@
                                         }
                                         else
                                         {
-                                            <span class="tc-action-type-badge tc-badge-signal"><i class="bi bi-broadcast me-1"></i>Burst</span>
+                                            @if (action.IsDeviceSignal)
+                                            {
+                                                <span class="tc-action-type-badge tc-badge-device"><i class="bi bi-cpu me-1"></i>Device</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="tc-action-type-badge tc-badge-signal"><i class="bi bi-broadcast me-1"></i>Burst</span>
+                                            }
                                             <span class="tc-action-title text-truncate" title="@GetActionTooltip(action)">@action.Label</span>
-                                            @if (action.IsMissingFile)
+                                            @if (action.IsMissingFile && action.IsDeviceSignal)
+                                            {
+                                                <span class="badge bg-danger ms-1" style="font-size: 0.65rem;" title="@action.SynthesisError">
+                                                    <i class="bi bi-exclamation-triangle-fill me-1"></i>Error
+                                                </span>
+                                            }
+                                            else if (action.IsMissingFile)
                                             {
                                                 <span class="badge bg-danger ms-1" style="font-size: 0.65rem;" title="Capture file missing: @action.SourceFilePath">
                                                     <i class="bi bi-exclamation-triangle-fill me-1"></i>Missing
@@ -509,7 +524,41 @@
                                     <div class="tc-action-body"
                                          onmouseenter="this.closest('.tc-action-item').setAttribute('draggable', 'false')"
                                          onmouseleave="this.closest('.tc-action-item').setAttribute('draggable', 'true')">
-                                        @if (action.IsMissingFile)
+                                        @if (action.IsDeviceSignal)
+                                        {
+                                            <div class="tc-device-panel">
+                                                <div class="tc-device-head">
+                                                    <i class="bi bi-cpu flex-shrink-0"></i>
+                                                    <strong class="text-truncate" title="@action.DeviceFile">@(action.Device?.Name ?? Path.GetFileNameWithoutExtension(action.DeviceFile))</strong>
+                                                    @if (!string.IsNullOrEmpty(action.ResolvedHex))
+                                                    {
+                                                        <span class="font-monospace text-info ms-auto flex-shrink-0" title="Payload this step sends">@action.ResolvedHex</span>
+                                                    }
+                                                </div>
+                                                @if (action.SynthesisError != null)
+                                                {
+                                                    <div class="tc-device-error"><i class="bi bi-exclamation-triangle-fill me-1"></i>@action.SynthesisError</div>
+                                                }
+                                                @{
+                                                    var (primary, others) = SplitDeviceFields(action);
+                                                }
+                                                @foreach (var field in primary)
+                                                {
+                                                    @RenderDeviceField(selected, action, field)
+                                                }
+                                                @if (others.Count > 0)
+                                                {
+                                                    <details class="tc-device-more" open="@HasOverrideAmong(action, others)">
+                                                        <summary title="Fields this button normally shares with the device. Changing one here overrides it for this step only.">Other fields (@others.Count)</summary>
+                                                        @foreach (var field in others)
+                                                        {
+                                                            @RenderDeviceField(selected, action, field)
+                                                        }
+                                                    </details>
+                                                }
+                                            </div>
+                                        }
+                                        else if (action.IsMissingFile)
                                         {
                                             <div class="tc-action-missing-file-alert mb-2 text-danger d-flex align-items-center gap-1 font-monospace"
                                                  style="font-size: 0.75rem; background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.5); padding: 0.25rem 0.5rem; border-radius: 4px;"
@@ -1098,6 +1147,80 @@
     private static string FormatDuration(double ms)
         => ms < 1000 ? $"{ms:N0} ms" : $"{ms / 1000.0:0.00} s";
 
+    // --- Device steps ---------------------------------------------------------------------------
+
+    // The device's button field first; every other field (normally shared with the device) after it
+    private static (List<DissectedFieldValue> Primary, List<DissectedFieldValue> Others) SplitDeviceFields(RemoteActionBlock action)
+    {
+        string? buttonField = action.Device?.ButtonField;
+        var primary = action.DeviceFields.Where(f => string.Equals(f.Name, buttonField, StringComparison.OrdinalIgnoreCase)).ToList();
+        var others = action.DeviceFields.Where(f => !string.Equals(f.Name, buttonField, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (primary.Count == 0 && others.Count > 0)
+        {
+            primary.Add(others[^1]);
+            others.RemoveAt(others.Count - 1);
+        }
+        return (primary, others);
+    }
+
+    private static bool IsOverridden(RemoteActionBlock action, string fieldName) =>
+        action.FieldOverrides != null && action.FieldOverrides.ContainsKey(fieldName);
+
+    private static bool HasOverrideAmong(RemoteActionBlock action, IEnumerable<DissectedFieldValue> fields) =>
+        fields.Any(f => IsOverridden(action, f.Name));
+
+    private static string GetDeviceFieldValue(RemoteActionBlock action, DissectedFieldValue field) =>
+        action.FieldOverrides != null && action.FieldOverrides.TryGetValue(field.Name, out var v) ? v : field.EditableValue;
+
+    private RenderFragment RenderDeviceField(VirtualRemoteButton button, RemoteActionBlock action, DissectedFieldValue field) => __builder =>
+    {
+        bool overridden = IsOverridden(action, field.Name);
+        bool isButtonField = string.Equals(field.Name, action.Device?.ButtonField, StringComparison.OrdinalIgnoreCase);
+        <div class="tc-device-field" title="@($"{field.Name} [{field.StartBit}..{field.EndBit}] = {field.FormattedValue}{(overridden && !isButtonField ? " (overridden for this step)" : "")}")">
+            <span class="tc-device-field-name @(overridden ? "is-overridden" : "")">@field.Name</span>
+            <div class="tc-device-field-control">
+                <PacketFieldInput Field="field" Compact="true"
+                                  Value="@GetDeviceFieldValue(action, field)"
+                                  ValueChanged="v => OnDeviceFieldChanged(button, action, field.Name, v)" />
+            </div>
+            @if (overridden && !isButtonField)
+            {
+                <button type="button" class="btn btn-link btn-sm p-0 text-muted flex-shrink-0"
+                        @onclick="() => ResetDeviceField(button, action, field.Name)"
+                        title="Use the device's shared value again">
+                    <i class="bi bi-arrow-counterclockwise"></i>
+                </button>
+            }
+        </div>
+    };
+
+    private void OnDeviceFieldChanged(VirtualRemoteButton button, RemoteActionBlock action, string fieldName, string value)
+    {
+        action.FieldOverrides ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string deviceName = action.Device?.Name ?? Path.GetFileNameWithoutExtension(action.DeviceFile) ?? "Device";
+        bool isButtonField = string.Equals(fieldName, action.Device?.ButtonField, StringComparison.OrdinalIgnoreCase);
+        action.FieldOverrides.TryGetValue(fieldName, out var oldValue);
+
+        string? sharedValue = null;
+        action.Device?.SharedFields.TryGetValue(fieldName, out sharedValue);
+        if (!isButtonField && sharedValue != null && string.Equals(sharedValue.Trim(), value.Trim(), StringComparison.OrdinalIgnoreCase))
+            action.FieldOverrides.Remove(fieldName); // back to the device's value: no override
+        else
+            action.FieldOverrides[fieldName] = value;
+
+        // Keep an auto-generated label in step with the button value
+        if (isButtonField && (action.Label == deviceName || action.Label == $"{deviceName}: {oldValue}"))
+            action.Label = $"{deviceName}: {value}";
+
+        StudioService.ResynthesizeDeviceAction(button, action);
+    }
+
+    private void ResetDeviceField(VirtualRemoteButton button, RemoteActionBlock action, string fieldName)
+    {
+        action.FieldOverrides?.Remove(fieldName);
+        StudioService.ResynthesizeDeviceAction(button, action);
+    }
+
     private string GetActionTooltip(RemoteActionBlock act)
     {
         if (act == null) return string.Empty;
@@ -1105,6 +1228,15 @@
             return $"Pause: {act.DelayMs} ms";
 
         var parts = new List<string>();
+
+        if (act.IsDeviceSignal)
+        {
+            string status = act.SynthesisError != null ? $" [ERROR: {act.SynthesisError}]" : "";
+            string layout = string.IsNullOrWhiteSpace(act.Device?.FieldLayout) ? "" : $" / {act.Device!.FieldLayout}";
+            parts.Add($"Device: {Path.GetFileName(act.DeviceFile)}{status}");
+            parts.Add($"Protocol: {act.Device?.PresetId ?? act.ProtocolName}{layout}{(act.ResolvedHex != null ? $" ({act.ResolvedHex})" : "")}");
+            return $"{act.Label} — {string.Join(" | ", parts)}";
+        }
 
         if (!string.IsNullOrWhiteSpace(act.SourceFilePath))
         {

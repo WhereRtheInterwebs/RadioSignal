@@ -69,6 +69,25 @@ public class TelecommandStudioService : IDisposable
     /// </summary>
     public bool StartupRemoteRestored { get; set; }
 
+    /// <summary>File name of a device the Signal Library should show (set by a /telecommand?device= link).</summary>
+    public string? FocusedDeviceFile { get; private set; }
+    public event Action? OnFocusDevice;
+
+    public void ClearFocusedDevice() => FocusedDeviceFile = null;
+
+    /// <summary>The library payload for the focused device, if its file exists.</summary>
+    public DragTransferPayload? FindFocusedDevicePayload() =>
+        string.IsNullOrWhiteSpace(FocusedDeviceFile)
+            ? null
+            : AvailableSignals.FirstOrDefault(s => s.FileFormat == "device"
+                && string.Equals(s.SourceFileName, FocusedDeviceFile, StringComparison.OrdinalIgnoreCase));
+
+    public void FocusDevice(string fileName)
+    {
+        FocusedDeviceFile = fileName;
+        OnFocusDevice?.Invoke();
+    }
+
     /// <summary>
     /// Indicates whether the active remote has modifications that have not been written to disk.
     /// </summary>
@@ -234,7 +253,17 @@ public class TelecommandStudioService : IDisposable
 
             foreach (var action in btn.Actions)
             {
-                if (action.ActionType == RemoteActionType.TransmitSignal)
+                if (action.ActionType == RemoteActionType.TransmitSignal && action.IsDeviceSignal)
+                {
+                    if (!ResolveDeviceAction(action))
+                    {
+                        buttonHasMissing = true;
+                        string name = Path.GetFileName(action.DeviceFile) ?? "Device";
+                        if (!btn.MissingCaptureFiles.Contains(name))
+                            btn.MissingCaptureFiles.Add(name);
+                    }
+                }
+                else if (action.ActionType == RemoteActionType.TransmitSignal)
                 {
                     string? resolvedPath = ResolveCaptureFilePath(action.SourceFilePath);
                     bool exists = resolvedPath != null;
@@ -297,6 +326,215 @@ public class TelecommandStudioService : IDisposable
 
         return missingButtonsCount;
     }
+
+    /// <summary>
+    /// Synthesizes a device step from its .device file and the current protocol definition, filling its timings,
+    /// modulation and editable fields. On failure the step is marked missing with the reason in SynthesisError.
+    /// </summary>
+    public static bool ResolveDeviceAction(RemoteActionBlock action)
+    {
+        action.SynthesisError = null;
+        // JSON rebuilds the dictionary with the default comparer; field names are case-insensitive
+        if (action.FieldOverrides != null && action.FieldOverrides.Comparer != StringComparer.OrdinalIgnoreCase)
+            action.FieldOverrides = new Dictionary<string, string>(action.FieldOverrides, StringComparer.OrdinalIgnoreCase);
+        string? path = DeviceFileManager.ResolvePath(action.DeviceFile);
+        var device = path != null ? DeviceFileManager.Load(path) : null;
+        action.Device = device;
+
+        DeviceResolution result = device == null
+            ? DeviceResolution.Fail($"Device file '{Path.GetFileName(action.DeviceFile)}' not found.")
+            : DeviceSignalResolver.Resolve(device, action.FieldOverrides);
+
+        if (device != null)
+        {
+            action.IsFsk = device.IsFsk;
+            action.FskDeviationKHz = device.FskDeviationKHz > 0 ? device.FskDeviationKHz : 30.0;
+            action.InvertFsk = device.InvertFsk;
+            action.ProtocolName = device.PresetId;
+            if (!action.FrequencyMHz.HasValue && device.FrequencyMHz > 0)
+                action.FrequencyMHz = device.FrequencyMHz;
+        }
+
+        if (!result.Success)
+        {
+            action.SynthesisError = result.Error;
+            action.IsMissingFile = true;
+            action.TimingsUs = Array.Empty<int>();
+            action.ResolvedHex = null;
+            // Keep the last good field editors so the button can still be fixed from the inspector
+            if (result.Dissection != null)
+                action.DeviceFields = result.Dissection.Fields.Where(f => !f.IsChecksumField).ToList();
+            return false;
+        }
+
+        action.IsMissingFile = false;
+        action.TimingsUs = result.Timings;
+        action.ResolvedHex = result.Hex;
+        action.PayloadCode = result.Bits.Length <= 64 ? Convert.ToUInt64(result.Bits, 2) : null;
+        action.DeviceFields = result.Dissection?.Fields.Where(f => !f.IsChecksumField).ToList()
+            ?? (IReadOnlyList<RadioSignal.Protocols.DissectedFieldValue>)Array.Empty<RadioSignal.Protocols.DissectedFieldValue>();
+        return true;
+    }
+
+    /// <summary>
+    /// Re-synthesizes one edited device step and refreshes its button's missing state.
+    /// </summary>
+    public void ResynthesizeDeviceAction(VirtualRemoteButton button, RemoteActionBlock action)
+    {
+        ResolveDeviceAction(action);
+        RefreshButtonMissingState(button);
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    /// <summary>Re-synthesizes every device step in the open remote, e.g. after a .device file was saved.</summary>
+    public void RefreshDeviceActions()
+    {
+        foreach (var btn in GetAllButtons(ActiveRemote))
+        {
+            if (!btn.Actions.Any(a => a.IsDeviceSignal)) continue;
+            foreach (var a in btn.Actions.Where(a => a.IsDeviceSignal))
+                ResolveDeviceAction(a);
+            RefreshButtonMissingState(btn);
+        }
+        OnActiveRemoteChanged?.Invoke();
+    }
+
+    private static void RefreshButtonMissingState(VirtualRemoteButton btn)
+    {
+        btn.MissingCaptureFiles.Clear();
+        foreach (var a in btn.Actions.Where(a => a.ActionType == RemoteActionType.TransmitSignal && a.IsMissingFile))
+        {
+            string name = Path.GetFileName(a.IsDeviceSignal ? a.DeviceFile : a.SourceFilePath) ?? "Missing capture reference";
+            if (!btn.MissingCaptureFiles.Contains(name))
+                btn.MissingCaptureFiles.Add(name);
+        }
+        btn.HasMissingCapture = btn.MissingCaptureFiles.Count > 0;
+        if (btn.HasMissingCapture)
+            btn.ColorAccent = "#ef4444";
+    }
+
+    /// <summary>The library entry for a .device file, with its default button's timings for Quick TX and Inspect.</summary>
+    private static DragTransferPayload BuildDevicePayload(RemoteDevice device)
+    {
+        var resolved = DeviceSignalResolver.Resolve(device, null);
+        string layout = string.IsNullOrWhiteSpace(device.FieldLayout) ? string.Empty : $" · {device.FieldLayout}";
+        return new DragTransferPayload
+        {
+            ItemType = DragItemType.LibrarySignal,
+            Title = device.Name,
+            SourceFileName = Path.GetFileName(device.FilePath),
+            FilePath = device.FilePath,
+            FileFormat = "device",
+            Device = device,
+            FrequencyMHz = device.FrequencyMHz,
+            ProtocolName = device.PresetId + layout,
+            FieldLayout = device.FieldLayout,
+            TimingsUs = resolved.Timings,
+            IsFsk = device.IsFsk,
+            FskDeviationKHz = device.FskDeviationKHz > 0 ? device.FskDeviationKHz : 30.0,
+            InvertFsk = device.InvertFsk,
+            DefaultRepeats = 1,
+            CreatedAt = device.CreatedAt,
+            GeneratorOptions = resolved.Success ? BuildDeviceGeneratorOptions(device, resolved.Bits) : null
+        };
+    }
+
+    /// <summary>
+    /// A library-style payload for one device step, with that button's field overrides applied,
+    /// so the pill's Edit (Signal Generator) and Inspect (waveform) act on what this step actually sends.
+    /// </summary>
+    public DragTransferPayload? BuildDeviceActionPayload(RemoteActionBlock act)
+    {
+        if (act.Device == null) return null;
+        var resolved = DeviceSignalResolver.Resolve(act.Device, act.FieldOverrides);
+        if (!resolved.Success) return null;
+        var payload = BuildDevicePayload(act.Device);
+        payload.TimingsUs = resolved.Timings;
+        payload.GeneratorOptions = BuildDeviceGeneratorOptions(act.Device, resolved.Bits);
+        return payload;
+    }
+
+    /// <summary>Signal Generator recipe for a device, so Edit loads it with its layout and shared field values.</summary>
+    private static TcGeneratorMetadata? BuildDeviceGeneratorOptions(RemoteDevice device, string bits)
+    {
+        var preset = SignalGeneratorHelper.FindPreset(device.PresetId);
+        if (preset == null) return null;
+        return new TcGeneratorMetadata
+        {
+            PresetId = preset.Id,
+            FrequencyMHz = device.FrequencyMHz,
+            IsFsk = device.IsFsk,
+            FskDeviationKHz = device.FskDeviationKHz,
+            InvertFsk = device.InvertFsk,
+            SyncMarkUs = preset.SyncMarkUs,
+            SyncSpaceUs = preset.SyncSpaceUs,
+            Bit0MarkUs = preset.Bit0MarkUs,
+            Bit0SpaceUs = preset.Bit0SpaceUs,
+            Bit1MarkUs = preset.Bit1MarkUs,
+            Bit1SpaceUs = preset.Bit1SpaceUs,
+            TrailingGapUs = preset.TrailingGapUs,
+            PilotMarkUs = preset.PilotMarkUs,
+            PilotSpaceUs = preset.PilotSpaceUs,
+            CodeFormat = "FIELDS",
+            CodeInput = SignalGeneratorHelper.BinaryToHex(bits),
+            BitLength = bits.Length,
+            CustomFileName = device.Name,
+            Repeats = 1
+        };
+    }
+
+    /// <summary>
+    /// The step a library signal becomes when dropped on a button. A device drop starts with the device's
+    /// own button-field value as this button's override, ready to change in the inspector.
+    /// </summary>
+    private static RemoteActionBlock CreateActionFromPayload(DragTransferPayload payload)
+    {
+        if (payload.FileFormat == "device" && payload.Device != null)
+        {
+            var device = payload.Device;
+            var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string label = device.Name;
+            if (!string.IsNullOrWhiteSpace(device.ButtonField) &&
+                device.SharedFields.TryGetValue(device.ButtonField, out var buttonValue) &&
+                !string.IsNullOrWhiteSpace(buttonValue))
+            {
+                overrides[device.ButtonField] = buttonValue;
+                label = $"{device.Name}: {buttonValue}";
+            }
+
+            var deviceAction = new RemoteActionBlock
+            {
+                Label = label,
+                DeviceFile = Path.GetFileName(payload.FilePath),
+                FieldOverrides = overrides,
+                RepeatCount = payload.DefaultRepeats,
+                InterBurstGapMs = 0
+            };
+            ResolveDeviceAction(deviceAction);
+            return deviceAction;
+        }
+
+        string backingPath = EnsurePayloadHasBackingFile(payload);
+        return new RemoteActionBlock
+        {
+            Label = payload.Title,
+            SourceFilePath = Path.GetFileName(backingPath),
+            FrequencyMHz = payload.FrequencyMHz,
+            ProtocolName = payload.ProtocolName,
+            PayloadCode = payload.PayloadCode,
+            TimingsUs = payload.TimingsUs,
+            IsFsk = payload.IsFsk,
+            FskDeviationKHz = payload.FskDeviationKHz,
+            InvertFsk = payload.InvertFsk,
+            RepeatCount = payload.DefaultRepeats,
+            InterBurstGapMs = 0
+        };
+    }
+
+    private static string GetDroppedButtonLabel(DragTransferPayload payload) =>
+        payload.FileFormat == "device"
+            ? payload.Title
+            : !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title;
 
     /// <summary>
     /// A capture was renamed from the studio's signal library. Like Capture Vault, every saved remote that
@@ -441,6 +679,18 @@ public class TelecommandStudioService : IDisposable
         catch (Exception ex)
         {
             Console.WriteLine($"[TelecommandStudio] Error loading saved captures: {ex.Message}");
+        }
+
+        // 3. Devices (.device): buttons synthesized from protocol fields
+        try
+        {
+            var devices = await Task.Run(() => DeviceFileManager.ListDevices());
+            foreach (var device in devices)
+                AvailableSignals.Add(BuildDevicePayload(device));
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TelecommandStudio] Error loading devices: {ex.Message}");
         }
 
         OnActiveRemoteChanged?.Invoke();
@@ -914,34 +1164,17 @@ public class TelecommandStudioService : IDisposable
                 occupant.GridY = freeY;
             }
 
-            string backingPath = EnsurePayloadHasBackingFile(payload);
-
             var btn = new VirtualRemoteButton
             {
-                Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
+                Label = GetDroppedButtonLabel(payload),
                 ColorAccent = payload.IsFsk ? "#8b5cf6" : "#38bdf8",
                 GridX = slotX,
                 GridY = slotY,
                 Width = 1,
                 Height = 1,
-                Actions = new List<RemoteActionBlock>
-                {
-                    new RemoteActionBlock
-                    {
-                        Label = payload.Title,
-                        SourceFilePath = Path.GetFileName(backingPath),
-                        FrequencyMHz = payload.FrequencyMHz,
-                        ProtocolName = payload.ProtocolName,
-                        PayloadCode = payload.PayloadCode,
-                        TimingsUs = payload.TimingsUs,
-                        IsFsk = payload.IsFsk,
-                        FskDeviationKHz = payload.FskDeviationKHz,
-                        InvertFsk = payload.InvertFsk,
-                        RepeatCount = payload.DefaultRepeats,
-                        InterBurstGapMs = 0
-                    }
-                }
+                Actions = new List<RemoteActionBlock> { CreateActionFromPayload(payload) }
             };
+            RefreshButtonMissingState(btn);
             AddButtonToActiveRemote(btn);
             string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
             ShowToast($"Created button '{btn.Label}' at ({slotX}, {slotY}){freqInfo}.");
@@ -1107,34 +1340,17 @@ public class TelecommandStudioService : IDisposable
                 occupant.GridY = freeY;
             }
 
-            string backingPath = EnsurePayloadHasBackingFile(payload);
-
             var btn = new VirtualRemoteButton
             {
-                Label = !string.IsNullOrEmpty(payload.SourceFileName) ? Path.GetFileNameWithoutExtension(payload.SourceFileName) : payload.Title,
+                Label = GetDroppedButtonLabel(payload),
                 ColorAccent = payload.IsFsk ? "#8b5cf6" : targetGroup.ColorAccent,
                 GridX = slotX,
                 GridY = slotY,
                 Width = 1,
                 Height = 1,
-                Actions = new List<RemoteActionBlock>
-                {
-                    new RemoteActionBlock
-                    {
-                        Label = payload.Title,
-                        SourceFilePath = Path.GetFileName(backingPath),
-                        FrequencyMHz = payload.FrequencyMHz,
-                        ProtocolName = payload.ProtocolName,
-                        PayloadCode = payload.PayloadCode,
-                        TimingsUs = payload.TimingsUs,
-                        IsFsk = payload.IsFsk,
-                        FskDeviationKHz = payload.FskDeviationKHz,
-                        InvertFsk = payload.InvertFsk,
-                        RepeatCount = payload.DefaultRepeats,
-                        InterBurstGapMs = 0
-                    }
-                }
+                Actions = new List<RemoteActionBlock> { CreateActionFromPayload(payload) }
             };
+            RefreshButtonMissingState(btn);
             AddButtonToGroup(targetGroup, btn);
             ShowToast($"Created '{btn.Label}' in '{targetGroup.Name}' at ({slotX}, {slotY}).");
         }
@@ -1520,22 +1736,8 @@ public class TelecommandStudioService : IDisposable
         }
         else if (payload.ItemType == DragItemType.LibrarySignal)
         {
-            string backingPath = EnsurePayloadHasBackingFile(payload);
-
-            AddActionToButton(targetButton, new RemoteActionBlock
-            {
-                Label = payload.Title,
-                SourceFilePath = Path.GetFileName(backingPath),
-                FrequencyMHz = payload.FrequencyMHz,
-                ProtocolName = payload.ProtocolName,
-                PayloadCode = payload.PayloadCode,
-                TimingsUs = payload.TimingsUs,
-                IsFsk = payload.IsFsk,
-                FskDeviationKHz = payload.FskDeviationKHz,
-                InvertFsk = payload.InvertFsk,
-                RepeatCount = payload.DefaultRepeats,
-                InterBurstGapMs = 0
-            });
+            AddActionToButton(targetButton, CreateActionFromPayload(payload));
+            RefreshButtonMissingState(targetButton);
             string freqInfo = payload.FrequencyMHz.HasValue ? $" ({payload.FrequencyMHz.Value:F2} MHz)" : string.Empty;
             ShowToast($"Bound '{payload.Title}' to '{targetButton.Label}'{freqInfo}.");
         }
@@ -2324,7 +2526,13 @@ public class TelecommandStudioService : IDisposable
             RepeatCount = a.RepeatCount,
             InterBurstGapMs = a.InterBurstGapMs,
             DelayMs = a.DelayMs,
-            IsMissingFile = a.IsMissingFile
+            IsMissingFile = a.IsMissingFile,
+            DeviceFile = a.DeviceFile,
+            FieldOverrides = a.FieldOverrides == null ? null : new Dictionary<string, string>(a.FieldOverrides, StringComparer.OrdinalIgnoreCase),
+            SynthesisError = a.SynthesisError,
+            DeviceFields = a.DeviceFields,
+            Device = a.Device,
+            ResolvedHex = a.ResolvedHex
         }).ToList()
     };
 
@@ -2394,6 +2602,41 @@ public class TelecommandStudioService : IDisposable
                         Label = string.IsNullOrWhiteSpace(action.Label) ? $"Pause {action.DelayMs}ms" : action.Label
                     });
                 }
+            }
+            else if (action.ActionType == RemoteActionType.TransmitSignal && action.IsDeviceSignal)
+            {
+                if (action.IsMissingFile || action.TimingsUs == null || action.TimingsUs.Length == 0)
+                {
+                    AddLogEntry(new TxLogEntry
+                    {
+                        ButtonName = button.Label,
+                        ActionSummary = $"Device signal unavailable: {action.SynthesisError ?? $"'{Path.GetFileName(action.DeviceFile)}' could not be synthesized"}",
+                        FrequencyMHz = action.FrequencyMHz ?? remote.DefaultFrequencyMHz,
+                        Status = "Error",
+                        IsSimulated = _radio.TxIsLoopback
+                    });
+                    continue;
+                }
+
+                double devFreq = remote.OverrideFrequency
+                    ? remote.DefaultFrequencyMHz
+                    : (action.FrequencyMHz ?? remote.DefaultFrequencyMHz);
+                if (!freqsUsed.Contains(devFreq))
+                    freqsUsed.Add(devFreq);
+
+                steps.Add(new TxSequenceStep
+                {
+                    StepType = TxSequenceStepType.Signal,
+                    TimingsUs = action.TimingsUs,
+                    IsFsk = action.IsFsk,
+                    FskDeviationKHz = action.FskDeviationKHz,
+                    InvertFsk = action.InvertFsk,
+                    Repeats = action.RepeatCount,
+                    InterBurstGapMs = action.InterBurstGapMs,
+                    FrequencyMHz = devFreq,
+                    Label = action.Label
+                });
+                totalBurstsFired += action.RepeatCount;
             }
             else if (action.ActionType == RemoteActionType.TransmitSignal)
             {

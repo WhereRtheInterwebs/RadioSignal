@@ -106,6 +106,22 @@ app.MapGet("/api/captures/download", (string? file) =>
     return Results.File(filePath, contentType, fileDownloadName: fileName, enableRangeProcessing: true);
 });
 
+// Telecommand devices (.device) live in their own folder; only files directly in it are served.
+app.MapGet("/api/devices/download", (string? file) =>
+{
+    if (string.IsNullOrWhiteSpace(file))
+        return Results.BadRequest("File parameter is required.");
+
+    string fileName = Path.GetFileName(file);
+    if (!fileName.EndsWith(RadioSignalUI.Models.RemoteDevice.FileExtension, StringComparison.OrdinalIgnoreCase))
+        return Results.BadRequest("Not a device file.");
+    string? filePath = RadioSignalUI.Services.DeviceFileManager.ResolvePath(fileName);
+    if (filePath == null)
+        return Results.NotFound($"Device file '{fileName}' not found.");
+
+    return Results.File(filePath, "application/json; charset=utf-8", fileDownloadName: fileName);
+});
+
 // Optional "app window" mode: open the UI in a chromeless browser window (Chrome/Edge --app) instead of a tab.
 // Enable with AppWindow=true (env var, appsettings, or --AppWindow=true); AppWindow:Browser picks the executable.
 if (app.Configuration.GetValue<bool>("AppWindow"))

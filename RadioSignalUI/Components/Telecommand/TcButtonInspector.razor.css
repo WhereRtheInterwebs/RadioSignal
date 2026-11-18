@@ -850,3 +850,64 @@
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 0.7rem;
 }
+
+.tc-badge-device {
+    background: rgba(192, 132, 252, 0.2);
+    color: #c084fc;
+}
+
+.tc-device-panel {
+    border: 1px solid rgba(192, 132, 252, 0.35);
+    border-radius: 4px;
+    padding: 0.3rem 0.4rem;
+    margin-bottom: 0.4rem;
+    background: rgba(192, 132, 252, 0.06);
+}
+
+.tc-device-head {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.72rem;
+    color: #c084fc;
+    min-width: 0;
+}
+
+.tc-device-field {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.25rem;
+    font-size: 0.72rem;
+}
+
+.tc-device-field-name {
+    flex: 0 0 38%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #cbd5e1;
+}
+
+.tc-device-field-name.is-overridden {
+    color: #f8fafc;
+    font-weight: 600;
+}
+
+.tc-device-field-control {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.tc-device-more {
+    font-size: 0.7rem;
+    color: #94a3b8;
+    margin-top: 0.25rem;
+}
+
+.tc-device-error {
+    font-size: 0.72rem;
+    color: #fca5a5;
+    margin-top: 0.25rem;
+}

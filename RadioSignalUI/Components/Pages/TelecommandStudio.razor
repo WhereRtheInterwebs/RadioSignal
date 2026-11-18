@@ -84,10 +84,23 @@
     private bool _isReady;
 
     [Parameter] public string? RemoteName { get; set; }
+    [SupplyParameterFromQuery(Name = "device")] public string? DeviceFile { get; set; }
     private string? _lastLoadedRemoteName;
+    private string? _lastFocusedDevice;
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!string.IsNullOrWhiteSpace(DeviceFile) && !string.Equals(DeviceFile, _lastFocusedDevice, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastFocusedDevice = DeviceFile;
+            StudioService.FocusDevice(DeviceFile);
+        }
+        else if (string.IsNullOrWhiteSpace(DeviceFile))
+        {
+            _lastFocusedDevice = null;
+            StudioService.ClearFocusedDevice();
+        }
+
         if (!string.IsNullOrWhiteSpace(RemoteName) && !string.Equals(RemoteName, _lastLoadedRemoteName, StringComparison.OrdinalIgnoreCase))
         {
             _lastLoadedRemoteName = RemoteName;
@@ -321,7 +334,7 @@
         int missingCount = ValidateRemoteCaptureFiles(StudioService.ActiveRemote);
         if (missingCount > 0)
         {
-            StudioService.ShowToast($"Warning: {missingCount} button(s) reference missing capture files and were marked red.");
+            StudioService.ShowToast($"Warning: {missingCount} button(s) reference missing capture files or devices that can't be synthesized, and were marked red.");
         }
     }
 

@@ -152,10 +152,48 @@ else
                                 <i class="bi bi-hourglass me-1"></i>@(act.DelayMs)ms
                             </span>
                         }
+                        else if (act.IsMissingFile && act.IsDeviceSignal)
+                        {
+                            <span class="tc-mini-pill tc-pill-missing-file" title="@(act.SynthesisError ?? "Device signal could not be synthesized")">
+                                <i class="bi bi-exclamation-triangle-fill me-1"></i>@(Path.GetFileNameWithoutExtension(act.DeviceFile) ?? act.Label) (Error)
+                            </span>
+                        }
                         else if (act.IsMissingFile)
                         {
                             <span class="tc-mini-pill tc-pill-missing-file" title="Capture file missing: @act.SourceFilePath">
                                 <i class="bi bi-exclamation-triangle-fill me-1"></i>@(Path.GetFileName(act.SourceFilePath) ?? act.Label) (Missing)
+                            </span>
+                        }
+                        else if (act.IsDeviceSignal)
+                        {
+                            var deviceName = act.Device?.Name ?? Path.GetFileNameWithoutExtension(act.DeviceFile);
+                            var buttonValue = GetDeviceButtonValue(act);
+                            <span class="tc-mini-pill tc-pill-sig tc-pill-device d-flex align-items-center"
+                                  title="@($"Device {deviceName}{(buttonValue != null ? $" · {act.Device?.ButtonField} = {buttonValue}" : "")} · {act.ResolvedHex}")">
+                                <i class="bi bi-cpu me-1"></i>
+                                <span class="text-truncate" style="min-width:0;">@(buttonValue ?? deviceName)</span>
+                                <span class="ms-1 flex-shrink-0">(@(act.RepeatCount)x)</span>
+                                @{
+                                    var devSig = StudioService.BuildDeviceActionPayload(act);
+                                }
+                                @if (devSig?.GeneratorOptions != null)
+                                {
+                                    <button type="button" class="btn btn-link btn-sm p-0 text-warning ms-auto ps-1 flex-shrink-0"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => StudioService.EditSignal(devSig)"
+                                            title="Edit in Signal Generator">
+                                        <i class="bi bi-pencil"></i>
+                                    </button>
+                                }
+                                @if (devSig != null)
+                                {
+                                    <button type="button" class="btn btn-link btn-sm p-0 text-info @(devSig.GeneratorOptions == null ? "ms-auto" : "") ps-1 flex-shrink-0"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => StudioService.InspectSignal(devSig)"
+                                            title="Inspect signal logic & envelope waveform">
+                                        <i class="bi bi-search"></i>
+                                    </button>
+                                }
                             </span>
                         }
                         else
@@ -321,6 +359,16 @@ else
     [Parameter] public string? GroupId { get; set; }
     [Parameter] public EventCallback<VirtualRemoteButton> OnTransmit { get; set; }
     [Parameter] public bool ReadOnly { get; set; } = false;
+
+    // The device's button field value this step sends (override, else what the device itself sends)
+    private static string? GetDeviceButtonValue(RemoteActionBlock act)
+    {
+        string? field = act.Device?.ButtonField;
+        if (string.IsNullOrWhiteSpace(field)) return null;
+        if (act.FieldOverrides != null && act.FieldOverrides.TryGetValue(field, out var v) && !string.IsNullOrWhiteSpace(v))
+            return v;
+        return act.DeviceFields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.OrdinalIgnoreCase))?.FormattedValue;
+    }
 
     private DragTransferPayload? FindLibrarySignal(RemoteActionBlock act)
     {

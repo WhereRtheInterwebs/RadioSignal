@@ -423,6 +423,31 @@
                            style="width: 44px; font-size: 0.75rem;" min="1" max="100" @bind="_burstRepeats" />
                 </div>
             </div>
+
+            @if (CanSaveAsDevice)
+            {
+                <!-- Save as Device: keep the protocol fields instead of timings, so buttons synthesize on load -->
+                <div class="d-flex align-items-center gap-2 mt-2"
+                     title="A device stores this protocol, field layout and field values instead of timings. Drop it on buttons and set only the button field on each; every button is rebuilt from the current protocol definition when the remote loads.">
+                    <label class="tc-gen-label mb-0 text-nowrap" style="color: #c084fc;">Button field</label>
+                    @* Options change with the protocol/layout: mark the selected one on the option itself,
+                       since a select's value set before its new options exist is lost *@
+                    <select class="form-select form-select-sm tc-gen-select"
+                            @onchange="e => _deviceButtonField = e.Value?.ToString()">
+                        @{ var buttonField = EffectiveButtonField; }
+                        @foreach (var f in DataFieldNames)
+                        {
+                            <option value="@f" selected="@(string.Equals(f, buttonField, StringComparison.OrdinalIgnoreCase))">@f</option>
+                        }
+                    </select>
+                    <button type="button" class="btn btn-sm @(TargetDeviceExists ? "btn-warning" : "btn-outline-light") text-nowrap"
+                            style="--bs-btn-color: #c084fc; --bs-btn-border-color: #c084fc;"
+                            @onclick="SaveAsDeviceAsync"
+                            title="@(TargetDeviceExists ? $"Overwrite device {DeviceFileManager.GetFileName(EffectiveDeviceName)}; buttons using it are rebuilt" : $"Save device {DeviceFileManager.GetFileName(EffectiveDeviceName)}")">
+                        <i class="bi bi-cpu me-1"></i>@(TargetDeviceExists ? "Overwrite Device" : "Save as Device")
+                    </button>
+                </div>
+            }
         </div>
     }
 </div>
@@ -748,6 +773,7 @@
     {
         StudioService.OnInspectSignal += HandleInspectFromLibrary;
         StudioService.OnEditSignal += HandleEditFromLibrary;
+        StudioService.OnFocusDevice += HandleFocusDevice;
 
         if (StudioService.ActiveRemote.DefaultFrequencyMHz > 0)
         {
@@ -765,6 +791,17 @@
         }
         RefreshSignature();
         RefreshDissection();
+
+        // Opened from a /telecommand?device= link: load that device ready for editing
+        LoadFocusedDevice();
+    }
+
+    private void HandleFocusDevice() => InvokeAsync(LoadFocusedDevice);
+
+    private void LoadFocusedDevice()
+    {
+        var payload = StudioService.FindFocusedDevicePayload();
+        if (payload != null) HandleEditFromLibrary(payload);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -1024,6 +1061,79 @@
         {
             ToastService.Show($"Error saving .sub file: {ex.Message}");
             return string.Empty;
+        }
+    }
+
+    // --- Save as Device -------------------------------------------------------------------------
+    private string? _deviceButtonField;
+
+    private bool CanSaveAsDevice =>
+        _selectedPresetId != "Custom" && CanEditFields && _dissection != null && DataFieldNames.Count > 0;
+
+    private List<string> DataFieldNames =>
+        _dissection?.Fields.Where(f => !f.IsChecksumField).Select(f => f.Name).ToList() ?? new List<string>();
+
+    private string? EffectiveButtonField =>
+        _deviceButtonField != null && DataFieldNames.Contains(_deviceButtonField, StringComparer.OrdinalIgnoreCase)
+            ? _deviceButtonField
+            : DeviceSignalResolver.GuessButtonField(_activeSignature?.Fields ?? Array.Empty<PacketFieldDefinition>());
+
+    private string EffectiveDeviceName =>
+        !string.IsNullOrWhiteSpace(_customFileName) ? Path.GetFileNameWithoutExtension(_customFileName.Trim()) : DefaultFileName;
+
+    private bool TargetDeviceExists
+    {
+        get
+        {
+            try { return File.Exists(DeviceFileManager.GetFilePath(EffectiveDeviceName)); }
+            catch { return false; }
+        }
+    }
+
+    private async Task SaveAsDeviceAsync()
+    {
+        if (!CanSaveAsDevice) return;
+        try
+        {
+            var shared = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in DataFieldNames)
+            {
+                if (_fieldValues.TryGetValue(name, out var v) && !string.IsNullOrWhiteSpace(v))
+                    shared[name] = v;
+            }
+
+            bool wasExisting = TargetDeviceExists;
+            var device = new RemoteDevice
+            {
+                Name = EffectiveDeviceName,
+                PresetId = _selectedPresetId,
+                FieldLayout = _fieldLayout,
+                BaseCodeHex = ActiveHexCode,
+                BitLength = ActiveBitString.Length,
+                SharedFields = shared,
+                ButtonField = EffectiveButtonField,
+                FrequencyMHz = _frequencyMHz,
+                IsFsk = _isFsk,
+                FskDeviationKHz = _fskDeviationKHz,
+                InvertFsk = _invertFsk
+            };
+
+            var check = DeviceSignalResolver.Resolve(device, null);
+            if (!check.Success)
+            {
+                ToastService.Show($"Device not saved: {check.Error}");
+                return;
+            }
+
+            string path = DeviceFileManager.Save(device);
+            await StudioService.LoadAvailableSignalsAsync();
+            if (wasExisting)
+                StudioService.RefreshDeviceActions(); // buttons using it pick up the new shared fields
+            ToastService.Show($"{(wasExisting ? "Overwrote" : "Saved")} device {Path.GetFileName(path)} — drag it from the Signal Library onto buttons.");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Show($"Error saving device: {ex.Message}");
         }
     }
 
@@ -1322,7 +1432,8 @@
         _bitLength = opts.BitLength > 0 ? opts.BitLength : 24;
         _burstRepeats = Math.Clamp(opts.Repeats, 1, 100);
         _fieldLayout = sig.FieldLayout
-            ?? (!string.IsNullOrEmpty(sig.FilePath) && File.Exists(sig.FilePath) ? CaptureManager.TryLoadMetadata(sig.FilePath)?.FieldLayout : null);
+            ?? (!string.IsNullOrEmpty(sig.FilePath) && File.Exists(sig.FilePath) && sig.FileFormat != "device" ? CaptureManager.TryLoadMetadata(sig.FilePath)?.FieldLayout : null);
+        _deviceButtonField = sig.Device?.ButtonField;
         RefreshSignature();
         RefreshDissection();
 
@@ -1339,6 +1450,7 @@
     {
         StudioService.OnInspectSignal -= HandleInspectFromLibrary;
         StudioService.OnEditSignal -= HandleEditFromLibrary;
+        StudioService.OnFocusDevice -= HandleFocusDevice;
         if (_draggableJs != null)
         {
             try { await _draggableJs.InvokeVoidAsync("dispose"); } catch { }

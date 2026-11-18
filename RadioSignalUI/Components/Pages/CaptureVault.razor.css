@@ -356,7 +356,7 @@
     box-shadow: inset 3px 0 0 #38bdf8;
 }
 
-.cv-col-type { width: 58px; }
+.cv-col-type { width: 78px; }
 .cv-col-mod { width: 66px; }
 .cv-col-proto { width: 104px; }
 .cv-col-code { width: 96px; color: #e2e8f0; }
@@ -1134,4 +1134,10 @@
 
 .cv-action-next {
     margin-top: 0.35rem;
+}
+
+.cv-badge-device {
+    background: rgba(192, 132, 252, 0.22);
+    color: #c084fc;
+    border-color: rgba(192, 132, 252, 0.45);
 }

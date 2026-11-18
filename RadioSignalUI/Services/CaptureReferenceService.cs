@@ -27,7 +27,7 @@ public static class CaptureReferenceService
             int actions = 0, buttons = 0;
             foreach (var button in AllButtons(remote))
             {
-                int matches = button.Actions.Count(a => RefersTo(a.SourceFilePath, capturePath));
+                int matches = button.Actions.Count(a => RefersTo(FileReference(a), capturePath));
                 actions += matches;
                 if (matches > 0)
                     buttons++;
@@ -53,9 +53,10 @@ public static class CaptureReferenceService
 
             foreach (var action in AllButtons(remote).SelectMany(b => b.Actions))
             {
-                if (string.IsNullOrWhiteSpace(action.SourceFilePath))
+                string? reference = FileReference(action);
+                if (string.IsNullOrWhiteSpace(reference))
                     continue;
-                string name = Path.GetFileName(action.SourceFilePath.Trim().Replace('/', Path.DirectorySeparatorChar));
+                string name = Path.GetFileName(reference.Trim().Replace('/', Path.DirectorySeparatorChar));
                 if (!map.TryGetValue(name, out var remotes))
                     map[name] = remotes = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
                 remotes.Add(info.Name);
@@ -96,17 +97,38 @@ public static class CaptureReferenceService
         string newFileName = Path.GetFileName(newPath);
         foreach (var action in AllButtons(remote).SelectMany(b => b.Actions))
         {
-            if (!RefersTo(action.SourceFilePath, oldPath))
+            string? reference = FileReference(action);
+            if (!RefersTo(reference, oldPath))
                 continue;
-            action.SourceFilePath = IsBareFileName(action.SourceFilePath!)
+            string retargeted = IsBareFileName(reference!)
                 ? newFileName
-                : ReplaceFileName(action.SourceFilePath!, newFileName);
-            if (string.Equals(action.Label, Path.GetFileName(oldPath), StringComparison.OrdinalIgnoreCase))
-                action.Label = newFileName;
+                : ReplaceFileName(reference!, newFileName);
+
+            if (action.IsDeviceSignal)
+            {
+                action.DeviceFile = retargeted;
+                // Device step labels read "<device name>" or "<device name>: <button value>"
+                string oldName = Path.GetFileNameWithoutExtension(oldPath);
+                string newName = Path.GetFileNameWithoutExtension(newPath);
+                if (string.Equals(action.Label, oldName, StringComparison.OrdinalIgnoreCase))
+                    action.Label = newName;
+                else if (action.Label != null && action.Label.StartsWith(oldName + ": ", StringComparison.OrdinalIgnoreCase))
+                    action.Label = newName + action.Label[oldName.Length..];
+            }
+            else
+            {
+                action.SourceFilePath = retargeted;
+                if (string.Equals(action.Label, Path.GetFileName(oldPath), StringComparison.OrdinalIgnoreCase))
+                    action.Label = newFileName;
+            }
             changed++;
         }
         return changed;
     }
+
+    /// <summary>The file a step plays: its device for a device step, else its capture.</summary>
+    private static string? FileReference(RemoteActionBlock action) =>
+        action.IsDeviceSignal ? action.DeviceFile : action.SourceFilePath;
 
     private static IEnumerable<VirtualRemoteButton> AllButtons(VirtualRemote remote) =>
         remote.Buttons.Concat(remote.Groups.SelectMany(g => g.Buttons));
@@ -114,6 +136,7 @@ public static class CaptureReferenceService
     /// <summary>
     /// A reference matches when it names the same file. Remotes store either a bare file name (resolved against the
     /// capture folder) or a path; captures live in a single folder, so the file name decides the match.
+    /// Devices live in their own folder, and their .device extension keeps them from matching a capture.
     /// </summary>
     private static bool RefersTo(string? reference, string capturePath)
     {

@@ -54,6 +54,29 @@ public class RemoteActionBlock
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsMissingFile { get; set; } = false;
+
+    // Device-synthesized signal (if TransmitSignal and DeviceFile is set): the .device file this step is built from,
+    // and the field values this button changes on top of the device's shared fields (e.g. "Button" = "Light").
+    // TimingsUs is then synthesized from the device's protocol when the remote loads or the step is edited.
+    public string? DeviceFile { get; set; }
+    public Dictionary<string, string>? FieldOverrides { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsDeviceSignal => !string.IsNullOrWhiteSpace(DeviceFile);
+
+    /// <summary>Why the device signal could not be synthesized (missing device, protocol, layout or field); null when it was.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SynthesisError { get; set; }
+
+    /// <summary>The device's fields as last synthesized for this step, for the Button Inspector's editors.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<RadioSignal.Protocols.DissectedFieldValue> DeviceFields { get; set; } = Array.Empty<RadioSignal.Protocols.DissectedFieldValue>();
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RemoteDevice? Device { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ResolvedHex { get; set; }
 }
 
 public class VirtualRemoteButton
@@ -176,7 +199,9 @@ public class DragTransferPayload
     public string? SourceFileName { get; set; }
     public string? Icon { get; set; }
     public string? FilePath { get; set; }
-    public string? FileFormat { get; set; } // "sub", "cs8", "proto"
+    public string? FileFormat { get; set; } // "sub", "cs8", "proto", "device"
+    /// <summary>Set for a "device" entry: the loaded .device file.</summary>
+    public RemoteDevice? Device { get; set; }
     public double? FrequencyMHz { get; set; }
     public string? ProtocolName { get; set; }
     public ulong? PayloadCode { get; set; }

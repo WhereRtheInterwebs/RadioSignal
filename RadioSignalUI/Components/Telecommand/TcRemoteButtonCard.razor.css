@@ -463,3 +463,8 @@
     font-size: 0.85em;
     opacity: 0.8;
 }
+
+.tc-pill-device {
+    background: rgba(192, 132, 252, 0.2);
+    color: #c084fc;
+}
