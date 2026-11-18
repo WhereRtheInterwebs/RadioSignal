@@ -2509,8 +2509,10 @@ namespace RadioSignal
                     }
                     else if (s.StepType == TxSequenceStepType.Signal && s.TimingsUs != null && s.TimingsUs.Length > 0)
                     {
+                        // Repeats play the same buffer back-to-back: keep one sync gap between frames, not two
+                        int[] stepTimings = s.Repeats > 1 ? TxModulator.TrimTrailingGapForRepeat(s.TimingsUs) : s.TimingsUs;
                         byte[] buf = TxModulator.GenerateTxBuffer(
-                            s.TimingsUs,
+                            stepTimings,
                             sampleRate,
                             s.IsFsk,
                             s.FskDeviationKHz,

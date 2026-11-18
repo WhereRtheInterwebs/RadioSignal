@@ -7,6 +7,26 @@ namespace RadioSignal.Transmit
     /// </summary>
     public static class TxModulator
     {
+        /// <summary>
+        /// Timings to play back-to-back when a burst is repeated. A burst that ends in an OFF gap and starts with
+        /// one would otherwise put both between frames (e.g. 2 × 11.7 ms sync, outside the protocol's sync window).
+        /// The trailing gap is shortened by the smaller of the two, so exactly the larger one separates the frames.
+        /// </summary>
+        public static int[] TrimTrailingGapForRepeat(int[] timings)
+        {
+            // Alternating [OFF, ON, ...]: an odd count ends on an OFF gap
+            if (timings.Length < 3 || timings.Length % 2 == 0) return timings;
+
+            int leading = timings[0];
+            int trailing = timings[^1];
+            int overlap = Math.Min(leading, trailing);
+            if (overlap <= 0) return timings;
+
+            var trimmed = (int[])timings.Clone();
+            trimmed[^1] = trailing - overlap;
+            return trimmed;
+        }
+
         public static byte[] GenerateTxBuffer(
             int[] timings,
             double sampleRate,

@@ -1372,12 +1372,18 @@ namespace RadioSignal.Capture
         private static List<int> BuildSignedSubTimings(IReadOnlyList<int> alternatingTimingsUs, int repeats, bool isFsk, bool invertFsk)
         {
             var signedTimings = new List<int>(alternatingTimingsUs.Count * Math.Max(1, repeats));
-            for (int r = 0; r < Math.Max(1, repeats); r++)
+            int total = Math.Max(1, repeats);
+            // Between repeated frames keep one gap (the larger of trailing/leading), not both
+            IReadOnlyList<int> repeatTimings = total > 1
+                ? RadioSignal.Transmit.TxModulator.TrimTrailingGapForRepeat(alternatingTimingsUs.ToArray())
+                : alternatingTimingsUs;
+            for (int r = 0; r < total; r++)
             {
+                var frame = r < total - 1 ? repeatTimings : alternatingTimingsUs;
                 bool isOn = false;
-                for (int i = 0; i < alternatingTimingsUs.Count; i++)
+                for (int i = 0; i < frame.Count; i++)
                 {
-                    int dur = alternatingTimingsUs[i];
+                    int dur = frame[i];
                     if (dur > 0)
                     {
                         bool effectiveOn = isOn ^ (isFsk && invertFsk);
