@@ -291,13 +291,27 @@
 
                 @if (_codeFormat == "FIELDS" && _dissection != null)
                 {
+                    bool pickButton = SaveAsDevice;
+                    string? buttonField = pickButton ? EffectiveButtonField : null;
+                    @if (pickButton)
+                    {
+                        <div class="tc-field-pick-hint">Click a field name to make it the device's button field</div>
+                    }
                     <div class="tc-field-list">
                         @foreach (var field in _dissection.Fields)
                         {
-                            <div class="tc-field-row" style="--field-color: @field.Definition.ColorHex;" title="@field.Definition.Description">
-                                <div class="tc-field-meta">
+                            bool canPick = pickButton && !field.IsChecksumField;
+                            bool isButton = canPick && string.Equals(field.Name, buttonField, StringComparison.OrdinalIgnoreCase);
+                            <div class="tc-field-row @(isButton ? "tc-field-row-button" : "")" style="--field-color: @field.Definition.ColorHex;" title="@field.Definition.Description">
+                                <div class="tc-field-meta @(canPick ? "tc-field-pickable" : "")"
+                                     @onclick="() => { if (canPick) _deviceButtonField = field.Name; }"
+                                     title="@(canPick ? (isButton ? "This field is the button field" : "Use this as the button field") : field.Definition.Description)">
                                     <div class="tc-field-name text-truncate">
                                         <span class="tc-field-dot"></span>@field.Name
+                                        @if (isButton)
+                                        {
+                                            <span class="tc-field-btn-tag"><i class="bi bi-hand-index-thumb"></i> button</span>
+                                        }
                                     </div>
                                     <div class="tc-field-sub font-monospace text-truncate">
                                         @(field.BitLength == 1 ? $"[{field.StartBit}]" : $"[{field.StartBit}..{field.EndBit}]")
@@ -387,22 +401,30 @@
 
             <!-- Custom File Name -->
             <div class="mb-2">
-                <label class="tc-gen-label">Save Name (.sub)</label>
+                <label class="tc-gen-label">Save Name</label>
                 <div class="input-group input-group-sm">
                     <input type="text" class="form-control form-control-sm font-monospace tc-gen-name-input"
                            placeholder="@DefaultFileName"
                            value="@_customFileName"
                            @oninput="OnCustomFileNameInput" />
-                    <span class="input-group-text font-monospace text-info" style="font-size: 0.72rem; background: #0f172a; border-color: #334155;">.sub</span>
+                    <button type="button"
+                            class="btn btn-sm font-monospace tc-save-kind @(!SaveAsDevice ? "tc-save-kind-on-sub" : "")"
+                            @onclick="() => SetSaveAsDevice(false)"
+                            title="Save a .sub file: the signal's pulse timings, playable by a Flipper">.sub</button>
+                    <button type="button"
+                            class="btn btn-sm font-monospace tc-save-kind @(SaveAsDevice ? "tc-save-kind-on-device" : "")"
+                            disabled="@(!CanSaveAsDevice)"
+                            @onclick="() => SetSaveAsDevice(true)"
+                            title="@(CanSaveAsDevice ? "Save a .device: the protocol, field layout and field values instead of timings. Drop it on buttons and set only the button field on each; every button is rebuilt from the current protocol definition when the remote loads." : "A device needs a protocol with a field layout (not Custom). Define one in Packet Analyzer → Protocol Studio.")">.device</button>
                 </div>
             </div>
 
             <!-- Action Buttons -->
             <div class="d-flex align-items-center gap-2 mt-2 pt-1 border-top border-secondary border-opacity-25">
-                <button type="button" class="btn btn-sm @(TargetFileExists ? "btn-warning" : "btn-info") flex-fill fw-bold"
-                        @onclick="HandleSaveSubClicked"
+                <button type="button" class="btn btn-sm @(TargetExists ? "btn-warning" : "btn-info") flex-fill fw-bold"
+                        @onclick="HandleSaveClicked"
                         title="@SaveButtonTooltip">
-                    <i class="bi bi-floppy me-1"></i>@(TargetFileExists ? "Overwrite" : "Save")
+                    <i class="bi @(SaveAsDevice ? "bi-cpu" : "bi-floppy") me-1"></i>@(TargetExists ? "Overwrite" : "Save")
                 </button>
 
                 <button type="button" class="btn btn-sm btn-outline-info"
@@ -424,30 +446,6 @@
                 </div>
             </div>
 
-            @if (CanSaveAsDevice)
-            {
-                <!-- Save as Device: keep the protocol fields instead of timings, so buttons synthesize on load -->
-                <div class="d-flex align-items-center gap-2 mt-2"
-                     title="A device stores this protocol, field layout and field values instead of timings. Drop it on buttons and set only the button field on each; every button is rebuilt from the current protocol definition when the remote loads.">
-                    <label class="tc-gen-label mb-0 text-nowrap" style="color: #c084fc;">Button field</label>
-                    @* Options change with the protocol/layout: mark the selected one on the option itself,
-                       since a select's value set before its new options exist is lost *@
-                    <select class="form-select form-select-sm tc-gen-select"
-                            @onchange="e => _deviceButtonField = e.Value?.ToString()">
-                        @{ var buttonField = EffectiveButtonField; }
-                        @foreach (var f in DataFieldNames)
-                        {
-                            <option value="@f" selected="@(string.Equals(f, buttonField, StringComparison.OrdinalIgnoreCase))">@f</option>
-                        }
-                    </select>
-                    <button type="button" class="btn btn-sm @(TargetDeviceExists ? "btn-warning" : "btn-outline-light") text-nowrap"
-                            style="--bs-btn-color: #c084fc; --bs-btn-border-color: #c084fc;"
-                            @onclick="SaveAsDeviceAsync"
-                            title="@(TargetDeviceExists ? $"Overwrite device {DeviceFileManager.GetFileName(EffectiveDeviceName)}; buttons using it are rebuilt" : $"Save device {DeviceFileManager.GetFileName(EffectiveDeviceName)}")">
-                        <i class="bi bi-cpu me-1"></i>@(TargetDeviceExists ? "Overwrite Device" : "Save as Device")
-                    </button>
-                </div>
-            }
         </div>
     }
 </div>
@@ -604,9 +602,10 @@
     // Frames written into the saved .sub follow the repeat box; a file opened with Edit loads its count into it.
     private int FileRepeats => Math.Clamp(_burstRepeats, 1, 100);
 
-    private string SaveButtonTooltip =>
-        (TargetFileExists ? $"Overwrite existing file {EffectiveSaveFileName} in Captures" : $"Save signal {EffectiveSaveFileName} to Captures directory")
-        + $" ({FileRepeats} frame{(FileRepeats == 1 ? "" : "s")})";
+    private string SaveButtonTooltip => SaveAsDevice
+        ? (TargetDeviceExists ? $"Overwrite device {DeviceFileManager.GetFileName(EffectiveDeviceName)}; buttons using it are rebuilt" : $"Save device {DeviceFileManager.GetFileName(EffectiveDeviceName)}")
+        : (TargetFileExists ? $"Overwrite existing file {EffectiveSaveFileName} in Captures" : $"Save signal {EffectiveSaveFileName} to Captures directory")
+          + $" ({FileRepeats} frame{(FileRepeats == 1 ? "" : "s")})";
 
     // Protocol signature behind the selected preset (with all its field layouts), the field layout chosen from it
     // (null = the protocol's own fields), the signature with that layout applied, and the payload dissected against it
@@ -1000,9 +999,28 @@
         }
     }
 
-    private async Task HandleSaveSubClicked()
+    private async Task HandleSaveClicked()
     {
-        await SaveSubFileAsync();
+        if (SaveAsDevice)
+            await SaveAsDeviceAsync();
+        else
+            await SaveSubFileAsync();
+    }
+
+    // .sub vs .device: the toggle beside the save name decides what the single Save button writes
+    private bool _saveAsDevice;
+
+    private bool SaveAsDevice => _saveAsDevice && CanSaveAsDevice;
+
+    private bool TargetExists => SaveAsDevice ? TargetDeviceExists : TargetFileExists;
+
+    private void SetSaveAsDevice(bool device)
+    {
+        if (device && !CanSaveAsDevice) return;
+        _saveAsDevice = device;
+        // The button field is picked on the field list, so show it
+        if (device && _codeFormat != "FIELDS")
+            SetCodeFormat("FIELDS");
     }
 
     private async Task<string> SaveSubFileAsync()
@@ -1434,6 +1452,7 @@
         _fieldLayout = sig.FieldLayout
             ?? (!string.IsNullOrEmpty(sig.FilePath) && File.Exists(sig.FilePath) && sig.FileFormat != "device" ? CaptureManager.TryLoadMetadata(sig.FilePath)?.FieldLayout : null);
         _deviceButtonField = sig.Device?.ButtonField;
+        _saveAsDevice = sig.Device != null;
         RefreshSignature();
         RefreshDissection();
 

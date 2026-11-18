@@ -475,6 +475,60 @@
     line-height: 1.15;
 }
 
+/* Device mode: click a field name to make it the button field */
+.tc-field-pickable {
+    cursor: pointer;
+    border-radius: 3px;
+    outline: 1px dashed transparent;
+}
+
+.tc-field-pickable:hover {
+    outline-color: #c084fc;
+    background: rgba(192, 132, 252, 0.08);
+}
+
+.tc-field-row-button {
+    background: rgba(192, 132, 252, 0.12);
+}
+
+.tc-field-btn-tag {
+    margin-left: 0.3rem;
+    padding: 0 0.3rem;
+    font-size: 0.6rem;
+    font-weight: 700;
+    color: #1e1033;
+    background: #c084fc;
+    border-radius: 3px;
+}
+
+.tc-field-pick-hint {
+    font-size: 0.64rem;
+    color: #c084fc;
+    margin-bottom: 0.2rem;
+}
+
+/* .sub / .device toggle on the save-name row */
+.tc-save-kind {
+    font-size: 0.72rem;
+    background: #0f172a;
+    border: 1px solid #334155;
+    color: #94a3b8;
+}
+
+.tc-save-kind-on-sub {
+    background: #0dcaf0;
+    border-color: #0dcaf0;
+    color: #04222a;
+    font-weight: 700;
+}
+
+.tc-save-kind-on-device {
+    background: #c084fc;
+    border-color: #c084fc;
+    color: #1e1033;
+    font-weight: 700;
+}
+
 .tc-field-name {
     font-size: 0.74rem;
     font-weight: 600;
