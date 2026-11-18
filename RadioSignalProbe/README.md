@@ -49,9 +49,15 @@ bank the desktop uses and sends only the stations the desktop has found, plus th
 [Packed band](../RadioSignal/Remote/README.md#packed-band-the-listening-post-over-a-probe)). FM broadcast with
 five stations is about 51 Mbit/s instead of 320 Mbit/s raw.
 
-Not yet over the probe link: frequency sweep, transmit and hopper following. The desktop falls back for
-those: TX goes to loopback, and the sweep reports that the probe has none. The wideband *envelope* (Filter
-Envelope off) is necessarily the channel's, because a channel-only link can't carry the whole band.
+**Transmit:** whatever the desktop transmits (Oscilloscope, Packet Analyzer, Telecommand Studio and Deck) goes
+out of the phone's HackRF while it's the desktop's radio. The desktop sends the samples compressed and ahead of
+time; the phone buffers ~375 ms before keying up, so it radiates about half a second after the click. The log
+shows *TX started* and *TX done*. Raw-capture replays don't compress, so they need fast Wi-Fi (see the
+[probe README](../RadioSignal/Remote/README.md#transmit)).
+
+Not yet over the probe link: frequency sweep and hopper following. The sweep reports that the probe has none.
+The wideband *envelope* (Filter Envelope off) is necessarily the channel's, because a channel-only link can't
+carry the whole band.
 
 ## View tab
 
@@ -181,7 +187,9 @@ points (`--benchmark`, `--self-test`) moved to `RadioSignal.Cli`. The Windows `h
 copied to desktop outputs only. The APK carries the Android `.so` builds from `native/android`. The app sees the
 library's internals (`InternalsVisibleTo`) for its diagnostics and kernel benchmarks.
 
-This project is not in `RadioSignal.sln`, so desktop builds don't need the Android workload. See
+This project is in `RadioSignal.sln`, so building the solution needs the Android workload (Visual Studio's
+Android / .NET MAUI workload, or `dotnet workload install android`). The tests and the desktop projects build on
+their own without it. See
 [RadioSignal/Remote/README.md](../RadioSignal/Remote/README.md) for the probe protocol and
 [docs/android-probe-notes.md](../docs/android-probe-notes.md) for what was tried, measured and decided.
 
@@ -227,11 +235,18 @@ about 300 ms on one core. So the bank stays on one core.
 
 ```powershell
 .\native\android\build-android.ps1 -HackrfSource C:\Users\Mark\Downloads\hackrf-2026.01.3   # once
-dotnet build RadioSignalProbe -c Release "-p:JavaSdkDirectory=C:\Program Files\Android\openjdk\jdk-21.0.8"
+dotnet build RadioSignalProbe -c Release
 ```
 
-.NET for Android (the .NET 11 workload, 37.2) needs JDK 21. Android Studio's bundled `jbr` is JDK 25, which the build rejects
-(XA0030), so point `JavaSdkDirectory` at a JDK 21.
+Or in Visual Studio: pick **RadioSignalProbe** as the startup project, the phone in the device list (connected
+over wireless adb, see [Install](#install)), and run. Build Solution builds the APK too; untick
+RadioSignalProbe in Configuration Manager if that's too slow while working on the desktop.
+
+- **JDK 21:** .NET for Android (the .NET 11 workload, 37.2) needs it. Android Studio's bundled `jbr` is JDK 25,
+  which the build rejects (XA0030). The project uses `C:\Program Files\Android\openjdk\jdk-21.0.8` (what Visual
+  Studio installs) unless `-p:JavaSdkDirectory=...` says otherwise.
+- **Worktrees:** the `.so` files are build outputs, so a fresh worktree has none. Build them there, or pass the
+  main checkout's: `-p:NativeLibDir=<checkout>\native\android\out\arm64-v8a\`.
 
 The APK is `bin\Release\net11.0-android\com.radiosignal.probe-Signed.apk`, signed with the debug key.
 

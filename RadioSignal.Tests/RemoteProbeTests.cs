@@ -196,10 +196,9 @@ public class RemoteProbeTests
         Assert.Equal("Tone HackRF (probe)", remote.Name);
         Assert.Contains("Tone HackRF (test)", remote.Description);
         Assert.Contains("127.0.0.1", remote.Description);
-        // Not offered over the link yet, whatever the radio itself can do
+        // Sweep isn't offered over the link yet, whatever the radio itself can do; transmit is (ProbeTransmitTests)
         Assert.False(remote.SupportsSweep);
-        Assert.False(remote.SupportsTransmit);
-        Assert.Throws<NotSupportedException>(() => remote.StartTx(false, 8.0));
+        Assert.True(remote.SupportsTransmit);
     }
 
     [Fact]

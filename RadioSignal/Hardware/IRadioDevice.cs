@@ -208,6 +208,12 @@ namespace RadioSignal.Hardware
         /// <summary>Bytes written but not yet sent to the radio.</summary>
         long QueuedBytes { get; }
 
+        /// <summary>
+        /// Most the TX scheduler should keep queued ahead of the air. A local HackRF takes 4 MB (~250 ms at 8 MSPS); a
+        /// radio across a network wants more, to ride out the link's jitter.
+        /// </summary>
+        long QueueHighWaterBytes => 4L * 1024 * 1024;
+
         /// <summary>True while an empty queue is intended silence rather than an underrun.</summary>
         bool IdleExpected { get; set; }
 

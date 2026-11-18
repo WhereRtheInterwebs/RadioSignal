@@ -58,9 +58,9 @@
                 <div class="tc-deck-topbar-right d-flex align-items-center gap-2">
                     <!-- Hardware Status Pill -->
                     <div class="tc-badge-status @(Radio.IsHardwareConnected ? "tc-badge-hw" : "tc-badge-sim")"
-                         title="@(Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : Radio.HardwareStatusMessage)">
+                         title="@(Radio.IsProbeConnected ? $"{Radio.RadioName}: transmissions go out from the phone's HackRF" : Radio.IsHardwareConnected ? "HackRF attached and ready for transmission" : Radio.HardwareStatusMessage)">
                         <i class="bi @(Radio.IsHardwareConnected ? "bi-check-circle-fill" : "bi-cpu") me-1"></i>
-                        <span>@(Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")</span>
+                        <span>@(Radio.IsProbeConnected ? "Probe Ready" : Radio.IsHardwareConnected ? "HackRF Ready" : "Loopback Sim")</span>
                         @if (!Radio.IsHardwareConnected)
                         {
                             <button type="button" class="btn btn-sm btn-link p-0 ms-1 text-decoration-none tc-hw-connect-btn"

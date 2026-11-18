@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -19,8 +20,9 @@ namespace RadioSignal.Remote
     /// to this desktop (<see cref="Accept"/>), or TCP to the phone's LAN listener (<see cref="Connect"/>). To the
     /// pipeline it is an <see cref="IRadioDevice"/> like a local HackRF, and an <see cref="IChannelizingRadio"/>: it
     /// receives only the channel the probe filters on the phone, plus the probe's wideband spectrum, so the network
-    /// carries the channel rate rather than the full sample rate. Sweep and transmit are not available over the
-    /// probe link yet (<see cref="SupportsSweep"/> / <see cref="SupportsTransmit"/>).
+    /// carries the channel rate rather than the full sample rate. It transmits on the probe's radio
+    /// (<see cref="StartTx"/>, when the probe app supports it: <see cref="SupportsTransmit"/>), with the samples
+    /// deflated and buffered on the phone. Sweep is not available over the probe link yet (<see cref="SupportsSweep"/>).
     /// <para>
     /// Setters wait for the probe's answer (a few ms on a LAN) so failures surface as they do for a local radio:
     /// a value the radio refuses throws <see cref="ArgumentOutOfRangeException"/>, anything else, including a lost
@@ -37,6 +39,7 @@ namespace RadioSignal.Remote
         private readonly object _rxGate = new();
         private RemoteRxStream? _rx;
         private RemotePackedStream? _packed;
+        private volatile RemoteTxStream? _tx;
         private uint _nextId;
         private double _sampleRateMHz = 10.0;
         private (double OffsetHz, double BandwidthHz, int Decimation)? _channelSent;
@@ -176,9 +179,11 @@ namespace RadioSignal.Remote
                 span = span.Slice(6);
                 string name = ProbeProtocol.ReadString(ref span);
                 string description = ProbeProtocol.ReadString(ref span);
-                bool sweep = span[0] != 0, transmit = span[1] != 0;
+                bool sweep = span[0] != 0;
                 bool outbox = span.Length > 2 && span[2] != 0; // older probes send no outbox flag
                 bool packing = span.Length > 3 && span[3] != 0; // nor a packing flag
+                // The legacy transmit flag (span[1]) is always 0; probes that transmit over the link say so here
+                bool transmit = span.Length > 4 && span[4] != 0;
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit) { SupportsOutbox = outbox, SupportsPacking = packing };
             }
             catch (Exception ex)
@@ -197,6 +202,9 @@ namespace RadioSignal.Remote
 
         /// <summary>The probe's address as this desktop sees it.</summary>
         public string RemoteEndPoint => _connection.RemoteEndPoint;
+
+        /// <summary>Bytes this desktop has sent over the link, framing included (TX samples are most of it).</summary>
+        internal long LinkBytesSent => _connection.BytesSent;
 
         public string Name { get; }
 
@@ -228,7 +236,7 @@ namespace RadioSignal.Remote
 
         public bool AMPEnable { set => Call(ProbeOp.SetAmp, c: value ? 1 : 0); }
 
-        public bool IsStreaming => _rx is { Ended: false } || _packed is { Ended: false };
+        public bool IsStreaming => _rx is { Ended: false } || _packed is { Ended: false } || _tx != null;
 
         public void SetChannel(double offsetHz, double bandwidthHz, int decimation)
         {
@@ -244,7 +252,7 @@ namespace RadioSignal.Remote
             RemoteRxStream rx;
             lock (_rxGate)
             {
-                if (_rx is { Ended: false } || _packed is { Ended: false })
+                if (_rx is { Ended: false } || _packed is { Ended: false } || _tx != null)
                     throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
                 rx = new RemoteRxStream(this);
                 _rx = rx;
@@ -275,7 +283,7 @@ namespace RadioSignal.Remote
             RemotePackedStream stream;
             lock (_rxGate)
             {
-                if (_rx is { Ended: false } || _packed is { Ended: false })
+                if (_rx is { Ended: false } || _packed is { Ended: false } || _tx != null)
                     throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
                 stream = new RemotePackedStream(this);
                 _packed = stream;
@@ -314,8 +322,43 @@ namespace RadioSignal.Remote
         public IRadioRxStream StartSweepRx(HackRfSweepConfig config, bool enableAmp) =>
             throw new NotSupportedException("Frequency sweep is not available over a probe link yet.");
 
-        public IRadioTxStream StartTx(bool enableAmp, double sampleRateMHz) =>
-            throw new NotSupportedException("Transmit is not available over a probe link yet.");
+        public IRadioTxStream StartTx(bool enableAmp, double sampleRateMHz)
+        {
+            if (!SupportsTransmit)
+                throw new NotSupportedException("This probe doesn't transmit over the link: update the probe app.");
+            RemoteTxStream tx;
+            lock (_rxGate)
+            {
+                if (_rx is { Ended: false } || _packed is { Ended: false } || _tx != null)
+                    throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
+                tx = new RemoteTxStream(this, sampleRateMHz);
+                _tx = tx;
+            }
+            try
+            {
+                Call(ProbeOp.StartTx, sampleRateMHz, RemoteTxStream.StartThresholdBytes, enableAmp ? 1 : 0);
+            }
+            catch
+            {
+                lock (_rxGate)
+                {
+                    if (_tx == tx)
+                        _tx = null;
+                }
+                throw;
+            }
+            return tx;
+        }
+
+        /// <summary>Called by a TX stream being disposed: forgets it.</summary>
+        private void EndTx(RemoteTxStream tx)
+        {
+            lock (_rxGate)
+            {
+                if (_tx == tx)
+                    _tx = null;
+            }
+        }
 
         /// <summary>Called by a stream being disposed: stops it on the probe (best effort: the link may be gone).</summary>
         private void StopStream(RemoteRxStream rx)
@@ -371,7 +414,7 @@ namespace RadioSignal.Remote
             return parts.Length >= 2 && long.TryParse(parts[0], out long a) && long.TryParse(parts[1], out long b) ? (a, b) : (0, 0);
         }
 
-        private string Call(ProbeOp op, double a = 0, double b = 0, int c = 0, string? text = null)
+        private string Call(ProbeOp op, double a = 0, double b = 0, int c = 0, string? text = null, TimeSpan? timeout = null)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failure is { } failure)
@@ -392,8 +435,9 @@ namespace RadioSignal.Remote
                     if (text != null)
                         ProbeProtocol.WriteString(w, text);
                 });
-                if (!tcs.Task.Wait(RequestTimeout))
-                    throw new IOException($"The probe did not answer {op} within {RequestTimeout.TotalSeconds:0} s.");
+                var limit = timeout ?? RequestTimeout;
+                if (!tcs.Task.Wait(limit))
+                    throw new IOException($"The probe did not answer {op} within {limit.TotalSeconds:0} s.");
             }
             catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
             {
@@ -508,6 +552,16 @@ namespace RadioSignal.Remote
                             _packed?.End(new IOException($"The probe's radio stopped: {reason}"));
                             break;
                         }
+                        case ProbeMessageType.TxStatus:
+                            _tx?.AcceptStatus(body);
+                            break;
+                        case ProbeMessageType.TxEnded:
+                        {
+                            var span = (ReadOnlySpan<byte>)body;
+                            string reason = ProbeProtocol.ReadString(ref span);
+                            _tx?.Fail(new IOException($"The probe's radio stopped transmitting: {reason}"));
+                            break;
+                        }
                         case ProbeMessageType.RecordingEnded:
                         {
                             var span = (ReadOnlySpan<byte>)body;
@@ -528,6 +582,7 @@ namespace RadioSignal.Remote
                     tcs.TrySetException(lost);
                 _rx?.End(lost);
                 _packed?.End(lost);
+                _tx?.Fail(lost);
             }
             finally
             {
@@ -553,12 +608,251 @@ namespace RadioSignal.Remote
             _disposed = true;
             rx?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             packed?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
+            _tx?.Fail(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             _connection.Dispose();
             foreach (var tcs in _pending.Values)
                 tcs.TrySetException(new ObjectDisposedException(nameof(RemoteProbeRadio)));
             if (Thread.CurrentThread != _reader)
                 _reader.Join(1000);
             _closed.TrySetResult();
+        }
+
+        /// <summary>
+        /// A transmission on the probe's radio. Samples are deflated (OOK and FSK bursts are mostly silence and
+        /// repeating tones) and sent ahead of the air; the probe keys up once <see cref="StartThresholdBytes"/> are
+        /// queued there, so a network stall shorter than that never reaches the air as a gap.
+        /// <para>
+        /// <see cref="QueuedBytes"/> counts everything not yet radiated, on this side, in flight and on the probe, from
+        /// the probe's <see cref="ProbeMessageType.TxStatus"/>. So the pipeline's drain-to-silence still means the air
+        /// is quiet before a retune, and a cancelled transmission stops within <see cref="QueueHighWaterBytes"/> of
+        /// air time. <see cref="IdleExpected"/> travels in order with the samples.
+        /// </para>
+        /// </summary>
+        private sealed class RemoteTxStream : IRadioTxStream
+        {
+            /// <summary>~375 ms at 8 MSPS buffered on the probe before it keys up: the jitter the link may have.</summary>
+            public const long StartThresholdBytes = 6L * 1024 * 1024;
+            /// <summary>Most the pipeline queues ahead of the air (~500 ms at 8 MSPS); a local HackRF takes 4 MB.</summary>
+            private const long HighWaterBytes = 8L * 1024 * 1024;
+            /// <summary>Hard cap on what may be sent ahead of the probe's radio (its buffer bound is larger).</summary>
+            private const long WindowBytes = 16L * 1024 * 1024;
+            /// <summary>One TX data message: a USB transfer's worth, small enough to keep requests flowing between them.</summary>
+            private const int ChunkBytes = 256 * 1024;
+            private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
+
+            private readonly RemoteProbeRadio _owner;
+            private readonly object _gate = new();
+            private readonly MemoryStream _compressed = new();
+            private readonly List<(long AtByte, long Bytes)> _underruns = new();
+            private long _written;
+            private long _radiated;
+            private bool? _idleSent;
+            private Exception? _failure;
+            private bool _disposed;
+
+            public RemoteTxStream(RemoteProbeRadio owner, double sampleRateMHz)
+            {
+                _owner = owner;
+                SampleRateMHz = sampleRateMHz;
+            }
+
+            public double SampleRateMHz { get; }
+
+            public long QueueHighWaterBytes => HighWaterBytes;
+
+            /// <summary>
+            /// Written here but not yet radiated by the probe's radio. Once the transmission failed nothing will drain,
+            /// so it reads 0: the scheduler then writes again and gets the failure, rather than wait on a queue forever.
+            /// </summary>
+            public long QueuedBytes
+            {
+                get
+                {
+                    lock (_gate)
+                        return _failure != null ? 0 : Math.Max(0, _written - _radiated);
+                }
+            }
+
+            /// <summary>Bytes sent over the link (compressed), for logs and tests.</summary>
+            public long LinkBytes { get; private set; }
+
+            public bool IdleExpected
+            {
+                get
+                {
+                    lock (_gate)
+                        return _idleSent ?? false;
+                }
+                set
+                {
+                    lock (_gate)
+                    {
+                        if (_idleSent == value || _failure != null || _disposed)
+                            return;
+                        _idleSent = value;
+                    }
+                    // Only changes cross the link: the pipeline sets it before every write
+                    Send(ProbeMessageType.TxIdle, w => w.Write((byte)(value ? 1 : 0)));
+                }
+            }
+
+            public void Write(byte[] buffer, int offset, int count)
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(count);
+                for (int sent = 0; sent < count;)
+                {
+                    int n = Math.Min(ChunkBytes, count - sent);
+                    WaitForWindow(n);
+                    var piece = new ReadOnlySpan<byte>(buffer, offset + sent, n);
+                    _compressed.SetLength(0);
+                    using (var deflate = new DeflateStream(_compressed, CompressionLevel.Fastest, leaveOpen: true))
+                        deflate.Write(piece);
+                    bool useDeflate = _compressed.Length < n * 9L / 10;
+                    var payload = useDeflate ? _compressed.GetBuffer().AsSpan(0, (int)_compressed.Length) : piece;
+                    // Counted before sending: the probe's status may come back before Send returns
+                    lock (_gate)
+                        _written += n;
+                    Send(ProbeMessageType.TxData, w =>
+                    {
+                        w.Write((byte)(useDeflate ? ProbeTxCodec.Deflate : ProbeTxCodec.Raw));
+                        w.Write((uint)n);
+                    }, payload);
+                    LinkBytes += ProbeProtocol.HeaderBytes + 5 + payload.Length;
+                    sent += n;
+                }
+            }
+
+            /// <summary>Blocks while more than <see cref="WindowBytes"/> would be ahead of the probe's radio.</summary>
+            private void WaitForWindow(int next)
+            {
+                var deadline = DateTime.UtcNow + WriteTimeout;
+                lock (_gate)
+                {
+                    while (true)
+                    {
+                        ThrowIfEnded();
+                        if (_written - _radiated + next <= WindowBytes)
+                            return;
+                        var left = deadline - DateTime.UtcNow;
+                        if (left <= TimeSpan.Zero)
+                            throw new TimeoutException("The probe stopped accepting TX samples.");
+                        Monitor.Wait(_gate, left);
+                    }
+                }
+            }
+
+            private void ThrowIfEnded()
+            {
+                if (_disposed)
+                    throw new ObjectDisposedException(nameof(RemoteTxStream));
+                if (_failure is { } failure)
+                    throw new IOException(failure.Message, failure);
+            }
+
+            private void Send(ProbeMessageType type, Action<BinaryWriter> header, ReadOnlySpan<byte> tail = default)
+            {
+                try
+                {
+                    _owner._connection.Send(type, header, tail);
+                }
+                catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+                {
+                    throw new IOException($"The probe link is down: {ex.Message}", ex);
+                }
+            }
+
+            public void AcceptStatus(byte[] body)
+            {
+                var span = (ReadOnlySpan<byte>)body;
+                if (span.Length < 10)
+                    return;
+                long radiated = BinaryPrimitives.ReadInt64LittleEndian(span);
+                int count = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(8));
+                lock (_gate)
+                {
+                    _radiated = Math.Max(_radiated, radiated);
+                    for (int i = 0; i < count && 10 + (i + 1) * 16 <= span.Length; i++)
+                    {
+                        _underruns.Add((BinaryPrimitives.ReadInt64LittleEndian(span.Slice(10 + i * 16)),
+                                        BinaryPrimitives.ReadInt64LittleEndian(span.Slice(18 + i * 16))));
+                    }
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            /// <summary>The transmission can't go on (the probe's radio failed, or the link is gone).</summary>
+            public void Fail(Exception reason)
+            {
+                lock (_gate)
+                {
+                    _failure ??= reason;
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public IReadOnlyList<(long AtByte, long Bytes)> TakeUnderruns()
+            {
+                lock (_gate)
+                {
+                    var list = _underruns.ToList();
+                    _underruns.Clear();
+                    return list;
+                }
+            }
+
+            /// <summary>Lets the probe send what it has queued and waits until its radio is idle again (amplifier off).</summary>
+            public void Dispose()
+            {
+                long queued;
+                bool failed;
+                lock (_gate)
+                {
+                    if (_disposed)
+                        return;
+                    _disposed = true;
+                    queued = Math.Max(0, _written - _radiated);
+                    failed = _failure != null;
+                    Monitor.PulseAll(_gate);
+                }
+                try
+                {
+                    if (!failed && !_owner._disposed && _owner._failure == null)
+                    {
+                        double bytesPerSecond = Math.Max(1, SampleRateMHz * 2e6);
+                        var limit = RequestTimeout + TimeSpan.FromSeconds(queued / bytesPerSecond);
+                        string final = _owner.Call(ProbeOp.StopTx, timeout: limit);
+                        AcceptFinal(final);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Probe] TX stop: {ex.Message}");
+                }
+                finally
+                {
+                    _compressed.Dispose();
+                    _owner.EndTx(this);
+                }
+            }
+
+            /// <summary>The StopTx answer, "bytesRadiated;at:len,…": the last underruns, which no status carried.</summary>
+            private void AcceptFinal(string message)
+            {
+                int semi = message.IndexOf(';');
+                if (semi < 0)
+                    return;
+                lock (_gate)
+                {
+                    if (long.TryParse(message.AsSpan(0, semi), out long radiated))
+                        _radiated = Math.Max(_radiated, radiated);
+                    foreach (var part in message.Substring(semi + 1).Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var pair = part.Split(':');
+                        if (pair.Length == 2 && long.TryParse(pair[0], out long at) && long.TryParse(pair[1], out long len))
+                            _underruns.Add((at, len));
+                    }
+                }
+            }
         }
 
         /// <summary>

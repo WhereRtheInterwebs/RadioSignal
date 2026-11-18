@@ -18,7 +18,7 @@
         else if (OnHardware)
         {
             <i class="bi bi-broadcast"></i>
-            <span>HackRF</span>
+            <span>@(Radio.IsProbeConnected ? "Probe" : "HackRF")</span>
         }
         else
         {
@@ -55,7 +55,9 @@
     private string DestClass => OnHardware ? "tx-out-hw" : Radio.IsHardwareConnected ? "tx-out-sim" : "tx-out-sim tx-out-connectable";
 
     private string DestTooltip => OnHardware
-        ? "TX Output: HackRF (connected). Transmissions go out over RF.\nClick to switch to Loopback (no RF): TX I/Q is fed into the oscilloscope instead."
+        ? Radio.IsProbeConnected
+            ? $"TX Output: {Radio.RadioName}. Transmissions go out over RF from the phone's HackRF: the samples are compressed, sent ahead and buffered on the phone, so they leave its antenna about half a second after they're sent.\nClick to switch to Loopback (no RF): TX I/Q is fed into the oscilloscope instead."
+            : "TX Output: HackRF (connected). Transmissions go out over RF.\nClick to switch to Loopback (no RF): TX I/Q is fed into the oscilloscope instead."
         : Radio.IsHardwareConnected
             ? "TX Output: Loopback (no RF). TX I/Q, with a 20 kHz offset and noise, is fed into the oscilloscope.\nThe HackRF is connected but idle (green dot). Click to transmit on the HackRF."
             : "TX Output: Loopback (no RF). No HackRF is connected, so TX I/Q is fed into the oscilloscope.\nClick to try connecting the HackRF (plug icon).";

@@ -41,6 +41,8 @@ namespace RadioSignal.Transmit
 
         public long QueuedBytes => _stream?.QueuedBytes ?? 0;
 
+        public long QueueHighWaterBytes => _stream?.QueueHighWaterBytes ?? 4L * 1024 * 1024;
+
         public void Write(byte[] buffer, int offset, int count)
         {
             var stream = _stream ?? throw new InvalidOperationException($"{Name} TX stream is not open.");
@@ -71,8 +73,11 @@ namespace RadioSignal.Transmit
                 // Everything after the cushion is intended silence
                 _stream.IdleExpected = true;
 
+                // A radio across a network holds more ahead of the air: allow for all of it, plus a second
+                double bytesPerMs = Math.Max(1, _stream.SampleRateMHz * 2000.0);
+                long limitMs = 1000 + (long)(_stream.QueuedBytes / bytesPerMs);
                 var drainSw = Stopwatch.StartNew();
-                while (_stream.QueuedBytes > 0 && drainSw.ElapsedMilliseconds < 1000)
+                while (_stream.QueuedBytes > 0 && drainSw.ElapsedMilliseconds < limitMs)
                     await Task.Delay(5, CancellationToken.None);
             }
             catch { }
