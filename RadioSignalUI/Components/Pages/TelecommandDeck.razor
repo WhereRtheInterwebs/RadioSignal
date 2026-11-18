@@ -24,12 +24,12 @@
                 <div class="tc-deck-topbar-left">
                     <a href="telecommand-deck" class="btn btn-sm btn-outline-secondary py-0 d-inline-flex align-items-center gap-1 me-2 text-decoration-none" title="Return to Remote Chooser">
                         <i class="bi bi-grid-fill"></i>
-                        <span>Remotes</span>
+                        <span class="tc-deck-label-text">Remotes</span>
                     </a>
                     <div class="tc-deck-brand">
-                        <i class="bi bi-controller text-info fs-5 me-2"></i>
+                        <i class="bi bi-controller text-info fs-5 me-2 tc-deck-brand-icon"></i>
                         <div>
-                            <h4 class="mb-0">Telecommand Deck</h4>
+                            <h4 class="mb-0"><span class="tc-deck-title-full">Telecommand Deck</span><span class="tc-deck-title-short">Deck</span></h4>
                             <span class="tc-deck-subtitle text-muted">Tactile Virtual Remote Control Surface</span>
                         </div>
                     </div>
@@ -38,11 +38,11 @@
                 <!-- Center Remote Switcher Dropdown -->
                 <div class="tc-deck-topbar-center">
                     <div class="tc-control-group d-flex align-items-center gap-2 flex-nowrap">
-                        <label class="text-muted small mb-0 text-nowrap d-inline-flex align-items-center">
+                        <label class="text-muted small mb-0 text-nowrap d-inline-flex align-items-center tc-deck-select-label">
                             <i class="bi bi-dpad me-1 flex-shrink-0"></i>
                             <span>Remote:</span>
                         </label>
-                        <select class="form-select form-select-sm tc-deck-select font-monospace flex-shrink-0" @onchange="OnRemoteSelected">
+                        <select class="form-select form-select-sm tc-deck-select font-monospace" @onchange="OnRemoteSelected">
                             @foreach (var r in _savedRemotes)
                             {
                                 <option value="@r.Name" selected="@(IsMatchingCurrentRemote(r))">
@@ -75,7 +75,7 @@
                     <!-- Shortcut back to Telecommand Studio -->
                     <a href="@GetStudioUrl()" class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1" title="Open this remote in Telecommand Studio to edit">
                         <i class="bi bi-pencil-square"></i>
-                        <span>Studio</span>
+                        <span class="tc-deck-label-text">Studio</span>
                     </a>
 
                     <!-- Fullscreen Toggle -->
