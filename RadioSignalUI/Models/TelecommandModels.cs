@@ -191,6 +191,8 @@ public class DragTransferPayload
     public VirtualRemoteButton? SourceButton { get; set; }
     public VirtualRemoteGroup? SourceGroup { get; set; }
     public TcGeneratorMetadata? GeneratorOptions { get; set; }
+    /// <summary>The protocol field layout this capture is tagged with (its sidecar's FieldLayout), or null.</summary>
+    public string? FieldLayout { get; set; }
     public int? TargetSlotX { get; set; }
     public int? TargetSlotY { get; set; }
     public DateTime? CreatedAt { get; set; }

@@ -238,6 +238,10 @@
                     <!-- Protocol & Hex Subtitle / Capture Time -->
                     <div class="pa-signal-bottom">
                         <span class="pa-sig-meta font-monospace text-truncate">@(sig.ProtocolName ?? "Raw Capture")</span>
+                        @if ((sig.LivePacketId.HasValue ? Analyzer.GetFieldLayoutForSignal(sig.GetSignalId()) : sig.FieldLayout) is { } sigLayout)
+                        {
+                            <span class="pa-sig-badge pa-badge-layout text-truncate" title="Field layout: @sigLayout">@sigLayout</span>
+                        }
                         @if (!string.IsNullOrEmpty(sig.DisplayCreatedAt))
                         {
                             <span class="pa-sig-time font-monospace text-truncate ms-auto" title="Time of Capture: @sig.DisplayCreatedAt">
@@ -275,7 +279,12 @@
     {
         Analyzer.OnStateChanged += HandleAnalyzerStateChanged;
         Analyzer.OnLiveSignalsChanged += HandleAnalyzerStateChanged;
+        // The Dissector's "Tag visible" button acts on whatever this list currently shows
+        Analyzer.VisibleLibrarySignals = () => FilteredSignals;
     }
+
+    // Tells the Dissector when the visible set changes, so its "Tag N visible" count stays current
+    private string _lastVisibleKey = string.Empty;
 
     private void HandleAnalyzerStateChanged() => InvokeAsync(async () =>
     {
@@ -319,6 +328,7 @@
             return (s.Title != null && s.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
                    (s.SourceFileName != null && s.SourceFileName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
                    (s.ProtocolName != null && s.ProtocolName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                   (s.FieldLayout != null && s.FieldLayout.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
                    (s.PayloadCode.HasValue && s.PayloadCode.Value.ToString("X").Contains(q, StringComparison.OrdinalIgnoreCase));
         })
         .ToList();
@@ -513,11 +523,20 @@
             _focusRenameInput = false;
             try { await _renameInput.FocusAsync(); } catch { }
         }
+
+        string key = string.Join("|", FilteredSignals.Select(s => s.GetSignalId() + ":" + s.FieldLayout));
+        if (key != _lastVisibleKey)
+        {
+            _lastVisibleKey = key;
+            if (Analyzer.ActiveFieldLayout != null)
+                Analyzer.NotifyStateChanged();
+        }
     }
 
     public void Dispose()
     {
         Analyzer.OnStateChanged -= HandleAnalyzerStateChanged;
         Analyzer.OnLiveSignalsChanged -= HandleAnalyzerStateChanged;
+        Analyzer.VisibleLibrarySignals = null;
     }
 }

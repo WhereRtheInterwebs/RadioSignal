@@ -243,7 +243,10 @@ public sealed class ProtocolStudioState
             ChecksumWordBits = ChecksumWordBits,
             ChecksumNegate = ChecksumNegate,
             ChecksumLinearColumns = ChecksumLinearColumns,
-            ActiveSubTab = ActiveSubTab
+            ActiveSubTab = ActiveSubTab,
+            FieldLayouts = FieldLayouts.ToList(),
+            EditingLayout = EditingLayout,
+            StashedDefaultLayout = _stashedDefaultLayout
         };
     }
 
@@ -311,6 +314,9 @@ public sealed class ProtocolStudioState
         ChecksumNegate = snap.ChecksumNegate;
         ChecksumLinearColumns = snap.ChecksumLinearColumns;
         ActiveSubTab = snap.ActiveSubTab;
+        FieldLayouts = snap.FieldLayouts.ToList();
+        EditingLayout = snap.EditingLayout;
+        _stashedDefaultLayout = snap.StashedDefaultLayout;
     }
 
     public sealed record ProtocolStudioSnapshot
@@ -358,6 +364,9 @@ public sealed class ProtocolStudioState
         public bool ChecksumNegate { get; init; }
         public List<uint>? ChecksumLinearColumns { get; init; }
         public int ActiveSubTab { get; init; }
+        public List<PacketFieldLayout> FieldLayouts { get; init; } = new();
+        public string? EditingLayout { get; init; }
+        public PacketFieldLayout? StashedDefaultLayout { get; init; }
     }
 
     public sealed class EditableFieldModel
@@ -505,7 +514,7 @@ public sealed class ProtocolStudioState
     /// and seeded with measured timings, ready to enter data.
     /// If the user has unsaved edits (IsDirty == true) and force is false, the existing edits are preserved.
     /// </summary>
-    public void SyncWithDissector(DecodedPacket? activePacket, ProtocolRepository repo, bool force = false)
+    public void SyncWithDissector(DecodedPacket? activePacket, ProtocolRepository repo, bool force = false, string? fieldLayout = null)
     {
         if (IsDirty && !force)
             return;
@@ -530,11 +539,29 @@ public sealed class ProtocolStudioState
         if (sig != null)
         {
             LoadProtocolIntoForm(sig.Name, repo, force);
+            SelectLayoutWithoutUndo(fieldLayout);
         }
         else
         {
             CreateNewProtocol(activePacket);
         }
+    }
+
+    // Following the Dissector's capture to its layout is navigation, not an edit: no undo step, not dirty
+    private void SelectLayoutWithoutUndo(string? layoutName)
+    {
+        if (IsDirty) return;
+        var target = string.IsNullOrWhiteSpace(layoutName)
+            ? null
+            : FieldLayouts.FirstOrDefault(l => string.Equals(l.Name, layoutName.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (string.Equals(target?.Name, EditingLayout, StringComparison.OrdinalIgnoreCase)) return;
+
+        StashForm();
+        EditingLayout = target?.Name;
+        LoadLayoutIntoForm(target ?? _stashedDefaultLayout ?? new PacketFieldLayout());
+        if (EditingLayout == null) _stashedDefaultLayout = null;
+        NotifyChanged();
+        if (IsPreviewActive) NotifyDraftUpdated();
     }
 
     public void LoadProtocolIntoForm(string protocolName, ProtocolRepository repo, bool force = false)
@@ -586,7 +613,28 @@ public sealed class ProtocolStudioState
             : (sig.NrzMinPreambleBits > 0 ? sig.NrzMinPreambleBits : 16);
         ToleranceRatio = sig.ToleranceRatio;
 
-        Fields = (sig.Fields ?? Array.Empty<PacketFieldDefinition>()).Select(f => new EditableFieldModel
+        LoadFieldsIntoForm(sig.Fields, sig.Checksum);
+        FieldLayouts = (sig.FieldLayouts ?? Array.Empty<PacketFieldLayout>()).ToList();
+        EditingLayout = null;
+        _stashedDefaultLayout = null;
+
+        GoldenVectors = repo.GetGoldenTestVectors(sig.Name).ToList();
+        ValidationResults.Clear();
+        History = repo.GetVersionHistory(sig.Name).ToList();
+        StatusMessage = null;
+        HasFailedValidationWarning = false;
+        IsDirty = false;
+        NotifyChanged();
+        if (IsPreviewActive)
+        {
+            NotifyDraftUpdated();
+        }
+    }
+
+    /// <summary>Puts a field list and checksum rule (null = none) into the form's Fields and Checksum controls.</summary>
+    private void LoadFieldsIntoForm(PacketFieldDefinition[]? fields, PacketChecksumDefinition? checksum)
+    {
+        Fields = (fields ?? Array.Empty<PacketFieldDefinition>()).Select(f => new EditableFieldModel
         {
             Name = f.Name,
             Description = f.Description,
@@ -609,30 +657,18 @@ public sealed class ProtocolStudioState
                 : string.Empty
         }).ToList();
 
-        if (sig.Checksum != null)
+        if (checksum != null)
         {
-            ChecksumAlgorithm = sig.Checksum.Algorithm;
-            ChecksumDataStartBit = sig.Checksum.DataStartBit;
-            ChecksumDataBitLength = sig.Checksum.DataBitLength;
-            ChecksumBitOffset = sig.Checksum.ChecksumBitOffset;
-            ChecksumBitLength = sig.Checksum.ChecksumBitLength;
-            LoadChecksumParameters(sig.Checksum);
+            ChecksumAlgorithm = checksum.Algorithm;
+            ChecksumDataStartBit = checksum.DataStartBit;
+            ChecksumDataBitLength = checksum.DataBitLength;
+            ChecksumBitOffset = checksum.ChecksumBitOffset;
+            ChecksumBitLength = checksum.ChecksumBitLength;
+            LoadChecksumParameters(checksum);
         }
         else
         {
             ChecksumAlgorithm = PacketChecksumAlgorithm.None;
-        }
-
-        GoldenVectors = repo.GetGoldenTestVectors(sig.Name).ToList();
-        ValidationResults.Clear();
-        History = repo.GetVersionHistory(sig.Name).ToList();
-        StatusMessage = null;
-        HasFailedValidationWarning = false;
-        IsDirty = false;
-        NotifyChanged();
-        if (IsPreviewActive)
-        {
-            NotifyDraftUpdated();
         }
     }
 
@@ -666,6 +702,9 @@ public sealed class ProtocolStudioState
         SyncMaxUs = seedPacket?.MeasuredSyncUs > 0 ? Math.Round(seedPacket.MeasuredSyncUs * 1.2) : 15000;
         ValidBitLengthsText = seedPacket?.BitCount > 0 ? seedPacket.BitCount.ToString() : "24, 32";
         Fields.Clear();
+        FieldLayouts = new List<PacketFieldLayout>();
+        EditingLayout = null;
+        _stashedDefaultLayout = null;
         ChecksumAlgorithm = PacketChecksumAlgorithm.None;
         GoldenVectors.Clear();
         ValidationResults.Clear();
@@ -800,9 +839,164 @@ public sealed class ProtocolStudioState
         return Math.Clamp(maxLen, 8, 512);
     }
 
+    /// <summary>
+    /// The protocol as saved: its own fields plus every field layout, with the form's fields stored back into
+    /// whichever of them is being edited. Used for saving and golden-vector validation.
+    /// </summary>
     public ProtocolSignature BuildCandidateSignature()
     {
-        var fieldDefs = Fields.Select(f =>
+        var formFields = BuildFormFieldDefinitions();
+        var formChecksum = BuildFormChecksum();
+        var sig = BuildCandidateSignatureCore();
+
+        if (EditingLayout == null)
+        {
+            return sig with { Fields = formFields, Checksum = formChecksum, FieldLayouts = FieldLayouts.ToArray() };
+        }
+
+        var layouts = FieldLayouts
+            .Select(l => string.Equals(l.Name, EditingLayout, StringComparison.OrdinalIgnoreCase)
+                ? l with { Fields = formFields, Checksum = formChecksum }
+                : l)
+            .ToArray();
+        return sig with
+        {
+            Fields = _stashedDefaultLayout?.Fields ?? Array.Empty<PacketFieldDefinition>(),
+            Checksum = _stashedDefaultLayout?.Checksum,
+            FieldLayouts = layouts
+        };
+    }
+
+    /// <summary>
+    /// The candidate with the fields being edited applied, i.e. what the live preview should dissect with:
+    /// the layout being edited, else the protocol's own fields.
+    /// </summary>
+    public ProtocolSignature BuildPreviewSignature() => BuildCandidateSignature().WithFieldLayout(EditingLayout);
+
+    // ---- Field layouts: named alternative field sets inside this protocol ----
+
+    /// <summary>The protocol's named field layouts. The one being edited holds its last stored fields; the form holds the live ones.</summary>
+    public List<PacketFieldLayout> FieldLayouts { get; set; } = new();
+
+    /// <summary>The field layout the form's fields and checksum belong to; null = the protocol's own fields.</summary>
+    public string? EditingLayout { get; private set; }
+
+    // The protocol's own fields and checksum, parked here while a layout is in the form
+    private PacketFieldLayout? _stashedDefaultLayout;
+
+    /// <summary>Stores the form's fields and checksum back into the layout (or protocol default) they belong to.</summary>
+    private void StashForm()
+    {
+        var current = new PacketFieldLayout { Fields = BuildFormFieldDefinitions(), Checksum = BuildFormChecksum() };
+        if (EditingLayout == null)
+        {
+            _stashedDefaultLayout = current;
+            return;
+        }
+
+        int idx = FieldLayouts.FindIndex(l => string.Equals(l.Name, EditingLayout, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+            FieldLayouts[idx] = FieldLayouts[idx] with { Fields = current.Fields, Checksum = current.Checksum };
+    }
+
+    /// <summary>Puts a layout's fields and checksum into the form.</summary>
+    private void LoadLayoutIntoForm(PacketFieldLayout layout)
+    {
+        LoadFieldsIntoForm(layout.Fields, layout.Checksum);
+    }
+
+    /// <summary>Switches the form to editing the named layout (null = the protocol's own fields), keeping unsaved edits of each.</summary>
+    public void SwitchEditingLayout(string? layoutName)
+    {
+        string? target = string.IsNullOrWhiteSpace(layoutName) ? null : layoutName.Trim();
+        if (string.Equals(target, EditingLayout, StringComparison.OrdinalIgnoreCase)) return;
+
+        PacketFieldLayout? targetLayout = null;
+        if (target != null)
+        {
+            targetLayout = FieldLayouts.FirstOrDefault(l => string.Equals(l.Name, target, StringComparison.OrdinalIgnoreCase));
+            if (targetLayout == null) return;
+        }
+
+        RecordSnapshot();
+        StashForm();
+        EditingLayout = targetLayout?.Name;
+        LoadLayoutIntoForm(targetLayout ?? _stashedDefaultLayout ?? new PacketFieldLayout());
+        if (EditingLayout == null) _stashedDefaultLayout = null;
+        NotifyChanged();
+        if (IsPreviewActive) NotifyDraftUpdated();
+    }
+
+    /// <summary>
+    /// Adds a field layout named <paramref name="name"/>, starting from a copy of the fields in the form, and switches to editing it.
+    /// Returns an error message, or null on success.
+    /// </summary>
+    public string? CreateFieldLayout(string? name)
+    {
+        string trimmed = (name ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return "Enter a layout name.";
+        if (FieldLayouts.Any(l => string.Equals(l.Name, trimmed, StringComparison.OrdinalIgnoreCase)))
+            return $"A layout named '{trimmed}' already exists.";
+
+        RecordSnapshot();
+        StashForm();
+        var layout = new PacketFieldLayout
+        {
+            Name = trimmed,
+            Fields = BuildFormFieldDefinitions(),
+            Checksum = BuildFormChecksum()
+        };
+        FieldLayouts.Add(layout);
+        EditingLayout = layout.Name;
+        IsDirty = true;
+        StatusMessage = $"Created field layout '{trimmed}' from the current fields. Edit them, then Save the protocol.";
+        StatusIsError = false;
+        NotifyChanged();
+        if (IsPreviewActive) NotifyDraftUpdated();
+        return null;
+    }
+
+    /// <summary>Renames the layout being edited. Captures tagged with the old name need re-tagging. Returns an error, or null.</summary>
+    public string? RenameEditingLayout(string? newName)
+    {
+        if (EditingLayout == null) return "Select a layout to rename.";
+        string trimmed = (newName ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return "Enter a layout name.";
+        if (string.Equals(trimmed, EditingLayout, StringComparison.Ordinal)) return null;
+        if (FieldLayouts.Any(l => !string.Equals(l.Name, EditingLayout, StringComparison.OrdinalIgnoreCase)
+                                  && string.Equals(l.Name, trimmed, StringComparison.OrdinalIgnoreCase)))
+            return $"A layout named '{trimmed}' already exists.";
+
+        RecordSnapshot();
+        int idx = FieldLayouts.FindIndex(l => string.Equals(l.Name, EditingLayout, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) return "Layout not found.";
+        FieldLayouts[idx] = FieldLayouts[idx] with { Name = trimmed };
+        EditingLayout = trimmed;
+        IsDirty = true;
+        NotifyChanged();
+        return null;
+    }
+
+    /// <summary>Deletes the layout being edited and returns to the protocol's own fields.</summary>
+    public void DeleteEditingLayout()
+    {
+        if (EditingLayout == null) return;
+        RecordSnapshot();
+        string removed = EditingLayout;
+        FieldLayouts.RemoveAll(l => string.Equals(l.Name, removed, StringComparison.OrdinalIgnoreCase));
+        EditingLayout = null;
+        LoadLayoutIntoForm(_stashedDefaultLayout ?? new PacketFieldLayout());
+        _stashedDefaultLayout = null;
+        IsDirty = true;
+        StatusMessage = $"Deleted field layout '{removed}'. Captures tagged with it fall back to the protocol's fields once saved.";
+        StatusIsError = false;
+        NotifyChanged();
+        if (IsPreviewActive) NotifyDraftUpdated();
+    }
+
+    private PacketFieldDefinition[] BuildFormFieldDefinitions()
+    {
+        return Fields.Select(f =>
         {
             Dictionary<string, string>? enumDict = null;
             if (f.FieldType == PacketFieldType.Enum && !string.IsNullOrWhiteSpace(f.EnumMapString))
@@ -837,7 +1031,10 @@ public sealed class ProtocolStudioState
                 EnumMap = enumDict
             };
         }).ToArray();
+    }
 
+    private PacketChecksumDefinition? BuildFormChecksum()
+    {
         PacketChecksumDefinition? checksumDef = null;
         if (ChecksumAlgorithm != PacketChecksumAlgorithm.None)
         {
@@ -859,7 +1056,12 @@ public sealed class ProtocolStudioState
                 LinearColumns = ChecksumAlgorithm == PacketChecksumAlgorithm.LinearMap ? ChecksumLinearColumns : null
             };
         }
+        return checksumDef;
+    }
 
+    /// <summary>The form's framing and timing as a signature, without fields, checksum or layouts.</summary>
+    private ProtocolSignature BuildCandidateSignatureCore()
+    {
         return new ProtocolSignature
         {
             Name = string.IsNullOrWhiteSpace(Name) ? "Unnamed Protocol" : Name.Trim(),
@@ -887,9 +1089,7 @@ public sealed class ProtocolStudioState
             RepeatBurstBits = new string((RepeatBurstBits ?? string.Empty).Where(c => c is '0' or '1').ToArray()),
             NrzSyncWord = (NrzSyncWord ?? string.Empty).Trim(),
             NrzMinPreambleBits = Math.Clamp(NrzMinPreambleBits, FramingStyle == PhysicalFramingStyle.Manchester ? 0 : 4, 1024),
-            ToleranceRatio = Math.Clamp(ToleranceRatio, 0.05, 0.65),
-            Fields = fieldDefs,
-            Checksum = checksumDef
+            ToleranceRatio = Math.Clamp(ToleranceRatio, 0.05, 0.65)
         };
     }
 

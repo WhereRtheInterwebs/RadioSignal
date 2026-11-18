@@ -70,6 +70,12 @@ namespace RadioSignal.Capture
         /// <summary>Set on snapshots: what they were cut from.</summary>
         public CaptureSnapshotSource? Source { get; set; }
 
+        /// <summary>
+        /// Name of the field layout (one of the decoded protocol's <c>FieldLayouts</c>) the Dissector and synthesizer
+        /// apply to this capture. Null: the protocol's own fields.
+        /// </summary>
+        public string? FieldLayout { get; set; }
+
         /// <summary>The frequency the capture is tuned to: the centre plus the saved channel offset.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public double TunedFrequencyMHz => CenterFrequencyMHz + (Tuning?.FrequencyOffsetKHz ?? 0.0) / 1000.0;
@@ -473,7 +479,8 @@ namespace RadioSignal.Capture
                 CapturedAtUtc = DateTime.UtcNow,
                 Description = $"Cropped {startTimeMs:F1}ms..{endTimeMs:F1}ms from {Path.GetFileName(sourceFilePath)}",
                 Tuning = meta?.Tuning,
-                Source = meta?.Source
+                Source = meta?.Source,
+                FieldLayout = meta?.FieldLayout
             };
 
             File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, CaptureJsonContext.Default.CaptureMetadata));
@@ -566,7 +573,8 @@ namespace RadioSignal.Capture
                 CapturedAtUtc = DateTime.UtcNow,
                 Description = $"Cut {deleteStartMs:F1}ms..{deleteEndMs:F1}ms from {Path.GetFileName(sourceFilePath)}",
                 Tuning = meta?.Tuning,
-                Source = meta?.Source
+                Source = meta?.Source,
+                FieldLayout = meta?.FieldLayout
             };
 
             File.WriteAllText(metaPath, JsonSerializer.Serialize(newMeta, CaptureJsonContext.Default.CaptureMetadata));
@@ -1242,11 +1250,47 @@ namespace RadioSignal.Capture
                 DurationMs = durationMs,
                 CapturedAtUtc = DateTime.UtcNow,
                 Description = description ?? (!string.IsNullOrEmpty(generatorOptions.PresetId) ? $"Generated {generatorOptions.PresetId} signal ({generatorOptions.CodeInput})" : "Exported sub signal"),
-                GeneratorOptions = generatorOptions
+                GeneratorOptions = generatorOptions,
+                // Overwriting a capture keeps the field layout it was tagged with
+                FieldLayout = TryLoadMetadata(subFilePath)?.FieldLayout
             };
 
             File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, CaptureJsonContext.Default.CaptureMetadata));
             return metaPath;
+        }
+
+        /// <summary>
+        /// Tags a capture with a protocol field layout name (null or blank clears it), creating a minimal sidecar
+        /// when the capture has none. Returns false when the capture file does not exist or the sidecar can't be written.
+        /// </summary>
+        public static bool SetFieldLayout(string capturePath, string? layoutName)
+        {
+            if (string.IsNullOrWhiteSpace(capturePath) || !File.Exists(capturePath)) return false;
+            try
+            {
+                var meta = TryLoadMetadata(capturePath);
+                if (meta == null)
+                {
+                    meta = new CaptureMetadata
+                    {
+                        FileName = Path.GetFileName(capturePath),
+                        CapturedAtUtc = File.GetCreationTimeUtc(capturePath)
+                    };
+                    if (capturePath.EndsWith(".sub", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var sub = ImportFlipperSubFile(capturePath);
+                        meta.CenterFrequencyMHz = sub.FrequencyMHz;
+                        meta.SampleRateMHz = 0; // as SaveSubMetadata: a .sub has no sample rate
+                    }
+                }
+                meta.FieldLayout = string.IsNullOrWhiteSpace(layoutName) ? null : layoutName.Trim();
+                File.WriteAllText(capturePath + ".json", JsonSerializer.Serialize(meta, CaptureJsonContext.Default.CaptureMetadata));
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>

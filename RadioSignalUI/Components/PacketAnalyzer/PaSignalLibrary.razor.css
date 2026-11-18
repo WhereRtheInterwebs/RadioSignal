@@ -197,6 +197,15 @@
     border: 1px solid rgba(239, 68, 68, 0.45);
 }
 
+.pa-badge-layout {
+    background: rgba(192, 132, 252, 0.15);
+    color: #d8b4fe;
+    border: 1px solid rgba(192, 132, 252, 0.45);
+    max-width: 9rem;
+    flex-shrink: 1;
+}
+
+
 .pa-fmt-proto {
     background: rgba(56, 189, 248, 0.25);
     color: #38bdf8;

@@ -398,6 +398,7 @@ public class PacketAnalyzerService
                         InvertFsk = sub.InvertFsk,
                         DefaultRepeats = 5,
                         GeneratorOptions = meta?.GeneratorOptions,
+                        FieldLayout = meta?.FieldLayout,
                         CreatedAt = file.CreatedAt
                     });
                 }
@@ -417,6 +418,7 @@ public class PacketAnalyzerService
                         ProtocolName = "Raw I/Q Capture",
                         IsFsk = false,
                         DefaultRepeats = 1,
+                        FieldLayout = meta?.FieldLayout,
                         CreatedAt = file.CreatedAt
                     });
                 }
@@ -1271,7 +1273,8 @@ public class PacketAnalyzerService
             protoName = protoName.Substring(11, protoName.Length - 12).Trim();
         }
 
-        var sig = ProtocolDecoderEngine.FindSignature(protoName);
+        // The capture's field layout decides which fields the edit values pack into
+        var sig = ProtocolDecoderEngine.FindSignature(protoName)?.WithFieldLayout(ActiveFieldLayout);
         if (sig == null && ActiveTopPacket != null)
         {
             sig = new ProtocolSignature(
@@ -1369,6 +1372,7 @@ public class PacketAnalyzerService
     /// </summary>
     public void RedecodeSlicers()
     {
+        _probedProtocols.Clear(); // protocol timings may have changed what each capture decodes as
         RedecodeSlicerBuffers();
         RefreshDissection();
         if (IsDraftPreviewActive && _activeDraftSignature != null && ActiveTopPacket != null)
@@ -1412,7 +1416,11 @@ public class PacketAnalyzerService
 
     // Everything except the field layout affects whether the decoder matches a capture.
     private static string BuildDraftDecodeKey(ProtocolSignature sig) =>
-        System.Text.Json.JsonSerializer.Serialize(sig with { Fields = Array.Empty<PacketFieldDefinition>() });
+        System.Text.Json.JsonSerializer.Serialize(sig with
+        {
+            Fields = Array.Empty<PacketFieldDefinition>(),
+            FieldLayouts = Array.Empty<PacketFieldLayout>()
+        });
 
     /// <summary>
     /// Applies a candidate protocol signature from Protocol Studio as a live draft preview.
@@ -1541,6 +1549,189 @@ public class PacketAnalyzerService
         }
     }
 
+    // ---- Field layouts: which of a protocol's named field layouts applies to the Dissector's capture ----
+
+    // Layouts picked for signals with no capture file to tag (live packets, presets), by signal id, for this session
+    private readonly Dictionary<string, string?> _sessionFieldLayouts = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The field layout the Dissector's capture is tagged with, or null for the protocol's own fields.</summary>
+    public string? ActiveFieldLayout => GetFieldLayoutForSignal(ActiveDissectorSignalId);
+
+    /// <summary>The committed protocol signature the Dissector's packet decoded as, before any field layout is applied.</summary>
+    public ProtocolSignature? ActiveBaseSignature =>
+        ActiveTopPacket == null ? null : ProtocolDecoderEngine.FindSignature(ActiveTopPacket.ProtocolName);
+
+    /// <summary>The field layouts the Dissector's protocol defines (empty when it has none).</summary>
+    public IReadOnlyList<PacketFieldLayout> ActiveFieldLayouts =>
+        (IReadOnlyList<PacketFieldLayout>?)ActiveBaseSignature?.FieldLayouts ?? Array.Empty<PacketFieldLayout>();
+
+    /// <summary>True when the capture names a layout its protocol doesn't define (renamed or deleted): the protocol's own fields apply.</summary>
+    public bool IsActiveFieldLayoutMissing =>
+        !string.IsNullOrWhiteSpace(ActiveFieldLayout) && ActiveBaseSignature?.FindFieldLayout(ActiveFieldLayout) == null;
+
+    public string? GetFieldLayoutForSignal(string? signalId)
+    {
+        if (string.IsNullOrEmpty(signalId)) return null;
+        if (_sessionFieldLayouts.TryGetValue(signalId, out var session)) return session;
+
+        var sig = AvailableSignals.FirstOrDefault(s => s.GetSignalId() == signalId);
+        if (sig != null) return sig.FieldLayout;
+
+        // A capture opened by path that isn't in the library list (e.g. burst stepping): read its sidecar
+        if (!signalId.Contains(':', StringComparison.Ordinal) || Path.IsPathRooted(signalId))
+        {
+            try
+            {
+                if (File.Exists(signalId))
+                    return CaptureManager.TryLoadMetadata(signalId)?.FieldLayout;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    /// <summary>The committed signature with the Dissector capture's field layout applied.</summary>
+    private ProtocolSignature? ResolveActiveSignature() => ActiveBaseSignature?.WithFieldLayout(ActiveFieldLayout);
+
+    /// <summary>
+    /// Tags the Dissector's capture with a field layout of its protocol (null = the protocol's own fields).
+    /// Saved captures record it in their sidecar; live packets and presets keep it for this session only.
+    /// </summary>
+    public string SetActiveFieldLayout(string? layoutName)
+    {
+        string? id = ActiveDissectorSignalId;
+        if (string.IsNullOrEmpty(id) || ActiveTopPacket == null)
+            return "Load a capture into the Dissector first.";
+
+        string? name = string.IsNullOrWhiteSpace(layoutName) ? null : layoutName.Trim();
+        string label = name ?? "protocol default";
+        string message;
+
+        var payload = AvailableSignals.FirstOrDefault(s => s.GetSignalId() == id);
+        string? path = payload?.FilePath ?? (File.Exists(id) ? id : null);
+        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+        {
+            if (!CaptureManager.SetFieldLayout(path, name))
+                return $"Could not write the sidecar for '{Path.GetFileName(path)}'.";
+            _sessionFieldLayouts.Remove(id);
+            foreach (var s in AvailableSignals.Where(s => s.GetSignalId() == id))
+                s.FieldLayout = name;
+            message = $"'{Path.GetFileName(path)}' now uses field layout: {label}.";
+        }
+        else
+        {
+            _sessionFieldLayouts[id] = name;
+            message = $"Using field layout '{label}' for this signal (session only: save the capture to keep it).";
+        }
+
+        RefreshDissection();
+        if (IsDraftPreviewActive && _activeDraftSignature != null)
+            ActiveDraftDissection = PacketDissectorEngine.Dissect(ActiveTopPacket, _activeDraftSignature);
+        NotifyStateChanged();
+        return message;
+    }
+
+    /// <summary>
+    /// Tags saved library captures with a field layout in one go (e.g. every button of one remote).
+    /// Signals without a capture file are skipped. Returns how many were tagged.
+    /// </summary>
+    public int SetFieldLayoutForSignals(IEnumerable<DragTransferPayload> signals, string? layoutName)
+    {
+        string? name = string.IsNullOrWhiteSpace(layoutName) ? null : layoutName.Trim();
+        int count = 0;
+        foreach (var s in signals)
+        {
+            if (string.IsNullOrEmpty(s.FilePath) || !File.Exists(s.FilePath)) continue;
+            if (!CaptureManager.SetFieldLayout(s.FilePath, name)) continue;
+            s.FieldLayout = name;
+            _sessionFieldLayouts.Remove(s.GetSignalId());
+            count++;
+        }
+
+        if (count > 0)
+        {
+            RefreshDissection();
+            NotifyStateChanged();
+        }
+        return count;
+    }
+
+    /// <summary>Supplied by the Signal Library: the signals its filter currently shows. Null when the library isn't open.</summary>
+    public Func<IReadOnlyList<DragTransferPayload>>? VisibleLibrarySignals { get; set; }
+
+    // What each saved capture decodes as, so layouts are only ever tagged onto captures of the protocol that owns them.
+    // Keyed by path; stale when the capture file changes, and cleared when protocols are re-decoded (see RedecodeSlicers).
+    private readonly Dictionary<string, (DateTime Stamp, string? Protocol)> _probedProtocols = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string? BaseProtocolName(string? decodedName) =>
+        string.IsNullOrWhiteSpace(decodedName) ? null : (ProtocolDecoderEngine.FindSignature(decodedName)?.Name ?? decodedName);
+
+    /// <summary>The protocol a saved capture decodes as (decoding it once and remembering), or null when it doesn't decode.</summary>
+    private async Task<string?> ProbeBaseProtocolAsync(DragTransferPayload s)
+    {
+        string path = s.FilePath!;
+        DateTime stamp = File.GetLastWriteTimeUtc(path);
+        if (_probedProtocols.TryGetValue(path, out var cached) && cached.Stamp == stamp)
+            return cached.Protocol;
+
+        string? name = null;
+        try
+        {
+            var (_, _, pkt) = await ProbeSignalPacketAsync(s);
+            name = BaseProtocolName(pkt.ProtocolName);
+        }
+        catch
+        {
+            // Not decodable as anything: it isn't one of any protocol's captures
+        }
+        _probedProtocols[path] = (stamp, name);
+        return name;
+    }
+
+    /// <summary>
+    /// Saved captures the library currently shows that are not yet tagged with <paramref name="layout"/>. Captures
+    /// already known to decode as a different protocol than the Dissector's are left out; ones not yet decoded are
+    /// included and settled when tagging (see <see cref="FilterToProtocolAsync"/>).
+    /// </summary>
+    public List<DragTransferPayload> GetUntaggedVisibleCaptures(string layout)
+    {
+        string? proto = ActiveBaseSignature?.Name;
+        return (VisibleLibrarySignals?.Invoke() ?? Array.Empty<DragTransferPayload>())
+            .Where(s => !string.IsNullOrEmpty(s.FilePath) && !s.LivePacketId.HasValue
+                        && !string.Equals(s.FieldLayout, layout, StringComparison.OrdinalIgnoreCase))
+            .Where(s => proto == null
+                        || !_probedProtocols.TryGetValue(s.FilePath!, out var known)
+                        || string.Equals(known.Protocol, proto, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Splits saved captures into those that decode as <paramref name="protocolName"/> and those that decode as something else
+    /// (with what they decode as), decoding each one not seen before.
+    /// </summary>
+    public async Task<(List<DragTransferPayload> Matching, List<(DragTransferPayload Signal, string? Protocol)> Other)> FilterToProtocolAsync(
+        IEnumerable<DragTransferPayload> signals, string protocolName)
+    {
+        string baseName = BaseProtocolName(protocolName) ?? protocolName;
+        var matching = new List<DragTransferPayload>();
+        var other = new List<(DragTransferPayload, string?)>();
+
+        foreach (var s in signals.Where(s => !string.IsNullOrEmpty(s.FilePath) && File.Exists(s.FilePath)).ToList())
+        {
+            string? decoded = await ProbeBaseProtocolAsync(s);
+            if (string.Equals(decoded, baseName, StringComparison.OrdinalIgnoreCase)) matching.Add(s);
+            else other.Add((s, decoded));
+        }
+        return (matching, other);
+    }
+
+    /// <summary>
+    /// Every saved library capture (.sub / .cs8) that decodes as <paramref name="protocolName"/>, regardless of any
+    /// library filter. Each file is probed (decoded) without changing analyzer state; files that fail to decode are skipped.
+    /// </summary>
+    public async Task<List<DragTransferPayload>> FindSavedCapturesForProtocolAsync(string protocolName) =>
+        (await FilterToProtocolAsync(AvailableSignals, protocolName)).Matching;
+
     public void RefreshDissection()
     {
         if (ActiveTopPacket == null)
@@ -1551,7 +1742,7 @@ public class PacketAnalyzerService
             return;
         }
 
-        var sig = ProtocolDecoderEngine.FindSignature(ActiveTopPacket.ProtocolName);
+        var sig = ResolveActiveSignature();
         ActiveDissection = PacketDissectorEngine.Dissect(ActiveTopPacket, sig);
 
         FieldEditValues.Clear();

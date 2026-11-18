@@ -379,6 +379,46 @@
         {
             <!-- TAB 2: PACKET DISSECTOR & CHECKSUM -->
             <div class="pa-studio-section">
+                <!-- Field layout: which field set of this protocol the fields and checksum below belong to -->
+                <div class="pa-layout-bar" @onclick:stopPropagation>
+                    <span class="pa-layout-label"
+                          title="Devices that share this protocol's timing can pack different fields into the same bits. Each named layout is its own field set; a capture picks one in the Dissector (saved in its sidecar).">
+                        Field layout
+                    </span>
+                    @if (_layoutEditMode == LayoutEditMode.None)
+                    {
+                        <select class="dso-select pa-layout-select" value="@(State.EditingLayout ?? "")" @onchange="OnEditingLayoutChanged">
+                            <option value="">Protocol default</option>
+                            @foreach (var fieldLayout in State.FieldLayouts)
+                            {
+                                <option value="@fieldLayout.Name">@fieldLayout.Name</option>
+                            }
+                        </select>
+                        <button type="button" class="dso-btn pa-layout-btn" @onclick="BeginNewLayout"
+                                title="Create a named layout starting from a copy of the fields shown below">+ New</button>
+                        @if (State.EditingLayout != null)
+                        {
+                            <button type="button" class="dso-btn pa-layout-btn" @onclick="BeginRenameLayout" title="Rename this layout">Rename</button>
+                            <button type="button" class="dso-btn pa-layout-btn pa-layout-btn-danger" @onclick="DeleteLayout" title="Delete this layout">Delete</button>
+                        }
+                    }
+                    else
+                    {
+                        <input class="dso-input pa-layout-input" placeholder="Layout name, e.g. Ceiling fan" @bind="_layoutNameInput" @bind:event="oninput"
+                               @onkeydown="OnLayoutNameKeyDown" @onkeydown:stopPropagation autofocus />
+                        <button type="button" class="dso-btn pa-layout-btn" @onclick="CommitLayoutName">@(_layoutEditMode == LayoutEditMode.New ? "Create" : "Rename")</button>
+                        <button type="button" class="dso-btn pa-layout-btn" @onclick="CancelLayoutName">Cancel</button>
+                    }
+                    @if (_layoutError != null)
+                    {
+                        <span class="pa-layout-error">@_layoutError</span>
+                    }
+                    else if (State.EditingLayout != null)
+                    {
+                        <span class="pa-layout-hint">Editing layout <strong>@State.EditingLayout</strong>. Save the protocol to keep it.</span>
+                    }
+                </div>
+
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                     <div class="pa-studio-section-title mb-0" title="Visual representation of all packet bits (0 to target length). Colored blocks indicate mapped fields; dark blocks represent unmapped bits.">Bit Coverage Map (0 .. @(State.GetTargetBitCount() - 1))</div>
                     <div>
@@ -905,11 +945,11 @@
             _lastSyncedPacket = CurrentPacket;
             if (!State.IsDirty)
             {
-                State.SyncWithDissector(CurrentPacket, Repo);
+                State.SyncWithDissector(CurrentPacket, Repo, fieldLayout: Analyzer.ActiveFieldLayout);
             }
             if (State.IsPreviewActive)
             {
-                Analyzer.ApplyDraftPreview(State.BuildCandidateSignature(), CurrentPacket?.Binary);
+                Analyzer.ApplyDraftPreview(State.BuildPreviewSignature(), CurrentPacket?.Binary);
             }
         }
     }
@@ -923,7 +963,7 @@
     {
         if (State.IsPreviewActive)
         {
-            Analyzer.ApplyDraftPreview(State.BuildCandidateSignature(), CurrentPacket?.Binary);
+            Analyzer.ApplyDraftPreview(State.BuildPreviewSignature(), CurrentPacket?.Binary);
         }
         else
         {
@@ -936,7 +976,7 @@
     {
         if (State.IsPreviewActive)
         {
-            Analyzer.ApplyDraftPreview(State.BuildCandidateSignature(), CurrentPacket?.Binary);
+            Analyzer.ApplyDraftPreview(State.BuildPreviewSignature(), CurrentPacket?.Binary);
         }
         InvokeAsync(StateHasChanged);
     }
@@ -976,6 +1016,65 @@
         }
         _selectedField = null;
         _selectedChecksum = ChecksumTarget.Data;
+    }
+
+    // ---- Field layout bar ----
+    private enum LayoutEditMode { None, New, Rename }
+    private LayoutEditMode _layoutEditMode = LayoutEditMode.None;
+    private string _layoutNameInput = string.Empty;
+    private string? _layoutError;
+
+    private void OnEditingLayoutChanged(ChangeEventArgs e)
+    {
+        _layoutError = null;
+        _selectedField = null;
+        _selectedChecksum = ChecksumTarget.None;
+        State.SwitchEditingLayout(e.Value?.ToString());
+    }
+
+    private void BeginNewLayout()
+    {
+        _layoutError = null;
+        _layoutNameInput = string.Empty;
+        _layoutEditMode = LayoutEditMode.New;
+    }
+
+    private void BeginRenameLayout()
+    {
+        _layoutError = null;
+        _layoutNameInput = State.EditingLayout ?? string.Empty;
+        _layoutEditMode = LayoutEditMode.Rename;
+    }
+
+    private void CommitLayoutName()
+    {
+        _layoutError = _layoutEditMode == LayoutEditMode.New
+            ? State.CreateFieldLayout(_layoutNameInput)
+            : State.RenameEditingLayout(_layoutNameInput);
+        if (_layoutError == null)
+        {
+            _layoutEditMode = LayoutEditMode.None;
+            _selectedField = null;
+        }
+    }
+
+    private void CancelLayoutName()
+    {
+        _layoutError = null;
+        _layoutEditMode = LayoutEditMode.None;
+    }
+
+    private void OnLayoutNameKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") CommitLayoutName();
+        else if (e.Key == "Escape") CancelLayoutName();
+    }
+
+    private void DeleteLayout()
+    {
+        _layoutError = null;
+        _selectedField = null;
+        State.DeleteEditingLayout();
     }
 
     private void AddFieldAndSelect()
@@ -1472,6 +1571,34 @@
         color: #fca5a5;
         border: 1px solid rgba(244, 63, 94, 0.35);
     }
+
+    .pa-layout-bar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        padding: 0.4rem 0.55rem;
+        margin-bottom: 0.6rem;
+        border: 1px solid rgba(192, 132, 252, 0.35);
+        background: rgba(192, 132, 252, 0.08);
+        border-radius: 4px;
+        font-size: 0.74rem;
+    }
+
+    .pa-layout-label {
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #c084fc;
+        cursor: help;
+    }
+
+    .pa-layout-select { min-width: 10rem; max-width: 16rem; height: 26px; font-size: 0.74rem; }
+    .pa-layout-input { min-width: 12rem; height: 26px; font-size: 0.74rem; }
+    .pa-layout-btn { padding: 0.15rem 0.5rem; font-size: 0.72rem; }
+    .pa-layout-btn-danger { border-color: rgba(244, 63, 94, 0.6); color: #fca5a5; }
+    .pa-layout-hint { color: #94a3b8; }
+    .pa-layout-error { color: #fca5a5; }
 
     .pa-form-grid-2 {
         display: grid;

@@ -272,6 +272,23 @@
                     </div>
                 </div>
 
+                @if (_baseSignature is { FieldLayouts.Length: > 0 })
+                {
+                    <div class="d-flex align-items-center gap-2 mb-1"
+                         title="Devices sharing this protocol's timing can pack different fields into the same bits. The layout is saved in the .sub's sidecar and defined in Packet Analyzer → Protocol Studio.">
+                        <label class="tc-gen-label mb-0 text-nowrap" style="color: #c084fc;">Field layout</label>
+                        <select class="form-select form-select-sm tc-gen-select"
+                                value="@(_fieldLayout ?? "")"
+                                @onchange="OnFieldLayoutChanged">
+                            <option value="">Protocol default</option>
+                            @foreach (var fieldLayout in _baseSignature.FieldLayouts)
+                            {
+                                <option value="@fieldLayout.Name">@fieldLayout.Name</option>
+                            }
+                        </select>
+                    </div>
+                }
+
                 @if (_codeFormat == "FIELDS" && _dissection != null)
                 {
                     <div class="tc-field-list">
@@ -566,7 +583,10 @@
         (TargetFileExists ? $"Overwrite existing file {EffectiveSaveFileName} in Captures" : $"Save signal {EffectiveSaveFileName} to Captures directory")
         + $" ({FileRepeats} frame{(FileRepeats == 1 ? "" : "s")})";
 
-    // Protocol signature behind the selected preset, and the current payload dissected against it
+    // Protocol signature behind the selected preset (with all its field layouts), the field layout chosen from it
+    // (null = the protocol's own fields), the signature with that layout applied, and the payload dissected against it
+    private ProtocolSignature? _baseSignature;
+    private string? _fieldLayout;
     private ProtocolSignature? _activeSignature;
     private DissectedPacketResult? _dissection;
     private readonly Dictionary<string, string> _fieldValues = new();
@@ -657,9 +677,29 @@
 
     private void RefreshSignature()
     {
-        _activeSignature = SignalGeneratorHelper.FindSignatureForPreset(_selectedPresetId);
+        _baseSignature = SignalGeneratorHelper.FindSignatureForPreset(_selectedPresetId);
+        // A layout belongs to one protocol: drop it when this one doesn't define it
+        if (_fieldLayout != null && _baseSignature?.FindFieldLayout(_fieldLayout) == null)
+            _fieldLayout = null;
+        _activeSignature = _baseSignature?.WithFieldLayout(_fieldLayout);
         if (_codeFormat == "FIELDS" && !CanEditFields)
             _codeFormat = "HEX";
+    }
+
+    private void OnFieldLayoutChanged(ChangeEventArgs e)
+    {
+        string? name = e.Value?.ToString();
+        _fieldLayout = string.IsNullOrWhiteSpace(name) ? null : name;
+        RefreshSignature();
+
+        // Picking a layout is asking to edit its fields
+        if (_fieldLayout != null && _codeFormat != "FIELDS" && CanEditFields)
+        {
+            SetCodeFormat("FIELDS");
+            return;
+        }
+        RefreshDissection();
+        RefreshPreviewIfOpen();
     }
 
     /// <summary>Re-dissects the payload; field values are reloaded from it so they always show what is actually encoded.</summary>
@@ -863,6 +903,7 @@
                 _codeFormat = "HEX";
         }
         // FIELDS mode carries over when the new protocol has a field layout too
+        _fieldLayout = null; // layouts belong to one protocol
         RefreshSignature();
         RefreshDissection();
         RefreshPreviewIfOpen();
@@ -970,6 +1011,9 @@
                 fskDeviationKHz: _fskDeviationKHz,
                 invertFsk: _invertFsk,
                 generatorOptions: generatorOptions);
+
+            // The sidecar remembers the field layout (or its absence), so the Dissector and Edit open the file the same way
+            CaptureManager.SetFieldLayout(path, _fieldLayout);
 
             await StudioService.LoadAvailableSignalsAsync();
             string actionWord = wasExisting ? "Overwrote" : "Saved";
@@ -1277,6 +1321,8 @@
         _codeInput = opts.CodeInput;
         _bitLength = opts.BitLength > 0 ? opts.BitLength : 24;
         _burstRepeats = Math.Clamp(opts.Repeats, 1, 100);
+        _fieldLayout = sig.FieldLayout
+            ?? (!string.IsNullOrEmpty(sig.FilePath) && File.Exists(sig.FilePath) ? CaptureManager.TryLoadMetadata(sig.FilePath)?.FieldLayout : null);
         RefreshSignature();
         RefreshDissection();
 

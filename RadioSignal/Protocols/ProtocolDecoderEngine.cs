@@ -249,6 +249,34 @@ namespace RadioSignal.Protocols
         public PacketFieldDefinition[] Fields { get; init; } = Array.Empty<PacketFieldDefinition>();
         public PacketChecksumDefinition? Checksum { get; init; }
 
+        /// <summary>
+        /// Named alternative field layouts for devices that share this signature's framing (see <see cref="PacketFieldLayout"/>).
+        /// They never affect decoding; only which fields the Dissector and synthesizer apply.
+        /// </summary>
+        public PacketFieldLayout[] FieldLayouts { get; init; } = Array.Empty<PacketFieldLayout>();
+
+        /// <summary>
+        /// The layout named <paramref name="layoutName"/> (case-insensitive), or null when blank or not defined.
+        /// </summary>
+        public PacketFieldLayout? FindFieldLayout(string? layoutName)
+        {
+            if (string.IsNullOrWhiteSpace(layoutName) || FieldLayouts == null) return null;
+            string key = layoutName.Trim();
+            return FieldLayouts.FirstOrDefault(l => string.Equals(l.Name, key, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// This signature with the named layout's fields and checksum in place of its own. Returns the signature
+        /// unchanged when the layout is blank or not defined.
+        /// </summary>
+        public ProtocolSignature WithFieldLayout(string? layoutName)
+        {
+            var layout = FindFieldLayout(layoutName);
+            return layout == null
+                ? this
+                : this with { Fields = layout.Fields ?? Array.Empty<PacketFieldDefinition>(), Checksum = layout.Checksum };
+        }
+
         public ProtocolSignature()
         {
         }

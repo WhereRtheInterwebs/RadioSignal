@@ -114,6 +114,22 @@ namespace RadioSignal.Protocols
     }
 
     /// <summary>
+    /// A named alternative field layout within one protocol signature. Several devices can share one physical
+    /// protocol (same timings, same bit count, so the decoder matches the same signature) while packing different
+    /// fields into the bits, e.g. a ceiling fan remote's 5-bit address + toggle + 6-bit button inside a generic
+    /// 12-bit protocol. A capture picks a layout by name in its sidecar (<c>CaptureMetadata.FieldLayout</c>);
+    /// captures without one use the signature's own <see cref="ProtocolSignature.Fields"/>.
+    /// </summary>
+    public sealed record PacketFieldLayout
+    {
+        public string Name { get; init; } = string.Empty;
+        public string Description { get; init; } = string.Empty;
+        public PacketFieldDefinition[] Fields { get; init; } = Array.Empty<PacketFieldDefinition>();
+        /// <summary>The layout's own checksum rule; null = no checksum.</summary>
+        public PacketChecksumDefinition? Checksum { get; init; }
+    }
+
+    /// <summary>
     /// Evaluated field value produced by PacketDissectorEngine for dissector tree and bit-matrix display.
     /// </summary>
     public sealed class DissectedFieldValue

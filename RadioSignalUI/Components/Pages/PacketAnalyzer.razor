@@ -478,7 +478,7 @@
         _dissectorTab = PaPacketDissector.DissectorPaneTab.Studio;
         if (PaService.ActiveTopPacket != null)
         {
-            StudioState.SyncWithDissector(PaService.ActiveTopPacket, Repo);
+            StudioState.SyncWithDissector(PaService.ActiveTopPacket, Repo, fieldLayout: PaService.ActiveFieldLayout);
         }
         else
         {

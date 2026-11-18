@@ -184,6 +184,44 @@ else
                         </svg>
                         <span class="pa-subpane-title font-monospace">Protocol Dissector Tree</span>
                     </div>
+                    @if (Analyzer.ActiveFieldLayouts.Count > 0 || Analyzer.IsActiveFieldLayoutMissing)
+                    {
+                        <div class="pa-capture-layout" title="Which of this protocol's field layouts this capture uses. Saved captures remember it in their sidecar; edit layouts in Protocol Studio.">
+                            <span class="pa-capture-layout-label">Layout</span>
+                            <select class="dso-select pa-capture-layout-select" value="@(Analyzer.ActiveFieldLayout ?? "")" @onchange="OnCaptureLayoutChanged">
+                                <option value="">Protocol default</option>
+                                @foreach (var fieldLayout in Analyzer.ActiveFieldLayouts)
+                                {
+                                    <option value="@fieldLayout.Name">@fieldLayout.Name</option>
+                                }
+                                @if (Analyzer.IsActiveFieldLayoutMissing)
+                                {
+                                    <option value="@Analyzer.ActiveFieldLayout">@Analyzer.ActiveFieldLayout (not in protocol)</option>
+                                }
+                            </select>
+                            @if (Analyzer.ActiveFieldLayout is { } tagLayout && !Analyzer.IsActiveFieldLayoutMissing)
+                            {
+                                int untaggedVisible = Analyzer.GetUntaggedVisibleCaptures(tagLayout).Count;
+                                string? tagProto = Analyzer.ActiveBaseSignature?.Name;
+                                if (untaggedVisible > 0)
+                                {
+                                    <button type="button" class="pa-capture-layout-btn" disabled="@_taggingLayout"
+                                            @onclick="() => TagVisibleWithLayoutAsync(tagLayout, tagProto ?? string.Empty)"
+                                            title="Tag the saved capture(s) the Signal Library is showing right now with layout &quot;@tagLayout&quot;. The library filter decides which; only captures that decode as @tagProto are tagged (others are listed as skipped).">
+                                        Tag @untaggedVisible visible
+                                    </button>
+                                }
+                                if (tagProto != null)
+                                {
+                                    <button type="button" class="pa-capture-layout-btn" disabled="@_taggingLayout"
+                                            @onclick="() => TagAllForProtocolAsync(tagLayout, tagProto)"
+                                            title="Tag EVERY saved capture in the library that decodes as @tagProto with layout &quot;@tagLayout&quot;, ignoring the library filter. Shows the list to confirm first.">
+                                        @(_taggingLayout ? "Scanning…" : "Apply to all")
+                                    </button>
+                                }
+                            }
+                        </div>
+                    }
                 </div>
 
             <div class="pa-tree-body">
@@ -1147,6 +1185,45 @@ else
         letter-spacing: 0.05em;
     }
 
+    .pa-capture-layout {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        min-width: 0;
+    }
+
+    .pa-capture-layout-btn {
+        height: 24px;
+        padding: 0 0.5rem;
+        font-size: 0.7rem;
+        white-space: nowrap;
+        color: #d8b4fe;
+        background: rgba(192, 132, 252, 0.1);
+        border: 1px solid rgba(192, 132, 252, 0.5);
+        border-radius: 4px;
+        cursor: pointer;
+    }
+
+    .pa-capture-layout-btn:hover:not(:disabled) { background: rgba(192, 132, 252, 0.22); }
+    .pa-capture-layout-btn:disabled { opacity: 0.55; cursor: default; }
+
+    .pa-capture-layout-label {
+        font-size: 0.68rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #c084fc;
+    }
+
+    .pa-capture-layout-select {
+        height: 24px;
+        font-size: 0.72rem;
+        max-width: 14rem;
+        min-width: 0;
+        border-color: rgba(192, 132, 252, 0.5);
+    }
+
     .pa-crc-badge {
         font-size: 0.7rem;
         font-family: 'Cascadia Mono', 'Consolas', monospace;
@@ -1627,7 +1704,7 @@ else
         ActiveTab = tab;
         if (tab == DissectorPaneTab.Studio)
         {
-            StudioState.SyncWithDissector(Packet, Repo);
+            StudioState.SyncWithDissector(Packet, Repo, fieldLayout: Analyzer.ActiveFieldLayout);
         }
         if (ActiveTabChanged.HasDelegate)
         {
@@ -1639,6 +1716,88 @@ else
     {
         _activeTab = tab;
         StateHasChanged();
+    }
+
+    private void OnCaptureLayoutChanged(ChangeEventArgs e)
+    {
+        string message = Analyzer.SetActiveFieldLayout(e.Value?.ToString());
+        // Follow the capture into the same layout in Protocol Studio, unless it holds unsaved edits
+        StudioState.SyncWithDissector(Packet, Repo, fieldLayout: Analyzer.ActiveFieldLayout);
+        ToastService.Show(message);
+    }
+
+    private bool _taggingLayout;
+
+    // Scope = the saved captures the Signal Library is showing now (its filter decides), limited to the layout's protocol
+    private async Task TagVisibleWithLayoutAsync(string layout, string protocolName)
+    {
+        if (_taggingLayout) return;
+        _taggingLayout = true;
+        StateHasChanged();
+        try
+        {
+            var (matching, other) = await Analyzer.FilterToProtocolAsync(Analyzer.GetUntaggedVisibleCaptures(layout), protocolName);
+            string skipped = other.Count == 0
+                ? string.Empty
+                : $"\n\nNot tagged (they decode as another protocol, which can't use this layout): " +
+                  string.Join(", ", other.Take(6).Select(o => $"{o.Signal.SourceFileName ?? o.Signal.Title} → {o.Protocol ?? "undecoded"}")) +
+                  (other.Count > 6 ? $", and {other.Count - 6} more" : "");
+            if (matching.Count == 0)
+            {
+                ToastService.Show(other.Count == 0
+                    ? "Nothing visible to tag."
+                    : $"None of the {other.Count} visible capture(s) decode as {protocolName}, so layout \"{layout}\" doesn't apply to them.");
+                return;
+            }
+            await ConfirmAndTagAsync(matching, layout, "shown in the Signal Library", skipped);
+        }
+        finally
+        {
+            _taggingLayout = false;
+            StateHasChanged();
+        }
+    }
+
+    // Scope = every saved capture that decodes as the protocol, whatever the library filter shows
+    private async Task TagAllForProtocolAsync(string layout, string protocolName)
+    {
+        if (_taggingLayout) return;
+        _taggingLayout = true;
+        StateHasChanged();
+        try
+        {
+            var matches = await Analyzer.FindSavedCapturesForProtocolAsync(protocolName);
+            var targets = matches
+                .Where(s => !string.Equals(s.FieldLayout, layout, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (targets.Count == 0)
+            {
+                ToastService.Show(matches.Count == 0
+                    ? $"No saved captures decode as {protocolName}."
+                    : $"All {matches.Count} {protocolName} capture(s) already use layout \"{layout}\".");
+                return;
+            }
+            await ConfirmAndTagAsync(targets, layout, $"that decode as {protocolName}");
+        }
+        finally
+        {
+            _taggingLayout = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ConfirmAndTagAsync(List<RadioSignalUI.Models.DragTransferPayload> targets, string layout, string scope, string extraNote = "")
+    {
+        if (targets.Count == 0) return;
+
+        string names = string.Join("\n", targets.Take(12).Select(s => "  " + (s.SourceFileName ?? s.Title)))
+                       + (targets.Count > 12 ? $"\n  ...and {targets.Count - 12} more" : "");
+        bool ok = await JS.InvokeAsync<bool>("confirm",
+            $"Tag {targets.Count} saved capture(s) {scope} with field layout \"{layout}\"?\n\n{names}{extraNote}\n\nThis only changes their .json sidecars.");
+        if (!ok) return;
+
+        int tagged = Analyzer.SetFieldLayoutForSignals(targets, layout);
+        ToastService.Show($"Tagged {tagged} capture(s) with field layout \"{layout}\".");
     }
 
     private async Task HandleStudioProtocolSaved(ProtocolSignature sig)
@@ -1694,7 +1853,7 @@ else
     {
         if (StudioState.IsPreviewActive)
         {
-            var draftSig = StudioState.BuildCandidateSignature();
+            var draftSig = StudioState.BuildPreviewSignature();
             Analyzer.ApplyDraftPreview(draftSig, Packet?.Binary);
         }
         else
@@ -1708,7 +1867,7 @@ else
     {
         if (StudioState.IsPreviewActive)
         {
-            var draftSig = StudioState.BuildCandidateSignature();
+            var draftSig = StudioState.BuildPreviewSignature();
             Analyzer.ApplyDraftPreview(draftSig, Packet?.Binary);
             InvokeAsync(StateHasChanged);
         }
@@ -1881,6 +2040,8 @@ else
                 ToastService.Show("No synthesized timings available to save.");
                 return;
             }
+            // The saved file keeps the field layout the fields were edited in
+            string? fieldLayout = Analyzer.ActiveFieldLayout;
 
             double freq = _txFrequencyMHz > 0
                 ? _txFrequencyMHz
@@ -1924,6 +2085,9 @@ else
                 ToastService.Show("Failed to save .sub file.");
                 return;
             }
+
+            if (fieldLayout != null)
+                CaptureManager.SetFieldLayout(path, fieldLayout);
 
             await OpenSavedFileAsync(path);
 
