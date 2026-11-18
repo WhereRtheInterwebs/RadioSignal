@@ -27,6 +27,10 @@ namespace RadioSignal.Remote
         private const int SpectrumFftSize = 512;
         /// <summary>Packed band: air time between power spectra (the desktop searches the band about 4 times a second).</summary>
         private const double PackedPowerSeconds = 0.1;
+        /// <summary>How often a sweep sends what it assembled: the desktop's display rate, give or take.</summary>
+        private const int SweepUpdateIntervalMs = 100;
+        /// <summary>Points in a sweep's display trace (the same as a local sweep's frame).</summary>
+        private const int SweepDisplayPoints = 4096;
 
         private readonly IRadioDevice _radio;
         private readonly Action<string> _log;
@@ -47,6 +51,9 @@ namespace RadioSignal.Remote
 
         /// <summary>The transmission in progress (between StartTx and StopTx), if any.</summary>
         private volatile ProbeTransmitter? _tx;
+
+        /// <summary>The desktop asked to clear the running sweep's max-hold: the sweep pump does it (the assembler is its own).</summary>
+        private volatile bool _sweepResetRequested;
 
         public ProbeSession(IRadioDevice radio, ProbeConnection connection, Action<string> log, ProbeOutbox? outbox = null,
             Func<ProbeDeviceStatus?>? deviceStatus = null)
@@ -161,11 +168,12 @@ namespace RadioSignal.Remote
                 w.Write(ProbeProtocol.Version);
                 ProbeProtocol.WriteString(w, _radio.Name);
                 ProbeProtocol.WriteString(w, _radio.Description);
-                w.Write((byte)0); // sweep: not over the probe link yet
+                w.Write((byte)0); // the legacy sweep flag (raw firmware blocks): desktops from before probe sweep would try and fail
                 w.Write((byte)0); // the legacy transmit flag: desktops from before TX over the link would try and fail
                 w.Write((byte)(_outbox != null ? 1 : 0)); // full-rate recording into the outbox
                 w.Write((byte)1); // packed band (StartPackedRx)
                 w.Write((byte)(_radio.SupportsTransmit ? 1 : 0)); // transmit over the link (StartTx / TxData)
+                w.Write((byte)(_radio.SupportsSweep ? 1 : 0)); // sweep assembled on the probe (StartSweep / SweepUpdate)
             });
             if (version != ProbeProtocol.Version)
             {
@@ -287,6 +295,11 @@ namespace RadioSignal.Remote
                     break;
                 case ProbeOp.StopTx:
                     return StopTx();
+                case ProbeOp.StartSweep:
+                    return StartSweep(a, b, c & 0xFFFF, (c & ProbeOpFlags.SweepAmpFlag) != 0);
+                case ProbeOp.ResetSweepMaxHold:
+                    _sweepResetRequested = true;
+                    break;
                 default:
                     throw new NotSupportedException($"Unknown probe request {op}.");
             }
@@ -351,6 +364,109 @@ namespace RadioSignal.Remote
                 ThreadStart run = packedFftSize > 0 ? () => PumpPacked(rx, packedFftSize) : () => Pump(rx);
                 _pump = new Thread(run) { IsBackground = true, Name = "Probe RX pump", Priority = ThreadPriority.AboveNormal };
                 _pump.Start();
+            }
+        }
+
+        /// <summary>
+        /// Starts the firmware sweep and a pump that assembles it here (<see cref="SweepPump"/>). Returns the range
+        /// and FFT size as normalized: "startMHz;stopMHz;fftSize".
+        /// </summary>
+        private string StartSweep(double startMHz, double stopMHz, int fftSize, bool enableAmp)
+        {
+            if (!_radio.SupportsSweep)
+                throw new NotSupportedException($"{_radio.Name} has no frequency sweep mode.");
+            if (!double.IsFinite(startMHz) || !double.IsFinite(stopMHz) || stopMHz <= startMHz)
+                throw new ArgumentOutOfRangeException(nameof(stopMHz), "The sweep needs a start below its stop.");
+            var (start, stop) = SweepSpectrumAssembler.NormalizeRange(startMHz, stopMHz);
+            int fft = SweepSpectrumAssembler.NormalizeFftSize(fftSize);
+
+            // The outbox records RX samples: a sweep has none to give it
+            if (_recording)
+                EndRecording("the desktop started a sweep");
+            lock (_rxGate)
+            {
+                StopRxLocked();
+                _radio.SampleFrequencyMHz = SweepSpectrumAssembler.SweepSampleRateMHz;
+                _radio.FilterBandwidthMHz = 15.0;
+                // One block (8192 samples) per tuning, interleaved style, as hackrf_sweep does
+                var config = new HackRfSweepConfig(
+                    new[] { (start, stop) },
+                    BytesPerTuning: SweepSpectrumAssembler.BytesPerBlock,
+                    StepMHz: SweepSpectrumAssembler.TuneStepMHz,
+                    OffsetMHz: SweepSpectrumAssembler.TuneOffsetMHz,
+                    Interleaved: true);
+                var rx = _radio.StartSweepRx(config, enableAmp);
+                _rx = rx;
+                _pumpStop = false;
+                _sweepResetRequested = false;
+                _pump = new Thread(() => SweepPump(rx, start, stop, fft)) { IsBackground = true, Name = "Probe sweep pump", Priority = ThreadPriority.AboveNormal };
+                _pump.Start();
+            }
+            _log($"Sweep {start}-{stop} MHz, FFT {fft}{(enableAmp ? ", RF amp on" : "")}");
+            return $"{start};{stop};{fft}";
+        }
+
+        /// <summary>
+        /// Reads the sweep's firmware blocks and assembles them here, as the desktop would locally: FFT per block,
+        /// passes, noise floor, max-hold, duty cycle and burst events. About ten times a second it sends what changed
+        /// (<see cref="ProbeSweepUpdate"/>), so the link carries well under 1 Mbit/s instead of the ~105 Mbit/s of
+        /// raw blocks. The hop analysis is the desktop's: only the passes' events cross the link for it.
+        /// </summary>
+        private void SweepPump(IRadioRxStream rx, int startMHz, int stopMHz, int fftSize)
+        {
+            var assembler = new SweepSpectrumAssembler(startMHz, stopMHz, fftSize, analyzeHops: false);
+            var passes = new List<(long, DateTime, SweepEvent[])>();
+            assembler.PassCompleted += (pass, time, events) => passes.Add((pass, time, events));
+            // 16 firmware blocks = one 256 KiB libhackrf USB transfer
+            var buffer = new byte[SweepSpectrumAssembler.BytesPerBlock * 16];
+            var clock = Stopwatch.StartNew();
+
+            try
+            {
+                while (!_pumpStop)
+                {
+                    try
+                    {
+                        rx.Read(buffer);
+                    }
+                    catch (Exception ex) when (!_pumpStop && !_closed)
+                    {
+                        RadioStreamFailed(rx, ex);
+                        return;
+                    }
+                    if (_pumpStop)
+                        break;
+                    Interlocked.Add(ref _radioBytesRead, buffer.Length);
+                    assembler.ProcessBuffer(buffer, DateTime.UtcNow);
+
+                    if (_sweepResetRequested)
+                    {
+                        _sweepResetRequested = false;
+                        assembler.ResetMaxHold();
+                    }
+                    if (clock.ElapsedMilliseconds < SweepUpdateIntervalMs)
+                        continue;
+                    var frame = assembler.TakeFrame("Probe sweep", SweepDisplayPoints);
+                    if (frame == null)
+                        continue;
+                    clock.Restart();
+                    var update = ProbeSweepUpdate.FromFrame(frame, assembler.FftSize, assembler.BinCount, SweepDisplayPoints,
+                        new List<(long, DateTime, SweepEvent[])>(passes), rx.DroppedTransfers, rx.RingFill);
+                    passes.Clear();
+                    Connection.Send(ProbeMessageType.SweepUpdate, update.Write);
+                }
+            }
+            catch (Exception) when (_pumpStop || _closed)
+            {
+                // Stopped on purpose, or the session is closing
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            {
+                // Sending failed: the connection is gone, and the session's reader sees that too and closes
+            }
+            catch (Exception ex)
+            {
+                RadioStreamFailed(rx, ex);
             }
         }
 

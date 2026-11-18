@@ -55,9 +55,14 @@ time; the phone buffers ~375 ms before keying up, so it radiates about half a se
 shows *TX started* and *TX done*. Raw-capture replays don't compress, so they need fast Wi-Fi (see the
 [probe README](../RadioSignal/Remote/README.md#transmit)).
 
-Not yet over the probe link: frequency sweep and hopper following. The sweep reports that the probe has none.
-The wideband *envelope* (Filter Envelope off) is necessarily the channel's, because a channel-only link can't
-carry the whole band.
+**Frequency sweep** runs on the phone. The raw firmware blocks would be about 105 Mbit/s, so the phone does the
+FFTs and assembles the passes, and sends about 10 updates a second: the display trace, the peak candidates
+and each pass's burst events. That's under 1% of the raw bytes, about 1 Mbit/s for a 40 MHz span at FFT 2048.
+The desktop draws the burst waterfall from those events. Not yet run on the Pixel.
+
+Hopper detection, tracking and following are local-radio features: the desktop hides them while the phone is its
+radio. The wideband *envelope* (Filter Envelope off) is necessarily
+the channel's, because a channel-only link can't carry the whole band.
 
 ## View tab
 

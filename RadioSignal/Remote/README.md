@@ -20,7 +20,8 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | File | Side | What it is |
 |---|---|---|
 | `ProbeProtocol.cs` | both | wire format and `ProbeConnection`: framed messages over a TCP socket or a WebSocket |
-| `ProbeSession.cs` | phone | serves any `IRadioDevice` over one connection; channelizes and computes the spectrum on the phone |
+| `ProbeSession.cs` | phone | serves any `IRadioDevice` over one connection; channelizes and computes the spectrum on the phone; runs and assembles the frequency sweep |
+| `ProbeSweepUpdate.cs` | both | one sweep update: display trace, peak candidates, and each pass's burst events (see *Sweep* below) |
 | `ProbeUplink.cs` | phone | dials the desktop's WebSocket endpoint and keeps the link up (reconnects with backoff) |
 | `ProbeServer.cs` | phone | the LAN listener the paired desktop dials (runs beside the uplink) |
 | `ProbeLanSecurity.cs` | both | the paired LAN handshake (LAN key + ECDH) and the AES-GCM sealed link after it |
@@ -283,6 +284,38 @@ If the link drops mid-transmission, the phone stops at once (its radio's ring, �
 desktop's transmission fails rather than hang. A phone that can't transmit doesn't offer it, and the desktop uses
 loopback as before.
 
+## Sweep: assembled on the phone
+
+The firmware sweep sends one 16 KB block per tuning, about 810 a second: **~105 Mbit/s**. That fits neither
+Cloudflare nor most Wi-Fi, so the phone does the sweep's own work, and the desktop draws the burst waterfall.
+
+| Step | Where | Code |
+|---|---|---|
+| FFT per block, passes, noise floor, max-hold, duty cycle, burst events per pass, peak candidates | phone | `SweepSpectrumAssembler(analyzeHops: false)` in `ProbeSession.SweepPump` |
+| Burst waterfall, peak selection | desktop | `SweepHopAnalysis` (detection off) in `RadioPipeline.StreamProbeSweepAsync` |
+
+**Hopper features are local only.** With a probe as the radio, `RadioPipeline.HopperFeaturesAvailable` is false:
+hopper detection, tracking while tuned and *Follow hopper* read as off (the user's choice is kept for the next local
+radio), and the Oscilloscope hides their controls. Following needs the raw band, sample-exact air times and
+retunes timed to ~1 ms, and the link gives the desktop none of them. Running it on the phone would work, but the
+feature is too niche to carry over the link.
+
+About 10 times a second the phone sends a `SweepUpdate` (`ProbeSweepUpdate.cs`). Each one holds:
+- the display trace: 4096 points of 0.01 dB, the max since the previous update;
+- up to 256 peak candidates;
+- every pass completed since the last update, with its burst events (at most 48 per pass).
+
+That's under 1% of the raw blocks: `ProbeSweepTests` measures 0.9%, about 1 Mbit/s for a 40 MHz span at
+FFT 2048. The same test checks that the split finds the same hopper and the same tagged peaks as a local sweep
+(the analysis code is shared, even though the probe path leaves detection off).
+
+- **Falling behind:** if the desktop falls behind, the waiting update absorbs the next. The traces are
+  max-merged and the passes appended, so no pass's events are lost and nothing queues up.
+- **One stream at a time:** a sweep stops RX and any outbox recording, and `StopRx` stops the sweep.
+- **Max-hold reset:** clears the desktop's waterfall and asks the phone to clear its max-hold
+  (`ResetSweepMaxHold`).
+- **Clocks:** burst times are the phone's clock.
+
 ## Wire format
 
 One connection. Every message is `u32 bodyLength` (little-endian), `u8 type`, then the body. Strings are
@@ -309,16 +342,20 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 19 `TxIdle` | desktop → phone | u8 idleExpected, in order with the samples |
 | 20 `TxStatus` | phone → desktop | i64 bytesRadiated, u16 n, n × (i64 atByte, i64 bytes) underruns; ~every 20 ms |
 | 21 `TxEnded` | phone → desktop | reason (the transmission failed on the phone, e.g. unplugged) |
+| 22 `SweepUpdate` | phone → desktop | one `ProbeSweepUpdate` (layout in `ProbeSweepUpdate.cs`) |
 
-`ServerHello` from newer phones adds `u8 supportsOutbox`, `u8 supportsPacking` and `u8 supportsLinkTransmit`, and a
-`Request` may end with `string text`. Older readers ignore them. A desktop that doesn't see `supportsPacking`
-doesn't offer the Listening Post on that probe. The original `supportsTransmit` byte stays 0, so a desktop from
-before transmit over the link keeps using loopback rather than trying and failing.
+`ServerHello` from newer phones adds `u8 supportsOutbox`, `u8 supportsPacking`, `u8 supportsLinkTransmit` and
+`u8 supportsProbeSweep`, and a `Request` may end with `string text`. Older readers ignore them. A desktop that
+doesn't see `supportsPacking` doesn't offer the Listening Post on that probe. The original `supportsTransmit` and
+`supportsSweep` bytes stay 0, so a desktop from before transmit or sweep over the link keeps using loopback, or
+reports no sweep, rather than trying and failing (the original sweep flag means the raw firmware sweep).
 
-Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, channel; start RX; stop RX;
-start recording (text: name), stop recording (`c` = 1 discards), recording status; start packed RX (`a` = FFT
-size); set packed channels (text: `id:offsetHz:bandwidthHz:bins` joined by `;`); start TX (`a` = rate,
-`b` = bytes to buffer before keying up, `c` = amp); stop TX (answered once the last sample has left the radio).
+Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, channel; start RX; stop RX
+(also stops a sweep); start recording (text: name), stop recording (`c` = 1 discards), recording status; start
+packed RX (`a` = FFT size); set packed channels (text: `id:offsetHz:bandwidthHz:bins` joined by `;`); start TX
+(`a` = rate, `b` = bytes to buffer before keying up, `c` = amp); stop TX (answered once the last sample has left
+the radio); start sweep (op 18: `a`/`b` = start/stop MHz, `c` = FFT size, plus bit 20 for the amp); reset sweep
+max-hold (op 19).
 Desktop setters wait for the response, so errors keep their meaning: `OutOfRange` becomes
 `ArgumentOutOfRangeException` (the pipeline ignores it), and anything else, including a lost link, becomes
 `IOException` (the pipeline disconnects the radio). Sample formats: `Cs16` (what the probe sends) and `Cs8`
@@ -326,8 +363,8 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
 
 ## Limits today
 
-- **Not over the link:** frequency sweep and hopper following. `SupportsSweep` is false, so the sweep reports
-  it's unavailable. Network arrival times don't give air time, so there's no transfer log for following a hopper.
+- **Local only:** hopper detection, tracking and following are hidden with a probe (see *Sweep*). The sweep
+  itself is over the link, assembled on the phone, but hasn't been run on the Pixel yet.
 - **Transmit needs a fast link for raw replay:** OOK and FSK deflate 10–100×, but replaying a raw capture is
   noise-like and needs close to the full 128 Mbit/s (8 MSPS). That works on good Wi-Fi, not through Cloudflare or
   cellular: the phone then runs dry and the gaps show as underruns in the TX summary.

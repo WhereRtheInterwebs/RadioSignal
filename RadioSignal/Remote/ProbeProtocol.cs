@@ -70,9 +70,11 @@ namespace RadioSignal.Remote
 
         /// <summary>
         /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
-        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking, u8 supportsLinkTransmit.
-        /// Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from before transmit over
-        /// the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag (<see cref="ProbeOp.StartTx"/>).
+        /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking, u8 supportsLinkTransmit,
+        /// u8 supportsProbeSweep. Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
+        /// before transmit over the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag
+        /// (<see cref="ProbeOp.StartTx"/>). Likewise the legacy <c>supportsSweep</c> (the raw firmware sweep, which the
+        /// link can't carry) stays 0; <c>supportsProbeSweep</c> is the real flag (<see cref="ProbeOp.StartSweep"/>).
         /// </summary>
         ServerHello = 2,
 
@@ -158,6 +160,13 @@ namespace RadioSignal.Remote
 
         /// <summary>Server → client: the transmission failed on the probe (radio error, unplugged): string reason.</summary>
         TxEnded = 21,
+
+        /// <summary>
+        /// Server → client, ~10 a second while sweeping: the passes the phone assembled since the previous update
+        /// (<see cref="ProbeSweepUpdate"/> has the layout). Replaces the raw firmware blocks (~105 Mbit/s) with the
+        /// display trace, the peak candidates and each pass's burst events (well under 1 Mbit/s).
+        /// </summary>
+        SweepUpdate = 22,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>
@@ -187,6 +196,7 @@ namespace RadioSignal.Remote
         SetChannel = 8,
         /// <summary>c = enableAmp (0/1).</summary>
         StartRx = 9,
+        /// <summary>Stops the stream, whether RX or a sweep.</summary>
         StopRx = 10,
         /// <summary>
         /// Record the full-rate band on the probe, into its outbox (uploaded to the desktop later): text = the name
@@ -218,6 +228,21 @@ namespace RadioSignal.Remote
         /// has left the radio. Response message: the final status, "bytesRadiated;at:len,at:len,…" (underruns).
         /// </summary>
         StopTx = 17,
+        /// <summary>
+        /// Run the firmware frequency sweep on the probe and assemble it there: a = start MHz, b = stop MHz,
+        /// c = FFT size | <see cref="ProbeOpFlags.SweepAmpFlag"/> when the RF amplifier is on. Stops RX (one stream at a time).
+        /// The probe then sends <see cref="ProbeMessageType.SweepUpdate"/>s until <see cref="StopRx"/>. Response message:
+        /// "startMHz;stopMHz;fftSize" as the probe normalized them.
+        /// </summary>
+        StartSweep = 18,
+        /// <summary>Clears the running sweep's max-hold trace, peak "last seen" times and duty cycles.</summary>
+        ResetSweepMaxHold = 19,
+    }
+
+    internal static class ProbeOpFlags
+    {
+        /// <summary>Set in <see cref="ProbeOp.StartSweep"/>'s c when the RF amplifier should be on.</summary>
+        public const int SweepAmpFlag = 1 << 20;
     }
 
     internal enum ProbeStatus : byte
