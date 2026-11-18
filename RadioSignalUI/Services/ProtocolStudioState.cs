@@ -840,6 +840,28 @@ public sealed class ProtocolStudioState
     }
 
     /// <summary>
+    /// Normalizes an enum-map key to the decimal string the dissector looks up.
+    /// Accepts decimal ("3"), hex ("0x03") and binary ("0b0011"; '_' separators allowed).
+    /// Unparseable keys are returned trimmed and unchanged.
+    /// </summary>
+    internal static string NormalizeEnumKey(string key)
+    {
+        string k = key.Trim();
+        string digits = k.Replace("_", string.Empty);
+        try
+        {
+            if (digits.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                return Convert.ToUInt64(digits[2..], 16).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (digits.StartsWith("0b", StringComparison.OrdinalIgnoreCase))
+                return Convert.ToUInt64(digits[2..], 2).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (ulong.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var dec))
+                return dec.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException or OverflowException) { }
+        return k;
+    }
+
+    /// <summary>
     /// The protocol as saved: its own fields plus every field layout, with the form's fields stored back into
     /// whichever of them is being edited. Used for saving and golden-vector validation.
     /// </summary>
@@ -1006,7 +1028,7 @@ public sealed class ProtocolStudioState
                 {
                     var kv = pair.Split('=', 2);
                     if (kv.Length == 2)
-                        enumDict[kv[0].Trim()] = kv[1].Trim();
+                        enumDict[NormalizeEnumKey(kv[0])] = kv[1].Trim();
                 }
             }
 
