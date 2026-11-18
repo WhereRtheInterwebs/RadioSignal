@@ -4,6 +4,7 @@
 @using RadioSignalUI.Services
 @inject TelecommandStudioService StudioService
 @inject IJSRuntime JS
+@inject NavigationManager Navigation
 @implements IDisposable
 
 <aside class="tc-column tc-inspector-column">
@@ -321,6 +322,72 @@
                             <span class="text-info"><i class="bi bi-repeat me-1"></i>Latched mode: click once to start streaming, click again to stop.</span>
                         }
                     </div>
+                </div>
+
+                <!-- Webhook -->
+                <div class="tc-form-section">
+                    <div class="form-check form-switch mb-1">
+                        <input class="form-check-input" type="checkbox" role="switch" id="tc-webhook-enabled"
+                               checked="@selected.WebhookEnabled"
+                               @onchange="e => SetWebhookEnabled(selected, e.Value is true)" />
+                        <label class="form-check-label tc-form-label mb-0" for="tc-webhook-enabled">
+                            <i class="bi bi-link-45deg me-1 text-info"></i>Enable Webhook
+                        </label>
+                    </div>
+
+                    @if (selected.WebhookEnabled && !string.IsNullOrEmpty(selected.WebhookToken))
+                    {
+                        string remoteName = StudioService.ActiveRemote.Name;
+                        string baseUri = Navigation.BaseUri;
+                        var urls = selected.Mode == TelecommandButtonMode.ClickAndToggle
+                            ? new[]
+                              {
+                                  ("Start", TelecommandWebhookService.BuildUrl(baseUri, remoteName, selected, "start")),
+                                  ("Stop", TelecommandWebhookService.BuildUrl(baseUri, remoteName, selected, "stop"))
+                              }
+                            : new[] { ("Trigger", TelecommandWebhookService.BuildUrl(baseUri, remoteName, selected)) };
+
+                        @foreach (var (label, url) in urls)
+                        {
+                            <div class="tc-webhook-url-row">
+                                <span class="tc-webhook-url-label">@label</span>
+                                <input type="text" class="form-control form-control-sm tc-input tc-webhook-url" readonly value="@url"
+                                       title="@url" onfocus="this.select()" />
+                                <button type="button" class="btn btn-sm btn-outline-info tc-btn-record"
+                                        @onclick="() => CopyWebhookUrl(url)" title="Copy URL">
+                                    <i class="bi bi-clipboard"></i>
+                                </button>
+                            </div>
+                        }
+
+                        <div class="tc-mode-description">
+                            @if (selected.Mode == TelecommandButtonMode.ClickAndToggle)
+                            {
+                                <span class="text-muted"><i class="bi bi-info-circle me-1"></i>GET or POST. Start while streaming or stop while stopped is ignored.</span>
+                            }
+                            else if (selected.Mode == TelecommandButtonMode.ClickAndHold)
+                            {
+                                <span class="text-muted"><i class="bi bi-info-circle me-1"></i>GET or POST. Webhooks can't hold, so this runs the sequence once like a click.</span>
+                            }
+                            else
+                            {
+                                <span class="text-muted"><i class="bi bi-info-circle me-1"></i>GET or POST runs the action sequence once.</span>
+                            }
+                        </div>
+
+                        @if (string.IsNullOrEmpty(StudioService.ActiveRemoteFilePath) || StudioService.HasUnsavedChanges)
+                        {
+                            <div class="tc-mode-description">
+                                <span class="text-warning"><i class="bi bi-exclamation-triangle me-1"></i>Webhooks use the saved remote. Save to apply changes.</span>
+                            </div>
+                        }
+
+                        <button type="button" class="btn btn-link btn-sm p-0 text-muted tc-keybind-clear-btn"
+                                @onclick="() => RegenerateWebhookToken(selected)"
+                                title="Issue a new token; URLs with the old token stop working once saved">
+                            <i class="bi bi-arrow-repeat me-1"></i>Regenerate token
+                        </button>
+                    }
                 </div>
 
                 <hr class="tc-divider" />
@@ -937,6 +1004,33 @@
     {
         button.Mode = mode;
         StudioService.NotifyRemoteChanged();
+    }
+
+    private void SetWebhookEnabled(VirtualRemoteButton button, bool enabled)
+    {
+        button.WebhookEnabled = enabled;
+        if (enabled && string.IsNullOrEmpty(button.WebhookToken))
+            button.WebhookToken = TelecommandWebhookService.NewToken();
+        StudioService.NotifyRemoteChanged();
+    }
+
+    private void RegenerateWebhookToken(VirtualRemoteButton button)
+    {
+        button.WebhookToken = TelecommandWebhookService.NewToken();
+        StudioService.NotifyRemoteChanged();
+    }
+
+    private async Task CopyWebhookUrl(string url)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", url);
+            StudioService.ShowToast("Webhook URL copied.");
+        }
+        catch
+        {
+            StudioService.ShowToast("Could not copy; select the URL and copy it manually.");
+        }
     }
 
     private async Task TriggerTransmit()

@@ -74,6 +74,11 @@ public class VirtualRemoteButton
     public string? KeyBinding { get; set; } // Keyboard shortcut key or combo (e.g., "1", "Space", "Ctrl+Enter")
     public string? GamepadBinding { get; set; } // Controller button or combo, standard layout names (e.g., "A", "LB+A", "DPadUp")
 
+    // Webhook: when enabled, the saved remote's button can be fired over HTTP (see TelecommandWebhookService).
+    // The token is the secret that authorizes the call; the remote/button names in the URL are only for readability.
+    public bool WebhookEnabled { get; set; }
+    public string? WebhookToken { get; set; }
+
     // Grid Layout Coordinates & Span
     public int GridX { get; set; } = 1;
     public int GridY { get; set; } = 1;

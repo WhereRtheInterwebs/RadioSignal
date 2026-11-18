@@ -12,8 +12,9 @@ using RadioSignalUI.Models;
 
 namespace RadioSignalUI.Services;
 
-public class TelecommandStudioService
+public class TelecommandStudioService : IDisposable
 {
+    private readonly TelecommandWebhookService? _webhooks;
     private readonly RadioPipeline _radio;
     private readonly ToastService? _toast;
     private readonly List<TxLogEntry> _txLogs = new();
@@ -332,10 +333,13 @@ public class TelecommandStudioService
         set => _activeDragPayload = value;
     }
 
-    public TelecommandStudioService(RadioPipeline radio, ToastService? toast = null)
+    public TelecommandStudioService(RadioPipeline radio, ToastService? toast = null, TelecommandWebhookService? webhooks = null)
     {
         _radio = radio;
         _toast = toast;
+        _webhooks = webhooks;
+        if (_webhooks != null)
+            _webhooks.OnLog += AddLogEntry; // webhook transmissions show up in the open studio's TX log
         ActiveRemote = CreateCeilingFanPreset();
         EnsureGridLayout(ActiveRemote);
         ValidateRemoteCaptureFiles(ActiveRemote);
@@ -344,6 +348,12 @@ public class TelecommandStudioService
     }
 
     public void ShowToast(string message) => _toast?.Show(message);
+
+    public void Dispose()
+    {
+        if (_webhooks != null)
+            _webhooks.OnLog -= AddLogEntry;
+    }
 
     public async Task LoadAvailableSignalsAsync()
     {
