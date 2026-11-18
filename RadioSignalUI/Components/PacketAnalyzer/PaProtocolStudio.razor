@@ -588,11 +588,11 @@
                                 {
                                     <div class="pa-form-grid-2 pa-field-subgrid">
                                         <div class="pa-form-field">
-                                            <label title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3').">Enum Mapping (e.g. 0=C, 1=B, 2=A)</label>
+                                            <label title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3'). Codes may be decimal, hex (0x1F) or binary (0b0101); digits without a prefix are always decimal, so 10 means ten, not 0x10.">Enum Mapping (e.g. 0=C, 1=B, 2=A)</label>
                                             <input type="text" class="pa-input" value="@fld.EnumMapString"
                                                    @oninput="e => { NotifyFieldBeforeEdit(); fld.EnumMapString = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    placeholder="0=C, 1=B, 2=A"
-                                                   title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3')." />
+                                                   title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3'). Codes may be decimal, hex (0x1F) or binary (0b0101); digits without a prefix are always decimal, so 10 means ten, not 0x10." />
                                         </div>
                                         <div class="pa-form-field">
                                             <label title="Documentation note explaining the functional purpose and behavior of this field.">Description</label>
