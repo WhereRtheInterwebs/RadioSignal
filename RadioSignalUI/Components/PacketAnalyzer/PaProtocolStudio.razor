@@ -6,6 +6,9 @@
 @inject ProtocolRepository Repo
 @inject ProtocolStudioState State
 @inject PacketAnalyzerService Analyzer
+@inject PacketHistoryManager History
+@inject TelecommandStudioService Telecommand
+@inject ToastService Toasts
 
 <div class="pa-studio-panel" tabindex="0" @onkeydown="HandleKeyDown" @onmouseup="OnStudioMouseUp" @onclick="OnStudioClick">
     <!-- Header with Grouped Protocol Selector & Version Pill -->
@@ -395,18 +398,25 @@
                             }
                         </select>
                         <button type="button" class="dso-btn pa-layout-btn" @onclick="BeginNewLayout"
-                                title="Create a named layout starting from a copy of the fields shown below">+ New</button>
+                                title="Create an empty named layout and define its fields from scratch">+ New</button>
+                        <button type="button" class="dso-btn pa-layout-btn" @onclick="BeginDuplicateLayout"
+                                title="Create a named layout starting from a copy of the fields and checksum shown below">Duplicate</button>
                         @if (State.EditingLayout != null)
                         {
                             <button type="button" class="dso-btn pa-layout-btn" @onclick="BeginRenameLayout" title="Rename this layout">Rename</button>
                             <button type="button" class="dso-btn pa-layout-btn pa-layout-btn-danger" @onclick="DeleteLayout" title="Delete this layout">Delete</button>
                         }
+                        <button type="button" class="dso-btn pa-layout-btn pa-layout-btn-device" @onclick="BeginCreateDevice"
+                                title="Save a Telecommand .device from this protocol and layout: the shared fields (address, ID) and RF settings come from a captured packet of the remote (the last learned press, else the packet in the Dissector). Drop it on Telecommand buttons and set only the button field on each.">
+                            <i class="bi bi-cpu"></i> Create Device
+                        </button>
                     }
                     else
                     {
-                        <input class="dso-input pa-layout-input" placeholder="Layout name, e.g. Ceiling fan" @bind="_layoutNameInput" @bind:event="oninput"
+                        <input class="dso-input pa-layout-input" placeholder="@(_layoutEditMode == LayoutEditMode.Device ? "Device name, e.g. Living room fan" : "Layout name, e.g. Ceiling fan")"
+                               @bind="_layoutNameInput" @bind:event="oninput"
                                @onkeydown="OnLayoutNameKeyDown" @onkeydown:stopPropagation autofocus />
-                        <button type="button" class="dso-btn pa-layout-btn" @onclick="CommitLayoutName">@(_layoutEditMode == LayoutEditMode.New ? "Create" : "Rename")</button>
+                        <button type="button" class="dso-btn pa-layout-btn" @onclick="CommitLayoutName">@LayoutCommitLabel</button>
                         <button type="button" class="dso-btn pa-layout-btn" @onclick="CancelLayoutName">Cancel</button>
                     }
                     @if (_layoutError != null)
@@ -626,15 +636,111 @@
                                 }
                                 else if (fld.FieldType == PacketFieldType.Enum)
                                 {
-                                    <div class="pa-form-grid-2 pa-field-subgrid">
-                                        <div class="pa-form-field">
-                                            <label title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3'). Codes may be decimal, hex (0x1F) or binary (0b0101); digits without a prefix are always decimal, so 10 means ten, not 0x10.">Enum Mapping (e.g. 0=C, 1=B, 2=A)</label>
+                                    var entries = ProtocolStudioState.ParseEnumEntries(fld.EnumMapString);
+                                    bool learning = _learnField == fld;
+                                    bool asText = _enumTextFields.Contains(fld);
+                                    <div class="pa-field-subgrid pa-enum-editor" @onclick:stopPropagation>
+                                        <div class="pa-enum-toolbar">
+                                            <span class="pa-enum-title"
+                                                  title="Codes may be decimal, hex (0x1F) or binary (0b0101); digits without a prefix are always decimal, so 10 means ten, not 0x10.">
+                                                Enum values <span class="pa-enum-count">(@entries.Count)</span>
+                                            </span>
+                                            @if (learning)
+                                            {
+                                                <button type="button" class="dso-btn pa-layout-btn pa-enum-learn-on" @onclick="StopLearning"
+                                                        title="Stop listening for button presses">
+                                                    <i class="bi bi-stop-fill"></i> Stop learning
+                                                </button>
+                                                <label class="pa-enum-lock" title="Only accept packets whose other fields (address, device ID) match the first press, so other remotes and sensors nearby are ignored">
+                                                    <input type="checkbox" checked="@_learnSession!.LockToRemote"
+                                                           @onchange="e => { _learnSession!.LockToRemote = (bool)(e.Value ?? false); if (!_learnSession.LockToRemote) _learnSession.ResetLock(); }" />
+                                                    Same remote only
+                                                </label>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="dso-btn pa-layout-btn pa-enum-learn" @onclick="() => StartLearning(fld)"
+                                                        title="Listen to live Oscilloscope captures: each button press on the remote adds its @fld.Name code here, ready to name. Keep the Oscilloscope capturing on the remote's frequency.">
+                                                    <i class="bi bi-broadcast"></i> Learn from remote
+                                                </button>
+                                            }
+                                            <button type="button" class="btn btn-link btn-sm p-0 ms-auto pa-enum-mode" @onclick="() => ToggleEnumText(fld)"
+                                                    title="@(asText ? "Edit as a table" : "Edit as comma-separated text (for pasting long lists)")">
+                                                @(asText ? "Table" : "Edit as text")
+                                            </button>
+                                        </div>
+
+                                        @if (learning)
+                                        {
+                                            <div class="pa-enum-learn-banner">
+                                                <span class="pa-learn-dot"></span>
+                                                @if (_learnSession!.PressCount == 0)
+                                                {
+                                                    <span>Listening for <strong>@State.Name</strong> packets. Press a button on the remote.</span>
+                                                }
+                                                else
+                                                {
+                                                    <span>@_learnSession.PressCount press@(_learnSession.PressCount == 1 ? "" : "es") heard. Name the new code, press Enter, then press the next button.</span>
+                                                }
+                                                @if (_learnSession.LockToRemote && _learnSession.LockedFields is { Count: > 0 } locked)
+                                                {
+                                                    <span class="pa-learn-lock" title="Packets with other values in these fields are ignored">
+                                                        Locked to @string.Join(", ", locked.Select(kv => $"{kv.Key} {kv.Value}"))
+                                                    </span>
+                                                }
+                                                @if (LearnRejectSummary() is { } rejects)
+                                                {
+                                                    <span class="pa-learn-rejects">Ignored: @rejects</span>
+                                                }
+                                            </div>
+                                        }
+
+                                        @if (asText)
+                                        {
                                             <input type="text" class="pa-input" value="@fld.EnumMapString"
                                                    @oninput="e => { NotifyFieldBeforeEdit(); fld.EnumMapString = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
                                                    placeholder="0=C, 1=B, 2=A"
-                                                   title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool' or '0=Ch1, 1=Ch2, 2=Ch3'). Codes may be decimal, hex (0x1F) or binary (0b0101); digits without a prefix are always decimal, so 10 means ten, not 0x10." />
-                                        </div>
-                                        <div class="pa-form-field">
+                                                   title="Comma-separated value=label pairs mapping integer codes to text (e.g. '0=Off, 1=Auto, 2=Heat, 3=Cool'). Codes may be decimal, hex (0x1F) or binary (0b0101)." />
+                                        }
+                                        else
+                                        {
+                                            <div class="pa-enum-table">
+                                                <div class="pa-enum-row pa-enum-head">
+                                                    <span>Code</span><span>Name</span><span title="Presses heard while learning">Seen</span><span></span>
+                                                </div>
+                                                @for (int ei = 0; ei < entries.Count; ei++)
+                                                {
+                                                    int e2 = ei;
+                                                    var entry = entries[ei];
+                                                    var seen = SeenFor(fld, entry.Key);
+                                                    bool flash = seen != null && DateTime.Now - seen.Value.Last < TimeSpan.FromSeconds(1.5);
+                                                    bool duplicate = entries.Take(ei).Any(o => o.Key.Length > 0 && ProtocolStudioState.EnumKeysEqual(o.Key, entry.Key));
+                                                    <div class="pa-enum-row @(flash ? "pa-enum-flash" : "") @(learning && entry.Label.Length == 0 ? "pa-enum-unnamed" : "")" @key="e2">
+                                                        <input type="text" class="pa-input pa-enum-code @(duplicate ? "pa-enum-dup" : "")" value="@entry.Key" spellcheck="false"
+                                                               title="@(duplicate ? "This code is already listed above; the first entry wins" : "Code: decimal, 0x hex or 0b binary")"
+                                                               @onchange="e => EditEnumEntry(fld, e2, key: e.Value?.ToString())" />
+                                                        @if (_focusField == fld && _focusEntry == e2)
+                                                        {
+                                                            <input type="text" class="pa-input" value="@entry.Label" placeholder="Name this button…"
+                                                                   @ref="_focusRef"
+                                                                   @oninput="e => EditEnumEntry(fld, e2, label: e.Value?.ToString(), debounced: true)"
+                                                                   @onkeydown="e => OnEnumNameKeyDown(fld, e2, e)" @onkeydown:stopPropagation />
+                                                        }
+                                                        else
+                                                        {
+                                                            <input type="text" class="pa-input" value="@entry.Label" placeholder="@(learning ? "Name this button…" : "Label")"
+                                                                   @oninput="e => EditEnumEntry(fld, e2, label: e.Value?.ToString(), debounced: true)"
+                                                                   @onkeydown="e => OnEnumNameKeyDown(fld, e2, e)" @onkeydown:stopPropagation />
+                                                        }
+                                                        <span class="pa-enum-seen">@(seen?.Count.ToString() ?? "")</span>
+                                                        <button type="button" class="pa-enum-del" title="Remove this value" @onclick="() => RemoveEnumEntry(fld, e2)">×</button>
+                                                    </div>
+                                                }
+                                                <button type="button" class="btn btn-link btn-sm p-0 pa-enum-add" @onclick="() => AddEnumEntry(fld)">+ Add value</button>
+                                            </div>
+                                        }
+
+                                        <div class="pa-form-field mt-1">
                                             <label title="Documentation note explaining the functional purpose and behavior of this field.">Description</label>
                                             <input type="text" class="pa-input" value="@fld.Description"
                                                    @oninput="e => { NotifyFieldBeforeEdit(); fld.Description = e.Value?.ToString() ?? string.Empty; NotifyFieldEditedDebounced(); }"
@@ -956,7 +1062,13 @@
 
     private void HandleStateChanged()
     {
-        InvokeAsync(StateHasChanged);
+        InvokeAsync(() =>
+        {
+            // Layout switch, undo or protocol reload replaced the field being learned
+            if (_learnField != null && (!State.Fields.Contains(_learnField) || _learnField.FieldType != PacketFieldType.Enum))
+                StopLearning();
+            StateHasChanged();
+        });
     }
 
     private void HandlePreviewToggled()
@@ -1019,10 +1131,91 @@
     }
 
     // ---- Field layout bar ----
-    private enum LayoutEditMode { None, New, Rename }
+    private enum LayoutEditMode { None, New, Duplicate, Rename, Device }
     private LayoutEditMode _layoutEditMode = LayoutEditMode.None;
     private string _layoutNameInput = string.Empty;
     private string? _layoutError;
+    // Device name the user already saw the "exists" warning for; committing it again overwrites
+    private string? _deviceOverwriteName;
+
+    private string LayoutCommitLabel => _layoutEditMode switch
+    {
+        LayoutEditMode.New or LayoutEditMode.Duplicate => "Create",
+        LayoutEditMode.Rename => "Rename",
+        LayoutEditMode.Device => _deviceOverwriteName != null
+                                 && string.Equals(_deviceOverwriteName, _layoutNameInput.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? "Overwrite"
+            : "Save Device",
+        _ => "OK"
+    };
+
+    private void BeginDuplicateLayout()
+    {
+        _layoutError = null;
+        _layoutNameInput = State.SuggestDuplicateLayoutName();
+        _layoutEditMode = LayoutEditMode.Duplicate;
+    }
+
+    private void BeginCreateDevice()
+    {
+        _layoutError = null;
+        _deviceOverwriteName = null;
+        _layoutNameInput = State.EditingLayout ?? State.Name;
+        _layoutEditMode = LayoutEditMode.Device;
+    }
+
+    /// <summary>A packet of the remote to take the shared fields from: the last learned press, else the Dissector's packet, else the newest capture of this protocol.</summary>
+    private DecodedPacket? FindDeviceSamplePacket()
+    {
+        if (_lastLearnedPacket != null && ProtocolStudioState.AreProtocolsMatching(_lastLearnedPacket.ProtocolName, State.Name)) return _lastLearnedPacket;
+        if (CurrentPacket != null && ProtocolStudioState.AreProtocolsMatching(CurrentPacket.ProtocolName, State.Name)) return CurrentPacket;
+        return History.GetSnapshot().FirstOrDefault(p => ProtocolStudioState.AreProtocolsMatching(p.ProtocolName, State.Name));
+    }
+
+    /// <summary>Returns an error to show, or null once the device is saved.</summary>
+    private async Task<string?> CreateDeviceAsync(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "Enter a device name.";
+        if (State.IsDirty) return "Save the protocol first: the device is built from the saved version.";
+
+        var preset = SignalGeneratorHelper.FindPresetForSignature(State.Name);
+        if (preset == null) return $"No Signal Generator preset synthesizes '{State.Name}' yet. Save the protocol, then try again.";
+
+        var sample = FindDeviceSamplePacket();
+        if (sample == null) return $"Capture one press of the remote first (Oscilloscope), or open a {State.Name} packet in the Dissector.";
+
+        var layoutSig = State.BuildPreviewSignature();
+        string? buttonField = State.Fields.FirstOrDefault(f => string.Equals(f.Name, _lastLearnedFieldName, StringComparison.OrdinalIgnoreCase))?.Name
+            ?? State.Fields.FirstOrDefault(f => f.FieldType == PacketFieldType.Enum)?.Name;
+        var device = ProtocolDeviceBuilder.Build(name.Trim(), preset.Id, State.EditingLayout, layoutSig, sample, buttonField);
+
+        var check = DeviceSignalResolver.Resolve(device, null);
+        if (!check.Success) return $"Device not saved: {check.Error}";
+
+        bool exists;
+        try { exists = File.Exists(DeviceFileManager.GetFilePath(device.Name)); }
+        catch (Exception ex) { return $"Invalid device name: {ex.Message}"; }
+        if (exists && !string.Equals(_deviceOverwriteName, device.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            _deviceOverwriteName = device.Name;
+            return $"A device named '{device.Name}' already exists. Click Overwrite to replace it (buttons using it are rebuilt).";
+        }
+
+        try
+        {
+            string path = DeviceFileManager.Save(device);
+            await Telecommand.LoadAvailableSignalsAsync();
+            if (exists) Telecommand.RefreshDeviceActions();
+            string fields = string.Join(", ", device.SharedFields.Select(kv => $"{kv.Key}={kv.Value}"));
+            Toasts.Show($"{(exists ? "Overwrote" : "Saved")} device {Path.GetFileName(path)} ({fields}). Drag it from the Telecommand Signal Library onto buttons.", 7000);
+        }
+        catch (Exception ex)
+        {
+            return $"Error saving device: {ex.Message}";
+        }
+        _deviceOverwriteName = null;
+        return null;
+    }
 
     private void OnEditingLayoutChanged(ChangeEventArgs e)
     {
@@ -1046,11 +1239,15 @@
         _layoutEditMode = LayoutEditMode.Rename;
     }
 
-    private void CommitLayoutName()
+    private async Task CommitLayoutName()
     {
-        _layoutError = _layoutEditMode == LayoutEditMode.New
-            ? State.CreateFieldLayout(_layoutNameInput)
-            : State.RenameEditingLayout(_layoutNameInput);
+        _layoutError = _layoutEditMode switch
+        {
+            LayoutEditMode.New => State.CreateFieldLayout(_layoutNameInput, copyCurrentFields: false),
+            LayoutEditMode.Duplicate => State.CreateFieldLayout(_layoutNameInput, copyCurrentFields: true),
+            LayoutEditMode.Device => await CreateDeviceAsync(_layoutNameInput),
+            _ => State.RenameEditingLayout(_layoutNameInput)
+        };
         if (_layoutError == null)
         {
             _layoutEditMode = LayoutEditMode.None;
@@ -1064,9 +1261,9 @@
         _layoutEditMode = LayoutEditMode.None;
     }
 
-    private void OnLayoutNameKeyDown(KeyboardEventArgs e)
+    private async Task OnLayoutNameKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter") CommitLayoutName();
+        if (e.Key == "Enter") await CommitLayoutName();
         else if (e.Key == "Escape") CancelLayoutName();
     }
 
@@ -1075,6 +1272,182 @@
         _layoutError = null;
         _selectedField = null;
         State.DeleteEditingLayout();
+    }
+
+    // ---- Enum value table & Learn from remote ----
+    private readonly HashSet<ProtocolStudioState.EditableFieldModel> _enumTextFields = new();
+    private ProtocolStudioState.EditableFieldModel? _learnField;
+    private EnumLearnSession? _learnSession;
+    // Presses heard per code (normalized key) for the field being learned
+    private readonly Dictionary<string, (int Count, DateTime Last)> _seen = new();
+    // Kept after learning stops so Create Device can use the remote's last press
+    private DecodedPacket? _lastLearnedPacket;
+    private string? _lastLearnedFieldName;
+    // The enum name box that should hold the keyboard focus
+    private ProtocolStudioState.EditableFieldModel? _focusField;
+    private int _focusEntry = -1;
+    private ElementReference _focusRef;
+    private bool _pendingFocus;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_pendingFocus)
+        {
+            _pendingFocus = false;
+            try { await _focusRef.FocusAsync(); } catch { /* the row re-rendered away */ }
+        }
+    }
+
+    private (int Count, DateTime Last)? SeenFor(ProtocolStudioState.EditableFieldModel fld, string key) =>
+        fld == _learnField && _seen.TryGetValue(ProtocolStudioState.NormalizeEnumKey(key), out var s) ? s : null;
+
+    private void ToggleEnumText(ProtocolStudioState.EditableFieldModel fld)
+    {
+        if (!_enumTextFields.Remove(fld)) _enumTextFields.Add(fld);
+    }
+
+    private void StartLearning(ProtocolStudioState.EditableFieldModel fld)
+    {
+        StopLearning();
+        _learnField = fld;
+        _learnSession = new EnumLearnSession(fld.Name, History.GetSnapshot());
+        _seen.Clear();
+        _enumTextFields.Remove(fld);
+        History.OnHistoryChanged += HandleHistoryChanged;
+    }
+
+    private void StopLearning()
+    {
+        if (_learnSession != null)
+            History.OnHistoryChanged -= HandleHistoryChanged;
+        _learnField = null;
+        _learnSession = null;
+    }
+
+    private void HandleHistoryChanged() => _ = InvokeAsync(ProcessLearnedPackets);
+
+    private void ProcessLearnedPackets()
+    {
+        var fld = _learnField;
+        var session = _learnSession;
+        if (fld == null || session == null) return;
+        if (!State.Fields.Contains(fld) || fld.FieldType != PacketFieldType.Enum)
+        {
+            StopLearning();
+            StateHasChanged();
+            return;
+        }
+
+        session.FieldName = fld.Name;
+        var presses = session.Process(History.GetSnapshot(), State.BuildPreviewSignature(), DateTime.Now);
+        if (session.LastAcceptedPacket != null)
+        {
+            _lastLearnedPacket = session.LastAcceptedPacket;
+            _lastLearnedFieldName = fld.Name;
+        }
+        foreach (var press in presses)
+            AddLearnedCode(fld, press.Code);
+
+        StateHasChanged();
+        if (presses.Count > 0)
+            _ = Task.Delay(1600).ContinueWith(_ => InvokeAsync(StateHasChanged)); // end the row flash
+    }
+
+    private void AddLearnedCode(ProtocolStudioState.EditableFieldModel fld, ulong code)
+    {
+        string norm = code.ToString(CultureInfo.InvariantCulture);
+        _seen[norm] = (_seen.TryGetValue(norm, out var s) ? s.Count + 1 : 1, DateTime.Now);
+
+        var entries = ProtocolStudioState.ParseEnumEntries(fld.EnumMapString);
+        int idx = entries.FindIndex(e => ProtocolStudioState.EnumKeysEqual(e.Key, norm));
+        if (idx < 0)
+        {
+            NotifyFieldBeforeEdit();
+            entries.Add(new ProtocolStudioState.EnumEntry(ProtocolStudioState.FormatEnumHexKey(code, fld.BitLength), string.Empty));
+            fld.EnumMapString = ProtocolStudioState.FormatEnumEntries(entries);
+            NotifyFieldEdited();
+            idx = entries.Count - 1;
+        }
+
+        // Don't pull the cursor away from a name still being typed; Enter there moves on to this one
+        bool busyNaming = _focusField == fld && _focusEntry >= 0 && _focusEntry < entries.Count
+                          && _focusEntry != idx && entries[_focusEntry].Label.Length == 0;
+        if (!busyNaming && entries[idx].Label.Length == 0)
+            FocusEnumEntry(fld, idx);
+    }
+
+    private void FocusEnumEntry(ProtocolStudioState.EditableFieldModel? fld, int idx)
+    {
+        _focusField = fld;
+        _focusEntry = idx;
+        _pendingFocus = fld != null;
+    }
+
+    private void EditEnumEntry(ProtocolStudioState.EditableFieldModel fld, int idx, string? key = null, string? label = null, bool debounced = false)
+    {
+        var entries = ProtocolStudioState.ParseEnumEntries(fld.EnumMapString);
+        if (idx < 0 || idx >= entries.Count) return;
+        NotifyFieldBeforeEdit();
+        entries[idx] = new ProtocolStudioState.EnumEntry((key ?? entries[idx].Key).Trim(), label ?? entries[idx].Label);
+        fld.EnumMapString = ProtocolStudioState.FormatEnumEntries(entries);
+        if (debounced) NotifyFieldEditedDebounced();
+        else NotifyFieldEdited();
+    }
+
+    private void AddEnumEntry(ProtocolStudioState.EditableFieldModel fld)
+    {
+        var entries = ProtocolStudioState.ParseEnumEntries(fld.EnumMapString);
+        ulong next = 0;
+        foreach (var e in entries)
+        {
+            if (ulong.TryParse(ProtocolStudioState.NormalizeEnumKey(e.Key), NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v >= next)
+                next = v + 1;
+        }
+        bool hex = entries.Count > 0 && entries.All(e => e.Key.StartsWith("0x", StringComparison.OrdinalIgnoreCase));
+        string key = hex ? ProtocolStudioState.FormatEnumHexKey(next, fld.BitLength) : next.ToString(CultureInfo.InvariantCulture);
+
+        NotifyFieldBeforeEdit();
+        entries.Add(new ProtocolStudioState.EnumEntry(key, string.Empty));
+        fld.EnumMapString = ProtocolStudioState.FormatEnumEntries(entries);
+        NotifyFieldEdited();
+        FocusEnumEntry(fld, entries.Count - 1);
+    }
+
+    private void RemoveEnumEntry(ProtocolStudioState.EditableFieldModel fld, int idx)
+    {
+        var entries = ProtocolStudioState.ParseEnumEntries(fld.EnumMapString);
+        if (idx < 0 || idx >= entries.Count) return;
+        NotifyFieldBeforeEdit();
+        entries.RemoveAt(idx);
+        fld.EnumMapString = ProtocolStudioState.FormatEnumEntries(entries);
+        NotifyFieldEdited();
+        if (_focusField == fld) FocusEnumEntry(null, -1);
+    }
+
+    private void OnEnumNameKeyDown(ProtocolStudioState.EditableFieldModel fld, int idx, KeyboardEventArgs e)
+    {
+        if (e.Key != "Enter") return;
+        // Commit now rather than after the typing debounce, then go to the next unnamed code (one heard meanwhile)
+        _editDebounce?.Cancel();
+        NotifyFieldEdited();
+        var entries = ProtocolStudioState.ParseEnumEntries(fld.EnumMapString);
+        int next = Enumerable.Range(1, entries.Count).Select(o => (idx + o) % entries.Count)
+            .FirstOrDefault(i => i != idx && entries[i].Label.Length == 0, -1);
+        FocusEnumEntry(next >= 0 ? fld : null, next);
+    }
+
+    private string? LearnRejectSummary()
+    {
+        if (_learnSession == null || _learnSession.Rejected.Count == 0) return null;
+        var parts = _learnSession.Rejected.Where(kv => kv.Value > 0).Select(kv => kv.Key switch
+        {
+            LearnRejectReason.OtherRemote => $"{kv.Value} from another remote",
+            LearnRejectReason.Checksum => $"{kv.Value} bad checksum",
+            LearnRejectReason.BitLength => $"{kv.Value} wrong length",
+            LearnRejectReason.FieldMissing => $"{kv.Value} too short for this field",
+            _ => $"{kv.Value} other protocol (is {State.Name} saved?)"
+        });
+        return string.Join(" · ", parts);
     }
 
     private void AddFieldAndSelect()
@@ -1374,6 +1747,7 @@
 
     public void Dispose()
     {
+        StopLearning();
         _editDebounce?.Cancel();
         _editDebounce?.Dispose();
         State.OnStateChanged -= HandleStateChanged;
@@ -1596,6 +1970,42 @@
     .pa-layout-select { min-width: 10rem; max-width: 16rem; height: 26px; font-size: 0.74rem; }
     .pa-layout-input { min-width: 12rem; height: 26px; font-size: 0.74rem; }
     .pa-layout-btn { padding: 0.15rem 0.5rem; font-size: 0.72rem; }
+    .pa-layout-btn-device { margin-left: auto; color: #a5f3fc; border-color: rgba(34,211,238,0.45); }
+    .pa-layout-btn-device:hover { background: rgba(34,211,238,0.12); }
+
+    /* Enum value table + Learn from remote */
+    .pa-enum-editor { display: flex; flex-direction: column; gap: 0.35rem; }
+    .pa-enum-toolbar { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    .pa-enum-title { font-size: 0.72rem; color: #cbd5e1; font-weight: 600; }
+    .pa-enum-count { color: #94a3b8; font-weight: normal; }
+    .pa-enum-learn { color: #86efac; border-color: rgba(34,197,94,0.45); }
+    .pa-enum-learn-on { color: #fecaca; border-color: rgba(239,68,68,0.6); background: rgba(239,68,68,0.12); }
+    .pa-enum-lock { display: flex; align-items: center; gap: 0.25rem; font-size: 0.7rem; color: #cbd5e1; margin: 0; }
+    .pa-enum-mode { font-size: 0.7rem; color: #7dd3fc; text-decoration: none; }
+    .pa-enum-learn-banner {
+        display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.6rem;
+        padding: 0.3rem 0.5rem; border-radius: 4px; font-size: 0.72rem; color: #dcfce7;
+        background: rgba(34,197,94,0.1); border: 1px solid rgba(34,197,94,0.35);
+    }
+    .pa-learn-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: pa-learn-pulse 1.2s ease-in-out infinite; }
+    @@keyframes pa-learn-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+    .pa-learn-lock { color: #a5b4fc; }
+    .pa-learn-rejects { color: #94a3b8; }
+    .pa-enum-table { display: flex; flex-direction: column; gap: 2px; max-height: 22rem; overflow-y: auto; }
+    .pa-enum-row { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) 2.5rem 1.5rem; gap: 0.3rem; align-items: center; border-radius: 3px; transition: background 0.4s; }
+    .pa-enum-row .pa-input { height: 24px; font-size: 0.74rem; padding: 0.1rem 0.35rem; }
+    .pa-enum-head { font-size: 0.66rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; position: sticky; top: 0; background: #0f172a; z-index: 1; }
+    .pa-enum-code { font-family: ui-monospace, Consolas, monospace; }
+    .pa-enum-dup { border-color: #f59e0b !important; }
+    .pa-enum-seen { font-size: 0.7rem; color: #86efac; text-align: center; }
+    .pa-enum-del { background: none; border: none; color: #64748b; font-size: 0.95rem; line-height: 1; padding: 0; }
+    .pa-enum-del:hover { color: #f87171; }
+    .pa-enum-flash { background: rgba(34,197,94,0.28); }
+    .pa-enum-unnamed .pa-input:not(.pa-enum-code) { border-color: rgba(34,197,94,0.6); }
+    .pa-enum-add { align-self: flex-start; font-size: 0.72rem; color: #7dd3fc; text-decoration: none; }
+    @@container (max-width: 520px) {
+        .pa-layout-btn-device { margin-left: 0; }
+    }
     .pa-layout-btn-danger { border-color: rgba(244, 63, 94, 0.6); color: #fca5a5; }
     .pa-layout-hint { color: #94a3b8; }
     .pa-layout-error { color: #fca5a5; }

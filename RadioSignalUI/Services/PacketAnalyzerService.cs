@@ -1554,8 +1554,38 @@ public class PacketAnalyzerService
     // Layouts picked for signals with no capture file to tag (live packets, presets), by signal id, for this session
     private readonly Dictionary<string, string?> _sessionFieldLayouts = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The field layout the Dissector's capture is tagged with, or null for the protocol's own fields.</summary>
-    public string? ActiveFieldLayout => GetFieldLayoutForSignal(ActiveDissectorSignalId);
+    // Last layout picked in the Dissector for each protocol (by base name), for this session. A capture that isn't
+    // tagged with a layout (no sidecar tag, or a live packet) opens with it, so viewing doesn't require tagging.
+    private readonly Dictionary<string, string> _sessionDefaultLayouts = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The field layout the Dissector applies to its capture, or null for the protocol's own fields: the layout picked
+    /// for this signal, else the one its capture is tagged with, else the layout last picked for its protocol this session.
+    /// </summary>
+    public string? ActiveFieldLayout
+    {
+        get
+        {
+            string? id = ActiveDissectorSignalId;
+            if (!string.IsNullOrEmpty(id) && _sessionFieldLayouts.TryGetValue(id, out var picked)) return picked;
+            return GetFieldLayoutForSignal(id) ?? ActiveSessionDefaultLayout;
+        }
+    }
+
+    /// <summary>True when <see cref="ActiveFieldLayout"/> comes from the session default rather than the capture's own tag.</summary>
+    public bool IsActiveFieldLayoutSessionDefault
+    {
+        get
+        {
+            string? id = ActiveDissectorSignalId;
+            if (ActiveSessionDefaultLayout == null) return false;
+            if (!string.IsNullOrEmpty(id) && _sessionFieldLayouts.ContainsKey(id)) return false;
+            return GetFieldLayoutForSignal(id) == null;
+        }
+    }
+
+    private string? ActiveSessionDefaultLayout =>
+        ActiveBaseSignature?.Name is { } proto && _sessionDefaultLayouts.TryGetValue(proto, out var layout) ? layout : null;
 
     /// <summary>The committed protocol signature the Dissector's packet decoded as, before any field layout is applied.</summary>
     public ProtocolSignature? ActiveBaseSignature =>
@@ -1606,6 +1636,13 @@ public class PacketAnalyzerService
         string? name = string.IsNullOrWhiteSpace(layoutName) ? null : layoutName.Trim();
         string label = name ?? "protocol default";
         string message;
+
+        // Untagged captures of this protocol follow this pick for the rest of the session
+        if (ActiveBaseSignature?.Name is { } proto)
+        {
+            if (name == null) _sessionDefaultLayouts.Remove(proto);
+            else _sessionDefaultLayouts[proto] = name;
+        }
 
         var payload = AvailableSignals.FirstOrDefault(s => s.GetSignalId() == id);
         string? path = payload?.FilePath ?? (File.Exists(id) ? id : null);

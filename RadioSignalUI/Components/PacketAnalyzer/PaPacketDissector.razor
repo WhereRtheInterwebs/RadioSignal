@@ -199,20 +199,24 @@ else
                                     <option value="@Analyzer.ActiveFieldLayout">@Analyzer.ActiveFieldLayout (not in protocol)</option>
                                 }
                             </select>
+                            @if (Analyzer.IsActiveFieldLayoutSessionDefault)
+                            {
+                                <span class="pa-capture-layout-session"
+                                      title="This capture isn't tagged with a layout, so it uses the one you last picked for this protocol this session. Use Tag visible or Apply to all to save it to captures' sidecars.">session</span>
+                            }
                             @if (Analyzer.ActiveFieldLayout is { } tagLayout && !Analyzer.IsActiveFieldLayoutMissing)
                             {
                                 int untaggedVisible = Analyzer.GetUntaggedVisibleCaptures(tagLayout).Count;
                                 string? tagProto = Analyzer.ActiveBaseSignature?.Name;
-                                if (untaggedVisible > 0)
-                                {
-                                    <button type="button" class="pa-capture-layout-btn" disabled="@_taggingLayout"
-                                            @onclick="() => TagVisibleWithLayoutAsync(tagLayout, tagProto ?? string.Empty)"
-                                            title="Tag the saved capture(s) the Signal Library is showing right now with layout &quot;@tagLayout&quot;. The library filter decides which; only captures that decode as @tagProto are tagged (others are listed as skipped).">
-                                        Tag @untaggedVisible visible
-                                    </button>
-                                }
                                 if (tagProto != null)
                                 {
+                                    <button type="button" class="pa-capture-layout-btn" disabled="@(_taggingLayout || untaggedVisible == 0)"
+                                            @onclick="() => TagVisibleWithLayoutAsync(tagLayout, tagProto)"
+                                            title="@(untaggedVisible == 0
+                                                ? $"Every capture the Signal Library is showing already uses layout \"{tagLayout}\" (or decodes as another protocol). Change the library filter to tag others."
+                                                : $"Tag the saved capture(s) the Signal Library is showing right now with layout \"{tagLayout}\". The library filter decides which; only captures that decode as {tagProto} are tagged (others are listed as skipped).")">
+                                        Tag @untaggedVisible visible
+                                    </button>
                                     <button type="button" class="pa-capture-layout-btn" disabled="@_taggingLayout"
                                             @onclick="() => TagAllForProtocolAsync(tagLayout, tagProto)"
                                             title="Tag EVERY saved capture in the library that decodes as @tagProto with layout &quot;@tagLayout&quot;, ignoring the library filter. Shows the list to confirm first.">
@@ -1208,6 +1212,14 @@ else
     .pa-capture-layout-btn:hover:not(:disabled) { background: rgba(192, 132, 252, 0.22); }
     .pa-capture-layout-btn:disabled { opacity: 0.55; cursor: default; }
 
+    .pa-capture-layout-session {
+        font-size: 0.66rem;
+        font-style: italic;
+        color: #a78bfa;
+        opacity: 0.85;
+        cursor: help;
+    }
+
     .pa-capture-layout-label {
         font-size: 0.68rem;
         font-weight: 700;
@@ -1745,8 +1757,8 @@ else
             if (matching.Count == 0)
             {
                 ToastService.Show(other.Count == 0
-                    ? "Nothing visible to tag."
-                    : $"None of the {other.Count} visible capture(s) decode as {protocolName}, so layout \"{layout}\" doesn't apply to them.");
+                    ? $"All {protocolName} captures shown in the Signal Library already use layout \"{layout}\"."
+                    : $"None of the {other.Count} capture(s) shown in the Signal Library decode as {protocolName}, so layout \"{layout}\" doesn't apply to them.");
                 return;
             }
             await ConfirmAndTagAsync(matching, layout, "shown in the Signal Library", skipped);

@@ -839,12 +839,42 @@ public sealed class ProtocolStudioState
         return Math.Clamp(maxLen, 8, 512);
     }
 
+    /// <summary>One code=label pair of an enum mapping as typed (the key keeps its decimal/hex/binary spelling).</summary>
+    public sealed record EnumEntry(string Key, string Label);
+
+    /// <summary>Splits an enum mapping string ("0x1A=Power, 0x1B=Mute") into entries, keeping order and spelling.</summary>
+    public static List<EnumEntry> ParseEnumEntries(string? map)
+    {
+        var list = new List<EnumEntry>();
+        if (string.IsNullOrWhiteSpace(map)) return list;
+        foreach (var pair in map.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (string.IsNullOrWhiteSpace(pair)) continue;
+            var kv = pair.Split('=', 2);
+            list.Add(new EnumEntry(kv[0].Trim(), kv.Length == 2 ? kv[1].Trim() : string.Empty));
+        }
+        return list;
+    }
+
+    /// <summary>Joins entries back into the mapping string. Commas would split an entry and '=' in a key would end it early, so they are dropped.</summary>
+    public static string FormatEnumEntries(IEnumerable<EnumEntry> entries) =>
+        string.Join(", ", entries.Select(e =>
+            $"{e.Key.Replace(",", "").Replace("=", "").Trim()}={e.Label.Replace(",", "").Trim()}"));
+
+    /// <summary>A code as a hex key padded to the field's width, e.g. 26 in an 8-bit field gives "0x1A".</summary>
+    public static string FormatEnumHexKey(ulong code, int bitLength) =>
+        "0x" + code.ToString("X" + Math.Max(1, (Math.Clamp(bitLength, 1, 64) + 3) / 4), CultureInfo.InvariantCulture);
+
+    /// <summary>True when two keys name the same code in any spelling (26, 0x1A, 0b11010).</summary>
+    public static bool EnumKeysEqual(string a, string b) =>
+        string.Equals(NormalizeEnumKey(a), NormalizeEnumKey(b), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Normalizes an enum-map key to the decimal string the dissector looks up.
     /// Accepts decimal ("3"), hex ("0x03") and binary ("0b0011"; '_' separators allowed).
     /// Unparseable keys are returned trimmed and unchanged.
     /// </summary>
-    internal static string NormalizeEnumKey(string key)
+    public static string NormalizeEnumKey(string key)
     {
         string k = key.Trim();
         string digits = k.Replace("_", string.Empty);
@@ -950,10 +980,11 @@ public sealed class ProtocolStudioState
     }
 
     /// <summary>
-    /// Adds a field layout named <paramref name="name"/>, starting from a copy of the fields in the form, and switches to editing it.
+    /// Adds a field layout named <paramref name="name"/> and switches to editing it. It starts from a copy of the fields
+    /// and checksum in the form (Duplicate), or with none when <paramref name="copyCurrentFields"/> is false (New).
     /// Returns an error message, or null on success.
     /// </summary>
-    public string? CreateFieldLayout(string? name)
+    public string? CreateFieldLayout(string? name, bool copyCurrentFields = true)
     {
         string trimmed = (name ?? string.Empty).Trim();
         if (trimmed.Length == 0) return "Enter a layout name.";
@@ -962,20 +993,32 @@ public sealed class ProtocolStudioState
 
         RecordSnapshot();
         StashForm();
-        var layout = new PacketFieldLayout
-        {
-            Name = trimmed,
-            Fields = BuildFormFieldDefinitions(),
-            Checksum = BuildFormChecksum()
-        };
+        string? source = EditingLayout;
+        var layout = copyCurrentFields
+            ? new PacketFieldLayout { Name = trimmed, Fields = BuildFormFieldDefinitions(), Checksum = BuildFormChecksum() }
+            : new PacketFieldLayout { Name = trimmed };
         FieldLayouts.Add(layout);
         EditingLayout = layout.Name;
+        if (!copyCurrentFields)
+            LoadLayoutIntoForm(layout);
         IsDirty = true;
-        StatusMessage = $"Created field layout '{trimmed}' from the current fields. Edit them, then Save the protocol.";
+        StatusMessage = copyCurrentFields
+            ? $"Duplicated {(source == null ? "the protocol's fields" : $"layout '{source}'")} as '{trimmed}'. Edit them, then Save the protocol."
+            : $"Created empty field layout '{trimmed}'. Add fields, then Save the protocol.";
         StatusIsError = false;
         NotifyChanged();
         if (IsPreviewActive) NotifyDraftUpdated();
         return null;
+    }
+
+    /// <summary>A free name for a copy of the layout being edited, e.g. "Ceiling fan copy", "Ceiling fan copy 2".</summary>
+    public string SuggestDuplicateLayoutName()
+    {
+        string stem = (EditingLayout ?? (string.IsNullOrWhiteSpace(Name) ? "Layout" : Name.Trim())) + " copy";
+        string candidate = stem;
+        for (int n = 2; FieldLayouts.Any(l => string.Equals(l.Name, candidate, StringComparison.OrdinalIgnoreCase)); n++)
+            candidate = $"{stem} {n}";
+        return candidate;
     }
 
     /// <summary>Renames the layout being edited. Captures tagged with the old name need re-tagging. Returns an error, or null.</summary>

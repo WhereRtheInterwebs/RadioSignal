@@ -148,6 +148,31 @@ public class FieldLayoutTests : IDisposable
     }
 
     [Fact]
+    public void Studio_NewLayoutStartsEmpty_DuplicateCopiesFields()
+    {
+        var repo = new ProtocolRepository(_tempDir);
+        string name = "LayoutDup " + Guid.NewGuid().ToString("N")[..6];
+        repo.SaveProtocolVersion(MakeSignature(name) with { FieldLayouts = Array.Empty<PacketFieldLayout>() });
+
+        var state = new ProtocolStudioState();
+        state.LoadProtocolIntoForm(name, repo, force: true);
+
+        Assert.Null(state.CreateFieldLayout("Blank", copyCurrentFields: false));
+        Assert.Empty(state.Fields);
+        Assert.Empty(state.BuildCandidateSignature().FindFieldLayout("Blank")!.Fields);
+        Assert.Equal(new[] { "Code" }, state.BuildCandidateSignature().Fields.Select(f => f.Name)); // default untouched
+
+        state.SwitchEditingLayout(null);
+        string copyName = state.SuggestDuplicateLayoutName();
+        Assert.Equal(name + " copy", copyName);
+        Assert.Null(state.CreateFieldLayout(copyName));
+        Assert.Equal(new[] { "Code" }, state.Fields.Select(f => f.Name));
+        Assert.Equal(copyName + " copy", state.SuggestDuplicateLayoutName()); // copying the copy
+        state.SwitchEditingLayout(null);
+        Assert.Equal(name + " copy 2", state.SuggestDuplicateLayoutName()); // first name taken
+    }
+
+    [Fact]
     public void Studio_UndoCreateLayout_RestoresDefault()
     {
         var repo = new ProtocolRepository(_tempDir);
