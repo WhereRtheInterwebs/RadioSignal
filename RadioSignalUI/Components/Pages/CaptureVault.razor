@@ -24,7 +24,7 @@
         <div class="cv-brand">
             <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
                 <i class="bi bi-house-door"></i>
-                <span>Tools</span>
+                <span class="cv-tools-label">Tools</span>
             </a>
             <span class="cv-brand-icon"><i class="bi bi-safe2"></i></span>
             <h4>Capture Vault</h4>
@@ -63,7 +63,21 @@
         </div>
     </header>
 
-    <div class="cv-body" @ref="_bodyRef">
+    <!-- Phone-width tabs: show the file list or the details pane, one at a time -->
+    <div class="cv-mobile-tabs" role="tablist" aria-label="Capture Vault view">
+        <button type="button" role="tab" aria-selected="@(!_showDetailsTab)" class="@(!_showDetailsTab ? "on" : "")" @onclick="() => _showDetailsTab = false">
+            <i class="bi bi-list-ul"></i> Files <span>@_all.Count</span>
+        </button>
+        <button type="button" role="tab" aria-selected="@_showDetailsTab" class="@(_showDetailsTab ? "on" : "")" @onclick="() => _showDetailsTab = true">
+            <i class="bi bi-info-circle"></i> Details
+            @if (SelectedCount() > 1)
+            {
+                <span>@SelectedCount()</span>
+            }
+        </button>
+    </div>
+
+    <div class="cv-body @(_showDetailsTab ? "cv-tab-details" : "cv-tab-list")" @ref="_bodyRef">
         <!-- File table -->
         <section class="cv-list">
             @{
@@ -247,47 +261,41 @@
 
                 <div class="cv-action-group">
                     <div class="cv-action-label">Open in new window</div>
+                    <div class="cv-open-flex">
                     @if (sel.IsDevice)
                     {
-                        <div class="cv-action-grid">
-                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@DeviceStudioUrl(sel)" target="_blank" title="Open this device in Telecommand Studio in a new window">
-                                <i class="bi bi-broadcast-pin"></i> Telecommand Studio <i class="bi bi-box-arrow-up-right cv-ext"></i>
-                            </a>
-                        </div>
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@DeviceStudioUrl(sel)" target="_blank" title="Open this device in Telecommand Studio in a new window">
+                            <i class="bi bi-broadcast-pin"></i> Telecommand Studio <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
                     }
                     else if (sel.IsAudio)
                     {
-                        <div class="cv-action-grid">
-                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("listening-post", sel)" target="_blank" title="Open in Listening Post in a new window, loaded into the Audio Library player">
-                                <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
-                            </a>
-                        </div>
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("listening-post", sel)" target="_blank" title="Open in Listening Post in a new window, loaded into the Audio Library player">
+                            <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
                     }
                     else
                     {
-                        <div class="cv-action-grid @(sel.IsRawIq ? "cv-grid-3" : "cv-grid-2")">
-                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("oscilloscope", sel)" target="_blank" title="Open in RF Oscilloscope in a new window">
-                                <i class="bi bi-activity"></i> Oscilloscope <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("oscilloscope", sel)" target="_blank" title="Open in RF Oscilloscope in a new window">
+                            <i class="bi bi-activity"></i> Oscilloscope <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("packet-analyzer", sel)" target="_blank" title="Open in Packet Analyzer in a new window">
+                            <i class="bi bi-cpu"></i> Packet Analyzer <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
+                        @if (sel.IsRawIq)
+                        {
+                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@ListenUrl(sel)" target="_blank" title="Play the capture in Listening Post in a new window, and hear every channel in it">
+                                <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
                             </a>
-                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("packet-analyzer", sel)" target="_blank" title="Open in Packet Analyzer in a new window">
-                                <i class="bi bi-cpu"></i> Packet Analyzer <i class="bi bi-box-arrow-up-right cv-ext"></i>
-                            </a>
-                            @if (sel.IsRawIq)
-                            {
-                                <a class="btn btn-sm btn-outline-info cv-open-btn" href="@ListenUrl(sel)" target="_blank" title="Play the capture in Listening Post in a new window, and hear every channel in it">
-                                    <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
-                                </a>
-                            }
-                        </div>
+                        }
                     }
                     @if (DirectoryUrl(sel) is { } directoryUrl)
                     {
-                        <div class="cv-action-grid cv-action-next">
-                            <a class="btn btn-sm btn-outline-info cv-open-btn" href="@directoryUrl" target="_blank" title="Look up @sel.FrequencyMHz!.Value.ToString("0.0###", CultureInfo.InvariantCulture) MHz in the Frequency Directory in a new window: the band plan, and who is licensed on it near you">
-                                <i class="bi bi-journal-text"></i> Frequency Directory <i class="bi bi-box-arrow-up-right cv-ext"></i>
-                            </a>
-                        </div>
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@directoryUrl" target="_blank" title="Look up @sel.FrequencyMHz!.Value.ToString("0.0###", CultureInfo.InvariantCulture) MHz in the Frequency Directory in a new window: the band plan, and who is licensed on it near you">
+                            <i class="bi bi-journal-text"></i> Frequency Directory <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
                     }
+                    </div>
                 </div>
 
                 <div class="cv-action-group">
@@ -943,6 +951,11 @@ else if (_menuOpen && _selected != null)
     private string SortIndicator(SortColumn column) =>
         _sortColumn != column ? string.Empty : (_sortDescending ? " ▾" : " ▴");
 
+    /// <summary>Phone widths show one pane at a time; true while the Details tab is up.</summary>
+    private bool _showDetailsTab;
+
+    private int SelectedCount() => SelectedRows().Count;
+
     private bool IsSelected(CaptureRow row) => _multi.Contains(row.FilePath);
 
     private bool IsFocused(CaptureRow row) => _selected != null && SamePath(_selected.FilePath, row.FilePath);
@@ -1011,6 +1024,8 @@ else if (_menuOpen && _selected != null)
         else
         {
             Select(row);
+            // On a phone, tapping a file jumps to its details (no effect at wider widths)
+            _showDetailsTab = true;
         }
     }
 

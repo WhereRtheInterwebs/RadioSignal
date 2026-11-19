@@ -524,6 +524,18 @@
     gap: 0.35rem;
 }
 
+/* Open-in buttons: at most two per row; a lone last button takes the full row */
+.cv-open-flex {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.cv-open-flex > .btn {
+    flex: 1 1 calc(50% - 0.35rem);
+    min-width: 0;
+}
+
 .cv-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cv-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
@@ -1032,6 +1044,11 @@
 }
 
 @media (max-width: 960px) {
+    /* Tools button shrinks to just the house icon */
+    .cv-tools-label {
+        display: none;
+    }
+
     .cv-workbench {
         height: auto;
         overflow: visible;
@@ -1044,6 +1061,57 @@
     }
 
     .cv-splitter {
+        display: none;
+    }
+}
+
+/* Tab bar for phones; hidden at wider widths */
+.cv-mobile-tabs {
+    display: none;
+}
+
+@media (max-width: 700px) {
+    .cv-mobile-tabs {
+        display: flex;
+        gap: 0.25rem;
+        padding: 0.2rem;
+        margin-bottom: 0.5rem;
+        background: #0f1722;
+        border: 1px solid #334155;
+        border-radius: 8px;
+    }
+
+    .cv-mobile-tabs button {
+        flex: 1 1 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        padding: 0.45rem 0.5rem;
+        background: none;
+        border: none;
+        border-radius: 6px;
+        color: #94a3b8;
+        font-size: 0.85rem;
+        font-weight: 600;
+    }
+
+    .cv-mobile-tabs button span {
+        font-size: 0.7rem;
+        font-weight: 500;
+        padding: 0 0.4rem;
+        border-radius: 999px;
+        background: #1e293b;
+        color: #94a3b8;
+    }
+
+    .cv-mobile-tabs button.on {
+        background: rgba(56, 189, 248, 0.16);
+        color: #38bdf8;
+    }
+
+    .cv-body.cv-tab-list .cv-details,
+    .cv-body.cv-tab-details .cv-list {
         display: none;
     }
 }
