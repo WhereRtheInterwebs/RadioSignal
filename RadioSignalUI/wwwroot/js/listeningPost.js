@@ -924,6 +924,24 @@ window.listeningPost = (function () {
 
     // ---- Audio ----
 
+    let silentUrl = null;
+
+    /** A 10 second, 8 kHz mono WAV of near-silence (a 1-bit flicker, so it is not digital zero), as a blob URL. */
+    function silentClipUrl() {
+        if (silentUrl) return silentUrl;
+        const rate = 8000, samples = rate * 10;
+        const buffer = new ArrayBuffer(44 + samples * 2);
+        const v = new DataView(buffer);
+        const text = (at, s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); };
+        text(0, 'RIFF'); v.setUint32(4, 36 + samples * 2, true); text(8, 'WAVE'); text(12, 'fmt ');
+        v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+        v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+        text(36, 'data'); v.setUint32(40, samples * 2, true);
+        for (let i = 0; i < samples; i++) v.setInt16(44 + i * 2, i % 2 ? 1 : -1, true);
+        silentUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+        return silentUrl;
+    }
+
     function startAudio() {
         if (audio) {
             if (audio.context.state === 'suspended') audio.context.resume();
@@ -937,13 +955,34 @@ window.listeningPost = (function () {
             await context.audioWorklet.addModule('js/listeningPostWorklet.js');
             const mixer = new AudioWorkletNode(context, 'listening-post-mixer', { numberOfInputs: 0, outputChannelCount: [2] });
             mixer.connect(context.destination);
+            // Android only treats a page as "playing media" (notification, kept running in the background) for a
+            // media element, not for Web Audio alone. So a silent looping clip plays in a hidden <audio> element
+            // alongside the mix, just to hold the media session.
+            let element = null;
+            try {
+                element = document.createElement('audio');
+                element.src = silentClipUrl();
+                element.loop = true;
+                element.style.display = 'none';
+                // Each loop is a seek back to 0, after which the browser may show the clip's own 10 s again
+                const live = () => {
+                    try { if (navigator.mediaSession) navigator.mediaSession.setPositionState({ duration: Infinity, playbackRate: 1, position: 0 }); } catch (e) { }
+                };
+                element.addEventListener('seeked', live);
+                element.addEventListener('playing', live);
+                document.body.appendChild(element);
+            } catch (e) {
+                console.warn('Listening Post: no media element for the system', e);
+                element = null;
+            }
             sendRnnoise(mixer.port);
             mixer.port.postMessage({ mono: Array.from(mono) });
             mixer.port.postMessage({ noise: noise });
             sendVolumes(mixer);
             sendMaster(mixer);
             mixer.port.postMessage({ muted: masterMuted });
-            if (outputId) await applyOutput(context, outputId);
+            audio = { context: context, mixer: mixer, element: element, socket: null, received: 0, peak: 0, difference: 0 };
+            if (outputId) await applyOutput(audio, outputId);
 
             const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
             const socket = new WebSocket(scheme + location.host + '/listening-post/audio');
@@ -974,17 +1013,48 @@ window.listeningPost = (function () {
                 audio.difference = difference;
                 mixer.port.postMessage({ khz: khz, left: left, right: right, fmNoise: fmNoise }, [left.buffer, right.buffer]);
             };
-            audio = { context: context, mixer: mixer, socket: socket, received: 0, peak: 0, difference: 0 };
+            audio.socket = socket;
+            updatePlaying();
             return audio;
         })();
         audioStarting.catch((err) => console.error('Listening Post audio failed to start', err)).finally(() => { audioStarting = null; });
         return audioStarting;
     }
 
+    /**
+     * Tells the system whether this page is playing: the hidden audio element plays while any station is unmuted
+     * and the master is not muted, and pauses otherwise. Android then shows the media notification and keeps the
+     * page running in the background while it plays, and lets it sleep when nothing is unmuted.
+     */
+    function updatePlaying() {
+        if (!audio || !audio.element) return;
+        const playing = listening.size > 0 && !masterMuted;
+        const ms = navigator.mediaSession;
+        if (playing) {
+            if (audio.context.state === 'suspended') audio.context.resume();
+            audio.element.play().catch((e) => console.warn('Listening Post: the media element would not play', e));
+            if (ms) {
+                if (typeof MediaMetadata !== 'undefined') ms.metadata = new MediaMetadata({ title: 'Listening Post', artist: 'RadioSignal' });
+                ms.playbackState = 'playing';
+                try { ms.setActionHandler('pause', () => dotnet && dotnet.invokeMethodAsync('MasterMuteFromSystem', true)); } catch (e) { }
+                try { ms.setActionHandler('play', () => dotnet && dotnet.invokeMethodAsync('MasterMuteFromSystem', false)); } catch (e) { }
+                // A live stream, not the 10 s clip: an endless duration hides the progress bar, and there is nothing to seek
+                for (const action of ['seekto', 'seekforward', 'seekbackward', 'previoustrack', 'nexttrack']) {
+                    try { ms.setActionHandler(action, null); } catch (e) { }
+                }
+                try { ms.setPositionState({ duration: Infinity, playbackRate: 1, position: 0 }); } catch (e) { }
+            }
+        } else {
+            audio.element.pause();
+            if (ms) ms.playbackState = 'paused';
+        }
+    }
+
     async function setListen(khz, on) {
         if (on) listening.add(khz); else listening.delete(khz);
         if (!on && !audio) return;
         const a = await startAudio();
+        updatePlaying();
         if (a.socket.readyState === WebSocket.OPEN) a.socket.send((on ? 'listen ' : 'mute ') + khz);
         if (!on) a.mixer.port.postMessage({ remove: khz });
     }
@@ -1032,6 +1102,7 @@ window.listeningPost = (function () {
     function setMasterMute(on) {
         masterMuted = on;
         if (audio) audio.mixer.port.postMessage({ muted: on });
+        updatePlaying();
         notifyMaster();
     }
 
@@ -1076,14 +1147,15 @@ window.listeningPost = (function () {
         return outputs();
     }
 
-    async function applyOutput(context, id) {
+    async function applyOutput(a, id) {
+        const target = a.context;
         try {
-            await context.setSinkId(id || '');
+            await target.setSinkId(id || '');
             return true;
         } catch (e) {
             // The device has gone (unplugged): play on the default instead
             console.warn('Listening Post: could not play to the chosen output', e);
-            try { await context.setSinkId(''); } catch (e2) { }
+            try { await target.setSinkId(''); } catch (e2) { }
             return false;
         }
     }
@@ -1093,7 +1165,7 @@ window.listeningPost = (function () {
         outputId = id || '';
         setPref('output', outputId);
         notifyMaster();
-        return audio ? applyOutput(audio.context, outputId) : true;
+        return audio ? applyOutput(audio, outputId) : true;
     }
 
     // ---- Noise remover ----
@@ -1130,6 +1202,11 @@ window.listeningPost = (function () {
         if (!audio) return;
         try { audio.socket.close(); } catch (e) { }
         try { audio.context.close(); } catch (e) { }
+        if (audio.element) { try { audio.element.pause(); audio.element.srcObject = null; audio.element.remove(); } catch (e) { } }
+        if (navigator.mediaSession) {
+            navigator.mediaSession.playbackState = 'none';
+            navigator.mediaSession.metadata = null;
+        }
         audio = null;
     }
 

@@ -858,6 +858,16 @@
         catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
     }
 
+    /// <summary>listeningPost.js: the Android media notification (or a headset button) paused or played the page.</summary>
+    [JSInvokable]
+    public async Task MasterMuteFromSystem(bool muted)
+    {
+        if (_masterMuted == muted)
+            return;
+        await ToggleMasterMute();
+        StateHasChanged();
+    }
+
     private async Task SetMaster(ChangeEventArgs e)
     {
         if (!int.TryParse(e.Value?.ToString(), out int volume))
