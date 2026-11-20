@@ -130,6 +130,44 @@
                     </div>
                     <small class="text-muted d-block mt-1">Start fresh with an empty remote layout</small>
                 </div>
+                <div class="tc-preset-card @(_selectedPreset == "device" ? "active" : "")" @onclick='() => SelectPreset("device")'>
+                    <div class="tc-preset-card-header">
+                        <i class="bi bi-cpu text-info fs-5"></i>
+                        <strong class="text-light ms-2">From Device</strong>
+                        <i class="bi @(_selectedPreset == "device" ? "bi-chevron-up" : "bi-chevron-down") text-muted ms-auto"></i>
+                    </div>
+                    <small class="text-muted d-block mt-1">One button for each value of a device's button field</small>
+                </div>
+                @if (_selectedPreset == "device")
+                {
+                    var devices = DeviceSignals;
+                    <div class="tc-device-choices">
+                        @if (devices.Count == 0)
+                        {
+                            <div class="tc-device-empty">No devices yet. Save one with <strong>.device</strong> in the Signal Generator.</div>
+                        }
+                        @foreach (var dev in devices)
+                        {
+                            string? error = TelecommandStudioService.GetDeviceRemoteError(dev);
+                            bool isPicked = ReferenceEquals(_deviceSelection?.Source, dev);
+                            <button type="button"
+                                    class="tc-device-choice @(isPicked ? "active" : "")"
+                                    disabled="@(error != null)"
+                                    title="@(error ?? $"{dev.Device!.PresetId}{(string.IsNullOrWhiteSpace(dev.Device.FieldLayout) ? "" : " · " + dev.Device.FieldLayout)}")"
+                                    @onclick="() => PickDevice(dev)">
+                                <i class="bi @(isPicked ? "bi-record-circle-fill text-info" : "bi-circle") flex-shrink-0"></i>
+                                <span class="tc-device-choice-name text-truncate">@dev.Device!.Name</span>
+                                <span class="tc-device-choice-meta text-truncate">@(error != null ? "no button enum" : dev.Device.ButtonField)</span>
+                            </button>
+                        }
+                    </div>
+                    @if (_deviceSelection != null)
+                    {
+                        <div class="tc-device-picker-wrap">
+                            <TcDeviceButtonPicker Selection="_deviceSelection" OnChanged="StateHasChanged" />
+                        </div>
+                    }
+                }
                 <div class="tc-preset-card @(_selectedPreset == "fan" ? "active" : "")" @onclick='() => SelectPreset("fan")'>
                     <div class="tc-preset-card-header">
                         <i class="bi bi-fan text-warning fs-5"></i>
@@ -153,7 +191,7 @@
         </div>
         <div class="tc-confirm-modal-footer">
             <button type="button" class="btn btn-sm btn-outline-secondary px-3" @onclick="CancelNewRemoteModal">Cancel</button>
-            <button type="button" class="btn btn-sm btn-primary px-3" @onclick="ConfirmCreateRemote" disabled="@string.IsNullOrWhiteSpace(_newRemoteName)">
+            <button type="button" class="btn btn-sm btn-primary px-3" @onclick="ConfirmCreateRemote" disabled="@(!CanCreateRemote)">
                 <i class="bi bi-plus-circle me-1"></i>Create Remote
             </button>
         </div>
@@ -196,8 +234,27 @@
         }
     }
 
+    // "From Device": the chosen device and which of its buttons to create
+    private DeviceButtonSelection? _deviceSelection;
+
+    private List<DragTransferPayload> DeviceSignals => StudioService.AvailableSignals
+        .Where(s => s.FileFormat == "device" && s.Device != null && !string.IsNullOrWhiteSpace(s.FilePath))
+        .OrderBy(s => s.Device!.Name, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    private bool CanCreateRemote =>
+        !string.IsNullOrWhiteSpace(_newRemoteName) &&
+        (_selectedPreset != "device" || (_deviceSelection is { Error: null } sel && sel.Selected.Count > 0));
+
+    private void PickDevice(DragTransferPayload dev)
+    {
+        _deviceSelection = new DeviceButtonSelection(dev, TelecommandStudioService.MaxCanvasColumns);
+        _newRemoteName = RemoteFileManager.GetNextAvailableRemoteName(dev.Device!.Name);
+    }
+
     private void OpenNewRemoteModal()
     {
+        _deviceSelection = null;
         _selectedPreset = "blank";
         _newRemoteName = RemoteFileManager.GetNextAvailableRemoteName("New Virtual Remote");
         _showNewRemoteModal = true;
@@ -205,11 +262,17 @@
 
     private void SelectPreset(string preset)
     {
+        if (preset == "device" && _selectedPreset == "device")
+        {
+            // Clicking the open "From Device" card again folds it back to Blank Canvas
+            preset = "blank";
+        }
         _selectedPreset = preset;
         string baseName = preset switch
         {
             "fan" => "Living Room Ceiling Fan",
             "keyfob" => "4-Button Vehicle Keyfob",
+            "device" when _deviceSelection != null => _deviceSelection.Device.Name,
             _ => "New Virtual Remote"
         };
         _newRemoteName = RemoteFileManager.GetNextAvailableRemoteName(baseName);
@@ -222,6 +285,20 @@
 
     private void ConfirmCreateRemote()
     {
+        if (!CanCreateRemote) return;
+
+        if (_selectedPreset == "device")
+        {
+            // The service builds, activates and announces the remote
+            var sel = _deviceSelection!;
+            if (StudioService.CreateRemoteFromDevice(sel.Source, sel.Selected, sel.Columns, _newRemoteName) != null)
+            {
+                _showNewRemoteModal = false;
+                RefreshSavedRemotes();
+            }
+            return;
+        }
+
         VirtualRemote newRemote = _selectedPreset switch
         {
             "fan" => StudioService.CreateCeilingFanPreset(),

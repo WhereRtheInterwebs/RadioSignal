@@ -228,6 +228,78 @@ public class RemoteDeviceTests : IDisposable
     }
 
     [Fact]
+    public void GetButtonValues_OnePerButtonEnumValue_InEnumOrder()
+    {
+        var (buttons, error) = DeviceSignalResolver.GetButtonValues(MakeDevice(), MakeSignature(FanLayout));
+        Assert.Null(error);
+        Assert.Equal(new[] { "Light", "Speed 1", "Off" }, buttons.Select(b => b.Label));
+        Assert.Equal(new[] { "1", "2", "53" }, buttons.Select(b => b.Key));
+        Assert.Equal(new[] { "Light", "Speed 1", "Off" }, buttons.Select(b => b.OverrideValue)); // labels, as the inspector edits them
+    }
+
+    [Fact]
+    public void GetButtonValues_OnlyTheTaggedButtonEnum_NotOtherEnums()
+    {
+        // Two enums in the layout: only the one tagged as the button field makes buttons
+        var twoEnums = FanLayout with
+        {
+            Fields = FanLayout.Fields
+                .Select(f => f.Name == "Address"
+                    ? f with { FieldType = PacketFieldType.Enum, EnumMap = new Dictionary<string, string> { ["22"] = "Bedroom", ["5"] = "Hall" } }
+                    : f)
+                .ToArray()
+        };
+        var (buttons, error) = DeviceSignalResolver.GetButtonValues(MakeDevice(), MakeSignature(twoEnums));
+        Assert.Null(error);
+        Assert.Equal(new[] { "Light", "Speed 1", "Off" }, buttons.Select(b => b.Label));
+    }
+
+    [Fact]
+    public void GetButtonValues_ButtonFieldNotANamedEnum_IsAnError()
+    {
+        var device = MakeDevice();
+        device.ButtonField = "Address"; // unsigned int: no values to list
+        var (buttons, error) = DeviceSignalResolver.GetButtonValues(device, MakeSignature(FanLayout));
+        Assert.Empty(buttons);
+        Assert.Contains("Address", error);
+
+        device.ButtonField = null;
+        Assert.NotNull(DeviceSignalResolver.GetButtonValues(device, MakeSignature(FanLayout)).Error);
+
+        Assert.NotNull(DeviceSignalResolver.GetButtonValues(MakeDevice(), MakeSignature()).Error); // layout missing
+    }
+
+    [Fact]
+    public void GetButtonValues_SharedLabel_UsesRawKeys()
+    {
+        var dup = FanLayout with
+        {
+            Fields = FanLayout.Fields
+                .Select(f => f.Name == "Button" ? f with { EnumMap = new Dictionary<string, string> { ["1"] = "Light", ["9"] = "Light", ["2"] = "Off" } } : f)
+                .ToArray()
+        };
+        var (buttons, _) = DeviceSignalResolver.GetButtonValues(MakeDevice(), MakeSignature(dup));
+        Assert.Equal(new[] { "1", "9", "Off" }, buttons.Select(b => b.OverrideValue));
+    }
+
+    [Fact]
+    public void BuildDeviceButtons_OneDeviceStepEach_LaidOutInColumns()
+    {
+        var (values, _) = DeviceSignalResolver.GetButtonValues(MakeDevice(), MakeSignature(FanLayout));
+        var buttons = TelecommandStudioService.BuildDeviceButtons(MakeDevice(), "Bedroom fan.device", values, columns: 2);
+
+        Assert.Equal(3, buttons.Count);
+        Assert.Equal(new[] { (1, 1), (2, 1), (1, 2) }, buttons.Select(b => (b.GridX, b.GridY)));
+        Assert.All(buttons, b =>
+        {
+            var step = Assert.Single(b.Actions);
+            Assert.Equal("Bedroom fan.device", step.DeviceFile);
+            Assert.Equal(b.Label, step.FieldOverrides!["button"]);
+            Assert.Single(step.FieldOverrides);
+        });
+    }
+
+    [Fact]
     public void ResolveDeviceAction_MissingDeviceFile_MarksStepMissing()
     {
         var action = new RemoteActionBlock { DeviceFile = "no such device " + Guid.NewGuid().ToString("N") + ".device" };

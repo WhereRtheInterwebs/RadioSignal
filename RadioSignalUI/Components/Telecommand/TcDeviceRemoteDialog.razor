@@ -1,0 +1,91 @@
+@using RadioSignalUI.Services
+@inject TelecommandStudioService StudioService
+
+@* From the Signal Library's device menu: build a new remote, or a button group in the open remote, from a device. *@
+<div class="tc-dev-backdrop" @onclick="CloseAsync"></div>
+<div class="tc-dev-modal" role="dialog" aria-modal="true">
+    <div class="tc-dev-modal-header">
+        <h6 class="tc-dev-modal-title mb-0 text-truncate">
+            @if (AsGroup)
+            {
+                <i class="bi bi-collection text-info me-2"></i>@($"Add '{Selection.Device.Name}' as Button Group")
+            }
+            else
+            {
+                <i class="bi bi-plus-square text-primary me-2"></i>@($"New Remote from '{Selection.Device.Name}'")
+            }
+        </h6>
+        <button type="button" class="btn btn-link btn-sm p-0 text-muted" @onclick="CloseAsync" title="Cancel">
+            <i class="bi bi-x-lg"></i>
+        </button>
+    </div>
+
+    <div class="tc-dev-modal-body">
+        <div class="mb-3">
+            <label class="tc-dev-label" for="tc-dev-name">@(AsGroup ? "Group Name:" : "Remote Name:")</label>
+            <input id="tc-dev-name" type="text" class="form-control form-control-sm tc-dev-input"
+                   @bind="_name" @bind:event="oninput" />
+            @if (AsGroup)
+            {
+                <small class="text-muted d-block mt-1">Added below everything on '@StudioService.ActiveRemote.Name'.</small>
+            }
+            else if (StudioService.HasUnsavedChanges)
+            {
+                <small class="tc-dev-warn d-block mt-1"><i class="bi bi-exclamation-triangle me-1"></i>Creating replaces '@StudioService.ActiveRemote.Name' and discards its unsaved changes.</small>
+            }
+        </div>
+
+        <TcDeviceButtonPicker Selection="Selection" OnChanged="StateHasChanged" />
+    </div>
+
+    <div class="tc-dev-modal-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary px-3" @onclick="CloseAsync">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary px-3" disabled="@(!CanCreate)" @onclick="CreateAsync">
+            @if (AsGroup)
+            {
+                <i class="bi bi-collection me-1"></i>@($"Add {Selection.Selected.Count} Buttons")
+            }
+            else
+            {
+                <i class="bi bi-plus-circle me-1"></i>@($"Create Remote ({Selection.Selected.Count})")
+            }
+        </button>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public DeviceButtonSelection Selection { get; set; } = default!;
+    /// <summary>True: add a button group to the open remote. False: replace it with a new remote.</summary>
+    [Parameter] public bool AsGroup { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string _name = string.Empty;
+    private DeviceButtonSelection? _initializedFor;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_initializedFor, Selection)) return;
+        _initializedFor = Selection;
+        _name = AsGroup ? Selection.Device.Name : RemoteFileManager.GetNextAvailableRemoteName(Selection.Device.Name);
+    }
+
+    private bool CanCreate => Selection.Error == null && Selection.Selected.Count > 0 && !string.IsNullOrWhiteSpace(_name);
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private async Task CreateAsync()
+    {
+        if (!CanCreate) return;
+
+        if (AsGroup)
+        {
+            StudioService.AddDeviceGroupToActiveRemote(Selection.Source, Selection.Selected, Selection.Columns, _name);
+        }
+        else
+        {
+            // The dialog already warns when this discards unsaved changes; creating is the confirmation
+            StudioService.CreateRemoteFromDevice(Selection.Source, Selection.Selected, Selection.Columns, _name);
+        }
+        await OnClose.InvokeAsync();
+    }
+}

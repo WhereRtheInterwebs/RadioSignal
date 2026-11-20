@@ -492,26 +492,9 @@ public class TelecommandStudioService : IDisposable
         if (payload.FileFormat == "device" && payload.Device != null)
         {
             var device = payload.Device;
-            var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string label = device.Name;
-            if (!string.IsNullOrWhiteSpace(device.ButtonField) &&
-                device.SharedFields.TryGetValue(device.ButtonField, out var buttonValue) &&
-                !string.IsNullOrWhiteSpace(buttonValue))
-            {
-                overrides[device.ButtonField] = buttonValue;
-                label = $"{device.Name}: {buttonValue}";
-            }
-
-            var deviceAction = new RemoteActionBlock
-            {
-                Label = label,
-                DeviceFile = Path.GetFileName(payload.FilePath),
-                FieldOverrides = overrides,
-                RepeatCount = payload.DefaultRepeats,
-                InterBurstGapMs = 0
-            };
-            ResolveDeviceAction(deviceAction);
-            return deviceAction;
+            string? buttonValue = !string.IsNullOrWhiteSpace(device.ButtonField) &&
+                                  device.SharedFields.TryGetValue(device.ButtonField, out var shared) ? shared : null;
+            return CreateDeviceAction(device, Path.GetFileName(payload.FilePath), buttonValue, payload.DefaultRepeats);
         }
 
         string backingPath = EnsurePayloadHasBackingFile(payload);
@@ -529,6 +512,167 @@ public class TelecommandStudioService : IDisposable
             RepeatCount = payload.DefaultRepeats,
             InterBurstGapMs = 0
         };
+    }
+
+    /// <summary>A synthesized device step that sets the device's button field to <paramref name="buttonValue"/> (when given).</summary>
+    private static RemoteActionBlock CreateDeviceAction(RemoteDevice device, string? deviceFileName, string? buttonValue, int repeats)
+    {
+        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string label = device.Name;
+        if (!string.IsNullOrWhiteSpace(device.ButtonField) && !string.IsNullOrWhiteSpace(buttonValue))
+        {
+            overrides[device.ButtonField] = buttonValue;
+            label = $"{device.Name}: {buttonValue}";
+        }
+
+        var action = new RemoteActionBlock
+        {
+            Label = label,
+            DeviceFile = deviceFileName,
+            FieldOverrides = overrides,
+            RepeatCount = repeats,
+            InterBurstGapMs = 0
+        };
+        ResolveDeviceAction(action);
+        return action;
+    }
+
+    // --- Remotes and groups built from a device -------------------------------------------------
+
+    /// <summary>Most columns a device's buttons are laid out in (fewer when the device has fewer buttons).</summary>
+    public const int DeviceLayoutColumns = 4;
+
+    /// <summary>The widest canvas a remote can have (see <see cref="SetCanvasColumns"/>).</summary>
+    public const int MaxCanvasColumns = 12;
+
+    /// <summary>
+    /// One button per value of the device's button enum, laid out left to right in <paramref name="columns"/> columns
+    /// (grid positions start at 1). Each button has one device step that overrides only the button field.
+    /// </summary>
+    public static List<VirtualRemoteButton> BuildDeviceButtons(RemoteDevice device, string deviceFileName,
+                                                               IReadOnlyList<DeviceButtonValue> values, int columns, int repeats = 1)
+    {
+        columns = Math.Max(1, columns);
+        var buttons = new List<VirtualRemoteButton>(values.Count);
+        for (int i = 0; i < values.Count; i++)
+        {
+            var btn = new VirtualRemoteButton
+            {
+                Label = values[i].Label,
+                GridX = i % columns + 1,
+                GridY = i / columns + 1,
+                Width = 1,
+                Height = 1,
+                Actions = { CreateDeviceAction(device, deviceFileName, values[i].OverrideValue, repeats) }
+            };
+            RefreshButtonMissingState(btn);
+            buttons.Add(btn);
+        }
+        return buttons;
+    }
+
+    /// <summary>Why a device can't become a remote or button group (its button field isn't a named enum), or null when it can.</summary>
+    public static string? GetDeviceRemoteError(DragTransferPayload? payload) =>
+        payload?.Device is not { } device ? "Not a device." : DeviceSignalResolver.GetButtonValues(device).Error;
+
+    /// <summary>
+    /// A new, unsaved remote with one button per chosen value of the device's button enum (all values when
+    /// <paramref name="selected"/> is null), filling <paramref name="columns"/> columns left to right.
+    /// Returns null (with a toast) when the device's button field isn't a named enum or nothing was chosen.
+    /// </summary>
+    public VirtualRemote? CreateRemoteFromDevice(DragTransferPayload payload, IReadOnlyList<DeviceButtonValue>? selected = null,
+                                                 int? columns = null, string? remoteName = null)
+    {
+        if (!TryGetDeviceButtonValues(payload, selected, out var device, out var values))
+            return null;
+
+        int cols = Math.Clamp(columns ?? Math.Min(DeviceLayoutColumns, values.Count), 1, MaxCanvasColumns);
+        var remote = CreateBlankRemote();
+        remote.Name = string.IsNullOrWhiteSpace(remoteName) ? RemoteFileManager.GetNextAvailableRemoteName(device.Name) : remoteName.Trim();
+        remote.CanvasColumns = Math.Max(3, cols);
+        if (device.FrequencyMHz > 0)
+            remote.DefaultFrequencyMHz = device.FrequencyMHz;
+        remote.Buttons = BuildDeviceButtons(device, Path.GetFileName(payload.FilePath!), values, cols, Math.Max(1, payload.DefaultRepeats));
+
+        SetActiveRemote(remote, filePath: null);
+        MarkAsUnsaved();
+        int missing = remote.Buttons.Count(b => b.HasMissingCapture);
+        ShowToast(missing > 0
+            ? $"Created '{remote.Name}' with {remote.Buttons.Count} buttons; {missing} could not be synthesized and are marked red. Click Save to keep it."
+            : $"Created '{remote.Name}' with {remote.Buttons.Count} buttons. Click Save to keep it.");
+        return remote;
+    }
+
+    /// <summary>
+    /// Adds the device to the open remote as a button group, one button per chosen value of its button enum (all
+    /// values when <paramref name="selected"/> is null), <paramref name="columns"/> wide (at most the canvas width),
+    /// placed in the first rows below everything already on the canvas. Returns null (with a toast) when it can't.
+    /// </summary>
+    public VirtualRemoteGroup? AddDeviceGroupToActiveRemote(DragTransferPayload payload, IReadOnlyList<DeviceButtonValue>? selected = null,
+                                                            int? columns = null, string? groupName = null)
+    {
+        if (!TryGetDeviceButtonValues(payload, selected, out var device, out var values))
+            return null;
+
+        int width = Math.Clamp(columns ?? Math.Min(DeviceLayoutColumns, values.Count), 1, Math.Max(1, ActiveRemote.CanvasColumns));
+        int bottom = 0;
+        foreach (var b in ActiveRemote.Buttons) bottom = Math.Max(bottom, b.GridY + b.Height - 1);
+        foreach (var g in ActiveRemote.Groups) bottom = Math.Max(bottom, g.GridY + g.Height - 1);
+
+        var buttons = BuildDeviceButtons(device, Path.GetFileName(payload.FilePath!), values, width, Math.Max(1, payload.DefaultRepeats));
+        var group = new VirtualRemoteGroup
+        {
+            Name = string.IsNullOrWhiteSpace(groupName) ? device.Name : groupName.Trim(),
+            ColorAccent = "#38bdf8",
+            GridX = 1,
+            GridY = bottom + 1,
+            Width = width,
+            Columns = width,
+            Height = buttons.Max(b => b.GridY),
+            Buttons = buttons
+        };
+
+        if (ActiveRemote.Buttons.Count == 0 && ActiveRemote.Groups.Count == 0 && device.FrequencyMHz > 0)
+            ActiveRemote.DefaultFrequencyMHz = device.FrequencyMHz;
+
+        ActiveRemote.Groups.Add(group);
+        SelectedButton = buttons.FirstOrDefault();
+        OnActiveRemoteChanged?.Invoke();
+        int missing = buttons.Count(b => b.HasMissingCapture);
+        ShowToast(missing > 0
+            ? $"Added '{group.Name}' group with {buttons.Count} buttons; {missing} could not be synthesized and are marked red."
+            : $"Added '{group.Name}' group with {buttons.Count} buttons.");
+        return group;
+    }
+
+    private bool TryGetDeviceButtonValues(DragTransferPayload payload, IReadOnlyList<DeviceButtonValue>? selected,
+                                          out RemoteDevice device, out IReadOnlyList<DeviceButtonValue> values)
+    {
+        device = payload.Device!;
+        values = Array.Empty<DeviceButtonValue>();
+        if (payload.Device == null || string.IsNullOrWhiteSpace(payload.FilePath))
+        {
+            ShowToast("Only a saved device can build a remote.");
+            return false;
+        }
+
+        var (buttons, error) = DeviceSignalResolver.GetButtonValues(payload.Device);
+        if (error != null)
+        {
+            ShowToast(error);
+            return false;
+        }
+
+        // Only the chosen values that the device still has, in the enum's order
+        values = selected == null
+            ? buttons
+            : buttons.Where(b => selected.Any(s => string.Equals(s.Key, b.Key, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (values.Count == 0)
+        {
+            ShowToast("No buttons were chosen.");
+            return false;
+        }
+        return true;
     }
 
     private static string GetDroppedButtonLabel(DragTransferPayload payload) =>

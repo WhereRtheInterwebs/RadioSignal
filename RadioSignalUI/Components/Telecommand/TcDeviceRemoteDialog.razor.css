@@ -1,0 +1,83 @@
+.tc-dev-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.75);
+    backdrop-filter: blur(2px);
+    z-index: 1050;
+}
+
+.tc-dev-modal {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 480px;
+    max-width: 92vw;
+    max-height: 90vh;
+    background: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+    z-index: 1051;
+    display: flex;
+    flex-direction: column;
+}
+
+.tc-dev-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.85rem 1.15rem;
+    border-bottom: 1px solid #1e293b;
+}
+
+.tc-dev-modal-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f1f5f9;
+    min-width: 0;
+}
+
+.tc-dev-modal-body {
+    padding: 1.15rem;
+    font-size: 0.85rem;
+    overflow-y: auto;
+}
+
+.tc-dev-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.85rem 1.15rem;
+    border-top: 1px solid #1e293b;
+    background: rgba(15, 23, 42, 0.5);
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
+}
+
+.tc-dev-label {
+    display: block;
+    margin-bottom: 0.25rem;
+    color: #94a3b8;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.tc-dev-input {
+    background: #090d14 !important;
+    border: 1px solid #334155 !important;
+    color: #f8fafc !important;
+    font-family: 'Cascadia Mono', 'Consolas', monospace;
+    font-size: 0.85rem;
+}
+
+.tc-dev-input:focus {
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 1px #38bdf8 !important;
+}
+
+.tc-dev-warn {
+    color: #fbbf24;
+}

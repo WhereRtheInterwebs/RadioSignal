@@ -69,10 +69,13 @@
         {
             @foreach (var sig in FilteredSignals)
             {
+                bool isDevice = sig.FileFormat == "device" && sig.Device != null;
                 <div class="tc-signal-item"
                      draggable="true"
                      @ondragstart="@(() => HandleDragStartSignal(sig))"
-                     title="@(sig.FileFormat == "device" ? "Drag onto a button, then pick its button field value in the inspector" : "Drag onto a button to bind this signal")">
+                     @oncontextmenu="@(e => OpenDeviceMenu(e, sig))"
+                     @oncontextmenu:preventDefault="@isDevice"
+                     title="@(isDevice ? "Drag onto a button, then pick its button field value in the inspector. Right-click to build a remote or button group from this device." : "Drag onto a button to bind this signal")">
                     <div class="tc-signal-top">
                         <span class="tc-sig-badge tc-badge-format @(sig.FileFormat == "sub" ? "tc-fmt-sub" : sig.FileFormat == "cs8" ? "tc-fmt-cs8" : sig.FileFormat == "device" ? "tc-fmt-device" : "tc-fmt-proto")">
                             @if (sig.FileFormat == "device")
@@ -171,7 +174,71 @@
     </div>
 </div>
 
+@if (_deviceMenu is { } menu)
+{
+    string? menuError = _deviceMenuError;
+    <div class="tc-lib-ctx-backdrop"
+         @onclick="CloseDeviceMenu"
+         @oncontextmenu="CloseDeviceMenu"
+         @oncontextmenu:preventDefault="true"></div>
+    <div class="tc-lib-ctx-menu"
+         role="menu"
+         style="left: @Px(_deviceMenuX); top: @Px(_deviceMenuY);"
+         @oncontextmenu:preventDefault="true">
+        <div class="tc-lib-ctx-header text-truncate"><i class="bi bi-cpu me-1"></i>@menu.Device!.Name</div>
+        <button type="button" class="tc-lib-ctx-item" role="menuitem" disabled="@(menuError != null)"
+                title="@(menuError ?? $"Replace the open remote with a new remote: one button per '{menu.Device.ButtonField}' value")"
+                @onclick="() => OpenDeviceDialog(menu, asGroup: false)">
+            <i class="bi bi-plus-square"></i>New Remote from Device…
+        </button>
+        <button type="button" class="tc-lib-ctx-item" role="menuitem" disabled="@(menuError != null)"
+                title="@(menuError ?? $"Add a button group to '{StudioService.ActiveRemote.Name}': one button per '{menu.Device.ButtonField}' value")"
+                @onclick="() => OpenDeviceDialog(menu, asGroup: true)">
+            <i class="bi bi-collection"></i>Add to Remote as Group…
+        </button>
+        @if (menuError != null)
+        {
+            <div class="tc-lib-ctx-note"><i class="bi bi-info-circle me-1"></i>@menuError</div>
+        }
+    </div>
+}
+
+@if (_deviceDialog != null)
+{
+    <TcDeviceRemoteDialog Selection="_deviceDialog" AsGroup="_deviceDialogAsGroup" OnClose="() => _deviceDialog = null" />
+}
+
 @code {
+    private DeviceButtonSelection? _deviceDialog;
+    private bool _deviceDialogAsGroup;
+
+    // --- Device right-click menu: build a remote or button group from the device's button enum ---
+    private DragTransferPayload? _deviceMenu;
+    private string? _deviceMenuError;
+    private double _deviceMenuX;
+    private double _deviceMenuY;
+
+    private static string Px(double v) => v.ToString("0.#", CultureInfo.InvariantCulture) + "px";
+
+    private void OpenDeviceMenu(MouseEventArgs e, DragTransferPayload sig)
+    {
+        if (sig.FileFormat != "device" || sig.Device == null) return;
+        _deviceMenu = sig;
+        _deviceMenuError = TelecommandStudioService.GetDeviceRemoteError(sig);
+        _deviceMenuX = e.ClientX;
+        _deviceMenuY = e.ClientY;
+    }
+
+    private void CloseDeviceMenu() => _deviceMenu = null;
+
+    private void OpenDeviceDialog(DragTransferPayload sig, bool asGroup)
+    {
+        _deviceMenu = null;
+        _deviceDialogAsGroup = asGroup;
+        _deviceDialog = new DeviceButtonSelection(sig,
+            asGroup ? StudioService.ActiveRemote.CanvasColumns : TelecommandStudioService.MaxCanvasColumns);
+    }
+
     [Parameter] public EventCallback<DragTransferPayload> OnQuickTest { get; set; }
 
     private string _searchQuery = string.Empty;

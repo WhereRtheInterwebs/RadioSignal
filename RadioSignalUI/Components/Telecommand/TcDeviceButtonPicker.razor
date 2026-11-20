@@ -1,0 +1,89 @@
+@using RadioSignalUI.Services
+
+@* The buttons a device will become: tick the ones to keep, pick how many columns they fill, see the layout. *@
+@if (Selection.Error != null)
+{
+    <div class="tc-dbp-error"><i class="bi bi-exclamation-triangle-fill me-1"></i>@Selection.Error</div>
+}
+else
+{
+    var selected = Selection.Selected;
+    int cols = Math.Clamp(Selection.Columns, 1, Selection.MaxColumns);
+
+    <div class="tc-dbp">
+        <div class="tc-dbp-head">
+            <span class="tc-dbp-title">
+                Buttons <span class="tc-dbp-count">@selected.Count of @Selection.Values.Count</span>
+                <span class="tc-dbp-field" title="The device's button field">@Selection.Device.ButtonField</span>
+            </span>
+            <span class="tc-dbp-links">
+                <button type="button" class="btn btn-link btn-sm p-0" @onclick="() => SetAll(true)">All</button>
+                <span class="text-muted">·</span>
+                <button type="button" class="btn btn-link btn-sm p-0" @onclick="() => SetAll(false)">None</button>
+            </span>
+        </div>
+
+        <div class="tc-dbp-list">
+            @foreach (var value in Selection.Values)
+            {
+                bool isChecked = Selection.IsChecked(value);
+                <label class="tc-dbp-item @(isChecked ? "" : "is-off")">
+                    <input type="checkbox" class="form-check-input" checked="@isChecked"
+                           @onchange="e => Toggle(value, e.Value is true)" />
+                    <span class="tc-dbp-label text-truncate">@value.Label</span>
+                    <span class="tc-dbp-key font-monospace">@value.Key</span>
+                </label>
+            }
+        </div>
+
+        <div class="tc-dbp-cols">
+            <label class="tc-dbp-cols-label" for="@_colsId">Columns to fill</label>
+            <select id="@_colsId" class="form-select form-select-sm tc-dbp-select" value="@cols" @onchange="OnColumnsChanged">
+                @for (int c = 1; c <= Selection.MaxColumns; c++)
+                {
+                    <option value="@c">@c</option>
+                }
+            </select>
+            <span class="tc-dbp-rows text-muted">
+                @(selected.Count == 0 ? "no buttons" : $"{(selected.Count + cols - 1) / cols} row(s)")
+            </span>
+        </div>
+
+        @if (selected.Count > 0)
+        {
+            <div class="tc-dbp-preview" style="grid-template-columns: repeat(@cols, minmax(0, 1fr));" title="Layout preview">
+                @foreach (var value in selected)
+                {
+                    <div class="tc-dbp-cell text-truncate">@value.Label</div>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public DeviceButtonSelection Selection { get; set; } = default!;
+    /// <summary>Raised after any change, so the dialog can enable or disable its create button.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private readonly string _colsId = "tc-dbp-cols-" + Guid.NewGuid().ToString("N")[..8];
+
+    private Task Toggle(DeviceButtonValue value, bool isChecked)
+    {
+        Selection.SetChecked(value, isChecked);
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task SetAll(bool isChecked)
+    {
+        Selection.SetAll(isChecked);
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task OnColumnsChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int c))
+            Selection.Columns = Math.Clamp(c, 1, Selection.MaxColumns);
+        return OnChanged.InvokeAsync();
+    }
+}
