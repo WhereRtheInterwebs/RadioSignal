@@ -1576,6 +1576,9 @@ window.audioLibraryPlayer = (function () {
         }
     }
 
+    /** The playhead is within the selection (edges included), so Home and End act on the selection. */
+    function headInSel() { return !!sel && audio.currentTime >= sel.a && audio.currentTime <= sel.b; }
+
     function onKey(e) {
         if (!rec || !root || !root.isConnected || e.ctrlKey || e.metaKey || e.altKey) return;
         const target = e.target;
@@ -1590,8 +1593,16 @@ window.audioLibraryPlayer = (function () {
             case 'l': case 'L': playPause(true); break;
             case 'i': case 'I': case '[': setIn(); break;
             case 'o': case 'O': case ']': setOut(); break;
-            case 'Home': seek(0); break;
-            case 'End': rec.live ? goLive() : seek(duration()); break;
+            case 'Home':
+                if (e.shiftKey) { setSel(audio.currentTime, 0); dirty(); }
+                else if (headInSel()) seek(sel.a);
+                else seek(0);
+                break;
+            case 'End':
+                if (e.shiftKey) { setSel(audio.currentTime, duration()); dirty(); }
+                else if (headInSel()) seek(sel.b);
+                else rec.live ? goLive() : seek(duration());
+                break;
             case 'm': case 'M': bookmark(); break;
             case '+': case '=': zoom(0.5); break;
             case '-': case '_': zoom(2); break;
@@ -1619,6 +1630,13 @@ window.audioLibraryPlayer = (function () {
     function onPointerDown(e) {
         if (!rec || e.button !== 0) return;
         const canvas = e.currentTarget;
+        // Shift+click: select from the playhead to the pointer, leaving the playhead where it is
+        if (e.shiftKey) {
+            setSel(audio.currentTime, timeAt(canvas, e.clientX));
+            e.preventDefault();
+            dirty();
+            return;
+        }
         canvas.setPointerCapture(e.pointerId);
         const t = timeAt(canvas, e.clientX);
         const x = e.clientX - canvas.getBoundingClientRect().left;
