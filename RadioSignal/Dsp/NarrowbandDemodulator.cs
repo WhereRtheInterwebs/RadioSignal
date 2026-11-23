@@ -4,29 +4,63 @@ using System.Collections.Concurrent;
 namespace RadioSignal.Dsp
 {
     /// <summary>
-    /// Streaming voice demodulator for one narrow channel: narrowband FM (two-way radio, marine, weather) or AM
-    /// (aviation). The channel is demodulated at its own rate, filtered to the 300 Hz – 3 kHz voice band and resampled
+    /// Streaming voice demodulator for one narrow channel: narrowband FM (two-way radio, marine, weather), AM
+    /// (aviation, broadcast) or single sideband (HF voice). The channel is demodulated at its own rate, filtered to the 300 Hz – 3 kHz voice band and resampled
     /// to the audio rate in one polyphase pass. The high-pass takes out the sub-audible CTCSS tones that FM radios send
     /// under the voice, and for AM the hum of the carrier's level changing.
     /// <para>
     /// FM: a phase discriminator; ±1.0 is the deviation given. AM: the envelope over its own slow average (a fast
     /// automatic gain control), so a carrier modulated 100% swings ±1.0 whatever its strength.
     /// </para>
+    /// <para>
+    /// SSB: the channel is centred on the sideband, <see cref="SidebandCentreHz"/> above the dial frequency for USB or
+    /// below it for LSB. The sideband is filtered to ±1.2 kHz around that centre (I and Q separately, on the way to the
+    /// audio rate), mixed back so the dial frequency is 0 Hz, and its real part is the audio: 300 Hz to 2.7 kHz, with
+    /// the other sideband rejected. There is no carrier, so a fast-attack, slow-release gain control sets the level and
+    /// the squelch opens on in-channel power well above the channel's own tracked noise floor.
+    /// </para>
     /// Not thread-safe: one producer feeds one instance. Different instances can run on different threads.
     /// </summary>
     public sealed class NarrowbandDemodulator
     {
-        public enum Mode { Fm, Am }
+        public enum Mode { Fm, Am, Usb, Lsb }
 
         /// <summary>The voice band: flat to 3 kHz, gone by 4 kHz; the high-pass corner sits at 300 Hz.</summary>
         private const double AudioPassHz = 3_000, AudioStopHz = 4_000, HighPassHz = 300;
 
+        /// <summary>
+        /// SSB: the middle of the 300 Hz – 2.7 kHz voice sideband, from the dial frequency. A receiver centres an SSB
+        /// channel here (above the dial for USB, below it for LSB).
+        /// </summary>
+        public const double SidebandCentreHz = 1_500;
+
+        /// <summary>SSB: the sideband filter, flat to ±1.2 kHz around its centre and gone by ±1.5 kHz.</summary>
+        private const double SidebandPassHz = 1_200, SidebandStopHz = 1_500;
+
+        /// <summary>SSB gain control: how fast the level falls after a peak, so speech holds its level across syllables.</summary>
+        private const double SsbReleaseSeconds = 0.6;
+
+        /// <summary>SSB squelch: the noise floor is tracked over pieces of the channel this long.</summary>
+        private const double SsbPieceSeconds = 0.02;
+
+        /// <summary>SSB squelch: how long the noise floor takes to rise to a signal that stays (it falls to a lower one quickly).</summary>
+        private const double SsbFloorRiseSeconds = 10.0;
+
         /// <summary>Time constant of the AM gain control: slow next to speech, quick next to a carrier coming up.</summary>
         private const double AmLevelSeconds = 0.25;
 
-        private static readonly ConcurrentDictionary<(long Numerator, int Denominator, int AudioRate), RationalResampler.Design> Designs = new();
+        private static readonly ConcurrentDictionary<(long Numerator, int Denominator, int AudioRate, double PassHz, double StopHz), RationalResampler.Design> Designs = new();
 
         private readonly RationalResampler _resampler;
+        private readonly RationalResampler? _resamplerQ; // SSB: the quadrature half, through the same filter
+        private float[] _basebandQ = Array.Empty<float>(), _audioQ = Array.Empty<float>();
+        private readonly double _sidebandStep;           // SSB: radians per audio sample of the mix back to the dial
+        private double _sidebandPhase;
+        private readonly float _agcRelease;
+        private float _agcLevel;
+        private double _noiseFloor;                      // SSB: the channel's quietest power lately
+        private readonly int _pieceSamples;
+        private readonly double _floorRise;
         private readonly float _radiansToUnits;
         private readonly float _levelAlpha;
         private readonly double _offsetBlendPerSample;
@@ -49,10 +83,21 @@ namespace RadioSignal.Dsp
         /// <param name="mode">FM or AM.</param>
         /// <param name="audioSampleRateHz">Rate of the audio produced.</param>
         /// <param name="deviationHz">FM only: peak deviation that comes out as ±1.0 (5 kHz for marine and weather, 2.5 kHz for FRS).</param>
-        public NarrowbandDemodulator(double channelSampleRateHz, Mode mode, int audioSampleRateHz = 48_000, double deviationHz = 5_000)
+        /// <param name="audioBandwidthHz">
+        /// FM and AM: the top of the audio, flat to here and gone 1 kHz above (3 kHz for voice; 4.5 kHz suits AM
+        /// broadcast). The channel rate must be at least twice where it is gone. SSB is always 300 Hz to 2.7 kHz.
+        /// </param>
+        public NarrowbandDemodulator(double channelSampleRateHz, Mode mode, int audioSampleRateHz = 48_000, double deviationHz = 5_000,
+            double audioBandwidthHz = AudioPassHz)
         {
-            if (!(channelSampleRateHz >= 2 * AudioStopHz))
-                throw new ArgumentOutOfRangeException(nameof(channelSampleRateHz), "The channel rate must be at least 8 kHz.");
+            if (!(audioBandwidthHz >= 1_000))
+                throw new ArgumentOutOfRangeException(nameof(audioBandwidthHz), "The audio must reach at least 1 kHz.");
+            bool ssb = mode is Mode.Usb or Mode.Lsb;
+            double passHz = ssb ? SidebandPassHz : audioBandwidthHz;
+            double stopHz = ssb ? SidebandStopHz : audioBandwidthHz + (AudioStopHz - AudioPassHz);
+            double minimumRateHz = Math.Max(2 * AudioStopHz, 2 * stopHz);
+            if (!(channelSampleRateHz >= minimumRateHz))
+                throw new ArgumentOutOfRangeException(nameof(channelSampleRateHz), $"The channel rate must be at least {minimumRateHz / 1000:0.#} kHz.");
             ArgumentOutOfRangeException.ThrowIfLessThan(audioSampleRateHz, 8_000);
             if (!(deviationHz > 0))
                 throw new ArgumentOutOfRangeException(nameof(deviationHz));
@@ -72,15 +117,28 @@ namespace RadioSignal.Dsp
             DeviationHz = deviationHz;
             Demodulation = mode;
 
-            var design = Designs.GetOrAdd((numerator, denominator, audioSampleRateHz), static key =>
+            var design = Designs.GetOrAdd((numerator, denominator, audioSampleRateHz, passHz, stopHz), static key =>
             {
                 // audio / channel = audio × denominator / numerator, in lowest terms
                 long up = (long)key.AudioRate * key.Denominator, down = key.Numerator;
                 long gcd = (long)System.Numerics.BigInteger.GreatestCommonDivisor(up, down);
                 double rate = (double)key.Numerator / key.Denominator;
-                return RationalResampler.CreateLowpass(rate, checked((int)(up / gcd)), checked((int)(down / gcd)), AudioPassHz, AudioStopHz);
+                return RationalResampler.CreateLowpass(rate, checked((int)(up / gcd)), checked((int)(down / gcd)), key.PassHz, key.StopHz);
             });
             _resampler = new RationalResampler(design);
+            if (ssb)
+            {
+                _resamplerQ = new RationalResampler(design);
+                // Back from the sideband's centre to the dial: up for USB (the voice is above the dial), down for LSB
+                _sidebandStep = (mode == Mode.Usb ? 1 : -1) * 2 * Math.PI * SidebandCentreHz / audioSampleRateHz;
+                _agcRelease = (float)Math.Exp(-1.0 / (audioSampleRateHz * SsbReleaseSeconds));
+                _pieceSamples = Math.Max(1, (int)Math.Round(channelSampleRateHz * SsbPieceSeconds));
+                _floorRise = Math.Min(1.0, SsbPieceSeconds / SsbFloorRiseSeconds);
+                _carrierOffsetHz = double.NaN; // no carrier to measure
+                // Power 4× (6 dB) over the floor opens it, under 2× closes it
+                SquelchOpenBelow = 0.25;
+                SquelchCloseAbove = 0.5;
+            }
 
             _radiansToUnits = (float)(channelSampleRateHz / (2.0 * Math.PI * deviationHz));
             _levelAlpha = (float)(1.0 - Math.Exp(-1.0 / (channelSampleRateHz * AmLevelSeconds)));
@@ -114,14 +172,14 @@ namespace RadioSignal.Dsp
 
         public Mode Demodulation { get; }
 
-        /// <summary>How far the carrier sits from the channel centre (smoothed over about a second): the tuning error.</summary>
+        /// <summary>How far the carrier sits from the channel centre (smoothed over about a second): the tuning error. NaN for SSB, which has no carrier.</summary>
         public double CarrierOffsetHz => _carrierOffsetHz;
 
         /// <summary>
         /// How noisy the last call's signal was, from the demodulated signal's energy far above the voice band, where
         /// a real signal leaves almost nothing and noise fills it: a receiver's noise squelch. FM in radians² per
-        /// sample, AM as the envelope's relative variance. Roughly 1 / (the channel's signal-to-noise ratio); about
-        /// 1 or more for noise alone. NaN before the first call.
+        /// sample, AM as the envelope's relative variance, SSB as the channel's noise floor over its power. Roughly
+        /// 1 / (the channel's signal-to-noise ratio); about 1 or more for noise alone. NaN before the first call.
         /// </summary>
         public double NoiseIndex => _noiseIndex;
 
@@ -168,6 +226,11 @@ namespace RadioSignal.Dsp
                 return;
             if (_baseband.Length < n)
                 _baseband = new float[Math.Max(n, _baseband.Length * 2)];
+            if (_resamplerQ != null)
+            {
+                MeasureSideband(channel);
+                return;
+            }
 
             // The carrier's offset, from the mean phase step (both modes)
             var previous = _previous;
@@ -258,10 +321,85 @@ namespace RadioSignal.Dsp
                 HasOpened = true;
         }
 
+        /// <summary>
+        /// SSB: keeps the channel's I and Q for the audio and runs the squelch on its power against the channel's
+        /// noise floor (its quietest 20 ms lately: speech leaves gaps, so the floor finds the noise between words).
+        /// </summary>
+        private void MeasureSideband(ReadOnlySpan<ComplexF> channel)
+        {
+            int n = channel.Length;
+            if (_basebandQ.Length < _baseband.Length)
+                _basebandQ = new float[_baseband.Length];
+            double total = 0, floor = _noiseFloor;
+            for (int start = 0; start < n; start += _pieceSamples)
+            {
+                int end = Math.Min(n, start + _pieceSamples);
+                double sum = 0;
+                for (int i = start; i < end; i++)
+                {
+                    var x = channel[i];
+                    _baseband[i] = x.Real;
+                    _basebandQ[i] = x.Imag;
+                    sum += x.Real * x.Real + x.Imag * x.Imag;
+                }
+                total += sum;
+                // A short last piece is too rough a measure of the floor
+                if (end - start < _pieceSamples / 2)
+                    continue;
+                double piece = sum / (end - start);
+                if (!(floor > 0))
+                    floor = piece;
+                else if (piece < floor)
+                    floor += (piece - floor) * 0.5;
+                else
+                    floor += (piece - floor) * _floorRise;
+            }
+            _noiseFloor = floor;
+
+            double power = total / n;
+            double index = power > 0 && floor > 0 ? floor / power : double.PositiveInfinity;
+            _noiseIndex = index;
+            if (!SquelchEnabled)
+                SquelchOpen = true;
+            else if (index < SquelchOpenBelow)
+                SquelchOpen = true;
+            else if (index > SquelchCloseAbove)
+                SquelchOpen = false;
+            if (SquelchOpen && SquelchEnabled)
+                HasOpened = true;
+        }
+
+        /// <summary>
+        /// SSB: the sideband's I and Q, filtered and brought to the audio rate, mixed back so the dial frequency is
+        /// 0 Hz; the real part is the audio, levelled by a fast-attack, slow-release gain control.
+        /// </summary>
+        private int MakeSidebandAudio(int n, Span<float> audio)
+        {
+            if (_audioQ.Length < audio.Length)
+                _audioQ = new float[audio.Length];
+            int count = _resampler.Process(_baseband.AsSpan(0, n), audio);
+            int countQ = _resamplerQ!.Process(_basebandQ.AsSpan(0, n), _audioQ);
+            count = Math.Min(count, countQ); // the same filter on the same counts: they agree
+            double phase = _sidebandPhase, step = _sidebandStep;
+            float level = _agcLevel, release = _agcRelease;
+            for (int i = 0; i < count; i++)
+            {
+                var (sin, cos) = Math.SinCos(phase);
+                phase += step;
+                float y = (float)(audio[i] * cos - _audioQ[i] * sin);
+                float magnitude = MathF.Abs(y);
+                level = magnitude > level ? magnitude : level * release;
+                audio[i] = level > 1e-9f ? 0.5f * y / level : 0f;
+            }
+            _sidebandPhase = phase % (2 * Math.PI);
+            _agcLevel = level;
+            return count;
+        }
+
         /// <summary>The audio of the <paramref name="n"/> samples <see cref="Measure"/> just demodulated.</summary>
         private int MakeAudio(int n, Span<float> audio)
         {
-            int count = _resampler.Process(_baseband.AsSpan(0, n), audio);
+            int count = _resamplerQ != null ? MakeSidebandAudio(n, audio) : _resampler.Process(_baseband.AsSpan(0, n), audio);
 
             // High-pass: the FM carrier's offset (DC), CTCSS tones and AM level changes go
             float x1 = _x1, x2 = _x2, y1 = _y1, y2 = _y2;

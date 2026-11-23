@@ -494,4 +494,134 @@ public class ListeningPostTests
             Assert.True(band.Options.FilterBandwidthMHz <= band.Options.SampleRateMHz);
         }
     }
+
+    [Fact]
+    public void Bands_CanDemodulateEveryChannel()
+    {
+        // Every channel found at once: each gets its channel and demodulator, which throws if the channel is too
+        // narrow for the band's audio
+        foreach (var band in ListeningPostBand.All)
+        {
+            var options = band.Options;
+            var engine = EveryChannelFound(options);
+            engine.Detector.PeakOnlyWithinHz = 0; // else only the strongest of neighbouring SSB steps is found
+            var noise = new FmBandSynthesizer(options.SampleRateMHz * 1e6, Array.Empty<FmBandSynthesizer.Station>());
+            var iq = new byte[(int)(options.SampleRateMHz * 1e6 * options.DetectIntervalSeconds) * 2 + 2];
+            noise.Fill(iq);
+            engine.ProcessBlock(iq);
+            noise.Fill(iq);
+            engine.ProcessBlock(iq);
+            Assert.Equal(engine.Detector.Channels.Count, engine.Detector.Channels.Count(c => c.Found));
+        }
+    }
+
+    [Theory]
+    [InlineData(NarrowbandDemodulator.Mode.Usb)]
+    [InlineData(NarrowbandDemodulator.Mode.Lsb)]
+    public void Ssb_RecoversItsOwnSideband_AndRejectsTheOther(NarrowbandDemodulator.Mode mode)
+    {
+        // The channel is centred on the sideband (1.5 kHz above the dial for USB, below for LSB). A 1 kHz tone sent
+        // on the right sideband sits 1 kHz from the dial on that side; a 2 kHz tone on the wrong side, the other.
+        const double rate = 15_625;
+        double sign = mode == NarrowbandDemodulator.Mode.Usb ? 1 : -1;
+        double wanted = sign * (1_000 - NarrowbandDemodulator.SidebandCentreHz);
+        double unwanted = sign * (-2_000 - NarrowbandDemodulator.SidebandCentreHz);
+        var demodulator = new NarrowbandDemodulator(rate, mode);
+        int n = (int)rate; // a second, in 50 ms calls
+        var channel = new ComplexF[n];
+        var random = new Random(3);
+        for (int i = 0; i < n; i++)
+        {
+            double t = i / rate;
+            // Speech comes and goes: the first 100 ms is silence, so the squelch finds the noise floor
+            double on = t < 0.1 ? 0 : 1;
+            channel[i] = new ComplexF(
+                (float)(on * (Math.Cos(2 * Math.PI * wanted * t) + Math.Cos(2 * Math.PI * unwanted * t)) + 0.01 * (random.NextDouble() - 0.5)),
+                (float)(on * (Math.Sin(2 * Math.PI * wanted * t) + Math.Sin(2 * Math.PI * unwanted * t)) + 0.01 * (random.NextDouble() - 0.5)));
+        }
+        var audio = new List<float>();
+        int step = (int)(rate * 0.05);
+        for (int start = 0; start + step <= n; start += step)
+        {
+            var output = new float[demodulator.MaxAudioCount(step)];
+            int count = demodulator.Process(channel.AsSpan(start, step), output);
+            audio.AddRange(output.Take(count));
+        }
+        var tail = audio.Skip(audio.Count / 2).ToArray();
+        double kept = ToneAmplitude(tail, 1_000, 48_000), leaked = ToneAmplitude(tail, 2_000, 48_000);
+        _log.WriteLine($"{mode}: 1 kHz at {kept:F3}, the other sideband's 2 kHz at {leaked:F4}, noise index {demodulator.NoiseIndex:F4}");
+        Assert.True(demodulator.HasOpened);
+        Assert.True(demodulator.SquelchOpen);
+        Assert.True(double.IsNaN(demodulator.CarrierOffsetHz));
+        Assert.True(kept > 0.3, $"1 kHz at {kept:F3}");
+        Assert.True(leaked < kept / 100, $"the other sideband at {leaked:F4}"); // 40 dB down
+    }
+
+    [Fact]
+    public void Ssb_StaysShutOnAToneThatNeverStops()
+    {
+        // A steady carrier in an SSB channel (a birdie, the radio's own spurs) has no gaps: never heard as a station
+        const double rate = 15_625;
+        var demodulator = new NarrowbandDemodulator(rate, NarrowbandDemodulator.Mode.Usb);
+        var channel = new ComplexF[(int)(rate * 0.05)];
+        double phase = 0;
+        for (int call = 0; call < 40; call++)
+        {
+            for (int i = 0; i < channel.Length; i++, phase += 2 * Math.PI * 300 / rate)
+                channel[i] = new ComplexF((float)Math.Cos(phase), (float)Math.Sin(phase));
+            demodulator.Measure(channel);
+        }
+        Assert.False(demodulator.HasOpened);
+    }
+
+    [Theory]
+    [InlineData("10m", new[] { 29.52, 29.54, 29.6, 29.68 })]
+    [InlineData("6m", new[] { 52.525, 52.54, 53.0, 53.98 })]
+    [InlineData("125cm", new[] { 223.42, 223.5, 224.5, 224.98 })]
+    [InlineData("lowband", new[] { 30.02, 39.5, 39.52, 48.74 })]
+    [InlineData("milair", new[] { 233.025, 243.0, 243.025, 252.975 })]
+    [InlineData("uhf", new[] { 450.025, 461.0, 461.0125, 469.975 })]
+    [InlineData("33cm", new[] { 927.0125, 927.5, 927.5125, 927.9875 })]
+    [InlineData("mw", new[] { 0.53, 1.01, 1.02, 1.7 })]
+    [InlineData("sw", new[] { 2.3, 6.07, 9.58, 19.02 })]
+    public void NewBands_FindTheirChannels_AndDemodulateEachOnItsOwn(string bandId, double[] channelsMHz) =>
+        Engine_FindsTheVoiceChannelsOfABand_AndDemodulatesEachInItsOwnMode(bandId, channelsMHz);
+
+    [Theory]
+    [InlineData("hf", new[] { 2.182, 5.598, 8.891, 17.946 })]
+    [InlineData("cbssb", new[] { 26.965, 27.365, 27.385, 27.405 })]
+    [InlineData("hfham", new[] { 3.85, 7.2, 14.25, 21.3 })]
+    public void SsbBands_FindTheirChannels_AndPlayEachOnItsSideband(string bandId, double[] channelsMHz)
+    {
+        var options = ListeningPostBand.Find(bandId)!.Options;
+        double rate = options.SampleRateMHz * 1e6;
+        // Each station is speech-like: three tones from just past the 300 Hz edge up to about 2 kHz, swelling and
+        // fading twice a second (a tone that never stops is taken for interference). Each has its own three.
+        double[][] tones = Enumerable.Range(0, channelsMHz.Length)
+            .Select(k => new[] { 400.0 + 70 * k, 1_100.0 + 70 * k, 1_900.0 + 70 * k }).ToArray();
+        var air = new FmBandSynthesizer(rate, channelsMHz.SelectMany((mhz, k) =>
+        {
+            double side = ListeningPostEngine.ModulationAt(options, mhz) == ListeningPostModulation.Usb ? 1 : -1;
+            return tones[k].Select(tone => new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6 + side * tone, 10, 2, AmDepth: 1.0));
+        }));
+        var engine = new ListeningPostEngine(options);
+
+        var audio = RunBlocks(engine, air, blocks: 24, keepBlocks: 10, (int)(rate * 0.05));
+
+        Assert.Equal(channelsMHz, engine.Stations.Select(s => s.FrequencyMHz).ToArray());
+        for (int k = 0; k < channelsMHz.Length; k++)
+        {
+            var samples = audio[channelsMHz[k]].ToArray();
+            double own = tones[k].Min(tone => ToneAmplitude(samples, tone, 48_000));
+            _log.WriteLine($"{channelsMHz[k]} MHz {ListeningPostEngine.ModulationAt(options, channelsMHz[k])}: weakest own tone at {own:F3}");
+            Assert.True(own > 0.05, $"{channelsMHz[k]} MHz: weakest own tone at {own:F3}");
+            for (int j = 0; j < channelsMHz.Length; j++)
+            {
+                if (j == k)
+                    continue;
+                foreach (double tone in tones[j])
+                    Assert.True(ToneAmplitude(samples, tone, 48_000) < own / 10, $"{channelsMHz[k]} MHz carries the {tone} Hz tone");
+            }
+        }
+    }
 }

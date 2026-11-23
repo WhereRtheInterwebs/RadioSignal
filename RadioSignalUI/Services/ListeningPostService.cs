@@ -775,14 +775,24 @@ public sealed class ListeningPostService : IDisposable
         double[] tones = { 262, 294, 330, 349, 392, 440, 494, 523 };
         double[] amplitudes = { 14, 8, 20, 6, 24, 10, 16, 5 };
         var stations = new List<FmBandSynthesizer.Station>();
+        double syllableHz = Math.Max(1, Math.Round(2.0 * loopSeconds)) / loopSeconds;
         for (int k = 0; k < tones.Length && channels.Length > 0; k++)
         {
             // Not quite evenly spaced, so neighbours on a tight raster still turn up now and then
             double mhz = channels[Math.Min(channels.Length - 1, (int)((k + 0.37) * channels.Length / tones.Length))];
             double tone = Math.Round(tones[k] * loopSeconds) / loopSeconds;
-            stations.Add(options.Modulation == ListeningPostModulation.Am
-                ? new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, amplitudes[k], tone, AmDepth: 0.7)
-                : new FmBandSynthesizer.Station((mhz - options.CenterFrequencyMHz) * 1e6, amplitudes[k], tone, options.DeviationKHz * 1e3 * 0.6));
+            double offsetHz = (mhz - options.CenterFrequencyMHz) * 1e6;
+            stations.Add(ListeningPostEngine.ModulationAt(options, mhz) switch
+            {
+                ListeningPostModulation.Am => new FmBandSynthesizer.Station(offsetHz, amplitudes[k], tone, AmDepth: 0.7),
+                // A tone on single sideband is a carrier that far above (USB) or below (LSB) the dial frequency. It
+                // swells and fades about twice a second, as speech does: the SSB squelch listens for power coming
+                // and going, and a tone that never stops is taken for interference. The note is an octave up, clear of
+                // the 300 Hz nearest the dial that a real transmitter leaves empty (a station is placed by that edge).
+                ListeningPostModulation.Usb => new FmBandSynthesizer.Station(offsetHz + 2 * tone, amplitudes[k], syllableHz, AmDepth: 1.0),
+                ListeningPostModulation.Lsb => new FmBandSynthesizer.Station(offsetHz - 2 * tone, amplitudes[k], syllableHz, AmDepth: 1.0),
+                _ => new FmBandSynthesizer.Station(offsetHz, amplitudes[k], tone, options.DeviationKHz * 1e3 * 0.6),
+            });
         }
         return new FmBandSynthesizer(rateHz, stations);
     }
@@ -952,7 +962,7 @@ public sealed class ListeningPostService : IDisposable
         {
             // Off a capture, the recording is dated when the capture heard it, not when it is played
             DateTime? startedUtc = Playback is { } playback ? playback.StartedUtc + TimeSpan.FromSeconds(playback.PositionSeconds) : null;
-            var recording = new StationRecording(AudioLibraryDirectory, station.FrequencyMHz, SourceLabel, Snapshot(station), startedUtc, modulation: Band.Mode);
+            var recording = new StationRecording(AudioLibraryDirectory, station.FrequencyMHz, SourceLabel, Snapshot(station), startedUtc, modulation: Band.Mode == "SSB" ? CaptureBand.ModeName(ListeningPostEngine.ModulationAt(Band.Options, station.FrequencyMHz)) : Band.Mode);
             if (!_recordings.TryAdd(frequencyKHz, recording))
             {
                 recording.Finish();

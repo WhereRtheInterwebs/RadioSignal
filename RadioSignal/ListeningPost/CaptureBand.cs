@@ -28,6 +28,8 @@ namespace RadioSignal.ListeningPost
         {
             ListeningPostModulation.WidebandFm => "FM",
             ListeningPostModulation.NarrowbandFm => "NFM",
+            ListeningPostModulation.Usb => "USB",
+            ListeningPostModulation.Lsb => "LSB",
             _ => "AM",
         };
 
@@ -74,6 +76,9 @@ namespace RadioSignal.ListeningPost
                     ChannelsMHz = OffCenter(ListeningPostEngine.ChannelList(o), centerMHz, o.ChannelBandwidthKHz, tunedMHz),
                     Modulation = o.Modulation,
                     DeviationKHz = o.DeviationKHz,
+                    AudioBandwidthKHz = o.AudioBandwidthKHz,
+                    LsbBelowMHz = o.LsbBelowMHz,
+                    PeakChannelsOnly = o.PeakChannelsOnly,
                     OccupiedWidthKHz = o.OccupiedWidthKHz,
                     MaxAsymmetryDb = o.MaxAsymmetryDb,
                     FilterBandwidthMHz = sampleRateMHz,
@@ -135,6 +140,8 @@ namespace RadioSignal.ListeningPost
             {
                 ListeningPostModulation.WidebandFm => (100.0, 200.0, 150.0, 5000.0),
                 ListeningPostModulation.NarrowbandFm => (12.5, 12.0, 10.0, 1250.0),
+                // SSB is not channelised: 1 kHz steps, one station per signal
+                ListeningPostModulation.Usb or ListeningPostModulation.Lsb => (1.0, 6.0, 2.4, 305.0),
                 _ => (10.0, 10.0, 8.0, 1250.0),
             };
             double reachMHz = sampleRateMHz / 2 - bandwidthKHz / 2000.0;
@@ -165,6 +172,7 @@ namespace RadioSignal.ListeningPost
                 MaxAsymmetryDb = mode == ListeningPostModulation.WidebandFm ? 10.0 : 100.0,
                 FilterBandwidthMHz = sampleRateMHz,
                 DetectIntervalSeconds = mode == ListeningPostModulation.WidebandFm ? 0.25 : 0.1,
+                PeakChannelsOnly = ListeningPostEngine.IsSideband(mode),
             };
         }
 

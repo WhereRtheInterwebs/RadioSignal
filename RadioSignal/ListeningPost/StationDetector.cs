@@ -43,6 +43,11 @@ namespace RadioSignal.ListeningPost
             public bool Active { get; internal set; }
 
             internal int ConfirmCount, ReleaseCount;
+
+            // Sideband placement (see PlaceBySidebandEdge): the bin of the voice's near edge, which way the voice lies from
+            // it (+1 USB, −1 LSB; 0 when unused), and this update's score
+            internal int EdgeBin, EdgeSide;
+            internal double EdgeScore;
         }
 
         private readonly Channel[] _channels;
@@ -50,6 +55,8 @@ namespace RadioSignal.ListeningPost
         private readonly int _fftSize;
         private readonly float[] _sorted;
         private readonly bool _adjacentChannels;
+        private readonly double _binHz;
+        private int _edgeGuardBins;
 
         /// <param name="sampleRateHz">Span of the spectra passed to <see cref="Update"/>.</param>
         /// <param name="fftSize">Bins per spectrum, from −rate/2 to +rate/2.</param>
@@ -62,7 +69,7 @@ namespace RadioSignal.ListeningPost
             ArgumentNullException.ThrowIfNull(channelOffsetsHz);
 
             _fftSize = fftSize;
-            double binHz = sampleRateHz / fftSize;
+            double binHz = _binHz = sampleRateHz / fftSize;
             _halfWidthBins = Math.Max(1, (int)Math.Round(occupiedWidthHz / 2 / binHz));
             _channels = new Channel[channelOffsetsHz.Count];
             for (int i = 0; i < _channels.Length; i++)
@@ -90,6 +97,40 @@ namespace RadioSignal.ListeningPost
 
         /// <summary>A channel this far below an adjacent channel is taken for the neighbour's splatter.</summary>
         public double NeighbourMaskDb { get; set; } = 30.0;
+
+        /// <summary>
+        /// Above 0, a channel qualifies only while no channel closer than this (in Hz) is stronger: for a raster
+        /// finer than a signal is wide, so one signal makes one station, on the raster point that best covers it. A
+        /// channel this close to a station already found is never found itself.
+        /// </summary>
+        public double PeakOnlyWithinHz { get; set; }
+
+        /// <summary>
+        /// For single sideband on a fine raster: <see cref="PeakOnlyWithinHz"/> compares channels by the sharp near edge
+        /// of the voice, not by their power. A transmitter's filter leaves nothing within 300 Hz of its dial frequency
+        /// and speech is strongest just past that, so the dial is where the power steps up: the score is the power in
+        /// <paramref name="guardHz"/> past each channel's edge less the power in <paramref name="guardHz"/> before it.
+        /// Comparing power alone is ambiguous, since a window a step short of the voice still holds most of it.
+        /// </summary>
+        /// <param name="edgeOffsetsHz">Each channel's edge (its dial frequency plus 300 Hz for USB, minus for LSB), relative to the spectrum's centre.</param>
+        /// <param name="sides">Which way the voice lies from each edge: +1 (USB), −1 (LSB).</param>
+        /// <param name="guardHz">Width measured on each side of the edge.</param>
+        public void PlaceBySidebandEdge(IReadOnlyList<double> edgeOffsetsHz, IReadOnlyList<int> sides, double guardHz = 1_000)
+        {
+            ArgumentNullException.ThrowIfNull(edgeOffsetsHz);
+            ArgumentNullException.ThrowIfNull(sides);
+            if (edgeOffsetsHz.Count != _channels.Length || sides.Count != _channels.Length)
+                throw new ArgumentException("One edge and one side per channel.");
+            _edgeGuardBins = Math.Max(1, (int)Math.Round(guardHz / _binHz));
+            for (int i = 0; i < _channels.Length; i++)
+            {
+                int bin = _fftSize / 2 + (int)Math.Round(edgeOffsetsHz[i] / _binHz);
+                if (bin - _edgeGuardBins < 0 || bin + _edgeGuardBins >= _fftSize)
+                    throw new ArgumentOutOfRangeException(nameof(edgeOffsetsHz), $"Edge {edgeOffsetsHz[i]} Hz does not fit in the spectrum.");
+                _channels[i].EdgeBin = bin;
+                _channels[i].EdgeSide = Math.Sign(sides[i]);
+            }
+        }
 
         /// <summary>Updates in a row a channel must qualify for before it becomes a station.</summary>
         public int ConfirmUpdates { get; set; } = 3;
@@ -132,6 +173,21 @@ namespace RadioSignal.ListeningPost
                 channel.PowerDb = 10 * Math.Log10(Math.Max(mean, 1e-20));
                 channel.SnrDb = channel.PowerDb - NoiseFloorDb;
                 channel.AsymmetryDb = 10 * Math.Log10(Math.Max(lower, 1e-20) / Math.Max(upper, 1e-20));
+                if (channel.EdgeSide != 0)
+                {
+                    // The edge's own bin straddles it and counts on neither side
+                    double voice = 0, before = 0;
+                    for (int k = 1; k <= _edgeGuardBins; k++)
+                    {
+                        voice += power[channel.EdgeBin + channel.EdgeSide * k];
+                        before += power[channel.EdgeBin - channel.EdgeSide * k];
+                    }
+                    channel.EdgeScore = voice - before;
+                }
+                else
+                {
+                    channel.EdgeScore = channel.PowerDb;
+                }
             }
 
             List<int>? found = null;
@@ -143,6 +199,13 @@ namespace RadioSignal.ListeningPost
                 {
                     if (i > 0 && _channels[i - 1].PowerDb - channel.PowerDb > NeighbourMaskDb) masked = true;
                     if (i + 1 < _channels.Length && _channels[i + 1].PowerDb - channel.PowerDb > NeighbourMaskDb) masked = true;
+                }
+                if (PeakOnlyWithinHz > 0)
+                {
+                    for (int j = i - 1; !masked && j >= 0 && channel.OffsetHz - _channels[j].OffsetHz < PeakOnlyWithinHz; j--)
+                        masked = _channels[j].EdgeScore > channel.EdgeScore || (!channel.Found && _channels[j].Found);
+                    for (int j = i + 1; !masked && j < _channels.Length && _channels[j].OffsetHz - channel.OffsetHz < PeakOnlyWithinHz; j++)
+                        masked = _channels[j].EdgeScore > channel.EdgeScore || (!channel.Found && _channels[j].Found);
                 }
                 bool qualifies = channel.SnrDb >= OnSnrDb && Math.Abs(channel.AsymmetryDb) <= MaxAsymmetryDb && !masked;
 

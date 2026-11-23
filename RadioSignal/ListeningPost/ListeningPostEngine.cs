@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using RadioSignal.Dsp;
@@ -15,8 +16,12 @@ namespace RadioSignal.ListeningPost
         WidebandFm,
         /// <summary>Two-way voice FM (marine, weather, amateur, railroad, MURS, FRS/GMRS): a few kHz of deviation, voice band only.</summary>
         NarrowbandFm,
-        /// <summary>AM voice (aviation, CB).</summary>
+        /// <summary>AM voice (aviation, CB) and AM broadcast (medium wave, shortwave).</summary>
         Am,
+        /// <summary>Upper sideband voice (HF aviation, marine and military, amateur from 10 MHz up). The channel is its dial frequency.</summary>
+        Usb,
+        /// <summary>Lower sideband voice (CB SSB, amateur below 10 MHz). The channel is its dial frequency.</summary>
+        Lsb,
     }
 
     /// <summary>What a <see cref="ListeningPostEngine"/> listens to. The defaults are the US FM broadcast band.</summary>
@@ -46,6 +51,24 @@ namespace RadioSignal.ListeningPost
 
         /// <summary>Narrowband FM only: the deviation that is full volume.</summary>
         public double DeviationKHz { get; init; } = 5.0;
+
+        /// <summary>
+        /// Narrowband FM and AM: the top of the audio (3 kHz for voice, wider for AM broadcast). The channel must be
+        /// wide enough to carry it: <see cref="ChannelBandwidthKHz"/> at least twice this.
+        /// </summary>
+        public double AudioBandwidthKHz { get; init; } = 3.0;
+
+        /// <summary>
+        /// SSB: channels below this frequency are lower sideband whatever <see cref="Modulation"/> says, as the
+        /// amateur convention has it (LSB below 10 MHz, USB above). Null for one sideband throughout.
+        /// </summary>
+        public double? LsbBelowMHz { get; init; }
+
+        /// <summary>
+        /// For a raster finer than a signal is wide (SSB on 1 kHz steps): a channel becomes a station only while it is
+        /// the strongest of the channels within <see cref="OccupiedWidthKHz"/> of it, so one signal is one station.
+        /// </summary>
+        public bool PeakChannelsOnly { get; init; }
 
         /// <summary>Width around each channel centre that the detector measures a station's power over.</summary>
         public double OccupiedWidthKHz { get; init; } = 150.0;
@@ -265,7 +288,8 @@ namespace RadioSignal.ListeningPost
             var offsets = new List<double>();
             foreach (double mhz in ChannelList(_options))
             {
-                double offsetHz = (mhz - _options.CenterFrequencyMHz) * 1e6;
+                // An SSB channel is looked for, and split out, on its sideband rather than its dial frequency
+                double offsetHz = (mhz - _options.CenterFrequencyMHz) * 1e6 + SidebandShiftHz(ModulationAt(_options, mhz));
                 if (Math.Abs(offsetHz) > reachHz)
                     continue;
                 raster.Add(mhz);
@@ -275,7 +299,15 @@ namespace RadioSignal.ListeningPost
             _detector = new StationDetector(rateHz, _options.FftSize, offsets, _options.OccupiedWidthKHz * 1e3)
             {
                 MaxAsymmetryDb = _options.MaxAsymmetryDb,
+                PeakOnlyWithinHz = _options.PeakChannelsOnly ? _options.OccupiedWidthKHz * 1e3 : 0,
             };
+            if (_options.PeakChannelsOnly && IsSideband(_options.Modulation))
+            {
+                // Unchannelised SSB: a signal is placed by the edge of its voice, 300 Hz from its dial frequency
+                var sides = _rasterMHz.Select(mhz => ModulationAt(_options, mhz) == ListeningPostModulation.Usb ? 1 : -1).ToArray();
+                var edges = _rasterMHz.Select((mhz, i) => (mhz - _options.CenterFrequencyMHz) * 1e6 + sides[i] * SidebandEdgeHz).ToArray();
+                _detector.PlaceBySidebandEdge(edges, sides);
+            }
             _stationOfChannel = new Station?[_rasterMHz.Length];
 
             _blockPower = new BandPowerAccumulator(_bank);
@@ -312,6 +344,29 @@ namespace RadioSignal.ListeningPost
                 raster.Add(Math.Round(options.FirstChannelMHz + i * options.ChannelSpacingKHz / 1e3, 6));
             return raster;
         }
+
+        /// <summary>How the channel on <paramref name="mhz"/> is demodulated: the band's modulation, or LSB below <see cref="ListeningPostOptions.LsbBelowMHz"/>.</summary>
+        public static ListeningPostModulation ModulationAt(ListeningPostOptions options, double mhz)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            if (options.Modulation is ListeningPostModulation.Usb or ListeningPostModulation.Lsb && options.LsbBelowMHz is double below)
+                return mhz < below ? ListeningPostModulation.Lsb : ListeningPostModulation.Usb;
+            return options.Modulation;
+        }
+
+        /// <summary>How far from its dial frequency an SSB transmitter's voice begins: its filter passes nothing nearer.</summary>
+        public const double SidebandEdgeHz = 300;
+
+        /// <summary>True for the single-sideband modes.</summary>
+        public static bool IsSideband(ListeningPostModulation modulation) => modulation is ListeningPostModulation.Usb or ListeningPostModulation.Lsb;
+
+        /// <summary>Where a channel's signal is centred, from its dial frequency: the voice sideband for SSB, else the dial itself.</summary>
+        public static double SidebandShiftHz(ListeningPostModulation modulation) => modulation switch
+        {
+            ListeningPostModulation.Usb => NarrowbandDemodulator.SidebandCentreHz,
+            ListeningPostModulation.Lsb => -NarrowbandDemodulator.SidebandCentreHz,
+            _ => 0.0,
+        };
 
         /// <summary>The detector, for its thresholds and its view of every raster channel.</summary>
         public StationDetector Detector => _detector;
@@ -558,9 +613,15 @@ namespace RadioSignal.ListeningPost
             }
             else
             {
-                var voice = new NarrowbandDemodulator(channelRateHz,
-                    _options.Modulation == ListeningPostModulation.Am ? NarrowbandDemodulator.Mode.Am : NarrowbandDemodulator.Mode.Fm,
-                    _options.AudioSampleRateHz, _options.DeviationKHz * 1e3);
+                var mode = ModulationAt(_options, _rasterMHz[rasterIndex]) switch
+                {
+                    ListeningPostModulation.Am => NarrowbandDemodulator.Mode.Am,
+                    ListeningPostModulation.Usb => NarrowbandDemodulator.Mode.Usb,
+                    ListeningPostModulation.Lsb => NarrowbandDemodulator.Mode.Lsb,
+                    _ => NarrowbandDemodulator.Mode.Fm,
+                };
+                var voice = new NarrowbandDemodulator(channelRateHz, mode, _options.AudioSampleRateHz, _options.DeviationKHz * 1e3,
+                    _options.AudioBandwidthKHz * 1e3);
                 station = new Station(_rasterMHz[rasterIndex], detected, channel, voice);
             }
             _stationOfChannel[rasterIndex] = station;

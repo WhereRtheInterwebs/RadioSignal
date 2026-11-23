@@ -373,7 +373,7 @@
                 <div class="lp-freq"><span @attributes="FreqBadge(station)">@ListeningPostBand.FormatMHz(station.FrequencyMHz)<small>MHz</small></span></div>
                 <div class="lp-meta">
                     <span class="lp-mode">@Post.Band.Mode @StereoButton(station, khz, onAir)</span>
-                    <span class="lp-snr" title="Signal above the band's noise floor. Carrier @(station.CarrierOffsetHz.ToString("+0;-0")) Hz from the channel centre." data-offset-hz="@station.CarrierOffsetHz.ToString("F0", System.Globalization.CultureInfo.InvariantCulture)">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
+                    <span class="lp-snr" title="@(double.IsFinite(station.CarrierOffsetHz) ? $"Signal above the band's noise floor. Carrier {station.CarrierOffsetHz:+0;-0} Hz from the channel centre." : "Signal above the band's noise floor (single sideband: no carrier to measure).")" data-offset-hz="@(double.IsFinite(station.CarrierOffsetHz) ? station.CarrierOffsetHz.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) : "")">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
                     @SignalBar(station, onAir)
                 </div>
                 <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">
@@ -511,6 +511,8 @@
         (ListeningPostModulation.NarrowbandFm, "NFM · voice FM"),
         (ListeningPostModulation.Am, "AM"),
         (ListeningPostModulation.WidebandFm, "FM · broadcast"),
+        (ListeningPostModulation.Usb, "USB · upper sideband"),
+        (ListeningPostModulation.Lsb, "LSB · lower sideband"),
     };
 
     private static string RasterLabel(ListeningPostBand band)

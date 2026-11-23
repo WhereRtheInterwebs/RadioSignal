@@ -1293,6 +1293,7 @@ else if (_menuOpen && _selected != null)
     {
         "FM" or "WFM" => 200,
         "AM" => mhz >= 108 ? 8.33 : 10,
+        "USB" or "LSB" or "SSB" => 3,
         _ => 12.5,
     };
 

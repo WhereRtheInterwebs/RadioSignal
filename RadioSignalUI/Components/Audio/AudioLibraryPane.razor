@@ -1045,6 +1045,7 @@
         {
             "FM" or "WFM" => 200,
             "AM" => s.FrequencyMHz >= 108 ? 8.33 : 10,
+            "USB" or "LSB" or "SSB" => 3,
             _ => 12.5,
         };
         var attributes = new Dictionary<string, object>
