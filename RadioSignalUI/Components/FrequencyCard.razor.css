@@ -221,3 +221,16 @@
 .fc-link:hover {
     text-decoration: underline;
 }
+
+.fc-lambda {
+    margin-left: 0.35rem;
+}
+
+.fc-lambda::before {
+    content: "·";
+    margin-right: 0.35rem;
+}
+
+.fc-foot > .fc-link + .fc-link {
+    margin-left: 0.15rem;
+}

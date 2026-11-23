@@ -1,0 +1,572 @@
+@page "/rf-calculator"
+@using System.Globalization
+@using System.Text.Json
+@using RadioSignalUI.Services.FrequencyInfo
+@using RadioSignalUI.Services.RfMath
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@implements IAsyncDisposable
+
+<PageFavicon Href="favicons/rf-calculator.svg" />
+<PageTitle>RF Calculator — RadioSignal</PageTitle>
+
+<div class="rc-workbench">
+    <header class="rc-topbar">
+        <div class="rc-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i>
+                <span>Tools</span>
+            </a>
+            <span class="rc-brand-icon"><i class="bi bi-rulers"></i></span>
+            <h4>RF Calculator</h4>
+        </div>
+        <div class="rc-units" role="group" aria-label="Units">
+            <button type="button" class="rc-seg @(!_imperial ? "on" : "")" @onclick="() => SetImperial(false)">Metric</button>
+            <button type="button" class="rc-seg @(_imperial ? "on" : "")" @onclick="() => SetImperial(true)">Imperial</button>
+        </div>
+    </header>
+
+    <div class="rc-columns">
+        <div class="rc-stack">
+            <!-- Frequency -->
+            <section class="rc-card">
+                <h5><i class="bi bi-broadcast"></i> Frequency</h5>
+                <div class="rc-row">
+                    <label class="rc-field">
+                        <span>Frequency (a bare number is MHz)</span>
+                        <input class="rc-input rc-input-big" @bind="FreqText" @bind:event="oninput" placeholder="915, 2.4 GHz, 7100 kHz"
+                               title="Type a number in MHz, or add a unit: Hz, kHz, MHz, GHz (k, M, G work too)" />
+                    </label>
+                </div>
+                <div class="rc-suggest">
+                    @foreach (var (name, exHz) in Examples)
+                    {
+                        <button type="button" class="rc-chip @(_hz == exHz ? "on" : "")" title="@RfFormat.Frequency(exHz)" @onclick="() => SetFrequency(exHz)">@name</button>
+                    }
+                </div>
+                @if (_hz is null)
+                {
+                    <p class="rc-error">Type a frequency such as 915, 146.52 MHz or 2.4G.</p>
+                }
+            </section>
+
+            @if (_hz is double hz)
+            {
+                var lam = RfCalc.Wavelength(hz);
+                var band = RfCalc.BandOf(hz);
+                var reference = RfCalc.ScaleReferenceFor(lam);
+                var plan = BandPlan.Lookup(hz / 1e6);
+
+                <!-- The wave -->
+                <section class="rc-card">
+                    <h5><i class="bi bi-activity"></i> The wave at @RfFormat.Frequency(hz)</h5>
+                    <div class="rc-stats">
+                        <div class="rc-stat" title="How far the wave travels during one cycle: c ÷ f">
+                            <span class="rc-stat-label">Wavelength λ</span>
+                            <span class="rc-stat-value">@RfFormat.Length(lam, _imperial)</span>
+                            <span class="rc-stat-sub">≈ @RfFormat.HowMany(lam / reference.SizeMeters, reference)</span>
+                        </div>
+                        <div class="rc-stat" title="How long one cycle takes: 1 ÷ f">
+                            <span class="rc-stat-label">Period</span>
+                            <span class="rc-stat-value">@RfFormat.Time(RfCalc.Period(hz))</span>
+                            <span class="rc-stat-sub">@RfFormat.Ratio(hz) cycles a second</span>
+                        </div>
+                        <div class="rc-stat" title="@(band is null ? "Outside the ITU radio bands" : $"{band.Name}: {RfFormat.Frequency(band.LowHz)} to {RfFormat.Frequency(band.HighHz)}")">
+                            <span class="rc-stat-label">ITU band</span>
+                            <span class="rc-stat-value">@(band?.Abbreviation ?? "—")</span>
+                            <span class="rc-stat-sub">@(band?.Name ?? "Outside the radio bands")</span>
+                        </div>
+                        <div class="rc-stat" title="HackRF One tunes 1 MHz to 6 GHz; an RTL-SDR (R820T2 tuner) about 24 MHz to 1.766 GHz">
+                            <span class="rc-stat-label">Can I receive it?</span>
+                            <span class="rc-stat-value rc-hw">
+                                <span class="@(RfCalc.HackRfCovers(hz) ? "yes" : "no")"><i class="bi @(RfCalc.HackRfCovers(hz) ? "bi-check-circle" : "bi-x-circle")"></i> HackRF</span>
+                                <span class="@(RfCalc.RtlSdrCovers(hz) ? "yes" : "no")"><i class="bi @(RfCalc.RtlSdrCovers(hz) ? "bi-check-circle" : "bi-x-circle")"></i> RTL-SDR</span>
+                            </span>
+                        </div>
+                    </div>
+                    @if (plan.Count > 0)
+                    {
+                        <div class="rc-plan">
+                            @foreach (var p in plan.Take(3))
+                            {
+                                <div class="rc-plan-item">
+                                    <span class="rc-plan-title">@p.Title</span>
+                                    @if (p.Detail.Length > 0)
+                                    {
+                                        <span class="rc-sub">@p.Detail</span>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                    <div class="rc-foot">
+                        <a class="rc-link" href="@DirectoryUrl(hz)" target="_blank" title="Who is licensed on this frequency near you">
+                            Frequency Directory <i class="bi bi-box-arrow-up-right"></i>
+                        </a>
+                    </div>
+                </section>
+
+                <!-- Antennas -->
+                <section class="rc-card">
+                    <h5><i class="bi bi-reception-4"></i> Antenna lengths</h5>
+                    <div class="rc-row">
+                        <label class="rc-field rc-narrow" title="A wire antenna resonates a little short of the free-space length because of the end effect. 0.95 is the usual figure for thin wire; 1 gives the free-space length.">
+                            <span>Wire shortening factor</span>
+                            <input class="rc-input" type="number" step="0.01" min="0.5" max="1" @bind="_wireFactor" @bind:event="oninput" />
+                        </label>
+                        <label class="rc-field rc-narrow" title="Velocity factor of the coax: about 0.66 for solid polyethylene (RG-58, RG-213), 0.78–0.85 for foam (LMR-400 is 0.85)">
+                            <span>Coax velocity factor</span>
+                            <input class="rc-input" type="number" step="0.01" min="0.5" max="1" @bind="_coaxVf" @bind:event="oninput" />
+                        </label>
+                    </div>
+                    <table class="rc-table">
+                        <thead>
+                            <tr><th>Element</th><th title="Length in free space">Free space</th><th title="What to cut, after the shortening factor">Cut length</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>½-wave dipole <span class="rc-sub">(whole antenna)</span></td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.5))</td>
+                                <td class="rc-mono rc-strong">@L(RfCalc.AntennaLength(hz, 0.5, WireFactor))</td>
+                            </tr>
+                            <tr>
+                                <td>&nbsp;&nbsp;each dipole leg</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.25))</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.25, WireFactor))</td>
+                            </tr>
+                            <tr>
+                                <td>¼-wave monopole / ground plane</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.25))</td>
+                                <td class="rc-mono rc-strong">@L(RfCalc.AntennaLength(hz, 0.25, WireFactor))</td>
+                            </tr>
+                            <tr>
+                                <td>⅝-wave vertical</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.625))</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.625, WireFactor))</td>
+                            </tr>
+                            <tr>
+                                <td>Full-wave loop <span class="rc-sub">(perimeter)</span></td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 1))</td>
+                                <td class="rc-mono" title="A loop is cut slightly long, about 1.02 λ">@L(RfCalc.AntennaLength(hz, 1, 1.02))</td>
+                            </tr>
+                            <tr>
+                                <td>¼-wave coax stub</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.25))</td>
+                                <td class="rc-mono" title="Free-space length × the coax velocity factor">@L(RfCalc.AntennaLength(hz, 0.25, CoaxVf))</td>
+                            </tr>
+                            <tr>
+                                <td>½-wave coax stub</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.5))</td>
+                                <td class="rc-mono">@L(RfCalc.AntennaLength(hz, 0.5, CoaxVf))</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <p class="rc-help rc-note">Cut a little long and trim: the real resonance depends on wire thickness, height and what is nearby.</p>
+                </section>
+            }
+        </div>
+
+        <div class="rc-stack">
+            <!-- 3D wave -->
+            <section class="rc-card rc-wave-card">
+                <h5><i class="bi bi-badge-3d"></i> See the wave at its real size</h5>
+                <div class="rc-row rc-controls">
+                    <div class="rc-segs" role="group" aria-label="Antenna">
+                        <button type="button" class="rc-seg @(_antenna == "dipole" ? "on" : "")" @onclick="@(() => SetAntenna("dipole"))"
+                                title="A ½-wave dipole: two ¼-wave wires fed in the middle">½-wave dipole</button>
+                        <button type="button" class="rc-seg @(_antenna == "monopole" ? "on" : "")" @onclick="@(() => SetAntenna("monopole"))"
+                                title="A ¼-wave whip on a ground plane of four ¼-wave radials">¼-wave monopole</button>
+                    </div>
+                    <div class="rc-segs" role="group" aria-label="Polarization">
+                        @foreach (var (key, name) in Polarizations)
+                        {
+                            var locked = _antenna == "monopole" && key != "vertical";
+                            <button type="button" class="rc-seg @(_polarization == key ? "on" : "")" disabled="@locked"
+                                    title="@(locked ? "A monopole stands up from its ground plane, so it is always vertically polarized" : null)"
+                                    @onclick="() => _polarization = key">@name</button>
+                        }
+                    </div>
+                    <label class="rc-check" title="The magnetic field travels with the electric field, at right angles to it">
+                        <input type="checkbox" @bind="_showH" /> Magnetic field
+                    </label>
+                    <label class="rc-check" title="How strongly the antenna sends in each direction: the further the surface is from the antenna, the stronger the wave that way">
+                        <input type="checkbox" @bind="_showPattern" /> Radiation pattern
+                    </label>
+                    <label class="rc-field rc-inline">
+                        <span>For scale</span>
+                        <select class="rc-input" @bind="_refKey">
+                            <option value="auto">Automatic</option>
+                            @foreach (var r in RfCalc.ScaleReferences)
+                            {
+                                <option value="@r.Key">@Cap(r.Name)</option>
+                            }
+                        </select>
+                    </label>
+                    <button type="button" class="btn btn-sm btn-outline-info rc-play" @onclick="() => _playing = !_playing" title="@(_playing ? "Pause" : "Play")">
+                        <i class="bi @(_playing ? "bi-pause-fill" : "bi-play-fill")"></i>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary rc-play" @onclick="ResetView" title="Reset the view">
+                        <i class="bi bi-arrow-counterclockwise"></i>
+                    </button>
+                </div>
+                <canvas id="rcWaveCanvas" class="rc-wave-canvas"></canvas>
+                @if (_hz is double h3)
+                {
+                    var sr = SelectedReference(h3);
+                    <p class="rc-help rc-note">
+                        Everything is to scale except the height of the wave: a field has a strength, not a size, so it is drawn at a fixed fraction of λ.
+                        The @sr.Name is @sr.SizeNote. A real wave this frequency would complete @RfFormat.Ratio(h3) cycles every second.
+                    </p>
+                    @if (_antenna == "monopole")
+                    {
+                        <p class="rc-help rc-note">
+                            <b>Monopole:</b> the ground plane acts as a mirror. Above the radials the fields are the same as a dipole's, as if the dashed
+                            mirror image were the dipole's missing lower half. Below them nothing is sent, so the pattern is half a doughnut. The same power
+                            in half the space makes it 3 dB stronger (5.15 dBi against a dipole's 2.15 dBi). With half the antenna, the feed impedance is
+                            about 36 Ω instead of 73 Ω; drooping the radials to about 45° raises it toward 50 Ω. A small or missing ground plane lets the coax
+                            shield become the other half, and the pattern goes lopsided.
+                        </p>
+                    }
+                    else if (_showPattern)
+                    {
+                        <p class="rc-help rc-note">
+                            <b>Dipole pattern:</b> a doughnut around the wire. It sends most broadside (at right angles to the wire) and nothing off its
+                            ends, for 2.15 dBi of gain over an antenna that sent equally every way.
+                        </p>
+                    }
+                }
+            </section>
+        </div>
+    </div>
+
+    @if (_hz is double f)
+    {
+        <div class="rc-tools">
+            <!-- Link budget -->
+            <details class="rc-card rc-tool" open>
+                <summary><i class="bi bi-arrow-left-right"></i> Path loss &amp; link budget</summary>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow"><span>Distance (@(_imperial ? "mi" : "km"))</span>
+                        <input class="rc-input" type="number" step="any" min="0" @bind="_distance" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow"><span>TX power (dBm)</span>
+                        <input class="rc-input" type="number" step="any" @bind="_txDbm" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow" title="2.15 dBi for a dipole, 0 for isotropic"><span>TX gain (dBi)</span>
+                        <input class="rc-input" type="number" step="any" @bind="_txGain" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow"><span>RX gain (dBi)</span>
+                        <input class="rc-input" type="number" step="any" @bind="_rxGain" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow" title="Coax, connectors, walls, foliage..."><span>Other losses (dB)</span>
+                        <input class="rc-input" type="number" step="any" @bind="_losses" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow" title="The weakest signal the receiver can decode"><span>RX sensitivity (dBm)</span>
+                        <input class="rc-input" type="number" step="any" @bind="_sensitivity" @bind:event="oninput" /></label>
+                </div>
+                @if (DistanceMeters is double d && d > 0)
+                {
+                    var fspl = RfCalc.FreeSpacePathLossDb(d, f);
+                    var rx = RfCalc.ReceivedPowerDbm(_txDbm, _txGain, _rxGain, _losses, d, f);
+                    var margin = rx - _sensitivity;
+                    var maxRange = RfCalc.DistanceForPathLoss(_txDbm + _txGain + _rxGain - _losses - _sensitivity, f);
+                    <div class="rc-results">
+                        <div><span>Free-space path loss</span><b>@RfFormat.Db(fspl)</b></div>
+                        <div><span>Received power</span><b>@RfFormat.Db(rx, "dBm")</b> <span class="rc-sub">(@RfFormat.Power(RfCalc.DbmToWatts(rx)))</span></div>
+                        <div><span>Link margin</span><b class="@(margin >= 10 ? "good" : margin >= 0 ? "warn" : "bad")">@RfFormat.Db(margin)</b></div>
+                        <div title="The distance where the margin reaches 0 dB in free space"><span>Free-space range</span><b>@L(maxRange)</b></div>
+                    </div>
+                    <p class="rc-help rc-note">Free space is the best case: on the ground, buildings and terrain usually cost another 10–40 dB. Aim for 10 dB of margin or more.</p>
+                }
+            </details>
+
+            <!-- Fresnel zone -->
+            <details class="rc-card rc-tool" open>
+                <summary><i class="bi bi-circle"></i> Fresnel zone</summary>
+                <p class="rc-help">The football-shaped space around the straight line between two antennas that must stay mostly clear (60% of the first zone) for a clean signal. Uses the link distance above.</p>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow"><span>Obstacle from one end (@(_imperial ? "mi" : "km"))</span>
+                        <input class="rc-input" type="number" step="any" min="0" @bind="_obstacle" @bind:event="oninput" placeholder="midpoint" /></label>
+                </div>
+                @if (DistanceMeters is double dd && dd > 0)
+                {
+                    var d1 = _obstacle is double ob && ob > 0 ? Math.Min(ob * DistanceUnit, dd * 0.999) : dd / 2;
+                    var r1 = RfCalc.FresnelRadius(f, d1, dd - d1);
+                    var rMid = RfCalc.FresnelRadius(f, dd / 2, dd / 2);
+                    <div class="rc-results">
+                        <div><span>First zone radius there</span><b>@L(r1)</b></div>
+                        <div><span>60% clearance needed</span><b>@L(r1 * 0.6)</b></div>
+                        <div><span>Widest (at the midpoint)</span><b>@L(rMid)</b></div>
+                    </div>
+                }
+            </details>
+
+            <!-- Radio horizon -->
+            <details class="rc-card rc-tool" open>
+                <summary><i class="bi bi-globe-americas"></i> Radio horizon</summary>
+                <p class="rc-help">How far line of sight reaches over the curve of the Earth, with normal atmospheric bending (the 4/3 Earth). VHF and up mostly stop here.</p>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow"><span>Antenna A height (@(_imperial ? "ft" : "m"))</span>
+                        <input class="rc-input" type="number" step="any" min="0" @bind="_h1" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow"><span>Antenna B height (@(_imperial ? "ft" : "m"))</span>
+                        <input class="rc-input" type="number" step="any" min="0" @bind="_h2" @bind:event="oninput" /></label>
+                </div>
+                <div class="rc-results">
+                    <div><span>A's horizon</span><b>@L(RfCalc.RadioHorizon(_h1 * HeightUnit))</b></div>
+                    <div><span>B's horizon</span><b>@L(RfCalc.RadioHorizon(_h2 * HeightUnit))</b></div>
+                    <div><span>Longest A–B path</span><b>@L(RfCalc.LineOfSightRange(_h1 * HeightUnit, _h2 * HeightUnit))</b></div>
+                </div>
+            </details>
+
+            <!-- Power -->
+            <details class="rc-card rc-tool" open>
+                <summary><i class="bi bi-lightning-charge"></i> Power conversion</summary>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow"><span>dBm</span>
+                        <input class="rc-input" type="number" step="any" value="@Num(_powerDbm)" @oninput="OnDbmInput" /></label>
+                    <label class="rc-field rc-narrow"><span>Watts</span>
+                        <input class="rc-input" type="number" step="any" min="0" value="@Num(RfCalc.DbmToWatts(_powerDbm))" @oninput="OnWattsInput" /></label>
+                </div>
+                @{
+                    var watts = RfCalc.DbmToWatts(_powerDbm);
+                    var vrms = RfCalc.WattsToVrms(watts);
+                }
+                <div class="rc-results">
+                    <div><span>Power</span><b>@RfFormat.Power(watts)</b></div>
+                    <div title="Into a 50 Ω load"><span>Voltage (RMS, 50 Ω)</span><b>@RfFormat.Voltage(vrms)</b></div>
+                    <div title="Peak to peak, as an oscilloscope shows it"><span>Voltage (peak–peak)</span><b>@RfFormat.Voltage(RfCalc.VrmsToVpp(vrms))</b></div>
+                </div>
+                <p class="rc-help rc-note">0 dBm is 1 mW. Every 3 dB doubles the power, every 10 dB is ×10.</p>
+            </details>
+
+            <!-- SDR -->
+            <details class="rc-card rc-tool" open>
+                <summary><i class="bi bi-cpu"></i> SDR sampling</summary>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow" title="The HackRF runs 2–20 MS/s"><span>Sample rate (MS/s)</span>
+                        <input class="rc-input" type="number" step="any" min="0" @bind="_sampleRateMs" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow"><span>FFT size</span>
+                        <select class="rc-input" @bind="_fftSize">
+                            @foreach (var n in FftSizes)
+                            {
+                                <option value="@n">@n</option>
+                            }
+                        </select></label>
+                </div>
+                @if (_sampleRateMs > 0)
+                {
+                    var rate = _sampleRateMs * 1e6;
+                    <div class="rc-results">
+                        <div title="With complex (I/Q) samples the whole sample rate is usable bandwidth"><span>Spectrum shown</span><b>@RfFormat.Frequency(f - rate / 2) – @RfFormat.Frequency(f + rate / 2)</b></div>
+                        <div><span>FFT bin width</span><b>@RfFormat.Frequency(RfCalc.FftBinWidth(rate, _fftSize))</b></div>
+                        <div><span>Time per sample</span><b>@RfFormat.Time(1 / rate)</b></div>
+                        <div title="How far the wave moves between two samples"><span>Light travels per sample</span><b>@L(RfCalc.DistancePerSample(rate))</b></div>
+                        <div title="One FFT frame covers this much time"><span>One FFT frame</span><b>@RfFormat.Time(_fftSize / rate)</b></div>
+                    </div>
+                }
+            </details>
+        </div>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "mhz")]
+    public double? QueryMHz { get; set; }
+
+    // Each cycle of the 3D wave takes this long on screen, so time there runs f × this slower than real life
+    private const double SecondsPerCycle = 1.6;
+
+    private static readonly (string Name, double Hz)[] Examples =
+    [
+        ("40 m ham 7.1", 7.1e6),
+        ("CB 27.185", 27.185e6),
+        ("FM 98.1", 98.1e6),
+        ("2 m ham 146.52", 146.52e6),
+        ("NOAA 162.55", 162.55e6),
+        ("ISM 433.92", 433.92e6),
+        ("ISM 915", 915e6),
+        ("GPS L1 1575.42", 1575.42e6),
+        ("Wi-Fi 2.45 GHz", 2.45e9),
+        ("5.8 GHz", 5.8e9),
+    ];
+
+    private static readonly (string Key, string Name)[] Polarizations =
+        [("vertical", "Vertical"), ("horizontal", "Horizontal"), ("circular", "Circular")];
+
+    private static readonly int[] FftSizes = [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
+
+    private string _freqText = "915";
+    private double? _hz = 915e6;
+    private bool _imperial;
+    private double _wireFactor = RfCalc.DefaultWireFactor;
+    private double _coaxVf = RfCalc.DefaultCoaxVelocityFactor;
+
+    private string _antenna = "dipole";
+    private bool _showPattern = true;
+    private string _polarization = "vertical";
+
+    // A monopole can only stand up from its ground plane, so it is always vertical
+    private void SetAntenna(string antenna)
+    {
+        _antenna = antenna;
+        if (antenna == "monopole")
+            _polarization = "vertical";
+    }
+    private bool _showH = true;
+    private string _refKey = "auto";
+    private bool _playing = true;
+
+    private double _distance = 1;
+    private double _txDbm = 10;
+    private double _txGain = 2.15;
+    private double _rxGain = 2.15;
+    private double _losses = 2;
+    private double _sensitivity = -100;
+    private double? _obstacle;
+    private double _h1 = 10;
+    private double _h2 = 2;
+    private double _powerDbm = 20;
+    private double _sampleRateMs = 20;
+    private int _fftSize = 2048;
+
+    private bool _sceneReady;
+    private string? _lastScene;
+
+    private string FreqText
+    {
+        get => _freqText;
+        set
+        {
+            _freqText = value;
+            _hz = RfCalc.TryParseFrequency(value, out var hz) && hz >= 3 && hz < 3e12 ? hz : null;
+        }
+    }
+
+    // Switching units keeps the same physical distances and heights in the boxes, just in the new unit
+    private void SetImperial(bool imperial)
+    {
+        if (imperial == _imperial)
+            return;
+        double distance = DistanceUnit, height = HeightUnit;
+        _imperial = imperial;
+        _distance = Round(_distance * distance / DistanceUnit);
+        _obstacle = _obstacle is double ob ? Round(ob * distance / DistanceUnit) : null;
+        _h1 = Round(_h1 * height / HeightUnit);
+        _h2 = Round(_h2 * height / HeightUnit);
+    }
+
+    private static double Round(double v) => double.Parse(RfFormat.Sig(v), CultureInfo.InvariantCulture);
+
+    private double WireFactor =>_wireFactor is > 0 and <= 1.2 ? _wireFactor : RfCalc.DefaultWireFactor;
+    private double CoaxVf => _coaxVf is > 0 and <= 1 ? _coaxVf : RfCalc.DefaultCoaxVelocityFactor;
+    private double DistanceUnit => _imperial ? 1609.344 : 1000;
+    private double HeightUnit => _imperial ? 0.3048 : 1;
+    private double? DistanceMeters => _distance > 0 ? _distance * DistanceUnit : null;
+
+    protected override void OnParametersSet()
+    {
+        if (QueryMHz is double mhz && mhz > 0)
+            SetFrequency(mhz * 1e6);
+    }
+
+    private void SetFrequency(double hz)
+    {
+        _hz = hz;
+        _freqText = (hz / 1e6).ToString("0.######", CultureInfo.InvariantCulture);
+    }
+
+    private ScaleReference SelectedReference(double hz) =>
+        RfCalc.ScaleReferenceByKey(_refKey) ?? RfCalc.ScaleReferenceFor(RfCalc.Wavelength(hz));
+
+    private string L(double meters) => RfFormat.Length(meters, _imperial);
+
+    private static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    private static string Num(double v) => double.IsFinite(v) ? RfFormat.Sig(v) : "";
+
+    private void OnDbmInput(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v))
+            _powerDbm = v;
+    }
+
+    private void OnWattsInput(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) && w > 0)
+            _powerDbm = RfCalc.WattsToDbm(w);
+    }
+
+    private static string DirectoryUrl(double hz) =>
+        $"frequency-directory?mhz={(hz / 1e6).ToString("0.######", CultureInfo.InvariantCulture)}";
+
+    private object? SceneOptions()
+    {
+        if (_hz is not double hz)
+            return null;
+        var lam = RfCalc.Wavelength(hz);
+        bool monopole = _antenna == "monopole";
+        var antenna = RfCalc.AntennaLength(hz, monopole ? 0.25 : 0.5, WireFactor);
+        var radial = RfCalc.AntennaLength(hz, 0.25, WireFactor);
+        var r = SelectedReference(hz);
+        return new
+        {
+            frequencyHz = hz,
+            wavelengthM = lam,
+            antenna = _antenna,
+            antennaM = antenna,
+            radialM = radial,
+            polarization = monopole ? "vertical" : _polarization,
+            showH = _showH,
+            showPattern = _showPattern,
+            cycles = 2,
+            playing = _playing,
+            secondsPerCycle = SecondsPerCycle,
+            imperial = _imperial,
+            reference = new { key = r.Key, name = r.Name, sizeM = r.SizeMeters },
+            labels = new
+            {
+                lambda = $"λ = {L(lam)}",
+                antenna = monopole ? $"¼-wave monopole {L(antenna)} · 4 radials" : $"½-wave dipole {L(antenna)}",
+                mirror = monopole ? "mirror image" : null,
+                reference = $"{Cap(r.Name)} · {L(r.SizeMeters)}",
+            },
+            hud = new
+            {
+                title = $"{RfFormat.Frequency(hz)} · λ {L(lam)} ≈ {RfFormat.HowMany(lam / r.SizeMeters, r)}",
+                slow = $"time slowed ≈ {RfFormat.Ratio(hz * SecondsPerCycle)}×",
+            },
+        };
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var options = SceneOptions();
+        var json = JsonSerializer.Serialize(options);
+        if (_sceneReady && json == _lastScene)
+            return;
+        try
+        {
+            if (!_sceneReady)
+            {
+                await JS.InvokeVoidAsync("rfWave3d.init", "rcWaveCanvas", options);
+                _sceneReady = true;
+            }
+            else
+            {
+                await JS.InvokeVoidAsync("rfWave3d.update", "rcWaveCanvas", options);
+            }
+            _lastScene = json;
+        }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { } // prerendering
+    }
+
+    private async Task ResetView()
+    {
+        try { await JS.InvokeVoidAsync("rfWave3d.resetView", "rcWaveCanvas"); }
+        catch (JSDisconnectedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!_sceneReady)
+            return;
+        try { await JS.InvokeVoidAsync("rfWave3d.dispose", "rcWaveCanvas"); }
+        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException) { }
+    }
+}

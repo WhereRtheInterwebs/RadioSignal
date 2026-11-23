@@ -1,5 +1,6 @@
 @using System.Globalization
 @using RadioSignalUI.Services.FrequencyInfo
+@using RadioSignalUI.Services.RfMath
 @inject FrequencyInfoService Info
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -15,6 +16,7 @@
             <div class="fc-head-text">
                 <div class="fc-freq">@FormatMHz(req.MHz)<small>MHz</small>
                     <span class="fc-width" title="Signal width used to match channels">± @FormatKHz(req.BandwidthKHz / 2) kHz</span>
+                    <span class="fc-width fc-lambda" title="@WavelengthTitle(req.MHz)">λ @RfFormat.Length(RfCalc.Wavelength(req.MHz * 1e6))</span>
                 </div>
                 @if (req.Label is { Length: > 0 } label)
                 {
@@ -119,6 +121,9 @@
             </span>
             <a class="fc-link" href="@DirectoryUrl(req)" target="_blank" title="Open this frequency in the Frequency Directory in a new window">
                 Frequency Directory <i class="bi bi-box-arrow-up-right"></i>
+            </a>
+            <a class="fc-link" href="@CalculatorUrl(req)" target="_blank" title="Antenna lengths, path loss and a 3D view of this wave in the RF Calculator, in a new window">
+                RF Calculator <i class="bi bi-box-arrow-up-right"></i>
             </a>
         </div>
     </div>
@@ -251,6 +256,15 @@
 
     private static string DirectoryUrl(CardRequest req) =>
         $"frequency-directory?mhz={req.MHz.ToString("0.######", CultureInfo.InvariantCulture)}&bw={req.BandwidthKHz.ToString("0.###", CultureInfo.InvariantCulture)}";
+
+    private static string CalculatorUrl(CardRequest req) =>
+        $"rf-calculator?mhz={req.MHz.ToString("0.######", CultureInfo.InvariantCulture)}";
+
+    private static string WavelengthTitle(double mhz)
+    {
+        double lam = RfCalc.Wavelength(mhz * 1e6);
+        return $"Wavelength: one cycle of this wave is {RfFormat.Length(lam)} ({RfFormat.Length(lam, imperial: true)}) long";
+    }
 
     private static string FormatMHz(double mhz) => mhz.ToString(mhz >= 1000 ? "0.000###" : "0.000####", CultureInfo.InvariantCulture);
 
