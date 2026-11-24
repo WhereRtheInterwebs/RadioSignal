@@ -242,22 +242,44 @@
     @if (_hz is double f)
     {
         <div class="rc-tools">
-            <!-- Link budget -->
-            <details class="rc-card rc-tool" open>
-                <summary><i class="bi bi-arrow-left-right"></i> Path loss &amp; link budget</summary>
-                <div class="rc-row">
-                    <label class="rc-field rc-narrow"><span>Distance (@(_imperial ? "mi" : "km"))</span>
-                        <input class="rc-input" type="number" step="any" min="0" @bind="_distance" @bind:event="oninput" /></label>
-                    <label class="rc-field rc-narrow"><span>TX power (dBm)</span>
-                        <input class="rc-input" type="number" step="any" @bind="_txDbm" @bind:event="oninput" /></label>
-                    <label class="rc-field rc-narrow" title="2.15 dBi for a dipole, 0 for isotropic"><span>TX gain (dBi)</span>
-                        <input class="rc-input" type="number" step="any" @bind="_txGain" @bind:event="oninput" /></label>
-                    <label class="rc-field rc-narrow"><span>RX gain (dBi)</span>
-                        <input class="rc-input" type="number" step="any" @bind="_rxGain" @bind:event="oninput" /></label>
-                    <label class="rc-field rc-narrow" title="Coax, connectors, walls, foliage..."><span>Other losses (dB)</span>
-                        <input class="rc-input" type="number" step="any" @bind="_losses" @bind:event="oninput" /></label>
-                    <label class="rc-field rc-narrow" title="The weakest signal the receiver can decode"><span>RX sensitivity (dBm)</span>
-                        <input class="rc-input" type="number" step="any" @bind="_sensitivity" @bind:event="oninput" /></label>
+            <!-- Link: budget and path -->
+            <details class="rc-card rc-tool rc-tool-wide" open>
+                <summary><i class="bi bi-arrow-left-right"></i> Link: budget &amp; path</summary>
+                <p class="rc-help">
+                    How much signal survives the trip from A to B, and whether the path between them is clear. The football-shaped first Fresnel zone around
+                    the straight line must stay 60% clear for a clean signal, and over a long path the curve of the Earth rises into it (with normal atmospheric bending, the 4/3 Earth).
+                </p>
+                <div class="rc-link-inputs">
+                    <fieldset class="rc-group">
+                        <legend>Radios</legend>
+                        <div class="rc-row">
+                            <label class="rc-field rc-narrow"><span>TX power (dBm)</span>
+                                <input class="rc-input" type="number" step="any" @bind="_txDbm" @bind:event="oninput" /></label>
+                            <label class="rc-field rc-narrow" title="2.15 dBi for a dipole, 0 for isotropic"><span>TX gain (dBi)</span>
+                                <input class="rc-input" type="number" step="any" @bind="_txGain" @bind:event="oninput" /></label>
+                            <label class="rc-field rc-narrow"><span>RX gain (dBi)</span>
+                                <input class="rc-input" type="number" step="any" @bind="_rxGain" @bind:event="oninput" /></label>
+                            <label class="rc-field rc-narrow" title="Coax, connectors, walls, foliage..."><span>Other losses (dB)</span>
+                                <input class="rc-input" type="number" step="any" @bind="_losses" @bind:event="oninput" /></label>
+                            <label class="rc-field rc-narrow" title="The weakest signal the receiver can decode"><span>RX sensitivity (dBm)</span>
+                                <input class="rc-input" type="number" step="any" @bind="_sensitivity" @bind:event="oninput" /></label>
+                        </div>
+                    </fieldset>
+                    <fieldset class="rc-group">
+                        <legend>Path</legend>
+                        <div class="rc-row">
+                            <label class="rc-field rc-narrow"><span>Distance (@(_imperial ? "mi" : "km"))</span>
+                                <input class="rc-input" type="number" step="any" min="0" @bind="_distance" @bind:event="oninput" /></label>
+                            <label class="rc-field rc-narrow"><span>Antenna A height (@(_imperial ? "ft" : "m"))</span>
+                                <input class="rc-input" type="number" step="any" min="0" @bind="_h1" @bind:event="oninput" /></label>
+                            <label class="rc-field rc-narrow"><span>Antenna B height (@(_imperial ? "ft" : "m"))</span>
+                                <input class="rc-input" type="number" step="any" min="0" @bind="_h2" @bind:event="oninput" /></label>
+                            <label class="rc-field rc-narrow"><span>Obstacle from A (@(_imperial ? "mi" : "km"))</span>
+                                <input class="rc-input" type="number" step="any" min="0" @bind="_obstacle" @bind:event="oninput" placeholder="midpoint" /></label>
+                            <label class="rc-field rc-narrow" title="A building, tree line or hill at that spot, measured from the ground there"><span>Obstacle height (@(_imperial ? "ft" : "m"))</span>
+                                <input class="rc-input" type="number" step="any" min="0" @bind="_obstacleHeight" @bind:event="oninput" /></label>
+                        </div>
+                    </fieldset>
                 </div>
                 @if (DistanceMeters is double d && d > 0)
                 {
@@ -265,52 +287,110 @@
                     var rx = RfCalc.ReceivedPowerDbm(_txDbm, _txGain, _rxGain, _losses, d, f);
                     var margin = rx - _sensitivity;
                     var maxRange = RfCalc.DistanceForPathLoss(_txDbm + _txGain + _rxGain - _losses - _sensitivity, f);
-                    <div class="rc-results">
-                        <div><span>Free-space path loss</span><b>@RfFormat.Db(fspl)</b></div>
-                        <div><span>Received power</span><b>@RfFormat.Db(rx, "dBm")</b> <span class="rc-sub">(@RfFormat.Power(RfCalc.DbmToWatts(rx)))</span></div>
-                        <div><span>Link margin</span><b class="@(margin >= 10 ? "good" : margin >= 0 ? "warn" : "bad")">@RfFormat.Db(margin)</b></div>
-                        <div title="The distance where the margin reaches 0 dB in free space"><span>Free-space range</span><b>@L(maxRange)</b></div>
+                    var p = BuildProfile(f, d);
+                    <div class="rc-link-cols">
+                        <div class="rc-link-col">
+                            <h3 class="rc-subhead">Link budget</h3>
+                            @if (BuildBudget(fspl, rx) is { } b)
+                            {
+                        <svg class="rc-budget" viewBox="0 0 @F(BudgetW) @F(BudgetH)" role="img"
+                             aria-label="Link budget as steps: transmit power, plus and minus each gain and loss, down to the received power and the margin over sensitivity">
+                            @foreach (var (y, label) in b.Ticks)
+                            {
+                                <g>
+                                    <line class="rc-bd-grid" x1="@F(BdLeft)" y1="@F(y)" x2="@F(BudgetW - BdRight)" y2="@F(y)" />
+                                    <text class="rc-bd-axis" x="@F(BdLeft - 5)" y="@F(y + 3.5)" text-anchor="end">@label</text>
+                                </g>
+                            }
+                            @foreach (var s in b.Steps)
+                            {
+                                <g>
+                                    <rect class="rc-bd-bar @s.Kind" x="@F(s.X)" y="@F(s.Top)" width="@F(s.Width)" height="@F(Math.Max(1, s.Bottom - s.Top))" rx="1.5" />
+                                    @if (s.ConnectToX is double cx)
+                                    {
+                                        <line class="rc-bd-link" x1="@F(s.X + s.Width)" y1="@F(s.EndY)" x2="@F(cx)" y2="@F(s.EndY)" />
+                                    }
+                                    <text class="rc-bd-value" x="@F(s.X + s.Width / 2)" y="@F(s.Top - 4)" text-anchor="middle">@s.Value</text>
+                                    <text class="rc-bd-cat" x="@F(s.X + s.Width / 2)" y="@F(BudgetH - 8)" text-anchor="middle">@s.Label</text>
+                                </g>
+                            }
+                            <text class="rc-bd-axis" x="@F(BdLeft - 5)" y="10" text-anchor="end">dBm</text>
+                            <line class="rc-bd-sens" x1="@F(BdLeft)" y1="@F(b.SensY)" x2="@F(BudgetW - BdRight)" y2="@F(b.SensY)" />
+                            <text class="rc-bd-axis sens" x="@F(b.Steps[1].X)" y="@F(b.SensY - 4)">RX sensitivity @RfFormat.Db(_sensitivity, "dBm")</text>
+                            <path class="rc-bd-margin @b.MarginStatus" d="M@F(b.MarginX) @F(b.RxY) h5 V@F(b.SensY) h-5" />
+                            <text class="rc-bd-mlabel @b.MarginStatus" x="@F(b.MarginX + 9)" y="@F((b.RxY + b.SensY) / 2 - 2)">margin</text>
+                            <text class="rc-bd-mlabel @b.MarginStatus strong" x="@F(b.MarginX + 9)" y="@F((b.RxY + b.SensY) / 2 + 10)">@Signed(margin)</text>
+                        </svg>
+                            }
+                            <div class="rc-results">
+                                <div><span>Free-space path loss</span><b>@RfFormat.Db(fspl)</b></div>
+                                <div><span>Received power</span><b>@RfFormat.Db(rx, "dBm")</b> <span class="rc-sub">(@RfFormat.Power(RfCalc.DbmToWatts(rx)))</span></div>
+                                <div><span>Link margin</span><b class="@(margin >= 10 ? "good" : margin >= 0 ? "warn" : "bad")">@RfFormat.Db(margin)</b></div>
+                                <div title="The distance where the margin reaches 0 dB in free space"><span>Free-space range</span><b>@L(maxRange)</b></div>
+                            </div>
+                        </div>
+                        <div class="rc-link-col">
+                            <h3 class="rc-subhead">Path profile</h3>
+                            @if (p is not null)
+                            {
+                        <svg class="rc-profile" viewBox="0 0 @F(ProfileW) @F(ProfileH)" role="img"
+                             aria-label="Side view of the path between the two antennas, with the Fresnel zone and the curve of the Earth">
+                            <polygon class="rc-pf-ground" points="@p.Ground" />
+                            <polygon class="rc-pf-zone" points="@p.Zone" />
+                            <polygon class="rc-pf-zone60" points="@p.Zone60" />
+                            <polyline class="rc-pf-surface" points="@p.Surface" />
+                            <line class="rc-pf-los" x1="@F(p.Ax)" y1="@F(p.Ay)" x2="@F(p.Bx)" y2="@F(p.By)" />
+                            @foreach (var (x, label, anchor, dy) in p.Horizons)
+                            {
+                                <line class="rc-pf-horizon" x1="@F(x)" y1="@F(p.BaseY - 6)" x2="@F(x)" y2="@F(p.BaseY + 22 + dy)" />
+                                <!text class="rc-pf-label" x="@F(x + (anchor == "start" ? 3 : -3))" y="@F(p.BaseY + 20 + dy)" text-anchor="@anchor">@label</!text>
+                            }
+                            <line class="rc-pf-mark" x1="@F(p.ObX)" y1="@F(p.ObGroundY)" x2="@F(p.ObX)" y2="@F(p.ObLosY)" />
+                            @if (p.ObTopY < p.ObGroundY - 0.5)
+                            {
+                                <rect class="rc-pf-obstacle @p.ObStatus" x="@F(p.ObX - 5)" y="@F(p.ObTopY)" width="10" height="@F(p.ObGroundY - p.ObTopY)" rx="1.5" />
+                            }
+                            <circle class="rc-pf-worst @p.WorstStatus" cx="@F(p.WorstX)" cy="@F(p.WorstY)" r="3.5">
+                                <title>Tightest point from the Earth alone</title>
+                            </circle>
+                            <line class="rc-pf-mast" x1="@F(p.Ax)" y1="@F(p.BaseY)" x2="@F(p.Ax)" y2="@F(p.Ay)" />
+                            <line class="rc-pf-mast" x1="@F(p.Bx)" y1="@F(p.BaseY)" x2="@F(p.Bx)" y2="@F(p.By)" />
+                            <circle class="rc-pf-ant" cx="@F(p.Ax)" cy="@F(p.Ay)" r="3.5" />
+                            <circle class="rc-pf-ant" cx="@F(p.Bx)" cy="@F(p.By)" r="3.5" />
+                            <text class="rc-pf-label strong" x="@F(p.Ax - 6)" y="@F(p.Ay - 6)" text-anchor="end">A</text>
+                            <text class="rc-pf-label strong" x="@F(p.Bx + 6)" y="@F(p.By - 6)" text-anchor="start">B</text>
+                            <text class="rc-pf-label" x="@F(ProfileW - 6)" y="14" text-anchor="end">heights ×@RfFormat.Sig(p.Exaggeration) · @L(d) path</text>
+                        </svg>
+                        <div class="rc-pf-legend">
+                            <span><i class="sw zone"></i>First Fresnel zone</span>
+                            <span><i class="sw zone60"></i>60% that must stay clear</span>
+                            <span><i class="sw los"></i>Line of sight</span>
+                            <span><i class="sw ground"></i>Earth's curve</span>
+                        </div>
+                                <div class="rc-results">
+                                    <div title="Line of sight minus the Earth's curve and the obstacle, as a share of the first zone's radius there. 60% or more is clear."><span>Clearance at the obstacle</span><b class="@p.ObStatus">@Pct(p.ObClearance)</b></div>
+                                    <div><span>First zone radius there</span><b>@L(p.ObRadius)</b></div>
+                                    <div title="How far the curve of the Earth rises above flat ground at the middle of the path"><span>Earth bulge at the midpoint</span><b>@L(RfCalc.EarthBulge(d / 2, d / 2))</b></div>
+                                    <div title="The point on the path where the Earth alone comes closest, marked with a dot"><span>Tightest from the Earth alone</span><b class="@p.WorstStatus">@Pct(p.WorstClearance)</b> <span class="rc-sub">@L(p.WorstDistance) from A</span></div>
+                                    <div><span>A's horizon</span><b>@L(RfCalc.RadioHorizon(_h1 * HeightUnit))</b></div>
+                                    <div><span>B's horizon</span><b>@L(RfCalc.RadioHorizon(_h2 * HeightUnit))</b></div>
+                                    <div><span>Longest A–B path</span><b class="@(d <= p.LosRange ? "" : "bad")">@L(p.LosRange)</b></div>
+                                </div>
+                            }
+                        </div>
                     </div>
-                    <p class="rc-help rc-note">Free space is the best case: on the ground, buildings and terrain usually cost another 10–40 dB. Aim for 10 dB of margin or more.</p>
+                    @if (p is not null && d > p.LosRange)
+                    {
+                        <p class="rc-help rc-note"><b>Beyond the horizon:</b> this path is longer than line of sight reaches at these heights, so the Earth itself blocks it. Raise an antenna or shorten the path.</p>
+                    }
+                    <p class="rc-help rc-note">
+                        Free space is the best case: on the ground, buildings and terrain usually cost another 10–40 dB, so aim for 10 dB of margin or more.
+                        @if (p is not null)
+                        {
+                            <span>In the profile, heights are stretched ×@RfFormat.Sig(p.Exaggeration) so the zone shows, and the ground is a smooth Earth: real hills, trees and buildings add to it.</span>
+                        }
+                    </p>
                 }
-            </details>
-
-            <!-- Fresnel zone -->
-            <details class="rc-card rc-tool" open>
-                <summary><i class="bi bi-circle"></i> Fresnel zone</summary>
-                <p class="rc-help">The football-shaped space around the straight line between two antennas that must stay mostly clear (60% of the first zone) for a clean signal. Uses the link distance above.</p>
-                <div class="rc-row">
-                    <label class="rc-field rc-narrow"><span>Obstacle from one end (@(_imperial ? "mi" : "km"))</span>
-                        <input class="rc-input" type="number" step="any" min="0" @bind="_obstacle" @bind:event="oninput" placeholder="midpoint" /></label>
-                </div>
-                @if (DistanceMeters is double dd && dd > 0)
-                {
-                    var d1 = _obstacle is double ob && ob > 0 ? Math.Min(ob * DistanceUnit, dd * 0.999) : dd / 2;
-                    var r1 = RfCalc.FresnelRadius(f, d1, dd - d1);
-                    var rMid = RfCalc.FresnelRadius(f, dd / 2, dd / 2);
-                    <div class="rc-results">
-                        <div><span>First zone radius there</span><b>@L(r1)</b></div>
-                        <div><span>60% clearance needed</span><b>@L(r1 * 0.6)</b></div>
-                        <div><span>Widest (at the midpoint)</span><b>@L(rMid)</b></div>
-                    </div>
-                }
-            </details>
-
-            <!-- Radio horizon -->
-            <details class="rc-card rc-tool" open>
-                <summary><i class="bi bi-globe-americas"></i> Radio horizon</summary>
-                <p class="rc-help">How far line of sight reaches over the curve of the Earth, with normal atmospheric bending (the 4/3 Earth). VHF and up mostly stop here.</p>
-                <div class="rc-row">
-                    <label class="rc-field rc-narrow"><span>Antenna A height (@(_imperial ? "ft" : "m"))</span>
-                        <input class="rc-input" type="number" step="any" min="0" @bind="_h1" @bind:event="oninput" /></label>
-                    <label class="rc-field rc-narrow"><span>Antenna B height (@(_imperial ? "ft" : "m"))</span>
-                        <input class="rc-input" type="number" step="any" min="0" @bind="_h2" @bind:event="oninput" /></label>
-                </div>
-                <div class="rc-results">
-                    <div><span>A's horizon</span><b>@L(RfCalc.RadioHorizon(_h1 * HeightUnit))</b></div>
-                    <div><span>B's horizon</span><b>@L(RfCalc.RadioHorizon(_h2 * HeightUnit))</b></div>
-                    <div><span>Longest A–B path</span><b>@L(RfCalc.LineOfSightRange(_h1 * HeightUnit, _h2 * HeightUnit))</b></div>
-                </div>
             </details>
 
             <!-- Power -->
@@ -418,6 +498,7 @@
     private double _losses = 2;
     private double _sensitivity = -100;
     private double? _obstacle;
+    private double _obstacleHeight;
     private double _h1 = 10;
     private double _h2 = 2;
     private double _powerDbm = 20;
@@ -448,6 +529,7 @@
         _obstacle = _obstacle is double ob ? Round(ob * distance / DistanceUnit) : null;
         _h1 = Round(_h1 * height / HeightUnit);
         _h2 = Round(_h2 * height / HeightUnit);
+        _obstacleHeight = Round(_obstacleHeight * height / HeightUnit);
     }
 
     private static double Round(double v) => double.Parse(RfFormat.Sig(v), CultureInfo.InvariantCulture);
@@ -489,6 +571,199 @@
     {
         if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) && w > 0)
             _powerDbm = RfCalc.WattsToDbm(w);
+    }
+
+    // ---- Link budget step chart ----
+
+    private const double BudgetW = 400, BudgetH = 230;
+    private const double BdLeft = 34, BdRight = 54, BdTop = 24, BdBottom = 200;
+
+    private sealed record BudgetStep(string Label, string Value, string Kind, double X, double Width, double Top, double Bottom, double EndY, double? ConnectToX);
+
+    private sealed record BudgetChart(
+        IReadOnlyList<BudgetStep> Steps, IReadOnlyList<(double Y, string Label)> Ticks,
+        double SensY, double RxY, double MarginX, string MarginStatus);
+
+    private static string Signed(double db) =>
+        $"{(db < 0 ? "−" : "+")}{Math.Abs(db).ToString("0.0", CultureInfo.InvariantCulture)} dB";
+
+    private BudgetChart? BuildBudget(double fspl, double rx)
+    {
+        // Each step runs from the running level before it to the level after it, in dBm
+        var levels = new List<(string Label, double Delta, bool Total)>
+        {
+            ("TX power", _txDbm, true),
+            ("TX gain", _txGain, false),
+            ("Path loss", -fspl, false),
+            ("RX gain", _rxGain, false),
+            ("Losses", -_losses, false),
+            ("Received", rx, true),
+        };
+        var running = new List<(double From, double To)>();
+        double level = 0;
+        foreach (var (_, delta, total) in levels)
+        {
+            if (total)
+            {
+                running.Add((double.NaN, delta));
+                level = delta;
+            }
+            else
+            {
+                running.Add((level, level + delta));
+                level += delta;
+            }
+        }
+
+        var all = running.SelectMany(r => new[] { r.From, r.To }).Where(double.IsFinite).Append(_sensitivity).ToList();
+        if (all.Any(v => !double.IsFinite(v)))
+            return null;
+        double lo = all.Min(), hi = all.Max();
+
+        // Round the axis out to tidy steps
+        var stepDb = new[] { 5.0, 10, 20, 25, 50, 100 }.FirstOrDefault(s => (hi - lo) / s <= 6, 200);
+        lo = Math.Floor((lo - stepDb * 0.25) / stepDb) * stepDb;
+        hi = Math.Ceiling((hi + stepDb * 0.4) / stepDb) * stepDb;
+        double plotH = BdBottom - BdTop;
+        double Y(double dbm) => BdBottom - (dbm - lo) / (hi - lo) * plotH;
+
+        var ticks = new List<(double, string)>();
+        for (var t = lo; t <= hi + 1e-9; t += stepDb)
+            ticks.Add((Y(t), t.ToString("0", CultureInfo.InvariantCulture)));
+
+        double colW = (BudgetW - BdLeft - BdRight) / levels.Count, barW = colW * 0.62;
+        var steps = new List<BudgetStep>();
+        for (int i = 0; i < levels.Count; i++)
+        {
+            var (label, delta, total) = levels[i];
+            var (from, to) = running[i];
+            var x = BdLeft + colW * i + (colW - barW) / 2;
+            double top, bottom;
+            string kind, value;
+            if (total)
+            {
+                // Totals stand on the floor of the chart
+                top = Y(to);
+                bottom = BdBottom;
+                kind = "total";
+                value = to.ToString("0.0", CultureInfo.InvariantCulture).Replace("-", "−");
+            }
+            else
+            {
+                top = Y(Math.Max(from, to));
+                bottom = Y(Math.Min(from, to));
+                kind = delta >= 0 ? "gain" : "loss";
+                value = Signed(delta);
+            }
+            double? next = i < levels.Count - 1 ? x + colW : null;
+            steps.Add(new BudgetStep(label, value, kind, x, barW, top, bottom, Y(to), next));
+        }
+
+        var rxY = Y(rx);
+        var sensY = Y(_sensitivity);
+        var margin = rx - _sensitivity;
+        return new BudgetChart(steps, ticks, sensY, rxY, steps[^1].X + steps[^1].Width + 5, margin >= 10 ? "good" : margin >= 0 ? "warn" : "bad");
+    }
+
+    // ---- Path profile drawing (side view, heights stretched) ----
+
+    private const double ProfileW = 560, ProfileH = 240;
+    private const double PfLeft = 34, PfRight = 34, PfTop = 26, PfBase = 200;
+    private const int PfSamples = 120;
+
+    private sealed record PathProfile(
+        string Ground, string Surface, string Zone, string Zone60,
+        double Ax, double Ay, double Bx, double By, double BaseY,
+        double ObX, double ObGroundY, double ObTopY, double ObLosY, double ObRadius, double ObClearance, string ObStatus,
+        double WorstX, double WorstY, double WorstDistance, double WorstClearance, string WorstStatus,
+        double Exaggeration, double LosRange, IReadOnlyList<(double X, string Label, string Anchor, double Dy)> Horizons);
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string Pct(double fraction) => double.IsFinite(fraction)
+        ? $"{(fraction * 100).ToString("0", CultureInfo.InvariantCulture)}%"
+        : "—";
+
+    private static string ClearanceStatus(double fraction) => fraction >= 0.6 ? "good" : fraction >= 0 ? "warn" : "bad";
+
+    private PathProfile? BuildProfile(double hz, double d)
+    {
+        double h1 = Math.Max(0, _h1 * HeightUnit), h2 = Math.Max(0, _h2 * HeightUnit);
+        double obH = Math.Max(0, _obstacleHeight * HeightUnit);
+        double obD = _obstacle is double ob && ob > 0 ? Math.Clamp(ob * DistanceUnit, d * 0.001, d * 0.999) : d / 2;
+
+        // Sample the path, then fit everything (antennas, zone, bulge, obstacle) into the plot height
+        var xs = new double[PfSamples + 1];
+        var los = new double[PfSamples + 1];
+        var r = new double[PfSamples + 1];
+        var ground = new double[PfSamples + 1];
+        for (int i = 0; i <= PfSamples; i++)
+        {
+            var x = d * i / PfSamples;
+            xs[i] = x;
+            los[i] = RfCalc.LineOfSightHeight(h1, h2, d, x);
+            r[i] = i == 0 || i == PfSamples ? 0 : RfCalc.FresnelRadius(hz, x, d - x);
+            ground[i] = RfCalc.EarthBulge(x, d - x);
+        }
+        var obGround = RfCalc.EarthBulge(obD, d - obD);
+        double yMin = 0, yMax = Math.Max(obGround + obH, 1e-3);
+        for (int i = 0; i <= PfSamples; i++)
+        {
+            yMin = Math.Min(yMin, los[i] - r[i]);
+            yMax = Math.Max(yMax, Math.Max(los[i] + r[i], ground[i]));
+        }
+        var span = yMax - yMin;
+        if (!(span > 0) || !double.IsFinite(span))
+            return null;
+
+        double plotW = ProfileW - PfLeft - PfRight, plotH = PfBase - PfTop;
+        double X(double x) => PfLeft + plotW * x / d;
+        double Y(double h) => PfBase - (h - yMin) / span * plotH;
+        string Pts(IEnumerable<(double x, double h)> pts) =>
+            string.Join(" ", pts.Select(p => $"{F(X(p.x))},{F(Y(p.h))}"));
+
+        var idx = Enumerable.Range(0, PfSamples + 1).ToArray();
+        var zone = Pts(idx.Select(i => (xs[i], los[i] + r[i])).Concat(idx.Reverse().Select(i => (xs[i], los[i] - r[i]))));
+        var zone60 = Pts(idx.Select(i => (xs[i], los[i] + 0.6 * r[i])).Concat(idx.Reverse().Select(i => (xs[i], los[i] - 0.6 * r[i]))));
+        var surface = Pts(idx.Select(i => (xs[i], ground[i])));
+        var groundPts = surface + $" {F(X(d))},{F(ProfileH)} {F(X(0))},{F(ProfileH)}";
+
+        // The tightest point the smooth Earth alone allows (ends excluded: the zone has no width there)
+        int worst = 1;
+        double worstClear = double.PositiveInfinity;
+        for (int i = 1; i < PfSamples; i++)
+        {
+            var c = RfCalc.FresnelClearance(hz, d, h1, h2, xs[i]);
+            if (c < worstClear)
+            {
+                worstClear = c;
+                worst = i;
+            }
+        }
+
+        var obClear = RfCalc.FresnelClearance(hz, d, h1, h2, obD, obH);
+
+        var horizons = new List<(double X, string Label, string Anchor, double Dy)>();
+        var hA = RfCalc.RadioHorizon(h1);
+        var hB = RfCalc.RadioHorizon(h2);
+        if (hA > 0 && hA < d)
+            horizons.Add((X(hA), "A's horizon", "end", 0));
+        if (hB > 0 && hB < d)
+            horizons.Add((X(d - hB), "B's horizon", "start", 0));
+        // A's label reads leftward and B's rightward, so they only collide when B's tick is left of A's
+        if (horizons.Count == 2 && horizons[1].X < horizons[0].X + 4)
+            horizons[1] = horizons[1] with { Dy = 14 };
+
+        // How much more the heights are stretched than the distances
+        var exaggeration = (d / plotW) / (span / plotH);
+
+        return new PathProfile(
+            groundPts, surface, zone, zone60,
+            X(0), Y(h1), X(d), Y(h2), Y(0),
+            X(obD), Y(obGround), Y(obGround + obH), Y(RfCalc.LineOfSightHeight(h1, h2, d, obD)),
+            RfCalc.FresnelRadius(hz, obD, d - obD), obClear, ClearanceStatus(obClear),
+            X(xs[worst]), Y(ground[worst]), xs[worst], worstClear, ClearanceStatus(worstClear),
+            exaggeration, RfCalc.LineOfSightRange(h1, h2), horizons);
     }
 
     private static string DirectoryUrl(double hz) =>

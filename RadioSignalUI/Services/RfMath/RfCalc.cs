@@ -107,6 +107,30 @@ public static class RfCalc
     public static double LineOfSightRange(double h1Meters, double h2Meters, double k = StandardRefractionK) =>
         RadioHorizon(h1Meters, k) + RadioHorizon(h2Meters, k);
 
+    /// <summary>
+    /// How far the Earth's curve rises above the straight chord between the two ends of a path, at a point
+    /// d1 from one end and d2 from the other: d1·d2 / (2kR).
+    /// </summary>
+    public static double EarthBulge(double d1Meters, double d2Meters, double k = StandardRefractionK) =>
+        d1Meters * d2Meters / (2 * k * EarthRadiusMeters);
+
+    /// <summary>Height of the straight line between antennas at h1 and h2 (above their own ground), x along a path of this length.</summary>
+    public static double LineOfSightHeight(double h1Meters, double h2Meters, double distanceMeters, double xMeters) =>
+        h1Meters + (h2Meters - h1Meters) * xMeters / distanceMeters;
+
+    /// <summary>
+    /// Clearance at x along the path as a fraction of the first Fresnel zone's radius there: the gap between the
+    /// line of sight and the top of whatever is below it (Earth bulge plus an obstacle of this height).
+    /// 1 or more keeps the whole first zone clear, 0.6 is the usual target, 0 grazes the line, below 0 blocks it.
+    /// </summary>
+    public static double FresnelClearance(double hz, double distanceMeters, double h1Meters, double h2Meters,
+        double xMeters, double obstacleHeightMeters = 0, double k = StandardRefractionK)
+    {
+        var gap = LineOfSightHeight(h1Meters, h2Meters, distanceMeters, xMeters)
+                  - EarthBulge(xMeters, distanceMeters - xMeters, k) - obstacleHeightMeters;
+        return gap / FresnelRadius(hz, xMeters, distanceMeters - xMeters);
+    }
+
     /// <summary>Received power in dBm over a free-space path.</summary>
     public static double ReceivedPowerDbm(double txDbm, double txGainDbi, double rxGainDbi, double lossesDb, double distanceMeters, double hz) =>
         txDbm + txGainDbi + rxGainDbi - lossesDb - FreeSpacePathLossDb(distanceMeters, hz);

@@ -92,6 +92,33 @@ public class RfCalcTests
         Assert.Equal(RfCalc.RadioHorizon(10) + RfCalc.RadioHorizon(30), RfCalc.LineOfSightRange(10, 30), 9);
     }
 
+    [Fact]
+    public void EarthBulge_AtMidpointOf20km_IsAbout5_9m()
+    {
+        // 10 km × 10 km / (2 × 4/3 × 6371 km) ≈ 5.89 m
+        Assert.Equal(5.89, RfCalc.EarthBulge(10_000, 10_000), 2);
+        Assert.Equal(0, RfCalc.EarthBulge(0, 20_000));
+    }
+
+    [Fact]
+    public void FresnelClearance_MatchesLineMinusGroundOverRadius()
+    {
+        const double hz = 915e6, d = 10_000;
+        var r = RfCalc.FresnelRadius(hz, d / 2, d / 2);
+        var bulge = RfCalc.EarthBulge(d / 2, d / 2);
+        Assert.Equal((20 - bulge) / r, RfCalc.FresnelClearance(hz, d, 20, 20, d / 2), 9);
+        Assert.Equal((15 - bulge - 4) / r, RfCalc.FresnelClearance(hz, d, 10, 20, d / 2, 4), 9);
+    }
+
+    [Fact]
+    public void FresnelClearance_IsBlocked_BeyondTheRadioHorizon()
+    {
+        // Equal heights touch the horizon at the midpoint: just inside it grazes above, just beyond it is blocked
+        var range = RfCalc.LineOfSightRange(10, 10);
+        Assert.True(RfCalc.FresnelClearance(915e6, range * 0.99, 10, 10, range * 0.99 / 2) > 0);
+        Assert.True(RfCalc.FresnelClearance(915e6, range * 1.01, 10, 10, range * 1.01 / 2) < 0);
+    }
+
     [Theory]
     [InlineData(30, 1)]
     [InlineData(0, 0.001)]
