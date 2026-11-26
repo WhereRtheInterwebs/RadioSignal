@@ -317,7 +317,7 @@ public class RadioRegistryTests
     {
         var radio = new StubRadio(serial: "1");
         using var registry = new RadioRegistry();
-        using var pipeline = new RadioPipeline(433.92, registry);
+        using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
 
         Assert.True(pipeline.ConnectRadio(radio));
 
@@ -332,7 +332,7 @@ public class RadioRegistryTests
     {
         var radio = new StubRadio(serial: "1");
         using var registry = new RadioRegistry();
-        using var pipeline = new RadioPipeline(433.92, registry);
+        using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
         pipeline.ConnectRadio(radio);
 
         pipeline.DisconnectHardware("test");
@@ -350,7 +350,7 @@ public class RadioRegistryTests
         var local = new StubRadio(RadioKind.HackRf, "2");
         registry.Add(probe);
         registry.Add(local);
-        using var pipeline = new RadioPipeline(433.92, registry);
+        using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
 
         Assert.True(pipeline.IsHardwareConnected);
         Assert.Equal("hackrf:2", pipeline.RadioIdInUse);
@@ -363,7 +363,7 @@ public class RadioRegistryTests
         using var registry = new RadioRegistry();
         var first = new StubRadio(serial: "1");
         var spare = new StubRadio(serial: "2");
-        using var pipeline = new RadioPipeline(433.92, registry);
+        using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
         pipeline.ConnectRadio(first);
         registry.Add(spare);
 
@@ -378,7 +378,7 @@ public class RadioRegistryTests
     {
         var radio = new StubRadio(serial: "1");
         using var registry = new RadioRegistry();
-        using var pipeline = new RadioPipeline(433.92, registry);
+        using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
         pipeline.ConnectRadio(radio);
 
         registry.Park("hackrf:1");
@@ -407,7 +407,7 @@ public class RadioRegistryTests
         using var given = new RadioRegistry();
         var spare = new StubRadio(RadioKind.Probe, "phone"); // a probe: the pipeline doesn't take it by itself
         given.Add(spare);
-        new RadioPipeline(433.92, given).Dispose();
+        new RadioPipeline(433.92, given, new RadioScheduler(given), () => null).Dispose();
         Assert.False(spare.Disposed);
         given.Add(new StubRadio(serial: "3")); // still usable
         Assert.Equal(2, given.Hosts.Count);

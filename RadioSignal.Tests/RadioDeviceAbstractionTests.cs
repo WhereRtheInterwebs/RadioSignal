@@ -341,7 +341,7 @@ public class RadioDeviceAbstractionTests
         var second = new FakeRadio();
         using var registry = new RadioSignal.Radios.RadioRegistry();
         using var scheduler = new RadioSignal.Radios.RadioScheduler(registry);
-        var primary = new RadioPipeline(433.92, registry, scheduler) { TxUseHardware = true, TxRecordFile = false };
+        var primary = new RadioPipeline(433.92, registry, scheduler, () => null) { TxUseHardware = true, TxRecordFile = false };
         primary.ConnectRadio(main);
         var secondHost = registry.Add(second);
         using var pipelines = new RadioSignal.Radios.RadioPipelines(primary);
@@ -377,7 +377,7 @@ public class RadioDeviceAbstractionTests
         var second = new FakeRadio();
         using var registry = new RadioSignal.Radios.RadioRegistry();
         using var scheduler = new RadioSignal.Radios.RadioScheduler(registry);
-        var primary = new RadioPipeline(433.92, registry, scheduler);
+        var primary = new RadioPipeline(433.92, registry, scheduler, () => null);
         primary.ConnectRadio(main);
         var host = registry.Add(second);
         using var pipelines = new RadioSignal.Radios.RadioPipelines(primary);

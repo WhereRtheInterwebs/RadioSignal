@@ -197,8 +197,22 @@ Still to do in phase 2:
 - `RadioPipeline.DetachRadio` sets the main radio aside without closing it. Connecting skips set-aside and disabled
   radios. `RadioScheduler.AskToGiveBack` asks a preemptible holder to give a radio back.
 
-Still to do in phase 5: apply each radio's correction in every tool, USB topology, the bandwidth test, the
-scheduler timeline, and calibration.
+- **Per-radio correction**: every tuning of a radio is corrected by its profile's ppm (`RadioPipeline.CorrectionPpm`).
+  The Listening Post learns from FM broadcast into the profile of the radio it used
+  (`RadioRegistry.LearnCorrection`: blended, never over a calibration or a typed value). The old global value seeds
+  the only local radio once.
+- **Timeline**: the scheduler keeps its last 500 events. The Radio Manager draws the last 10 minutes, one lane per
+  radio, and lists recent events.
+- **USB topology** (`UsbTopology`, Windows cfgmgr32): the controller, hubs and port of each HackRF/RTL-SDR (matched by
+  VID/PID and serial), live MB/s, and warnings for radios behind one hub or on one USB 2 controller.
+- **Bandwidth test** (`BandwidthTest`): every local radio at its full rate at once for 10 s, MB/s received and
+  transfers dropped. It takes its radios with `RadioScheduler.AcquireAllAsync` (several radios for one job, taken in
+  id order so two such jobs can't deadlock).
+- **Calibration** (`Calibration`): the reference transmits a weak carrier (minimum TX gain, amplifier off, its own
+  correction applied). The target listens 100 kHz above with raw tuning, finds the tone (2^20-point FFT, interpolated
+  peak, at least 20 dB clear) and gets `ppm = (offset − (tone − tuned)) / tuned`, saved as a Loopback correction. The
+  scheduler checks that the reference's antenna may transmit there. It has only been tested in simulation: it needs
+  two local radios.
 
 ## Phases (each can be merged and works on its own)
 

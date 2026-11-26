@@ -283,6 +283,62 @@
         </section>
     }
 
+    @{
+        var references = Hosts.Where(h => !h.IsRemote && h.Capabilities.CanTransmit && !h.IsParked && h.Profile.Enabled).ToList();
+        var targets = Hosts.Where(h => !h.IsRemote && !h.IsParked && h.Profile.Enabled).ToList();
+    }
+    @if (references.Count > 0 && targets.Count > 1)
+    {
+        <section class="rm-card">
+            <h5><i class="bi bi-bullseye"></i> Calibration</h5>
+            <p class="rm-help">
+                Measures one radio's frequency error against another's. The reference transmits a plain carrier for about two
+                seconds at its lowest gain, amplifier off, and the other radio measures exactly where it lands. Calibrate the
+                reference first (listen to FM broadcast with it in the Listening Post) so the result is the true error rather than
+                one relative to the reference. Pick a frequency both antennas may use, where a brief weak carrier is allowed, and
+                keep the antennas close.
+            </p>
+            <form class="rm-edit" @onsubmit="CalibrateAsync">
+                <label>
+                    Reference (transmits)
+                    <select class="rm-select" @bind="_calReference">
+                        @foreach (var h in references)
+                        {
+                            <option value="@h.Id">@h.DisplayName@(h.Profile.Correction is { } c ? $" ({c.Ppm:+0.0;-0.0} ppm)" : " (uncalibrated)")</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    Radio to calibrate
+                    <select class="rm-select" @bind="_calTarget">
+                        @foreach (var h in targets)
+                        {
+                            <option value="@h.Id">@h.DisplayName</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    Frequency (MHz)
+                    <input class="rm-input rm-input-sm" @bind="_calFrequency" />
+                </label>
+                <div class="rm-edit-actions">
+                    <button type="submit" class="btn btn-sm btn-info py-0" disabled="@_calibrating"
+                            title="Transmits a weak carrier from the reference for about two seconds">
+                        @(_calibrating ? "Measuring…" : "Calibrate")
+                    </button>
+                </div>
+            </form>
+            @if (_calResult is { } result)
+            {
+                <p class="rm-success rm-cal-result">
+                    @result.TargetName is @result.MeasuredPpm.ToString("+0.00;-0.00") ppm against @result.ReferenceName
+                    (tone @result.ToneOffsetHz.ToString("+0;-0") Hz from centre, @result.SnrDb.ToString("0") dB clear).
+                    @(result.ReferenceWasCalibrated ? "Saved as its correction." : "Saved, but relative to an uncalibrated reference: calibrate the reference on FM broadcast and measure again for the true error.")
+                </p>
+            }
+        </section>
+    }
+
     <section class="rm-card">
         <h5><i class="bi bi-list-task"></i> Scheduler</h5>
         <p class="rm-help">
@@ -425,6 +481,52 @@
     }
 
     private void RefreshUsb() => _usbPaths.Clear();
+
+    private string? _calReference;
+    private string? _calTarget;
+    private string _calFrequency = "433.92";
+    private bool _calibrating;
+    private CalibrationResult? _calResult;
+
+    private async Task CalibrateAsync()
+    {
+        _calResult = null;
+        _message = null;
+        var local = Hosts.Where(h => !h.IsRemote).ToList();
+        var reference = local.FirstOrDefault(h => h.Id == _calReference) ?? local.FirstOrDefault(h => h.Capabilities.CanTransmit);
+        var target = local.FirstOrDefault(h => h.Id == _calTarget && h.Id != reference?.Id) ?? local.FirstOrDefault(h => h.Id != reference?.Id);
+        if (reference == null || target == null)
+        {
+            Show("Calibration needs a radio that transmits and another to calibrate.", error: true);
+            return;
+        }
+        if (!double.TryParse(_calFrequency, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double mhz)
+            || mhz <= 0 || !reference.Capabilities.Transmit!.Value.Contains(mhz) || !target.Capabilities.Receive.Contains(mhz))
+        {
+            Show($"Pick a frequency both radios cover ({reference.Capabilities.Transmit} to transmit, {target.Capabilities.Receive} to receive).", error: true);
+            return;
+        }
+        _calibrating = true;
+        StateHasChanged();
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            _calResult = await Calibration.RunAsync(Pipelines, reference, target, mhz, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            Show("Calibration gave up waiting for the radios (a transmission or the Oscilloscope kept one).", error: true);
+        }
+        catch (Exception ex)
+        {
+            Show($"Calibration failed: {ex.Message}", error: true);
+        }
+        finally
+        {
+            _calibrating = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
 
     private const int BandwidthSeconds = 10;
     private bool _testing;

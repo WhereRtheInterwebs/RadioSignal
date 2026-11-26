@@ -317,6 +317,16 @@ namespace RadioSignal
         }
 
         /// <summary>
+        /// As <see cref="RadioPipeline(double, RadioRegistry, RadioScheduler)"/>, but new radios come from
+        /// <paramref name="radioOpener"/> instead of USB (tests pass one that opens none).
+        /// </summary>
+        public RadioPipeline(double StartingFreqMHz, RadioRegistry registry, RadioScheduler scheduler, Func<IRadioDevice?> radioOpener)
+            : this(StartingFreqMHz, registry, radioOpener ?? throw new ArgumentNullException(nameof(radioOpener)),
+                scheduler ?? throw new ArgumentNullException(nameof(scheduler)), null)
+        {
+        }
+
+        /// <summary>
         /// A pipeline whose <see cref="TryConnectHardware"/> opens radios with <paramref name="radioOpener"/> (an opened
         /// radio, or null when none is available) instead of looking for a local HackRF.
         /// </summary>
@@ -659,6 +669,30 @@ namespace RadioSignal
         /// <summary>Where to tune <paramref name="dev"/> so that it really is on <paramref name="frequencyMHz"/>.</summary>
         private double Corrected(IRadioDevice dev, double frequencyMHz) =>
             ListeningPost.TuningErrorEstimator.CorrectedTuningMHz(frequencyMHz, CorrectionPpmOf(dev));
+
+        /// <summary>
+        /// Puts this pipeline's tuning, sample rate, filter and gains back on its radio, after something that took the
+        /// radio through the scheduler (a calibration) left it set otherwise. The amplifier stays off.
+        /// </summary>
+        public void ReapplyTuning()
+        {
+            var hw = device;
+            if (hw == null)
+                return;
+            try
+            {
+                hw.AMPEnable = false;
+                hw.SampleFrequencyMHz = _sampleRateMHz;
+                hw.FilterBandwidthMHz = _filterBandwidthMHz; // after the sample rate, which may reset it
+                hw.CarrierFrequencyMHz = Corrected(hw, _centerFrequencyMHz);
+                hw.LNAGainDb = _LNAGainDb;
+                hw.VGAGainDb = _VGAGainDb;
+                hw.TXVGAGainDb = _TXVGAGainDb;
+            }
+            catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
+            catch (Exception ex) { DisconnectHardware($"Restoring settings failed: {ex.Message}"); }
+            _AMPEnable = false;
+        }
 
         /// <summary>A radio the user hasn't set aside or disabled.</summary>
         private static bool Usable(RadioHost host) => !host.IsParked && host.Profile.Enabled;

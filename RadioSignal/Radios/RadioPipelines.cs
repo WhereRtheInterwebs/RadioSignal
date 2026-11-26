@@ -85,6 +85,15 @@ namespace RadioSignal.Radios
             return true;
         }
 
+        /// <summary>The pipeline driving <paramref name="host"/> now (the main one or its own), or null; never makes one.</summary>
+        public RadioPipeline? Driving(RadioHost host)
+        {
+            if (Primary.RadioIdInUse == host.Id)
+                return Primary;
+            lock (_gate)
+                return _byRadio.TryGetValue(host.Id, out var own) && own.RadioIdInUse == host.Id ? own : null;
+        }
+
         /// <summary>The radios' own pipelines made so far (not the main one).</summary>
         public IReadOnlyList<RadioPipeline> Others
         {
