@@ -241,6 +241,22 @@ Still to do in phase 2:
   scheduler checks that the reference's antenna may transmit there. It has only been tested in simulation: it needs
   two local radios.
 
+## Phase 6 and transmit routing
+
+- **TX mixer** (`TxMixer`, `RadioPipeline.TxMixing`, on by default):
+  - A transmission waiting for its radio registers as pending if it could be mixed: plays once, one frequency, and
+    sent to a real radio.
+  - Whichever gets the radio first takes the waiting ones that fit: same amplifier setting, all carriers within 75 % of
+    the 8 MSPS rate (±3 MHz), each at most 4 s, at most 8 in a mix.
+  - It renders each to baseband as the transmit path would, shifts each to its offset from the common centre, sums them
+    scaled by 1/N, and sends the result once. Every caller's task completes with it, or fails or is cancelled with it.
+  - The others still queue and go alone.
+- **Routing**: the main pipeline's `TxRouter` (set by `RadioPipelines`). When the main radio is busy and another local
+  radio is free and may transmit there, the transmission goes to that radio's pipeline with the same TX settings. Its
+  completion is reported on the main pipeline, where the pages listen. With the main radio free, nothing changes.
+- Both are tested with fake radios only: mixed carriers at their offsets at half strength, and a transmission routed to
+  a spare while the Oscilloscope holds the main radio. Nothing was transmitted for real.
+
 ## Phases (each can be merged and works on its own)
 
 1. **Registry, hosts, capabilities, profiles.** `RadioPipeline` attaches to a host from the registry, and probes

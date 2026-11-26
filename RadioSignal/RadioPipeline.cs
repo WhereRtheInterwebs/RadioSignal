@@ -2800,6 +2800,30 @@ namespace RadioSignal
                 ?? defaultFrequencyMHz
                 ?? CenterFrequencyMHz;
 
+            // The main radio busy (the Oscilloscope, the Listening Post) and another free that may transmit here: send it
+            // there instead, so nothing waits or pauses for it
+            if (TxRouter != null && TxSinkFactory == null && _txUseHardware && _boundRadioId == null)
+            {
+                var route = new RadioRequest
+                {
+                    Owner = "Transmit",
+                    Priority = RadioPriority.Transmit,
+                    Transmit = true,
+                    Span = FrequencyRange.Around(targetFreq, 0.025),
+                };
+                if (TxRouter(route) is { } other && !ReferenceEquals(other, this))
+                {
+                    other.TXVGAGainDb = _TXVGAGainDb;
+                    other.TxUseHardware = true;
+                    other.TxRecordFile = TxRecordFile;
+                    other.TxMixing = TxMixing;
+                    Console.WriteLine($"[TX] {RadioName ?? "The main radio"} is busy: transmitting on {other.RadioName} ({other.RadioIdInUse})");
+                    await other.TransmitSequenceInternal(validSteps, defaultFrequencyMHz, enableAmp, onStepStarting, cancellationToken,
+                        loopUntilCancelled).ConfigureAwait(false);
+                    return this;
+                }
+            }
+
             const double sampleRate = TxSampleRateMHz * 1_000_000.0;
             var sessionInfo = new TxSessionInfo(targetFreq, TxSampleRateMHz, _TXVGAGainDb, enableAmp, DescribeTxSteps(validSteps, loopUntilCancelled));
             ITxSink sink = TxSinkFactory?.Invoke(sessionInfo) ?? CreateTxSink(mode);
@@ -2818,6 +2842,18 @@ namespace RadioSignal
             RadioHold? hold = null;
             bool LoopPreempted() => hold?.IsPreempted == true;
 
+            // While it waits for the radio, a transmission that could be mixed says so: whichever gets the radio first
+            // takes the others it can carry along (TxMixer)
+            PendingTx? mine = null;
+            if (usesHardware && TxMixing && TxSinkFactory == null
+                && TxMixer.IsMixable(validSteps, loopUntilCancelled, targetFreq, out double mixFrequency))
+            {
+                mine = new PendingTx(validSteps, mixFrequency, enableAmp, DescribeTxSteps(validSteps, false));
+                lock (_pendingTx)
+                    _pendingTx.Add(mine);
+            }
+            List<PendingTx> joined = new();
+
             bool lockTaken = false;
             bool hardwareConfigured = false;
             double prevSampleRateMHz = SampleRateMHz;
@@ -2826,9 +2862,46 @@ namespace RadioSignal
             try
             {
                 if (usesHardware)
-                    hold = await HoldRadioAsync(txRequest, cancellationToken);
+                {
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, mine?.Claimed ?? CancellationToken.None);
+                    try
+                    {
+                        hold = await HoldRadioAsync(txRequest, wait.Token);
+                    }
+                    catch (OperationCanceledException) when (mine is { IsClaimed: true } && !cancellationToken.IsCancellationRequested)
+                    {
+                        // Another transmission took this one along in its mix
+                    }
+                    if (mine is { IsClaimed: true })
+                    {
+                        hold?.Dispose();
+                        hold = null;
+                        Console.WriteLine($"[TX] Sent in a mix: {mine.Description}");
+                        await mine.Done.ConfigureAwait(false);
+                        return this;
+                    }
+                    if (mine != null)
+                    {
+                        lock (_pendingTx)
+                            _pendingTx.Remove(mine);
+                        // This one has the radio: carry along whatever else waits and fits, all sent at once
+                        if (TakeMix(mine, sampleRate) is { } mixed)
+                        {
+                            joined = mixed.Joined;
+                            targetFreq = mixed.CenterMHz;
+                            validSteps = new List<TxSequenceStep> { mixed.Step };
+                            sessionInfo = new TxSessionInfo(targetFreq, TxSampleRateMHz, _TXVGAGainDb, enableAmp,
+                                $"mix of {joined.Count + 1}: {string.Join(" + ", new[] { mine }.Concat(joined).Select(p => p.Description))}");
+                            onStepStarting = null;
+                            Console.WriteLine($"[TX] Mixing {joined.Count + 1} transmissions around {targetFreq:F3} MHz " +
+                                $"({string.Join(", ", new[] { mine }.Concat(joined).Select(p => $"{p.FrequencyMHz:F3}"))} MHz), each {20 * Math.Log10(joined.Count + 1):0.#} dB down");
+                        }
+                    }
+                }
                 else
+                {
                     await _virtualTxLock.WaitAsync(cancellationToken);
+                }
                 lockTaken = true;
 
                 if (usesHardware)
@@ -3180,9 +3253,145 @@ namespace RadioSignal
 
                 if (lockTaken)
                     CompleteTxSession(sink, mode, targetFreq, validSteps, cancellationToken.IsCancellationRequested, error);
+
+                // A transmission given up before it got the radio no longer waits to be mixed
+                if (mine != null)
+                {
+                    lock (_pendingTx)
+                        _pendingTx.Remove(mine);
+                }
+                // The ones carried along end as this one did
+                foreach (var partner in joined)
+                {
+                    if (error != null)
+                        partner.Fail(error);
+                    else if (cancellationToken.IsCancellationRequested)
+                        partner.Cancel();
+                    else
+                        partner.Complete();
+                }
             }
 
             return this;
+        }
+
+        /// <summary>
+        /// Where a transmission on this (main) pipeline should go instead, or null to send it here: set by
+        /// <see cref="RadioPipelines"/> to another free radio's pipeline while this one's radio is busy.
+        /// </summary>
+        public Func<RadioRequest, RadioPipeline?>? TxRouter { get; set; }
+
+        /// <summary>Raises <see cref="TransmissionCompleted"/> here for a transmission routed to another radio's pipeline.</summary>
+        internal void ForwardTransmissionCompleted(TxSessionResult result)
+        {
+            try { TransmissionCompleted?.Invoke(result); }
+            catch (Exception ex) { Console.WriteLine($"[RadioPipeline] A TransmissionCompleted handler failed: {ex.Message}"); }
+        }
+
+        /// <summary>
+        /// Mix compatible transmissions waiting for this radio into one (on by default). Off, each waits its turn and goes
+        /// out alone.
+        /// </summary>
+        public bool TxMixing { get; set; } = true;
+
+        /// <summary>Most transmissions one mix carries.</summary>
+        public const int MaxMixParts = 8;
+
+        /// <summary>A transmission waiting for the radio that another may carry along in its mix.</summary>
+        private sealed class PendingTx
+        {
+            private readonly CancellationTokenSource _claimed = new();
+            private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public PendingTx(IReadOnlyList<TxSequenceStep> steps, double frequencyMHz, bool enableAmp, string description)
+            {
+                Steps = steps;
+                FrequencyMHz = frequencyMHz;
+                EnableAmp = enableAmp;
+                Description = description;
+            }
+
+            public IReadOnlyList<TxSequenceStep> Steps { get; }
+            public double FrequencyMHz { get; }
+            public bool EnableAmp { get; }
+            public string Description { get; }
+
+            /// <summary>Cancelled when another transmission takes this one along: its own wait for the radio ends.</summary>
+            public CancellationToken Claimed => _claimed.Token;
+
+            public bool IsClaimed => _claimed.IsCancellationRequested;
+
+            /// <summary>Ends when the mix carrying it has gone out (or failed, or was cancelled).</summary>
+            public Task Done => _done.Task;
+
+            public void Claim() => _claimed.Cancel();
+            public void Complete() => _done.TrySetResult();
+            public void Fail(Exception error) => _done.TrySetException(error);
+            public void Cancel() => _done.TrySetCanceled();
+        }
+
+        // Transmissions waiting for this radio that could be mixed
+        private readonly List<PendingTx> _pendingTx = new();
+
+        private sealed record MixResult(TxSequenceStep Step, double CenterMHz, List<PendingTx> Joined);
+
+        /// <summary>
+        /// For <paramref name="leader"/>, which has the radio: the waiting transmissions it can carry along (same amplifier
+        /// setting, all carriers within <see cref="TxMixer.MaxSpreadHz"/>, each short enough to render), rendered and mixed
+        /// into one step around their common centre. The ones taken are claimed (their waits end), so they don't go out
+        /// again. Null when none fits, or nothing renders.
+        /// </summary>
+        private MixResult? TakeMix(PendingTx leader, double sampleRateHz)
+        {
+            List<PendingTx> candidates;
+            lock (_pendingTx)
+            {
+                candidates = new List<PendingTx>();
+                double low = leader.FrequencyMHz, high = leader.FrequencyMHz;
+                foreach (var p in _pendingTx)
+                {
+                    if (p.IsClaimed || p.EnableAmp != leader.EnableAmp || candidates.Count >= MaxMixParts - 1)
+                        continue;
+                    double newLow = Math.Min(low, p.FrequencyMHz), newHigh = Math.Max(high, p.FrequencyMHz);
+                    if ((newHigh - newLow) * 1e6 > TxMixer.MaxSpreadHz(sampleRateHz))
+                        continue;
+                    low = newLow;
+                    high = newHigh;
+                    candidates.Add(p);
+                }
+            }
+            if (candidates.Count == 0)
+                return null;
+            if (TxMixer.Render(leader.Steps, sampleRateHz) is not { } leaderIq)
+                return null;
+
+            // Rendering takes a moment: only those still waiting afterwards are taken
+            var rendered = candidates.Select(p => (Pending: p, Iq: TxMixer.Render(p.Steps, sampleRateHz))).Where(x => x.Iq != null).ToList();
+            var joined = new List<(PendingTx Pending, byte[] Iq)>();
+            lock (_pendingTx)
+            {
+                foreach (var (p, iq) in rendered)
+                {
+                    if (!_pendingTx.Remove(p))
+                        continue; // gave up waiting meanwhile
+                    p.Claim();
+                    joined.Add((p, iq!));
+                }
+            }
+            if (joined.Count == 0)
+                return null;
+            double center = TxMixer.CenterMHz(new[] { leader.FrequencyMHz }.Concat(joined.Select(j => j.Pending.FrequencyMHz)));
+            var parts = new List<(byte[] Iq, double OffsetHz)> { (leaderIq, (leader.FrequencyMHz - center) * 1e6) };
+            parts.AddRange(joined.Select(j => (j.Iq, (j.Pending.FrequencyMHz - center) * 1e6)));
+            var step = new TxSequenceStep
+            {
+                StepType = TxSequenceStepType.Signal,
+                RawIqBytes = TxMixer.Mix(parts, sampleRateHz),
+                Repeats = 1,
+                FrequencyMHz = center,
+                Label = $"mix of {parts.Count}",
+            };
+            return new MixResult(step, center, joined.Select(j => j.Pending).ToList());
         }
 
         private void CompleteTxSession(ITxSink sink, TxOutputMode mode, double frequencyMHz, IReadOnlyList<TxSequenceStep> steps, bool cancelled, Exception? error)

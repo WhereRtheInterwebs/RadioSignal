@@ -22,6 +22,23 @@ namespace RadioSignal.Radios
         {
             Primary = primary ?? throw new ArgumentNullException(nameof(primary));
             Primary.Registry.Changed += OnRegistryChanged;
+            Primary.TxRouter = RouteTransmission;
+        }
+
+        /// <summary>
+        /// Where a transmission asked of the main pipeline goes: its own radio when free, or else another radio on this
+        /// computer that is free and may transmit there (pins and antennas allowing), so the Oscilloscope or the Listening
+        /// Post isn't kept waiting or paused. Null keeps it on the main radio (it queues there as before).
+        /// </summary>
+        private RadioPipeline? RouteTransmission(RadioRequest request)
+        {
+            string? main = Primary.RadioIdInUse;
+            if (main == null || Scheduler.LeaseOn(main) == null)
+                return null;
+            var host = Scheduler.Place(request with { Match = h => !h.IsRemote }, h => h.Id == main ? 1 : 0);
+            if (host == null || host.Id == main || Scheduler.LeaseOn(host.Id) != null)
+                return null;
+            return For(host);
         }
 
         /// <summary>The main pipeline: the radio the Oscilloscope, sweeps and transmissions use.</summary>
@@ -59,6 +76,8 @@ namespace RadioSignal.Radios
                 pipeline.LNAGainDb = Primary.LNAGainDb;
                 pipeline.VGAGainDb = Primary.VGAGainDb;
                 pipeline.TXVGAGainDb = Primary.TXVGAGainDb;
+                // Pages follow transmissions on the main pipeline: ones routed to this radio are reported there too
+                pipeline.TransmissionCompleted += Primary.ForwardTransmissionCompleted;
                 _byRadio[host.Id] = pipeline;
                 Console.WriteLine($"[Radios] Own pipeline for {host}");
                 return pipeline;
@@ -174,6 +193,8 @@ namespace RadioSignal.Radios
                 _byRadio.Clear();
             }
             Primary.Registry.Changed -= OnRegistryChanged;
+            if (Primary.TxRouter == RouteTransmission)
+                Primary.TxRouter = null;
             foreach (var pipeline in all)
             {
                 try { pipeline.Dispose(); } catch { }
