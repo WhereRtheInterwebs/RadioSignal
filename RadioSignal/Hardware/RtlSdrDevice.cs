@@ -1,0 +1,509 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using RadioSignal.Radios;
+
+namespace RadioSignal.Hardware
+{
+    /// <summary>
+    /// An open RTL-SDR (RTL2832U + R820T/R828D/E4000 tuner), receive only, driven through librtlsdr. One RX stream
+    /// at a time. Its samples are converted to signed 8-bit I/Q, so everything downstream sees HackRF-format bytes.
+    /// <para>
+    /// There is no RF amplifier to switch, so <see cref="AMPEnable"/> is a no-op and the amplifier-off contract of
+    /// <see cref="IRadioDevice"/> holds trivially. The bias tee (antenna-port power, where the build and dongle have
+    /// one) is turned off on open and on close, as the HackRF's antenna power is.
+    /// </para>
+    /// <para>
+    /// Gain: the tuner has one discrete gain table, so <see cref="LNAGainDb"/> + <see cref="VGAGainDb"/> is mapped onto
+    /// the nearest entry, in manual gain mode with the RTL2832's digital AGC off.
+    /// </para>
+    /// </summary>
+    public sealed unsafe class RtlSdrDevice : IRadioDevice
+    {
+        /// <summary>Default rate: the highest that runs without dropped samples on most hosts.</summary>
+        public const double StableMaxSampleRateMHz = 2.4;
+
+        /// <summary>
+        /// An RTL-SDR with an R820T-family tuner: 24–1766 MHz, 0.25–3.2 MSPS (2.4 stable), no transmit, no sweep.
+        /// The RTL2832's decimating filter is cleaner than the HackRF's, but the tuner IF filter rolls off near the
+        /// edges, hence 0.85. It has a visible DC / LO-leak spike at the centre.
+        /// </summary>
+        public static RadioCapabilities DefaultCapabilities { get; } = new()
+        {
+            Receive = new FrequencyRange(24, 1766),
+            Transmit = null,
+            MinSampleRateMHz = 0.25,
+            MaxSampleRateMHz = 3.2,
+            UsableBandwidthFraction = 0.85,
+            DcKeepOutKHz = 30,
+            CanSweep = false,
+        };
+
+        private readonly object _gate = new();
+        private IntPtr _handle;
+        private RtlSdrRxStream? _rx;
+        private double _sampleRateMHz;
+        private double _lnaGainDb = 16;
+        private double _vgaGainDb = 16;
+        private int _appliedGainTenthsDb = int.MinValue;
+        private bool _bandwidthUnsupported;
+        private readonly int[] _gainTable;
+
+        private RtlSdrDevice(IntPtr handle, uint index, string identity, string usbSerial, string deviceName)
+        {
+            _handle = handle;
+            Index = index;
+            Identity = identity;
+            UsbSerial = usbSerial;
+            DeviceName = deviceName;
+            if (handle == IntPtr.Zero)
+            {
+                _gainTable = Array.Empty<int>();
+                return;
+            }
+            try { Tuner = LibRtlSdr.rtlsdr_get_tuner_type(handle); } catch { }
+            _gainTable = ReadGainTable(handle);
+        }
+
+        /// <summary>Test seam: a device with no native handle (every radio call throws ObjectDisposedException).</summary>
+        internal static RtlSdrDevice CreateDetachedForTests(string identity = "00000001") =>
+            new(IntPtr.Zero, 0, identity, identity, "test");
+
+        /// <summary>USB index this device was opened at (changes when dongles are replugged).</summary>
+        public uint Index { get; }
+
+        /// <summary>The serial string from the dongle's EEPROM (often "00000001" on cheap dongles).</summary>
+        public string UsbSerial { get; }
+
+        /// <summary>
+        /// What tells this dongle apart: the USB serial when it is unique among the connected RTL-SDRs, else the serial
+        /// plus the USB index (see <see cref="AssignIdentities"/>).
+        /// </summary>
+        public string Identity { get; }
+
+        /// <summary>librtlsdr's name for the dongle, e.g. "Generic RTL2832U OEM".</summary>
+        public string DeviceName { get; }
+
+        internal LibRtlSdr.Tuner Tuner { get; } = LibRtlSdr.Tuner.Unknown;
+
+        /// <summary>The tuner's gain steps, in tenths of a dB, ascending.</summary>
+        public IReadOnlyList<int> GainTableTenthsDb => _gainTable;
+
+        public string Name => "RTL-SDR";
+
+        public string Description => $"{this} ({DeviceName}, tuner {Tuner}, USB index {Index})";
+
+        public RadioKind Kind => RadioKind.RtlSdr;
+
+        string? IRadioDevice.Serial => string.IsNullOrEmpty(Identity) ? null : Identity;
+
+        public RadioCapabilities Capabilities => DefaultCapabilities;
+
+        public bool SupportsSweep => false;
+
+        public bool SupportsTransmit => false;
+
+        #region Opening
+        /// <summary>
+        /// True when librtlsdr can be loaded. False means rtlsdr.dll (librtlsdr.so) is missing; see
+        /// <see cref="LibRtlSdr"/> for how to supply it.
+        /// </summary>
+        public static bool IsLibraryAvailable
+        {
+            get
+            {
+                try
+                {
+                    LibRtlSdr.rtlsdr_get_device_count();
+                    return true;
+                }
+                catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+                {
+                    return false;
+                }
+            }
+        }
+
+        private static bool _missingLibraryLogged;
+        private static readonly HashSet<string> CollisionHintsLogged = new();
+
+        /// <summary>
+        /// Opens the first connected RTL-SDR whose identity (<see cref="Identity"/>) <paramref name="skipSerial"/> does not
+        /// reject (pass one to skip the dongles this process already has open), or returns null when there is no such
+        /// dongle, or librtlsdr is not installed. Dongles another process holds are skipped.
+        /// </summary>
+        public static RtlSdrDevice? OpenFirst(Func<string, bool>? skipSerial = null)
+        {
+            uint count;
+            try
+            {
+                count = LibRtlSdr.rtlsdr_get_device_count();
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                if (!_missingLibraryLogged)
+                {
+                    _missingLibraryLogged = true;
+                    Console.WriteLine($"[RTL-SDR] librtlsdr not available ({e.GetType().Name}): put an x64 rtlsdr.dll next to hackrf.dll in RadioSignal/ to use RTL-SDR dongles.");
+                }
+                return null;
+            }
+            if (count == 0)
+                return null;
+
+            var serials = new string[count];
+            for (uint i = 0; i < count; i++)
+                serials[i] = ReadUsbSerial(i);
+            var identities = AssignIdentities(serials);
+            LogCollisionHints(serials);
+
+            for (uint i = 0; i < count; i++)
+            {
+                if (skipSerial != null && skipSerial(identities[i]))
+                    continue;
+                IntPtr handle;
+                int result = LibRtlSdr.rtlsdr_open(&handle, i);
+                if (result != LibRtlSdr.Success || handle == IntPtr.Zero)
+                {
+                    Console.WriteLine($"[RTL-SDR] rtlsdr_open({i}) failed ({result}); in use by another program, or no WinUSB driver?");
+                    continue;
+                }
+                string name = LibRtlSdr.PtrToString(LibRtlSdr.rtlsdr_get_device_name(i)) ?? "";
+                var device = new RtlSdrDevice(handle, i, identities[i], serials[i], name);
+                try
+                {
+                    device.EnterSafeState();
+                }
+                catch
+                {
+                    device.Dispose();
+                    throw;
+                }
+                return device;
+            }
+            return null;
+        }
+
+        private static string ReadUsbSerial(uint index)
+        {
+            byte* manufacturer = stackalloc byte[LibRtlSdr.UsbStringLength];
+            byte* product = stackalloc byte[LibRtlSdr.UsbStringLength];
+            byte* serial = stackalloc byte[LibRtlSdr.UsbStringLength];
+            serial[0] = 0;
+            if (LibRtlSdr.rtlsdr_get_device_usb_strings(index, manufacturer, product, serial) != LibRtlSdr.Success)
+                return "";
+            return LibRtlSdr.BufferToString(serial);
+        }
+
+        /// <summary>
+        /// The identity of each dongle by USB index: its serial when that is non-empty and unique, else
+        /// "serial#index" ("rtl#index" without a serial). Index-based identities change when dongles are replugged.
+        /// </summary>
+        internal static string[] AssignIdentities(IReadOnlyList<string> serials)
+        {
+            var counts = serials.Where(s => s.Length > 0).GroupBy(s => s, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+            var identities = new string[serials.Count];
+            for (int i = 0; i < serials.Count; i++)
+            {
+                string s = serials[i];
+                identities[i] = s.Length > 0 && counts[s] == 1 ? s : $"{(s.Length > 0 ? s : "rtl")}#{i}";
+            }
+            return identities;
+        }
+
+        private static void LogCollisionHints(IReadOnlyList<string> serials)
+        {
+            foreach (var group in serials.Where(s => s.Length > 0).GroupBy(s => s).Where(g => g.Count() > 1))
+            {
+                lock (CollisionHintsLogged)
+                {
+                    if (!CollisionHintsLogged.Add(group.Key))
+                        continue;
+                }
+                Console.WriteLine($"[RTL-SDR] {group.Count()} dongles share serial \"{group.Key}\"; telling them apart by USB index, which changes when they are replugged. " +
+                                  "Give each its own serial with `rtl_eeprom -d <index> -s <serial>` (then replug).");
+            }
+        }
+
+        private static int[] ReadGainTable(IntPtr handle)
+        {
+            try
+            {
+                int n = LibRtlSdr.rtlsdr_get_tuner_gains(handle, null);
+                if (n <= 0)
+                    return Array.Empty<int>();
+                var gains = new int[n];
+                fixed (int* p = gains)
+                    n = LibRtlSdr.rtlsdr_get_tuner_gains(handle, p);
+                return gains.Take(Math.Max(0, n)).Order().ToArray();
+            }
+            catch
+            {
+                return Array.Empty<int>();
+            }
+        }
+
+        private void EnterSafeState()
+        {
+            SetBiasTeeQuietly(false);
+            Check(LibRtlSdr.rtlsdr_set_agc_mode(Handle, 0), "rtlsdr_set_agc_mode");
+            Check(LibRtlSdr.rtlsdr_set_tuner_gain_mode(Handle, 1), "rtlsdr_set_tuner_gain_mode");
+            ApplyGain();
+            SampleFrequencyMHz = StableMaxSampleRateMHz;
+        }
+
+        private void SetBiasTeeQuietly(bool on)
+        {
+            if (_handle == IntPtr.Zero)
+                return;
+            try { LibRtlSdr.rtlsdr_set_bias_tee(_handle, on ? 1 : 0); } catch { } // older librtlsdr: no bias tee
+        }
+
+        private IntPtr Handle => _handle != IntPtr.Zero ? _handle : throw new ObjectDisposedException(nameof(RtlSdrDevice));
+
+        private static void Check(int result, string call)
+        {
+            if (result != LibRtlSdr.Success)
+                throw new RtlSdrException(call, result);
+        }
+        #endregion
+
+        #region Tuning and gain
+        // Every librtlsdr call below runs under _gate, and Dispose closes the device inside the same lock. (The async
+        // read itself runs on the stream's thread outside the lock; librtlsdr allows retuning while it runs.)
+
+        public double CarrierFrequencyMHz
+        {
+            set
+            {
+                if (!double.IsFinite(value) || !DefaultCapabilities.Receive.Contains(value))
+                    throw new ArgumentOutOfRangeException(nameof(value), value, $"An RTL-SDR tunes {DefaultCapabilities.Receive}.");
+                lock (_gate)
+                    Check(LibRtlSdr.rtlsdr_set_center_freq(Handle, (uint)Math.Round(value * 1_000_000.0)), "rtlsdr_set_center_freq");
+            }
+        }
+
+        /// <summary>True for a rate the RTL2832 accepts: 225–300 kSPS or 0.9–3.2 MSPS (above 2.4 drops samples).</summary>
+        public static bool IsValidSampleRate(double mhz) =>
+            double.IsFinite(mhz) && ((mhz > 0.225 && mhz <= 0.3) || (mhz > 0.9 && mhz <= 3.2));
+
+        public double SampleFrequencyMHz
+        {
+            get => _sampleRateMHz;
+            set
+            {
+                if (!IsValidSampleRate(value))
+                    throw new ArgumentOutOfRangeException(nameof(value), value, "An RTL-SDR samples at 0.225–0.3 or 0.9–3.2 MSPS.");
+                lock (_gate)
+                {
+                    Check(LibRtlSdr.rtlsdr_set_sample_rate(Handle, (uint)Math.Round(value * 1_000_000.0)), "rtlsdr_set_sample_rate");
+                    _sampleRateMHz = value;
+                }
+            }
+        }
+
+        /// <summary>The tuner's IF bandwidth, where librtlsdr supports setting it; ignored otherwise.</summary>
+        public double FilterBandwidthMHz
+        {
+            set
+            {
+                if (double.IsNaN(value))
+                    throw new ArgumentOutOfRangeException(nameof(value), value, "Filter bandwidth must be a number.");
+                uint hz = (uint)Math.Clamp(Math.Round(value * 1_000_000.0), 0, uint.MaxValue);
+                lock (_gate)
+                {
+                    if (_bandwidthUnsupported)
+                        return;
+                    try
+                    {
+                        Check(LibRtlSdr.rtlsdr_set_tuner_bandwidth(Handle, hz), "rtlsdr_set_tuner_bandwidth");
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        _bandwidthUnsupported = true;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Added to <see cref="VGAGainDb"/>; the sum goes to the nearest step of the tuner's gain table.</summary>
+        public double LNAGainDb
+        {
+            set
+            {
+                lock (_gate)
+                {
+                    _lnaGainDb = double.IsFinite(value) ? value : 0;
+                    ApplyGain();
+                }
+            }
+        }
+
+        /// <summary>Added to <see cref="LNAGainDb"/>; the sum goes to the nearest step of the tuner's gain table.</summary>
+        public double VGAGainDb
+        {
+            set
+            {
+                lock (_gate)
+                {
+                    _vgaGainDb = double.IsFinite(value) ? value : 0;
+                    ApplyGain();
+                }
+            }
+        }
+
+        /// <summary>The gain applied last, in dB, or NaN before any.</summary>
+        public double AppliedGainDb => _appliedGainTenthsDb == int.MinValue ? double.NaN : _appliedGainTenthsDb / 10.0;
+
+        private void ApplyGain()
+        {
+            int? tenths = NearestGainTenthsDb(_gainTable, _lnaGainDb + _vgaGainDb);
+            if (tenths is not int g || g == _appliedGainTenthsDb)
+                return;
+            Check(LibRtlSdr.rtlsdr_set_tuner_gain(Handle, g), "rtlsdr_set_tuner_gain");
+            _appliedGainTenthsDb = g;
+        }
+
+        /// <summary>
+        /// The entry of <paramref name="tableTenthsDb"/> (tenths of a dB, any order) nearest to <paramref name="gainDb"/>,
+        /// the lower one on a tie; null for an empty table.
+        /// </summary>
+        internal static int? NearestGainTenthsDb(IReadOnlyList<int> tableTenthsDb, double gainDb)
+        {
+            if (tableTenthsDb.Count == 0)
+                return null;
+            double target = double.IsFinite(gainDb) ? gainDb * 10.0 : 0;
+            int best = tableTenthsDb[0];
+            foreach (int g in tableTenthsDb)
+            {
+                double d = Math.Abs(g - target), bestD = Math.Abs(best - target);
+                if (d < bestD || (d == bestD && g < best))
+                    best = g;
+            }
+            return best;
+        }
+
+        /// <summary>Receive only: ignored.</summary>
+        public double TXVGAGainDb
+        {
+            set { }
+        }
+
+        /// <summary>No RF amplifier: ignored (so it is always off).</summary>
+        public bool AMPEnable
+        {
+            get => false;
+            set { }
+        }
+
+        /// <summary>Crystal correction in parts per million (for calibrating against a known tone).</summary>
+        public int FrequencyCorrectionPpm
+        {
+            set
+            {
+                lock (_gate)
+                {
+                    int result = LibRtlSdr.rtlsdr_set_freq_correction(Handle, value);
+                    // librtlsdr returns -2 when the value is already set
+                    if (result != LibRtlSdr.Success && result != -2)
+                        throw new RtlSdrException("rtlsdr_set_freq_correction", result);
+                }
+            }
+        }
+
+        public bool IsStreaming
+        {
+            get
+            {
+                lock (_gate)
+                    return _handle != IntPtr.Zero && _rx is { IsRunning: true };
+            }
+        }
+        #endregion
+
+        #region Streams
+        IRadioRxStream IRadioDevice.StartRx(bool enableAmp) => StartRx(enableAmp);
+
+        /// <summary>Starts receiving at the current tuning. There is no amplifier, so <paramref name="enableAmp"/> is ignored.</summary>
+        public RtlSdrRxStream StartRx(bool enableAmp, int ringBytes = RtlSdrRxStream.DefaultRingBytes)
+        {
+            lock (_gate)
+            {
+                if (_rx != null)
+                    throw new InvalidOperationException("The RTL-SDR is already streaming; stop the current stream first.");
+                Check(LibRtlSdr.rtlsdr_reset_buffer(Handle), "rtlsdr_reset_buffer");
+                var stream = new RtlSdrRxStream(this, ringBytes);
+                _rx = stream;
+                stream.Start(_handle);
+                return stream;
+            }
+        }
+
+        public IRadioRxStream StartSweepRx(HackRfSweepConfig config, bool enableAmp) =>
+            throw new NotSupportedException("An RTL-SDR has no sweep mode.");
+
+        public IRadioTxStream StartTx(bool enableAmp, double sampleRateMHz) =>
+            throw new NotSupportedException("An RTL-SDR cannot transmit.");
+
+        /// <summary>Asks the async read to end (stream thread, under _gate). False when the device is already closed.</summary>
+        internal bool CancelAsync()
+        {
+            lock (_gate)
+            {
+                if (_handle == IntPtr.Zero)
+                    return false;
+                LibRtlSdr.rtlsdr_cancel_async(_handle);
+                return true;
+            }
+        }
+
+        internal void ForgetRx(RtlSdrRxStream stream)
+        {
+            lock (_gate)
+            {
+                if (_rx == stream)
+                    _rx = null;
+            }
+        }
+        #endregion
+
+        public void Dispose()
+        {
+            RtlSdrRxStream? rx;
+            lock (_gate)
+            {
+                if (_handle == IntPtr.Zero)
+                    return;
+                rx = _rx;
+            }
+
+            try { rx?.Dispose(); } catch { }
+
+            lock (_gate)
+            {
+                if (_handle == IntPtr.Zero)
+                    return;
+                if (_rx is { IsRunning: true })
+                {
+                    // rtlsdr_close waits for the async read to finish, so closing now would hang: leak the handle instead
+                    Console.WriteLine("[RTL-SDR] async read did not stop; leaving the device open.");
+                    return;
+                }
+                SetBiasTeeQuietly(false);
+                int result = LibRtlSdr.rtlsdr_close(_handle);
+                _handle = IntPtr.Zero;
+                _rx = null;
+                if (result != LibRtlSdr.Success)
+                    Console.WriteLine($"[RTL-SDR] rtlsdr_close: {result}");
+            }
+        }
+
+        public override string ToString()
+        {
+            var sb = new StringBuilder("RTL-SDR");
+            if (!string.IsNullOrEmpty(Identity)) sb.Append(' ').Append(Identity);
+            return sb.ToString();
+        }
+    }
+}

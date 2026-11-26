@@ -38,6 +38,10 @@
     <None Update="hackrf.dll.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <!-- Not bundled: drop an x64 rtlsdr.dll here to use RTL-SDR dongles (see Hardware/LibRtlSdr.cs) -->
+    <None Update="rtlsdr.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="libusb-1.0.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
