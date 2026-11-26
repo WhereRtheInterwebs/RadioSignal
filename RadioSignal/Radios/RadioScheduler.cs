@@ -217,6 +217,35 @@ namespace RadioSignal.Radios
         }
 
         /// <summary>
+        /// Takes several radios for one job that needs them together (a bandwidth test, a calibration): each request names
+        /// its radio (<see cref="RadioRequest.RadioId"/>). They are taken one by one in the order of their ids, the same
+        /// order for every such job, so two of them can't each hold what the other waits for. If any wait fails or is
+        /// cancelled, what was taken is given back.
+        /// </summary>
+        public async Task<IReadOnlyList<RadioLease>> AcquireAllAsync(IReadOnlyList<RadioRequest> requests, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(requests);
+            if (requests.Any(r => r.RadioId == null))
+                throw new ArgumentException("Each request of a job that needs several radios names its radio.", nameof(requests));
+            if (requests.Select(r => r.RadioId).Distinct(StringComparer.Ordinal).Count() != requests.Count)
+                throw new ArgumentException("A radio is named twice.", nameof(requests));
+            var leases = new List<RadioLease>();
+            try
+            {
+                foreach (var request in requests.OrderBy(r => r.RadioId, StringComparer.Ordinal))
+                    leases.Add(await AcquireAsync(request, cancellationToken).ConfigureAwait(false));
+                // In the order asked
+                return requests.Select(r => leases.First(l => l.Host.Id == r.RadioId)).ToList();
+            }
+            catch
+            {
+                foreach (var lease in leases)
+                    lease.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>
         /// Asks whoever holds radio <paramref name="radioId"/> to give it back, if their request allowed that (the user
         /// set the radio aside or disabled it). A transmission or an Oscilloscope session keeps it until it ends. True
         /// when a holder was asked.

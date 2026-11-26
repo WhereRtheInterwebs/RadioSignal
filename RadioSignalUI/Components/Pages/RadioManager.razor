@@ -194,11 +194,50 @@
             <h5>
                 <i class="bi bi-usb-symbol"></i> USB
                 <button type="button" class="btn btn-sm btn-outline-secondary py-0 rm-h5-action" @onclick="RefreshUsb" title="Read the USB tree again">Refresh</button>
+                <button type="button" class="btn btn-sm btn-outline-info py-0" disabled="@_testing" @onclick="RunBandwidthTestAsync"
+                        title="Run every local radio at its full rate together for @BandwidthSeconds s and count what arrives and what is dropped. Listening pauses meanwhile; the test waits for a transmission or the Oscilloscope to finish.">
+                    @(_testing ? "Testing…" : $"Bandwidth test ({BandwidthSeconds} s)")
+                </button>
             </h5>
             <p class="rm-help">
                 Where each radio is plugged in. Radios behind one hub share a single USB 2 link (about @UsbTopology.Usb2PracticalMBps.ToString("0") MB/s),
                 and a HackRF at 20 MSPS needs 40 MB/s, so give fast radios their own port, ideally on separate controllers.
             </p>
+            @if (_bandwidth is { Count: > 0 } results)
+            {
+                <table class="rm-table rm-bandwidth">
+                    <thead>
+                        <tr><th>Radio</th><th>Rate</th><th>Needs</th><th>Got</th><th>Dropped</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var r in results)
+                        {
+                            <tr>
+                                <td>@r.RadioName</td>
+                                <td>@r.SampleRateMHz.ToString("0.##") MSPS</td>
+                                <td>@r.ExpectedMBps.ToString("0.#") MB/s</td>
+                                <td>@r.ReceivedMBps.ToString("0.#") MB/s</td>
+                                <td>@r.DroppedTransfers</td>
+                                <td>
+                                    @if (r.Error != null)
+                                    {
+                                        <span class="rm-status rm-off" title="@r.Error">Failed</span>
+                                    }
+                                    else if (r.KeptUp)
+                                    {
+                                        <span class="rm-status rm-online">Kept up</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="rm-status rm-waiting">Fell behind</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <p class="rm-dim">Tested @_bandwidthAt?.ToLocalTime().ToString("T"), all radios at once.@(results.All(r => r.KeptUp) ? " Every radio kept up." : " A radio that fell behind needs a port of its own, another controller, or a lower rate.")</p>
+            }
             @foreach (var warning in warnings)
             {
                 <div class="rm-usb-warning @(warning.Severe ? "rm-usb-severe" : null)"><i class="bi bi-exclamation-triangle"></i> @warning.Message</div>
@@ -386,6 +425,38 @@
     }
 
     private void RefreshUsb() => _usbPaths.Clear();
+
+    private const int BandwidthSeconds = 10;
+    private bool _testing;
+    private IReadOnlyList<BandwidthResult>? _bandwidth;
+    private DateTime? _bandwidthAt;
+
+    private async Task RunBandwidthTestAsync()
+    {
+        _testing = true;
+        _message = null;
+        StateHasChanged();
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(BandwidthSeconds + 60));
+            _bandwidth = await BandwidthTest.RunAsync(Scheduler, Hosts.Where(h => !h.IsRemote && !h.IsParked && h.Profile.Enabled).ToList(),
+                TimeSpan.FromSeconds(BandwidthSeconds), cts.Token);
+            _bandwidthAt = DateTime.UtcNow;
+        }
+        catch (OperationCanceledException)
+        {
+            Show("The bandwidth test gave up waiting for the radios (a transmission or the Oscilloscope kept one).", error: true);
+        }
+        catch (Exception ex)
+        {
+            Show($"The bandwidth test failed: {ex.Message}", error: true);
+        }
+        finally
+        {
+            _testing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
 
     private const int TimelineMinutes = 10;
     private System.Threading.Timer? _tick;
