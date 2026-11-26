@@ -3,12 +3,9 @@
 @inject ListeningPostHub Hub
 @implements IDisposable
 
-@* More bands at once: one panel per band added below the Listening Post's own *@
+@* More bands at once: the band picker. The Listening Post draws each band added beside its own, with the same band
+   display, and lists its stations with its own rows. *@
 <section class="lpb-stack">
-    @foreach (var session in Hub.Extra)
-    {
-        <BandPanel @key="session" Session="session" OnRemove="() => RemoveAsync(session)" />
-    }
     <div class="lpb-add">
         <select class="lpb-select" @bind="_choice" aria-label="Band to add">
             <option value="">Add another band…</option>
@@ -67,8 +64,6 @@
             _adding = false;
         }
     }
-
-    private Task RemoveAsync(ListeningPostService session) => Hub.RemoveAsync(session);
 
     public void Dispose() => Hub.Changed -= OnChanged;
 }

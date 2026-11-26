@@ -30,7 +30,7 @@ public static class ListeningPostEndpoint
 
         // How far a recording has got: its size, where its audio starts, and whether it is still being recorded.
         // The player polls this to follow a recording that is still growing.
-        endpoints.MapGet(LibraryPath + "/{name}/status", (string name, ListeningPostService service) =>
+        endpoints.MapGet(LibraryPath + "/{name}/status", (string name, ListeningPostService service, ListeningPostHub hub) =>
         {
             string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
             var sidecar = path == null ? null : AudioLibrary.ReadSidecar(service.AudioLibraryDirectory, name);
@@ -40,19 +40,19 @@ public static class ListeningPostEndpoint
             {
                 size = new FileInfo(path).Length,
                 tagBytes = sidecar.TagBytes,
-                live = service.ActiveRecordingSeconds(name) != null,
+                live = hub.ActiveRecordingSeconds(name) != null,
             });
         });
 
         // The waveform: the peaks file (built from the MP3 the first time for a recording made before there were
         // peaks), served in byte ranges so a growing one can be fetched a piece at a time
-        endpoints.MapGet(LibraryPath + "/{name}/peaks", async (string name, ListeningPostService service) =>
+        endpoints.MapGet(LibraryPath + "/{name}/peaks", async (string name, ListeningPostService service, ListeningPostHub hub) =>
         {
             string? path = AudioLibrary.ResolveAudioPath(service.AudioLibraryDirectory, name);
             var sidecar = path == null ? null : AudioLibrary.ReadSidecar(service.AudioLibraryDirectory, name);
             if (path == null || sidecar == null)
                 return Results.NotFound();
-            string? peaks = service.ActiveRecordingSeconds(name) != null
+            string? peaks = hub.ActiveRecordingSeconds(name) != null
                 ? RecordingPeaks.PathFor(path) is var live && File.Exists(live) ? live : null
                 : await AudioLibraryAnalysis.EnsurePeaksAsync(path, sidecar);
             return peaks == null

@@ -10,6 +10,7 @@
 @using RadioSignalUI.Services
 @inject ToastService ToastService
 @inject ListeningPostService Post
+@inject RadioSignalUI.Services.ListeningPostHub Hub
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -135,7 +136,7 @@
                                 </td>
                                 <td class="cv-name" title="@NameTooltip(row)">
                                     @row.FileName
-                                    @if (row.IsAudio && Post.ActiveRecordingSeconds(row.FileName) != null)
+                                    @if (row.IsAudio && Hub.ActiveRecordingSeconds(row.FileName) != null)
                                     {
                                         <span class="cv-rec-tag" title="Being recorded now">REC</span>
                                     }
@@ -1208,7 +1209,7 @@ else if (_menuOpen && _selected != null)
         var facts = new List<(string, string)>();
         if (row.AudioSidecar is { } s)
         {
-            double? live = Post.ActiveRecordingSeconds(row.FileName);
+            double? live = Hub.ActiveRecordingSeconds(row.FileName);
             if (s.Station.Name is { Length: > 0 } name) facts.Add(("Station", name));
             if (s.Station.CallSign is { Length: > 0 } call) facts.Add(("Call sign", call));
             if (s.Station.ProgramType is { Length: > 0 } pty) facts.Add(("Programme", pty));
@@ -1368,7 +1369,7 @@ else if (_menuOpen && _selected != null)
     private void BeginRename()
     {
         if (_selected == null) return;
-        if (_selected.IsAudio && Post.ActiveRecordingSeconds(_selected.FileName) != null)
+        if (_selected.IsAudio && Hub.ActiveRecordingSeconds(_selected.FileName) != null)
         {
             ToastService.Show("Stop the recording in Listening Post before renaming it.");
             return;
@@ -1424,7 +1425,7 @@ else if (_menuOpen && _selected != null)
         string oldPath = _selected.FilePath;
         if (_selected.IsAudio)
         {
-            var (renamed, renameError) = Post.RenameRecording(_selected.FileName, _renameValue);
+            var (renamed, renameError) = Hub.RenameRecording(_selected.FileName, _renameValue);
             if (renamed == null)
             {
                 ToastService.Show($"Couldn't rename: {renameError}");
@@ -1480,7 +1481,7 @@ else if (_menuOpen && _selected != null)
         if (rows.Count == 0) return;
 
         // A recording still being written can't be deleted; leave it out of a bulk delete
-        var recording = rows.Where(r => r.IsAudio && Post.ActiveRecordingSeconds(r.FileName) != null).ToList();
+        var recording = rows.Where(r => r.IsAudio && Hub.ActiveRecordingSeconds(r.FileName) != null).ToList();
         var targets = rows.Except(recording).ToList();
         if (targets.Count == 0)
         {
@@ -1544,7 +1545,7 @@ else if (_menuOpen && _selected != null)
         {
             if (row.IsAudio)
             {
-                bool ok = Post.DeleteRecording(row.FileName);
+                bool ok = Hub.DeleteRecording(row.FileName);
                 return ok && AudioLibrary.FilesOf(Post.AudioLibraryDirectory, row.FileName).Count == 0;
             }
             if (row.IsDevice)

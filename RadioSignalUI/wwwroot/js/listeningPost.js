@@ -8,24 +8,59 @@ window.listeningPost = (function () {
     const SPECTRUM_SPAN_DB = 70, SPECTRUM_BELOW_FLOOR_DB = 8;
     const WATERFALL_SPAN_DB = 50, WATERFALL_BELOW_FLOOR_DB = 3;
 
-    let root = null, band = null, spectrum = null, waterfall = null, overlay = null;
+    let root = null;
     let dotnet = null;              // the page, for the channel card
     let favorites = new Set();      // kHz starred (kept on the server)
     let card = null;                // { khz, pinned } while the channel card is shown
     let hideTimer = null;
-    let centerMHz = 98, spanMHz = 20;
-    let channelMHz = 0.2;           // the width of one channel of the band (200 kHz for FM broadcast)
     let waves = new Map();          // kHz -> waveform canvas
     let meters = new Map();         // kHz -> { el, left, right }: the row's level meters, levels in dBFS
     let listening = new Set();      // kHz the user listens to
     let mono = new Set();           // kHz of stereo stations the user has switched to mono
     let outputId = '';              // the audio output device chosen ('' for the system default)
-    let stations = [];              // last frame's stations: { khz, active }
-    let floor = null;               // smoothed noise floor, in spectrum byte units
-    let lastPoints = null;          // last frame's spectrum, to redraw on a resize
     let resizeObserver = null;
     let cleanup = [];
     let audio = null, audioStarting = null;
+
+    // ---- Band displays ----
+    // One per band open on the page, side by side: the page's own ('main') and any added to it. Each has its own
+    // spectrum, waterfall, overlay, frequency readout, stations and frame pacing (each band's frames come on their own
+    // clock). The station rows, meters and audio are shared: bands never overlap, so a kHz names one station.
+    const views = new Map();        // id -> view (newView)
+
+    function newView(id, element, centerFrequencyMHz, sampleRateMHz, channelWidthMHz) {
+        return {
+            id: id,
+            band: element,
+            spectrum: element.querySelector('.lp-spectrum'),
+            waterfall: element.querySelector('.lp-waterfall'),
+            overlay: element.querySelector('.lp-overlay'),
+            centerMHz: centerFrequencyMHz,
+            spanMHz: sampleRateMHz,
+            channelMHz: channelWidthMHz || 0.2,  // one channel's width (200 kHz for FM broadcast)
+            stations: [],                        // last frame's stations: { khz, active }
+            floor: null,                         // smoothed noise floor, in spectrum byte units
+            lastPoints: null,                    // last frame's spectrum, to redraw on a resize
+            cursorLine: null, cursorLabel: null,
+            cursorX: null,                       // client x, null while the pointer is off the band
+            received: 0, played: 0, drawn: 0,    // pacing, in columns (see Pacing)
+            pendingFrames: [],
+            queues: new Map(),
+            cleanup: []
+        };
+    }
+
+    /** The band display covering a frequency: the one whose span holds it (bands never overlap). */
+    function viewOf(khz) {
+        const mhz = khz / 1000;
+        for (const v of views.values()) if (Math.abs(mhz - v.centerMHz) <= v.spanMHz / 2) return v;
+        return null;
+    }
+
+    function inAnyBand(target) {
+        for (const v of views.values()) if (v.band.contains(target)) return true;
+        return false;
+    }
 
     // Waterfall colours: black, deep blue, cyan, yellow, white
     const palette = (function () {
@@ -80,7 +115,13 @@ window.listeningPost = (function () {
     // ---- Station colours ----
     // A hue per frequency, the same as ListeningPost.razor's Hue(): 100 kHz steps a golden angle apart
     const HUES = [4, 28, 48, 64, 100, 145, 175, 200, 225, 262, 295, 330];
-    function channel(khz) { let n = 0; for (const s of stations) if (s.khz < khz) n++; return n; }
+    // Counted within the station's own band, as the page does
+    function channel(khz) {
+        const v = viewOf(khz);
+        let n = 0;
+        if (v) for (const s of v.stations) if (s.khz < khz) n++;
+        return n;
+    }
     function hue(khz) { return HUES[channel(khz) * 5 % HUES.length]; }
     // Full while listened to, muted while muted (the row's --lp-full and --lp-muted)
     // Saturation and lightness cycle too, the same as ListeningPost.razor's Sat() and Light()
@@ -91,13 +132,17 @@ window.listeningPost = (function () {
         return listening.has(khz) ? `hsla(${hue(khz)}, ${sat(khz)}%, ${light(khz)}%, ${a})` : `hsla(${hue(khz)}, 38%, 44%, ${a})`;
     }
 
+    function sizeView(v) {
+        // The spectrum and its overlay are redrawn whole: redraw them straight away at the new size
+        if (sizeCanvas(v.spectrum) && v.lastPoints) drawSpectrum(v, v.lastPoints);
+        if (sizeCanvas(v.overlay)) drawOverlay(v);
+        // One waterfall pixel per spectrum point across; CSS stretches it to the band's width
+        sizeCanvas(v.waterfall, 1024, 'top');
+    }
+
     function sizeAll() {
         if (!root) return;
-        // The spectrum and its overlay are redrawn whole: redraw them straight away at the new size
-        if (sizeCanvas(spectrum) && lastPoints) drawSpectrum(lastPoints);
-        if (sizeCanvas(overlay)) drawOverlay();
-        // One waterfall pixel per spectrum point across; CSS stretches it to the band's width
-        sizeCanvas(waterfall, 1024, 'top');
+        for (const v of views.values()) sizeView(v);
         for (const canvas of waves.values()) sizeCanvas(canvas, 0, 'right');
     }
 
@@ -125,40 +170,32 @@ window.listeningPost = (function () {
         dispose();
         root = rootElement;
         dotnet = page || null;
-        centerMHz = centerFrequencyMHz;
-        spanMHz = sampleRateMHz;
-        channelMHz = channelWidthMHz || 0.2;
-        band = root.querySelector('.lp-band');
-        spectrum = root.querySelector('.lp-spectrum');
-        waterfall = root.querySelector('.lp-waterfall');
-        overlay = root.querySelector('.lp-overlay');
-        floor = null;
-        lastPoints = null;
-        stations = [];
 
+        // Every band display is the same height, set by the splitter (--lp-band-height)
         const saved = parseInt(localStorage.getItem(BAND_HEIGHT_KEY) || '', 10);
-        if (saved >= 80) band.style.height = saved + 'px';
+        if (saved >= 80) root.style.setProperty('--lp-band-height', saved + 'px');
 
         resizeObserver = new ResizeObserver(sizeAll);
-        resizeObserver.observe(spectrum);
-        resizeObserver.observe(waterfall);
-        resizeObserver.observe(band);
+        initCard();
+        addBand('main', centerFrequencyMHz, sampleRateMHz, channelWidthMHz);
         findWaves();
         sizeAll();
 
-        // Splitter between the band and the station rows
+        // Splitter between the bands and the station rows
         const splitter = root.querySelector('.lp-splitter');
         const onDown = (e) => {
             e.preventDefault();
-            const startY = e.clientY, startHeight = band.getBoundingClientRect().height;
+            const main = views.get('main');
+            if (!main) return;
+            const startY = e.clientY, startHeight = main.band.getBoundingClientRect().height;
             const onMove = (m) => {
                 const max = root.getBoundingClientRect().height - 160;
-                band.style.height = Math.max(80, Math.min(max, startHeight + m.clientY - startY)) + 'px';
+                root.style.setProperty('--lp-band-height', Math.max(80, Math.min(max, startHeight + m.clientY - startY)) + 'px');
             };
             const onUp = () => {
                 document.removeEventListener('pointermove', onMove);
                 document.removeEventListener('pointerup', onUp);
-                localStorage.setItem(BAND_HEIGHT_KEY, Math.round(band.getBoundingClientRect().height));
+                localStorage.setItem(BAND_HEIGHT_KEY, Math.round(main.band.getBoundingClientRect().height));
             };
             document.addEventListener('pointermove', onMove);
             document.addEventListener('pointerup', onUp);
@@ -196,8 +233,35 @@ window.listeningPost = (function () {
             navigator.mediaDevices.addEventListener('devicechange', onDevices);
             cleanup.push(() => navigator.mediaDevices.removeEventListener('devicechange', onDevices));
         }
+    }
 
-        initCard();
+    /**
+     * Starts drawing a band display: the page's own ('main') from init, or one added to the page, whose element is
+     * the .lp-band carrying data-band="id".
+     */
+    function addBand(id, centerFrequencyMHz, sampleRateMHz, channelWidthMHz) {
+        if (!root) return;
+        removeBand(id);
+        const element = id === 'main'
+            ? root.querySelector('.lp-band[data-band="main"]') || root.querySelector('.lp-band')
+            : root.querySelector(`.lp-band[data-band="${id}"]`);
+        if (!element) return;
+        const v = newView(id, element, centerFrequencyMHz, sampleRateMHz, channelWidthMHz);
+        views.set(id, v);
+        for (const el of [v.spectrum, v.waterfall, v.band]) resizeObserver.observe(el);
+        initCursor(v);
+        attachBand(v);
+        sizeView(v);
+    }
+
+    /** Stops drawing a band display (the band was closed). */
+    function removeBand(id) {
+        const v = views.get(id);
+        if (!v) return;
+        for (const undo of v.cleanup) undo();
+        if (resizeObserver) for (const el of [v.spectrum, v.waterfall, v.band]) resizeObserver.unobserve(el);
+        views.delete(id);
+        if (card && !viewOf(card.khz)) hideCard();
     }
 
     // ---- The channel card ----
@@ -206,31 +270,32 @@ window.listeningPost = (function () {
 
     const HIDE_DELAY_MS = 300, CARD_WIDTH = 260, CARD_GAP = 14;
 
-    function mhzToFraction(mhz) { return (mhz - (centerMHz - spanMHz / 2)) / spanMHz; }
+    function mhzToFraction(v, mhz) { return (mhz - (v.centerMHz - v.spanMHz / 2)) / v.spanMHz; }
 
-    /** The station under a point on the band: within its channel, or 6 pixels of it on a narrow display. */
-    function stationAt(clientX) {
-        const rect = band.getBoundingClientRect();
+    /** The station under a point on a band: within its channel, or 6 pixels of it on a narrow display. */
+    function stationAt(v, clientX) {
+        const rect = v.band.getBoundingClientRect();
         if (rect.width <= 0) return null;
-        const mhz = (centerMHz - spanMHz / 2) + (clientX - rect.left) / rect.width * spanMHz;
-        const reach = Math.max(channelMHz / 2, 6 / rect.width * spanMHz);
+        const mhz = (v.centerMHz - v.spanMHz / 2) + (clientX - rect.left) / rect.width * v.spanMHz;
+        const reach = Math.max(v.channelMHz / 2, 6 / rect.width * v.spanMHz);
         let best = null, bestDistance = Infinity;
-        for (const s of stations) {
+        for (const s of v.stations) {
             const d = Math.abs(s.khz / 1000 - mhz);
             if (d <= reach && d < bestDistance) { best = s; bestDistance = d; }
         }
         return best;
     }
 
-    function showCard(khz, pinned) {
+    // The page shows the card over the band the station is on, placed from that band's left edge
+    function showCard(v, khz, pinned) {
         clearTimeout(hideTimer);
         hideTimer = null;
         if (card && card.khz === khz && card.pinned === pinned) return;
         if (card && card.pinned && !pinned) return; // a pinned card stays until closed
         card = { khz: khz, pinned: pinned };
         // Beside the channel, on whichever side has room, so the channel stays in view
-        const rect = band.getBoundingClientRect();
-        const x = mhzToFraction(khz / 1000) * rect.width;
+        const rect = v.band.getBoundingClientRect();
+        const x = mhzToFraction(v, khz / 1000) * rect.width;
         let left = x + CARD_GAP + CARD_WIDTH <= rect.width ? x + CARD_GAP : x - CARD_GAP - CARD_WIDTH;
         left = Math.max(4, Math.min(rect.width - CARD_WIDTH - 4, left));
         callPage('ShowCard', khz, left, pinned);
@@ -260,6 +325,10 @@ window.listeningPost = (function () {
     // The station row under the pointer: its channel is lit on the band display
     let rowHoverKhz = null;
 
+    function drawAllOverlays() { for (const v of views.values()) drawOverlay(v); }
+
+    // What the card needs from the whole page: the row under the pointer, the card's own hover and close, and
+    // clicking elsewhere or Escape to close a pinned card
     function initCard() {
         const rowKhz = (el) => {
             const row = el && el.closest ? el.closest('[data-row-khz]') : null;
@@ -270,8 +339,8 @@ window.listeningPost = (function () {
             root.querySelectorAll('.al-item.linked').forEach(el => el.classList.remove('linked'));
             if (k !== null) root.querySelectorAll(`.al-item[data-khz="${k}"]`).forEach(el => el.classList.add('linked'));
         };
-        const onRowOver = (e) => { const k = rowKhz(e.target); if (k !== rowHoverKhz) { rowHoverKhz = k; drawOverlay(); linkLibrary(k); } };
-        const onRowLeave = () => { if (rowHoverKhz !== null) { rowHoverKhz = null; drawOverlay(); linkLibrary(null); } };
+        const onRowOver = (e) => { const k = rowKhz(e.target); if (k !== rowHoverKhz) { rowHoverKhz = k; drawAllOverlays(); linkLibrary(k); } };
+        const onRowLeave = () => { if (rowHoverKhz !== null) { rowHoverKhz = null; drawAllOverlays(); linkLibrary(null); } };
         root.addEventListener('pointerover', onRowOver);
         root.addEventListener('pointerleave', onRowLeave);
         cleanup.push(() => {
@@ -280,41 +349,18 @@ window.listeningPost = (function () {
             rowHoverKhz = null;
         });
 
-        initCursor();
-
-        const onMove = (e) => {
-            moveCursor(e.clientX);
-            const s = stationAt(e.clientX);
-            band.style.cursor = s ? 'pointer' : '';
-            if (s) showCard(s.khz, false); else hideSoon();
-        };
-        const onLeave = (e) => { band.style.cursor = ''; moveCursor(null); if (!inCard(e.relatedTarget)) hideSoon(); };
-        const onClick = (e) => {
-            const s = stationAt(e.clientX);
-            if (!s) { hideCard(); return; }
-            // Clicking another channel while one is pinned moves the pin to it
-            if (card && card.pinned && card.khz !== s.khz) card = null;
-            showCard(s.khz, true);
-        };
-        // Over the card the hide is called off; leaving it (other than back onto the band) hides it
+        // Over the card the hide is called off; leaving it (other than back onto a band) hides it
         const onOver = (e) => { if (inCard(e.target)) { clearTimeout(hideTimer); hideTimer = null; } };
-        const onOut = (e) => { if (inCard(e.target) && !inCard(e.relatedTarget) && !band.contains(e.relatedTarget)) hideSoon(); };
+        const onOut = (e) => { if (inCard(e.target) && !inCard(e.relatedTarget) && !inAnyBand(e.relatedTarget)) hideSoon(); };
         const onCardClick = (e) => { if (e.target.closest && e.target.closest('.lp-card-close')) hideCard(); };
-        const onDocDown = (e) => { if (card && card.pinned && !inCard(e.target) && !band.contains(e.target)) hideCard(); };
+        const onDocDown = (e) => { if (card && card.pinned && !inCard(e.target) && !inAnyBand(e.target)) hideCard(); };
         const onKey = (e) => { if (e.key === 'Escape') hideCard(); };
-
-        band.addEventListener('pointermove', onMove);
-        band.addEventListener('pointerleave', onLeave);
-        band.addEventListener('click', onClick);
         root.addEventListener('pointerover', onOver);
         root.addEventListener('pointerout', onOut);
         root.addEventListener('click', onCardClick);
         document.addEventListener('pointerdown', onDocDown);
         document.addEventListener('keydown', onKey);
         cleanup.push(() => {
-            band.removeEventListener('pointermove', onMove);
-            band.removeEventListener('pointerleave', onLeave);
-            band.removeEventListener('click', onClick);
             root.removeEventListener('pointerover', onOver);
             root.removeEventListener('pointerout', onOut);
             root.removeEventListener('click', onCardClick);
@@ -326,58 +372,84 @@ window.listeningPost = (function () {
         });
     }
 
-    // ---- Frequency readout ----
-    // A hairline under the pointer on the band, with the frequency there and how far the spectrum stands above the
-    // noise floor at that point: for naming a spike that is not on any of the band's channels. The level follows the
-    // spectrum while the pointer rests.
-
-    let cursorLine = null, cursorLabel = null, cursorX = null; // cursorX: client x, null while off the band
-
-    function initCursor() {
-        cursorLine = document.createElement('div');
-        cursorLine.className = 'lp-cursor';
-        cursorLabel = document.createElement('div');
-        cursorLabel.className = 'lp-cursor-label';
-        cursorLine.hidden = cursorLabel.hidden = true;
-        band.append(cursorLine, cursorLabel);
-        cleanup.push(() => {
-            cursorLine.remove();
-            cursorLabel.remove();
-            cursorLine = cursorLabel = cursorX = null;
+    // One band display's pointer: the frequency readout, and the card of the channel under it (clicked: pinned)
+    function attachBand(v) {
+        const band = v.band;
+        const onMove = (e) => {
+            moveCursor(v, e.clientX);
+            const s = stationAt(v, e.clientX);
+            band.style.cursor = s ? 'pointer' : '';
+            if (s) showCard(v, s.khz, false); else hideSoon();
+        };
+        const onLeave = (e) => { band.style.cursor = ''; moveCursor(v, null); if (!inCard(e.relatedTarget)) hideSoon(); };
+        const onClick = (e) => {
+            const s = stationAt(v, e.clientX);
+            if (!s) { hideCard(); return; }
+            // Clicking another channel while one is pinned moves the pin to it
+            if (card && card.pinned && card.khz !== s.khz) card = null;
+            showCard(v, s.khz, true);
+        };
+        band.addEventListener('pointermove', onMove);
+        band.addEventListener('pointerleave', onLeave);
+        band.addEventListener('click', onClick);
+        v.cleanup.push(() => {
+            band.removeEventListener('pointermove', onMove);
+            band.removeEventListener('pointerleave', onLeave);
+            band.removeEventListener('click', onClick);
+            band.style.cursor = '';
         });
     }
 
-    function moveCursor(clientX) {
-        cursorX = clientX;
-        updateCursor();
+    // ---- Frequency readout ----
+    // A hairline under the pointer on a band, with the frequency there and how far the spectrum stands above the
+    // noise floor at that point: for naming a spike that is not on any of the band's channels. The level follows the
+    // spectrum while the pointer rests.
+
+    function initCursor(v) {
+        v.cursorLine = document.createElement('div');
+        v.cursorLine.className = 'lp-cursor';
+        v.cursorLabel = document.createElement('div');
+        v.cursorLabel.className = 'lp-cursor-label';
+        v.cursorLine.hidden = v.cursorLabel.hidden = true;
+        v.band.append(v.cursorLine, v.cursorLabel);
+        v.cleanup.push(() => {
+            v.cursorLine.remove();
+            v.cursorLabel.remove();
+            v.cursorLine = v.cursorLabel = v.cursorX = null;
+        });
     }
 
-    function updateCursor() {
-        if (!cursorLine) return;
-        const rect = band.getBoundingClientRect();
-        const x = cursorX === null ? -1 : cursorX - rect.left;
+    function moveCursor(v, clientX) {
+        v.cursorX = clientX;
+        updateCursor(v);
+    }
+
+    function updateCursor(v) {
+        if (!v.cursorLine) return;
+        const rect = v.band.getBoundingClientRect();
+        const x = v.cursorX === null ? -1 : v.cursorX - rect.left;
         if (x < 0 || x > rect.width || rect.width <= 0) {
-            cursorLine.hidden = cursorLabel.hidden = true;
+            v.cursorLine.hidden = v.cursorLabel.hidden = true;
             return;
         }
-        const mhz = (centerMHz - spanMHz / 2) + x / rect.width * spanMHz;
+        const mhz = (v.centerMHz - v.spanMHz / 2) + x / rect.width * v.spanMHz;
         // Three decimals (1 kHz) is finer than a pixel on any band; more would be noise
         let text = mhz.toFixed(3) + ' MHz';
-        if (lastPoints && floor !== null) {
+        if (v.lastPoints && v.floor !== null) {
             // The highest point within 2 pixels: a narrow spike is one point, and a pixel can cover more than one
-            const n = lastPoints.length;
+            const n = v.lastPoints.length;
             const from = Math.max(0, Math.floor((x - 2) / rect.width * n)), to = Math.min(n - 1, Math.floor((x + 2) / rect.width * n));
             let peak = 0;
-            for (let i = from; i <= to; i++) peak = Math.max(peak, lastPoints[i]);
-            const db = (peak - floor) / BYTES_PER_DB;
+            for (let i = from; i <= to; i++) peak = Math.max(peak, v.lastPoints[i]);
+            const db = (peak - v.floor) / BYTES_PER_DB;
             text += ' · ' + (db >= 0 ? '+' : '') + db.toFixed(0) + ' dB';
         }
-        cursorLabel.textContent = text;
-        cursorLine.style.left = Math.round(x) + 'px';
+        v.cursorLabel.textContent = text;
+        v.cursorLine.style.left = Math.round(x) + 'px';
         // Beside the line, on whichever side has room
-        const width = cursorLabel.offsetWidth || 110;
-        cursorLabel.style.left = (x + 8 + width <= rect.width ? Math.round(x + 8) : Math.round(x - 8 - width)) + 'px';
-        cursorLine.hidden = cursorLabel.hidden = false;
+        const width = v.cursorLabel.offsetWidth || 110;
+        v.cursorLabel.style.left = (x + 8 + width <= rect.width ? Math.round(x + 8) : Math.round(x - 8 - width)) + 'px';
+        v.cursorLine.hidden = v.cursorLabel.hidden = false;
     }
 
     function setFavorites(khzList) {
@@ -386,14 +458,15 @@ window.listeningPost = (function () {
 
     // ---- Drawing ----
 
-    function noiseFloor(points) {
+    function noiseFloor(v, points) {
         const sorted = Uint8Array.from(points).sort();
         const now = sorted[Math.floor(sorted.length * 0.15)];
-        floor = floor === null ? now : floor + (now - floor) * 0.1;
-        return floor;
+        v.floor = v.floor === null ? now : v.floor + (now - v.floor) * 0.1;
+        return v.floor;
     }
 
-    function drawSpectrum(points) {
+    function drawSpectrum(v, points) {
+        const { spectrum, centerMHz, spanMHz, floor } = v;
         const ctx = spectrum.getContext('2d');
         const w = spectrum.width, h = spectrum.height;
         const dpr = window.devicePixelRatio || 1;
@@ -448,7 +521,7 @@ window.listeningPost = (function () {
 
         // A marker over every station found, in its colour (grey while off the air), with a gold star over favourites
         const found = new Set();
-        for (const s of stations) {
+        for (const s of v.stations) {
             found.add(s.khz);
             const x = xOfMHz(s.khz / 1000);
             const size = 4 * dpr;
@@ -478,7 +551,7 @@ window.listeningPost = (function () {
             if (mhz < centerMHz - spanMHz / 2 || mhz > centerMHz + spanMHz / 2) continue;
             drawStar(ctx, xOfMHz(mhz), 7 * dpr, 5 * dpr, false);
         }
-        if (cursorX !== null) updateCursor();
+        if (v.cursorX !== null) updateCursor(v);
     }
 
     // A small speaker centred on (cx, cy), r about half its height: box, cone and one sound wave. Under the master
@@ -525,15 +598,16 @@ window.listeningPost = (function () {
 
     // Each station's channel as a coloured bar down the waterfall: full colour while listened to, muted
     // while muted, grey while off the air; brighter for the station whose card is open
-    function drawOverlay() {
+    function drawOverlay(v) {
+        const { overlay, spectrum, channelMHz, spanMHz } = v;
         const ctx = overlay.getContext('2d');
         const w = overlay.width, h = overlay.height;
         ctx.clearRect(0, 0, w, h);
         const dpr = window.devicePixelRatio || 1;
         const top = Math.round(spectrum.offsetHeight * dpr);
         const line = Math.max(3, Math.round(3 * dpr));
-        for (const s of stations) {
-            const center = mhzToFraction(s.khz / 1000) * w;
+        for (const s of v.stations) {
+            const center = mhzToFraction(v, s.khz / 1000) * w;
             const width = Math.max(6 * dpr, channelMHz / spanMHz * w);
             const left = Math.round(center - width / 2), right = Math.round(center + width / 2);
             const hot = rowHoverKhz === s.khz;
@@ -549,7 +623,8 @@ window.listeningPost = (function () {
         }
     }
 
-    function drawWaterfall(points) {
+    function drawWaterfall(v, points) {
+        const { waterfall, floor } = v;
         const ctx = waterfall.getContext('2d');
         const w = waterfall.width, h = waterfall.height;
         if (h > 1) ctx.drawImage(waterfall, 0, 0, w, h - 1, 0, 1, w, h - 1);
@@ -726,21 +801,23 @@ window.listeningPost = (function () {
 
     // ---- Pacing ----
     /**
-     * Another band: the display moves to its frequencies, and the old band's spectrum, waterfall, stations and card
-     * are cleared away.
+     * Another band on a display (the page's own by default): it moves to the band's frequencies, and the old band's
+     * spectrum, waterfall, stations and card are cleared away.
      */
-    function setBand(centerFrequencyMHz, sampleRateMHz, channelWidthMHz) {
-        if (centerFrequencyMHz === centerMHz && sampleRateMHz === spanMHz && channelWidthMHz === channelMHz) return;
-        centerMHz = centerFrequencyMHz;
-        spanMHz = sampleRateMHz;
-        channelMHz = channelWidthMHz || 0.2;
-        if (!root) return;
-        floor = null;
-        lastPoints = null;
-        stations = [];
-        resetPacing();
-        if (card) { card = null; callPage('HideCard'); }
-        for (const canvas of [spectrum, waterfall, overlay]) {
+    function setBand(centerFrequencyMHz, sampleRateMHz, channelWidthMHz, id) {
+        const v = views.get(id || 'main');
+        if (!v) return;
+        const channel = channelWidthMHz || 0.2;
+        if (centerFrequencyMHz === v.centerMHz && sampleRateMHz === v.spanMHz && channel === v.channelMHz) return;
+        if (card && viewOf(card.khz) === v) hideCard();
+        v.centerMHz = centerFrequencyMHz;
+        v.spanMHz = sampleRateMHz;
+        v.channelMHz = channel;
+        v.floor = null;
+        v.lastPoints = null;
+        v.stations = [];
+        resetView(v);
+        for (const canvas of [v.spectrum, v.waterfall, v.overlay]) {
             const ctx = canvas.getContext('2d');
             ctx.clearRect(0, 0, canvas.width, canvas.height);
         }
@@ -750,17 +827,16 @@ window.listeningPost = (function () {
     // makes the waveforms jump 5 columns at a time on an irregular beat. Instead every frame is queued, and the
     // display plays the queue out at a steady 100 columns a second on the browser's animation clock, a few columns
     // behind the newest so the jitter is absorbed: the waveforms scroll a pixel or two per screen refresh, and the
-    // spectrum and waterfall step with them. The play-out speed leans gently towards keeping that buffer.
+    // spectrum and waterfall step with them. The play-out speed leans gently towards keeping that buffer. Each band
+    // keeps its own count (its frames come on its own clock); one animation loop plays them all out.
 
     const COLUMNS_PER_SECOND = 100;
     const TARGET_BACKLOG = 8;       // columns held back: 80 ms, enough for most of the arrival jitter
     const MAX_BACKLOG = 40;         // further behind than this (a hidden tab, a stall): skip ahead
-    let received = 0;               // columns that have arrived (per station; every station gets the same count)
-    let played = 0;                 // play-out position, in columns (fractional)
-    let drawn = 0;                  // whole columns drawn so far
+    // Per band (newView): received, the columns that have arrived (every station of the band gets the same count);
+    // played, the play-out position (fractional); drawn, the whole columns drawn so far; pendingFrames, { end,
+    // points, stations } applied once play-out reaches end; queues, kHz -> columns not yet drawn (newQueue)
     let lastTick = null, rafId = 0;
-    let pendingFrames = [];         // { end, points, stations }: applied once play-out reaches end
-    let queues = new Map();         // kHz -> columns not yet drawn (newQueue), from head on
 
     const COLUMN_FIELDS = ['lmin', 'lmax', 'rmin', 'rmax', 'active', 'stereo'];
 
@@ -774,21 +850,27 @@ window.listeningPost = (function () {
         q.head = 0;
     }
 
+    function resetView(v) {
+        v.received = v.played = v.drawn = 0;
+        v.pendingFrames = [];
+        v.queues = new Map();
+    }
+
     function resetPacing() {
         if (rafId) cancelAnimationFrame(rafId);
         if (fallId) cancelAnimationFrame(fallId);
         rafId = fallId = 0;
         lastTick = null;
-        received = played = drawn = 0;
-        pendingFrames = [];
-        queues = new Map();
+        for (const v of views.values()) resetView(v);
     }
 
-    // One packed frame: version (2), uint16 point count, spectrum bytes, uint16 station count, then per station
-    // uint32 kHz, flags byte (1 on the air, 2 stereo), column count byte and that many columns of four signed
-    // bytes: left min, left max, right min, right max
-    function frame(bytes) {
+    // One packed frame of a band (the page's own unless id says which): version (2), uint16 point count, spectrum
+    // bytes, uint16 station count, then per station uint32 kHz, flags byte (1 on the air, 2 stereo), column count
+    // byte and that many columns of four signed bytes: left min, left max, right min, right max
+    function frame(bytes, id) {
         if (!root || !bytes || bytes.length < 5 || bytes[0] !== 2) return;
+        const v = views.get(id || 'main');
+        if (!v) return;
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const pointCount = view.getUint16(1, true);
         const points = bytes.slice(3, 3 + pointCount);
@@ -802,14 +884,14 @@ window.listeningPost = (function () {
             const khz = view.getUint32(at, true), flags = bytes[at + 4], columns = bytes[at + 5];
             const active = (flags & 1) !== 0, stereo = (flags & 2) !== 0;
             seen.push({ khz: khz, active: active });
-            let q = queues.get(khz);
+            let q = v.queues.get(khz);
             if (!q) {
                 // A new station starts level with the others: silence up to where they are
                 q = newQueue(active);
-                for (let c = drawn; c < received; c++) {
+                for (let c = v.drawn; c < v.received; c++) {
                     q.lmin.push(0); q.lmax.push(0); q.rmin.push(0); q.rmax.push(0); q.active.push(active); q.stereo.push(false);
                 }
-                queues.set(khz, q);
+                v.queues.set(khz, q);
             }
             for (let c = 0; c < columns; c++) {
                 const p = at + 6 + 4 * c;
@@ -824,20 +906,72 @@ window.listeningPost = (function () {
             frameColumns = Math.max(frameColumns, columns);
             at += 6 + 4 * columns;
         }
-        received += frameColumns || 5;
-        pendingFrames.push({ end: received, points: points, stations: seen });
+        v.received += frameColumns || 5;
+        v.pendingFrames.push({ end: v.received, points: points, stations: seen });
         // A hidden tab gets no animation frames: keep only the last few seconds for when it comes back
-        if (pendingFrames.length > 100) pendingFrames.splice(0, pendingFrames.length - 100);
-        if (received - drawn > 1000) {
-            const skip = received - TARGET_BACKLOG - drawn;
-            for (const q of queues.values()) {
+        if (v.pendingFrames.length > 100) v.pendingFrames.splice(0, v.pendingFrames.length - 100);
+        if (v.received - v.drawn > 1000) {
+            const skip = v.received - TARGET_BACKLOG - v.drawn;
+            for (const q of v.queues.values()) {
                 q.head += skip;
                 trimQueue(q);
             }
-            drawn += skip;
-            played = Math.max(played, drawn);
+            v.drawn += skip;
+            v.played = Math.max(v.played, v.drawn);
         }
         if (!rafId) rafId = requestAnimationFrame(tick);
+    }
+
+    /** Plays one band out by dt seconds, adding the levels of the stations listened to into mix. True while it has more to play. */
+    function tickView(v, dt, mix) {
+        let backlog = v.received - v.played;
+        if (backlog > MAX_BACKLOG) {
+            v.played = v.received - TARGET_BACKLOG;
+            backlog = TARGET_BACKLOG;
+        }
+        const lean = Math.max(0.5, Math.min(2, 1 + 0.5 * (backlog - TARGET_BACKLOG) / TARGET_BACKLOG));
+        v.played = Math.min(v.received, v.played + dt * COLUMNS_PER_SECOND * lean);
+
+        // Spectrum and waterfall: every frame play-out has reached, a waterfall row each, the spectrum of the last
+        let latest = null;
+        while (v.pendingFrames.length && v.pendingFrames[0].end <= v.played) {
+            latest = v.pendingFrames.shift();
+            noiseFloor(v, latest.points);
+            drawWaterfall(v, latest.points);
+        }
+        if (latest) {
+            v.stations = latest.stations;
+            const present = new Set();
+            let missing = false;
+            for (const s of v.stations) {
+                present.add(s.khz);
+                if (!waves.has(s.khz) || !waves.get(s.khz).isConnected) missing = true;
+                else if (!meters.has(s.khz) || !meters.get(s.khz).el.isConnected) missing = true;
+            }
+            if (missing) findWaves(); // a row was added since the last frame
+            for (const khz of v.queues.keys()) if (!present.has(khz)) v.queues.delete(khz);
+            v.lastPoints = latest.points;
+            drawSpectrum(v, latest.points);
+        }
+        drawOverlay(v);
+
+        // Waveforms: the whole columns play-out has passed since the last tick
+        const n = Math.floor(v.played) - v.drawn;
+        if (n > 0) {
+            v.drawn += n;
+            for (const [khz, q] of v.queues) {
+                const canvas = waves.get(khz);
+                if (canvas) drawWave(canvas, khz, q, n);
+                const level = updateMeter(khz, q, n, n / COLUMNS_PER_SECOND);
+                if (level && listening.has(khz)) {
+                    mix.left += level.left;
+                    mix.right += level.right;
+                }
+                q.head += n;
+                if (q.head >= q.lmin.length || q.head > 256) trimQueue(q);
+            }
+        }
+        return v.played < v.received || v.pendingFrames.length > 0;
     }
 
     function tick(now) {
@@ -846,57 +980,13 @@ window.listeningPost = (function () {
         const dt = lastTick === null ? 0 : Math.min(0.1, (now - lastTick) / 1000);
         lastTick = now;
 
-        let backlog = received - played;
-        if (backlog > MAX_BACKLOG) {
-            played = received - TARGET_BACKLOG;
-            backlog = TARGET_BACKLOG;
-        }
-        const lean = Math.max(0.5, Math.min(2, 1 + 0.5 * (backlog - TARGET_BACKLOG) / TARGET_BACKLOG));
-        played = Math.min(received, played + dt * COLUMNS_PER_SECOND * lean);
+        // Every band plays out on the same clock; the master meter shows everything listened to, whichever band
+        const mix = { left: 0, right: 0 };
+        let more = false;
+        for (const v of views.values()) if (tickView(v, dt, mix)) more = true;
+        if (dt > 0) updateMasterMeter(mix.left, mix.right, dt);
 
-        // Spectrum and waterfall: every frame play-out has reached, a waterfall row each, the spectrum of the last
-        let latest = null;
-        while (pendingFrames.length && pendingFrames[0].end <= played) {
-            latest = pendingFrames.shift();
-            noiseFloor(latest.points);
-            drawWaterfall(latest.points);
-        }
-        if (latest) {
-            stations = latest.stations;
-            const present = new Set();
-            let missing = false;
-            for (const s of stations) {
-                present.add(s.khz);
-                if (!waves.has(s.khz) || !waves.get(s.khz).isConnected) missing = true;
-                else if (!meters.has(s.khz) || !meters.get(s.khz).el.isConnected) missing = true;
-            }
-            if (missing) findWaves(); // a row was added since the last frame
-            for (const khz of queues.keys()) if (!present.has(khz)) queues.delete(khz);
-            lastPoints = latest.points;
-            drawSpectrum(latest.points);
-        }
-        drawOverlay();
-
-        // Waveforms: the whole columns play-out has passed since the last tick
-        const n = Math.floor(played) - drawn;
-        if (n > 0) {
-            drawn += n;
-            let mixLeft = 0, mixRight = 0;
-            for (const [khz, q] of queues) {
-                const canvas = waves.get(khz);
-                if (canvas) drawWave(canvas, khz, q, n);
-                const level = updateMeter(khz, q, n, n / COLUMNS_PER_SECOND);
-                if (level && listening.has(khz)) {
-                    mixLeft += level.left;
-                    mixRight += level.right;
-                }
-                q.head += n;
-                if (q.head >= q.lmin.length || q.head > 256) trimQueue(q);
-            }
-            updateMasterMeter(mixLeft, mixRight, n / COLUMNS_PER_SECOND);
-        }
-
-        if (played < received || pendingFrames.length) {
+        if (more) {
             rafId = requestAnimationFrame(tick);
         } else {
             lastTick = null; // idle until the next frame
@@ -1226,6 +1316,7 @@ window.listeningPost = (function () {
         resizeObserver = null;
         stopAudio();
         resetPacing();
+        for (const id of [...views.keys()]) removeBand(id);
         root = null;
         dotnet = null;
         waves = new Map();
@@ -1243,7 +1334,7 @@ window.listeningPost = (function () {
     }
 
     return {
-        getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, setBand: setBand, frame: frame, setListen: setListen,
+        getPref: getPref, setPref: setPref, setFavorites: setFavorites, init: init, setBand: setBand, addBand: addBand, removeBand: removeBand, frame: frame, setListen: setListen,
         setMono: setMono, setMonoList: setMonoList, setNoise: setNoise, sendRnnoise: sendRnnoise, setVolume: setVolume, setMasterVolume: setMasterVolume, setMasterMute: setMasterMute, setVolumeList: setVolumeList, outputs: outputs, allowOutputNames: allowOutputNames, setOutput: setOutput,
         stopAudio: stopAudio, audioState: audioState, dispose: dispose,
         masterState: masterState, onMaster: onMaster, feedMaster: feedMaster

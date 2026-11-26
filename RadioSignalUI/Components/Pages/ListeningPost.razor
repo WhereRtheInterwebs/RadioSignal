@@ -4,6 +4,7 @@
 @using RadioSignal.ListeningPost
 @using RadioSignalUI.Components.Audio
 @inject ListeningPostService Post
+@inject RadioSignalUI.Services.ListeningPostHub Hub
 @inject RadioPipeline radio
 @inject IJSRuntime JS
 @inject RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService Info
@@ -153,9 +154,9 @@
                         aria-label="Record all"
                         title="Record every station to MP3, including stations found later. Recordings go to @Post.AudioLibraryDirectory" @onclick="ToggleRecordAll">
                     <i class="bi bi-record-circle"></i><span class="lp-btn-label"> Record all</span>
-                    @if (Post.RecordingCount > 0)
+                    @if (Hub.RecordingCount > 0)
                     {
-                        <span class="lp-record-count">@Post.RecordingCount</span>
+                        <span class="lp-record-count">@Hub.RecordingCount</span>
                     }
                 </button>
                 </div>
@@ -200,9 +201,9 @@
             <button type="button" role="tab" class="lp-tab @(_libraryTab ? "on" : "")" aria-selected="@(_libraryTab ? "true" : "false")"
                     @onclick="ShowLibraryTab">
                 <i class="bi bi-collection-play"></i> Audio Library
-                @if (Post.RecordingCount > 0)
+                @if (Hub.RecordingCount > 0)
                 {
-                    <span class="lp-record-count" title="Recordings running">@Post.RecordingCount</span>
+                    <span class="lp-record-count" title="Recordings running">@Hub.RecordingCount</span>
                 }
             </button>
         </nav>
@@ -254,117 +255,171 @@
         </section>
     }
 
-    @if (Post.Coverage is { Count: > 0 } coverage)
+    <!-- Every band open, side by side in frequency order: this page's own band and any added to it. Each column is in
+         the DOM in the order the bands were opened (so listeningPost.js keeps its elements) and placed by CSS order. -->
+    <div class="lp-bands @(Multi ? "lp-bands-multi" : null)">
+    @foreach (var session in Hub.All)
     {
-        <!-- The band split over radios: which radio has which stretch, and what no radio covers -->
-        var o = Post.Band.Options;
-        double low = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
-        string Pct(double mhz) => (Math.Clamp((mhz - low) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        string Width(double from, double to) => (Math.Clamp((to - from) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        <div class="lp-coverage" title="Too wide for any single radio here: each radio listens to its own stretch, with a spectrum and stations of its own">
-            @foreach (var part in coverage)
-            {
-                <div class="lp-coverage-part @(part.Paused ? "lp-coverage-paused" : null)"
-                     style="left: @Pct(part.Covers.LowMHz)%; width: @Width(part.Covers.LowMHz, part.Covers.HighMHz)%;"
-                     title="@($"{part.RadioName}: {part.Covers}{(part.Paused ? ", paused" : "")}")">@part.RadioName</div>
-            }
-            @foreach (var gap in Post.CoverageGaps)
-            {
-                <div class="lp-coverage-gap" style="left: @Pct(gap.LowMHz)%; width: @Width(gap.LowMHz, gap.HighMHz)%;"
-                     title="@($"No radio for {gap}: add a radio, or a wider one, in the Radio Manager")">not covered</div>
-            }
-        </div>
-    }
-
-    <!-- The whole band: spectrum over waterfall -->
-    <section class="lp-band">
-        <canvas class="lp-spectrum"></canvas>
-        <canvas class="lp-waterfall"></canvas>
-        <canvas class="lp-overlay"></canvas>
-    </section>
-
-    <!-- The channel under the pointer on the band (or the one clicked, which stays until closed) -->
-    @if (_card is CardState card && Stations.FirstOrDefault(s => KHz(s) == card.KHz) is { } cardStation)
-    {
-        int khz = card.KHz;
-        bool listening = _listening.Contains(khz);
-        bool onAir = Post.IsRunning && cardStation.Active;
-        bool favorite = Post.Favorites.Contains(khz);
-        double? recordedSeconds = Post.RecordingSeconds(khz);
-        <div class="lp-card @(listening ? "listening" : "") @(onAir ? "" : "off") @(card.Pinned ? "pinned" : "")"
-             style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%; left: @(card.Left.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px;">
-            <div class="lp-card-head">
-                <span class="lp-card-freq" @attributes="FreqBadge(cardStation)">@ListeningPostBand.FormatMHz(cardStation.FrequencyMHz)<small>MHz</small></span>
-                <span class="lp-name">@cardStation.Rds.ProgramService</span>
-                @if (card.Pinned)
+        bool own = session == Post;
+        <div class="lp-band-col" style="order: @OrderOf(session); --lp-band-span: @session.Band.Options.SampleRateMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)" @key="session">
+        @if (!own)
+        {
+            <div class="lp-band-label">
+                <span class="lp-band-label-name">@session.Band.Name</span>
+                <span class="lp-band-label-dim">@session.Band.Range · @session.Band.Mode</span>
+                <span class="lp-band-label-source" title="Where it comes from">@(session.IsRunning ? session.SourceLabel : "stopped")</span>
+                @if (!string.IsNullOrEmpty(session.Status))
                 {
-                    <button type="button" class="lp-card-close" title="Close"><i class="bi bi-x-lg"></i></button>
+                    <span class="lp-band-label-status @(session.IsPaused ? "paused" : null)" title="@session.Status">@session.Status</span>
+                }
+                <span class="lp-band-label-actions">
+                    @if (session.IsRunning)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-danger py-0" @onclick="() => session.StopAsync()" title="Stop listening to this band (it stays open)">
+                            <i class="bi bi-stop-fill"></i>
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-info py-0" @onclick="() => session.StartAsync(simulate: false)" title="Listen to this band again">
+                            <i class="bi bi-broadcast"></i>
+                        </button>
+                    }
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => CloseBandAsync(session)" title="Close this band and give its radio back">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                </span>
+            </div>
+        }
+        else if (Multi)
+        {
+            <div class="lp-band-label">
+                <span class="lp-band-label-name">@session.Band.Name</span>
+                <span class="lp-band-label-dim">@session.Band.Range · @session.Band.Mode</span>
+            </div>
+        }
+        @if (session.Coverage is { Count: > 0 } coverage)
+        {
+            <!-- The band split over radios: which radio has which stretch, and what no radio covers -->
+            var o = session.Band.Options;
+            double low = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
+            string Pct(double mhz) => (Math.Clamp((mhz - low) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string Width(double from, double to) => (Math.Clamp((to - from) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            <div class="lp-coverage" title="Too wide for any single radio here: each radio listens to its own stretch, with a spectrum and stations of its own">
+                @foreach (var part in coverage)
+                {
+                    <div class="lp-coverage-part @(part.Paused ? "lp-coverage-paused" : null)"
+                         style="left: @Pct(part.Covers.LowMHz)%; width: @Width(part.Covers.LowMHz, part.Covers.HighMHz)%;"
+                         title="@($"{part.RadioName}: {part.Covers}{(part.Paused ? ", paused" : "")}")">@part.RadioName</div>
+                }
+                @foreach (var gap in session.CoverageGaps)
+                {
+                    <div class="lp-coverage-gap" style="left: @Pct(gap.LowMHz)%; width: @Width(gap.LowMHz, gap.HighMHz)%;"
+                         title="@($"No radio for {gap}: add a radio, or a wider one, in the Radio Manager")">not covered</div>
                 }
             </div>
-            <div class="lp-card-meta">
-                <span class="lp-mode">@Post.Band.Mode @StereoButton(cardStation, khz, onAir)</span>
-                <span class="lp-sep">·</span>
-                <span>@(onAir ? $"{cardStation.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
-                @SignalBar(cardStation, onAir)
-                @if (recordedSeconds is double seconds)
-                {
+        }
+
+        <!-- The whole band: spectrum over waterfall -->
+        <section class="lp-band" data-band="@BandId(session)">
+            <canvas class="lp-spectrum"></canvas>
+            <canvas class="lp-waterfall"></canvas>
+            <canvas class="lp-overlay"></canvas>
+        </section>
+
+        <!-- The channel under the pointer on the band (or the one clicked, which stays until closed) -->
+        @if (_card is CardState card && SessionOf(card.KHz) == session && session.Stations.FirstOrDefault(s => KHz(s) == card.KHz) is { } cardStation)
+        {
+            int khz = card.KHz;
+            bool listening = _listening.Contains(khz);
+            bool onAir = session.IsRunning && cardStation.Active;
+            bool favorite = Post.Favorites.Contains(khz);
+            double? recordedSeconds = session.RecordingSeconds(khz);
+            <div class="lp-card @(listening ? "listening" : "") @(onAir ? "" : "off") @(card.Pinned ? "pinned" : "")"
+                 style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%; left: @(card.Left.ToString("F0", System.Globalization.CultureInfo.InvariantCulture))px;">
+                <div class="lp-card-head">
+                    <span class="lp-card-freq" @attributes="FreqBadge(cardStation)">@ListeningPostBand.FormatMHz(cardStation.FrequencyMHz)<small>MHz</small></span>
+                    <span class="lp-name">@cardStation.Rds.ProgramService</span>
+                    @if (card.Pinned)
+                    {
+                        <button type="button" class="lp-card-close" title="Close"><i class="bi bi-x-lg"></i></button>
+                    }
+                </div>
+                <div class="lp-card-meta">
+                    <span class="lp-mode">@session.Band.Mode @StereoButton(cardStation, khz, onAir)</span>
                     <span class="lp-sep">·</span>
-                    <span class="lp-card-rec"><i class="bi bi-record-fill"></i> @Elapsed(seconds)</span>
+                    <span>@(onAir ? $"{cardStation.SnrDb:F0} dB" : session.IsRunning ? "off air" : "stopped")</span>
+                    @SignalBar(cardStation, onAir)
+                    @if (recordedSeconds is double seconds)
+                    {
+                        <span class="lp-sep">·</span>
+                        <span class="lp-card-rec"><i class="bi bi-record-fill"></i> @Elapsed(seconds)</span>
+                    }
+                </div>
+                @if (Ident(cardStation) is { Length: > 0 } ident)
+                {
+                    <div class="lp-call">@ident</div>
                 }
+                @if (FccLine(cardStation) is { } cardFcc)
+                {
+                    <div class="lp-fcc" @attributes="FreqBadge(cardStation)">@cardFcc</div>
+                }
+                @if (cardStation.Rds.RadioText.Length > 0)
+                {
+                    <div class="lp-card-text">@cardStation.Rds.RadioText</div>
+                }
+                @NoisePanel(khz, inCard: true)
+                <div class="lp-card-actions">
+                    <button type="button" class="lp-fav @(favorite ? "on" : "")" aria-pressed="@(favorite ? "true" : "false")"
+                            title="@(favorite ? "Remove from favourites" : "Add to favourites")" @onclick="() => Post.ToggleFavorite(khz)">
+                        <i class="bi @(favorite ? "bi-star-fill" : "bi-star")"></i>
+                    </button>
+                    <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
+                            title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
+                    <button type="button" class="lp-listen lp-card-listen" aria-pressed="@(listening ? "true" : "false")" @onclick="() => ToggleListen(khz)">
+                        <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
+                        <span>@(listening ? "Listening" : "Muted")</span>
+                    </button>
+                </div>
             </div>
-            @if (Ident(cardStation) is { Length: > 0 } ident)
-            {
-                <div class="lp-call">@ident</div>
-            }
-            @if (FccLine(cardStation) is { } cardFcc)
-            {
-                <div class="lp-fcc" @attributes="FreqBadge(cardStation)">@cardFcc</div>
-            }
-            @if (cardStation.Rds.RadioText.Length > 0)
-            {
-                <div class="lp-card-text">@cardStation.Rds.RadioText</div>
-            }
-            @NoisePanel(khz, inCard: true)
-            <div class="lp-card-actions">
-                <button type="button" class="lp-fav @(favorite ? "on" : "")" aria-pressed="@(favorite ? "true" : "false")"
-                        title="@(favorite ? "Remove from favourites" : "Add to favourites")" @onclick="() => Post.ToggleFavorite(khz)">
-                    <i class="bi @(favorite ? "bi-star-fill" : "bi-star")"></i>
-                </button>
-                <button type="button" class="lp-solo @(_solo == khz ? "on" : "")" aria-pressed="@(_solo == khz ? "true" : "false")"
-                        title="@(_solo == khz ? "End solo" : "Solo: listen to this station only")" @onclick="() => ToggleSolo(khz)">S</button>
-                <button type="button" class="lp-listen lp-card-listen" aria-pressed="@(listening ? "true" : "false")" @onclick="() => ToggleListen(khz)">
-                    <i class="bi @(listening ? "bi-volume-up-fill" : "bi-volume-mute")"></i>
-                    <span>@(listening ? "Listening" : "Muted")</span>
-                </button>
-            </div>
+        }
         </div>
     }
+    </div>
 
     <div class="lp-splitter" title="Drag to resize the band display"></div>
 
-    <!-- One row per station found, in frequency order -->
+    <!-- One row per station found, in frequency order: a group per band, the groups in frequency order too -->
     <section class="lp-rows">
-        @if (Stations.Count == 0)
+    @foreach (var session in Hub.All)
+    {
+        var stations = session.Stations;
+        <div class="lp-row-group" style="order: @OrderOf(session)" @key="session">
+        @if (Multi)
+        {
+            <div class="lp-group-head">@session.Band.Name <span>@session.Band.Range · @session.Band.Mode · @stations.Count @(session.Band.IsBroadcast ? "station" : "channel")@(stations.Count == 1 ? "" : "s")</span></div>
+        }
+        @if (stations.Count == 0)
         {
             <div class="lp-empty">
-                @if (Post.IsRunning)
+                @if (session.IsRunning)
                 {
                     <i class="bi bi-search"></i>
-                    <span>@(Post.Band.IsBroadcast ? "Looking for stations…" : "Listening on every channel… A channel appears here the first time someone talks on it clearly enough to hear.")</span>
+                    <span>@(session.Band.IsBroadcast ? "Looking for stations…" : "Listening on every channel… A channel appears here the first time someone talks on it clearly enough to hear.")</span>
                 }
                 else
                 {
                     <i class="bi bi-soundwave"></i>
-                    <span>Start listening and every @(Post.Band.IsBroadcast ? "station" : "channel in use") in the band appears here on its own, in frequency order.</span>
+                    <span>Start listening and every @(session.Band.IsBroadcast ? "station" : "channel in use") in the band appears here on its own, in frequency order.</span>
                 }
             </div>
         }
-        @foreach (var station in Stations)
+        @foreach (var station in stations)
         {
             int khz = KHz(station);
             bool listening = _listening.Contains(khz);
-            bool onAir = Post.IsRunning && station.Active;
-            double? recordedSeconds = Post.RecordingSeconds(khz);
+            bool onAir = session.IsRunning && station.Active;
+            double? recordedSeconds = session.RecordingSeconds(khz);
             bool favorite = Post.Favorites.Contains(khz);
             <div class="lp-row @(onAir ? "" : "off") @(listening ? "listening" : "") @(recordedSeconds != null ? "recording" : "")"
                  style="--lp-hue: @Hue(khz); --lp-sat: @Sat(khz)%; --lp-light: @Light(khz)%;" data-row-khz="@khz" @key="khz">
@@ -385,7 +440,7 @@
                     @NoiseButtons(khz)
                 </div>
                 <button type="button" class="lp-record @(recordedSeconds != null ? "on" : "")" aria-pressed="@(recordedSeconds != null ? "true" : "false")"
-                        disabled="@(!Post.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
+                        disabled="@(!session.IsRunning)" title="@(recordedSeconds != null ? "Stop recording" : "Record to MP3 in the Audio Library")" @onclick="() => ToggleRecord(khz)">
                     <i class="bi bi-record-fill @(recordedSeconds != null && _recBlinkDim ? "dim" : "")"></i>
                     @if (recordedSeconds is double seconds)
                     {
@@ -394,8 +449,8 @@
                 </button>
                 <div class="lp-freq"><span @attributes="FreqBadge(station)">@ListeningPostBand.FormatMHz(station.FrequencyMHz)<small>MHz</small></span></div>
                 <div class="lp-meta">
-                    <span class="lp-mode">@Post.Band.Mode @StereoButton(station, khz, onAir)</span>
-                    <span class="lp-snr" title="@(double.IsFinite(station.CarrierOffsetHz) ? $"Signal above the band's noise floor. Carrier {station.CarrierOffsetHz:+0;-0} Hz from the channel centre." : "Signal above the band's noise floor (single sideband: no carrier to measure).")" data-offset-hz="@(double.IsFinite(station.CarrierOffsetHz) ? station.CarrierOffsetHz.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) : "")">@(onAir ? $"{station.SnrDb:F0} dB" : Post.IsRunning ? "off air" : "stopped")</span>
+                    <span class="lp-mode">@session.Band.Mode @StereoButton(station, khz, onAir)</span>
+                    <span class="lp-snr" title="@(double.IsFinite(station.CarrierOffsetHz) ? $"Signal above the band's noise floor. Carrier {station.CarrierOffsetHz:+0;-0} Hz from the channel centre." : "Signal above the band's noise floor (single sideband: no carrier to measure).")" data-offset-hz="@(double.IsFinite(station.CarrierOffsetHz) ? station.CarrierOffsetHz.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) : "")">@(onAir ? $"{station.SnrDb:F0} dB" : session.IsRunning ? "off air" : "stopped")</span>
                     @SignalBar(station, onAir)
                 </div>
                 <div class="lp-ident" title="Station name, call letters and programme type, as the station sends them over RDS">
@@ -429,9 +484,11 @@
                 }
             </div>
         }
+        </div>
+    }
     </section>
 
-    <!-- More bands at once, each in a panel of its own -->
+    <!-- More bands at once: each added band joins the row above and the station list -->
     <RadioSignalUI.Components.ListeningPostPanels.BandPanels />
     </div>
 
@@ -447,9 +504,9 @@
     {
         <div class="side-rail side-rail-right lp-library-rail" title="Expand Audio Library (Click to expand)" @onclick="() => SetLibraryOpen(true)">
             <button type="button" class="side-rail-btn" title="Expand Audio Library">◀</button>
-            @if (Post.RecordingCount > 0)
+            @if (Hub.RecordingCount > 0)
             {
-                <span class="lp-record-count" title="Recordings running">@Post.RecordingCount</span>
+                <span class="lp-record-count" title="Recordings running">@Hub.RecordingCount</span>
             }
             <span class="side-rail-label"><i class="bi bi-collection-play me-1"></i>Audio Library</span>
         </div>
@@ -784,7 +841,7 @@
 
     private string NoiseEngineLabel(int khz, NoiseSetting setting)
     {
-        string engine = Post.NoiseEngine(khz);
+        string engine = SessionOf(khz).NoiseEngine(khz);
         string name = engine switch { NoiseSetting.Voice => "Voice", NoiseSetting.Ai => "Voice AI", _ => "Music" };
         return setting.Engine == NoiseSetting.Auto ? $"Auto: {name}" : name;
     }
@@ -796,7 +853,7 @@
     /// <summary>The row's NR switch and the button that opens its settings.</summary>
     private RenderFragment NoiseButtons(int khz) => __builder =>
     {
-        var setting = Post.GetNoise(khz);
+        var setting = SessionOf(khz).GetNoise(khz);
         bool open = _noisePanel == khz;
         <span class="lp-nr-group">
             <button type="button" class="lp-nr @(setting.On ? "on" : "")" aria-pressed="@(setting.On ? "true" : "false")"
@@ -810,8 +867,8 @@
     /// <summary>The noise remover's settings: on or off, the engine, and the strength.</summary>
     private RenderFragment NoisePanel(int khz, bool inCard) => __builder =>
     {
-        var setting = Post.GetNoise(khz);
-        var (autoEngine, autoReason) = Post.NoiseAutoFor(khz);
+        var setting = SessionOf(khz).GetNoise(khz);
+        var (autoEngine, autoReason) = SessionOf(khz).NoiseAutoFor(khz);
         <div class="lp-nr-panel @(setting.On ? "on" : "")">
             <button type="button" class="lp-nr @(setting.On ? "on" : "")" aria-pressed="@(setting.On ? "true" : "false")"
                     title="@NoiseTitle(khz, setting)" @onclick="() => ToggleNoise(khz)" @onclick:stopPropagation="true">NR</button>
@@ -838,16 +895,16 @@
 
     private void ToggleNoise(int khz)
     {
-        var setting = Post.GetNoise(khz);
+        var setting = SessionOf(khz).GetNoise(khz);
         SetNoise(khz, setting with { On = !setting.On });
     }
 
-    private void SetNoise(int khz, NoiseSetting setting) => Post.SetNoise(khz, setting);
+    private void SetNoise(int khz, NoiseSetting setting) => SessionOf(khz).SetNoise(khz, setting);
 
     private void SetNoiseStrength(int khz, ChangeEventArgs e)
     {
         if (int.TryParse(e.Value?.ToString(), out int strength))
-            SetNoise(khz, Post.GetNoise(khz) with { Strength = strength });
+            SetNoise(khz, SessionOf(khz).GetNoise(khz) with { Strength = strength });
     }
 
     /// <summary>Sends the browser the stations to clean and how, whenever that changes (a setting, or Auto's pick).</summary>
@@ -855,10 +912,10 @@
     {
         if (!_jsReady)
             return;
-        var list = Stations.Select(KHz).Distinct()
-            .Select(khz => (khz, setting: Post.GetNoise(khz)))
+        var list = Hub.All.SelectMany(s => s.Stations.Select(KHz).Distinct().Select(khz => (khz, session: s)))
+            .Select(p => (p.khz, p.session, setting: p.session.GetNoise(p.khz)))
             .Where(p => p.setting.On)
-            .Select(p => new { khz = p.khz, engine = Post.NoiseEngine(p.khz), strength = p.setting.Strength })
+            .Select(p => new { khz = p.khz, engine = p.session.NoiseEngine(p.khz), strength = p.setting.Strength })
             .ToArray();
         string signature = string.Join(";", list.Select(n => $"{n.khz}:{n.engine}:{n.strength}"));
         if (signature == _sentNoise)
@@ -1036,9 +1093,9 @@
     private Dictionary<string, AudioLibraryPane.LiveAccent> LiveAccents()
     {
         var accents = new Dictionary<string, AudioLibraryPane.LiveAccent>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (khz, file) in Post.ActiveRecordingFiles())
+        foreach (var (khz, file) in Hub.ActiveRecordingFiles())
         {
-            if (Stations.Any(s => KHz(s) == khz))
+            if (AllStations.Any(s => KHz(s) == khz))
                 accents[file] = new AudioLibraryPane.LiveAccent(khz, $"hsl({Hue(khz)} {Sat(khz)}% {Light(khz)}%)");
         }
         return accents;
@@ -1075,8 +1132,9 @@
 
     private ElementReference _root;
     private readonly HashSet<int> _listening = new();
-    private readonly Channel<byte[]> _frames = Channel.CreateBounded<byte[]>(
-        new BoundedChannelOptions(4) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+    /// <summary>Frames on their way to the browser, with the band display each is for (BandId).</summary>
+    private readonly Channel<(string Band, byte[] Frame)> _frames = Channel.CreateBounded<(string Band, byte[] Frame)>(
+        new BoundedChannelOptions(16) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
     private readonly CancellationTokenSource _cts = new();
     private Task? _pump;
     private PeriodicTimer? _refresh;
@@ -1109,7 +1167,7 @@
 
     /// <summary>A station's place in the frequency order of the stations found now (0 = lowest). Colours follow this,
     /// not the frequency itself: per-frequency formulas clump when stations are spaced regularly.</summary>
-    private int Slot(int khz) => Stations.Count(s => KHz(s) < khz);
+    private int Slot(int khz) => SessionOf(khz).Stations.Count(s => KHz(s) < khz);
 
     /// <summary>Saturation and lightness also cycle with the channel, so stations whose hues are close still differ.
     /// listeningPost.js uses the same formulas.</summary>
@@ -1118,6 +1176,41 @@
 
     private IReadOnlyList<ListeningPostEngine.Station> Stations =>
         Post.Stations;
+
+    /// <summary>The stations of every band open on the page.</summary>
+    private IEnumerable<ListeningPostEngine.Station> AllStations => Hub.All.SelectMany(s => s.Stations);
+
+    /// <summary>More than this page's own band is open: the bands show side by side, each named.</summary>
+    private bool Multi => Hub.Extra.Count > 0;
+
+    /// <summary>
+    /// The band open on the page that a frequency belongs to (bands never overlap), so a station's row, card,
+    /// recording, favourite and noise remover go to the right session. This page's own band when none covers it.
+    /// </summary>
+    private ListeningPostService SessionOf(int khz)
+    {
+        double mhz = khz / 1000.0;
+        foreach (var session in Hub.Extra)
+        {
+            var o = session.Band.Options;
+            if (Math.Abs(mhz - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2)
+                return session;
+        }
+        return Post;
+    }
+
+    /// <summary>What listeningPost.js calls a band's display: "main" for this page's own, a number for each added.</summary>
+    private string BandId(ListeningPostService session)
+    {
+        if (session == Post)
+            return "main";
+        if (!_bandIds.TryGetValue(session, out string? id))
+            _bandIds[session] = id = "b" + (++_lastBandId).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return id;
+    }
+
+    private readonly Dictionary<ListeningPostService, string> _bandIds = new();
+    private int _lastBandId;
 
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
 
@@ -1128,7 +1221,8 @@
     /// </summary>
     private string? FccLine(ListeningPostEngine.Station station)
     {
-        double widthKHz = Post.Band.ChannelWidthMHz * 1000;
+        var band = SessionOf(KHz(station)).Band;
+        double widthKHz = band.ChannelWidthMHz * 1000;
         if (Info.Peek(station.FrequencyMHz, widthKHz, station.Rds.CallSign) is not { } answer)
             return null;
         var parts = new List<string>();
@@ -1138,7 +1232,7 @@
         if (answer.Best is { } best)
             parts.Add(best.Where is { } where ? $"{best.Title} {where}" : best.Title);
         // Nothing specific on a voice band: the narrowest band-plan entry still says what the spectrum is for
-        if (parts.Count == 0 && !Post.Band.IsBroadcast && answer.PlanEntry is { } segment)
+        if (parts.Count == 0 && !band.IsBroadcast && answer.PlanEntry is { } segment)
             parts.Add(segment.Title);
         // The details are in the Frequency Directory card (rest the pointer on the line, or right-click it)
         return parts.Count == 0 ? null : string.Join(" · ", parts);
@@ -1150,7 +1244,7 @@
         var attributes = new Dictionary<string, object>
         {
             ["data-freq-mhz"] = station.FrequencyMHz.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture),
-            ["data-freq-bw"] = (Post.Band.ChannelWidthMHz * 1000).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+            ["data-freq-bw"] = (SessionOf(KHz(station)).Band.ChannelWidthMHz * 1000).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
             ["title"] = "", // the row's own tooltip would cover the card
         };
         if (station.Rds.CallSign is { Length: > 0 } call)
@@ -1172,6 +1266,7 @@
     {
         Post.AddViewer();
         Post.Changed += OnChanged;
+        Hub.Changed += OnChanged;
         Info.Changed += OnChanged;
         Post.FrameReady += OnFrame;
     }
@@ -1181,6 +1276,7 @@
         if (!firstRender)
         {
             await SendBandAsync();
+            await SyncBandsAsync();
             await SendFavoritesAsync();
             await SendNoiseAsync();
             await SyncLibrarySplitterAsync();
@@ -1195,6 +1291,7 @@
             await JS.InvokeVoidAsync("listeningPost.init", _root, band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, _self, band.ChannelWidthMHz);
             _sentBand = band;
             _jsReady = true;
+            await SyncBandsAsync();
             await SendFavoritesAsync();
             await SendNoiseAsync();
             // The pane stays as this browser last left it
@@ -1258,16 +1355,16 @@
     }
 
     /// <summary>Engine thread: queue the frame for this page (the oldest is dropped when the browser is slow).</summary>
-    private void OnFrame(byte[] frame) => _frames.Writer.TryWrite(frame);
+    private void OnFrame(byte[] frame) => _frames.Writer.TryWrite(("main", frame));
 
     private async Task PumpFramesAsync()
     {
         try
         {
-            await foreach (var frame in _frames.Reader.ReadAllAsync(_cts.Token))
+            await foreach (var (band, frame) in _frames.Reader.ReadAllAsync(_cts.Token))
             {
                 if (_jsReady)
-                    await JS.InvokeVoidAsync("listeningPost.frame", _cts.Token, frame);
+                    await JS.InvokeVoidAsync("listeningPost.frame", _cts.Token, frame, band);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or JSDisconnectedException or JSException)
@@ -1285,7 +1382,7 @@
             while (await _refresh.WaitForNextTickAsync(_cts.Token))
             {
                 _recBlinkDim = !_recBlinkDim;
-                if (Post.IsRunning)
+                if (Hub.All.Any(s => s.IsRunning))
                     await InvokeAsync(StateHasChanged);
             }
         }
@@ -1293,6 +1390,10 @@
     }
 
     private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>Where a band sits among all those open (spectra left to right, station groups top to bottom): by frequency.</summary>
+    private int OrderOf(ListeningPostService session) =>
+        Hub.All.OrderBy(s => s.Band.Options.CenterFrequencyMHz).ToList().IndexOf(session);
 
     private async Task Start(bool simulate)
     {
@@ -1330,6 +1431,60 @@
         _card = null;
         try { await JS.InvokeVoidAsync("listeningPost.setBand", band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, band.ChannelWidthMHz); }
         catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    // ---- Bands added to the page ----
+    // Each band added (ListeningPostHub.Extra) gets a band display of its own beside this page's, drawn by the same
+    // listeningPost.js, and its stations join the rows. Its frames go to its display; its audio comes over the same
+    // socket as the rest (bands never overlap, so a frequency names one station).
+
+    /// <summary>The bands added that this page draws, with the handlers it gave them.</summary>
+    private readonly Dictionary<ListeningPostService, (Action<byte[]> Frame, Action Changed)> _extraBands = new();
+
+    /// <summary>After each render: starts drawing the bands added since the last one, and stops the ones closed.</summary>
+    private async Task SyncBandsAsync()
+    {
+        if (!_jsReady)
+            return;
+        var open = Hub.Extra;
+        foreach (var session in _extraBands.Keys.Except(open).ToList())
+        {
+            var (frame, changed) = _extraBands[session];
+            session.FrameReady -= frame;
+            session.Changed -= changed;
+            _extraBands.Remove(session);
+            string id = BandId(session);
+            _bandIds.Remove(session);
+            // Its stations are gone from the page: stop playing them
+            var o = session.Band.Options;
+            foreach (int khz in _listening.Where(k => Math.Abs(k / 1000.0 - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2).ToList())
+                await SetListen(khz, false);
+            try { await JS.InvokeVoidAsync("listeningPost.removeBand", id); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+        }
+        foreach (var session in open.Where(s => !_extraBands.ContainsKey(s)))
+        {
+            string id = BandId(session);
+            Action<byte[]> frame = bytes => _frames.Writer.TryWrite((id, bytes));
+            Action changed = OnChanged;
+            _extraBands[session] = (frame, changed);
+            var band = session.Band;
+            try { await JS.InvokeVoidAsync("listeningPost.addBand", id, band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, band.ChannelWidthMHz); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+            session.FrameReady += frame;
+            session.Changed += changed;
+        }
+    }
+
+    /// <summary>Closes a band added to the page: its stations stop playing and its radio goes back to the scheduler.</summary>
+    private async Task CloseBandAsync(ListeningPostService session)
+    {
+        var o = session.Band.Options;
+        foreach (int khz in _listening.Where(k => Math.Abs(k / 1000.0 - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2).ToList())
+            await SetListen(khz, false);
+        _solo = null;
+        _beforeSolo = null;
+        await Hub.RemoveAsync(session);
     }
 
     private async Task OnBandChanged(ChangeEventArgs e)
@@ -1391,13 +1546,20 @@
 
     private void ToggleRecord(int khz)
     {
-        if (Post.IsRecording(khz))
-            Post.StopRecording(khz);
+        var session = SessionOf(khz);
+        if (session.IsRecording(khz))
+            session.StopRecording(khz);
         else
-            Post.StartRecording(khz);
+            session.StartRecording(khz);
     }
 
-    private void ToggleRecordAll() => Post.RecordAll = !Post.RecordAll;
+    /// <summary>Record all: every band open on the page, as this page's own band shows it.</summary>
+    private void ToggleRecordAll()
+    {
+        bool on = !Post.RecordAll;
+        foreach (var session in Hub.All)
+            session.RecordAll = on;
+    }
 
     // ---- Unmute all ----
     // Like Record all, but for what this page hears: unmutes every station when switched on, then each station as
@@ -1411,19 +1573,19 @@
     private async Task ToggleListenAll()
     {
         _listenAll = !_listenAll;
-        foreach (var station in Stations)
+        foreach (var station in AllStations)
             _seenStations.Add(KHz(station));
         _solo = null;
         _beforeSolo = null;
-        await SetListening(_listenAll ? Stations.Select(KHz).ToHashSet() : new HashSet<int>());
+        await SetListening(_listenAll ? AllStations.Select(KHz).ToHashSet() : new HashSet<int>());
     }
 
     /// <summary>After each render: unmutes the stations found since the last one, while Unmute all is on.</summary>
     private async Task UnmuteNewStationsAsync()
     {
-        if (!Post.IsRunning)
+        if (!Hub.All.Any(s => s.IsRunning))
             return;
-        var found = Stations.Select(KHz).Where(_seenStations.Add).ToList();
+        var found = AllStations.Select(KHz).Where(_seenStations.Add).ToList();
         if (!_listenAll || found.Count == 0)
             return;
         foreach (int khz in found)
@@ -1500,8 +1662,15 @@
     public async ValueTask DisposeAsync()
     {
         Post.Changed -= OnChanged;
+        Hub.Changed -= OnChanged;
         Info.Changed -= OnChanged;
         Post.FrameReady -= OnFrame;
+        foreach (var (session, (frame, changed)) in _extraBands)
+        {
+            session.FrameReady -= frame;
+            session.Changed -= changed;
+        }
+        _extraBands.Clear();
         _cts.Cancel();
         _refresh?.Dispose();
         _frames.Writer.TryComplete();

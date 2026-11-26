@@ -1,11 +1,6 @@
-/* The bands added below the Listening Post's own, stacked */
+/* The band picker under the station list */
 .lpb-stack {
-    flex: 0 1 auto;
-    max-height: 50%;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
+    flex: 0 0 auto;
     margin-top: 0.5rem;
 }
 

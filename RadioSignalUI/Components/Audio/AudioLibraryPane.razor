@@ -2,6 +2,7 @@
 @using Microsoft.AspNetCore.Components.Web.Virtualization
 @using RadioSignalUI.Services
 @inject ListeningPostService Post
+@inject RadioSignalUI.Services.ListeningPostHub Hub
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -24,7 +25,7 @@
             @if (_selected is { } s)
             {
                 <span class="al-pt-name" title="@s.FileName">@Title(s) · <span @attributes="FreqBadge(s)">@Frequency(s) MHz</span> · @Started(s)</span>
-                @if (Post.ActiveRecordingSeconds(s.FileName) != null)
+                @if (Hub.ActiveRecordingSeconds(s.FileName) != null)
                 {
                     <span class="al-badge rec" title="Still being recorded: the player keeps up as it grows">REC</span>
                 }
@@ -200,7 +201,7 @@
                         }
                         <span class="al-event-kind">@EventName(ev.Event)</span>
                         <span class="al-event-value" title="@ev.Value">@ev.Value</span>
-                        @if (ev.Event == "bookmark" && Post.ActiveRecordingSeconds(d.FileName) == null)
+                        @if (ev.Event == "bookmark" && Hub.ActiveRecordingSeconds(d.FileName) == null)
                         {
                             <button type="button" class="al-icon-btn al-event-x" title="Remove this bookmark" @onclick="() => RemoveBookmark(ev)"><i class="bi bi-x"></i></button>
                         }
@@ -263,7 +264,7 @@
         }
         @foreach (var entry in shown)
         {
-            double? live = Post.ActiveRecordingSeconds(entry.FileName);
+            double? live = Hub.ActiveRecordingSeconds(entry.FileName);
             bool selected = _selected?.FileName == entry.FileName;
             var accent = live != null && LiveAccents != null && LiveAccents.TryGetValue(entry.FileName, out var a) ? a : null;
             <div class="al-item @(selected ? "selected" : "") @(accent != null ? "live-accent" : "")" @key="entry.FileName" data-file="@entry.FileName"
@@ -376,7 +377,7 @@
             var words = query.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
             shown = shown.Where(e => words.All(w => Matches(e, w)));
         }
-        double Length(AudioLibrary.Entry e) => Post.ActiveRecordingSeconds(e.FileName) ?? e.Sidecar.DurationSeconds ?? 0;
+        double Length(AudioLibrary.Entry e) => Hub.ActiveRecordingSeconds(e.FileName) ?? e.Sidecar.DurationSeconds ?? 0;
         IOrderedEnumerable<AudioLibrary.Entry> ordered = _sort switch
         {
             SortSize => _ascending ? shown.OrderBy(e => e.SizeBytes) : shown.OrderByDescending(e => e.SizeBytes),
@@ -441,7 +442,7 @@
 
     protected override void OnInitialized()
     {
-        Post.Changed += OnChanged;
+        Hub.SessionChanged += OnChanged;
         Reload();
         _ = TickAsync();
     }
@@ -494,13 +495,13 @@
         {
             while (await timer.WaitForNextTickAsync(_cts.Token))
             {
-                if (Post.RecordingCount > 0)
+                if (Hub.RecordingCount > 0)
                 {
                     await InvokeAsync(async () =>
                     {
                         Reload();
                         // The one selected, while it is recorded, gets what was logged since (a new song title)
-                        if (_selected != null && Post.ActiveRecordingSeconds(_selected.FileName) != null)
+                        if (_selected != null && Hub.ActiveRecordingSeconds(_selected.FileName) != null)
                             await FollowEventsAsync();
                         StateHasChanged();
                     });
@@ -594,7 +595,7 @@
     {
         _details = !_details;
         // The events are already followed as they are logged; the tag and the raw RDS are read on opening
-        if (_details && _selected != null && (_rdsSummary == null || Post.ActiveRecordingSeconds(_selected.FileName) != null))
+        if (_details && _selected != null && (_rdsSummary == null || Hub.ActiveRecordingSeconds(_selected.FileName) != null))
             LoadFileDetails(_selected);
     }
 
@@ -821,7 +822,7 @@
             samplesPerFrame = layout?.SamplesPerFrame ?? 0,
             sampleRate = layout?.SampleRateHz ?? 0,
             size = entry.SizeBytes,
-            live = Post.ActiveRecordingSeconds(entry.FileName) != null,
+            live = Hub.ActiveRecordingSeconds(entry.FileName) != null,
             stereo = entry.Sidecar.Stereo,
             events = Markers(_events),
             playbackNoise = entry.Sidecar.PlaybackNoise is { } own
@@ -885,7 +886,7 @@
             return;
         }
         // A recording still running writes it from its recorder thread: give that a moment
-        if (Post.ActiveRecordingSeconds(_selected.FileName) != null)
+        if (Hub.ActiveRecordingSeconds(_selected.FileName) != null)
             await Task.Delay(250);
         await RefreshEventsAsync();
         StateHasChanged();
@@ -955,14 +956,14 @@
         _confirmDelete = null;
         if (_selected?.FileName == entry.FileName)
             await Close();
-        Post.DeleteRecording(entry.FileName);
+        Hub.DeleteRecording(entry.FileName);
         Reload();
     }
 
     private IEnumerable<(string, string)> Facts(AudioLibrary.Entry entry)
     {
         var s = entry.Sidecar;
-        double? live = Post.ActiveRecordingSeconds(entry.FileName);
+        double? live = Hub.ActiveRecordingSeconds(entry.FileName);
         yield return ("File", entry.FileName);
         yield return ("Frequency", $"{RadioSignal.ListeningPost.ListeningPostBand.FormatMHz(s.FrequencyMHz)} MHz {s.Modulation}");
         // What the station said (name, text...) is under RDS, as it stood at the playhead
@@ -1082,7 +1083,7 @@
 
     public async ValueTask DisposeAsync()
     {
-        Post.Changed -= OnChanged;
+        Hub.SessionChanged -= OnChanged;
         _cts.Cancel();
         _cts.Dispose();
         if (_jsReady)
