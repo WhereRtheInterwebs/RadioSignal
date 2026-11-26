@@ -88,6 +88,7 @@ public class CalibrationTests
         public bool SupportsSweep => false;
         public bool SupportsTransmit => Kind == RadioKind.HackRf;
         public double CarrierFrequencyMHz { set => _tunedMHz = value; }
+        public double TunedMHz => _tunedMHz;
         public double SampleFrequencyMHz { get; set; } = 8;
         public double FilterBandwidthMHz { set { } }
         public double LNAGainDb { set { } }
@@ -214,5 +215,64 @@ public class CalibrationTests
 
         await Assert.ThrowsAsync<RadioRequestRejectedException>(() => Calibration.RunAsync(pipelines, reference, target, 433.92));
         Assert.Null(air.CarrierMHz);
+    }
+
+    /// <summary>The main radio, hard-pinned to 902–928 MHz in the Radio Manager.</summary>
+    private static (RadioPipeline Primary, AirRadio Radio, RadioRegistry Registry, RadioScheduler Scheduler) HardPinnedMain(double tunedMHz)
+    {
+        var hackrf = new AirRadio(new Air(), "h", 0, RadioKind.HackRf);
+        var registry = new RadioRegistry();
+        var scheduler = new RadioScheduler(registry);
+        var primary = new RadioPipeline(tunedMHz, registry, scheduler, () => null);
+        primary.ConnectRadio(hackrf);
+        var host = registry.FindByDevice(hackrf)!;
+        registry.UpdateProfile(host.Profile with
+        {
+            Antennas = new[] { new AntennaProfile { Ranges = new[] { new FrequencyRange(902, 928) }, Pin = PinMode.Hard } },
+        });
+        return (primary, hackrf, registry, scheduler);
+    }
+
+    [Fact]
+    public async Task TheOscilloscope_RefusesAMainRadioHardPinnedToOtherBands()
+    {
+        var (primary, _, registry, scheduler) = HardPinnedMain(433.92);
+        using var _r = registry;
+        using var _s = scheduler;
+
+        var error = await Assert.ThrowsAsync<RadioRequestRejectedException>(async () =>
+        {
+            await foreach (var _ in primary.StreamDsoFramesAsync(CancellationToken.None, samplesPerFrame: 16_384)) { }
+        });
+        Assert.Contains("hard-pinned", error.Message);
+        Assert.Empty(scheduler.Leases);
+    }
+
+    [Fact]
+    public async Task TheOscilloscopeSweep_RefusesARangeOutsideTheHardPin()
+    {
+        var (primary, _, registry, scheduler) = HardPinnedMain(915);
+        using var _r = registry;
+        using var _s = scheduler;
+
+        await Assert.ThrowsAsync<RadioRequestRejectedException>(async () =>
+        {
+            await foreach (var _ in primary.StreamSweepAsync(400, 950, 256, CancellationToken.None)) { }
+        });
+        Assert.Empty(scheduler.Leases);
+    }
+
+    [Fact]
+    public void RetuningAHardPinnedRadio_OutsideItsBand_LeavesTheRadioWhereItWas()
+    {
+        var (primary, radio, registry, scheduler) = HardPinnedMain(915);
+        using var _r = registry;
+        using var _s = scheduler;
+        primary.CenterFrequencyMHz = 915;
+        Assert.Equal(915, radio.TunedMHz, 3);
+
+        primary.CenterFrequencyMHz = 433.92;
+
+        Assert.Equal(915, radio.TunedMHz, 3);
     }
 }

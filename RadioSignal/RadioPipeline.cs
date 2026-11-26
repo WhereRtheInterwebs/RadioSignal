@@ -31,7 +31,12 @@ namespace RadioSignal
                 _centerFrequencyMHz = value;
                 DsoSettings.CenterFrequencyMHz = value;
                 var dev = device;
-                if (dev != null)
+                if (dev != null && PinRejection(dev, FrequencyRange.Around(value, 0)) is { } why)
+                {
+                    // The radio stays in its band; a live stream ends on its next frame with this reason
+                    Console.WriteLine($"[RadioPipeline] Not tuning: {why}");
+                }
+                else if (dev != null)
                 {
                     try { dev.CarrierFrequencyMHz = Corrected(dev, _centerFrequencyMHz); }
                     catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
@@ -237,7 +242,31 @@ namespace RadioSignal
             }
         }
 
-        private static RadioRequest InteractiveRequest(string owner) => new() { Owner = owner, Priority = RadioPriority.Interactive };
+        private static RadioRequest InteractiveRequest(string owner, FrequencyRange? span = null) =>
+            new() { Owner = owner, Priority = RadioPriority.Interactive, Span = span };
+
+        /// <summary>
+        /// Why <paramref name="dev"/> may not be tuned across <paramref name="span"/>: the user hard-pinned it to other
+        /// bands in the Radio Manager. Null when it may.
+        /// </summary>
+        private string? PinRejection(IRadioDevice dev, FrequencyRange span)
+        {
+            var host = _registry.FindByDevice(dev);
+            if (host == null)
+                return null;
+            var hard = host.Profile.Antennas.Where(a => a.Pin == PinMode.Hard).ToList();
+            if (hard.Count == 0 || hard.Any(a => a.Covers(span)))
+                return null;
+            string where = span.LowMHz == span.HighMHz ? $"{span.LowMHz:0.####} MHz is" : $"{span} is";
+            return $"{host.DisplayName} is hard-pinned to {FrequencyRange.FormatList(hard.SelectMany(a => a.Ranges))} MHz in the Radio Manager; {where} outside it.";
+        }
+
+        /// <summary>Throws <see cref="RadioRequestRejectedException"/> when the radio in use is hard-pinned away from <paramref name="span"/>.</summary>
+        private void RequireUnpinned(FrequencyRange span)
+        {
+            if (device is { } dev && PinRejection(dev, span) is { } why)
+                throw new RadioRequestRejectedException(why);
+        }
 
         /// <summary>The connected radio, or a clear error if another thread disconnected it since the caller checked.</summary>
         private IRadioDevice RequireDevice() =>
@@ -1032,7 +1061,9 @@ namespace RadioSignal
             using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
-                hold = await HoldRadioAsync(InteractiveRequest("Oscilloscope"), cancellationToken);
+                var tuned = FrequencyRange.Around(_centerFrequencyMHz, 0);
+                RequireUnpinned(tuned);
+                hold = await HoldRadioAsync(InteractiveRequest("Oscilloscope", tuned), cancellationToken);
 
                 int byteLen = samplesPerFrame * 2;
                 if (RxSourceFactory == null && device is IChannelizingRadio)
@@ -1106,6 +1137,10 @@ namespace RadioSignal
                     if (lastSequence != 0 && frame.Sequence != lastSequence + 1)
                         frame.SamplesDroppedBefore = true;
                     lastSequence = frame.Sequence;
+                    // Retuned out of a hard-pinned band while streaming: stop rather than keep showing the old band
+                    if (!simulated)
+                        RequireUnpinned(FrequencyRange.Around(DsoSettings.CenterFrequencyMHz, 0));
+
                     RawBuffer = frame.RawIqBytes;
                     LastCaptureSourceLabel = frame.SourceLabel;
 
@@ -1488,7 +1523,13 @@ namespace RadioSignal
                     var settings = DsoSettings.Clone();
                     settings.RemoveDcOffset = true; // off-air samples, whatever file was viewed last
                     settings.PrefilteredBandwidthKHz = null;
-                    var retune = source.Retune ?? (device is { } dev ? c => dev.CarrierFrequencyMHz = Corrected(dev, c) : null);
+                    var rawRetune = source.Retune ?? (device is { } dev ? c => dev.CarrierFrequencyMHz = Corrected(dev, c) : null);
+                    // Following a hopper never leaves a hard-pinned band: the follower stops at the first hop outside it
+                    Action<double>? retune = rawRetune == null ? null : c =>
+                    {
+                        RequireUnpinned(FrequencyRange.Around(c, 0));
+                        rawRetune(c);
+                    };
                     bool follow = log != null && log.HasMarks && retune != null && HopFollowReady(settings.SampleRateMHz);
                     if (!follow)
                     {
@@ -2192,7 +2233,9 @@ namespace RadioSignal
             RadioHold? hold = null;
             try
             {
-                hold = await HoldRadioAsync(InteractiveRequest("Oscilloscope sweep"), cancellationToken);
+                var swept = new FrequencyRange(Math.Min(startMHz, stopMHz), Math.Max(startMHz, stopMHz));
+                RequireUnpinned(swept);
+                hold = await HoldRadioAsync(InteractiveRequest("Oscilloscope sweep", swept), cancellationToken);
 
                 var hw = device;
                 if (hw is Remote.RemoteProbeRadio { SupportsProbeSweep: true } probe)
