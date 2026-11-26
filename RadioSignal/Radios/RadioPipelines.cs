@@ -72,7 +72,7 @@ namespace RadioSignal.Radios
         }
 
         /// <summary>
-        /// Opens every local radio this process doesn't hold yet (each HackRF on USB) and adds it to the registry,
+        /// Opens every local radio this process doesn't hold yet (each HackRF and RTL-SDR on USB) and adds it to the registry,
         /// where the scheduler can hand it out. Returns how many it added. Never throws: a missing driver just means
         /// none.
         /// </summary>
@@ -96,7 +96,22 @@ namespace RadioSignal.Radios
             }
             foreach (var radio in opened)
                 registry.Add(radio);
-            return opened.Count;
+            int added = opened.Count;
+
+            // RTL-SDR dongles, when librtlsdr is installed (OpenFirst says once if it isn't, and skips busy dongles)
+            try
+            {
+                while (RtlSdrDevice.OpenFirst(id => registry.Contains(RadioRegistry.IdFor(RadioKind.RtlSdr, id))) is { } rtl)
+                {
+                    registry.Add(rtl);
+                    added++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Radios] Could not look for RTL-SDRs: {ex.Message}");
+            }
+            return added;
         }
 
         private void OnRegistryChanged()
