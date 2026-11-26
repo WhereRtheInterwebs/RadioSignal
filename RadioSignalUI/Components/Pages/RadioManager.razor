@@ -19,13 +19,15 @@
         </div>
         <div class="rm-topbar-right">
             <span class="rm-topbar-stats">@Hosts.Count radio@(Hosts.Count == 1 ? "" : "s") · @Scheduler.Leases.Count in use · @Scheduler.Waiting.Count waiting</span>
-            <a href="probes" class="btn btn-sm btn-outline-info py-0" title="Pair phones as remote probes, and see how each one connects">
-                <i class="bi bi-phone"></i> Probes
-            </a>
-            <button type="button" class="btn btn-sm btn-info py-0" disabled="@_scanning" @onclick="ScanAsync"
-                    title="Open every HackRF and RTL-SDR on USB that this desktop doesn't have yet">
-                <i class="bi bi-usb-symbol"></i> @(_scanning ? "Looking…" : "Scan for radios")
-            </button>
+            <span class="rm-topbar-actions">
+                <a href="probes" class="btn btn-sm btn-outline-info py-0" title="Pair phones as remote probes, and see how each one connects">
+                    <i class="bi bi-phone"></i> Probes
+                </a>
+                <button type="button" class="btn btn-sm btn-info py-0" disabled="@_scanning" @onclick="ScanAsync"
+                        title="Open every HackRF and RTL-SDR on USB that this desktop doesn't have yet">
+                    <i class="bi bi-usb-symbol"></i> @(_scanning ? "Looking…" : "Scan for radios")
+                </button>
+            </span>
         </div>
     </header>
 
@@ -50,13 +52,16 @@
                 here. A radio pinned to a band is used for that band first. A hard pin keeps it to that band. A radio you
                 set aside or disable isn't given to any tool.
             </p>
-            <table class="rm-table">
+            <table class="rm-table rm-radios">
                 <thead>
                     <tr>
                         <th>Radio</th>
+                        <th>Enabled</th>
                         <th>Status</th>
                         <th>Can do</th>
                         <th>Antenna</th>
+                        <th>Pinning</th>
+                        <th>TX</th>
                         <th>Correction</th>
                         <th></th>
                     </tr>
@@ -70,41 +75,78 @@
                         <tr>
                             <td>
                                 <i class="bi @KindIcon(host.Kind) rm-kind" title="@KindName(host.Kind)"></i>
-                                <span class="rm-name">@host.DisplayName</span>
+                                <span class="rm-name">@Inline(host, "name", profile.DisplayName ?? "", host.DisplayName, host.Device.Name, "Click to rename this radio (clear it to use the radio's own name)")</span>
                                 <div class="rm-dim rm-mono" title="@host.Device.Description">@host.Id</div>
                             </td>
-                            <td>
+                            <td data-label="Enabled">
+                                <button type="button" class="btn btn-sm py-0 rm-toggle @(profile.Enabled ? "btn-success" : "btn-outline-secondary")" aria-pressed="@profile.Enabled"
+                                        title="@(profile.Enabled ? "Enabled: tools may be given this radio. Click to disable it (it stays disabled after a restart when the radio has a serial)." : "Disabled: no tool is given this radio. Click to enable it.")"
+                                        @onclick="() => ToggleEnabled(host)">
+                                    <i class="bi @(profile.Enabled ? "bi-toggle-on" : "bi-toggle-off")"></i> @(profile.Enabled ? "On" : "Off")
+                                </button>
+                            </td>
+                            <td data-label="Status">
                                 <span class="rm-status @css" title="@why">@status</span>
                                 @if (Pipelines.Primary.RadioIdInUse == host.Id)
                                 {
                                     <div class="rm-dim" title="The Oscilloscope, sweeps and transmissions use this radio">Main radio</div>
                                 }
                             </td>
-                            <td class="rm-dim-cell">
+                            <td data-label="Can do" class="rm-dim-cell">
                                 <div>RX @caps.Receive</div>
                                 <div>@(caps.Transmit is { } tx ? $"TX {tx}" : "Receive only") · up to @caps.MaxSampleRateMHz.ToString("0.##") MSPS@(caps.CanSweep ? " · sweep" : "")@(caps.CanPackBand ? " · packs bands" : "")</div>
                             </td>
-                            <td class="rm-dim-cell">
-                                @if (profile.Antennas.Count == 0)
-                                {
-                                    <span class="rm-dim">Not described: any band</span>
+                            <td data-label="Antenna" class="rm-dim-cell">
+                                @{
+                                    var antenna = profile.Antennas.FirstOrDefault();
+                                    string rangeText = antenna != null ? FrequencyRange.FormatList(antenna.Ranges) : "";
+                                    var pin = antenna?.Pin ?? PinMode.None;
                                 }
-                                @foreach (var antenna in profile.Antennas)
-                                {
-                                    <div>
-                                        <span class="rm-pin rm-pin-@antenna.Pin.ToString().ToLowerInvariant()" title="@PinHelp(antenna.Pin)">@PinName(antenna.Pin)</span>
-                                        @antenna.Name: @(antenna.Ranges.Count == 0 ? "no ranges" : FrequencyRange.FormatList(antenna.Ranges) + " MHz")@(antenna.TxAllowed ? "" : " · no TX")
-                                    </div>
-                                }
+                                <div title="Just a label for your own reference">
+                                    @Inline(host, "antenna", antenna?.Name ?? "", antenna?.Name ?? "Antenna", "Antenna", "Click to label the antenna (a note for you: it doesn't change how radios are chosen)")
+                                </div>
+                                <div>
+                                    @Inline(host, "ranges", rangeText, rangeText.Length == 0 ? "Any band" : rangeText + " MHz", "any band, e.g. 902-928, 433.05-434.79",
+                                        "Click to set the bands (MHz, comma separated) this antenna covers. Clear it for any band.")
+                                </div>
                             </td>
-                            <td class="rm-nowrap">
-                                @if (profile.Correction is { } correction)
+                            <td data-label="Pinning">
+                                <span class="btn-group btn-group-sm rm-pin-group" role="group" aria-label="Pinning"
+                                      title="@(rangeText.Length == 0 ? "Set the bands this antenna covers to pin the radio to them" : "How strictly this radio is tied to those bands")">
+                                    @foreach (var mode in new[] { PinMode.None, PinMode.Soft, PinMode.Hard })
+                                    {
+                                        var m = mode;
+                                        <button type="button" class="btn py-0 @PinClass(m, pin == m)" aria-pressed="@(pin == m)"
+                                                disabled="@(m != PinMode.None && rangeText.Length == 0)"
+                                                title="@PinHelp(m)" @onclick="() => SetPin(host, m)">@PinName(m)</button>
+                                    }
+                                </span>
+                            </td>
+                            <td data-label="TX">
+                                @if (caps.CanTransmit)
                                 {
-                                    <span title="@($"{SourceName(correction.Source)}, {correction.MeasuredUtc.ToLocalTime():g}")">@correction.Ppm.ToString("+0.0;-0.0") ppm</span>
+                                    bool txAllowed = antenna?.TxAllowed ?? true;
+                                    <button type="button" class="btn btn-sm py-0 rm-toggle @(txAllowed ? "btn-warning" : "btn-outline-secondary")" aria-pressed="@txAllowed"
+                                            title="@(txAllowed ? "TX allowed. Click if this is a receive-only antenna, or one that would not survive transmitting." : "TX not allowed on this antenna. Click to allow transmitting.")"
+                                            @onclick="() => ToggleTx(host)">
+                                        <i class="bi @(txAllowed ? "bi-toggle-on" : "bi-toggle-off")"></i> @(txAllowed ? "On" : "Off")
+                                    </button>
                                 }
                                 else
                                 {
-                                    <span class="rm-dim">none</span>
+                                    <span class="rm-dim" title="This radio can't transmit">Receive only</span>
+                                }
+                            </td>
+                            <td data-label="Correction" class="rm-nowrap">
+                                @if (profile.Correction is { } correction)
+                                {
+                                    @Inline(host, "ppm", correction.Ppm.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+                                        correction.Ppm.ToString("+0.0;-0.0") + " ppm", "none",
+                                        $"{SourceName(correction.Source)}, {correction.MeasuredUtc.ToLocalTime():g}. Click to type a new value, or clear it to remove the correction.")
+                                }
+                                else
+                                {
+                                    @Inline(host, "ppm", "", "none", "ppm", "How many ppm higher to tune than asked. Click to type one, or calibrate against another radio.")
                                 }
                             </td>
                             <td class="rm-actions">
@@ -124,62 +166,8 @@
                                             title="Keep every tool off this radio for now (it stays open). A session using it ends when it can."
                                             @onclick="() => SetAside(host)">Set aside</button>
                                 }
-                                <button type="button" class="btn btn-sm btn-outline-secondary py-0" title="Name, antenna, pins, correction" @onclick="() => Edit(host)">
-                                    <i class="bi bi-pencil"></i>
-                                </button>
                             </td>
                         </tr>
-                        @if (_editing == host.Id)
-                        {
-                            <tr class="rm-edit-row">
-                                <td colspan="6">
-                                    <form class="rm-edit" @onsubmit="() => Save(host)">
-                                        <label>
-                                            Name
-                                            <input class="rm-input" @bind="_name" placeholder="@host.Device.Name" />
-                                        </label>
-                                        <label class="rm-check" title="A disabled radio isn't given to any tool, and stays so after a restart (when the radio has a serial)">
-                                            <input type="checkbox" @bind="_enabled" /> Enabled
-                                        </label>
-                                        <label>
-                                            Antenna
-                                            <input class="rm-input" @bind="_antennaName" placeholder="Antenna" />
-                                        </label>
-                                        <label class="rm-wide" title="MHz, comma separated: 88-108, 433.05-434.79">
-                                            Covers (MHz)
-                                            <input class="rm-input" @bind="_ranges" placeholder="any band, e.g. 902-928, 433.05-434.79" />
-                                        </label>
-                                        <label title="@PinHelp(_pin)">
-                                            Pin
-                                            <select class="rm-select" @bind="_pin">
-                                                <option value="@PinMode.None">None</option>
-                                                <option value="@PinMode.Soft">Soft: prefer these bands</option>
-                                                <option value="@PinMode.Hard">Hard: only these bands</option>
-                                            </select>
-                                        </label>
-                                        <label class="rm-check" title="Off for a receive-only antenna, or one that would not survive transmitting">
-                                            <input type="checkbox" @bind="_txAllowed" disabled="@(!caps.CanTransmit)" /> TX allowed
-                                        </label>
-                                        <label title="How many ppm higher to tune than asked. Learned from FM broadcast or calibration, or typed here.">
-                                            Correction (ppm)
-                                            <input class="rm-input rm-input-sm" @bind="_ppm" placeholder="none" />
-                                        </label>
-                                        <div class="rm-edit-actions">
-                                            <button type="submit" class="btn btn-sm btn-info py-0">Save</button>
-                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => _editing = null">Cancel</button>
-                                        </div>
-                                        @if (!host.Persistent)
-                                        {
-                                            <div class="rm-note">This radio has no serial, so its settings last until it disconnects.</div>
-                                        }
-                                        @if (_editError != null)
-                                        {
-                                            <div class="rm-error">@_editError</div>
-                                        }
-                                    </form>
-                                </td>
-                            </tr>
-                        }
                     }
                 </tbody>
             </table>
@@ -608,15 +596,6 @@
     private string? _message;
     private bool _messageIsError;
 
-    private string? _editing;
-    private string _name = "";
-    private bool _enabled = true;
-    private string _antennaName = "";
-    private string _ranges = "";
-    private PinMode _pin;
-    private bool _txAllowed = true;
-    private string _ppm = "";
-    private string? _editError;
 
     protected override void OnInitialized()
     {
@@ -705,67 +684,121 @@
         }
     }
 
-    private void Edit(RadioHost host)
+    // Inline editing: one text field open at a time, committed on Enter or when it loses focus, dropped on Escape
+    private RadioHost? _editHost;
+    private string _editField = "";
+    private string _editText = "";
+    private string _editOriginal = "";
+    private bool _focusPending;
+    private ElementReference _input;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        var profile = host.Profile;
-        var antenna = profile.Antennas.FirstOrDefault();
-        _editing = host.Id;
-        _name = profile.DisplayName ?? "";
-        _enabled = profile.Enabled;
-        _antennaName = antenna?.Name ?? "";
-        _ranges = antenna != null ? FrequencyRange.FormatList(antenna.Ranges) : "";
-        _pin = antenna?.Pin ?? PinMode.None;
-        _txAllowed = antenna?.TxAllowed ?? host.Capabilities.CanTransmit;
-        _ppm = profile.Correction is { } c ? c.Ppm.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "";
-        _editError = null;
+        if (_focusPending && _editHost != null)
+        {
+            _focusPending = false;
+            await _input.FocusAsync();
+        }
     }
 
-    private void Save(RadioHost host)
-    {
-        _editError = null;
-        if (!FrequencyRange.TryParseList(_ranges, out var ranges, out string rangeError))
-        {
-            _editError = rangeError;
-            return;
-        }
-        if (_pin != PinMode.None && ranges.Count == 0)
-        {
-            _editError = "A pin needs the bands the antenna covers.";
-            return;
-        }
-        var profile = host.Profile;
-        FrequencyCorrection? correction = profile.Correction;
-        if (string.IsNullOrWhiteSpace(_ppm))
-        {
-            correction = null;
-        }
-        else if (!double.TryParse(_ppm, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ppm)
-                 || !double.IsFinite(ppm) || Math.Abs(ppm) > 200)
-        {
-            _editError = "The correction is a number of ppm, within ±200.";
-            return;
-        }
-        else if (correction == null || Math.Abs(correction.Ppm - ppm) > 1e-9)
-        {
-            correction = new FrequencyCorrection(ppm, CorrectionSource.Manual, DateTime.UtcNow);
-        }
+    private bool IsEditing(RadioHost host, string field) => _editHost?.Id == host.Id && _editField == field;
 
-        bool describesAntenna = ranges.Count > 0 || _antennaName.Trim().Length > 0 || !_txAllowed;
-        var updated = profile with
+    private void BeginEdit(RadioHost host, string field, string value)
+    {
+        _editHost = host;
+        _editField = field;
+        _editText = _editOriginal = value;
+        _focusPending = true;
+    }
+
+    private void OnEditKey(KeyboardEventArgs e, RadioHost host)
+    {
+        if (e.Key == "Enter")
+            Commit(host);
+        else if (e.Key == "Escape")
+            _editHost = null;
+    }
+
+    private RenderFragment Inline(RadioHost host, string field, string value, string shown, string placeholder, string tip)
+    {
+        return @<text>
+            @if (IsEditing(host, field))
+            {
+                <input @ref="_input" class="rm-input rm-inline-input" placeholder="@placeholder" @bind="_editText" @bind:event="oninput"
+                       @onkeydown="e => OnEditKey(e, host)" @onblur="() => Commit(host)" />
+            }
+            else
+            {
+                <span class="rm-inline @(value.Length == 0 ? "rm-dim" : null)" title="@tip" @onclick="() => BeginEdit(host, field, value)">@shown</span>
+            }
+        </text>;
+    }
+
+    private void Commit(RadioHost host)
+    {
+        if (!IsEditing(host, _editField) || _editHost == null)
+            return;
+        string field = _editField;
+        string text = _editText.Trim();
+        bool changed = text != _editOriginal.Trim();
+        _editHost = null;
+        if (!changed)
+            return;
+
+        var profile = host.Profile;
+        switch (field)
         {
-            DisplayName = string.IsNullOrWhiteSpace(_name) ? null : _name.Trim(),
-            Enabled = _enabled,
-            Correction = correction,
-            Antennas = describesAntenna
-                ? new[] { new AntennaProfile
+            case "name":
+                Apply(host, profile with { DisplayName = text.Length == 0 ? null : text });
+                break;
+            case "antenna":
+                Apply(host, WithAntenna(profile, a => a with { Name = text.Length == 0 ? "Antenna" : text }));
+                break;
+            case "ranges":
+                if (!FrequencyRange.TryParseList(text, out var ranges, out string rangeError))
                 {
-                    Name = string.IsNullOrWhiteSpace(_antennaName) ? "Antenna" : _antennaName.Trim(),
-                    Ranges = ranges,
-                    Pin = _pin,
-                    TxAllowed = _txAllowed,
-                } }
-                : Array.Empty<AntennaProfile>(),
-        };
+                    Show(rangeError, error: true);
+                    return;
+                }
+                Apply(host, WithAntenna(profile, a => a with { Ranges = ranges }));
+                break;
+            case "ppm":
+                if (text.Length == 0)
+                {
+                    Apply(host, profile with { Correction = null });
+                }
+                else if (!double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ppm)
+                         || !double.IsFinite(ppm) || Math.Abs(ppm) > 200)
+                {
+                    Show("The correction is a number of ppm, within ±200.", error: true);
+                }
+                else
+                {
+                    Apply(host, profile with { Correction = new FrequencyCorrection(ppm, CorrectionSource.Manual, DateTime.UtcNow) });
+                }
+                break;
+        }
+    }
+
+    private void ToggleEnabled(RadioHost host) => Apply(host, host.Profile with { Enabled = !host.Profile.Enabled });
+
+    private void ToggleTx(RadioHost host) => Apply(host, WithAntenna(host.Profile, a => a with { TxAllowed = !a.TxAllowed }));
+
+    private void SetPin(RadioHost host, PinMode pin) => Apply(host, WithAntenna(host.Profile, a => a with { Pin = pin }));
+
+    /// <summary>Changes the radio's first antenna; an antenna left with nothing to say (no bands, no label, TX allowed) is dropped.</summary>
+    private static RadioProfile WithAntenna(RadioProfile profile, Func<AntennaProfile, AntennaProfile> change)
+    {
+        var antenna = change(profile.Antennas.FirstOrDefault() ?? new AntennaProfile());
+        if (antenna.Ranges.Count == 0)
+            antenna = antenna with { Pin = PinMode.None };
+        var rest = profile.Antennas.Skip(1);
+        bool blank = antenna.Ranges.Count == 0 && antenna.Name == "Antenna" && antenna.TxAllowed;
+        return profile with { Antennas = (blank ? rest : rest.Prepend(antenna)).ToList() };
+    }
+
+    private void Apply(RadioHost host, RadioProfile updated)
+    {
         Registry.UpdateProfile(updated);
         if (!updated.Enabled)
         {
@@ -778,8 +811,8 @@
         {
             Pipelines.Primary.TryConnectHardware();
         }
-        _editing = null;
-        Show($"Saved {host.DisplayName}.", error: false);
+        _message = host.Persistent ? null : $"{host.DisplayName} has no serial, so its settings last until it disconnects.";
+        _messageIsError = false;
     }
 
     private void Show(string message, bool error)
@@ -807,9 +840,20 @@
 
     private static string PinName(PinMode pin) => pin switch
     {
-        PinMode.Hard => "Hard pin",
-        PinMode.Soft => "Soft pin",
-        _ => "Antenna",
+        PinMode.Hard => "Hard",
+        PinMode.Soft => "Soft",
+        _ => "None",
+    };
+
+    // None is grey, Soft blue, Hard red: the stricter the pin, the warmer the colour
+    private static string PinClass(PinMode pin, bool selected) => (pin, selected) switch
+    {
+        (PinMode.Hard, true) => "btn-danger",
+        (PinMode.Hard, false) => "btn-outline-danger",
+        (PinMode.Soft, true) => "btn-info",
+        (PinMode.Soft, false) => "btn-outline-info",
+        (_, true) => "btn-secondary",
+        _ => "btn-outline-secondary",
     };
 
     private static string PinHelp(PinMode pin) => pin switch

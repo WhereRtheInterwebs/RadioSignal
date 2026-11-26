@@ -51,6 +51,14 @@
     flex-wrap: wrap;
 }
 
+/* The two buttons wrap as one unit, never one on each line */
+.rm-topbar-actions {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
 .rm-topbar-stats {
     color: #94a3b8;
     white-space: nowrap;
@@ -205,30 +213,40 @@
     background: #f87171;
 }
 
-/* Antenna pins */
-.rm-pin {
-    display: inline-block;
-    border-radius: 999px;
-    padding: 0 0.45rem;
-    margin-right: 0.3rem;
-    font-size: 0.7rem;
-    border: 1px solid #334155;
-    color: #94a3b8;
+/* Click-to-edit values, and the toggles and pin group beside them */
+.rm-inline {
+    cursor: text;
+    border-bottom: 1px dashed transparent;
 }
 
-.rm-pin-soft {
-    color: #7dd3fc;
-    border-color: #0369a1;
+.rm-inline:hover {
+    border-bottom-color: #38bdf8;
 }
 
-.rm-pin-hard {
-    color: #fbbf24;
-    border-color: #a16207;
+.rm-inline-input {
+    width: 100%;
+    min-width: 8rem;
 }
 
-/* The settings of one radio, opened under its row */
-.rm-edit-row td {
-    background: #0b1220;
+.rm-antenna-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.2rem;
+}
+
+.rm-toggle {
+    font-size: 0.72rem;
+    margin-top: 0.25rem;
+}
+
+.rm-antenna-controls .rm-toggle {
+    margin-top: 0;
+}
+
+.rm-antenna-controls .btn-group .btn {
+    font-size: 0.72rem;
 }
 
 .rm-edit {
@@ -435,4 +453,61 @@
 
 .rm-cal-result {
     margin: 0.6rem 0 0;
+}
+
+/* Narrow screens: each radio becomes a card, every cell a labelled row */
+@media (max-width: 1100px) {
+    .rm-radios thead {
+        display: none;
+    }
+
+    .rm-radios,
+    .rm-radios tbody,
+    .rm-radios tr,
+    .rm-radios td {
+        display: block;
+        width: 100%;
+    }
+
+    .rm-radios tr {
+        border: 1px solid #334155;
+        border-radius: 8px;
+        background: #0f172a;
+        margin-bottom: 0.7rem;
+        padding: 0.3rem 0.7rem;
+    }
+
+    .rm-radios td {
+        position: relative;
+        padding: 0.4rem 0 0.4rem 7rem;
+        min-height: 2rem;
+    }
+
+    .rm-radios td:last-child {
+        border-bottom: none;
+    }
+
+    .rm-radios td[data-label]::before {
+        content: attr(data-label);
+        position: absolute;
+        left: 0;
+        top: 0.45rem;
+        width: 6.5rem;
+        color: #94a3b8;
+        font-size: 0.72rem;
+    }
+
+    /* The name and the buttons run the full width of the card */
+    .rm-radios td:not([data-label]) {
+        padding-left: 0;
+    }
+
+    .rm-radios td.rm-actions {
+        text-align: left;
+        white-space: normal;
+    }
+
+    .rm-nowrap {
+        white-space: normal;
+    }
 }

@@ -29,7 +29,8 @@ namespace RadioSignal.Radios
         /// <summary>May this antenna be transmitted into? Off for a receive-only antenna or one that would not survive it.</summary>
         public bool TxAllowed { get; init; } = true;
 
-        public bool Covers(FrequencyRange span) => Ranges.Any(r => r.Contains(span));
+        /// <summary>An antenna with no ranges described covers any band.</summary>
+        public bool Covers(FrequencyRange span) => Ranges.Count == 0 || Ranges.Any(r => r.Contains(span));
     }
 
     /// <summary>Where a radio's frequency correction came from.</summary>
@@ -85,7 +86,8 @@ namespace RadioSignal.Radios
         /// <item>With hard-pinned antennas, a job outside all their ranges is rejected, and one inside is preferred.</item>
         /// <item>A soft-pinned antenna covering the job makes it preferred.</item>
         /// <item>Transmitting needs every antenna that covers the frequency to allow it. Transmitting outside every
-        /// configured range is rejected; with no antennas configured, anything goes.</item>
+        /// configured range is rejected; an antenna with no ranges covers any band, and with no antennas configured,
+        /// anything goes.</item>
         /// </list>
         /// </summary>
         public RadioFit Fit(FrequencyRange span, bool transmit = false)

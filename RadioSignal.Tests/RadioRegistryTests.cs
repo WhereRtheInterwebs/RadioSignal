@@ -235,6 +235,16 @@ public class RadioRegistryTests
     }
 
     [Fact]
+    public void Fit_AntennaWithoutRanges_CoversAnyBand()
+    {
+        var labelled = new RadioProfile { Antennas = new[] { new AntennaProfile { Name = "Whip" } } };
+        Assert.Equal(RadioFit.Allowed, labelled.Fit(FrequencyRange.Around(433.92, 0.1), transmit: true));
+
+        var rxOnly = new RadioProfile { Antennas = new[] { new AntennaProfile { TxAllowed = false } } };
+        Assert.Equal(RadioFit.Rejected, rxOnly.Fit(FrequencyRange.Around(433.92, 0.1), transmit: true));
+    }
+
+    [Fact]
     public void Fit_Disabled_IsRejected() =>
         Assert.Equal(RadioFit.Rejected, new RadioProfile { Enabled = false }.Fit(new FrequencyRange(88, 108)));
 
