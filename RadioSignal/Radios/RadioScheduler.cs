@@ -87,6 +87,9 @@ namespace RadioSignal.Radios
         {
             if (Interlocked.CompareExchange(ref _preemptReason, reason, null) != null)
                 return false;
+            // Noted before the holder hears of it: its callback may give the radio back at once
+            Console.WriteLine($"[Scheduler] Asking {this} to give the radio back: {reason}");
+            _scheduler.RecordAskedBack(this, reason);
             try { _preempt.Cancel(); }
             catch (Exception ex) { Console.WriteLine($"[Scheduler] A preempt callback of {Request.Owner} failed: {ex.Message}"); }
             return true;
@@ -102,6 +105,25 @@ namespace RadioSignal.Radios
 
         public override string ToString() => $"{Request.Owner} on {Host.DisplayName}";
     }
+
+    public enum SchedulerEventKind
+    {
+        /// <summary>A radio was handed to a tool.</summary>
+        Granted,
+
+        /// <summary>A tool was asked to give its radio back, for something more urgent or because the user set it aside.</summary>
+        AskedBack,
+
+        /// <summary>A tool gave its radio back.</summary>
+        Released,
+
+        /// <summary>A tool stopped waiting for a radio.</summary>
+        Cancelled,
+    }
+
+    /// <summary>One entry of <see cref="RadioScheduler.History"/>.</summary>
+    public sealed record SchedulerEvent(DateTime Utc, SchedulerEventKind Kind, string Owner, RadioPriority Priority,
+        string? RadioId, string? RadioName, string? Detail);
 
     /// <summary>A request refused outright: no radio that the request names could ever serve it as configured.</summary>
     public sealed class RadioRequestRejectedException : InvalidOperationException
@@ -204,7 +226,6 @@ namespace RadioSignal.Radios
             var lease = LeaseOn(radioId);
             if (lease is not { Request.Preemptible: true } || !lease.RequestPreempt(reason))
                 return false;
-            Console.WriteLine($"[Scheduler] Asking {lease} to give the radio back: {reason}");
             RaiseChanged();
             return true;
         }
@@ -295,12 +316,14 @@ namespace RadioSignal.Radios
             if (!removed)
                 return;
             waiter.Completion.TrySetCanceled(token);
+            Record(SchedulerEventKind.Cancelled, waiter.Request, null, "stopped waiting");
             Pump();
             RaiseChanged();
         }
 
         internal void Release(RadioLease lease)
         {
+            Record(SchedulerEventKind.Released, lease.Request, lease.Host, lease.PreemptReason != null ? "gave it back" : null);
             lock (_gate)
             {
                 if (_hostStates.TryGetValue(lease.Host.Id, out var state) && ReferenceEquals(state.Lease, lease))
@@ -391,6 +414,7 @@ namespace RadioSignal.Radios
             foreach (var (waiter, lease) in granted)
             {
                 waiter.Cancellation.Dispose();
+                Record(SchedulerEventKind.Granted, lease.Request, lease.Host, null);
                 if (!waiter.Completion.TrySetResult(lease))
                     lease.Dispose(); // cancelled at the same moment
             }
@@ -399,7 +423,6 @@ namespace RadioSignal.Radios
             {
                 if (lease.RequestPreempt(reason))
                 {
-                    Console.WriteLine($"[Scheduler] Asking {lease} to give the radio back: {reason}");
                     changed = true;
                 }
             }
@@ -500,6 +523,32 @@ namespace RadioSignal.Radios
                 }
             }
             return true;
+        }
+
+        /// <summary>How many events <see cref="History"/> keeps.</summary>
+        public const int HistoryLength = 500;
+
+        private readonly object _historyGate = new();
+        private readonly LinkedList<SchedulerEvent> _history = new();
+
+        /// <summary>What happened lately, oldest first: radios handed over, asked back, given back, waits given up.</summary>
+        public IReadOnlyList<SchedulerEvent> History
+        {
+            get { lock (_historyGate) return _history.ToList(); }
+        }
+
+        internal void RecordAskedBack(RadioLease lease, string reason) =>
+            Record(SchedulerEventKind.AskedBack, lease.Request, lease.Host, reason);
+
+        private void Record(SchedulerEventKind kind, RadioRequest request, RadioHost? host, string? detail)
+        {
+            var e = new SchedulerEvent(_utcNow(), kind, request.Owner, request.Priority, host?.Id, host?.DisplayName, detail);
+            lock (_historyGate)
+            {
+                _history.AddLast(e);
+                while (_history.Count > HistoryLength)
+                    _history.RemoveFirst();
+            }
         }
 
         private void RaiseChanged()

@@ -239,9 +239,115 @@
             </table>
         }
     </section>
+
+    <section class="rm-card">
+        <h5><i class="bi bi-bar-chart-steps"></i> Timeline <span class="rm-dim">last @TimelineMinutes minutes</span></h5>
+        @{
+            var now = DateTime.UtcNow;
+            var from = now.AddMinutes(-TimelineMinutes);
+            var history = Scheduler.History;
+            var spans = Spans(history, now).Where(s => s.End > from).ToList();
+            var lanes = spans.Select(s => (s.RadioId, s.RadioName)).Distinct().ToList();
+        }
+        @if (lanes.Count == 0)
+        {
+            <p class="rm-dim">No radio was used in this time.</p>
+        }
+        else
+        {
+            <div class="rm-timeline">
+                @foreach (var (radioId, radioName) in lanes)
+                {
+                    <div class="rm-lane">
+                        <div class="rm-lane-name" title="@radioId">@radioName</div>
+                        <div class="rm-lane-track">
+                            @foreach (var span in spans.Where(s => s.RadioId == radioId))
+                            {
+                                double left = Math.Max(0, (span.Start - from).TotalSeconds / (TimelineMinutes * 60.0) * 100);
+                                double right = Math.Min(100, (span.End - from).TotalSeconds / (TimelineMinutes * 60.0) * 100);
+                                <div class="rm-span rm-span-@span.Priority.ToString().ToLowerInvariant() @(span.AskedBack ? "rm-span-asked" : null)"
+                                     style="left: @(left.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))%; width: @(Math.Max(0.4, right - left).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))%;"
+                                     title="@($"{span.Owner} ({PriorityName(span.Priority)}): {span.Start.ToLocalTime():T} – {(span.Open ? "now" : span.End.ToLocalTime().ToString("T"))}{(span.AskedBack ? ", asked to give it back" : "")}")"></div>
+                            }
+                        </div>
+                    </div>
+                }
+                <div class="rm-lane rm-axis">
+                    <div class="rm-lane-name"></div>
+                    <div class="rm-lane-track rm-axis-track">
+                        <span>@from.ToLocalTime().ToString("t")</span>
+                        <span>now</span>
+                    </div>
+                </div>
+            </div>
+            <div class="rm-legend">
+                <span><i class="rm-swatch rm-span-interactive"></i>Real-time</span>
+                <span><i class="rm-swatch rm-span-transmit"></i>Transmit</span>
+                <span><i class="rm-swatch rm-span-background"></i>Background</span>
+                <span><i class="rm-swatch rm-span-asked"></i>Asked to give it back</span>
+            </div>
+        }
+        @if (history.Count > 0)
+        {
+            <details class="rm-events">
+                <summary>Recent events</summary>
+                <table class="rm-table">
+                    <tbody>
+                        @foreach (var e in history.AsEnumerable().Reverse().Take(30))
+                        {
+                            <tr>
+                                <td class="rm-nowrap rm-dim">@e.Utc.ToLocalTime().ToString("T")</td>
+                                <td>@EventText(e)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </details>
+        }
+    </section>
 </div>
 
 @code {
+    private const int TimelineMinutes = 10;
+    private System.Threading.Timer? _tick;
+
+    private sealed record Span(string RadioId, string RadioName, string Owner, RadioPriority Priority, DateTime Start, DateTime End,
+        bool Open, bool AskedBack);
+
+    /// <summary>The leases in the history, one span per grant up to its release (or now).</summary>
+    private static IEnumerable<Span> Spans(IReadOnlyList<SchedulerEvent> history, DateTime now)
+    {
+        var open = new Dictionary<string, (SchedulerEvent Granted, bool Asked)>();
+        foreach (var e in history)
+        {
+            if (e.RadioId == null)
+                continue;
+            switch (e.Kind)
+            {
+                case SchedulerEventKind.Granted:
+                    if (open.Remove(e.RadioId, out var stale))
+                        yield return new Span(e.RadioId, e.RadioName ?? e.RadioId, stale.Granted.Owner, stale.Granted.Priority, stale.Granted.Utc, e.Utc, false, stale.Asked);
+                    open[e.RadioId] = (e, false);
+                    break;
+                case SchedulerEventKind.AskedBack when open.TryGetValue(e.RadioId, out var held):
+                    open[e.RadioId] = (held.Granted, true);
+                    break;
+                case SchedulerEventKind.Released when open.Remove(e.RadioId, out var done):
+                    yield return new Span(e.RadioId, e.RadioName ?? e.RadioId, done.Granted.Owner, done.Granted.Priority, done.Granted.Utc, e.Utc, false, done.Asked);
+                    break;
+            }
+        }
+        foreach (var (radioId, held) in open)
+            yield return new Span(radioId, held.Granted.RadioName ?? radioId, held.Granted.Owner, held.Granted.Priority, held.Granted.Utc, now, true, held.Asked);
+    }
+
+    private static string EventText(SchedulerEvent e) => e.Kind switch
+    {
+        SchedulerEventKind.Granted => $"{e.Owner} got {e.RadioName}",
+        SchedulerEventKind.AskedBack => $"{e.Owner} asked to give {e.RadioName} back: {e.Detail}",
+        SchedulerEventKind.Released => e.Detail != null ? $"{e.Owner} gave {e.RadioName} back" : $"{e.Owner} released {e.RadioName}",
+        _ => $"{e.Owner} {e.Detail ?? "stopped waiting"}",
+    };
     private RadioScheduler Scheduler => Pipelines.Scheduler;
     private RadioRegistry Registry => Pipelines.Registry;
     private IReadOnlyList<RadioHost> Hosts => Registry.Hosts;
@@ -264,6 +370,8 @@
     {
         Registry.Changed += OnChanged;
         Scheduler.Changed += OnChanged;
+        // The timeline's "now" moves on even when nothing changes
+        _tick = new System.Threading.Timer(_ => OnChanged(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
     }
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
@@ -477,5 +585,6 @@
     {
         Registry.Changed -= OnChanged;
         Scheduler.Changed -= OnChanged;
+        _tick?.Dispose();
     }
 }

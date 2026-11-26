@@ -212,6 +212,30 @@ public class RadioSchedulerTests
     }
 
     [Fact]
+    public async Task TheHistory_RecordsGrantsAskingBackAndReleases_InOrder()
+    {
+        var (registry, scheduler) = Make(radios: new StubRadio("1"));
+        using (registry)
+        using (scheduler)
+        {
+            var listening = await scheduler.AcquireAsync(Background()).WaitAsync(Wait);
+            listening.PreemptRequested.Register(listening.Dispose);
+            using var tx = await scheduler.AcquireAsync(Tx()).WaitAsync(Wait);
+
+            var kinds = scheduler.History.Select(e => (e.Kind, e.Owner)).ToList();
+            Assert.Equal(new[]
+            {
+                (SchedulerEventKind.Granted, "Listening Post"),
+                (SchedulerEventKind.AskedBack, "Listening Post"),
+                (SchedulerEventKind.Released, "Listening Post"),
+                (SchedulerEventKind.Granted, "Transmit"),
+            }, kinds);
+            Assert.All(scheduler.History, e => Assert.Equal("hackrf:1", e.RadioId));
+            Assert.Equal("gave it back", scheduler.History[2].Detail);
+        }
+    }
+
+    [Fact]
     public async Task ATransmission_IsNeverPreempted_TheOscilloscopeWaits()
     {
         var (registry, scheduler) = Make(radios: new StubRadio("1"));
