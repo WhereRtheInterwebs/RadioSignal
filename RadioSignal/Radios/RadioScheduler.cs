@@ -505,6 +505,8 @@ namespace RadioSignal.Radios
             (request.RadioId == null || host.Id == request.RadioId) && (request.Match == null || request.Match(host));
 
         /// <summary>Whether <paramref name="host"/> could serve <paramref name="request"/> at all, busy or not.</summary>
+        public static bool CanServe(RadioHost host, RadioRequest request, out string why) => Fits(host, request, out why);
+
         internal static bool Fits(RadioHost host, RadioRequest request, out string why)
         {
             why = "";

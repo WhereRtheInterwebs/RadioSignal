@@ -184,6 +184,25 @@ Still to do in phase 2:
 - Show the scheduler state (leases, the queue) in the UI.
 - Frequency correction is still one global value learned from FM. Per-radio correction comes with phase 5.
 
+## Phase 4 so far (Listening Post coverage)
+
+- `CoveragePlanner` splits a band over radios too narrow for it:
+  - A radio that samples as fast as the band asks takes it whole, exactly as defined (the usual case with a HackRF).
+  - Otherwise, starting with the widest radio, each takes a run of neighbouring channels that fits its clean span
+    (rate × usable fraction). It is tuned halfway between two of its channels, so its DC spike lands on none, and keeps
+    the band's FFT bin width. Leftover channels are gaps.
+  - `ListeningPostOptions.With` gives a segment its own tuning and exactly its channels.
+- `ListeningPostService` uses it only when no single radio is wide enough. Each segment opens its radio through that
+  radio's own pipeline and runs its own engine on its own channels, so no station is found twice. Each pauses and
+  resumes on its own, and learns its radio's FM correction on its own.
+  - The first segment drives the frames to the page. The spectrum is taken point by point from the segment whose
+    channels it lies among, with nothing averaged across radios.
+  - A ruler over the spectrum labels each radio's stretch, dashed while paused, and hatches what is not covered.
+- Tested with three fake RTL-SDRs on FM: three segments and a gap, frames flowing, every lease released on stop.
+  The one-HackRF path is unchanged, checked live: 15 FM stations.
+
+Still to do in phase 4: several bands at once (a session as a set of bands).
+
 ## Phase 5 so far (Radio Manager)
 
 - `/radios` (a Home card, and linked from Probes) lists every radio in the registry. For each it shows the status

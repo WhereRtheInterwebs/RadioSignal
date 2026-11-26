@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading.Channels;
 using RadioSignal;
 using RadioSignal.ListeningPost;
+using RadioSignal.Radios;
 
 namespace RadioSignalUI.Services;
 
@@ -73,6 +74,44 @@ public sealed class ListeningPostService : IDisposable
     /// <summary>The pipeline of the radio the Listening Post uses now, or the main one while it isn't listening.</summary>
     public RadioPipeline Radio => _listening ?? _radio;
 
+    /// <summary>
+    /// One radio's share of a band split over several (<see cref="CoveragePlanner"/>): its pipeline, lease and engine,
+    /// which finds and plays exactly its channels.
+    /// </summary>
+    private sealed class Segment
+    {
+        public required RadioPipeline Pipeline { get; init; }
+        public required ListeningPostEngine Engine { get; init; }
+        public required CoverageSegment Plan { get; init; }
+        public required string RadioName { get; init; }
+        public RadioPipeline.RawRxLease? Lease { get; set; }
+
+        /// <summary>The correction the radio was tuned with for this run, in ppm.</summary>
+        public double AppliedPpm { get; set; }
+    }
+
+    // The segments while a band is split over several radios; empty when one radio (or simulation, or a capture) has it
+    private IReadOnlyList<Segment> _segments = Array.Empty<Segment>();
+
+    /// <summary>How the band is split over radios while it is (null when one radio takes it whole), for the page's ruler.</summary>
+    public IReadOnlyList<(FrequencyRange Covers, string RadioName, bool Paused)>? Coverage =>
+        _segments.Count == 0 ? null : _segments.Select(s => (s.Plan.Covers, s.RadioName, s.Lease == null)).ToList();
+
+    /// <summary>The stretches of the band no radio was found for, while it is split.</summary>
+    public IReadOnlyList<FrequencyRange> CoverageGaps { get; private set; } = Array.Empty<FrequencyRange>();
+
+    /// <summary>Every station found, in frequency order, from the one engine or from every segment's.</summary>
+    public IReadOnlyList<ListeningPostEngine.Station> Stations
+    {
+        get
+        {
+            var segments = _segments;
+            if (segments.Count == 0)
+                return Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>();
+            return segments.SelectMany(s => s.Engine.Stations).OrderBy(s => s.FrequencyMHz).ToList();
+        }
+    }
+
     /// <summary>RF front-end amplifier (about +14 dB). Applied when listening starts and live while it runs.</summary>
     public bool Amp
     {
@@ -102,12 +141,19 @@ public sealed class ListeningPostService : IDisposable
     private int _frameStations;
 
     public ListeningPostService(RadioSignal.Radios.RadioPipelines pipelines)
+        : this(pipelines, recoverRecordings: true)
+    {
+    }
+
+    /// <param name="recoverRecordings">Complete recordings in the Audio Library cut off by a crash (tests leave it alone).</param>
+    public ListeningPostService(RadioSignal.Radios.RadioPipelines pipelines, bool recoverRecordings)
     {
         _pipelines = pipelines;
         _radio = pipelines.Primary;
         _recorder = Task.Factory.StartNew(RunRecorder, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         // Recordings cut off by a crash or a kill are completed in the background
-        _recorderQueue.Writer.TryWrite(() =>
+        if (recoverRecordings)
+            _recorderQueue.Writer.TryWrite(() =>
         {
             int recovered = AudioLibrary.RecoverInterrupted(AudioLibrary.DefaultDirectory);
             if (recovered > 0)
@@ -163,7 +209,7 @@ public sealed class ListeningPostService : IDisposable
     /// settled), the stations' common offset is measured and the radio's correction moved to take it out. Kept on the
     /// radio's profile, so every tool tunes that radio right from then on.
     /// </summary>
-    private void LearnTuningFrom(ListeningPostEngine engine, RadioPipeline pipeline)
+    private void LearnTuningFrom(ListeningPostEngine engine, RadioPipeline pipeline, Func<double>? applied = null)
     {
         int blocks = 0;
         engine.BlockProcessed += () =>
@@ -174,7 +220,7 @@ public sealed class ListeningPostService : IDisposable
                 return;
             if (TuningErrorEstimator.EstimatePpm(engine.Stations) is double residual)
             {
-                double measured = AppliedTuningPpm + residual;
+                double measured = (applied?.Invoke() ?? AppliedTuningPpm) + residual;
                 var before = _pipelines.Registry.Find(id)?.Profile.Correction;
                 var after = _pipelines.Registry.LearnCorrection(id, measured, RadioSignal.Radios.CorrectionSource.FmBroadcast);
                 if (after != null && !ReferenceEquals(before, after))
@@ -334,12 +380,21 @@ public sealed class ListeningPostService : IDisposable
         bool amp = Amp;
         var pipeline = _radio;
         _listening = null;
+        _segments = Array.Empty<Segment>();
+        CoverageGaps = Array.Empty<FrequencyRange>();
         if (!simulate && playback == null)
         {
             Status = "Waiting for the radio…";
             Changed?.Invoke();
             try
             {
+                // No radio here is wide enough for the band: split it over the narrow ones, each its own segment
+                if (PlaceRadio(tuneMHz, options.FilterBandwidthMHz, options.SampleRateMHz) == null
+                    && PlanSegments(options) is { Segments.Count: > 0 } plan)
+                {
+                    await StartSegmentsAsync(options, plan, amp, token);
+                    return;
+                }
                 // The baseband filter just clears the band's edge channels (±9.9 MHz for FM broadcast)
                 pipeline = ChooseRadio(tuneMHz, options.FilterBandwidthMHz, options.SampleRateMHz);
                 _listening = pipeline;
@@ -478,7 +533,8 @@ public sealed class ListeningPostService : IDisposable
     /// or the scheduler wants the radio back. In that last case it closes the stream (which wakes the blocked reader)
     /// and returns true, so the caller can pause and resume.
     /// </summary>
-    private bool RunLeased(RadioPipeline.RxLease lease, string what, CancellationToken token, Action<CancellationToken> run)
+    private bool RunLeased(RadioPipeline.RxLease lease, string what, CancellationToken token, Action<CancellationToken> run,
+        RadioPipeline? pipeline = null)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lease.PreemptRequested);
         // Closing the stream is what wakes a reader blocked on the radio
@@ -499,7 +555,7 @@ public sealed class ListeningPostService : IDisposable
             Console.WriteLine($"[ListeningPost] {what} stream ended: {ex.Message}");
             Status = $"The {what} stopped: {ex.Message}";
             if (!token.IsCancellationRequested)
-                Radio.DisconnectHardware(ex.Message);
+                (pipeline ?? Radio).DisconnectHardware(ex.Message);
         }
         finally
         {
@@ -566,21 +622,159 @@ public sealed class ListeningPostService : IDisposable
     /// </summary>
     private RadioPipeline ChooseRadio(double tuneMHz, double bandwidthMHz, double sampleRateMHz)
     {
-        string? main = _radio.RadioIdInUse;
-        var request = new RadioSignal.Radios.RadioRequest
-        {
-            Owner = "Listening Post",
-            Priority = RadioSignal.Radios.RadioPriority.Background,
-            Preemptible = true,
-            Span = RadioSignal.Radios.FrequencyRange.Around(tuneMHz, bandwidthMHz),
-            MinSampleRateMHz = sampleRateMHz,
-            Match = h => !h.IsRemote || h.Capabilities.CanPackBand,
-        };
-        var host = _pipelines.Scheduler.Place(request, h => h.Id == main ? 1 : 0);
+        var host = PlaceRadio(tuneMHz, bandwidthMHz, sampleRateMHz);
         var chosen = host != null ? _pipelines.For(host) : null;
         if (chosen != null && chosen != _radio)
             Console.WriteLine($"[ListeningPost] Listening on {host!.DisplayName}, leaving {(_radio.RadioName ?? "the main radio")} to the other tools");
         return chosen ?? _radio;
+    }
+
+    /// <summary>The one radio that would take the whole band (see <see cref="ChooseRadio"/>), or null when none is wide enough.</summary>
+    private RadioHost? PlaceRadio(double tuneMHz, double bandwidthMHz, double sampleRateMHz)
+    {
+        string? main = _radio.RadioIdInUse;
+        var request = new RadioRequest
+        {
+            Owner = "Listening Post",
+            Priority = RadioPriority.Background,
+            Preemptible = true,
+            Span = FrequencyRange.Around(tuneMHz, bandwidthMHz),
+            MinSampleRateMHz = sampleRateMHz,
+            Match = h => !h.IsRemote || h.Capabilities.CanPackBand,
+        };
+        return _pipelines.Scheduler.Place(request, h => h.Id == main ? 1 : 0);
+    }
+
+    /// <summary>
+    /// How the band would be split over the narrow radios here that may listen across it (radios on this computer:
+    /// a probe packs a band instead). Each is planned at the rate it does reliably (an RTL-SDR 2.4 MSPS).
+    /// </summary>
+    private CoveragePlan PlanSegments(ListeningPostOptions options)
+    {
+        var channels = ListeningPostEngine.ChannelList(options);
+        double half = options.ChannelBandwidthKHz / 2000.0;
+        var request = new RadioRequest
+        {
+            Owner = "Listening Post",
+            Priority = RadioPriority.Background,
+            Preemptible = true,
+            Span = channels.Count > 0 ? new FrequencyRange(channels[0] - half, channels[^1] + half) : null,
+        };
+        var radios = _pipelines.Registry.Hosts
+            .Where(h => !h.IsRemote && RadioScheduler.CanServe(h, request, out _))
+            .Select(h => new CoverageRadio(h.Id, h.DisplayName, BandwidthTest.TestRateMHz(h), h.Capabilities.UsableBandwidthFraction))
+            .ToList();
+        return CoveragePlanner.Plan(options, radios);
+    }
+
+    /// <summary>
+    /// Listens to the band split over several radios (<paramref name="plan"/>): each segment opens its radio through
+    /// its own pipeline and runs its own engine on exactly its channels. The first segment drives the frames the page
+    /// gets, and the spectrum is taken from each segment where its channels are. A segment whose radio can't be had
+    /// adds to the gaps. Each pauses and resumes on its own when something more urgent takes its radio.
+    /// </summary>
+    private async Task StartSegmentsAsync(ListeningPostOptions options, CoveragePlan plan, bool amp, CancellationToken token)
+    {
+        var started = new List<Segment>();
+        var gaps = plan.Gaps.ToList();
+        try
+        {
+            foreach (var part in plan.Segments)
+            {
+                var host = _pipelines.Registry.Find(part.RadioId);
+                var pipeline = host != null ? _pipelines.For(host) : null;
+                var lease = pipeline == null ? null : await pipeline.OpenRawRxAsync(part.Options.CenterFrequencyMHz, part.Options.SampleRateMHz,
+                    part.Options.FilterBandwidthMHz, enableAmp: amp, cancellationToken: token);
+                if (pipeline == null || lease == null)
+                {
+                    gaps.Add(part.Covers);
+                    continue;
+                }
+                started.Add(new Segment
+                {
+                    Pipeline = pipeline,
+                    Engine = new ListeningPostEngine(part.Options),
+                    Plan = part,
+                    RadioName = host!.DisplayName,
+                    Lease = lease,
+                    AppliedPpm = pipeline.CorrectionPpm,
+                });
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or RadioRequestRejectedException)
+        {
+            foreach (var s in started)
+                s.Lease?.Dispose();
+            Status = ex is OperationCanceledException ? "" : ex.Message;
+            Changed?.Invoke();
+            return;
+        }
+        if (started.Count == 0)
+        {
+            Status = "No radio could be had for any part of the band.";
+            Changed?.Invoke();
+            return;
+        }
+
+        foreach (var s in started)
+        {
+            s.Engine.StationFound += station =>
+            {
+                if (RecordAll)
+                    StartRecording(KHz(station));
+                Changed?.Invoke();
+            };
+            s.Engine.AudioReady += OnAudio;
+            if (Band.IsBroadcast)
+            {
+                var segment = s;
+                LearnTuningFrom(s.Engine, s.Pipeline, () => segment.AppliedPpm);
+            }
+        }
+        var lead = started[0];
+        lead.Engine.SpectrumUpdated += PackCompositeSpectrum;
+        lead.Engine.BlockProcessed += FinishFrame;
+        Engine = lead.Engine;
+        AppliedTuningPpm = lead.AppliedPpm;
+        Console.WriteLine($"[ListeningPost] {Band.Name} split over {started.Count} radios: " +
+            string.Join(", ", started.Select(s => $"{s.RadioName} {s.Plan.Covers}")) + (gaps.Count > 0 ? $"; not covered: {string.Join(", ", gaps)}" : ""));
+
+        lock (_gate)
+        {
+            _listening = lead.Pipeline;
+            _segments = started;
+            CoverageGaps = gaps.OrderBy(g => g.LowMHz).ToList();
+            _lease = null;
+            _packedLease = null;
+            _simulated = false;
+            _linkBytes = 0;
+            _linkClock.Restart();
+            LinkMbps = 0;
+            SourceLabel = string.Join(" + ", started.Select(s => s.RadioName));
+            Status = "";
+            _worker = Task.WhenAll(started.Select(s => Task.Factory.StartNew(() => RunSegment(s, token),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>One segment's radio, block by block, pausing and resuming on its own as <see cref="RunRadio"/> does.</summary>
+    private void RunSegment(Segment segment, CancellationToken token)
+    {
+        try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+        var o = segment.Engine.Options;
+        while (segment.Lease is { } current)
+        {
+            bool paused = RunLeased(current, segment.RadioName, token,
+                t => segment.Engine.Run(current.Stream, t, BlockSamplesFor(o)), segment.Pipeline);
+            segment.Lease = null;
+            Changed?.Invoke();
+            if (!paused)
+                break;
+            segment.Lease = Resume(current.PreemptReason, ct => segment.Pipeline.OpenRawRxAsync(o.CenterFrequencyMHz, o.SampleRateMHz,
+                o.FilterBandwidthMHz, enableAmp: Amp, cancellationToken: ct), token);
+            segment.AppliedPpm = segment.Pipeline.CorrectionPpm;
+        }
     }
 
     /// <summary>What the user calls the radio of <paramref name="pipeline"/>.</summary>
@@ -599,6 +793,8 @@ public sealed class ListeningPostService : IDisposable
             worker = _worker;
             // Closing the stream is what wakes a reader blocked on the radio
             _lease?.Dispose();
+            foreach (var segment in _segments)
+                segment.Lease?.Dispose();
             _packedLease?.Dispose();
             _packedLease = null;
             _lease = null;
@@ -616,6 +812,8 @@ public sealed class ListeningPostService : IDisposable
             Playback = null;
             // Its channels are not the live band's: they are not left listed as stopped stations
             Engine = null;
+            _segments = Array.Empty<Segment>();
+            CoverageGaps = Array.Empty<FrequencyRange>();
             if (_liveBand != null)
                 Band = _liveBand;
             _liveBand = null;
@@ -1030,8 +1228,12 @@ public sealed class ListeningPostService : IDisposable
             entry[8 + 4 * c] = PeakByte(rightMin);
             entry[9 + 4 * c] = PeakByte(rightMax);
         }
-        _frame.Write(entry);
-        _frameStations++;
+        // Several engines add to the frame while the band is split over radios
+        lock (_frame)
+        {
+            _frame.Write(entry);
+            _frameStations++;
+        }
 
         // PCM for the browsers listening to this station, after a header: the kHz, then for broadcast FM the noise
         // measured in the multiplex, the stereo width and the de-emphasis (NaN, 0, 0 otherwise), from which the
@@ -1068,18 +1270,68 @@ public sealed class ListeningPostService : IDisposable
     private void FinishFrame()
     {
         var handler = FrameReady;
-        if (handler != null && _spectrumBytes.Length == SpectrumPoints)
+        byte[]? payload = null;
+        lock (_frame)
         {
-            var payload = new byte[1 + 2 + SpectrumPoints + 2 + (int)_frame.Length];
-            payload[0] = 2;
-            BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(1), SpectrumPoints);
-            _spectrumBytes.CopyTo(payload, 3);
-            BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(3 + SpectrumPoints), (ushort)_frameStations);
-            _frame.GetBuffer().AsSpan(0, (int)_frame.Length).CopyTo(payload.AsSpan(5 + SpectrumPoints));
-            _sequence++;
-            handler(payload);
+            if (handler != null && _spectrumBytes.Length == SpectrumPoints)
+            {
+                payload = new byte[1 + 2 + SpectrumPoints + 2 + (int)_frame.Length];
+                payload[0] = 2;
+                BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(1), SpectrumPoints);
+                _spectrumBytes.CopyTo(payload, 3);
+                BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(3 + SpectrumPoints), (ushort)_frameStations);
+                _frame.GetBuffer().AsSpan(0, (int)_frame.Length).CopyTo(payload.AsSpan(5 + SpectrumPoints));
+                _sequence++;
+            }
+            ResetFrame();
         }
-        ResetFrame();
+        if (payload != null)
+            handler!(payload);
+    }
+
+    /// <summary>
+    /// The band's spectrum while it is split over radios: each point taken from the one segment whose channels it lies
+    /// among (or nearest), read from that segment's own engine. Nothing is averaged or matched across radios; the page
+    /// labels which radio each stretch is from. Points no segment reaches stay at the floor.
+    /// </summary>
+    private void PackCompositeSpectrum()
+    {
+        var segments = _segments;
+        var band = Band.Options;
+        if (segments.Count == 0)
+            return;
+        if (_spectrumBytes.Length != SpectrumPoints)
+            _spectrumBytes = new byte[SpectrumPoints];
+        double low = band.CenterFrequencyMHz - band.SampleRateMHz / 2;
+        double step = band.SampleRateMHz / SpectrumPoints;
+        for (int p = 0; p < SpectrumPoints; p++)
+        {
+            double from = low + p * step, to = from + step, mid = from + step / 2;
+            Segment? owner = null;
+            double nearest = double.MaxValue;
+            foreach (var s in segments)
+            {
+                double distance = s.Plan.Covers.Contains(mid) ? 0 : Math.Min(Math.Abs(mid - s.Plan.Covers.LowMHz), Math.Abs(mid - s.Plan.Covers.HighMHz));
+                // Beyond a segment's own channels it is used only up to half a channel spacing: its filter edge is no signal
+                if (distance < nearest && distance <= band.ChannelSpacingKHz / 2000.0)
+                {
+                    nearest = distance;
+                    owner = s;
+                }
+            }
+            float peak = float.NegativeInfinity;
+            if (owner != null)
+            {
+                var o = owner.Engine.Options;
+                var db = owner.Engine.SpectrumDb;
+                double segLow = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
+                int k0 = (int)Math.Floor((from - segLow) / o.SampleRateMHz * db.Length);
+                int k1 = (int)Math.Ceiling((to - segLow) / o.SampleRateMHz * db.Length);
+                for (int k = Math.Max(0, k0); k < Math.Min(db.Length, Math.Max(k1, k0 + 1)); k++)
+                    peak = MathF.Max(peak, db[k]);
+            }
+            _spectrumBytes[p] = float.IsNegativeInfinity(peak) ? (byte)0 : (byte)Math.Clamp((peak + SpectrumByteOffsetDb) * SpectrumByteScale, 0f, 255f);
+        }
     }
 
     // ---- Recording to the Audio Library ----
@@ -1117,7 +1369,7 @@ public sealed class ListeningPostService : IDisposable
             _recordAll = value;
             if (value)
             {
-                foreach (var station in Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>())
+                foreach (var station in Stations)
                     StartRecording(KHz(station));
             }
             else
@@ -1131,7 +1383,7 @@ public sealed class ListeningPostService : IDisposable
     /// <summary>Starts recording a station to a new MP3 in the Audio Library. False when it is unknown or already recording.</summary>
     public bool StartRecording(int frequencyKHz)
     {
-        var station = Engine?.Stations.FirstOrDefault(s => KHz(s) == frequencyKHz);
+        var station = Stations.FirstOrDefault(s => KHz(s) == frequencyKHz);
         if (station == null || !IsRunning || _recordings.ContainsKey(frequencyKHz))
             return false;
         try
@@ -1418,6 +1670,8 @@ public sealed class ListeningPostService : IDisposable
     {
         _cts?.Cancel();
         _lease?.Dispose();
+        foreach (var segment in _segments)
+            segment.Lease?.Dispose();
         _packedLease?.Dispose();
         // Complete the recordings in progress before the process goes
         StopAllRecordings();

@@ -254,6 +254,28 @@
         </section>
     }
 
+    @if (Post.Coverage is { Count: > 0 } coverage)
+    {
+        <!-- The band split over radios: which radio has which stretch, and what no radio covers -->
+        var o = Post.Band.Options;
+        double low = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
+        string Pct(double mhz) => (Math.Clamp((mhz - low) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        string Width(double from, double to) => (Math.Clamp((to - from) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        <div class="lp-coverage" title="Too wide for any single radio here: each radio listens to its own stretch, with a spectrum and stations of its own">
+            @foreach (var part in coverage)
+            {
+                <div class="lp-coverage-part @(part.Paused ? "lp-coverage-paused" : null)"
+                     style="left: @Pct(part.Covers.LowMHz)%; width: @Width(part.Covers.LowMHz, part.Covers.HighMHz)%;"
+                     title="@($"{part.RadioName}: {part.Covers}{(part.Paused ? ", paused" : "")}")">@part.RadioName</div>
+            }
+            @foreach (var gap in Post.CoverageGaps)
+            {
+                <div class="lp-coverage-gap" style="left: @Pct(gap.LowMHz)%; width: @Width(gap.LowMHz, gap.HighMHz)%;"
+                     title="@($"No radio for {gap}: add a radio, or a wider one, in the Radio Manager")">not covered</div>
+            }
+        </div>
+    }
+
     <!-- The whole band: spectrum over waterfall -->
     <section class="lp-band">
         <canvas class="lp-spectrum"></canvas>
@@ -1092,7 +1114,7 @@
     private int Light(int khz) => 52 + (Slot(khz) * 5 % 4) * 8;
 
     private IReadOnlyList<ListeningPostEngine.Station> Stations =>
-        Post.Engine?.Stations ?? Array.Empty<ListeningPostEngine.Station>();
+        Post.Stations;
 
     private static int KHz(ListeningPostEngine.Station station) => (int)Math.Round(station.FrequencyMHz * 1000);
 

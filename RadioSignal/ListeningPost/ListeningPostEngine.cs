@@ -106,6 +106,36 @@ namespace RadioSignal.ListeningPost
 
         /// <summary>Air time between looks for stations.</summary>
         public double DetectIntervalSeconds { get; init; } = 0.25;
+
+        /// <summary>
+        /// A copy with the tuning (and optionally the channels) changed and everything else as here: one radio's share of
+        /// a band split over several (<see cref="CoveragePlanner"/>).
+        /// </summary>
+        public ListeningPostOptions With(double centerFrequencyMHz, double sampleRateMHz, int fftSize, double filterBandwidthMHz,
+            IReadOnlyList<double>? channelsMHz = null) => new()
+        {
+            CenterFrequencyMHz = centerFrequencyMHz,
+            SampleRateMHz = sampleRateMHz,
+            FftSize = fftSize,
+            FirstChannelMHz = FirstChannelMHz,
+            ChannelSpacingKHz = ChannelSpacingKHz,
+            LastChannelMHz = LastChannelMHz,
+            ChannelsMHz = channelsMHz ?? ChannelsMHz,
+            Modulation = Modulation,
+            DeviationKHz = DeviationKHz,
+            AudioBandwidthKHz = AudioBandwidthKHz,
+            LsbBelowMHz = LsbBelowMHz,
+            PeakChannelsOnly = PeakChannelsOnly,
+            OccupiedWidthKHz = OccupiedWidthKHz,
+            MaxAsymmetryDb = MaxAsymmetryDb,
+            FilterBandwidthMHz = filterBandwidthMHz,
+            ChannelBandwidthKHz = ChannelBandwidthKHz,
+            DeemphasisMicroseconds = DeemphasisMicroseconds,
+            AudioSampleRateHz = AudioSampleRateHz,
+            StereoMinimumSnrDb = StereoMinimumSnrDb,
+            StereoFullSnrDb = StereoFullSnrDb,
+            DetectIntervalSeconds = DetectIntervalSeconds,
+        };
     }
 
     /// <summary>

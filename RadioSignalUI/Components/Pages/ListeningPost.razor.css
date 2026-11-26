@@ -1712,3 +1712,45 @@ button.lp-stereo.mono:hover {
 .lp-freq [data-freq-mhz] {
     text-decoration: none;
 }
+
+/* The band split over radios: a ruler above the spectrum, one box per radio's stretch */
+.lp-coverage {
+    position: relative;
+    height: 18px;
+    flex: 0 0 auto;
+    margin-bottom: 2px;
+    font-size: 0.68rem;
+}
+
+.lp-coverage-part,
+.lp-coverage-gap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-radius: 3px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    padding: 0 0.3rem;
+    line-height: 18px;
+    box-sizing: border-box;
+}
+
+.lp-coverage-part {
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid #0369a1;
+    color: #7dd3fc;
+}
+
+.lp-coverage-paused {
+    border-style: dashed;
+    border-color: #a16207;
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.1);
+}
+
+.lp-coverage-gap {
+    background: repeating-linear-gradient(135deg, rgba(100, 116, 139, 0.15) 0 6px, transparent 6px 12px);
+    border: 1px dashed #334155;
+    color: #64748b;
+}
