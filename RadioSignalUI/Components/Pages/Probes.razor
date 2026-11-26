@@ -23,8 +23,13 @@
             <span class="pr-brand-icon"><i class="bi bi-phone"></i></span>
             <h4>Probes</h4>
         </div>
-        <div class="pr-topbar-stats" title="This desktop's id, which phones check when they pair">
-            @Registry.ServerName · @Registry.Devices.Count paired
+        <div class="d-flex align-items-center gap-2">
+            <div class="pr-topbar-stats" title="This desktop's id, which phones check when they pair">
+                @Registry.ServerName · @Registry.Devices.Count paired
+            </div>
+            <a href="radios" class="btn btn-sm btn-outline-info py-0" title="Every radio and probe: who uses each, antennas, pins, corrections">
+                <i class="bi bi-broadcast-pin"></i> Radio Manager
+            </a>
         </div>
     </header>
 

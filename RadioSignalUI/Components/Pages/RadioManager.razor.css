@@ -1,0 +1,287 @@
+/* Radio Manager: same look as the Probes page */
+.rm-workbench {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-height: calc(100dvh - 1rem);
+    box-sizing: border-box;
+    padding-bottom: 0.5rem;
+    color: #e2e8f0;
+    font-size: 0.82rem;
+}
+
+.rm-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.6rem 1rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.rm-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+}
+
+.rm-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.08rem;
+    letter-spacing: 0.02em;
+}
+
+.rm-brand-icon {
+    color: #38bdf8;
+    font-size: 1.1rem;
+    display: inline-flex;
+}
+
+.rm-topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.rm-topbar-stats {
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.rm-card {
+    background: #111827;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    min-width: 0;
+    overflow-x: auto;
+}
+
+.rm-card h5 {
+    margin: 0 0 0.6rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.rm-card h5 i {
+    color: #38bdf8;
+}
+
+.rm-help {
+    color: #94a3b8;
+    margin: 0 0 0.6rem;
+    line-height: 1.45;
+    max-width: 75ch;
+}
+
+.rm-message {
+    padding: 0.4rem 0.85rem;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0b1220;
+}
+
+.rm-error {
+    color: #f87171;
+}
+
+.rm-success {
+    color: #4ade80;
+}
+
+.rm-note {
+    color: #94a3b8;
+    font-size: 0.76rem;
+    flex-basis: 100%;
+}
+
+.rm-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.rm-table th {
+    text-align: left;
+    color: #94a3b8;
+    font-weight: 500;
+    border-bottom: 1px solid #334155;
+    padding: 0.3rem 0.45rem;
+    white-space: nowrap;
+}
+
+.rm-table td {
+    border-bottom: 1px solid #1f2937;
+    padding: 0.45rem;
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
+}
+
+.rm-kind {
+    color: #38bdf8;
+    margin-right: 0.35rem;
+}
+
+.rm-name {
+    font-weight: 600;
+    color: #f8fafc;
+}
+
+.rm-mono {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.rm-dim {
+    color: #64748b;
+    font-size: 0.72rem;
+}
+
+.rm-dim-cell {
+    color: #cbd5e1;
+    font-size: 0.76rem;
+}
+
+.rm-nowrap {
+    white-space: nowrap;
+}
+
+.rm-actions {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.rm-actions .btn + .btn {
+    margin-left: 0.35rem;
+}
+
+.rm-status {
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.rm-status::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #64748b;
+    margin-right: 0.4rem;
+    vertical-align: middle;
+}
+
+.rm-online {
+    color: #4ade80;
+}
+
+.rm-online::before {
+    background: #4ade80;
+}
+
+.rm-waiting {
+    color: #fbbf24;
+}
+
+.rm-waiting::before {
+    background: #fbbf24;
+}
+
+.rm-off {
+    color: #f87171;
+}
+
+.rm-off::before {
+    background: #f87171;
+}
+
+/* Antenna pins */
+.rm-pin {
+    display: inline-block;
+    border-radius: 999px;
+    padding: 0 0.45rem;
+    margin-right: 0.3rem;
+    font-size: 0.7rem;
+    border: 1px solid #334155;
+    color: #94a3b8;
+}
+
+.rm-pin-soft {
+    color: #7dd3fc;
+    border-color: #0369a1;
+}
+
+.rm-pin-hard {
+    color: #fbbf24;
+    border-color: #a16207;
+}
+
+/* The settings of one radio, opened under its row */
+.rm-edit-row td {
+    background: #0b1220;
+}
+
+.rm-edit {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem 0.9rem;
+    align-items: flex-end;
+    margin: 0;
+}
+
+.rm-edit label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    color: #94a3b8;
+    font-size: 0.74rem;
+}
+
+.rm-edit label.rm-check {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.35rem;
+    color: #cbd5e1;
+    padding-bottom: 0.25rem;
+}
+
+.rm-edit label.rm-wide {
+    flex: 1 1 260px;
+}
+
+.rm-input,
+.rm-select {
+    background: #111827;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    padding: 0.2rem 0.45rem;
+    font-size: 0.8rem;
+    min-width: 0;
+}
+
+.rm-input:focus,
+.rm-select:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
+
+.rm-input-sm {
+    width: 6rem;
+}
+
+.rm-edit-actions {
+    display: flex;
+    gap: 0.35rem;
+    padding-bottom: 0.1rem;
+}

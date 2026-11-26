@@ -65,6 +65,26 @@ namespace RadioSignal.Radios
             }
         }
 
+        /// <summary>
+        /// Closes <paramref name="host"/>'s own pipeline when no session runs on it, so the radio is free for the main
+        /// pipeline. True when the radio is now free of any own pipeline.
+        /// </summary>
+        public bool Release(RadioHost host)
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            RadioPipeline? pipeline;
+            lock (_gate)
+            {
+                if (!_byRadio.TryGetValue(host.Id, out pipeline))
+                    return true;
+                if (Scheduler.LeaseOn(host.Id) != null)
+                    return false;
+                _byRadio.Remove(host.Id);
+            }
+            pipeline.Dispose();
+            return true;
+        }
+
         /// <summary>The radios' own pipelines made so far (not the main one).</summary>
         public IReadOnlyList<RadioPipeline> Others
         {

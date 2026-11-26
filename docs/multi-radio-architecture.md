@@ -184,6 +184,22 @@ Still to do in phase 2:
 - Show the scheduler state (leases, the queue) in the UI.
 - Frequency correction is still one global value learned from FM. Per-radio correction comes with phase 5.
 
+## Phase 5 so far (Radio Manager)
+
+- `/radios` (a Home card, and linked from Probes) lists every radio in the registry. For each it shows the status
+  (in use by which tool, giving it back, idle, set aside, disabled), the main radio, what the radio can do, its
+  antenna and pins, and its frequency correction.
+  - Actions: *Make main* (moves the Oscilloscope and transmissions to that radio), *Set aside* / *Use*, and *Scan for
+    radios*.
+  - Each radio's settings: name, enabled, one antenna (ranges typed as `902-928, 433.05-434.79`, pin mode, TX allowed),
+    and a manual ppm correction.
+- A scheduler card lists the current leases (tool, priority, radio, since) and the waiting queue, live.
+- `RadioPipeline.DetachRadio` sets the main radio aside without closing it. Connecting skips set-aside and disabled
+  radios. `RadioScheduler.AskToGiveBack` asks a preemptible holder to give a radio back.
+
+Still to do in phase 5: apply each radio's correction in every tool, USB topology, the bandwidth test, the
+scheduler timeline, and calibration.
+
 ## Phases (each can be merged and works on its own)
 
 1. **Registry, hosts, capabilities, profiles.** `RadioPipeline` attaches to a host from the registry, and probes

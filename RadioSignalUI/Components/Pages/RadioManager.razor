@@ -1,0 +1,481 @@
+@page "/radios"
+@using RadioSignal
+@using RadioSignal.Radios
+@inject RadioPipelines Pipelines
+@implements IDisposable
+
+<PageTitle>Radio Manager — RadioSignal</PageTitle>
+<PageFavicon Href="favicons/broadcast-pin.svg" />
+
+<div class="rm-workbench">
+    <header class="rm-topbar">
+        <div class="rm-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i>
+                <span>Tools</span>
+            </a>
+            <span class="rm-brand-icon"><i class="bi bi-broadcast-pin"></i></span>
+            <h4>Radio Manager</h4>
+        </div>
+        <div class="rm-topbar-right">
+            <span class="rm-topbar-stats">@Hosts.Count radio@(Hosts.Count == 1 ? "" : "s") · @Scheduler.Leases.Count in use · @Scheduler.Waiting.Count waiting</span>
+            <a href="probes" class="btn btn-sm btn-outline-info py-0" title="Pair phones as remote probes, and see how each one connects">
+                <i class="bi bi-phone"></i> Probes
+            </a>
+            <button type="button" class="btn btn-sm btn-info py-0" disabled="@_scanning" @onclick="ScanAsync"
+                    title="Open every HackRF and RTL-SDR on USB that this desktop doesn't have yet">
+                <i class="bi bi-usb-symbol"></i> @(_scanning ? "Looking…" : "Scan for radios")
+            </button>
+        </div>
+    </header>
+
+    @if (_message != null)
+    {
+        <div class="rm-message @(_messageIsError ? "rm-error" : "rm-success")">@_message</div>
+    }
+
+    <section class="rm-card">
+        <h5><i class="bi bi-hdd-rack"></i> Radios</h5>
+        @if (Hosts.Count == 0)
+        {
+            <p class="rm-help">
+                No radio is open. Plug in a HackRF or an RTL-SDR and choose <strong>Scan for radios</strong>, or connect a
+                phone from <a href="probes">Probes</a>. Until then the tools run on simulated air and recordings.
+            </p>
+        }
+        else
+        {
+            <p class="rm-help">
+                Tools don't pick a radio themselves: the scheduler gives each one the best radio that fits, by what you set
+                here. A radio pinned to a band is used for that band first. A hard pin keeps it to that band. A radio you
+                set aside or disable isn't given to any tool.
+            </p>
+            <table class="rm-table">
+                <thead>
+                    <tr>
+                        <th>Radio</th>
+                        <th>Status</th>
+                        <th>Can do</th>
+                        <th>Antenna</th>
+                        <th>Correction</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var host in Hosts)
+                    {
+                        var (status, css, why) = StatusOf(host);
+                        var profile = host.Profile;
+                        var caps = host.Capabilities;
+                        <tr>
+                            <td>
+                                <i class="bi @KindIcon(host.Kind) rm-kind" title="@KindName(host.Kind)"></i>
+                                <span class="rm-name">@host.DisplayName</span>
+                                <div class="rm-dim rm-mono" title="@host.Device.Description">@host.Id</div>
+                            </td>
+                            <td>
+                                <span class="rm-status @css" title="@why">@status</span>
+                                @if (Pipelines.Primary.RadioIdInUse == host.Id)
+                                {
+                                    <div class="rm-dim" title="The Oscilloscope, sweeps and transmissions use this radio">Main radio</div>
+                                }
+                            </td>
+                            <td class="rm-dim-cell">
+                                <div>RX @caps.Receive</div>
+                                <div>@(caps.Transmit is { } tx ? $"TX {tx}" : "Receive only") · up to @caps.MaxSampleRateMHz.ToString("0.##") MSPS@(caps.CanSweep ? " · sweep" : "")@(caps.CanPackBand ? " · packs bands" : "")</div>
+                            </td>
+                            <td class="rm-dim-cell">
+                                @if (profile.Antennas.Count == 0)
+                                {
+                                    <span class="rm-dim">Not described: any band</span>
+                                }
+                                @foreach (var antenna in profile.Antennas)
+                                {
+                                    <div>
+                                        <span class="rm-pin rm-pin-@antenna.Pin.ToString().ToLowerInvariant()" title="@PinHelp(antenna.Pin)">@PinName(antenna.Pin)</span>
+                                        @antenna.Name: @(antenna.Ranges.Count == 0 ? "no ranges" : FrequencyRange.FormatList(antenna.Ranges) + " MHz")@(antenna.TxAllowed ? "" : " · no TX")
+                                    </div>
+                                }
+                            </td>
+                            <td class="rm-nowrap">
+                                @if (profile.Correction is { } correction)
+                                {
+                                    <span title="@($"{SourceName(correction.Source)}, {correction.MeasuredUtc.ToLocalTime():g}")">@correction.Ppm.ToString("+0.0;-0.0") ppm</span>
+                                }
+                                else
+                                {
+                                    <span class="rm-dim">none</span>
+                                }
+                            </td>
+                            <td class="rm-actions">
+                                @if (host.IsParked)
+                                {
+                                    <button type="button" class="btn btn-sm btn-info py-0" title="Let the scheduler give this radio to tools again" @onclick="() => Use(host)">Use</button>
+                                }
+                                else
+                                {
+                                    @if (Pipelines.Primary.RadioIdInUse != host.Id && profile.Enabled)
+                                    {
+                                        <button type="button" class="btn btn-sm btn-outline-info py-0"
+                                                title="Make this the radio the Oscilloscope, sweeps and transmissions use"
+                                                @onclick="() => MakeMain(host)">Make main</button>
+                                    }
+                                    <button type="button" class="btn btn-sm btn-outline-warning py-0"
+                                            title="Keep every tool off this radio for now (it stays open). A session using it ends when it can."
+                                            @onclick="() => SetAside(host)">Set aside</button>
+                                }
+                                <button type="button" class="btn btn-sm btn-outline-secondary py-0" title="Name, antenna, pins, correction" @onclick="() => Edit(host)">
+                                    <i class="bi bi-pencil"></i>
+                                </button>
+                            </td>
+                        </tr>
+                        @if (_editing == host.Id)
+                        {
+                            <tr class="rm-edit-row">
+                                <td colspan="6">
+                                    <form class="rm-edit" @onsubmit="() => Save(host)">
+                                        <label>
+                                            Name
+                                            <input class="rm-input" @bind="_name" placeholder="@host.Device.Name" />
+                                        </label>
+                                        <label class="rm-check" title="A disabled radio isn't given to any tool, and stays so after a restart (when the radio has a serial)">
+                                            <input type="checkbox" @bind="_enabled" /> Enabled
+                                        </label>
+                                        <label>
+                                            Antenna
+                                            <input class="rm-input" @bind="_antennaName" placeholder="Antenna" />
+                                        </label>
+                                        <label class="rm-wide" title="MHz, comma separated: 88-108, 433.05-434.79">
+                                            Covers (MHz)
+                                            <input class="rm-input" @bind="_ranges" placeholder="any band, e.g. 902-928, 433.05-434.79" />
+                                        </label>
+                                        <label title="@PinHelp(_pin)">
+                                            Pin
+                                            <select class="rm-select" @bind="_pin">
+                                                <option value="@PinMode.None">None</option>
+                                                <option value="@PinMode.Soft">Soft: prefer these bands</option>
+                                                <option value="@PinMode.Hard">Hard: only these bands</option>
+                                            </select>
+                                        </label>
+                                        <label class="rm-check" title="Off for a receive-only antenna, or one that would not survive transmitting">
+                                            <input type="checkbox" @bind="_txAllowed" disabled="@(!caps.CanTransmit)" /> TX allowed
+                                        </label>
+                                        <label title="How many ppm higher to tune than asked. Learned from FM broadcast or calibration, or typed here.">
+                                            Correction (ppm)
+                                            <input class="rm-input rm-input-sm" @bind="_ppm" placeholder="none" />
+                                        </label>
+                                        <div class="rm-edit-actions">
+                                            <button type="submit" class="btn btn-sm btn-info py-0">Save</button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => _editing = null">Cancel</button>
+                                        </div>
+                                        @if (!host.Persistent)
+                                        {
+                                            <div class="rm-note">This radio has no serial, so its settings last until it disconnects.</div>
+                                        }
+                                        @if (_editError != null)
+                                        {
+                                            <div class="rm-error">@_editError</div>
+                                        }
+                                    </form>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        }
+    </section>
+
+    <section class="rm-card">
+        <h5><i class="bi bi-list-task"></i> Scheduler</h5>
+        <p class="rm-help">
+            Who has which radio now, and who waits. The Oscilloscope goes first, then transmissions (never cut, run back to
+            back for up to @Scheduler.TxBatchBudget.TotalSeconds.ToString("0.#") s), then listening, which pauses for them
+            and resumes after.
+        </p>
+        @{
+            var leases = Scheduler.Leases;
+            var waiting = Scheduler.Waiting;
+        }
+        @if (leases.Count == 0 && waiting.Count == 0)
+        {
+            <p class="rm-dim">No tool is using a radio.</p>
+        }
+        else
+        {
+            <table class="rm-table">
+                <thead>
+                    <tr><th>Tool</th><th>Priority</th><th>Radio</th><th>State</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var lease in leases.OrderByDescending(l => l.Request.Priority))
+                    {
+                        <tr>
+                            <td>@lease.Request.Owner</td>
+                            <td>@PriorityName(lease.Request.Priority)</td>
+                            <td>@lease.Host.DisplayName</td>
+                            <td>
+                                @if (lease.PreemptReason is { } reason)
+                                {
+                                    <span class="rm-status rm-waiting" title="@reason">Giving it back</span>
+                                }
+                                else
+                                {
+                                    <span class="rm-status rm-online">Using it since @lease.GrantedUtc.ToLocalTime().ToString("T")</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    @foreach (var request in waiting)
+                    {
+                        <tr>
+                            <td>@request.Owner</td>
+                            <td>@PriorityName(request.Priority)</td>
+                            <td class="rm-dim">@(request.RadioId ?? "any that fits")</td>
+                            <td><span class="rm-status rm-waiting">Waiting</span></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </section>
+</div>
+
+@code {
+    private RadioScheduler Scheduler => Pipelines.Scheduler;
+    private RadioRegistry Registry => Pipelines.Registry;
+    private IReadOnlyList<RadioHost> Hosts => Registry.Hosts;
+
+    private bool _scanning;
+    private string? _message;
+    private bool _messageIsError;
+
+    private string? _editing;
+    private string _name = "";
+    private bool _enabled = true;
+    private string _antennaName = "";
+    private string _ranges = "";
+    private PinMode _pin;
+    private bool _txAllowed = true;
+    private string _ppm = "";
+    private string? _editError;
+
+    protected override void OnInitialized()
+    {
+        Registry.Changed += OnChanged;
+        Scheduler.Changed += OnChanged;
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private (string Text, string Css, string Why) StatusOf(RadioHost host)
+    {
+        if (host.IsParked)
+            return ("Set aside", "rm-waiting", "You set it aside: no tool is given it until you choose Use");
+        if (!host.Profile.Enabled)
+            return ("Disabled", "rm-off", "Disabled in its settings: no tool is given it");
+        if (Scheduler.LeaseOn(host.Id) is { } lease)
+            return lease.PreemptReason != null
+                ? ($"{lease.Request.Owner}, giving it back", "rm-waiting", lease.PreemptReason)
+                : ($"In use by {lease.Request.Owner}", "rm-online", $"Since {lease.GrantedUtc.ToLocalTime():T}");
+        return ("Idle", "", "Free for any tool that fits");
+    }
+
+    private async Task ScanAsync()
+    {
+        _scanning = true;
+        _message = null;
+        await InvokeAsync(StateHasChanged);
+        int found = await Task.Run(() => RadioPipelines.OpenLocalRadios(Registry));
+        if (!Pipelines.Primary.IsHardwareConnected)
+            Pipelines.Primary.TryConnectHardware();
+        _scanning = false;
+        Show(found == 0 ? "No new radio found." : $"Found {found} new radio{(found == 1 ? "" : "s")}.", error: false);
+    }
+
+    private void Use(RadioHost host)
+    {
+        Registry.Unpark(host.Id);
+        if (!Pipelines.Primary.IsHardwareConnected && !host.IsRemote)
+            Pipelines.Primary.TryConnectHardware();
+        Show($"{host.DisplayName} can be given to tools again.", error: false);
+    }
+
+    private void SetAside(RadioHost host)
+    {
+        if (host.Device is RadioSignal.Remote.RemoteProbeRadio { DeviceId: { } deviceId })
+        {
+            // A probe's link closes and the phone redials into the same set-aside state
+            Pipelines.Primary.ParkProbe(deviceId, "set aside by the user");
+        }
+        else
+        {
+            Registry.Park(host.Id);
+            if (Pipelines.Primary.RadioIdInUse == host.Id)
+                Pipelines.Primary.DetachRadio("set aside by the user");
+            Scheduler.AskToGiveBack(host.Id, $"{host.DisplayName} was set aside");
+            Pipelines.Release(host);
+        }
+        Show($"{host.DisplayName} is set aside.", error: false);
+    }
+
+    private void MakeMain(RadioHost host)
+    {
+        var main = Pipelines.Primary;
+        if (!Pipelines.Release(host))
+        {
+            Show($"{host.DisplayName} is busy with {Scheduler.LeaseOn(host.Id)?.Request.Owner ?? "a tool"}. Try again when it's done.", error: true);
+            return;
+        }
+        string? previous = main.RadioIdInUse;
+        if (previous != null)
+            main.DetachRadio($"switching to {host.DisplayName}");
+        bool ok = host.Device is RadioSignal.Remote.RemoteProbeRadio { DeviceId: { } deviceId }
+            ? main.UseProbe(deviceId)
+            : main.ConnectRadio(host.Device);
+        if (ok)
+        {
+            Show($"{host.DisplayName} is now the main radio.", error: false);
+        }
+        else
+        {
+            Show($"Could not make {host.DisplayName} the main radio: {main.HardwareStatusMessage}", error: true);
+            if (previous != null && Registry.Find(previous) is { } back)
+                main.ConnectRadio(back.Device);
+        }
+    }
+
+    private void Edit(RadioHost host)
+    {
+        var profile = host.Profile;
+        var antenna = profile.Antennas.FirstOrDefault();
+        _editing = host.Id;
+        _name = profile.DisplayName ?? "";
+        _enabled = profile.Enabled;
+        _antennaName = antenna?.Name ?? "";
+        _ranges = antenna != null ? FrequencyRange.FormatList(antenna.Ranges) : "";
+        _pin = antenna?.Pin ?? PinMode.None;
+        _txAllowed = antenna?.TxAllowed ?? host.Capabilities.CanTransmit;
+        _ppm = profile.Correction is { } c ? c.Ppm.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "";
+        _editError = null;
+    }
+
+    private void Save(RadioHost host)
+    {
+        _editError = null;
+        if (!FrequencyRange.TryParseList(_ranges, out var ranges, out string rangeError))
+        {
+            _editError = rangeError;
+            return;
+        }
+        if (_pin != PinMode.None && ranges.Count == 0)
+        {
+            _editError = "A pin needs the bands the antenna covers.";
+            return;
+        }
+        var profile = host.Profile;
+        FrequencyCorrection? correction = profile.Correction;
+        if (string.IsNullOrWhiteSpace(_ppm))
+        {
+            correction = null;
+        }
+        else if (!double.TryParse(_ppm, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ppm)
+                 || !double.IsFinite(ppm) || Math.Abs(ppm) > 200)
+        {
+            _editError = "The correction is a number of ppm, within ±200.";
+            return;
+        }
+        else if (correction == null || Math.Abs(correction.Ppm - ppm) > 1e-9)
+        {
+            correction = new FrequencyCorrection(ppm, CorrectionSource.Manual, DateTime.UtcNow);
+        }
+
+        bool describesAntenna = ranges.Count > 0 || _antennaName.Trim().Length > 0 || !_txAllowed;
+        var updated = profile with
+        {
+            DisplayName = string.IsNullOrWhiteSpace(_name) ? null : _name.Trim(),
+            Enabled = _enabled,
+            Correction = correction,
+            Antennas = describesAntenna
+                ? new[] { new AntennaProfile
+                {
+                    Name = string.IsNullOrWhiteSpace(_antennaName) ? "Antenna" : _antennaName.Trim(),
+                    Ranges = ranges,
+                    Pin = _pin,
+                    TxAllowed = _txAllowed,
+                } }
+                : Array.Empty<AntennaProfile>(),
+        };
+        Registry.UpdateProfile(updated);
+        if (!updated.Enabled)
+        {
+            if (Pipelines.Primary.RadioIdInUse == host.Id)
+                Pipelines.Primary.DetachRadio("disabled by the user");
+            Scheduler.AskToGiveBack(host.Id, $"{host.DisplayName} was disabled");
+            Pipelines.Release(host);
+        }
+        else if (!Pipelines.Primary.IsHardwareConnected && !host.IsRemote)
+        {
+            Pipelines.Primary.TryConnectHardware();
+        }
+        _editing = null;
+        Show($"Saved {host.DisplayName}.", error: false);
+    }
+
+    private void Show(string message, bool error)
+    {
+        _message = message;
+        _messageIsError = error;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private static string KindIcon(RadioKind kind) => kind switch
+    {
+        RadioKind.Probe => "bi-phone",
+        RadioKind.Simulated => "bi-cpu",
+        _ => "bi-usb-symbol",
+    };
+
+    private static string KindName(RadioKind kind) => kind switch
+    {
+        RadioKind.HackRf => "HackRF on USB",
+        RadioKind.RtlSdr => "RTL-SDR on USB",
+        RadioKind.Probe => "Remote probe (a phone's radio)",
+        RadioKind.Simulated => "Simulated radio",
+        _ => "Radio",
+    };
+
+    private static string PinName(PinMode pin) => pin switch
+    {
+        PinMode.Hard => "Hard pin",
+        PinMode.Soft => "Soft pin",
+        _ => "Antenna",
+    };
+
+    private static string PinHelp(PinMode pin) => pin switch
+    {
+        PinMode.Hard => "Only jobs inside these bands may use this radio",
+        PinMode.Soft => "Jobs in these bands get this radio first; others may borrow it",
+        _ => "Describes the antenna; any job may use the radio",
+    };
+
+    private static string SourceName(CorrectionSource source) => source switch
+    {
+        CorrectionSource.FmBroadcast => "Learned from FM broadcast",
+        CorrectionSource.Loopback => "Measured by calibration",
+        _ => "Typed in",
+    };
+
+    private static string PriorityName(RadioPriority priority) => priority switch
+    {
+        RadioPriority.Interactive => "Real-time",
+        RadioPriority.Transmit => "Transmit",
+        _ => "Background",
+    };
+
+    public void Dispose()
+    {
+        Registry.Changed -= OnChanged;
+        Scheduler.Changed -= OnChanged;
+    }
+}

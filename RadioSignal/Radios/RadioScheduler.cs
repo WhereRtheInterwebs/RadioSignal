@@ -195,6 +195,21 @@ namespace RadioSignal.Radios
         }
 
         /// <summary>
+        /// Asks whoever holds radio <paramref name="radioId"/> to give it back, if their request allowed that (the user
+        /// set the radio aside or disabled it). A transmission or an Oscilloscope session keeps it until it ends. True
+        /// when a holder was asked.
+        /// </summary>
+        public bool AskToGiveBack(string radioId, string reason)
+        {
+            var lease = LeaseOn(radioId);
+            if (lease is not { Request.Preemptible: true } || !lease.RequestPreempt(reason))
+                return false;
+            Console.WriteLine($"[Scheduler] Asking {lease} to give the radio back: {reason}");
+            RaiseChanged();
+            return true;
+        }
+
+        /// <summary>
         /// The radio <paramref name="request"/> would best go to now, without taking it, so a tool can pick which radio's
         /// pipeline to work on before it asks (<see cref="AcquireAsync"/>) for that radio:
         /// <list type="number">

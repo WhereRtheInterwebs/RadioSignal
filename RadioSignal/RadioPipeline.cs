@@ -387,12 +387,12 @@ namespace RadioSignal
             if (_boundRadioId != null)
             {
                 var own = _registry.Find(_boundRadioId);
-                if (own != null && Attach(own, removeIfRefused: false))
+                if (own != null && Usable(own) && Attach(own, removeIfRefused: false))
                     return true;
                 HardwareStatusMessage = own == null ? $"{_boundRadioId} is no longer connected" : $"{own.DisplayName} is in use elsewhere";
                 return false;
             }
-            foreach (var idle in _registry.Hosts.Where(h => h.Kind != RadioKind.Probe && h.IsIdle))
+            foreach (var idle in _registry.Hosts.Where(h => h.Kind != RadioKind.Probe && h.IsIdle && Usable(h)))
             {
                 if (Attach(idle, removeIfRefused: false))
                     return true;
@@ -644,6 +644,31 @@ namespace RadioSignal
             HardwareConnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
             return true;
+        }
+
+        /// <summary>A radio the user hasn't set aside or disabled.</summary>
+        private static bool Usable(RadioHost host) => !host.IsParked && host.Profile.Enabled;
+
+        /// <summary>
+        /// Stops using the radio without closing it: it stays open in the registry, idle, for the scheduler to hand to
+        /// another tool (or to no one, when the user set it aside). The pipeline falls back to simulation and replay.
+        /// </summary>
+        public void DetachRadio(string reason)
+        {
+            var dev = Interlocked.Exchange(ref device, null);
+            if (dev == null)
+                return;
+            SignalRadioChanged();
+            if (dev == _probeRecordingRadio)
+                EndProbeRecording("the probe was set aside. What it recorded stays on the phone and uploads later");
+            try { dev.AMPEnable = false; } catch { }
+            _AMPEnable = false;
+            var host = _registry.FindByDevice(dev);
+            host?.Release();
+            HardwareStatusMessage = $"{host?.DisplayName ?? dev.Name} set aside ({reason}) — Simulation / Replay Mode active";
+            Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
+            HardwareDisconnected?.Invoke(HardwareStatusMessage);
+            TxOutputChanged?.Invoke();
         }
 
         /// <summary>

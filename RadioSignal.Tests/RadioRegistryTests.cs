@@ -266,6 +266,30 @@ public class RadioRegistryTests
         Assert.Equal(RadioFit.Allowed, Pinned(PinMode.Soft, txAllowed: false).Fit(new FrequencyRange(88, 108)));
     }
 
+    [Theory]
+    [InlineData("902-928", "902–928")]
+    [InlineData("88 – 108 MHz, 433.05-434.79", "88–108, 433.05–434.79")]
+    [InlineData("162.4 to 162.55; 460-470", "162.4–162.55, 460–470")]
+    [InlineData("928-902", "902–928")]
+    [InlineData("  ", "")]
+    public void FrequencyRanges_ParseAsTyped_AndFormatBack(string typed, string formatted)
+    {
+        Assert.True(FrequencyRange.TryParseList(typed, out var ranges, out string error), error);
+        Assert.Equal(formatted, FrequencyRange.FormatList(ranges));
+    }
+
+    [Theory]
+    [InlineData("902")]
+    [InlineData("902-928, abc")]
+    [InlineData("0-10")]
+    [InlineData("100-100")]
+    public void FrequencyRanges_ThatArentRanges_AreRefusedWithAReason(string typed)
+    {
+        Assert.False(FrequencyRange.TryParseList(typed, out var ranges, out string error));
+        Assert.Empty(ranges);
+        Assert.Contains("isn't a range", error);
+    }
+
     // ---- The pipeline takes its radio from the registry ----
 
     [Fact]
@@ -327,6 +351,27 @@ public class RadioRegistryTests
 
         Assert.False(spare.Disposed);
         Assert.True(registry.Find("hackrf:2")!.IsIdle);
+    }
+
+    [Fact]
+    public void Pipeline_SettingTheRadioAside_KeepsItOpen_AndReconnectSkipsIt()
+    {
+        var radio = new StubRadio(serial: "1");
+        using var registry = new RadioRegistry();
+        using var pipeline = new RadioPipeline(433.92, registry);
+        pipeline.ConnectRadio(radio);
+
+        registry.Park("hackrf:1");
+        pipeline.DetachRadio("test");
+
+        Assert.False(pipeline.IsHardwareConnected);
+        Assert.False(radio.Disposed);
+        Assert.True(registry.Find("hackrf:1")!.IsIdle);
+        Assert.False(pipeline.TryConnectHardware());
+
+        registry.Unpark("hackrf:1");
+        Assert.True(pipeline.TryConnectHardware());
+        Assert.Equal("hackrf:1", pipeline.RadioIdInUse);
     }
 
     [Fact]
