@@ -161,7 +161,83 @@ namespace RadioSignal
         }
         #endregion
 
-        private readonly SemaphoreSlim TxRxLock = new(1);
+        /// <summary>Who gets the radio when (see <see cref="RadioScheduler"/>): every RX, sweep and TX session asks it.</summary>
+        public RadioScheduler Scheduler => _scheduler;
+
+        private readonly RadioScheduler _scheduler;
+
+        /// <summary>True when this pipeline made its scheduler itself, and so disposes it.</summary>
+        private readonly bool _ownsScheduler;
+
+        // One session at a time while no radio is connected (simulation and replay), as before there was a scheduler
+        private readonly SemaphoreSlim _noRadioLock = new(1);
+
+        // Cancelled (and replaced) whenever the radio in use changes, so a wait for the old radio asks again
+        private CancellationTokenSource _radioChanged = new();
+
+        private void SignalRadioChanged() => Interlocked.Exchange(ref _radioChanged, new CancellationTokenSource()).Cancel();
+
+        /// <summary>
+        /// The pipeline's radio, held for one session: a <see cref="RadioLease"/> from the scheduler, or the no-radio
+        /// lock while simulating. Dispose to give it back.
+        /// </summary>
+        internal sealed class RadioHold : IDisposable
+        {
+            private readonly RadioLease? _lease;
+            private SemaphoreSlim? _fallback;
+
+            internal RadioHold(RadioLease lease) => _lease = lease;
+
+            internal RadioHold(SemaphoreSlim fallback) => _fallback = fallback;
+
+            /// <summary>Cancelled when something more urgent wants the radio and this session allowed that.</summary>
+            public CancellationToken PreemptRequested => _lease?.PreemptRequested ?? CancellationToken.None;
+
+            public bool IsPreempted => _lease?.PreemptRequested.IsCancellationRequested == true;
+
+            /// <summary>Why the radio is wanted back, or null.</summary>
+            public string? PreemptReason => _lease?.PreemptReason;
+
+            public void Dispose()
+            {
+                _lease?.Dispose();
+                Interlocked.Exchange(ref _fallback, null)?.Release();
+            }
+        }
+
+        /// <summary>
+        /// Waits until the scheduler hands this pipeline's radio to <paramref name="request"/>. While no radio is
+        /// connected it takes the no-radio lock instead, so simulated sessions still run one at a time. When the radio
+        /// in use changes during the wait, it asks again for the new one.
+        /// </summary>
+        private async Task<RadioHold> HoldRadioAsync(RadioRequest request, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                var changed = Volatile.Read(ref _radioChanged).Token;
+                var dev = device;
+                if (dev == null)
+                {
+                    await _noRadioLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    return new RadioHold(_noRadioLock);
+                }
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, changed);
+                try
+                {
+                    var lease = await _scheduler.AcquireAsync(request with { Match = h => ReferenceEquals(h.Device, dev) }, wait.Token)
+                        .ConfigureAwait(false);
+                    if (ReferenceEquals(device, dev))
+                        return new RadioHold(lease);
+                    lease.Dispose();
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // The radio changed while waiting: ask for the one in use now
+                }
+            }
+        }
+
+        private static RadioRequest InteractiveRequest(string owner) => new() { Owner = owner, Priority = RadioPriority.Interactive };
 
         /// <summary>The connected radio, or a clear error if another thread disconnected it since the caller checked.</summary>
         private IRadioDevice RequireDevice() =>
@@ -227,7 +303,16 @@ namespace RadioSignal
         /// HackRF on USB that the registry doesn't already hold, which it adds.
         /// </summary>
         public RadioPipeline(double StartingFreqMHz, RadioRegistry registry)
-            : this(StartingFreqMHz, registry, null)
+            : this(StartingFreqMHz, registry, null, null)
+        {
+        }
+
+        /// <summary>
+        /// A pipeline that takes its radio from <paramref name="registry"/> and asks <paramref name="scheduler"/> (over
+        /// the same registry) before every session on it, so other tools' uses of the radio are coordinated with it.
+        /// </summary>
+        public RadioPipeline(double StartingFreqMHz, RadioRegistry registry, RadioScheduler scheduler)
+            : this(StartingFreqMHz, registry, null, scheduler ?? throw new ArgumentNullException(nameof(scheduler)))
         {
         }
 
@@ -236,14 +321,18 @@ namespace RadioSignal
         /// radio, or null when none is available) instead of looking for a local HackRF.
         /// </summary>
         public RadioPipeline(double StartingFreqMHz, Func<IRadioDevice?> radioOpener)
-            : this(StartingFreqMHz, new RadioRegistry(), radioOpener ?? throw new ArgumentNullException(nameof(radioOpener)))
+            : this(StartingFreqMHz, new RadioRegistry(), radioOpener ?? throw new ArgumentNullException(nameof(radioOpener)), null)
         {
             _ownsRegistry = true;
         }
 
-        private RadioPipeline(double StartingFreqMHz, RadioRegistry registry, Func<IRadioDevice?>? radioOpener)
+        private RadioPipeline(double StartingFreqMHz, RadioRegistry registry, Func<IRadioDevice?>? radioOpener, RadioScheduler? scheduler)
         {
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+            if (scheduler != null && !ReferenceEquals(scheduler.Registry, registry))
+                throw new ArgumentException("The scheduler must hand out radios from the pipeline's registry.", nameof(scheduler));
+            _ownsScheduler = scheduler == null;
+            _scheduler = scheduler ?? new RadioScheduler(registry);
             _radioOpener = radioOpener ?? (() => HackRfDevice.OpenFirst(
                 serial => registry.Contains(RadioRegistry.IdFor(RadioKind.HackRf, serial))));
             _centerFrequencyMHz = StartingFreqMHz;
@@ -492,6 +581,7 @@ namespace RadioSignal
             // A failed setting above disconnects the radio itself (the setters catch and call DisconnectHardware)
             if (device != radio)
                 return false;
+            SignalRadioChanged();
             HardwareStatusMessage = $"{host.DisplayName} Connected";
             HardwareConnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
@@ -502,15 +592,13 @@ namespace RadioSignal
         /// Safely disconnects and disposes the radio in use (removing it from the registry), engaging simulation mode
         /// in the GUI. Invoked when a hardware glitch/stall is detected or when disconnected manually.
         /// </summary>
-        /// <summary>
-        /// Safely disconnects and disposes the HackRF transceiver, engaging simulation mode in the GUI.
-        /// Invoked when a hardware glitch/stall is detected or when disconnected manually.
-        /// </summary>
         public void DisconnectHardware(string reason = "Hardware glitch detected")
         {
             // Several threads can get here at once (a stalled reader, a failed setting, the UI). Take the device
             // atomically so exactly one of them disposes it and the others see null from then on.
             var dev = Interlocked.Exchange(ref device, null);
+            if (dev != null)
+                SignalRadioChanged();
             if (dev != null && dev == _probeRecordingRadio)
                 EndProbeRecording("the link to the probe closed. What it recorded stays on the phone and uploads later");
             string name = dev?.Name ?? "HackRF";
@@ -755,7 +843,7 @@ namespace RadioSignal
         private const int LiveStallTimeoutMs = 2500;
 
         // The live reader has its own processor so offline work on FrameProcessor (DVR scrubbing, reprocessing,
-        // burst stitching) never shares DSP state with it. One live stream at a time (TxRxLock).
+        // burst stitching) never shares DSP state with it. One live stream at a time (the scheduler).
         private readonly DsoFrameProcessor _liveFrameProcessor = new();
         private ChannelReader<DsoFrameResult>? _liveFrames;
         private ILiveRxSource? _liveSource;
@@ -805,7 +893,7 @@ namespace RadioSignal
             int samplesPerFrame = 1_000_000,
             bool enableAmp = false)
         {
-            bool lockTaken = false;
+            RadioHold? hold = null;
             bool simulated = false;
             bool readerStalled = false;
             Task? producer = null;
@@ -813,8 +901,7 @@ namespace RadioSignal
             using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
-                await TxRxLock.WaitAsync(cancellationToken);
-                lockTaken = true;
+                hold = await HoldRadioAsync(InteractiveRequest("Oscilloscope"), cancellationToken);
 
                 int byteLen = samplesPerFrame * 2;
                 if (RxSourceFactory == null && device is IChannelizingRadio)
@@ -934,7 +1021,7 @@ namespace RadioSignal
                     try { hw.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
-                if (lockTaken) TxRxLock.Release();
+                hold?.Dispose();
             }
         }
 
@@ -952,17 +1039,31 @@ namespace RadioSignal
         }
 
         /// <summary>
+        /// What the Listening Post asks the scheduler for: background listening across the band, which pauses for
+        /// anything more urgent.
+        /// </summary>
+        private static RadioRequest ListeningRequest(double centerFrequencyMHz, double bandwidthMHz) => new()
+        {
+            Owner = "Listening Post",
+            Priority = RadioPriority.Background,
+            Preemptible = true,
+            Span = FrequencyRange.Around(centerFrequencyMHz, bandwidthMHz),
+        };
+
+        /// <summary>
         /// Takes the radio for a consumer that reads the raw wideband stream itself (Listening Post): tunes it to
         /// <paramref name="centerFrequencyMHz"/> at <paramref name="sampleRateMHz"/> with the current gains and starts
-        /// receiving. Waits for whatever holds the radio now (a live stream, a sweep, a transmission) to finish.
-        /// Returns null when there is no radio that can deliver a raw stream (none connected, or a remote probe, which
-        /// sends one filtered channel). Dispose the lease to stop: the amplifier goes off, the radio returns to this
-        /// pipeline's own tuning and the next consumer gets it.
+        /// receiving. Waits for the scheduler to hand the radio over: this is background listening, so anything more
+        /// urgent goes first, and the lease's <see cref="RawRxLease.PreemptRequested"/> fires when something more urgent
+        /// wants the radio back. Returns null when there is no radio that can deliver a raw stream (none connected, or
+        /// a remote probe, which sends one filtered channel). Throws <see cref="RadioRequestRejectedException"/> when
+        /// the user's configuration of the radio rules the band out. Dispose the lease to stop: the amplifier goes
+        /// off, the radio returns to this pipeline's own tuning and the next consumer gets it.
         /// </summary>
         public async Task<RawRxLease?> OpenRawRxAsync(double centerFrequencyMHz, double sampleRateMHz, double filterBandwidthMHz,
             bool enableAmp = false, CancellationToken cancellationToken = default)
         {
-            await TxRxLock.WaitAsync(cancellationToken);
+            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz), cancellationToken);
             RawRxLease? lease = null;
             try
             {
@@ -980,7 +1081,7 @@ namespace RadioSignal
                     // StartRx sets the amplifier to exactly enableAmp as the stream starts
                     var stream = hw.StartRx(enableAmp);
                     _AMPEnable = enableAmp;
-                    lease = new RawRxLease(this, stream);
+                    lease = new RawRxLease(this, stream, hold);
                 }
                 catch (Exception ex)
                 {
@@ -992,7 +1093,7 @@ namespace RadioSignal
             finally
             {
                 if (lease == null)
-                    EndRawRx();
+                    EndRawRx(hold);
             }
         }
 
@@ -1002,12 +1103,13 @@ namespace RadioSignal
         /// <summary>
         /// Takes the radio for a consumer of a packed band (Listening Post on a remote probe): tunes it as
         /// <see cref="OpenRawRxAsync"/> does and starts receiving packed, split by an FFT of <paramref name="fftSize"/>
-        /// bins. Returns null when the radio cannot pack (<see cref="CanPackBand"/>). Dispose the lease to stop.
+        /// bins. Background listening that can be preempted, as with <see cref="OpenRawRxAsync"/>. Returns null when the
+        /// radio cannot pack (<see cref="CanPackBand"/>). Dispose the lease to stop.
         /// </summary>
         public async Task<PackedRxLease?> OpenPackedRxAsync(double centerFrequencyMHz, double sampleRateMHz, double filterBandwidthMHz,
             int fftSize, bool enableAmp = false, CancellationToken cancellationToken = default)
         {
-            await TxRxLock.WaitAsync(cancellationToken);
+            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz), cancellationToken);
             PackedRxLease? lease = null;
             try
             {
@@ -1024,7 +1126,7 @@ namespace RadioSignal
                     hw.VGAGainDb = _VGAGainDb;
                     var stream = packing.StartPackedRx(fftSize, enableAmp);
                     _AMPEnable = enableAmp;
-                    lease = new PackedRxLease(this, stream);
+                    lease = new PackedRxLease(this, stream, hold);
                 }
                 catch (Exception ex)
                 {
@@ -1036,35 +1138,59 @@ namespace RadioSignal
             finally
             {
                 if (lease == null)
-                    EndRawRx();
+                    EndRawRx(hold);
             }
         }
 
-        /// <summary>The radio, held for one packed-band consumer (see <see cref="OpenPackedRxAsync"/>).</summary>
-        public sealed class PackedRxLease : IDisposable
+        /// <summary>
+        /// The radio, held by one consumer of a raw or packed stream (<see cref="OpenRawRxAsync"/>,
+        /// <see cref="OpenPackedRxAsync"/>). When something more urgent needs the radio, <see cref="PreemptRequested"/>
+        /// fires: stop reading and dispose the lease, then ask for the radio again to resume.
+        /// </summary>
+        public abstract class RxLease : IDisposable
         {
             private readonly RadioPipeline _owner;
+            private readonly RadioHold _hold;
             private int _disposed;
 
-            internal PackedRxLease(RadioPipeline owner, IPackedRxStream stream)
+            private protected RxLease(RadioPipeline owner, RadioHold hold)
             {
                 _owner = owner;
-                Stream = stream;
+                _hold = hold;
             }
 
-            public IPackedRxStream Stream { get; }
+            /// <summary>Cancelled when something more urgent wants the radio back.</summary>
+            public CancellationToken PreemptRequested => _hold.PreemptRequested;
+
+            public bool IsPreempted => _hold.IsPreempted;
+
+            /// <summary>Why the radio is wanted back ("Transmit needs HackRF One"), or null while it isn't.</summary>
+            public string? PreemptReason => _hold.PreemptReason;
+
+            private protected abstract void DisposeStream();
 
             public void Dispose()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) != 0)
                     return;
-                try { Stream.Dispose(); } catch { }
-                _owner.EndRawRx();
+                try { DisposeStream(); } catch { }
+                _owner.EndRawRx(_hold);
             }
         }
 
+        /// <summary>The radio, held for one packed-band consumer (see <see cref="OpenPackedRxAsync"/>).</summary>
+        public sealed class PackedRxLease : RxLease
+        {
+            internal PackedRxLease(RadioPipeline owner, IPackedRxStream stream, RadioHold hold)
+                : base(owner, hold) => Stream = stream;
+
+            public IPackedRxStream Stream { get; }
+
+            private protected override void DisposeStream() => Stream.Dispose();
+        }
+
         /// <summary>Amplifier off, the radio back on this pipeline's tuning, and the radio released.</summary>
-        private void EndRawRx()
+        private void EndRawRx(RadioHold hold)
         {
             var hw = device;
             if (hw != null)
@@ -1079,34 +1205,22 @@ namespace RadioSignal
                 catch { }
             }
             _AMPEnable = false;
-            TxRxLock.Release();
+            hold.Dispose();
         }
 
         /// <summary>
         /// The radio, held for one raw-stream consumer (see <see cref="OpenRawRxAsync"/>). Nothing else can receive or
-        /// transmit until it is disposed.
+        /// transmit on it until it is disposed.
         /// </summary>
-        public sealed class RawRxLease : IDisposable
+        public sealed class RawRxLease : RxLease
         {
-            private readonly RadioPipeline _owner;
-            private int _disposed;
-
-            internal RawRxLease(RadioPipeline owner, IRadioRxStream stream)
-            {
-                _owner = owner;
-                Stream = stream;
-            }
+            internal RawRxLease(RadioPipeline owner, IRadioRxStream stream, RadioHold hold)
+                : base(owner, hold) => Stream = stream;
 
             /// <summary>The running stream of interleaved signed 8-bit I/Q.</summary>
             public IRadioRxStream Stream { get; }
 
-            public void Dispose()
-            {
-                if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                    return;
-                try { Stream.Dispose(); } catch { }
-                _owner.EndRawRx();
-            }
+            private protected override void DisposeStream() => Stream.Dispose();
         }
 
         /// <summary>
@@ -1944,11 +2058,10 @@ namespace RadioSignal
             var assembler = new SweepSpectrumAssembler(startMHz, stopMHz, fftSize) { BackgroundHopAnalysis = true };
             _sweepResetRequested = false;
             var emitTimer = Stopwatch.StartNew();
-            bool lockTaken = false;
+            RadioHold? hold = null;
             try
             {
-                await TxRxLock.WaitAsync(cancellationToken);
-                lockTaken = true;
+                hold = await HoldRadioAsync(InteractiveRequest("Oscilloscope sweep"), cancellationToken);
 
                 var hw = device;
                 if (hw is Remote.RemoteProbeRadio { SupportsProbeSweep: true } probe)
@@ -2120,7 +2233,7 @@ namespace RadioSignal
                     catch { }
                 }
                 _AMPEnable = false;
-                if (lockTaken) TxRxLock.Release();
+                hold?.Dispose();
             }
         }
 
@@ -2562,7 +2675,17 @@ namespace RadioSignal
             if (TxSinkFactory != null)
                 mode = sink.UsesHardware ? TxOutputMode.HackRf : TxOutputMode.Loopback;
             bool usesHardware = sink.UsesHardware;
-            var txLock = usesHardware ? TxRxLock : _virtualTxLock;
+            // A loop may be stopped between passes when something more urgent needs the radio; a single sequence is never cut
+            var txRequest = new RadioRequest
+            {
+                Owner = "Transmit",
+                Priority = RadioPriority.Transmit,
+                Preemptible = loopUntilCancelled,
+                Transmit = true,
+                Span = FrequencyRange.Around(targetFreq, 0.025),
+            };
+            RadioHold? hold = null;
+            bool LoopPreempted() => hold?.IsPreempted == true;
 
             bool lockTaken = false;
             bool hardwareConfigured = false;
@@ -2571,7 +2694,10 @@ namespace RadioSignal
             Exception? error = null;
             try
             {
-                await txLock.WaitAsync(cancellationToken);
+                if (usesHardware)
+                    hold = await HoldRadioAsync(txRequest, cancellationToken);
+                else
+                    await _virtualTxLock.WaitAsync(cancellationToken);
                 lockTaken = true;
 
                 if (usesHardware)
@@ -2722,7 +2848,7 @@ namespace RadioSignal
                             }
                         }
                     }
-                    while (loopUntilCancelled && !cancellationToken.IsCancellationRequested);
+                    while (loopUntilCancelled && !cancellationToken.IsCancellationRequested && !LoopPreempted());
                 }
                 else if (loopUntilCancelled)
                 {
@@ -2755,7 +2881,7 @@ namespace RadioSignal
                     onStepStarting?.Invoke(0, validSteps[0]);
 
                     int currentStepIdx = 0;
-                    while (!cancellationToken.IsCancellationRequested)
+                    while (!cancellationToken.IsCancellationRequested && !(currentStepIdx == 0 && LoopPreempted()))
                     {
                         // Keep the queue topped up to just under its high water mark (3 MB of 4 on a local HackRF)
                         while (sink.QueuedBytes < LowWaterBytes && !cancellationToken.IsCancellationRequested)
@@ -2778,6 +2904,8 @@ namespace RadioSignal
                             }
 
                             currentStepIdx = (currentStepIdx + 1) % validSteps.Count;
+                            if (currentStepIdx == 0 && LoopPreempted())
+                                break;
                         }
 
                         // Not cancellable: the loop condition observes the release within 10 ms
@@ -2862,7 +2990,9 @@ namespace RadioSignal
 
                 await Task.Delay(40, CancellationToken.None);
                 cancellationToken.ThrowIfCancellationRequested();
-                Console.WriteLine($"[TX {sink.Name}] Transmission complete ({validSteps.Count} steps). {sink.Stats.Summarize()}");
+                Console.WriteLine(LoopPreempted()
+                    ? $"[TX {sink.Name}] Loop stopped after a full pass: {hold!.PreemptReason}. {sink.Stats.Summarize()}"
+                    : $"[TX {sink.Name}] Transmission complete ({validSteps.Count} steps). {sink.Stats.Summarize()}");
             }
             catch (OperationCanceledException)
             {
@@ -2909,7 +3039,13 @@ namespace RadioSignal
                     }
                 }
 
-                if (lockTaken) txLock.Release();
+                if (lockTaken)
+                {
+                    if (hold != null)
+                        hold.Dispose();
+                    else
+                        _virtualTxLock.Release();
+                }
 
                 if (lockTaken)
                     CompleteTxSession(sink, mode, targetFreq, validSteps, cancellationToken.IsCancellationRequested, error);
@@ -2970,9 +3106,10 @@ namespace RadioSignal
                 return this;
             }
 
+            RadioHold? hold = null;
             try
             {
-                await TxRxLock.WaitAsync();
+                hold = await HoldRadioAsync(InteractiveRequest("Console receive"), CancellationToken.None);
 
                 SampleRateMHz = 8;
                 FilterBandwidthMHz = 1.75;
@@ -3008,7 +3145,7 @@ namespace RadioSignal
                     try { hw.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
-                TxRxLock.Release();
+                hold?.Dispose();
             }
             return this;
         }
@@ -3018,11 +3155,10 @@ namespace RadioSignal
             if (device == null && !TryConnectHardware())
                 yield break;
 
-            bool lockTaken = false;
+            RadioHold? hold = null;
             try
             {
-                await TxRxLock.WaitAsync(cancellationToken);
-                lockTaken = true;
+                hold = await HoldRadioAsync(InteractiveRequest("Raw IQ stream"), cancellationToken);
 
                 long bufferSize = buffer_size * 2;
                 RawBuffer = new byte[bufferSize];
@@ -3083,7 +3219,7 @@ namespace RadioSignal
                     try { hw.AMPEnable = false; } catch { }
                 }
                 _AMPEnable = false;
-                if (lockTaken) TxRxLock.Release();
+                hold?.Dispose();
             }
         }
 
@@ -3163,6 +3299,8 @@ namespace RadioSignal
                     dev.Dispose();
             }
             catch { }
+            if (_ownsScheduler)
+                _scheduler.Dispose();
             if (_ownsRegistry)
                 _registry.Dispose();
         }

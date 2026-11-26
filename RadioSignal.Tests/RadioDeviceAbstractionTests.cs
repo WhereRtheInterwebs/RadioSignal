@@ -296,6 +296,45 @@ public class RadioDeviceAbstractionTests
     }
 
     [Fact]
+    public async Task ATransmission_PreemptsTheListeningLease_WhichCanResumeAfter()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio) { TxUseHardware = true, TxRecordFile = false };
+
+        var lease = await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0);
+        Assert.NotNull(lease);
+        // What the Listening Post does: give the radio up when asked
+        lease!.PreemptRequested.Register(lease.Dispose);
+
+        int[] timings = Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
+        await pipeline.TransmitCode(timings, FrequencyMHz: 433.92, repeats: 2).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(lease.IsPreempted);
+        Assert.StartsWith("Transmit needs", lease.PreemptReason);
+        Assert.True(radio.Tx!.BytesWritten > 0);
+
+        using var resumed = await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(resumed);
+        Assert.False(resumed!.IsPreempted);
+    }
+
+    [Fact]
+    public async Task TheOscilloscope_PreemptsTheListeningLease()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio);
+        var lease = await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0);
+        lease!.PreemptRequested.Register(lease.Dispose);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await foreach (var frame in pipeline.StreamDsoFramesAsync(cts.Token, SamplesPerFrame))
+            break;
+
+        Assert.True(lease.IsPreempted);
+        Assert.Equal("Oscilloscope needs Fake Probe", lease.PreemptReason);
+    }
+
+    [Fact]
     public async Task RawRxLease_IsNull_WithoutARadio_AndLeavesTheRadioFree()
     {
         var pipeline = new RadioPipeline(433.92, () => null);

@@ -288,6 +288,8 @@ public sealed class ListeningPostService : IDisposable
         RadioPipeline.RawRxLease? lease = null;
         RadioPipeline.PackedRxLease? packedLease = null;
         double appliedPpm = Tuning.Ppm;
+        double tuneMHz = options.CenterFrequencyMHz;
+        bool amp = Amp;
         if (!simulate && playback == null)
         {
             Status = "Waiting for the radio…";
@@ -297,22 +299,29 @@ public sealed class ListeningPostService : IDisposable
                 // Tuned for the radio's own frequency error, as last measured on FM broadcast. The baseband filter
                 // just clears the band's edge channels (±9.9 MHz for FM broadcast).
                 AppliedTuningPpm = appliedPpm;
-                double tuneMHz = TuningErrorEstimator.CorrectedTuningMHz(options.CenterFrequencyMHz, appliedPpm);
+                tuneMHz = TuningErrorEstimator.CorrectedTuningMHz(options.CenterFrequencyMHz, appliedPpm);
                 // A remote probe can't send the band, so it packs it: only the stations found cross the network
                 if (_radio.CanPackBand)
                 {
                     packedLease = await _radio.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
-                        options.FftSize, enableAmp: Amp, cancellationToken: token);
+                        options.FftSize, enableAmp: amp, cancellationToken: token);
                 }
                 else
                 {
                     lease = await _radio.OpenRawRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
-                        enableAmp: Amp, cancellationToken: token);
+                        enableAmp: amp, cancellationToken: token);
                 }
             }
             catch (OperationCanceledException)
             {
                 Status = "";
+                Changed?.Invoke();
+                return;
+            }
+            catch (RadioSignal.Radios.RadioRequestRejectedException ex)
+            {
+                // The user's configuration of the radio rules this band out (pinned elsewhere, disabled)
+                Status = ex.Message;
                 Changed?.Invoke();
                 return;
             }
@@ -348,9 +357,11 @@ public sealed class ListeningPostService : IDisposable
                     if (playback != null)
                         RunCapture(engine, playback, token);
                     else if (packedLease != null)
-                        RunPacked(engine, packedLease, token);
+                        RunPacked(engine, packedLease, token, ct => _radio.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz,
+                            options.FilterBandwidthMHz, options.FftSize, enableAmp: amp, cancellationToken: ct));
                     else if (lease != null)
-                        RunRadio(engine, lease, token);
+                        RunRadio(engine, lease, token, ct => _radio.OpenRawRxAsync(tuneMHz, options.SampleRateMHz,
+                            options.FilterBandwidthMHz, enableAmp: amp, cancellationToken: ct));
                     else
                         RunSimulated(engine, token);
                 },
@@ -369,44 +380,134 @@ public sealed class ListeningPostService : IDisposable
     private long _linkBytes;
 
     /// <summary>A packed band from a remote probe: the engine searches the probe's spectrum and asks it for each station it finds.</summary>
-    private void RunPacked(ListeningPostEngine engine, RadioPipeline.PackedRxLease lease, CancellationToken token)
+    private void RunPacked(ListeningPostEngine engine, RadioPipeline.PackedRxLease first, CancellationToken token,
+        Func<CancellationToken, Task<RadioPipeline.PackedRxLease?>> reopen)
     {
-        void MeasureLink()
+        try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+        var lease = first;
+        while (lease != null)
         {
-            double seconds = _linkClock.Elapsed.TotalSeconds;
-            if (seconds < 1.0)
-                return;
-            long bytes = lease.Stream.BytesReceived;
-            LinkMbps = (bytes - _linkBytes) * 8 / seconds / 1e6;
-            _linkBytes = bytes;
-            _linkClock.Restart();
-        }
+            var current = lease;
+            void MeasureLink()
+            {
+                double seconds = _linkClock.Elapsed.TotalSeconds;
+                if (seconds < 1.0)
+                    return;
+                long bytes = current.Stream.BytesReceived;
+                LinkMbps = (bytes - _linkBytes) * 8 / seconds / 1e6;
+                _linkBytes = bytes;
+                _linkClock.Restart();
+            }
 
-        engine.BlockProcessed += MeasureLink;
+            engine.BlockProcessed += MeasureLink;
+            bool paused;
+            try
+            {
+                paused = RunLeased(current, "probe", token, t => engine.RunPacked(current.Stream, t));
+            }
+            finally
+            {
+                engine.BlockProcessed -= MeasureLink;
+            }
+            lease = paused ? Resume(current.PreemptReason, reopen, token) : null;
+            if (lease != null)
+            {
+                lock (_gate)
+                {
+                    _packedLease = lease;
+                    _linkBytes = 0;
+                    _linkClock.Restart();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// True while the Listening Post has given its radio to something more urgent (a transmission, the Oscilloscope)
+    /// and waits to resume. The stations found, recordings and settings stay as they were.
+    /// </summary>
+    public bool IsPaused { get; private set; }
+
+    /// <summary>
+    /// Runs <paramref name="run"/> on the stream of <paramref name="lease"/> until the session stops, the stream fails,
+    /// or the scheduler wants the radio back. In that last case it closes the stream (which wakes the blocked reader)
+    /// and returns true, so the caller can pause and resume.
+    /// </summary>
+    private bool RunLeased(RadioPipeline.RxLease lease, string what, CancellationToken token, Action<CancellationToken> run)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lease.PreemptRequested);
+        // Closing the stream is what wakes a reader blocked on the radio
+        using var wake = lease.PreemptRequested.Register(lease.Dispose);
         try
         {
-            try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
-            engine.RunPacked(lease.Stream, token);
-            Status = "";
+            run(linked.Token);
+            if (!lease.IsPreempted)
+                Status = "";
+        }
+        catch (Exception ex) when (lease.IsPreempted && !token.IsCancellationRequested)
+        {
+            // The stream was closed under the reader to give the radio up
+            Console.WriteLine($"[ListeningPost] Pausing: {lease.PreemptReason} ({ex.Message})");
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[ListeningPost] Probe stream ended: {ex.Message}");
-            Status = $"The probe stopped: {ex.Message}";
+            Console.WriteLine($"[ListeningPost] {what} stream ended: {ex.Message}");
+            Status = $"The {what} stopped: {ex.Message}";
             if (!token.IsCancellationRequested)
                 _radio.DisconnectHardware(ex.Message);
         }
         finally
         {
-            engine.BlockProcessed -= MeasureLink;
             lease.Dispose();
             lock (_gate)
             {
+                if (ReferenceEquals(_lease, lease))
+                    _lease = null;
                 if (ReferenceEquals(_packedLease, lease))
                     _packedLease = null;
             }
             Changed?.Invoke();
         }
+        return lease.IsPreempted && !token.IsCancellationRequested;
+    }
+
+    /// <summary>
+    /// Waits, paused, until the scheduler gives the radio back, then reopens the band the same way. Null when the
+    /// session stopped meanwhile or the radio can no longer serve it.
+    /// </summary>
+    private T? Resume<T>(string? reason, Func<CancellationToken, Task<T?>> reopen, CancellationToken token) where T : RadioPipeline.RxLease
+    {
+        IsPaused = true;
+        Status = $"Paused: {reason ?? "the radio is needed elsewhere"}. Resumes when the radio is free.";
+        Changed?.Invoke();
+        T? lease = null;
+        try
+        {
+            lease = reopen(token).GetAwaiter().GetResult();
+            Status = lease != null ? "" : "The radio went away while paused.";
+            if (lease != null)
+                Console.WriteLine("[ListeningPost] Resumed");
+        }
+        catch (OperationCanceledException)
+        {
+            Status = "";
+        }
+        catch (RadioSignal.Radios.RadioRequestRejectedException ex)
+        {
+            Status = ex.Message;
+        }
+        finally
+        {
+            IsPaused = false;
+            Changed?.Invoke();
+        }
+        if (lease != null && token.IsCancellationRequested)
+        {
+            // Stopped just as the radio came back
+            lease.Dispose();
+            return null;
+        }
+        return lease;
     }
 
     public async Task StopAsync()
@@ -654,30 +755,25 @@ public sealed class ListeningPostService : IDisposable
         }
     }
 
-    private void RunRadio(ListeningPostEngine engine, RadioPipeline.RawRxLease lease, CancellationToken token)
+    /// <summary>
+    /// The band from the radio, block by block. When something more urgent takes the radio it pauses, keeping every
+    /// station, and resumes on the same tuning once the radio is free again.
+    /// </summary>
+    private void RunRadio(ListeningPostEngine engine, RadioPipeline.RawRxLease first, CancellationToken token,
+        Func<CancellationToken, Task<RadioPipeline.RawRxLease?>> reopen)
     {
-        try
+        try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+        var lease = first;
+        while (lease != null)
         {
-            try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
-            engine.Run(lease.Stream, token, BlockSamplesFor(engine.Options));
-            Status = "";
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[ListeningPost] Radio stream ended: {ex.Message}");
-            Status = $"The radio stopped: {ex.Message}";
-            if (!token.IsCancellationRequested)
-                _radio.DisconnectHardware(ex.Message);
-        }
-        finally
-        {
-            lease.Dispose();
-            lock (_gate)
+            var current = lease;
+            bool paused = RunLeased(current, "radio", token, t => engine.Run(current.Stream, t, BlockSamplesFor(engine.Options)));
+            lease = paused ? Resume(current.PreemptReason, reopen, token) : null;
+            if (lease != null)
             {
-                if (ReferenceEquals(_lease, lease))
-                    _lease = null;
+                lock (_gate)
+                    _lease = lease;
             }
-            Changed?.Invoke();
         }
     }
 

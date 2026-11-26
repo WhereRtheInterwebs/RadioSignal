@@ -1,6 +1,7 @@
 # Multi-radio architecture (Level5)
 
-Status: phase 1 in progress. This document records the design agreed for supporting several radios at once.
+Status: phase 1 done, and phase 2's scheduler is in place for the pipeline's own radio (see "Phase 2 so far").
+This document records the design agreed for supporting several radios at once.
 
 ## Goals
 
@@ -138,6 +139,25 @@ Frequency correction moves onto each radio and applies to **every** tool, includ
     changes;
   - duplicate serials (`00000001`) are common, so identify it by USB path and suggest `rtl_eeprom`.
 - A HackRF at 20 MSPS is about 40 MB/s, the practical limit of one USB 2 link.
+
+## Phase 2 so far
+
+- `RadioScheduler` (`RadioSignal/Radios/RadioScheduler.cs`) implements the placement rules, preemption, the TX batch
+  budget and the resume delay above. Tools hold a `RadioLease` and watch `PreemptRequested`. Preemption is
+  cooperative: the scheduler asks, and the holder gives the radio back.
+- `RadioPipeline` asks the scheduler before every session in place of the old `TxRxLock`, pinned to its own radio:
+  - Oscilloscope live stream and sweep: Interactive.
+  - Transmissions: Transmit. A loop may be stopped after a full pass.
+  - Listening Post raw and packed leases: Background, preemptible.
+  - With no radio connected, a local lock keeps simulated sessions one at a time as before.
+- The Listening Post pauses when preempted. It keeps its engine, stations and recordings, shows "Paused: …", and
+  reopens the band on the same tuning when the radio is free. This was verified on a HackRF: the Oscilloscope took the
+  radio and the Listening Post resumed after.
+
+Still to do in phase 2:
+
+- Per-radio pipeline sessions, so tools run on different radios at once. The pipeline still drives one radio.
+- Show the scheduler state (leases, the queue) in the UI.
 
 ## Phases (each can be merged and works on its own)
 
