@@ -16,9 +16,10 @@ public class RadioSchedulerTests
 {
     private sealed class StubRadio : IRadioDevice
     {
-        public StubRadio(string serial, bool transmit = true, double maxRateMHz = 20)
+        public StubRadio(string serial, bool transmit = true, double maxRateMHz = 20, RadioKind kind = RadioKind.HackRf)
         {
             Serial = serial;
+            Kind = kind;
             SupportsTransmit = transmit;
             Capabilities = RadioCapabilities.HackRf with
             {
@@ -27,7 +28,7 @@ public class RadioSchedulerTests
             };
         }
 
-        public RadioKind Kind => RadioKind.HackRf;
+        public RadioKind Kind { get; }
         public string? Serial { get; }
         public RadioCapabilities Capabilities { get; }
         public string Name => $"Stub {Serial}";
@@ -109,6 +110,43 @@ public class RadioSchedulerTests
             // Too wide for the narrow radio: the HackRF it is
             using var wide = await scheduler.AcquireAsync(Scope() with { MinSampleRateMHz = 20 }).WaitAsync(Wait);
             Assert.Equal("hackrf:hackrf", wide.Host.Id);
+        }
+    }
+
+    [Fact]
+    public async Task ALocalRadio_IsPreferredToARemoteProbe_UnlessTheProbeIsPinnedToTheBand()
+    {
+        var (registry, scheduler) = Make(radios: new[] { new StubRadio("phone", kind: RadioKind.Probe), new StubRadio("local") });
+        using (registry)
+        using (scheduler)
+        {
+            var request = Background() with { Span = FrequencyRange.Around(98, 2) };
+            Assert.Equal("hackrf:local", scheduler.Place(request)!.Id);
+
+            registry.UpdateProfile(registry.Find("probe:phone")!.Profile with
+            {
+                Antennas = new[] { new AntennaProfile { Ranges = new[] { new FrequencyRange(88, 108) }, Pin = PinMode.Soft } },
+            });
+            using var lease = await scheduler.AcquireAsync(request).WaitAsync(Wait);
+            Assert.Equal("probe:phone", lease.Host.Id);
+        }
+    }
+
+    [Fact]
+    public async Task AParkedRadio_IsNotHandedOut()
+    {
+        var (registry, scheduler) = Make(radios: new StubRadio("1"));
+        using (registry)
+        using (scheduler)
+        {
+            registry.Park("hackrf:1");
+            Assert.Null(scheduler.Place(Background()));
+            await Assert.ThrowsAsync<RadioRequestRejectedException>(() => scheduler.AcquireAsync(Scope() with { RadioId = "hackrf:1" }));
+
+            var waiting = scheduler.AcquireAsync(Background());
+            Assert.False(waiting.IsCompleted);
+            registry.Unpark("hackrf:1");
+            using var lease = await waiting.WaitAsync(Wait);
         }
     }
 

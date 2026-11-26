@@ -133,6 +133,38 @@ namespace RadioSignal.Radios
             return true;
         }
 
+        private readonly HashSet<string> _parked = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Keeps radio <paramref name="id"/> from every tool until <see cref="Unpark"/>, while it stays connected (a
+        /// probe the user disconnected: its phone may redial, but nothing uses it). For this run only.
+        /// </summary>
+        public void Park(string id)
+        {
+            lock (_gate)
+            {
+                if (!_parked.Add(id))
+                    return;
+            }
+            RaiseChanged();
+        }
+
+        public void Unpark(string id)
+        {
+            lock (_gate)
+            {
+                if (!_parked.Remove(id))
+                    return;
+            }
+            RaiseChanged();
+        }
+
+        /// <summary>True when the user set radio <paramref name="id"/> aside (<see cref="Park"/>).</summary>
+        public bool IsParked(string id)
+        {
+            lock (_gate) return _parked.Contains(id);
+        }
+
         internal RadioProfile ProfileOf(RadioHost host) =>
             host.Persistent ? Profiles.Get(host.Id) : _transient.GetOrAdd(host.Id, id => new RadioProfile { Id = id });
 

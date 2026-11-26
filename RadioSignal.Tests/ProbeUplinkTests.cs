@@ -237,6 +237,57 @@ public class ProbeUplinkTests
     }
 
     [Fact]
+    public async Task ASecondPhone_DoesNotTakeTheRadioFromTheFirst_AndCanBeUsedOnAPipelineOfItsOwn()
+    {
+        await using var desktop = await Desktop.StartAsync();
+        var first = new ToneRadio();
+        using var firstUplink = await desktop.StartPairedUplinkAsync(first, "phone-1");
+        await WaitFor(() => desktop.Pipeline.ProbeDeviceInUse == "phone-1", "the first phone to be the radio");
+
+        var second = new ToneRadio();
+        using var secondUplink = await desktop.StartPairedUplinkAsync(second, "phone-2");
+        await WaitFor(() => desktop.Pipeline.AvailableProbes.Any(p => p.DeviceId == "phone-2"), "the second phone to connect");
+        Assert.Equal("phone-1", desktop.Pipeline.ProbeDeviceInUse);
+
+        // Both are radios of the registry; a tool can take the second on a pipeline of its own
+        using var pipelines = new RadioSignal.Radios.RadioPipelines(desktop.Pipeline);
+        var host = desktop.Pipeline.Registry.Find("probe:phone-2")!;
+        var own = pipelines.For(host);
+        Assert.NotNull(own);
+        Assert.Equal("phone-2", own!.ProbeDeviceInUse);
+        Assert.Equal("phone-1", desktop.Pipeline.ProbeDeviceInUse);
+        Assert.Empty(desktop.Pipeline.AvailableProbes);
+
+        own.CenterFrequencyMHz = 315.0;
+        await WaitFor(() => second.CarrierMHz == 315.0, "tuning the second phone over its own pipeline");
+        Assert.NotEqual(315.0, first.CarrierMHz);
+    }
+
+    [Fact]
+    public async Task AParkedPhone_RedialsButNoToolUsesIt_UntilTheUserChoosesIt()
+    {
+        await using var desktop = await Desktop.StartAsync();
+        var radio = new ToneRadio();
+        using var uplink = await desktop.StartPairedUplinkAsync(radio, "phone-1");
+        await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the first link");
+
+        // What the Probes page's Disconnect does
+        desktop.Pipeline.ParkProbe("phone-1");
+        Assert.False(desktop.Pipeline.IsHardwareConnected);
+
+        await WaitFor(() => desktop.Pipeline.AvailableProbe != null, "the phone to redial");
+        Assert.True(desktop.Pipeline.IsProbeParked("phone-1"));
+        Assert.False(desktop.Pipeline.IsHardwareConnected);
+        // The scheduler won't hand it to any tool either
+        var request = new RadioSignal.Radios.RadioRequest { Priority = RadioSignal.Radios.RadioPriority.Background };
+        Assert.Null(desktop.Pipeline.Scheduler.Place(request));
+
+        Assert.True(desktop.Pipeline.UseProbe("phone-1"));
+        Assert.False(desktop.Pipeline.IsProbeParked("phone-1"));
+        Assert.Equal("phone-1", desktop.Pipeline.ProbeDeviceInUse);
+    }
+
+    [Fact]
     public async Task APhoneDialingWhileALocalRadioIsInUse_WaitsAsAvailable()
     {
         await using var desktop = await Desktop.StartAsync();

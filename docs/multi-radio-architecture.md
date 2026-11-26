@@ -169,7 +169,18 @@ Still to do in phase 2:
 
 - The Oscilloscope and transmissions still use the main pipeline only. Placing them (e.g. transmit on any free
   transmit-capable radio) needs their UI state to follow the chosen pipeline.
-- Probes are only used through the main pipeline (phase 3).
+
+## Phase 3 so far (several probes)
+
+- Every connected phone is a radio of its own in the registry. A new phone becomes the main radio only when asked,
+  when it is the same phone redialing, or when there is no radio at all. It no longer replaces another probe in use.
+- **Parking**: the Probes page's Disconnect sets that probe aside (`RadioRegistry.Park`) for this run. The scheduler
+  won't hand it to any tool, a redial waits, and Use unparks it. Disconnecting a probe a tool uses on its own pipeline
+  closes its link, which ends that session.
+- The scheduler ranks a radio on this computer before a remote probe (after band pins). The Listening Post can use
+  any probe that packs a band, on that probe's own pipeline.
+- The Probes page shows each probe as in use as the main radio, in use by a tool (the lease owner), set aside, or
+  connected and unused.
 - Show the scheduler state (leases, the queue) in the UI.
 - Frequency correction is still one global value learned from FM. Per-radio correction comes with phase 5.
 

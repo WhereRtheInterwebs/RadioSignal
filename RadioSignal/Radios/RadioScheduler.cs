@@ -113,7 +113,8 @@ namespace RadioSignal.Radios
     /// Hands the registry's radios to the tools that need them, by priority (see docs/multi-radio-architecture.md):
     /// <list type="number">
     /// <item>A request takes an idle radio that fits, and never interrupts anyone while one is free. Among those it
-    /// prefers one the user pinned to its band, then the least capable that will do (an RTL-SDR before a HackRF), then
+    /// prefers one the user pinned to its band, then one on this computer before a remote probe, then the least capable
+    /// that will do (an RTL-SDR before a HackRF), then
     /// the one added first.</item>
     /// <item>Otherwise it asks the lowest-priority holder that allows it (<see cref="RadioRequest.Preemptible"/>) on a
     /// radio that fits to give it back (<see cref="RadioLease.PreemptRequested"/>).</item>
@@ -216,6 +217,7 @@ namespace RadioSignal.Radios
                     .OrderBy(h => Rank(h, request).Item1)
                     .ThenBy(h => Rank(h, request).Item2)
                     .ThenBy(h => Rank(h, request).Item3)
+                    .ThenBy(h => Rank(h, request).Item4)
                     .ThenBy(h => tieBreak?.Invoke(h) ?? 0)
                     .ThenBy(h => h.AddedUtc)
                     .ToList();
@@ -421,12 +423,15 @@ namespace RadioSignal.Radios
 
         private static DateTime? Earliest(DateTime? a, DateTime b) => a is DateTime x && x <= b ? x : b;
 
-        /// <summary>Lower is better: pinned to the band, then the least capable radio that will do, then the oldest.</summary>
-        private static (int, int, double, DateTime) Rank(RadioHost host, RadioRequest request)
+        /// <summary>
+        /// Lower is better: pinned to the band, then a radio on this computer before a remote probe (no link to load,
+        /// and the probe may be somewhere else entirely), then the least capable radio that will do, then the oldest.
+        /// </summary>
+        private static (int, int, int, double, DateTime) Rank(RadioHost host, RadioRequest request)
         {
             bool preferred = request.Span is FrequencyRange span && host.Profile.Fit(span, request.Transmit) == RadioFit.Preferred;
             var caps = host.Capabilities;
-            return (preferred ? 0 : 1, caps.CanTransmit ? 1 : 0, caps.MaxSampleRateMHz, host.AddedUtc);
+            return (preferred ? 0 : 1, host.IsRemote ? 1 : 0, caps.CanTransmit ? 1 : 0, caps.MaxSampleRateMHz, host.AddedUtc);
         }
 
         private static bool Names(RadioHost host, RadioRequest request) =>
@@ -446,6 +451,11 @@ namespace RadioSignal.Radios
             if (!profile.Enabled)
             {
                 why = "it is disabled";
+                return false;
+            }
+            if (host.IsParked)
+            {
+                why = "it was disconnected by the user";
                 return false;
             }
             if (request.Transmit && !caps.CanTransmit)

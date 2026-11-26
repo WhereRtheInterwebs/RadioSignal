@@ -474,15 +474,21 @@ namespace RadioSignal
         {
             ArgumentNullException.ThrowIfNull(probe);
 
-            _registry.Add(probe, out var displaced);
+            var host = _registry.Add(probe, out var displaced);
             // The phone's older link: close it, unless it is still the radio in use (switching below, or its link
             // closing, disconnects it then)
-            if (displaced != null && !ReferenceEquals(displaced.Device, device))
+            bool replacesRadioInUse = displaced != null && ReferenceEquals(displaced.Device, device);
+            if (displaced != null && !replacesRadioInUse)
             {
                 try { displaced.Device.Dispose(); } catch { }
             }
+            if (takeOver)
+                _registry.Unpark(host.Id);
             ProbeAvailabilityChanged?.Invoke();
-            if (takeOver || (AutoUseProbe && (device == null || device is Remote.RemoteProbeRadio)))
+            // Several phones can be connected at once, each a radio of its own: a phone only becomes this pipeline's
+            // radio when asked, when it is the same phone redialing, or when there is no radio at all. One the user
+            // disconnected (parked) waits until they choose it again.
+            if (takeOver || (!host.IsParked && (replacesRadioInUse || (AutoUseProbe && device == null))))
                 UseProbe(probe);
 
             try
@@ -514,21 +520,44 @@ namespace RadioSignal
             if (probe == null)
                 return false;
             AutoUseProbe = true;
+            if (_registry.FindByDevice(probe) is { } host)
+                _registry.Unpark(host.Id);
             return UseProbe(probe);
         }
 
         /// <summary>
         /// Makes the waiting probe of phone <paramref name="deviceId"/> the pipeline's radio, replacing the current one,
-        /// and turns <see cref="AutoUseProbe"/> back on. False when that phone has no waiting probe or connecting failed.
+        /// takes it out of <see cref="ParkProbe"/> and turns <see cref="AutoUseProbe"/> back on. False when that phone
+        /// has no waiting probe or connecting failed.
         /// </summary>
         public bool UseProbe(string deviceId)
         {
+            _registry.Unpark(RadioRegistry.IdFor(RadioKind.Probe, deviceId));
             var probe = AvailableProbes.LastOrDefault(p => p.DeviceId == deviceId);
             if (probe == null)
                 return false;
             AutoUseProbe = true;
             return UseProbe(probe);
         }
+
+        /// <summary>
+        /// Stops every tool from using phone <paramref name="deviceId"/>'s probe until <see cref="UseProbe(string)"/>.
+        /// When this pipeline or a tool's own pipeline is using it, its link is closed. When the phone redials, it waits,
+        /// connected but unused.
+        /// </summary>
+        public void ParkProbe(string deviceId, string reason = "disconnected by the user")
+        {
+            string id = RadioRegistry.IdFor(RadioKind.Probe, deviceId);
+            _registry.Park(id);
+            if (device is Remote.RemoteProbeRadio inUse && inUse.DeviceId == deviceId)
+                DisconnectHardware(reason);
+            else if (_registry.Find(id) is { IsIdle: false } busy)
+                _registry.Remove(busy.Device); // a tool's own pipeline has it: closing the link ends that session
+            ProbeAvailabilityChanged?.Invoke();
+        }
+
+        /// <summary>True when the user disconnected phone <paramref name="deviceId"/>'s probe (<see cref="ParkProbe"/>).</summary>
+        public bool IsProbeParked(string deviceId) => _registry.IsParked(RadioRegistry.IdFor(RadioKind.Probe, deviceId));
 
         private bool UseProbe(Remote.RemoteProbeRadio probe)
         {

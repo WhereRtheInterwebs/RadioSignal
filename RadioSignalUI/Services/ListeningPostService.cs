@@ -524,10 +524,11 @@ public sealed class ListeningPostService : IDisposable
     }
 
     /// <summary>
-    /// The radio to listen on, by the scheduler: one wide enough for the band and allowed on it, a free one before
-    /// interrupting anyone, and one that the Oscilloscope and transmissions don't use before the one they do, so
-    /// listening is not paused by them. Probes are only used through the main pipeline for now. The main pipeline
-    /// when nothing fits (it then simulates, as before).
+    /// The radio to listen on, by the scheduler: one wide enough for the band and allowed on it, and a free one before
+    /// interrupting anyone. A radio here before a remote probe (unless the user pinned the probe to the band), and one
+    /// that the Oscilloscope and transmissions don't use before the one they do, so listening is not paused by them.
+    /// A probe only when it can pack the band, since its link can't carry the band itself. Falls back to the main
+    /// pipeline when nothing fits (it then simulates, as before).
     /// </summary>
     private RadioPipeline ChooseRadio(double tuneMHz, double bandwidthMHz, double sampleRateMHz)
     {
@@ -539,7 +540,7 @@ public sealed class ListeningPostService : IDisposable
             Preemptible = true,
             Span = RadioSignal.Radios.FrequencyRange.Around(tuneMHz, bandwidthMHz),
             MinSampleRateMHz = sampleRateMHz,
-            Match = h => h.Kind != RadioSignal.Radios.RadioKind.Probe || h.Id == main,
+            Match = h => !h.IsRemote || h.Capabilities.CanPackBand,
         };
         var host = _pipelines.Scheduler.Place(request, h => h.Id == main ? 1 : 0);
         var chosen = host != null ? _pipelines.For(host) : null;

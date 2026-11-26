@@ -160,7 +160,9 @@
                             var scan = Dialer.ScanResult(device.DeviceId);
                             bool canDial = device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan && !Links.IsOnLan(device.DeviceId);
                             bool inUse = Radio.ProbeDeviceInUse == device.DeviceId;
-                            bool waitingToUse = !inUse && Radio.AvailableProbes.Any(p => p.DeviceId == device.DeviceId);
+                            string? usedBy = UsedBy(device.DeviceId);
+                            bool parked = Radio.IsProbeParked(device.DeviceId);
+                            bool waitingToUse = !inUse && usedBy == null && Radio.AvailableProbes.Any(p => p.DeviceId == device.DeviceId);
                             <tr>
                                 <td title="Paired @When(device.PairedAt)">
                                     @device.Name
@@ -169,7 +171,10 @@
                                 <td>
                                     @if (path != null)
                                     {
-                                        <span class="pr-status @(inUse ? "pr-online" : "pr-waiting")">@(inUse ? "In use" : "Connected, not in use")</span>
+                                        <span class="pr-status @(inUse || usedBy != null ? "pr-online" : "pr-waiting")"
+                                              title="@(inUse ? "This desktop's main radio: the Oscilloscope and transmissions use it" : usedBy != null ? $"{usedBy} uses it on a pipeline of its own, beside the main radio" : parked ? "You disconnected it: no tool uses it until you choose Use" : "Connected: any tool may be given it")">
+                                            @(inUse ? "In use (main radio)" : usedBy != null ? $"In use by {usedBy}" : parked ? "Connected, set aside" : "Connected, not in use")
+                                        </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
                                         @if (Radio.ProbeLinkOf(device.DeviceId) is { } probe)
                                         {
@@ -248,11 +253,11 @@
                                     }
                                     else
                                     {
-                                        @if (inUse)
+                                        @if (inUse || usedBy != null)
                                         {
                                             <button type="button" class="btn btn-sm btn-outline-warning py-0"
-                                                    title="Stop using @device.Name (Sim / Replay mode). If it reconnects, it waits here until you choose Use."
-                                                    @onclick="DisconnectProbe">Disconnect</button>
+                                                    title="@($"Stop using {device.Name}{(usedBy != null ? $" (ends the {usedBy} session on it)" : " (Sim / Replay mode)")}. If it reconnects, it waits here until you choose Use.")"
+                                                    @onclick="() => DisconnectProbe(device.DeviceId)">Disconnect</button>
                                         }
                                         else if (waitingToUse)
                                         {
@@ -311,6 +316,9 @@
         Radio.HardwareConnected += OnRadioChanged;
         Radio.HardwareDisconnected += OnRadioChanged;
         Radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
+        // Who uses each probe changes as tools take and give back radios
+        Radio.Registry.Changed += OnProbeAvailabilityChanged;
+        Radio.Scheduler.Changed += OnProbeAvailabilityChanged;
         // Each second: the code's countdown, and a connected phone's battery and stream rate
         _tick = new Timer(_ =>
         {
@@ -496,11 +504,19 @@
 
     private void OnDialerChanged() => InvokeAsync(StateHasChanged);
 
-    private void DisconnectProbe()
+    private void DisconnectProbe(string deviceId)
     {
-        // A phone that redials after this shouldn't take the radio back: it waits under "Use probe"
-        Radio.AutoUseProbe = false;
-        Radio.DisconnectHardware("disconnected by the user");
+        // Set aside: when the phone redials, no tool uses it until "Use"
+        Radio.ParkProbe(deviceId);
+    }
+
+    /// <summary>The tool using a phone's probe on its own pipeline (not the main one), or null.</summary>
+    private string? UsedBy(string deviceId)
+    {
+        string id = RadioSignal.Radios.RadioRegistry.IdFor(RadioSignal.Radios.RadioKind.Probe, deviceId);
+        if (Radio.ProbeDeviceInUse == deviceId || Radio.Registry.Find(id) is not { IsIdle: false })
+            return null;
+        return Radio.Scheduler.LeaseOn(id)?.Request.Owner ?? "another tool";
     }
 
     private void UseProbe(string deviceId)
@@ -653,6 +669,8 @@
         Radio.HardwareConnected -= OnRadioChanged;
         Radio.HardwareDisconnected -= OnRadioChanged;
         Radio.ProbeAvailabilityChanged -= OnProbeAvailabilityChanged;
+        Radio.Registry.Changed -= OnProbeAvailabilityChanged;
+        Radio.Scheduler.Changed -= OnProbeAvailabilityChanged;
         Dialer.Changed -= OnDialerChanged;
     }
 }
