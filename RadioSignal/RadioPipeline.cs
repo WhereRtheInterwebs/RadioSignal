@@ -33,7 +33,7 @@ namespace RadioSignal
                 var dev = device;
                 if (dev != null)
                 {
-                    try { dev.CarrierFrequencyMHz = _centerFrequencyMHz; }
+                    try { dev.CarrierFrequencyMHz = Corrected(dev, _centerFrequencyMHz); }
                     catch (ArgumentOutOfRangeException ex) { Console.WriteLine($"[RadioPipeline] Ignored invalid radio setting: {ex.Message}"); }
                     catch (Exception ex) { DisconnectHardware($"Frequency update error: {ex.Message}"); }
                 }
@@ -646,6 +646,20 @@ namespace RadioSignal
             return true;
         }
 
+        /// <summary>
+        /// The frequency error of the radio in use, in ppm, from its profile (learned on FM broadcast, measured by
+        /// calibration or typed in), or 0 when it has none. Every tuning of the radio is corrected by it, so callers
+        /// always speak in true frequencies.
+        /// </summary>
+        public double CorrectionPpm => device is { } dev ? CorrectionPpmOf(dev) : 0;
+
+        private double CorrectionPpmOf(IRadioDevice dev) =>
+            _registry.FindByDevice(dev)?.Profile.Correction is { Ppm: var ppm } && double.IsFinite(ppm) ? ppm : 0;
+
+        /// <summary>Where to tune <paramref name="dev"/> so that it really is on <paramref name="frequencyMHz"/>.</summary>
+        private double Corrected(IRadioDevice dev, double frequencyMHz) =>
+            ListeningPost.TuningErrorEstimator.CorrectedTuningMHz(frequencyMHz, CorrectionPpmOf(dev));
+
         /// <summary>A radio the user hasn't set aside or disabled.</summary>
         private static bool Usable(RadioHost host) => !host.IsParked && host.Profile.Enabled;
 
@@ -1158,7 +1172,7 @@ namespace RadioSignal
                     await WaitFinishStreaming();
                     hw.SampleFrequencyMHz = sampleRateMHz;
                     hw.FilterBandwidthMHz = filterBandwidthMHz; // after the sample rate, which may reset it
-                    hw.CarrierFrequencyMHz = centerFrequencyMHz;
+                    hw.CarrierFrequencyMHz = Corrected(hw, centerFrequencyMHz);
                     hw.LNAGainDb = _LNAGainDb;
                     hw.VGAGainDb = _VGAGainDb;
                     // StartRx sets the amplifier to exactly enableAmp as the stream starts
@@ -1204,7 +1218,7 @@ namespace RadioSignal
                     await WaitFinishStreaming();
                     hw.SampleFrequencyMHz = sampleRateMHz;
                     hw.FilterBandwidthMHz = filterBandwidthMHz; // after the sample rate, which may reset it
-                    hw.CarrierFrequencyMHz = centerFrequencyMHz;
+                    hw.CarrierFrequencyMHz = Corrected(hw, centerFrequencyMHz);
                     hw.LNAGainDb = _LNAGainDb;
                     hw.VGAGainDb = _VGAGainDb;
                     var stream = packing.StartPackedRx(fftSize, enableAmp);
@@ -1283,7 +1297,7 @@ namespace RadioSignal
                 {
                     hw.SampleFrequencyMHz = _sampleRateMHz;
                     hw.FilterBandwidthMHz = _filterBandwidthMHz;
-                    hw.CarrierFrequencyMHz = _centerFrequencyMHz;
+                    hw.CarrierFrequencyMHz = Corrected(hw, _centerFrequencyMHz);
                 }
                 catch { }
             }
@@ -1440,7 +1454,7 @@ namespace RadioSignal
                     var settings = DsoSettings.Clone();
                     settings.RemoveDcOffset = true; // off-air samples, whatever file was viewed last
                     settings.PrefilteredBandwidthKHz = null;
-                    var retune = source.Retune ?? (device is { } dev ? c => dev.CarrierFrequencyMHz = c : null);
+                    var retune = source.Retune ?? (device is { } dev ? c => dev.CarrierFrequencyMHz = Corrected(dev, c) : null);
                     bool follow = log != null && log.HasMarks && retune != null && HopFollowReady(settings.SampleRateMHz);
                     if (!follow)
                     {
@@ -2311,7 +2325,7 @@ namespace RadioSignal
                     try
                     {
                         hw.SampleFrequencyMHz = _sampleRateMHz;
-                        hw.CarrierFrequencyMHz = _centerFrequencyMHz;
+                        hw.CarrierFrequencyMHz = Corrected(hw, _centerFrequencyMHz);
                     }
                     catch { }
                 }

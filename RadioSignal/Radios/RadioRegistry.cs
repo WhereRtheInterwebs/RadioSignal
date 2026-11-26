@@ -187,6 +187,36 @@ namespace RadioSignal.Radios
             Profiles.Save(profile);
         }
 
+        /// <summary>
+        /// Takes in a measurement of radio <paramref name="id"/>'s frequency error. It is kept when the radio has no
+        /// correction yet or one of the same source. A measurement from broadcast FM is blended into an earlier one
+        /// (halfway, so the correction settles instead of jumping) and never replaces a calibrated or typed-in value. A
+        /// calibration replaces whatever was there. Returns the radio's correction afterwards, or null when the radio
+        /// isn't registered.
+        /// </summary>
+        public FrequencyCorrection? LearnCorrection(string id, double measuredPpm, CorrectionSource source)
+        {
+            var host = Find(id);
+            if (host == null || !double.IsFinite(measuredPpm) || Math.Abs(measuredPpm) > 200)
+                return host?.Profile.Correction;
+            var profile = host.Profile;
+            var old = profile.Correction;
+            double ppm = measuredPpm;
+            if (old != null && source == CorrectionSource.FmBroadcast)
+            {
+                if (old.Source != CorrectionSource.FmBroadcast)
+                    return old;
+                ppm = old.Ppm + (measuredPpm - old.Ppm) * 0.5;
+            }
+            ppm = Math.Round(ppm, 2);
+            // Small moves aren't worth a write to disk
+            if (old != null && old.Source == source && Math.Abs(old.Ppm - ppm) < 0.1)
+                return old;
+            var learned = new FrequencyCorrection(ppm, source, DateTime.UtcNow);
+            UpdateProfile(profile with { Correction = learned });
+            return learned;
+        }
+
         internal void RaiseChanged()
         {
             try { Changed?.Invoke(); }

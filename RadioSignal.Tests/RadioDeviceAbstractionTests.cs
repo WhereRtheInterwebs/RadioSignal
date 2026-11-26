@@ -398,6 +398,27 @@ public class RadioDeviceAbstractionTests
     }
 
     [Fact]
+    public async Task EveryTuning_IsCorrectedByTheRadiosOwnFrequencyError()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio);
+        var host = pipeline.Registry.FindByDevice(radio)!;
+        pipeline.Registry.UpdateProfile(host.Profile with
+        {
+            Correction = new RadioSignal.Radios.FrequencyCorrection(10, RadioSignal.Radios.CorrectionSource.Manual, DateTime.UtcNow),
+        });
+        Assert.Equal(10, pipeline.CorrectionPpm);
+
+        pipeline.CenterFrequencyMHz = 100.0;
+        Assert.Equal(100.001, radio.CarrierMHz!.Value, 9);
+        Assert.Equal(100.0, pipeline.CenterFrequencyMHz); // callers keep speaking in true frequencies
+
+        using (var lease = await pipeline.OpenRawRxAsync(98.0, 20.0, 20.0))
+            Assert.Equal(98.0 * (1 + 10e-6), radio.CarrierMHz!.Value, 9);
+        Assert.Equal(100.001, radio.CarrierMHz!.Value, 9); // back on the pipeline's own tuning, corrected
+    }
+
+    [Fact]
     public async Task RawRxLease_IsNull_WithoutARadio_AndLeavesTheRadioFree()
     {
         var pipeline = new RadioPipeline(433.92, () => null);

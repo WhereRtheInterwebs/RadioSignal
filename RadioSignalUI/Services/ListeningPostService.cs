@@ -120,8 +120,12 @@ public sealed class ListeningPostService : IDisposable
 
     public ListeningPostEngine? Engine { get; private set; }
 
-    /// <summary>The radio's frequency correction, learned from FM broadcast stations and applied to every band.</summary>
-    public TuningCorrection Tuning { get; } = new();
+    /// <summary>
+    /// The single correction earlier versions learned for "the radio", before each radio kept its own. Read once to
+    /// seed the radio it most likely belonged to (<see cref="SeedCorrectionFromOldFile"/>).
+    /// </summary>
+    private readonly TuningCorrection _oldCorrection = new();
+    private bool _seeded;
 
     /// <summary>True while the samples come from simulated air, not the radio.</summary>
     public bool IsSimulated => _simulated;
@@ -129,24 +133,53 @@ public sealed class ListeningPostService : IDisposable
     /// <summary>The correction the radio was tuned with for the run in progress (or the last one), in ppm.</summary>
     public double AppliedTuningPpm { get; private set; }
 
+    /// <summary>The frequency correction of the radio the Listening Post uses, from its profile, or null when unknown.</summary>
+    public RadioSignal.Radios.FrequencyCorrection? RadioCorrection =>
+        Radio.RadioIdInUse is { } id ? _pipelines.Registry.Find(id)?.Profile.Correction : null;
+
+    /// <summary>
+    /// Gives the radio the correction the single-radio desktop learned, when it is the only radio on this computer and
+    /// has none of its own yet: that value can only have been measured on it.
+    /// </summary>
+    private void SeedCorrectionFromOldFile(RadioPipeline pipeline)
+    {
+        if (_seeded)
+            return;
+        _seeded = true;
+        var registry = _pipelines.Registry;
+        if (_oldCorrection.LearnedUtc is not { } learned || pipeline.RadioIdInUse is not { } id || registry.Find(id) is not { } host)
+            return;
+        if (host.IsRemote || host.Profile.Correction != null || registry.Hosts.Count(h => !h.IsRemote) != 1)
+            return;
+        registry.UpdateProfile(host.Profile with
+        {
+            Correction = new RadioSignal.Radios.FrequencyCorrection(_oldCorrection.Ppm, RadioSignal.Radios.CorrectionSource.FmBroadcast, learned),
+        });
+        Console.WriteLine($"[ListeningPost] {host.DisplayName} takes the correction learned before: {_oldCorrection.Ppm:+0.0;-0.0} ppm");
+    }
+
     /// <summary>
     /// While FM broadcast plays from the radio: every 5 s (the first after 3 s, once the stations' offsets have
-    /// settled), the stations' common offset is measured and the correction moved to take it out.
+    /// settled), the stations' common offset is measured and the radio's correction moved to take it out. Kept on the
+    /// radio's profile, so every tool tunes that radio right from then on.
     /// </summary>
-    private void LearnTuningFrom(ListeningPostEngine engine, double appliedPpm)
+    private void LearnTuningFrom(ListeningPostEngine engine, RadioPipeline pipeline)
     {
         int blocks = 0;
         engine.BlockProcessed += () =>
         {
             if (++blocks < 60 || (blocks - 60) % 100 != 0)
                 return;
+            if (pipeline.RadioIdInUse is not { } id || IsPaused)
+                return;
             if (TuningErrorEstimator.EstimatePpm(engine.Stations) is double residual)
             {
-                double before = Tuning.Ppm;
-                Tuning.Learn(appliedPpm + residual);
-                if (Math.Abs(Tuning.Ppm - before) >= 0.1)
+                double measured = AppliedTuningPpm + residual;
+                var before = _pipelines.Registry.Find(id)?.Profile.Correction;
+                var after = _pipelines.Registry.LearnCorrection(id, measured, RadioSignal.Radios.CorrectionSource.FmBroadcast);
+                if (after != null && !ReferenceEquals(before, after))
                 {
-                    Console.WriteLine($"[ListeningPost] Radio frequency error {appliedPpm + residual:+0.0;-0.0} ppm measured on FM stations; correction now {Tuning.Ppm:+0.0;-0.0} ppm");
+                    Console.WriteLine($"[ListeningPost] Radio frequency error {measured:+0.0;-0.0} ppm measured on FM stations; correction now {after.Ppm:+0.0;-0.0} ppm");
                     Changed?.Invoke();
                 }
             }
@@ -296,7 +329,7 @@ public sealed class ListeningPostService : IDisposable
 
         RadioPipeline.RawRxLease? lease = null;
         RadioPipeline.PackedRxLease? packedLease = null;
-        double appliedPpm = Tuning.Ppm;
+        // The true centre: the pipeline tunes the radio for its own frequency error (its profile's correction)
         double tuneMHz = options.CenterFrequencyMHz;
         bool amp = Amp;
         var pipeline = _radio;
@@ -307,12 +340,11 @@ public sealed class ListeningPostService : IDisposable
             Changed?.Invoke();
             try
             {
-                // Tuned for the radio's own frequency error, as last measured on FM broadcast. The baseband filter
-                // just clears the band's edge channels (±9.9 MHz for FM broadcast).
-                AppliedTuningPpm = appliedPpm;
-                tuneMHz = TuningErrorEstimator.CorrectedTuningMHz(options.CenterFrequencyMHz, appliedPpm);
+                // The baseband filter just clears the band's edge channels (±9.9 MHz for FM broadcast)
                 pipeline = ChooseRadio(tuneMHz, options.FilterBandwidthMHz, options.SampleRateMHz);
                 _listening = pipeline;
+                SeedCorrectionFromOldFile(pipeline);
+                AppliedTuningPpm = pipeline.CorrectionPpm;
                 // A remote probe can't send the band, so it packs it: only the stations found cross the network
                 if (pipeline.CanPackBand)
                 {
@@ -351,7 +383,7 @@ public sealed class ListeningPostService : IDisposable
         engine.AudioReady += OnAudio;
         engine.BlockProcessed += FinishFrame;
         if ((lease != null || packedLease != null) && band.IsBroadcast)
-            LearnTuningFrom(engine, appliedPpm);
+            LearnTuningFrom(engine, pipeline);
         Engine = engine;
 
         lock (_gate)
@@ -497,6 +529,8 @@ public sealed class ListeningPostService : IDisposable
         try
         {
             lease = reopen(token).GetAwaiter().GetResult();
+            // Reopened with the radio's correction as it is now (it may have been learned meanwhile)
+            AppliedTuningPpm = Radio.CorrectionPpm;
             Status = lease != null ? "" : "The radio went away while paused.";
             if (lease != null)
                 Console.WriteLine("[ListeningPost] Resumed");

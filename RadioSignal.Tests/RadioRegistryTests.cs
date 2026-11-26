@@ -290,6 +290,26 @@ public class RadioRegistryTests
         Assert.Contains("isn't a range", error);
     }
 
+    [Fact]
+    public void LearnCorrection_FromFm_IsTakenWholeThenBlended_AndNeverOverridesACalibration()
+    {
+        using var registry = new RadioRegistry();
+        registry.Add(new StubRadio(serial: "1"));
+        const string id = "hackrf:1";
+
+        Assert.Equal(12.0, registry.LearnCorrection(id, 12.0, CorrectionSource.FmBroadcast)!.Ppm);
+        Assert.Equal(13.0, registry.LearnCorrection(id, 14.0, CorrectionSource.FmBroadcast)!.Ppm); // halfway
+        var unmoved = registry.Find(id)!.Profile.Correction;
+        Assert.Same(unmoved, registry.LearnCorrection(id, 13.1, CorrectionSource.FmBroadcast)); // too small to save
+
+        var calibrated = registry.LearnCorrection(id, 11.37, CorrectionSource.Loopback)!;
+        Assert.Equal(11.37, calibrated.Ppm);
+        Assert.Equal(CorrectionSource.Loopback, calibrated.Source);
+        Assert.Same(calibrated, registry.LearnCorrection(id, 20.0, CorrectionSource.FmBroadcast));
+
+        Assert.Null(registry.LearnCorrection("hackrf:nope", 1.0, CorrectionSource.FmBroadcast));
+    }
+
     // ---- The pipeline takes its radio from the registry ----
 
     [Fact]

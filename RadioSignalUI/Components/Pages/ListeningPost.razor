@@ -45,8 +45,8 @@
             @if (Post.IsRunning)
             {
                 <span class="lp-dot on"></span>
-                <span class="lp-source" title="@(Post.Playback is { } source ? $"Playing the recorded capture {source.Path}, at the pace it was received. The radio is not used." : Post.IsSimulated ? "Synthetic stations, no radio" : Post.Tuning.LearnedUtc != null ? $"Tuned {Post.AppliedTuningPpm:+0.0;-0.0} ppm to make up for the radio's own frequency error, as measured on FM broadcast stations" : "The radio's frequency error is not measured yet: listen to FM broadcast for a few seconds and it is measured on the stations there")">@Post.SourceLabel</span>
-                @if (!Post.IsSimulated && Post.Playback == null && !Post.Band.IsBroadcast && Post.Tuning.LearnedUtc == null)
+                <span class="lp-source" title="@(Post.Playback is { } source ? $"Playing the recorded capture {source.Path}, at the pace it was received. The radio is not used." : Post.IsSimulated ? "Synthetic stations, no radio" : Post.RadioCorrection != null ? $"Tuned {Post.AppliedTuningPpm:+0.0;-0.0} ppm to make up for the radio's own frequency error (its correction in the Radio Manager)" : "The radio's frequency error is not measured yet: listen to FM broadcast for a few seconds and it is measured on the stations there")">@Post.SourceLabel</span>
+                @if (!Post.IsSimulated && Post.Playback == null && !Post.Band.IsBroadcast && Post.RadioCorrection == null)
                 {
                     <span class="lp-sep">·</span>
                     <span class="lp-warn" title="The radio's frequency error is not measured yet, so narrow channels may sound distorted. Listen to FM broadcast for a few seconds: the error is measured on the stations there and corrected on every band from then on.">tuning not calibrated</span>
