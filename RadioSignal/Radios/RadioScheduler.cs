@@ -194,6 +194,45 @@ namespace RadioSignal.Radios
         }
 
         /// <summary>
+        /// The radio <paramref name="request"/> would best go to now, without taking it, so a tool can pick which radio's
+        /// pipeline to work on before it asks (<see cref="AcquireAsync"/>) for that radio:
+        /// <list type="number">
+        /// <item>a free radio that fits, ranked as <see cref="AcquireAsync"/> ranks them, with
+        /// <paramref name="tieBreak"/> (lower first) deciding between radios that rank the same;</item>
+        /// <item>else the radio whose holder it could preempt;</item>
+        /// <item>else the best radio that fits, to wait for.</item>
+        /// </list>
+        /// Null when no registered radio could serve it at all.
+        /// </summary>
+        public RadioHost? Place(RadioRequest request, Func<RadioHost, int>? tieBreak = null)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            var fitting = _registry.Hosts.Where(h => Fits(h, request, out _)).ToList();
+            if (fitting.Count == 0)
+                return null;
+            lock (_gate)
+            {
+                var ranked = fitting
+                    .OrderBy(h => Rank(h, request).Item1)
+                    .ThenBy(h => Rank(h, request).Item2)
+                    .ThenBy(h => Rank(h, request).Item3)
+                    .ThenBy(h => tieBreak?.Invoke(h) ?? 0)
+                    .ThenBy(h => h.AddedUtc)
+                    .ToList();
+                var free = ranked.FirstOrDefault(h => !_hostStates.TryGetValue(h.Id, out var s) || s.Lease == null);
+                if (free != null)
+                    return free;
+                var preemptible = ranked
+                    .Select(h => (Host: h, Lease: _hostStates[h.Id].Lease!))
+                    .Where(x => x.Lease.Request.Preemptible && x.Lease.Request.Priority < request.Priority)
+                    .OrderBy(x => x.Lease.Request.Priority)
+                    .Select(x => x.Host)
+                    .FirstOrDefault();
+                return preemptible ?? ranked[0];
+            }
+        }
+
+        /// <summary>
         /// Waits for a radio that fits <paramref name="request"/> and hands it over. Throws
         /// <see cref="RadioRequestRejectedException"/> at once when the request names radios (by
         /// <see cref="RadioRequest.RadioId"/> or <see cref="RadioRequest.Match"/>), some are registered, and none of them

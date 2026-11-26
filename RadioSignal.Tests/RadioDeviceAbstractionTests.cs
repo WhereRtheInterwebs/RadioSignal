@@ -335,6 +335,69 @@ public class RadioDeviceAbstractionTests
     }
 
     [Fact]
+    public async Task WithTwoRadios_ListeningOnOne_IsNotInterruptedByTransmittingOnTheOther()
+    {
+        var main = new FakeRadio();
+        var second = new FakeRadio();
+        using var registry = new RadioSignal.Radios.RadioRegistry();
+        using var scheduler = new RadioSignal.Radios.RadioScheduler(registry);
+        var primary = new RadioPipeline(433.92, registry, scheduler) { TxUseHardware = true, TxRecordFile = false };
+        primary.ConnectRadio(main);
+        var secondHost = registry.Add(second);
+        using var pipelines = new RadioSignal.Radios.RadioPipelines(primary);
+
+        // Background listening goes to the radio the main pipeline doesn't use
+        var request = new RadioSignal.Radios.RadioRequest { Priority = RadioSignal.Radios.RadioPriority.Background, Preemptible = true };
+        var placed = scheduler.Place(request, h => h.Id == primary.RadioIdInUse ? 1 : 0);
+        Assert.Same(secondHost, placed);
+        var own = pipelines.For(placed!);
+        Assert.NotNull(own);
+        Assert.NotSame(primary, own);
+        Assert.Same(own, pipelines.For(placed!)); // one pipeline per radio
+
+        var lease = await own!.OpenRawRxAsync(98.0, 20.0, 20.0);
+        Assert.NotNull(lease);
+        Assert.Same(second.Rx, lease!.Stream);
+        Assert.Equal(98.0, second.CarrierMHz);
+
+        int[] timings = Timings.GeneratePrincetonTimings(0xCC24C1).ToArray();
+        await primary.TransmitCode(timings, FrequencyMHz: 433.92, repeats: 2).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(main.Tx!.BytesWritten > 0);
+        Assert.Null(second.Tx);
+        Assert.False(lease.IsPreempted);
+        Assert.False(second.Rx!.Disposed);
+        lease.Dispose();
+    }
+
+    [Fact]
+    public void ARadiosOwnPipeline_GivesTheRadioBackOpen_AndGoesWhenTheRadioDoes()
+    {
+        var main = new FakeRadio();
+        var second = new FakeRadio();
+        using var registry = new RadioSignal.Radios.RadioRegistry();
+        using var scheduler = new RadioSignal.Radios.RadioScheduler(registry);
+        var primary = new RadioPipeline(433.92, registry, scheduler);
+        primary.ConnectRadio(main);
+        var host = registry.Add(second);
+        using var pipelines = new RadioSignal.Radios.RadioPipelines(primary);
+
+        var own = pipelines.For(host)!;
+        Assert.False(host.IsIdle);
+        Assert.Same(primary, pipelines.For(registry.FindByDevice(main)!));
+
+        own.Dispose();
+        Assert.True(host.IsIdle);
+        Assert.False(second.Disposed);
+
+        var again = pipelines.For(host)!;
+        Assert.True(again.IsHardwareConnected);
+        registry.Remove(second);
+        Assert.False(again.IsHardwareConnected);
+        Assert.Empty(pipelines.Others);
+    }
+
+    [Fact]
     public async Task RawRxLease_IsNull_WithoutARadio_AndLeavesTheRadioFree()
     {
         var pipeline = new RadioPipeline(433.92, () => null);

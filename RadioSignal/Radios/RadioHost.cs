@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using RadioSignal.Hardware;
 
 namespace RadioSignal.Radios
@@ -42,8 +43,22 @@ namespace RadioSignal.Radios
         /// <summary>The user's configuration of this radio (a default one until they change it).</summary>
         public RadioProfile Profile => _registry.ProfileOf(this);
 
-        /// <summary>What the user calls it, else the radio's own name.</summary>
-        public string DisplayName => Profile.DisplayName is { Length: > 0 } name ? name : Device.Name;
+        /// <summary>
+        /// What the user calls it, else the radio's own name, with the end of its serial when another radio has the
+        /// same name ("HackRF One …6dc3").
+        /// </summary>
+        public string DisplayName
+        {
+            get
+            {
+                if (Profile.DisplayName is { Length: > 0 } name)
+                    return name;
+                string own = Device.Name;
+                string? serial = Device.Serial;
+                bool shared = _registry.Hosts.Any(h => !ReferenceEquals(h, this) && h.Device.Name == own);
+                return shared && serial is { Length: > 0 } ? $"{own} …{serial[^Math.Min(4, serial.Length)..]}" : own;
+            }
+        }
 
         /// <summary>Who is using the radio ("Oscilloscope", "Listening Post"…), or null while it is idle.</summary>
         public string? Holder

@@ -303,7 +303,7 @@ namespace RadioSignal
         /// HackRF on USB that the registry doesn't already hold, which it adds.
         /// </summary>
         public RadioPipeline(double StartingFreqMHz, RadioRegistry registry)
-            : this(StartingFreqMHz, registry, null, null)
+            : this(StartingFreqMHz, registry, null, null, null)
         {
         }
 
@@ -312,7 +312,7 @@ namespace RadioSignal
         /// the same registry) before every session on it, so other tools' uses of the radio are coordinated with it.
         /// </summary>
         public RadioPipeline(double StartingFreqMHz, RadioRegistry registry, RadioScheduler scheduler)
-            : this(StartingFreqMHz, registry, null, scheduler ?? throw new ArgumentNullException(nameof(scheduler)))
+            : this(StartingFreqMHz, registry, null, scheduler ?? throw new ArgumentNullException(nameof(scheduler)), null)
         {
         }
 
@@ -321,12 +321,13 @@ namespace RadioSignal
         /// radio, or null when none is available) instead of looking for a local HackRF.
         /// </summary>
         public RadioPipeline(double StartingFreqMHz, Func<IRadioDevice?> radioOpener)
-            : this(StartingFreqMHz, new RadioRegistry(), radioOpener ?? throw new ArgumentNullException(nameof(radioOpener)), null)
+            : this(StartingFreqMHz, new RadioRegistry(), radioOpener ?? throw new ArgumentNullException(nameof(radioOpener)), null, null)
         {
             _ownsRegistry = true;
         }
 
-        private RadioPipeline(double StartingFreqMHz, RadioRegistry registry, Func<IRadioDevice?>? radioOpener, RadioScheduler? scheduler)
+        private RadioPipeline(double StartingFreqMHz, RadioRegistry registry, Func<IRadioDevice?>? radioOpener, RadioScheduler? scheduler,
+            string? boundRadioId)
         {
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             if (scheduler != null && !ReferenceEquals(scheduler.Registry, registry))
@@ -335,10 +336,30 @@ namespace RadioSignal
             _scheduler = scheduler ?? new RadioScheduler(registry);
             _radioOpener = radioOpener ?? (() => HackRfDevice.OpenFirst(
                 serial => registry.Contains(RadioRegistry.IdFor(RadioKind.HackRf, serial))));
+            _boundRadioId = boundRadioId;
             _centerFrequencyMHz = StartingFreqMHz;
             DsoSettings.CenterFrequencyMHz = StartingFreqMHz;
             TryConnectHardware();
         }
+
+        /// <summary>
+        /// A pipeline of its own for <paramref name="host"/>, one radio of the registry that
+        /// <paramref name="scheduler"/> hands out: every session on it asks the scheduler first, as on the main
+        /// pipeline. It never opens or takes another radio, and disposing it gives the radio back to the registry
+        /// without closing it. <see cref="IsHardwareConnected"/> is false when the radio was already taken.
+        /// </summary>
+        public static RadioPipeline ForRadio(RadioHost host, RadioScheduler scheduler, double startingFreqMHz)
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            ArgumentNullException.ThrowIfNull(scheduler);
+            return new RadioPipeline(startingFreqMHz, scheduler.Registry, () => null, scheduler, host.Id);
+        }
+
+        // The one radio this pipeline may use (ForRadio), or null for the main pipeline, which takes any local radio
+        private readonly string? _boundRadioId;
+
+        /// <summary>The registry id of the one radio this pipeline is for (<see cref="ForRadio"/>), or null for the main pipeline.</summary>
+        public string? BoundRadioId => _boundRadioId;
 
         /// <summary>Every radio this desktop has open; the pipeline's own radio is one of them.</summary>
         public RadioRegistry Registry => _registry;
@@ -363,6 +384,14 @@ namespace RadioSignal
         {
             if (device != null)
                 return true;
+            if (_boundRadioId != null)
+            {
+                var own = _registry.Find(_boundRadioId);
+                if (own != null && Attach(own, removeIfRefused: false))
+                    return true;
+                HardwareStatusMessage = own == null ? $"{_boundRadioId} is no longer connected" : $"{own.DisplayName} is in use elsewhere";
+                return false;
+            }
             foreach (var idle in _registry.Hosts.Where(h => h.Kind != RadioKind.Probe && h.IsIdle))
             {
                 if (Attach(idle, removeIfRefused: false))
@@ -3295,8 +3324,20 @@ namespace RadioSignal
             }
             try
             {
-                if (Interlocked.Exchange(ref device, null) is { } dev && !_registry.Remove(dev))
-                    dev.Dispose();
+                if (Interlocked.Exchange(ref device, null) is { } dev)
+                {
+                    SignalRadioChanged();
+                    if (_boundRadioId != null)
+                    {
+                        // A pipeline for one radio only borrowed it: hand it back to the registry, still open
+                        try { dev.AMPEnable = false; } catch { }
+                        _registry.FindByDevice(dev)?.Release();
+                    }
+                    else if (!_registry.Remove(dev))
+                    {
+                        dev.Dispose();
+                    }
+                }
             }
             catch { }
             if (_ownsScheduler)

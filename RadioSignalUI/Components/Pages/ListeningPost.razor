@@ -162,7 +162,7 @@
                 @if (Post.Playback != null)
                 {
                     <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="BackToLive" disabled="@_starting"
-                            title="@(CanListenOnRadio ? $"Close the capture and listen to {radio.RadioName ?? "the radio"} again" : "Close the capture (no radio is connected to go back to)")">
+                            title="@(CanListenOnRadio ? $"Close the capture and listen to {Post.RadioDisplayName} again" : "Close the capture (no radio is connected to go back to)")">
                         <i class="bi bi-broadcast"></i> Back to live
                     </button>
                 }
@@ -176,9 +176,9 @@
             else
             {
                 <button type="button" class="btn btn-sm btn-info py-0 px-2" style="height: 26px;" disabled="@(!CanListenOnRadio || _starting)"
-                        title="@(!radio.IsHardwareConnected ? "No radio connected" : radio.IsProbeConnected ? radio.CanPackBand ? $"Tune the probe's radio to the {Post.Band.Name} band. The phone packs the band: only the stations found cross the network." : "This probe app can't pack a band: update it on the phone" : $"Tune the radio to the {Post.Band.Name} band and listen to all of it")"
+                        title="@(!Post.Radio.IsHardwareConnected ? "No radio connected" : Post.Radio.IsProbeConnected ? Post.Radio.CanPackBand ? $"Tune the probe's radio to the {Post.Band.Name} band. The phone packs the band: only the stations found cross the network." : "This probe app can't pack a band: update it on the phone" : $"Tune the radio to the {Post.Band.Name} band and listen to all of it")"
                         @onclick="() => Start(simulate: false)">
-                    <i class="bi bi-broadcast"></i> Listen on @(radio.RadioName ?? "radio")
+                    <i class="bi bi-broadcast"></i> Listen on @Post.RadioDisplayName
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" disabled="@_starting"
                         title="@(Post.Band.IsBroadcast ? "Ten synthetic stations, each holding one note. Uses no radio." : $"Eight synthetic {Post.Band.Mode} channels, each holding one note. Uses no radio.")" @onclick="() => Start(simulate: true)">
@@ -468,14 +468,14 @@
     // The gain boxes take typed values: kept within the range and rounded to the step the radio has
     private int LnaGain
     {
-        get => (int)radio.LNAGainDb;
-        set => radio.LNAGainDb = Math.Clamp((int)Math.Round(value / 8.0) * 8, 0, 40);
+        get => (int)Post.Radio.LNAGainDb;
+        set => Post.Radio.LNAGainDb = Math.Clamp((int)Math.Round(value / 8.0) * 8, 0, 40);
     }
 
     private int VgaGain
     {
-        get => (int)radio.VGAGainDb;
-        set => radio.VGAGainDb = Math.Clamp((int)Math.Round(value / 2.0) * 2, 0, 62);
+        get => (int)Post.Radio.VGAGainDb;
+        set => Post.Radio.VGAGainDb = Math.Clamp((int)Math.Round(value / 2.0) * 2, 0, 62);
     }
 
     private bool _libraryOpen;
@@ -703,7 +703,7 @@
     }
 
     /// <summary>A local radio streams the whole band; a remote probe packs it on the phone (a probe app new enough).</summary>
-    private bool CanListenOnRadio => radio.IsHardwareConnected && (!radio.IsProbeConnected || radio.CanPackBand);
+    private bool CanListenOnRadio => Post.Radio.IsHardwareConnected && (!Post.Radio.IsProbeConnected || Post.Radio.CanPackBand);
 
     // ---- Stereo or mono ----
 

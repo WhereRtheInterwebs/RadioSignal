@@ -1,0 +1,139 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using RadioSignal.Hardware;
+
+namespace RadioSignal.Radios
+{
+    /// <summary>
+    /// One <see cref="RadioPipeline"/> per radio, so tools can work on different radios at once, each with its own
+    /// independent processing. The main pipeline (the one the Oscilloscope and transmissions use) serves whatever radio
+    /// it has attached. Every other radio gets a pipeline of its own on first use (<see cref="RadioPipeline.ForRadio"/>),
+    /// which starts from the main pipeline's gains. All of them ask the same <see cref="RadioScheduler"/> before every
+    /// session, so priorities hold across tools. A radio's pipeline is disposed when the radio leaves the registry.
+    /// </summary>
+    public sealed class RadioPipelines : IDisposable
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, RadioPipeline> _byRadio = new(StringComparer.Ordinal);
+        private bool _disposed;
+
+        public RadioPipelines(RadioPipeline primary)
+        {
+            Primary = primary ?? throw new ArgumentNullException(nameof(primary));
+            Primary.Registry.Changed += OnRegistryChanged;
+        }
+
+        /// <summary>The main pipeline: the radio the Oscilloscope, sweeps and transmissions use.</summary>
+        public RadioPipeline Primary { get; }
+
+        public RadioRegistry Registry => Primary.Registry;
+
+        public RadioScheduler Scheduler => Primary.Scheduler;
+
+        /// <summary>
+        /// The pipeline that drives <paramref name="host"/>: the main pipeline when it has that radio, else the radio's
+        /// own pipeline (made now if needed). Null when another pipeline already drives the radio, or it has gone.
+        /// </summary>
+        public RadioPipeline? For(RadioHost host)
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            if (Primary.RadioIdInUse == host.Id)
+                return Primary;
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_byRadio.TryGetValue(host.Id, out var existing))
+                {
+                    if (existing.IsHardwareConnected && existing.RadioIdInUse == host.Id)
+                        return existing;
+                    _byRadio.Remove(host.Id);
+                    existing.Dispose();
+                }
+                var pipeline = RadioPipeline.ForRadio(host, Scheduler, Primary.CenterFrequencyMHz);
+                if (!pipeline.IsHardwareConnected)
+                {
+                    pipeline.Dispose();
+                    return null;
+                }
+                pipeline.LNAGainDb = Primary.LNAGainDb;
+                pipeline.VGAGainDb = Primary.VGAGainDb;
+                pipeline.TXVGAGainDb = Primary.TXVGAGainDb;
+                _byRadio[host.Id] = pipeline;
+                Console.WriteLine($"[Radios] Own pipeline for {host}");
+                return pipeline;
+            }
+        }
+
+        /// <summary>The radios' own pipelines made so far (not the main one).</summary>
+        public IReadOnlyList<RadioPipeline> Others
+        {
+            get { lock (_gate) return _byRadio.Values.ToList(); }
+        }
+
+        /// <summary>
+        /// Opens every local radio this process doesn't hold yet (each HackRF on USB) and adds it to the registry,
+        /// where the scheduler can hand it out. Returns how many it added. Never throws: a missing driver just means
+        /// none.
+        /// </summary>
+        public static int OpenLocalRadios(RadioRegistry registry)
+        {
+            ArgumentNullException.ThrowIfNull(registry);
+            List<HackRfDevice> opened;
+            try
+            {
+                opened = HackRfDevice.OpenAll(
+                    serial => registry.Contains(RadioRegistry.IdFor(RadioKind.HackRf, serial)),
+                    (serial, ex) => Console.WriteLine(serial.Length == 0
+                        // An open HackRF often can't report its serial: most likely one this or another program holds
+                        ? $"[Radios] Skipped a HackRF that is already open (its serial can't be read): {ex.Message}"
+                        : $"[Radios] HackRF …{serial[^Math.Min(4, serial.Length)..]} is not available (in use by another program?): {ex.Message}"));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Radios] Could not look for HackRFs: {ex.Message}");
+                return 0;
+            }
+            foreach (var radio in opened)
+                registry.Add(radio);
+            return opened.Count;
+        }
+
+        private void OnRegistryChanged()
+        {
+            List<RadioPipeline> gone;
+            lock (_gate)
+            {
+                if (_disposed)
+                    return;
+                var ids = Registry.Hosts.Select(h => h.Id).ToHashSet(StringComparer.Ordinal);
+                gone = _byRadio.Where(kv => !ids.Contains(kv.Key)).Select(kv => kv.Value).ToList();
+                foreach (var pipeline in gone)
+                    _byRadio.Remove(pipeline.BoundRadioId!);
+            }
+            foreach (var pipeline in gone)
+            {
+                try { pipeline.Dispose(); }
+                catch (Exception ex) { Console.WriteLine($"[Radios] Closing a radio's pipeline failed: {ex.Message}"); }
+            }
+        }
+
+        public void Dispose()
+        {
+            List<RadioPipeline> all;
+            lock (_gate)
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                all = _byRadio.Values.ToList();
+                _byRadio.Clear();
+            }
+            Primary.Registry.Changed -= OnRegistryChanged;
+            foreach (var pipeline in all)
+            {
+                try { pipeline.Dispose(); } catch { }
+            }
+        }
+    }
+}

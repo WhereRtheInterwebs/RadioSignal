@@ -14,6 +14,8 @@ builder.Services.AddSingleton(_ => new RadioSignal.Radios.RadioRegistry(new Radi
 builder.Services.AddSingleton(x => new RadioSignal.Radios.RadioScheduler(x.GetRequiredService<RadioSignal.Radios.RadioRegistry>()));
 builder.Services.AddSingleton(x => new RadioPipeline(315, x.GetRequiredService<RadioSignal.Radios.RadioRegistry>(),
     x.GetRequiredService<RadioSignal.Radios.RadioScheduler>()));
+// A pipeline of its own for every other radio, so tools can work on different radios at once
+builder.Services.AddSingleton(x => new RadioSignal.Radios.RadioPipelines(x.GetRequiredService<RadioPipeline>()));
 builder.Services.AddSingleton<RadioSignal.Protocols.ProtocolRepository>();
 builder.Services.AddSingleton<PacketHistoryManager>();
 // Listening Post: one engine for the server, shared by every page that opens it
@@ -49,6 +51,16 @@ builder.Services.AddScoped<SignalLoadService>();
 builder.Services.AddAntiforgery(options => options.Cookie.Name = ".RadioSignal.Antiforgery");
 
 var app = builder.Build();
+
+// Every local radio is opened at start (the main pipeline took the first), so the scheduler can hand each one to a
+// different tool. Radios:OpenAllAtStartup=false leaves the others for another program to use.
+if (!string.Equals(builder.Configuration["Radios:OpenAllAtStartup"], "false", StringComparison.OrdinalIgnoreCase))
+{
+    app.Services.GetRequiredService<RadioPipeline>();
+    int more = RadioSignal.Radios.RadioPipelines.OpenLocalRadios(app.Services.GetRequiredService<RadioSignal.Radios.RadioRegistry>());
+    if (more > 0)
+        Console.WriteLine($"[Radios] Opened {more} more local radio(s)");
+}
 
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())

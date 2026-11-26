@@ -63,7 +63,15 @@ public sealed class ListeningPostService : IDisposable
         internal bool WantsAny => !_wanted.IsEmpty;
     }
 
+    // The main pipeline (the Oscilloscope's and transmissions' radio) and every other radio's own
     private readonly RadioPipeline _radio;
+    private readonly RadioSignal.Radios.RadioPipelines _pipelines;
+
+    // The pipeline of the radio the current session listens on; the main one while idle
+    private RadioPipeline? _listening;
+
+    /// <summary>The pipeline of the radio the Listening Post uses now, or the main one while it isn't listening.</summary>
+    public RadioPipeline Radio => _listening ?? _radio;
 
     /// <summary>RF front-end amplifier (about +14 dB). Applied when listening starts and live while it runs.</summary>
     public bool Amp
@@ -73,7 +81,7 @@ public sealed class ListeningPostService : IDisposable
         {
             _amp = value;
             if (IsRunning)
-                _radio.AMPEnable = value;
+                Radio.AMPEnable = value;
         }
     }
     private bool _amp;
@@ -93,9 +101,10 @@ public sealed class ListeningPostService : IDisposable
     private byte[] _spectrumBytes = Array.Empty<byte>();
     private int _frameStations;
 
-    public ListeningPostService(RadioPipeline radio)
+    public ListeningPostService(RadioSignal.Radios.RadioPipelines pipelines)
     {
-        _radio = radio;
+        _pipelines = pipelines;
+        _radio = pipelines.Primary;
         _recorder = Task.Factory.StartNew(RunRecorder, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         // Recordings cut off by a crash or a kill are completed in the background
         _recorderQueue.Writer.TryWrite(() =>
@@ -290,6 +299,8 @@ public sealed class ListeningPostService : IDisposable
         double appliedPpm = Tuning.Ppm;
         double tuneMHz = options.CenterFrequencyMHz;
         bool amp = Amp;
+        var pipeline = _radio;
+        _listening = null;
         if (!simulate && playback == null)
         {
             Status = "Waiting for the radio…";
@@ -300,15 +311,17 @@ public sealed class ListeningPostService : IDisposable
                 // just clears the band's edge channels (±9.9 MHz for FM broadcast).
                 AppliedTuningPpm = appliedPpm;
                 tuneMHz = TuningErrorEstimator.CorrectedTuningMHz(options.CenterFrequencyMHz, appliedPpm);
+                pipeline = ChooseRadio(tuneMHz, options.FilterBandwidthMHz, options.SampleRateMHz);
+                _listening = pipeline;
                 // A remote probe can't send the band, so it packs it: only the stations found cross the network
-                if (_radio.CanPackBand)
+                if (pipeline.CanPackBand)
                 {
-                    packedLease = await _radio.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
+                    packedLease = await pipeline.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
                         options.FftSize, enableAmp: amp, cancellationToken: token);
                 }
                 else
                 {
-                    lease = await _radio.OpenRawRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
+                    lease = await pipeline.OpenRawRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
                         enableAmp: amp, cancellationToken: token);
                 }
             }
@@ -349,7 +362,7 @@ public sealed class ListeningPostService : IDisposable
             _linkBytes = 0;
             _linkClock.Restart();
             LinkMbps = 0;
-            SourceLabel = playback != null ? playback.Name : !_simulated ? _radio.RadioName ?? "Radio" : "Simulated air";
+            SourceLabel = playback != null ? playback.Name : !_simulated ? RadioLabel(pipeline) : "Simulated air";
             Status = !_simulated ? "" : simulate ? "Preparing simulated air…" : "No radio available: preparing simulated air…";
             _worker = Task.Factory.StartNew(
                 () =>
@@ -357,10 +370,10 @@ public sealed class ListeningPostService : IDisposable
                     if (playback != null)
                         RunCapture(engine, playback, token);
                     else if (packedLease != null)
-                        RunPacked(engine, packedLease, token, ct => _radio.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz,
+                        RunPacked(engine, packedLease, token, ct => pipeline.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz,
                             options.FilterBandwidthMHz, options.FftSize, enableAmp: amp, cancellationToken: ct));
                     else if (lease != null)
-                        RunRadio(engine, lease, token, ct => _radio.OpenRawRxAsync(tuneMHz, options.SampleRateMHz,
+                        RunRadio(engine, lease, token, ct => pipeline.OpenRawRxAsync(tuneMHz, options.SampleRateMHz,
                             options.FilterBandwidthMHz, enableAmp: amp, cancellationToken: ct));
                     else
                         RunSimulated(engine, token);
@@ -454,7 +467,7 @@ public sealed class ListeningPostService : IDisposable
             Console.WriteLine($"[ListeningPost] {what} stream ended: {ex.Message}");
             Status = $"The {what} stopped: {ex.Message}";
             if (!token.IsCancellationRequested)
-                _radio.DisconnectHardware(ex.Message);
+                Radio.DisconnectHardware(ex.Message);
         }
         finally
         {
@@ -509,6 +522,38 @@ public sealed class ListeningPostService : IDisposable
         }
         return lease;
     }
+
+    /// <summary>
+    /// The radio to listen on, by the scheduler: one wide enough for the band and allowed on it, a free one before
+    /// interrupting anyone, and one that the Oscilloscope and transmissions don't use before the one they do, so
+    /// listening is not paused by them. Probes are only used through the main pipeline for now. The main pipeline
+    /// when nothing fits (it then simulates, as before).
+    /// </summary>
+    private RadioPipeline ChooseRadio(double tuneMHz, double bandwidthMHz, double sampleRateMHz)
+    {
+        string? main = _radio.RadioIdInUse;
+        var request = new RadioSignal.Radios.RadioRequest
+        {
+            Owner = "Listening Post",
+            Priority = RadioSignal.Radios.RadioPriority.Background,
+            Preemptible = true,
+            Span = RadioSignal.Radios.FrequencyRange.Around(tuneMHz, bandwidthMHz),
+            MinSampleRateMHz = sampleRateMHz,
+            Match = h => h.Kind != RadioSignal.Radios.RadioKind.Probe || h.Id == main,
+        };
+        var host = _pipelines.Scheduler.Place(request, h => h.Id == main ? 1 : 0);
+        var chosen = host != null ? _pipelines.For(host) : null;
+        if (chosen != null && chosen != _radio)
+            Console.WriteLine($"[ListeningPost] Listening on {host!.DisplayName}, leaving {(_radio.RadioName ?? "the main radio")} to the other tools");
+        return chosen ?? _radio;
+    }
+
+    /// <summary>What the user calls the radio of <paramref name="pipeline"/>.</summary>
+    private string RadioLabel(RadioPipeline pipeline) =>
+        pipeline.RadioIdInUse is { } id && _pipelines.Registry.Find(id) is { } host ? host.DisplayName : pipeline.RadioName ?? "Radio";
+
+    /// <summary>What the user calls the radio the Listening Post uses (or would use next).</summary>
+    public string RadioDisplayName => RadioLabel(Radio);
 
     public async Task StopAsync()
     {

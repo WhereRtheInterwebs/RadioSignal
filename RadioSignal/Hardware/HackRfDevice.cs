@@ -99,6 +99,47 @@ namespace RadioSignal.Hardware
         }
 
         /// <summary>
+        /// Opens every connected HackRF whose serial <paramref name="skipSerial"/> does not reject. A HackRF that won't
+        /// open (another program has it) is reported to <paramref name="failed"/> with its serial and skipped.
+        /// </summary>
+        public static List<HackRfDevice> OpenAll(Func<string, bool>? skipSerial, Action<string, Exception>? failed = null)
+        {
+            EnsureInitialized();
+            var opened = new List<HackRfDevice>();
+            var list = LibHackrf.hackrf_device_list();
+            if (list == null)
+                return opened;
+            try
+            {
+                for (int i = 0; i < list->DeviceCount; i++)
+                {
+                    string serial = list->SerialNumbers != null ? LibHackrf.PtrToString(list->SerialNumbers[i]) ?? "" : "";
+                    if (skipSerial != null && serial.Length > 0 && skipSerial(serial))
+                        continue;
+                    HackRfDevice? device = null;
+                    try
+                    {
+                        IntPtr handle;
+                        Check(LibHackrf.hackrf_device_list_open(list, i, &handle), "hackrf_device_list_open");
+                        device = new HackRfDevice(handle, serial);
+                        device.EnterSafeState();
+                        opened.Add(device);
+                    }
+                    catch (Exception ex)
+                    {
+                        device?.Dispose();
+                        failed?.Invoke(serial, ex);
+                    }
+                }
+            }
+            finally
+            {
+                LibHackrf.hackrf_device_list_free(list);
+            }
+            return opened;
+        }
+
+        /// <summary>
         /// Opens the first connected HackRF whose serial <paramref name="skipSerial"/> does not reject (pass one to skip
         /// the HackRFs this process already has open), or returns null when there is no such HackRF.
         /// </summary>

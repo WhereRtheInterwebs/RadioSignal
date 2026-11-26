@@ -154,10 +154,24 @@ Frequency correction moves onto each radio and applies to **every** tool, includ
   reopens the band on the same tuning when the radio is free. This was verified on a HackRF: the Oscilloscope took the
   radio and the Listening Post resumed after.
 
+- **Per-radio pipelines** (`RadioPipelines`):
+  - The main pipeline keeps whatever radio it has attached, and the Oscilloscope, sweeps and transmissions use it.
+  - Every other radio gets its own `RadioPipeline.ForRadio` on first use, starting from the main pipeline's gains.
+    Disposing it hands the radio back open, and it goes away when its radio leaves the registry.
+  - At startup every local HackRF is opened into the registry (`Radios:OpenAllAtStartup=false` turns this off). A
+    HackRF another program holds is skipped.
+- **The Listening Post picks its radio** with `RadioScheduler.Place`: one wide enough for the band (the band's sample
+  rate) and allowed on it, a free one before interrupting anyone, and one the main pipeline doesn't use before the one
+  it does. So with two HackRFs, transmitting or using the Oscilloscope doesn't pause listening. Its page's gain
+  controls follow the radio it uses.
+
 Still to do in phase 2:
 
-- Per-radio pipeline sessions, so tools run on different radios at once. The pipeline still drives one radio.
+- The Oscilloscope and transmissions still use the main pipeline only. Placing them (e.g. transmit on any free
+  transmit-capable radio) needs their UI state to follow the chosen pipeline.
+- Probes are only used through the main pipeline (phase 3).
 - Show the scheduler state (leases, the queue) in the UI.
+- Frequency correction is still one global value learned from FM. Per-radio correction comes with phase 5.
 
 ## Phases (each can be merged and works on its own)
 
