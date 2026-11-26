@@ -186,6 +186,64 @@
         }
     </section>
 
+    @if (UsbTopology.IsSupported && Hosts.Any(h => !h.IsRemote))
+    {
+        var usb = UsbRadios();
+        var warnings = UsbTopology.Assess(usb);
+        <section class="rm-card">
+            <h5>
+                <i class="bi bi-usb-symbol"></i> USB
+                <button type="button" class="btn btn-sm btn-outline-secondary py-0 rm-h5-action" @onclick="RefreshUsb" title="Read the USB tree again">Refresh</button>
+            </h5>
+            <p class="rm-help">
+                Where each radio is plugged in. Radios behind one hub share a single USB 2 link (about @UsbTopology.Usb2PracticalMBps.ToString("0") MB/s),
+                and a HackRF at 20 MSPS needs 40 MB/s, so give fast radios their own port, ideally on separate controllers.
+            </p>
+            @foreach (var warning in warnings)
+            {
+                <div class="rm-usb-warning @(warning.Severe ? "rm-usb-severe" : null)"><i class="bi bi-exclamation-triangle"></i> @warning.Message</div>
+            }
+            @if (usb.Count == 0)
+            {
+                <p class="rm-dim">No radio could be found in the USB tree (an RTL-SDR whose serial isn't unique can't be told apart).</p>
+            }
+            else
+            {
+                <div class="rm-usb-tree">
+                    @foreach (var controller in usb.GroupBy(r => r.Path.Controller.InstanceId))
+                    {
+                        var first = controller.First().Path;
+                        <div class="rm-usb-controller">
+                            <div class="rm-usb-node" title="@controller.Key">
+                                <i class="bi bi-cpu"></i> @first.Controller.Name
+                                <span class="rm-dim">@(first.IsUsb2Controller ? "USB 2: one shared bus" : "a link per root port") · @controller.Sum(r => r.MegabytesPerSecond).ToString("0.#") MB/s now</span>
+                            </div>
+                            @foreach (var radio in controller.OrderBy(r => r.Path.ToString()))
+                            {
+                                <div class="rm-usb-radio">
+                                    @foreach (var hub in radio.Path.ExternalHubs)
+                                    {
+                                        <span class="rm-usb-hub" title="@hub.InstanceId"><i class="bi bi-diagram-2"></i> @hub.Name ›</span>
+                                    }
+                                    <span class="rm-dim">@(radio.Path.Port ?? "port ?") ›</span>
+                                    <strong>@radio.RadioName</strong>
+                                    <span class="rm-dim">@(radio.MegabytesPerSecond > 0 ? $"{radio.MegabytesPerSecond:0.#} MB/s" : "idle")</span>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            @{
+                var unplaced = Hosts.Where(h => !h.IsRemote && !usb.Any(r => r.RadioId == h.Id)).ToList();
+            }
+            @if (unplaced.Count > 0)
+            {
+                <p class="rm-dim">Not found in the USB tree: @string.Join(", ", unplaced.Select(h => h.DisplayName)).</p>
+            }
+        </section>
+    }
+
     <section class="rm-card">
         <h5><i class="bi bi-list-task"></i> Scheduler</h5>
         <p class="rm-help">
@@ -308,6 +366,27 @@
 </div>
 
 @code {
+    // Where each local radio is plugged in, read once per radio (the tree only changes when something is replugged)
+    private readonly Dictionary<string, UsbPath?> _usbPaths = new();
+
+    private List<UsbRadio> UsbRadios()
+    {
+        var radios = new List<UsbRadio>();
+        foreach (var host in Hosts.Where(h => !h.IsRemote))
+        {
+            if (!_usbPaths.TryGetValue(host.Id, out var path))
+                _usbPaths[host.Id] = path = UsbTopology.Locate(host);
+            if (path == null)
+                continue;
+            // Interleaved 8-bit I/Q: two bytes per sample while streaming
+            double mbps = host.Device.IsStreaming ? host.Device.SampleFrequencyMHz * 2 : 0;
+            radios.Add(new UsbRadio(host.Id, host.DisplayName, path, mbps));
+        }
+        return radios;
+    }
+
+    private void RefreshUsb() => _usbPaths.Clear();
+
     private const int TimelineMinutes = 10;
     private System.Threading.Timer? _tick;
 

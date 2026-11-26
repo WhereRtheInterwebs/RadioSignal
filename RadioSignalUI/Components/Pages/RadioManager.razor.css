@@ -381,3 +381,50 @@
     color: #94a3b8;
     cursor: pointer;
 }
+
+/* USB tree */
+.rm-h5-action {
+    margin-left: auto;
+    font-size: 0.74rem;
+}
+
+.rm-usb-warning {
+    color: #fbbf24;
+    margin: 0 0 0.45rem;
+}
+
+.rm-usb-severe {
+    color: #f87171;
+}
+
+.rm-usb-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.rm-usb-node {
+    color: #f8fafc;
+    display: flex;
+    gap: 0.5rem;
+    align-items: baseline;
+    flex-wrap: wrap;
+}
+
+.rm-usb-node i {
+    color: #38bdf8;
+}
+
+.rm-usb-radio {
+    margin: 0.25rem 0 0 1.3rem;
+    padding-left: 0.6rem;
+    border-left: 1px solid #334155;
+    display: flex;
+    gap: 0.4rem;
+    align-items: baseline;
+    flex-wrap: wrap;
+}
+
+.rm-usb-hub {
+    color: #cbd5e1;
+}
