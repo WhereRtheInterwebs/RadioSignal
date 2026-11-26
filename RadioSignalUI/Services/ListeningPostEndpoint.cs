@@ -155,7 +155,7 @@ public static class ListeningPostEndpoint
                 await body.WriteAsync(buffer.AsMemory(0, fill), context.RequestAborted);
         });
 
-        endpoints.Map(AudioPath, async (HttpContext context, ListeningPostService service) =>
+        endpoints.Map(AudioPath, async (HttpContext context, ListeningPostHub hub) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
             {
@@ -174,7 +174,8 @@ public static class ListeningPostEndpoint
             }
 
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
-            var client = service.AddAudioClient();
+            // One connection plays every band open on the page
+            var client = hub.AddAudioClient();
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
             try
             {
@@ -189,7 +190,7 @@ public static class ListeningPostEndpoint
             }
             finally
             {
-                service.RemoveAudioClient(client);
+                hub.RemoveAudioClient(client);
             }
         });
     }

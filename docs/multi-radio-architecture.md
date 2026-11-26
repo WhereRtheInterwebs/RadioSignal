@@ -201,7 +201,15 @@ Still to do in phase 2:
 - Tested with three fake RTL-SDRs on FM: three segments and a gap, frames flowing, every lease released on stop.
   The one-HackRF path is unchanged, checked live: 15 FM stations.
 
-Still to do in phase 4: several bands at once (a session as a set of bands).
+- **Several bands at once** (`ListeningPostHub`):
+  - The page's own band stays on top, with all its features. Each band added below is a Listening Post session of its
+    own (its radio or radios from the scheduler, engine, stations and recordings), shown as a stacked panel:
+    header, coverage ruler, spectrum and waterfall (`lpBands.js`), and its stations with Listen and Record.
+  - One browser audio connection plays every band: the hub attaches it to every session. Since the mixer is keyed by
+    kHz, a band that overlaps one already open can't be added.
+  - With no radio free, an added band waits in the scheduler's queue, showing so in its panel. Checked live: FM on the
+    HackRF on top, Airband on simulated air below.
+  - Not handled: switching the top band to one that overlaps an added band.
 
 ## Phase 5 so far (Radio Manager)
 

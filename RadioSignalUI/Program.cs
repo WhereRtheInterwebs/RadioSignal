@@ -20,6 +20,8 @@ builder.Services.AddSingleton<RadioSignal.Protocols.ProtocolRepository>();
 builder.Services.AddSingleton<PacketHistoryManager>();
 // Listening Post: one engine for the server, shared by every page that opens it
 builder.Services.AddSingleton<ListeningPostService>();
+// More bands at once, each a session of its own below the Listening Post's band
+builder.Services.AddSingleton<ListeningPostHub>();
 // What a frequency is, here: band plan, FCC licence files and broadcast lists, kept under LocalAppData/RadioSignal/fcc
 builder.Services.AddSingleton(_ => new RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService(
     builder.Configuration["FrequencyInfo:DataDirectory"]));

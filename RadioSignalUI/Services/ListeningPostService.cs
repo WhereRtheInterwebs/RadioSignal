@@ -348,6 +348,15 @@ public sealed class ListeningPostService : IDisposable
     }
 
     /// <summary>
+    /// Also sends this band's stations to a browser connection another band's session made, so one connection plays
+    /// every band open on the page (<see cref="ListeningPostHub"/>). Frequencies don't repeat across open bands.
+    /// </summary>
+    public void AttachAudioClient(AudioClient client) => _audioClients[client] = 1;
+
+    /// <summary>Stops sending to <paramref name="client"/> without closing it (its own session closes it).</summary>
+    public void DetachAudioClient(AudioClient client) => _audioClients.TryRemove(client, out _);
+
+    /// <summary>
     /// Starts listening: on the radio, or on simulated air when <paramref name="simulate"/> is set or no radio can
     /// deliver a raw stream. Does nothing while already running.
     /// </summary>
