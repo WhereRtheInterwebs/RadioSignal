@@ -65,6 +65,12 @@ namespace RadioSignal.Hardware
 
         public bool SupportsTransmit => true;
 
+        public RadioSignal.Radios.RadioKind Kind => RadioSignal.Radios.RadioKind.HackRf;
+
+        string? IRadioDevice.Serial => string.IsNullOrEmpty(SerialNumber) ? null : SerialNumber;
+
+        public RadioSignal.Radios.RadioCapabilities Capabilities => RadioSignal.Radios.RadioCapabilities.HackRf;
+
         IRadioRxStream IRadioDevice.StartRx(bool enableAmp) => StartRx(enableAmp);
 
         IRadioRxStream IRadioDevice.StartSweepRx(HackRfSweepConfig config, bool enableAmp) => StartSweepRx(config, enableAmp);
@@ -92,8 +98,11 @@ namespace RadioSignal.Hardware
             }
         }
 
-        /// <summary>Opens the first connected HackRF, or returns null when none is plugged in.</summary>
-        public static HackRfDevice? OpenFirst()
+        /// <summary>
+        /// Opens the first connected HackRF whose serial <paramref name="skipSerial"/> does not reject (pass one to skip
+        /// the HackRFs this process already has open), or returns null when there is no such HackRF.
+        /// </summary>
+        public static HackRfDevice? OpenFirst(Func<string, bool>? skipSerial = null)
         {
             EnsureInitialized();
             var list = LibHackrf.hackrf_device_list();
@@ -101,11 +110,21 @@ namespace RadioSignal.Hardware
                 return null;
             try
             {
-                if (list->DeviceCount <= 0)
+                int index = -1;
+                string serial = "";
+                for (int i = 0; i < list->DeviceCount; i++)
+                {
+                    string candidate = list->SerialNumbers != null ? LibHackrf.PtrToString(list->SerialNumbers[i]) ?? "" : "";
+                    if (skipSerial != null && candidate.Length > 0 && skipSerial(candidate))
+                        continue;
+                    index = i;
+                    serial = candidate;
+                    break;
+                }
+                if (index < 0)
                     return null;
                 IntPtr handle;
-                Check(LibHackrf.hackrf_device_list_open(list, 0, &handle), "hackrf_device_list_open");
-                string serial = list->SerialNumbers != null ? LibHackrf.PtrToString(list->SerialNumbers[0]) ?? "" : "";
+                Check(LibHackrf.hackrf_device_list_open(list, index, &handle), "hackrf_device_list_open");
                 var device = new HackRfDevice(handle, serial);
                 try
                 {

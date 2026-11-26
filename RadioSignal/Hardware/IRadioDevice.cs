@@ -26,6 +26,18 @@ namespace RadioSignal.Hardware
         /// <summary>One line for logs: serial, firmware, library versions and the like.</summary>
         string Description { get; }
 
+        /// <summary>What kind of radio this is (the registry builds its id from this and <see cref="Serial"/>).</summary>
+        RadioSignal.Radios.RadioKind Kind => RadioSignal.Radios.RadioKind.Other;
+
+        /// <summary>
+        /// What tells this radio apart from others of its kind across restarts (a HackRF's serial, a paired phone's
+        /// id), or null when nothing does.
+        /// </summary>
+        string? Serial => null;
+
+        /// <summary>What the radio can do, for the scheduler. Defaults to a guess from the flags below.</summary>
+        RadioSignal.Radios.RadioCapabilities Capabilities => RadioSignal.Radios.RadioCapabilities.Infer(this);
+
         /// <summary>True when <see cref="StartSweepRx"/> works. The pipeline does not offer a sweep otherwise.</summary>
         bool SupportsSweep { get; }
 

@@ -7,7 +7,10 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
-builder.Services.AddSingleton(x => new RadioPipeline(315));
+// Every radio the desktop has open, with the user's profile of each (names, pins, antennas, corrections)
+builder.Services.AddSingleton(_ => new RadioSignal.Radios.RadioRegistry(new RadioSignal.Radios.RadioProfileStore(
+    builder.Configuration["Radios:ProfilesFile"] ?? RadioSignal.Radios.RadioProfileStore.DefaultPath)));
+builder.Services.AddSingleton(x => new RadioPipeline(315, x.GetRequiredService<RadioSignal.Radios.RadioRegistry>()));
 builder.Services.AddSingleton<RadioSignal.Protocols.ProtocolRepository>();
 builder.Services.AddSingleton<PacketHistoryManager>();
 // Listening Post: one engine for the server, shared by every page that opens it

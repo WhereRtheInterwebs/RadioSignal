@@ -1,0 +1,151 @@
+# Multi-radio architecture (Level5)
+
+Status: phase 1 in progress. This document records the design agreed for supporting several radios at once.
+
+## Goals
+
+- Several radios at once: local HackRFs, cheap RTL-SDRs (receive only), several Android or SBC probes, and a
+  simulated radio. Each radio runs its own independent pipeline. There are **no combined FFTs** across radios.
+- Pin a radio to a frequency band, for example when a specific antenna is attached.
+- Tools ask a **resource scheduler** for a radio and never talk to a radio directly.
+- Priorities: real-time analysis (Oscilloscope) > transmit > passive listening (Listening Post).
+- Lower-priority work **pauses and resumes gracefully** instead of stopping.
+- The Probes card on Home grows into a **Radio Manager** for every radio and probe.
+
+## Where we start (Level4/Level5 tip, 296d670)
+
+`RadioPipeline` is a DI singleton that owns one `device`, plus one `TxRxLock` semaphore that hands the radio out in
+FIFO order with no way to interrupt the holder. The Listening Post holds a lease indefinitely, so a transmission
+waits behind it. Tuning (frequency, rate, gains, `DsoSettings`) lives on the pipeline, and leases restore it
+afterwards (`EndRawRx`). One `_availableProbe` is swapped in as *the* device. Simulation is the `device == null`
+branch. Frequency correction (`TuningCorrection`) is global and only the Listening Post applies it.
+
+## Building blocks
+
+### Radio registry and hosts
+
+- `RadioRegistry` holds one `RadioHost` per radio: local HackRFs (by serial), RTL-SDRs, each probe, and the
+  simulated radio. Plug and unplug events come from discovery and from the OS later.
+- `RadioHost` owns its `IRadioDevice`: opening, health, reconnecting, the amplifier-off safety rules and disposal.
+  It also carries the radio's identity and the user's `RadioProfile`.
+- A stable `RadioId`: `hackrf:<serial>`, `rtlsdr:<serial or usb path>`, `probe:<device id>`, `sim`.
+
+### Capabilities
+
+Each radio reports what it can do: receive and transmit ranges, minimum and maximum sample rate, the usable fraction
+of the sample rate, a DC keep-out zone, sweep, transmit, channelizing, band packing, and a link budget for probes.
+The scheduler and the Listening Post coverage planner match against these instead of type checks.
+
+### Radio profile (user configuration, persisted)
+
+Each profile holds a display name, an enabled flag, and the frequency correction: ppm, its source
+(FM / loopback / manual) and when it was measured. It also lists **antenna profiles**, each with:
+
+- the frequency ranges it covers;
+- a pin mode:
+  - **hard**: the radio only accepts jobs inside those ranges;
+  - **soft**: it prefers jobs inside them;
+  - **none**;
+- and a *TX allowed* flag.
+
+"Auto" radio selection follows these profiles. There is **no per-tool radio picker**: tools show which radio they
+got and why they are paused.
+
+### Resource scheduler
+
+Tools submit long-lived **jobs**. The scheduler binds and unbinds radios (**leases**) over a job's lifetime:
+
+```csharp
+var job = scheduler.Submit(new RadioRequest { Priority = Priority.Interactive, Needs = ..., Preemptible = true });
+job.Bound   += lease  => Start(lease);          // a radio was handed over
+job.Unbound += reason => PauseKeepState(reason); // preempted, or the radio was lost
+```
+
+Placement rules, in order:
+
+1. If an idle radio fits, use it. Never interrupt a job when a free radio fits.
+2. Otherwise interrupt the lowest-priority job that can be interrupted on a radio that fits.
+3. Otherwise put the request in a queue, ordered by priority and then arrival time.
+
+Tie-break between radios that fit:
+
+1. A radio pinned to the band wins.
+2. Otherwise the cheapest radio that can do the job, so an RTL takes receive work and keeps the HackRF free.
+3. Otherwise a radio already tuned nearby.
+
+Transmit rules:
+
+- **A keyed transmission always finishes.** A looping transmission can be interrupted between repeats.
+- Queued transmissions run back to back while a **batch budget of about 2 s** lasts. The budget only matters when an
+  Interactive job is waiting. Background jobs wait until the TX queue is empty, then resume after a delay of about
+  300 ms, so a burst of button presses doesn't restart streams repeatedly.
+- Later, a **TX mixer**: transmissions that fit within one sample bandwidth are frequency-shifted, summed and scaled
+  by 1/N. They must share TX gain and amplifier settings.
+- Receive jobs within a few MHz of an active transmission are marked *contaminated*, so the Listening Post doesn't
+  log our own transmission as a station.
+
+**Gang leases**: one job may need several radios at once (calibration). It takes all of them together or none, which
+avoids deadlock.
+
+**Sharing one radio** between tools is deferred. If it is added, it will be a read-only *tap* on another job's
+sample stream: locked tuning, no priority, and paused when its owner pauses. Hosts should be able to send the same
+sample blocks to several readers, so taps stay cheap to add.
+
+### Listening Post coverage
+
+- A band declares **what to cover**: its span and optional channel clusters. Its current sample rate becomes only the
+  preferred rate when one wide radio covers the whole band.
+- A **coverage planner** splits a band into **segments**, one radio each. It prefers one wide radio, then several
+  narrow ones, then partial coverage with visible gaps. Starred stations and recent activity decide what to cover
+  first.
+- Each segment has its own pipeline, its own `ListeningPostEngine` and **its own FFT strip**, labeled with its radio.
+  A band ruler shows coverage and gaps. Only the station list spans segments: neighbouring segments overlap
+  slightly, and a station belongs to the segment whose centre is nearest.
+- A session is a set of bands, so **several bands at once** come for free.
+- Each segment is a background-priority job. A transmission pauses only the segment on that radio. Coverage is
+  re-planned only when a radio joins or leaves, or the bands change.
+
+### Calibration
+
+The HackRF transmits a plain tone (unmodulated carrier) at a frequency allowed on both antennas, at minimum gain with
+the amplifier off. The RTL tunes about 100 kHz away and measures the tone with a long FFT, interpolating the peak.
+
+- The result is the RTL's ppm **relative to the HackRF**.
+- Adding the HackRF's ppm from FM broadcast (`TuningErrorEstimator`) gives the absolute value.
+- Measuring at two frequencies confirms the error scales as ppm rather than being a fixed offset.
+- It runs as a gang-lease job and can re-run in the background while radios are idle.
+
+Frequency correction moves onto each radio and applies to **every** tool, including transmit.
+
+### Radio Manager (replaces the Probes card)
+
+- Every radio: USB, probes (pairing and trust move here), and the simulated radio. Each shows its status, current
+  job, queue, antennas and pins, ppm, link speed, and live data rate and drops.
+- A scheduler timeline showing who held which radio and who was interrupted.
+- **USB topology**: the controller, hub chain and port of each local radio. libusb port paths are matched to Windows
+  `DEVPKEY_Device_LocationPaths`, with `CM_Get_Parent` for names. It shows MB/s added up per controller and hub, and
+  warns on a shared hub (one 480 Mbps link) or a shared older USB 2 (EHCI) controller. Plug and unplug come from
+  `CM_Register_Notification`.
+  - A **bandwidth test** runs the selected radios together for about 10 s and reports drops.
+  - Probes report their own topology (a Pi 3 B shares one USB 2 link with its Ethernet).
+
+## Hardware notes
+
+- HackRF is half-duplex: transmitting on a HackRF requires taking it away from whatever it was receiving.
+- RTL-SDR:
+  - about 2.4 MSPS stable, 24–1766 MHz, receive only, no hardware sweep;
+  - its samples are unsigned 8-bit, converted to signed 8-bit (subtract 128) in the driver so nothing downstream
+    changes;
+  - duplicate serials (`00000001`) are common, so identify it by USB path and suggest `rtl_eeprom`.
+- A HackRF at 20 MSPS is about 40 MB/s, the practical limit of one USB 2 link.
+
+## Phases (each can be merged and works on its own)
+
+1. **Registry, hosts, capabilities, profiles.** `RadioPipeline` attaches to a host from the registry, and probes
+   register as hosts, so several probes are visible. Behaviour is otherwise unchanged.
+2. **Scheduler, jobs and leases, priorities, interrupting, the TX queue and batch budget.** Port the Listening Post
+   to pause and resume, and transmit to the queue, then the Oscilloscope. Per-radio pipeline sessions.
+3. **Several probes** at once as independent radios.
+4. **RTL-SDR driver** and the Listening Post segment model with the coverage planner.
+5. **Radio Manager page**: profiles, pins, USB topology, bandwidth test, timeline. Then calibration.
+6. **TX mixer.**

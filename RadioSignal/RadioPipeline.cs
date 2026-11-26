@@ -10,6 +10,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using RadioSignal.Capture;
 using RadioSignal.Hardware;
+using RadioSignal.Radios;
 using RadioSignal.Dsp;
 using RadioSignal.Models;
 using RadioSignal.Transmit;
@@ -216,7 +217,17 @@ namespace RadioSignal
         public double ReplayPlaybackSpeed { get; set; } = 1.0;
 
         public RadioPipeline(double StartingFreqMHz)
-            : this(StartingFreqMHz, () => HackRfDevice.OpenFirst())
+            : this(StartingFreqMHz, new RadioRegistry())
+        {
+            _ownsRegistry = true;
+        }
+
+        /// <summary>
+        /// A pipeline that takes its radio from <paramref name="registry"/>: an idle local radio there, or else the first
+        /// HackRF on USB that the registry doesn't already hold, which it adds.
+        /// </summary>
+        public RadioPipeline(double StartingFreqMHz, RadioRegistry registry)
+            : this(StartingFreqMHz, registry, null)
         {
         }
 
@@ -225,21 +236,49 @@ namespace RadioSignal
         /// radio, or null when none is available) instead of looking for a local HackRF.
         /// </summary>
         public RadioPipeline(double StartingFreqMHz, Func<IRadioDevice?> radioOpener)
+            : this(StartingFreqMHz, new RadioRegistry(), radioOpener ?? throw new ArgumentNullException(nameof(radioOpener)))
         {
-            _radioOpener = radioOpener ?? throw new ArgumentNullException(nameof(radioOpener));
+            _ownsRegistry = true;
+        }
+
+        private RadioPipeline(double StartingFreqMHz, RadioRegistry registry, Func<IRadioDevice?>? radioOpener)
+        {
+            _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+            _radioOpener = radioOpener ?? (() => HackRfDevice.OpenFirst(
+                serial => registry.Contains(RadioRegistry.IdFor(RadioKind.HackRf, serial))));
             _centerFrequencyMHz = StartingFreqMHz;
             DsoSettings.CenterFrequencyMHz = StartingFreqMHz;
             TryConnectHardware();
         }
 
+        /// <summary>Every radio this desktop has open; the pipeline's own radio is one of them.</summary>
+        public RadioRegistry Registry => _registry;
+
+        private readonly RadioRegistry _registry;
+
+        /// <summary>True when this pipeline made its registry itself, and so disposes it.</summary>
+        private readonly bool _ownsRegistry;
+
+        /// <summary>What the pipeline's radio shows as its holder in the registry.</summary>
+        internal const string RegistryHolder = "Radio pipeline";
+
+        /// <summary>The registry id of the radio in use, or null when none is.</summary>
+        public string? RadioIdInUse => device is { } dev ? _registry.FindByDevice(dev)?.Id : null;
+
         /// <summary>
-        /// Safely attempts to connect or reconnect a radio through the opener (by default the first HackRF on USB).
-        /// Does not throw if none is available, enabling offline replay and synthetic testing.
+        /// Safely attempts to connect or reconnect a radio: an idle local radio already in the registry, or else one
+        /// from the opener (by default the first HackRF on USB not yet in the registry). Does not throw if none is
+        /// available, enabling offline replay and synthetic testing.
         /// </summary>
         public bool TryConnectHardware()
         {
             if (device != null)
                 return true;
+            foreach (var idle in _registry.Hosts.Where(h => h.Kind != RadioKind.Probe && h.IsIdle))
+            {
+                if (Attach(idle, removeIfRefused: false))
+                    return true;
+            }
             IRadioDevice? opened;
             try
             {
@@ -259,18 +298,16 @@ namespace RadioSignal
             return ConnectRadio(opened);
         }
 
-        private readonly object _probeGate = new();
-        private Remote.RemoteProbeRadio? _availableProbe;
-
         /// <summary>
         /// A probe whose phone has dialed in (<see cref="AcceptProbeAsync"/>) but that isn't the pipeline's radio,
         /// because another radio is in use or the user disconnected the probe. <see cref="UseAvailableProbe"/> switches
-        /// to it. Null when no phone is waiting.
+        /// to it. When several phones are waiting, the one that connected last. Null when no phone is waiting.
         /// </summary>
-        public Remote.RemoteProbeRadio? AvailableProbe
-        {
-            get { lock (_probeGate) return _availableProbe; }
-        }
+        public Remote.RemoteProbeRadio? AvailableProbe => AvailableProbes.LastOrDefault();
+
+        /// <summary>Every probe that is connected but isn't the pipeline's radio, oldest link first.</summary>
+        public IReadOnlyList<Remote.RemoteProbeRadio> AvailableProbes =>
+            _registry.Hosts.Where(h => h.IsIdle).Select(h => h.Device).OfType<Remote.RemoteProbeRadio>().ToList();
 
         /// <summary>
         /// Whether a phone that dials in becomes the radio at once (when no radio, or another probe, is in use). Turned
@@ -310,24 +347,25 @@ namespace RadioSignal
 
         /// <summary>
         /// Serves one probe link that's already through its handshake, whichever side dialed, and returns when it ends:
-        /// makes the probe the radio (see <see cref="AutoUseProbe"/>) or holds it as <see cref="AvailableProbe"/>. A
-        /// newer link replaces an older one. The pipeline owns <paramref name="probe"/> from here; cancelling closes it.
-        /// With <paramref name="takeOver"/> (the user asked for this probe) it becomes the radio whatever is in use.
+        /// adds the probe to the registry, then makes it the radio (see <see cref="AutoUseProbe"/>) or holds it as one
+        /// of the <see cref="AvailableProbes"/>. A newer link from the same phone replaces an older one. The pipeline
+        /// owns <paramref name="probe"/> from here; cancelling closes it. With <paramref name="takeOver"/> (the user
+        /// asked for this probe) it becomes the radio whatever is in use.
         /// </summary>
         public async Task ServeProbeAsync(Remote.RemoteProbeRadio probe, CancellationToken cancellationToken = default, bool takeOver = false)
         {
             ArgumentNullException.ThrowIfNull(probe);
 
-            Remote.RemoteProbeRadio? replaced;
-            lock (_probeGate)
+            _registry.Add(probe, out var displaced);
+            // The phone's older link: close it, unless it is still the radio in use (switching below, or its link
+            // closing, disconnects it then)
+            if (displaced != null && !ReferenceEquals(displaced.Device, device))
             {
-                replaced = _availableProbe;
-                _availableProbe = probe;
+                try { displaced.Device.Dispose(); } catch { }
             }
-            replaced?.Dispose();
             ProbeAvailabilityChanged?.Invoke();
             if (takeOver || (AutoUseProbe && (device == null || device is Remote.RemoteProbeRadio)))
-                UseAvailableProbe();
+                UseProbe(probe);
 
             try
             {
@@ -339,15 +377,9 @@ namespace RadioSignal
             }
             finally
             {
-                bool wasAvailable;
-                lock (_probeGate)
-                {
-                    wasAvailable = _availableProbe == probe;
-                    if (wasAvailable)
-                        _availableProbe = null;
-                }
                 if (device == probe)
                     DisconnectHardware("the probe link closed");
+                bool wasAvailable = _registry.Remove(probe);
                 probe.Dispose();
                 if (wasAvailable)
                     ProbeAvailabilityChanged?.Invoke();
@@ -360,32 +392,78 @@ namespace RadioSignal
         /// </summary>
         public bool UseAvailableProbe()
         {
-            Remote.RemoteProbeRadio? probe;
-            lock (_probeGate)
-            {
-                probe = _availableProbe;
-                _availableProbe = null;
-            }
+            var probe = AvailableProbe;
             if (probe == null)
                 return false;
             AutoUseProbe = true;
-            ProbeAvailabilityChanged?.Invoke();
+            return UseProbe(probe);
+        }
+
+        /// <summary>
+        /// Makes the waiting probe of phone <paramref name="deviceId"/> the pipeline's radio, replacing the current one,
+        /// and turns <see cref="AutoUseProbe"/> back on. False when that phone has no waiting probe or connecting failed.
+        /// </summary>
+        public bool UseProbe(string deviceId)
+        {
+            var probe = AvailableProbes.LastOrDefault(p => p.DeviceId == deviceId);
+            if (probe == null)
+                return false;
+            AutoUseProbe = true;
+            return UseProbe(probe);
+        }
+
+        private bool UseProbe(Remote.RemoteProbeRadio probe)
+        {
+            if (device == probe)
+                return true;
+            // A probe whose link closed meanwhile has left the registry: don't bring it back
+            var host = _registry.FindByDevice(probe);
+            if (host == null || !host.IsIdle)
+                return false;
             if (device != null)
                 DisconnectHardware($"switching to {probe.Name}");
-            return ConnectRadio(probe);
+            bool connected = Attach(host, removeIfRefused: false);
+            ProbeAvailabilityChanged?.Invoke();
+            return connected;
         }
 
         /// <summary>
         /// Makes <paramref name="radio"/> (already open) the pipeline's radio and applies the current tuning and gains
-        /// to it. The pipeline owns it from here and disposes it on disconnect. Returns false, disposing the radio,
-        /// when another radio is already connected or applying the settings fails.
+        /// to it. It joins the <see cref="Registry"/> if it isn't there yet, which owns it from here and disposes it on
+        /// disconnect. Returns false when another radio is already connected (disposing a radio that wasn't
+        /// registered) or applying the settings fails (disposing the radio).
         /// </summary>
         public bool ConnectRadio(IRadioDevice radio)
         {
             ArgumentNullException.ThrowIfNull(radio);
+            bool registered = _registry.FindByDevice(radio) != null;
+            if (device != null)
+            {
+                if (!registered)
+                {
+                    try { radio.Dispose(); } catch { }
+                }
+                return false;
+            }
+            var host = _registry.Add(radio);
+            return Attach(host, removeIfRefused: !registered);
+        }
+
+        /// <summary>
+        /// Takes <paramref name="host"/>'s radio for the pipeline and applies the current tuning and gains to it.
+        /// When another radio got there first, gives it back, removing (and disposing) it with
+        /// <paramref name="removeIfRefused"/>. A radio whose settings fail is disconnected and removed.
+        /// </summary>
+        private bool Attach(RadioHost host, bool removeIfRefused)
+        {
+            var radio = host.Device;
+            if (!host.TryAcquire(RegistryHolder))
+                return false;
             if (Interlocked.CompareExchange(ref device, radio, null) != null)
             {
-                try { radio.Dispose(); } catch { }
+                host.Release();
+                if (removeIfRefused)
+                    _registry.Remove(radio);
                 return false;
             }
             try
@@ -402,7 +480,11 @@ namespace RadioSignal
             {
                 if (Interlocked.CompareExchange(ref device, null, radio) == radio)
                 {
-                    try { radio.Dispose(); } catch { }
+                    host.Release();
+                    if (!_registry.Remove(radio))
+                    {
+                        try { radio.Dispose(); } catch { }
+                    }
                 }
                 HardwareStatusMessage = $"{radio.Name} unavailable ({ex.Message}) — Simulation / Replay Mode active";
                 return false;
@@ -410,12 +492,16 @@ namespace RadioSignal
             // A failed setting above disconnects the radio itself (the setters catch and call DisconnectHardware)
             if (device != radio)
                 return false;
-            HardwareStatusMessage = $"{radio.Name} Connected";
+            HardwareStatusMessage = $"{host.DisplayName} Connected";
             HardwareConnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
             return true;
         }
 
+        /// <summary>
+        /// Safely disconnects and disposes the radio in use (removing it from the registry), engaging simulation mode
+        /// in the GUI. Invoked when a hardware glitch/stall is detected or when disconnected manually.
+        /// </summary>
         /// <summary>
         /// Safely disconnects and disposes the HackRF transceiver, engaging simulation mode in the GUI.
         /// Invoked when a hardware glitch/stall is detected or when disconnected manually.
@@ -427,19 +513,26 @@ namespace RadioSignal
             var dev = Interlocked.Exchange(ref device, null);
             if (dev != null && dev == _probeRecordingRadio)
                 EndProbeRecording("the link to the probe closed. What it recorded stays on the phone and uploads later");
+            string name = dev?.Name ?? "HackRF";
             if (dev != null)
             {
-                try
+                name = _registry.FindByDevice(dev)?.DisplayName ?? name;
+                // Removing it disposes it. A probe link replaced by the phone's newer one has already left the
+                // registry: dispose that one here.
+                if (!_registry.Remove(dev))
                 {
-                    dev.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[RadioPipeline] Exception while disposing {dev.Name}: {ex.Message}");
+                    try
+                    {
+                        dev.Dispose();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] Exception while disposing {dev.Name}: {ex.Message}");
+                    }
                 }
             }
 
-            HardwareStatusMessage = $"{dev?.Name ?? "HackRF"} disconnected ({reason}) — Simulation / Replay Mode active";
+            HardwareStatusMessage = $"{name} disconnected ({reason}) — Simulation / Replay Mode active";
             Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
             HardwareDisconnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
@@ -3066,9 +3159,12 @@ namespace RadioSignal
             }
             try
             {
-                Interlocked.Exchange(ref device, null)?.Dispose();
+                if (Interlocked.Exchange(ref device, null) is { } dev && !_registry.Remove(dev))
+                    dev.Dispose();
             }
             catch { }
+            if (_ownsRegistry)
+                _registry.Dispose();
         }
     }
 }

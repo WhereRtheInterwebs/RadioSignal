@@ -160,7 +160,7 @@
                             var scan = Dialer.ScanResult(device.DeviceId);
                             bool canDial = device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan && !Links.IsOnLan(device.DeviceId);
                             bool inUse = Radio.ProbeDeviceInUse == device.DeviceId;
-                            bool waitingToUse = !inUse && Radio.AvailableProbe?.DeviceId == device.DeviceId;
+                            bool waitingToUse = !inUse && Radio.AvailableProbes.Any(p => p.DeviceId == device.DeviceId);
                             <tr>
                                 <td title="Paired @When(device.PairedAt)">
                                     @device.Name
@@ -258,7 +258,7 @@
                                         {
                                             <button type="button" class="btn btn-sm btn-info py-0"
                                                     title="@(Radio.IsHardwareConnected ? $"Use {device.Name} instead of {Radio.RadioName}" : $"Make {device.Name} this desktop's radio")"
-                                                    @onclick="UseProbe">Use</button>
+                                                    @onclick="() => UseProbe(device.DeviceId)">Use</button>
                                         }
                                         @if (canDial)
                                         {
@@ -503,10 +503,10 @@
         Radio.DisconnectHardware("disconnected by the user");
     }
 
-    private void UseProbe()
+    private void UseProbe(string deviceId)
     {
         _dialError = null;
-        if (!Radio.UseAvailableProbe())
+        if (!Radio.UseProbe(deviceId))
             _dialError = Radio.HardwareStatusMessage;
     }
 

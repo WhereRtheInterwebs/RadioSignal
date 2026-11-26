@@ -145,6 +145,10 @@ namespace RadioSignal.Remote
         /// <summary>The paired phone on the other end (set for LAN links and for phones that dialed in), or null.</summary>
         public string? DeviceId { get; internal set; }
 
+        public RadioSignal.Radios.RadioKind Kind => RadioSignal.Radios.RadioKind.Probe;
+
+        string? IRadioDevice.Serial => DeviceId;
+
         /// <summary>
         /// Takes a WebSocket a probe opened to the desktop (<see cref="ProbeUplink"/>; the desktop accepted it at
         /// <see cref="ProbeProtocol.StreamPath"/>) and completes the handshake. The radio owns the socket from here.
