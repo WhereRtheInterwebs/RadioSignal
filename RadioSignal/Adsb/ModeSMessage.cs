@@ -17,6 +17,17 @@ namespace RadioSignal.Adsb
         Unknown,
     }
 
+    /// <summary>The data link a message came over.</summary>
+    [Flags]
+    public enum AdsbLinks
+    {
+        None = 0,
+        /// <summary>1090 MHz extended squitter and Mode S replies.</summary>
+        Es1090 = 1,
+        /// <summary>978 MHz Universal Access Transceiver (US general aviation below 18,000 ft).</summary>
+        Uat978 = 2,
+    }
+
     /// <summary>One CPR-encoded position: 17-bit fractions of a latitude/longitude zone.</summary>
     /// <param name="Odd">Odd (F = 1) or even format.</param>
     /// <param name="Lat">Latitude, 0..131071.</param>
@@ -33,8 +44,17 @@ namespace RadioSignal.Adsb
         /// <summary>The 7 or 14 bytes, corrected.</summary>
         public required byte[] Bytes { get; init; }
 
-        /// <summary>Downlink format, 0..24.</summary>
+        /// <summary>Downlink format, 0..24 (−1 for a UAT message, which has none).</summary>
         public int Df { get; init; }
+
+        /// <summary>The link it came over.</summary>
+        public AdsbLinks Link { get; init; } = AdsbLinks.Es1090;
+
+        /// <summary>Which receiver heard it (set by whoever runs the receivers; 0 when there is one).</summary>
+        public int Receiver { get; set; }
+
+        /// <summary>A position sent outright, as UAT does (1090 sends <see cref="Cpr"/> instead).</summary>
+        public (double Lat, double Lon)? Position { get; internal set; }
 
         /// <summary>The 24-bit address.</summary>
         public uint Address { get; init; }

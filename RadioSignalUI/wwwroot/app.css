@@ -967,3 +967,8 @@ body:has(.launcher-shell) article.content {
     display: flex;
     justify-content: flex-end;
 }
+
+.sw-tag.uat {
+    color: #f0abfc;
+    border-color: rgba(240, 171, 252, 0.5);
+}

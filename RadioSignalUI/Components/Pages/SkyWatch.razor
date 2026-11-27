@@ -30,10 +30,10 @@
                 <span title="Messages that passed their parity check, per second">@Rx.MessagesPerSecond.ToString("F0") msg/s</span>
                 <span class="sw-sep">·</span>
                 <span>@Rx.Aircraft aircraft</span>
-                @if (Adsb.GainStatus.Length > 0)
+                @foreach (var r in Adsb.Receivers.Where(r => r.Paused))
                 {
                     <span class="sw-sep">·</span>
-                    <span class="sw-note" title="The gain finder tries each setting and keeps the one that decodes the most messages, stepping down if strong signals clip">@Adsb.GainStatus</span>
+                    <span class="sw-warn" title="@r.Status">@r.Radio paused</span>
                 }
                 @if (Rx.DroppedTransfers > 0)
                 {
@@ -54,19 +54,15 @@
         </div>
 
         <div class="sw-controls">
-            @if (Adsb.IsRunning && !Adsb.IsSimulated && Adsb.GainLadder.Count > 0)
-            {
-                <label class="sw-control" title="Auto lets the gain finder choose; a fixed setting stays until changed">
-                    <i class="bi bi-reception-4"></i>
-                    <select value="@GainValue" @onchange="OnGainChanged" aria-label="Gain">
-                        <option value="auto">Auto gain</option>
-                        @for (int i = 0; i < Adsb.GainLadder.Count; i++)
-                        {
-                            <option value="@i">@Adsb.GainLadder[i]</option>
-                        }
-                    </select>
-                </label>
-            }
+            <label class="sw-control" title="@PlanHelp">
+                <i class="bi bi-hdd-stack"></i>
+                <select value="@Adsb.Plan" @onchange="OnPlanChanged" aria-label="Radios" disabled="@_starting">
+                    <option value="@AdsbRadioPlan.One">1090 only</option>
+                    <option value="@AdsbRadioPlan.Uat">1090 + 978 UAT</option>
+                    <option value="@AdsbRadioPlan.Diversity">1090 on every radio</option>
+                    <option value="@AdsbRadioPlan.All">978 + 1090 on the rest</option>
+                </select>
+            </label>
             <div class="sw-toggles" role="group" aria-label="Map layers">
                 <button type="button" class="sw-toggle @(_prefs.Labels ? "on" : "")" aria-pressed="@_prefs.Labels" title="Callsign and flight level beside each aircraft" @onclick="() => SetPref(labels: !_prefs.Labels)">Labels</button>
                 <button type="button" class="sw-toggle @(_prefs.Trails != "none" ? "on" : "")" title="@($"Trails: {_prefs.Trails}. Click for all → selected only → none")" @onclick="CycleTrails">Trails@(_prefs.Trails == "selected" ? " (sel)" : "")</button>
@@ -109,26 +105,64 @@
             </div>
             <div class="sw-list" @ref="_listEl"></div>
             <div class="sw-reception">
-                <div class="sw-rx-title">Reception</div>
-                <div class="sw-rx-grid">
-                    <span title="Messages that passed their parity check, per second">Messages</span><span>@Rx.MessagesPerSecond.ToString("F0")/s</span>
-                    <span title="Of those, how many needed one or two bits repaired by the parity code">Repaired</span><span>@Rx.CorrectedPercent.ToString("F1")%</span>
-                    <span title="The receiver's noise between messages, relative to full scale">Noise floor</span><span>@Db(Rx.NoiseFloorDb)</span>
-                    <span title="Average message level, relative to full scale">Signal</span><span>@Db(Rx.MeanSignalDb)</span>
-                    <span title="Samples at the converter's limit. Above about 0.5% the gain is too high for the strongest aircraft.">Clipping</span><span class="@(Rx.ClippedPercent > 0.5 ? "sw-warn" : "")">@Rx.ClippedPercent.ToString("F2")%</span>
-                    <span>Sample rate</span><span>@(Adsb.IsRunning ? $"{Adsb.SampleRateMHz:0.#} MSPS" : "—")</span>
-                </div>
-                @if (Adsb.GainTrials.Count > 0)
+                <div class="sw-rx-title">Receivers</div>
+                @if (!Adsb.IsRunning)
                 {
-                    var best = Math.Max(1, Adsb.GainTrials.Max(t => t.MessagesPerSecond));
-                    <div class="sw-rx-title mt-2" title="What each gain setting decoded in the last sweep">Gain sweep</div>
-                    <div class="sw-trials">
-                        @foreach (var t in Adsb.GainTrials)
+                    <div class="sw-note">Not receiving.</div>
+                }
+                @foreach (var r in Adsb.Receivers)
+                {
+                    <div class="sw-receiver @(r.Paused ? "paused" : "")">
+                        <div class="sw-rcv-head">
+                            <span class="sw-band @(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "uat" : "")" title="@(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 MHz UAT: US light aircraft below 18,000 ft, and ground rebroadcasts" : "1090 MHz: ADS-B extended squitter and Mode S replies")">@r.Band</span>
+                            <span class="sw-rcv-name">@r.Radio</span>
+                            <span class="sw-rcv-rate">@r.SampleRateMHz.ToString("0.###") MSPS</span>
+                        </div>
+                        <div class="sw-rcv-stats">
+                            <span title="Messages that passed their checks, per second (copies another radio also heard included)"><b>@r.MessagesPerSecond.ToString("F0")</b>/s</span>
+                            @if (r.UniquePercent is { } u)
+                            {
+                                <span title="Messages only this radio heard: what it adds over the others"><b>@u.ToString("F0")%</b> own</span>
+                            }
+                            <span title="The farthest aircraft this radio delivered a position for, from Home">@(r.MaxRangeNm is { } nm ? $"{nm:F0} NM" : "— NM")</span>
+                            <span title="Noise between messages, relative to full scale">@Db(r.NoiseFloorDb)</span>
+                            <span class="@(r.ClippedPercent > 0.5 ? "sw-warn" : "")" title="Samples at the converter's limit. Above about 0.5% the gain is too high for the strongest aircraft.">clip @r.ClippedPercent.ToString("F2")%</span>
+                            <span title="Messages whose errors the parity or Reed–Solomon code repaired">fix @r.CorrectedPercent.ToString("F0")%</span>
+                        </div>
+                        @if (r.Paused || r.Status.Length > 0)
                         {
-                            bool held = Adsb.Gain == t.Setting;
-                            <div class="sw-trial @(held ? "held" : "")" title="@($"{t.Setting}: {t.MessagesPerSecond:F0} msg/s, {t.ClippedFraction * 100:F2}% clipped")">
-                                <span class="sw-trial-bar" style="height:@(Math.Max(4, 100 * t.MessagesPerSecond / best).ToString("F0", System.Globalization.CultureInfo.InvariantCulture))%"></span>
+                            <div class="sw-warn sw-rcv-status">@r.Status</div>
+                        }
+                        @if (r.Ladder.Count > 0)
+                        {
+                            var rid = r.Id;
+                            <div class="sw-rcv-gain">
+                                <select value="@GainValue(r)" @onchange="e => OnGainChanged(rid, e)" aria-label="@($"Gain for {r.Radio}")"
+                                        title="Auto lets the gain finder choose by decode rate; a fixed setting stays until changed">
+                                    <option value="auto">Auto gain</option>
+                                    @for (int i = 0; i < r.Ladder.Count; i++)
+                                    {
+                                        <option value="@i">@r.Ladder[i]</option>
+                                    }
+                                </select>
+                                @if (r.Trials.Count > 0)
+                                {
+                                    var best = Math.Max(1, r.Trials.Max(t => t.MessagesPerSecond));
+                                    <div class="sw-trials" title="What each gain setting decoded in the last sweep">
+                                        @foreach (var t in r.Trials)
+                                        {
+                                            bool held = r.Gain == t.Setting;
+                                            <div class="sw-trial @(held ? "held" : "")" title="@($"{t.Setting}: {t.MessagesPerSecond:F0} msg/s, {t.ClippedFraction * 100:F2}% clipped")">
+                                                <span class="sw-trial-bar" style="height:@(Math.Max(4, 100 * t.MessagesPerSecond / best).ToString("F0", System.Globalization.CultureInfo.InvariantCulture))%"></span>
+                                            </div>
+                                        }
+                                    </div>
+                                }
                             </div>
+                            @if (r.AutoGain && r.GainStatus.Length > 0)
+                            {
+                                <div class="sw-note sw-rcv-status">@r.GainStatus</div>
+                            }
                         }
                     </div>
                 }
@@ -156,7 +190,10 @@
 
     private AdsbReception Rx => Adsb.Reception;
 
-    private string GainValue => Adsb.AutoGain || Adsb.Gain is not { } g ? "auto" : Math.Max(0, Adsb.GainLadder.ToList().IndexOf(g)).ToString();
+    private static string GainValue(AdsbReceiverView r) =>
+        r.AutoGain || r.Gain is not { } g ? "auto" : Math.Max(0, r.Ladder.ToList().IndexOf(g)).ToString();
+
+    private string PlanHelp => $"What the radios do. The first is always on 1090 MHz. 978 MHz UAT adds the US light aircraft below 18,000 ft that 1090 never hears; 1090 on more radios merges what two antennas hear. {Adsb.AvailableRadios} radio{(Adsb.AvailableRadios == 1 ? "" : "s")} here. A change restarts the receivers.";
 
     private static string Db(double db) => double.IsFinite(db) ? $"{db:F1} dBFS" : "—";
 
@@ -188,6 +225,13 @@
         // Already running (another tab, or this one reloaded): just show it.
         _starting = true;
         StateHasChanged();
+        try
+        {
+            // The radios plan this browser chose last time, unless the receivers are already running on another
+            if (!Adsb.IsRunning && Enum.TryParse<AdsbRadioPlan>(await JS.InvokeAsync<string?>("localStorage.getItem", "skyWatch.plan"), out var plan))
+                Adsb.Plan = plan;
+        }
+        catch (JSException) { }
         try { await Adsb.EnsureRunningAsync(); }
         finally { _starting = false; }
         if (Info.Settings.Home is { } home2) Adsb.SetReference(home2.Latitude, home2.Longitude);
@@ -258,10 +302,20 @@
         StateHasChanged();
     }
 
-    private void OnGainChanged(ChangeEventArgs e)
+    private void OnGainChanged(int receiver, ChangeEventArgs e)
     {
+        var r = Adsb.Receivers.FirstOrDefault(x => x.Id == receiver);
+        if (r == null) return;
         string v = e.Value?.ToString() ?? "auto";
-        Adsb.SetManualGain(int.TryParse(v, out int i) && i >= 0 && i < Adsb.GainLadder.Count ? Adsb.GainLadder[i] : null);
+        Adsb.SetManualGain(receiver, int.TryParse(v, out int i) && i >= 0 && i < r.Ladder.Count ? r.Ladder[i] : null);
+    }
+
+    private async Task OnPlanChanged(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<AdsbRadioPlan>(e.Value?.ToString(), out var plan) || plan == Adsb.Plan) return;
+        Adsb.Plan = plan;
+        try { await JS.InvokeVoidAsync("localStorage.setItem", "skyWatch.plan", plan.ToString()); } catch (JSException) { }
+        if (Adsb.IsRunning) await Restart(Adsb.IsSimulated);
     }
 
     private async Task SetPref(bool? labels = null, bool? coverage = null, bool? rings = null, string? trails = null)

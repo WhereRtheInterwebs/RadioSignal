@@ -3,7 +3,7 @@
 // aircraft that didn't change on the browser's own clock, and draws the aircraft list and the detail card from the
 // same state, so the whole picture costs one message per frame.
 (function () {
-    const F = { HasPosition: 1, OnGround: 2, Emergency: 4, Alert: 8, HasAdsb: 16, NonIcao: 32, Rebroadcast: 64, Gnss: 128, Heading: 256 };
+    const F = { HasPosition: 1, OnGround: 2, Emergency: 4, Alert: 8, HasAdsb: 16, NonIcao: 32, Rebroadcast: 64, Gnss: 128, Heading: 256, On1090: 512, OnUat: 1024 };
     const NM = 1852;
     const STALE_S = 20;          // a position this old is drawn faded
     const SECTORS = 72;          // coverage: 5° sectors
@@ -321,7 +321,8 @@
             const cls = [a.key === selected ? 'sel' : '', (a.flags & F.Emergency) ? 'emerg' : '', (a.flags & F.HasPosition) ? '' : 'nopos', r.seen > 30 ? 'old' : ''].join(' ');
             const alt = (a.flags & F.OnGround) ? 'GND' : fmt(a.alt);
             const vr = a.vr == null || Math.abs(a.vr) < 256 ? '' : a.vr > 0 ? '<span class="sw-up">▲</span>' : '<span class="sw-down">▼</span>';
-            const tag = (a.flags & F.HasAdsb) ? '' : '<span class="sw-tag" title="Mode S only: no ADS-B position, known from replies to radar">S</span>';
+            const tag = ((a.flags & F.OnUat) ? `<span class="sw-tag uat" title="${(a.flags & F.On1090) ? 'Heard on both 978 MHz UAT and 1090 MHz' : 'Heard on 978 MHz UAT only: invisible to 1090 MHz receivers'}">UAT</span>` : '')
+                + ((a.flags & F.HasAdsb) ? '' : '<span class="sw-tag" title="Mode S only: no ADS-B position, known from replies to radar">S</span>');
             html += `<tr data-key="${a.key}" class="${cls}">`
                 + `<td class="sw-flight"><span class="sw-swatch" style="background:${(a.flags & F.Emergency) ? '#ef4444' : altColor(a)}"></span>${escapeHtml(name(a))}${tag}</td>`
                 + `<td>${alt}${vr}</td><td>${fmt(a.gs)}</td><td>${r.dist == null ? '<span class="sw-dim">—</span>' : fmt(r.dist)}</td>`
@@ -343,7 +344,8 @@
         const d = hasPos && ref ? distNm(ref.lat, ref.lng, a.lat, a.lon) : null;
         const b = hasPos && ref ? bearing(ref.lat, ref.lng, a.lat, a.lon) : null;
         const em = emergencyName(a.squawk) || ((a.flags & F.Emergency) ? 'Emergency' : null);
-        const kind = (a.flags & F.Rebroadcast) ? 'Rebroadcast by a ground station (TIS-B / ADS-R)' : (a.flags & F.NonIcao) ? 'ADS-B, anonymous address' : (a.flags & F.HasAdsb) ? 'ADS-B' : 'Mode S only (no position broadcast)';
+        const link = (a.flags & F.OnUat) && (a.flags & F.On1090) ? ' · 978 + 1090' : (a.flags & F.OnUat) ? ' · 978 UAT' : '';
+        const kind = ((a.flags & F.Rebroadcast) ? 'Rebroadcast by a ground station (TIS-B / ADS-R)' : (a.flags & F.NonIcao) ? 'ADS-B, anonymous address' : (a.flags & F.HasAdsb) ? 'ADS-B' : 'Mode S only (no position broadcast)') + link;
         const row = (k, v) => `<div class="sw-d-row"><span>${k}</span><span>${v}</span></div>`;
         detailEl.hidden = false;
         detailEl.innerHTML =

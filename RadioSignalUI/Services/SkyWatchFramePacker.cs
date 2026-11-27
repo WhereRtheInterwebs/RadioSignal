@@ -44,6 +44,8 @@ public sealed class SkyWatchFramePacker
         Rebroadcast = 64,
         AltitudeIsGnss = 128,
         TrackIsHeading = 256,
+        HeardOn1090 = 512,
+        HeardOnUat = 1024,
     }
 
     private readonly Dictionary<uint, (long Version, double LastTrailTime)> _sent = new();
@@ -102,7 +104,9 @@ public sealed class SkyWatchFramePacker
                 | (a.AddressType == AdsbAddressType.NonIcao ? Flags.NonIcao : 0)
                 | (a.AddressType is AdsbAddressType.TisB or AdsbAddressType.AdsR ? Flags.Rebroadcast : 0)
                 | (a.AltitudeFt == null && a.GnssAltitudeFt != null ? Flags.AltitudeIsGnss : 0)
-                | (a.TrackDeg == null && a.HeadingDeg != null ? Flags.TrackIsHeading : 0);
+                | (a.TrackDeg == null && a.HeadingDeg != null ? Flags.TrackIsHeading : 0)
+                | ((a.Links & AdsbLinks.Es1090) != 0 ? Flags.HeardOn1090 : 0)
+                | ((a.Links & AdsbLinks.Uat978) != 0 ? Flags.HeardOnUat : 0);
             BinaryPrimitives.WriteUInt32LittleEndian(s[o..], a.Key); o += 4;
             WriteU16(s, ref o, (int)flags);
             WriteF32(s, ref o, (float)(a.Lat ?? 0));

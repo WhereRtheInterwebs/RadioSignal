@@ -145,6 +145,45 @@ public class AdsbServiceTests
     }
 
     [Fact]
+    public void Two_receivers_hearing_the_same_message_count_it_once()
+    {
+        // The same air decoded twice, as two radios with different antennas would: radio 1 misses some messages
+        double rate = 4e6;
+        var sim = new AdsbFlightSimulator(rate, 38.2, -90.4, aircraft: 12, seed: 3);
+        var a = new ModeSDemodulator(rate);
+        var b = new ModeSDemodulator(rate);
+        var dedup = new MessageDeduplicator();
+        var tracker = new AircraftTracker();
+        var rng = new Random(1);
+        var iq = new byte[(int)(rate * 0.05) * 2];
+        int applied = 0, fromA = 0, fromB = 0;
+        for (int k = 0; k < 100; k++)
+        {
+            sim.Fill(iq);
+            var got = new List<ModeSMessage>();
+            a.Process(iq, m => { m.Receiver = 0; got.Add(m); fromA++; });
+            b.Process(iq, m =>
+            {
+                // Radio 1's antenna misses a third of what radio 0 hears, and hears 10% radio 0 doesn't (simulated
+                // by dropping from each side)
+                if (rng.NextDouble() < 0.33) return;
+                // Radio 1's clock is 20 ms off
+                m.TimeSeconds += 0.02;
+                m.Receiver = 1;
+                got.Add(m);
+                fromB++;
+            });
+            foreach (var m in got)
+                if (!dedup.IsDuplicate(m)) { tracker.Process(m); applied++; }
+        }
+        _log.WriteLine($"radio 0 {fromA}, radio 1 {fromB}, applied {applied}, unique 0: {dedup.UniqueFrom(0)}, unique 1: {dedup.UniqueFrom(1)}");
+        Assert.Equal(fromA, applied);              // everything radio 1 heard, radio 0 heard too
+        Assert.Equal(fromA, dedup.UniqueFrom(0) + fromB);
+        Assert.Equal(0, dedup.UniqueFrom(1));
+        Assert.Equal(sim.Aircraft.Count, tracker.Aircraft.Count);
+    }
+
+    [Fact]
     public async Task Service_decodes_simulated_traffic_without_a_radio()
     {
         var pipeline = new RadioPipeline(315, () => null);
@@ -166,8 +205,19 @@ public class AdsbServiceTests
         } while ((snap.Aircraft.Count(a => a.Lat != null && a.Callsign != null) < 10 || service.Reception.MessagesPerSecond == 0)
                  && DateTime.UtcNow < deadline);
 
-        _log.WriteLine($"{snap.Aircraft.Count} aircraft, {snap.Aircraft.Count(a => a.Lat != null)} with position, {service.Reception.MessagesPerSecond:F0} msg/s, updates {updates}");
+        // UAT aircraft (one frame a second, the callsign every fourth) take a little longer to fill in
+        while (snap.Aircraft.Count(a => (a.Links & AdsbLinks.Uat978) != 0 && a.Lat != null) < 3 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(500);
+            snap = service.Snapshot();
+        }
+
+        _log.WriteLine($"{snap.Aircraft.Count} aircraft, {snap.Aircraft.Count(a => a.Lat != null)} with position, {snap.Aircraft.Count(a => (a.Links & AdsbLinks.Uat978) != 0)} on UAT, {service.Reception.MessagesPerSecond:F0} msg/s, updates {updates}");
         Assert.True(snap.Aircraft.Count(a => a.Lat != null && a.Callsign != null) >= 10);
+        Assert.Equal(2, service.Receivers.Count);
+        Assert.Contains(service.Receivers, r => r.Link == AdsbLinks.Uat978 && r.Simulated);
+        // UAT-only aircraft, heard by the 978 receiver alone, are on the map with positions
+        Assert.True(snap.Aircraft.Count(a => a.Links == AdsbLinks.Uat978 && a.Lat != null) >= 3);
         Assert.True(updates >= 3);
         Assert.True(service.Reception.MessagesPerSecond > 20);
 

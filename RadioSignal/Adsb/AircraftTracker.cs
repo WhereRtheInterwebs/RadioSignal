@@ -80,6 +80,9 @@ namespace RadioSignal.Adsb
         /// <summary>Positions rejected as implausible (a jump no aircraft could make).</summary>
         public int RejectedPositions { get; internal set; }
 
+        /// <summary>The links it has been heard on.</summary>
+        public AdsbLinks Links { get; internal set; }
+
         /// <summary>The tracker's <see cref="AircraftTracker.Version"/> when this last changed.</summary>
         public long Version { get; internal set; }
 
@@ -180,7 +183,8 @@ namespace RadioSignal.Adsb
             if (!_aircraft.TryGetValue(key, out var a))
             {
                 if (m.AddressFromParity) return null;
-                bool trusted = m.Df is 17 or 18 && m.CorrectedBits == 0;
+                // A clean extended squitter, or a UAT frame (whose Reed–Solomon check noise does not pass), is enough
+                bool trusted = (m.Df is 17 or 18 && m.CorrectedBits == 0) || m.Link == AdsbLinks.Uat978;
                 if (!trusted)
                 {
                     if (!_pending.TryGetValue(key, out var p) || m.TimeSeconds - p.First > _options.ConfirmSeconds)
@@ -233,7 +237,8 @@ namespace RadioSignal.Adsb
             a.Messages++;
             if (m.TimeSeconds > a.LastSeen) a.LastSeen = m.TimeSeconds;
             a.SignalDb = double.IsNegativeInfinity(a.SignalDb) ? m.SignalDb : a.SignalDb * 0.8 + m.SignalDb * 0.2;
-            if (m.Df is 17 or 18) { a.HasAdsb = true; a.AddressType = m.AddressType; }
+            a.Links |= m.Link;
+            if (m.Df is 17 or 18 || m.Link == AdsbLinks.Uat978) { a.HasAdsb = true; a.AddressType = m.AddressType; }
 
             if (m.Callsign is { Length: > 0 } cs) a.Callsign = cs;
             if (m.Category is not null) a.Category = m.Category;
@@ -250,9 +255,10 @@ namespace RadioSignal.Adsb
             if (m.VerticalRateFpm is { } vr) a.VerticalRateFpm = vr;
             if (m.Emergency is { } em) a.Emergency = em;
             if (m.AdsbVersion is { } ver) a.AdsbVersion = ver;
-            if (m.Df is 4 or 5 or 20 or 21 or 17 or 18) a.Alert = m.Alert;
+            if (m.Df is 4 or 5 or 20 or 21 or 17 or 18 || m.Link == AdsbLinks.Uat978) a.Alert = m.Alert;
 
             if (m.Cpr is { } f) ApplyPosition(a, f, m.TimeSeconds);
+            else if (m.Position is { } at) CommitPosition(a, at.Lat, at.Lon, m.TimeSeconds, absolute: true, frame: null);
         }
 
         private void ApplyPosition(Aircraft a, CprFrame f, double t)
@@ -280,11 +286,21 @@ namespace RadioSignal.Adsb
             }
             else return;
 
+            CommitPosition(a, lat, lon, t, global, f);
+        }
+
+        /// <summary>
+        /// Takes a resolved position if it is plausible. <paramref name="absolute"/> means it needed no reference (a
+        /// global CPR decode, or a UAT position), so it can also seed the receiver estimate.
+        /// </summary>
+        private void CommitPosition(Aircraft a, double lat, double lon, double t, bool absolute, CprFrame? frame)
+        {
+            bool global = absolute;
             if (!Plausible(a, lat, lon, t))
             {
                 a.RejectedPositions++;
                 // One of the two frames is bad; drop the older so the next pair starts clean
-                if (f.Odd) a.EvenFrame = null; else a.OddFrame = null;
+                if (frame is { } f) { if (f.Odd) a.EvenFrame = null; else a.OddFrame = null; }
                 // Several rejects in a row mean the position held is the bad one: forget it and start again
                 if (++a.ConsecutiveRejects >= 3)
                 {

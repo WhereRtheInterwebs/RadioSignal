@@ -26,8 +26,11 @@ namespace RadioSignal.Adsb
         public int VerticalRateFpm { get; set; }
         /// <summary>Squawk (four octal digits).</summary>
         public int Squawk { get; set; } = 1200;
+        /// <summary>The link it transmits on: 1090 MHz, or (US general aviation) 978 MHz UAT only.</summary>
+        public AdsbLinks Link { get; init; } = AdsbLinks.Es1090;
 
-        internal double NextPosition, NextVelocity, NextIdent, NextAllCall, NextReply;
+        internal double NextPosition, NextVelocity, NextIdent, NextAllCall, NextReply, NextUat;
+        internal int UatSent;
         internal bool NextOdd;
     }
 
@@ -45,7 +48,10 @@ namespace RadioSignal.Adsb
         private readonly Random _rng;
         private readonly List<SimulatedAircraft> _aircraft = new();
         private readonly List<(byte[] Msg, double Start, double Amp, double Phase)> _pending = new();
-        private double _time;
+        private readonly List<(byte[] Frame, double Start, double Amp, double Phase)> _uatPending = new();
+        private readonly int _uatEvery;
+        private UatSignalSynth? _uat;
+        private double _time, _uatTime, _moveTime;
 
         /// <param name="sampleRateHz">The IQ rate to produce.</param>
         /// <param name="centerLat">Receiver latitude.</param>
@@ -53,17 +59,23 @@ namespace RadioSignal.Adsb
         /// <param name="aircraft">How many to fly.</param>
         /// <param name="seed">Traffic and noise seed.</param>
         /// <param name="radiusNm">How far out they fly before turning back.</param>
-        public AdsbFlightSimulator(double sampleRateHz, double centerLat, double centerLon, int aircraft = 12, int seed = 7, double radiusNm = 120)
+        /// <param name="uatEvery">Every this many aircraft is a light aircraft on 978 MHz UAT only (0: none).</param>
+        public AdsbFlightSimulator(double sampleRateHz, double centerLat, double centerLon, int aircraft = 12, int seed = 7,
+            double radiusNm = 120, int uatEvery = 0)
         {
             _rateHz = sampleRateHz;
             _centerLat = centerLat;
             _centerLon = centerLon;
             RadiusNm = radiusNm;
+            _uatEvery = uatEvery;
             _rng = new Random(seed);
             _synth = new ModeSSignalSynth(sampleRateHz, 3, seed + 1);
             NoiseRms = 3;
             for (int k = 0; k < aircraft; k++) _aircraft.Add(NewAircraft(k));
         }
+
+        /// <summary>The rate <see cref="FillUat"/> produces (set before its first call): 4 samples per bit by default.</summary>
+        public double UatSampleRateHz { get; set; } = UatDemodulator.RateFor(4);
 
         /// <summary>The traffic being flown.</summary>
         public IReadOnlyList<SimulatedAircraft> Aircraft => _aircraft;
@@ -93,6 +105,23 @@ namespace RadioSignal.Adsb
             var (lat, lon) = AdsbGeo.Offset(_centerLat, _centerLon, bearing, dist);
             bool adsb = k % 5 != 4; // one in five is Mode S only
             uint icao = (uint)_rng.Next(0x100000, 0xFFFFFF);
+            if (adsb && _uatEvery > 0 && k % _uatEvery == _uatEvery - 1)
+            {
+                // A light aircraft with UAT out: low and slow, and silent on 1090
+                return new SimulatedAircraft
+                {
+                    Icao = icao,
+                    Callsign = $"N{_rng.Next(100, 999)}SM",
+                    Link = AdsbLinks.Uat978,
+                    Lat = lat,
+                    Lon = lon,
+                    AltitudeFt = 1500 + _rng.Next(0, 26) * 500,
+                    GroundSpeedKt = 80 + _rng.NextDouble() * 100,
+                    TrackDeg = _rng.NextDouble() * 360,
+                    VerticalRateFpm = _rng.Next(-2, 3) * 256,
+                    NextUat = _rng.NextDouble(),
+                };
+            }
             return new SimulatedAircraft
             {
                 Icao = icao,
@@ -119,10 +148,10 @@ namespace RadioSignal.Adsb
         {
             int n = iq.Length / 2;
             double dt = n / _rateHz, t1 = _time + dt;
+            MoveTo(t1);
             foreach (var a in _aircraft)
             {
-                Move(a, dt);
-                Schedule(a, t1);
+                if (a.Link == AdsbLinks.Es1090) Schedule(a, t1);
             }
 
             _synth.Begin(n);
@@ -135,6 +164,50 @@ namespace RadioSignal.Adsb
             }
             _synth.End(iq);
             _time = t1;
+        }
+
+        /// <summary>
+        /// Fills <paramref name="iq"/> with the next stretch of the 978 MHz UAT channel at <see cref="UatSampleRateHz"/>.
+        /// Each UAT aircraft sends one frame a second, a long one with its callsign every fourth. The UAT channel has
+        /// its own clock; the traffic moves with whichever channel is furthest along.
+        /// </summary>
+        public void FillUat(Span<byte> iq)
+        {
+            _uat ??= new UatSignalSynth(UatSampleRateHz, 3 * Math.Sqrt(UatSampleRateHz / 2.4e6), _rng.Next());
+            int n = iq.Length / 2;
+            double t1 = _uatTime + n / UatSampleRateHz;
+            MoveTo(t1);
+            foreach (var a in _aircraft)
+            {
+                if (a.Link != AdsbLinks.Uat978) continue;
+                double amp = Math.Min(100, AmplitudeAt1Nm / Math.Max(AdsbGeo.DistanceNm(_centerLat, _centerLon, a.Lat, a.Lon), 1));
+                while (a.NextUat < t1)
+                {
+                    var payload = UatFrame.Encode(a.Icao, a.Lat, a.Lon, (int)a.AltitudeFt, a.GroundSpeedKt, a.TrackDeg, a.VerticalRateFpm,
+                        callsign: a.UatSent++ % 4 == 0 ? a.Callsign : null);
+                    _uatPending.Add((UatFrame.Seal(payload), a.NextUat * UatSampleRateHz, amp, _rng.NextDouble() * 2 * Math.PI));
+                    a.NextUat += Jitter(1);
+                }
+            }
+            _uat.Begin(n);
+            long chunkEnd = _uat.ChunkStart + n;
+            for (int k = _uatPending.Count - 1; k >= 0; k--)
+            {
+                var p = _uatPending[k];
+                if (p.Start >= chunkEnd) continue;
+                if (!_uat.Add(p.Frame, p.Start, p.Amp, p.Phase)) _uatPending.RemoveAt(k);
+            }
+            _uat.End(iq);
+            _uatTime = t1;
+        }
+
+        /// <summary>Moves the traffic on to <paramref name="t"/> seconds, if it isn't there already.</summary>
+        private void MoveTo(double t)
+        {
+            if (t <= _moveTime) return;
+            double dt = t - _moveTime;
+            foreach (var a in _aircraft) Move(a, dt);
+            _moveTime = t;
         }
 
         private void Schedule(SimulatedAircraft a, double until)
