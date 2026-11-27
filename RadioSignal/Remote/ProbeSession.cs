@@ -174,6 +174,7 @@ namespace RadioSignal.Remote
                 w.Write((byte)1); // packed band (StartPackedRx)
                 w.Write((byte)(_radio.SupportsTransmit ? 1 : 0)); // transmit over the link (StartTx / TxData)
                 w.Write((byte)(_radio.SupportsSweep ? 1 : 0)); // sweep assembled on the probe (StartSweep / SweepUpdate)
+                w.Write((byte)1); // ADS-B decoded on the probe (StartAdsbRx / AdsbBatch)
             });
             if (version != ProbeProtocol.Version)
             {
@@ -300,6 +301,24 @@ namespace RadioSignal.Remote
                 case ProbeOp.ResetSweepMaxHold:
                     _sweepResetRequested = true;
                     break;
+                case ProbeOp.StartAdsbRx:
+                {
+                    var link = (RadioSignal.Adsb.AdsbLinks)(c & 0xFF);
+                    if (link is not (RadioSignal.Adsb.AdsbLinks.Es1090 or RadioSignal.Adsb.AdsbLinks.Uat978))
+                        throw new ArgumentOutOfRangeException(nameof(c), "ADS-B link must be 1090 (1) or UAT (2).");
+                    bool amp = (c & ProbeOpFlags.AdsbAmpFlag) != 0;
+                    lock (_rxGate)
+                    {
+                        StopRxLocked();
+                        var rx = _radio.StartRx(amp);
+                        _rx = rx;
+                        _pumpStop = false;
+                        _pump = new Thread(() => PumpAdsb(rx, link)) { IsBackground = true, Name = "Probe ADS-B pump", Priority = ThreadPriority.AboveNormal };
+                        _pump.Start();
+                    }
+                    _log($"ADS-B {(link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 UAT" : "1090")} decoding at {_radio.SampleFrequencyMHz:0.###} MSPS{(amp ? ", RF amp on" : "")}");
+                    break;
+                }
                 default:
                     throw new NotSupportedException($"Unknown probe request {op}.");
             }
@@ -669,6 +688,93 @@ namespace RadioSignal.Remote
                         samplesSincePower = 0;
                     }
                     Connection.Send(ProbeMessageType.PackedBlock, null, body.AsSpan(0, length));
+                }
+            }
+            catch (Exception) when (_pumpStop || _closed)
+            {
+                // Stopped on purpose, or the session is closing
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            {
+                // Sending failed: the connection is gone, and the session's reader sees that too and closes
+            }
+            catch (Exception ex)
+            {
+                RadioStreamFailed(rx, ex);
+            }
+        }
+
+        /// <summary>
+        /// ADS-B decoded here: reads ~50 ms blocks, runs the Mode S or UAT demodulator, and sends each block's
+        /// messages (already checked and corrected) with its counts. The desktop gets what a local receiver would,
+        /// minus the samples.
+        /// <para>
+        /// Mode S replies to radar (DF4/5/20/21) carry their address only in their parity. They are accepted here for
+        /// addresses this probe heard in an all-call or extended squitter in the last minute. The desktop's tracker
+        /// then keeps only those it also knows.
+        /// </para>
+        /// </summary>
+        private void PumpAdsb(IRadioRxStream rx, RadioSignal.Adsb.AdsbLinks link)
+        {
+            double rateHz = _radio.SampleFrequencyMHz * 1e6;
+            int blockBytes = Math.Max(1, (int)Math.Round(rateHz * 2 * BlockSeconds / TransferBytes)) * TransferBytes;
+            var raw = new byte[blockBytes];
+            var batch = new List<RadioSignal.Adsb.ModeSMessage>();
+            var heard = new Dictionary<uint, double>();
+            RadioSignal.Adsb.ModeSDemodulator? es = null;
+            RadioSignal.Adsb.UatDemodulator? uat = null;
+            RadioSignal.Adsb.ModeSDemodulatorStats stats;
+            double now = 0;
+            if (link == RadioSignal.Adsb.AdsbLinks.Uat978)
+            {
+                uat = new RadioSignal.Adsb.UatDemodulator(rateHz);
+                stats = uat.Stats;
+            }
+            else
+            {
+                es = new RadioSignal.Adsb.ModeSDemodulator(rateHz)
+                {
+                    IsKnownAddress = a => heard.TryGetValue(a, out double t) && now - t < 60,
+                };
+                stats = es.Stats;
+            }
+
+            try
+            {
+                while (!_pumpStop)
+                {
+                    try
+                    {
+                        rx.Read(raw);
+                    }
+                    catch (Exception ex) when (!_pumpStop && !_closed)
+                    {
+                        RadioStreamFailed(rx, ex);
+                        return;
+                    }
+                    if (_pumpStop)
+                        break;
+                    Interlocked.Add(ref _radioBytesRead, raw.Length);
+                    if (_recording && _outbox != null && !_outbox.Write(raw))
+                        EndRecording("the phone's outbox reached its storage cap");
+
+                    long samples = stats.Samples, clipped = stats.ClippedSamples, syncs = stats.Preambles;
+                    batch.Clear();
+                    if (uat != null) uat.Process(raw, batch.Add);
+                    else es!.Process(raw, batch.Add);
+                    now = stats.Samples / rateHz;
+                    foreach (var m in batch)
+                        if (m.Df is 11 or 17 or 18 && !m.AddressFromParity)
+                            heard[m.Address] = now;
+                    if (heard.Count > 2000)
+                    {
+                        foreach (var key in new List<uint>(heard.Keys))
+                            if (now - heard[key] > 60) heard.Remove(key);
+                    }
+
+                    var body = RadioSignal.Adsb.AdsbBatchCodec.Encode(new RadioSignal.Adsb.AdsbBatch(link, now, batch,
+                        stats.Samples - samples, stats.ClippedSamples - clipped, stats.Preambles - syncs, stats.NoiseFloorDb, rx.DroppedTransfers));
+                    Connection.Send(ProbeMessageType.AdsbBatch, null, body);
                 }
             }
             catch (Exception) when (_pumpStop || _closed)

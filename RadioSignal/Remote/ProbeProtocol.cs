@@ -71,7 +71,7 @@ namespace RadioSignal.Remote
         /// <summary>
         /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
         /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking, u8 supportsLinkTransmit,
-        /// u8 supportsProbeSweep. Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
+        /// u8 supportsProbeSweep, u8 supportsAdsb. Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
         /// before transmit over the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag
         /// (<see cref="ProbeOp.StartTx"/>). Likewise the legacy <c>supportsSweep</c> (the raw firmware sweep, which the
         /// link can't carry) stays 0; <c>supportsProbeSweep</c> is the real flag (<see cref="ProbeOp.StartSweep"/>).
@@ -167,6 +167,13 @@ namespace RadioSignal.Remote
         /// display trace, the peak candidates and each pass's burst events (well under 1 Mbit/s).
         /// </summary>
         SweepUpdate = 22,
+
+        /// <summary>
+        /// Server → client, about 20 a second while receiving ADS-B (<see cref="ProbeOp.StartAdsbRx"/>): the messages
+        /// the phone decoded from one block, already checked and corrected, with the block's counts for the gain
+        /// finder. A few kbit/s instead of the raw IQ's 64+ Mbit/s. <see cref="AdsbBatchCodec"/> has the layout.
+        /// </summary>
+        AdsbBatch = 23,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>
@@ -237,12 +244,21 @@ namespace RadioSignal.Remote
         StartSweep = 18,
         /// <summary>Clears the running sweep's max-hold trace, peak "last seen" times and duty cycles.</summary>
         ResetSweepMaxHold = 19,
+        /// <summary>
+        /// Decode ADS-B on the phone at the tuning already set: c = link (1 = 1090 MHz Mode S, 2 = 978 MHz UAT) |
+        /// <see cref="ProbeOpFlags.AdsbAmpFlag"/> when the RF amplifier should be on. Stops RX. The probe then sends
+        /// <see cref="ProbeMessageType.AdsbBatch"/>es until <see cref="StopRx"/>.
+        /// </summary>
+        StartAdsbRx = 20,
     }
 
     internal static class ProbeOpFlags
     {
         /// <summary>Set in <see cref="ProbeOp.StartSweep"/>'s c when the RF amplifier should be on.</summary>
         public const int SweepAmpFlag = 1 << 20;
+
+        /// <summary>Set in <see cref="ProbeOp.StartAdsbRx"/>'s c when the RF amplifier should be on.</summary>
+        public const int AdsbAmpFlag = 1 << 20;
     }
 
     internal enum ProbeStatus : byte

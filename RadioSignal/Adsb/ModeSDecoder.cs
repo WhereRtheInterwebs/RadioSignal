@@ -70,6 +70,31 @@ namespace RadioSignal.Adsb
         public static ModeSMessage? TryDecodeHex(string hex, int maxCorrectedBits = 2, Func<uint, bool>? isKnownAddress = null)
             => TryDecode(Convert.FromHexString(hex), maxCorrectedBits, isKnownAddress);
 
+        /// <summary>
+        /// Rebuilds a message from bytes that were checked and corrected elsewhere (a probe's decoder), keeping the
+        /// count of bits that were corrected. The parity is checked again; the address of an address/parity reply is
+        /// whatever its parity yields, and the tracker accepts it only for an aircraft it already knows.
+        /// </summary>
+        public static ModeSMessage? FromCorrected(byte[] bytes, int correctedBits)
+        {
+            if (bytes.Length < 7) return null;
+            int df = bytes[0] >> 3;
+            if (MessageBytes(df) != bytes.Length) return null;
+            uint syndrome = ModeSCrc.Syndrome(bytes);
+            switch (df)
+            {
+                case 17:
+                case 18:
+                    if (syndrome != 0) return null;
+                    return Parse(bytes, df, (uint)Bits(bytes, 9, 32), false, correctedBits, 0);
+                case 11:
+                    if ((syndrome & ~0x7Fu) != 0) return null;
+                    return Parse(bytes, df, (uint)Bits(bytes, 9, 32), false, correctedBits, (int)syndrome);
+                default:
+                    return Parse(bytes, df, syndrome, true, 0, 0);
+            }
+        }
+
         private static ModeSMessage Parse(byte[] b, int df, uint address, bool fromParity, int corrected, int iid)
         {
             var m = new ModeSMessage { Bytes = b, Df = df, Address = address, AddressFromParity = fromParity, CorrectedBits = corrected, Iid = iid };

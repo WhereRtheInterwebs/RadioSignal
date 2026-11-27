@@ -31,7 +31,7 @@ namespace RadioSignal.Remote
     /// connection, throws <see cref="IOException"/>.
     /// </para>
     /// </summary>
-    public sealed class RemoteProbeRadio : IRadioDevice, IChannelizingRadio, IPackingRadio
+    public sealed class RemoteProbeRadio : IRadioDevice, IChannelizingRadio, IPackingRadio, RadioSignal.Adsb.IAdsbRadio
     {
         private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
 
@@ -43,6 +43,7 @@ namespace RadioSignal.Remote
         private RemotePackedStream? _packed;
         private volatile RemoteTxStream? _tx;
         private ProbeSweepStream? _sweep;
+        private RemoteAdsbStream? _adsb;
         private uint _nextId;
         private double _sampleRateMHz = 10.0;
         private (double OffsetHz, double BandwidthHz, int Decimation)? _channelSent;
@@ -193,11 +194,13 @@ namespace RadioSignal.Remote
                 bool transmit = span.Length > 4 && span[4] != 0;
                 // Likewise the legacy sweep flag (span[0]); probes that sweep and assemble on the phone say so here
                 bool probeSweep = span.Length > 5 && span[5] != 0;
+                bool adsb = span.Length > 6 && span[6] != 0;
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit)
                 {
                     SupportsOutbox = outbox,
                     SupportsPacking = packing,
                     SupportsProbeSweep = probeSweep,
+                    SupportsAdsb = adsb,
                 };
             }
             catch (Exception ex)
@@ -254,7 +257,142 @@ namespace RadioSignal.Remote
 
         /// <summary>Some stream holds the probe's radio (RX, packed RX, a sweep or a transmission): one at a time.</summary>
         private bool StreamBusy =>
-            _rx is { Ended: false } || _packed is { Ended: false } || _sweep is { Ended: false } || _tx != null;
+            _rx is { Ended: false } || _packed is { Ended: false } || _sweep is { Ended: false } || _adsb is { Ended: false } || _tx != null;
+
+        /// <summary>The probe decodes ADS-B on the phone (<see cref="StartAdsbRx"/>); false for an older probe app.</summary>
+        public bool SupportsAdsb { get; private init; }
+
+        /// <summary>Decodes 1090 MHz or 978 MHz UAT on the phone at the tuning already set, and streams the messages.</summary>
+        public RadioSignal.Adsb.IAdsbStream StartAdsbRx(RadioSignal.Adsb.AdsbLinks link, bool enableAmp)
+        {
+            if (!SupportsAdsb)
+                throw new NotSupportedException("This probe can't decode ADS-B: update the probe app.");
+            RemoteAdsbStream stream;
+            lock (_rxGate)
+            {
+                if (StreamBusy)
+                    throw new InvalidOperationException("The probe is already streaming; stop the current stream first.");
+                stream = new RemoteAdsbStream(this);
+                _adsb = stream;
+            }
+            try
+            {
+                Call(ProbeOp.StartAdsbRx, c: (int)link | (enableAmp ? ProbeOpFlags.AdsbAmpFlag : 0));
+            }
+            catch
+            {
+                lock (_rxGate)
+                {
+                    if (_adsb == stream)
+                        _adsb = null;
+                }
+                throw;
+            }
+            return stream;
+        }
+
+        /// <summary>Called by an ADS-B stream being disposed: stops it on the probe (best effort).</summary>
+        private void StopAdsb(RemoteAdsbStream stream)
+        {
+            lock (_rxGate)
+            {
+                if (_adsb != stream)
+                    return;
+                _adsb = null;
+            }
+            if (_failure == null && !_disposed)
+            {
+                try { Call(ProbeOp.StopRx); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Batches of decoded messages from the probe, queued as they arrive. When the reader falls more than
+        /// <see cref="CapacityBatches"/> behind, new batches are dropped and counted.
+        /// </summary>
+        private sealed class RemoteAdsbStream : RadioSignal.Adsb.IAdsbStream
+        {
+            /// <summary>~10 s of 50 ms batches.</summary>
+            private const int CapacityBatches = 200;
+
+            private readonly RemoteProbeRadio _owner;
+            private readonly object _gate = new();
+            private readonly Queue<RadioSignal.Adsb.AdsbBatch> _batches = new();
+            private long _remoteDrops, _localDrops;
+            private Exception? _endReason;
+            private bool _disposed;
+
+            public RemoteAdsbStream(RemoteProbeRadio owner) => _owner = owner;
+
+            public bool Ended
+            {
+                get
+                {
+                    lock (_gate)
+                        return _endReason != null || _disposed;
+                }
+            }
+
+            public long DroppedTransfers => Interlocked.Read(ref _remoteDrops) + Interlocked.Read(ref _localDrops);
+
+            public void Accept(byte[] body)
+            {
+                RadioSignal.Adsb.AdsbBatch batch;
+                try { batch = RadioSignal.Adsb.AdsbBatchCodec.Decode(body); }
+                catch { return; } // a malformed batch is lost, not fatal
+                Interlocked.Exchange(ref _remoteDrops, batch.Dropped);
+                lock (_gate)
+                {
+                    if (_disposed || _endReason != null)
+                        return;
+                    if (_batches.Count >= CapacityBatches)
+                    {
+                        _localDrops++;
+                        return;
+                    }
+                    _batches.Enqueue(batch);
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public void End(Exception reason)
+            {
+                lock (_gate)
+                {
+                    _endReason ??= reason;
+                    Monitor.PulseAll(_gate);
+                }
+            }
+
+            public RadioSignal.Adsb.AdsbBatch Read()
+            {
+                lock (_gate)
+                {
+                    while (true)
+                    {
+                        ObjectDisposedException.ThrowIf(_disposed, this);
+                        if (_batches.Count > 0)
+                            return _batches.Dequeue();
+                        if (_endReason != null)
+                            throw _endReason as IOException ?? new IOException(_endReason.Message, _endReason);
+                        Monitor.Wait(_gate);
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                        return;
+                    _disposed = true;
+                    _batches.Clear();
+                    Monitor.PulseAll(_gate);
+                }
+                _owner.StopAdsb(this);
+            }
+        }
 
         public void SetChannel(double offsetHz, double bandwidthHz, int decimation)
         {
@@ -722,12 +860,16 @@ namespace RadioSignal.Remote
                         case ProbeMessageType.PackedBlock:
                             _packed?.Accept(body);
                             break;
+                        case ProbeMessageType.AdsbBatch:
+                            _adsb?.Accept(body);
+                            break;
                         case ProbeMessageType.RxEnded:
                         {
                             var span = (ReadOnlySpan<byte>)body;
                             string reason = ProbeProtocol.ReadString(ref span);
                             _rx?.End(new IOException($"The probe's radio stopped: {reason}"));
                             _packed?.End(new IOException($"The probe's radio stopped: {reason}"));
+                            _adsb?.End(new IOException($"The probe's radio stopped: {reason}"));
                             _sweep?.End(new IOException($"The probe's sweep stopped: {reason}"));
                             break;
                         }
@@ -764,6 +906,7 @@ namespace RadioSignal.Remote
                     tcs.TrySetException(lost);
                 _rx?.End(lost);
                 _packed?.End(lost);
+                _adsb?.End(lost);
                 _tx?.Fail(lost);
                 _sweep?.End(lost);
             }
@@ -780,13 +923,16 @@ namespace RadioSignal.Remote
             RemoteRxStream? rx;
             RemotePackedStream? packed;
             ProbeSweepStream? sweep;
+            RemoteAdsbStream? adsb;
             lock (_rxGate)
             {
                 rx = _rx;
                 packed = _packed;
                 sweep = _sweep;
+                adsb = _adsb;
             }
-            if ((rx != null || packed != null || sweep != null) && _failure == null)
+            adsb?.End(new ObjectDisposedException(nameof(RemoteProbeRadio)));
+            if ((rx != null || packed != null || sweep != null || adsb != null) && _failure == null)
             {
                 try { Call(ProbeOp.StopRx); } catch { }
             }

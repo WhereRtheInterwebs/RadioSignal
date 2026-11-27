@@ -57,6 +57,22 @@ namespace RadioSignal.Adsb
         /// <summary>Fraction of samples clipped.</summary>
         public double ClippedFraction => Samples > 0 ? (double)ClippedSamples / Samples : 0;
 
+        /// <summary>Adds a batch a remote decoder sent (a probe): its counts and messages, as if decoded here.</summary>
+        public void Accumulate(AdsbBatch b)
+        {
+            Samples += b.Samples;
+            ClippedSamples += b.Clipped;
+            Preambles += b.Syncs;
+            Messages += b.Messages.Count;
+            foreach (var m in b.Messages)
+            {
+                if (m.CorrectedBits > 0) Corrected++;
+                _signalSumDb += m.SignalDb;
+                if (m.Df is >= 0 and < 32) ByDf[m.Df]++;
+            }
+            if (double.IsFinite(b.NoiseFloorDb)) NoiseFloorDb = b.NoiseFloorDb;
+        }
+
         /// <summary>Zeroes the counts; the noise floor carries on.</summary>
         public void Reset()
         {

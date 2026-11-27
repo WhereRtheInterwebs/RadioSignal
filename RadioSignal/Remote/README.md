@@ -316,6 +316,31 @@ FFT 2048. The same test checks that the split finds the same hopper and the same
   (`ResetSweepMaxHold`).
 - **Clocks:** burst times are the phone's clock.
 
+## ADS-B: decoded on the phone
+
+Raw IQ for 1090 MHz is 2.4 MSPS or more, at least **38 Mbit/s** of 8-bit samples (64+ as 16-bit). Like the sweep,
+the work moves to the phone, and only what it finds crosses the link: **a few kbit/s**.
+
+- **Starting:** `StartAdsbRx` (c = link: 1 for 1090 MHz, 2 for 978 MHz UAT; the amp flag 1 << 20) starts decoding
+  at the tuning already set. `StopRx` stops it, like any stream.
+- **On the phone:** the phone runs the same demodulator Sky Watch uses locally (`ModeSDemodulator` or
+  `UatDemodulator`, from the shared library), in `ProbeSession.PumpAdsb`.
+- **Batches:** about 20 times a second it sends an `AdsbBatch` (`AdsbBatchCodec` in `Adsb/AdsbRemote.cs`) holding:
+  - every message that passed its checks, already corrected, with its time and signal level;
+  - the block's samples, clipped samples, syncs and noise floor, so the desktop's gain finder steers the phone's
+    radio exactly as it does a local one.
+- **Re-checked on the desktop:** the desktop parses the bytes again (`ModeSDecoder.FromCorrected`,
+  `UatFrame.Parse`) rather than trusting the phone's reading.
+- **Replies to radar** (DF4/5/20/21) carry their address only in their parity:
+  - the phone accepts them for addresses it heard in an all-call or extended squitter in the last minute;
+  - the desktop's tracker keeps only those it also tracks.
+- **Clocks:** message times are the phone's stream clock. `AdsbBatch.MoveToClock` puts them on the desktop's,
+  counting link latency (tens of ms) as air time.
+- **In Sky Watch:** a probe counts as a radio (`AdsbService`). It is placed after the local radios, can take either
+  link, and runs at 2.4 MSPS (1090) or 2.083 MSPS (UAT) to spare the phone's CPU.
+- **Older probes:** they send no `supportsAdsb` flag (the seventh capability byte in `ServerHello`), so Sky Watch
+  leaves them alone.
+
 ## Wire format
 
 One connection. Every message is `u32 bodyLength` (little-endian), `u8 type`, then the body. Strings are

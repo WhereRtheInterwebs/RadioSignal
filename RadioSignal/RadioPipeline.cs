@@ -1315,6 +1315,87 @@ namespace RadioSignal
             }
         }
 
+        /// <summary>True when the radio decodes ADS-B itself (a remote probe new enough): see <see cref="OpenAdsbRxAsync"/>.</summary>
+        public bool CanDecodeAdsb => device is RadioSignal.Adsb.IAdsbRadio { SupportsAdsb: true };
+
+        /// <summary>
+        /// Takes the radio for ADS-B decoded on the radio itself (a remote probe): tunes it as <see cref="OpenRawRxAsync"/>
+        /// does and starts decoding <paramref name="link"/> there, so only messages cross the link. Background and
+        /// preemptible like the raw stream. Returns null when the radio can't (<see cref="CanDecodeAdsb"/>).
+        /// </summary>
+        public async Task<AdsbRxLease?> OpenAdsbRxAsync(RadioSignal.Adsb.AdsbLinks link, double centerFrequencyMHz, double sampleRateMHz,
+            double filterBandwidthMHz, bool enableAmp, double? lnaGainDb, double? vgaGainDb, string owner, CancellationToken cancellationToken = default)
+        {
+            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz, owner), cancellationToken);
+            AdsbRxLease? lease = null;
+            try
+            {
+                var hw = device;
+                if (hw is not RadioSignal.Adsb.IAdsbRadio { SupportsAdsb: true } decoding)
+                    return null;
+                try
+                {
+                    await WaitFinishStreaming();
+                    hw.SampleFrequencyMHz = sampleRateMHz;
+                    hw.FilterBandwidthMHz = filterBandwidthMHz;
+                    hw.CarrierFrequencyMHz = Corrected(hw, centerFrequencyMHz);
+                    hw.LNAGainDb = lnaGainDb ?? _LNAGainDb;
+                    hw.VGAGainDb = vgaGainDb ?? _VGAGainDb;
+                    var stream = decoding.StartAdsbRx(link, enableAmp);
+                    _AMPEnable = enableAmp;
+                    lease = new AdsbRxLease(this, stream, hold, hw);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] ADS-B RX setup failed: {ex.Message}");
+                    DisconnectHardware($"Streaming setup failed: {ex.Message}");
+                }
+                return lease;
+            }
+            finally
+            {
+                if (lease == null)
+                    EndRawRx(hold);
+            }
+        }
+
+        /// <summary>The radio, held for ADS-B decoded on it (see <see cref="OpenAdsbRxAsync"/>).</summary>
+        public sealed class AdsbRxLease : RxLease
+        {
+            private readonly IRadioDevice _device;
+            private readonly RadioPipeline _pipeline;
+
+            internal AdsbRxLease(RadioPipeline owner, RadioSignal.Adsb.IAdsbStream stream, RadioHold hold, IRadioDevice device)
+                : base(owner, hold)
+            {
+                Stream = stream;
+                _device = device;
+                _pipeline = owner;
+            }
+
+            public RadioSignal.Adsb.IAdsbStream Stream { get; }
+
+            /// <summary>Sets the radio's gains for this stream only (see <see cref="RawRxLease.SetGains"/>).</summary>
+            public bool SetGains(double lnaGainDb, double vgaGainDb, bool amp)
+            {
+                try
+                {
+                    _device.LNAGainDb = lnaGainDb;
+                    _device.VGAGainDb = vgaGainDb;
+                    _device.AMPEnable = amp;
+                    _pipeline._AMPEnable = amp;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Lease gain change refused: {ex.Message}");
+                    return false;
+                }
+            }
+
+            private protected override void DisposeStream() => Stream.Dispose();
+        }
+
         /// <summary>
         /// The radio, held by one consumer of a raw or packed stream (<see cref="OpenRawRxAsync"/>,
         /// <see cref="OpenPackedRxAsync"/>). When something more urgent needs the radio, <see cref="PreemptRequested"/>

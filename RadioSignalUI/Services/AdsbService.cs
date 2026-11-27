@@ -168,7 +168,10 @@ public sealed class AdsbService : IDisposable
         public required double RateMHz { get; init; }
         public double FilterMHz { get; init; }
         public RadioPipeline? Pipeline { get; init; }
-        public RadioPipeline.RawRxLease? Lease;
+        /// <summary>A remote probe: it decodes on the phone and sends messages (<see cref="RadioPipeline.AdsbRxLease"/>).</summary>
+        public bool Probe { get; init; }
+        /// <summary>A <see cref="RadioPipeline.RawRxLease"/>, or for a probe an <see cref="RadioPipeline.AdsbRxLease"/>.</summary>
+        public RadioPipeline.RxLease? Lease;
         public AdsbGainFinder? Finder;
         public GainSetting? Manual;
         public GainSetting? PendingGain;
@@ -213,7 +216,11 @@ public sealed class AdsbService : IDisposable
     public AdsbRadioPlan Plan { get; set; } = AdsbRadioPlan.Uat;
 
     /// <summary>How many radios here could receive (local, not probes): the page offers the plan when there are two or more.</summary>
-    public int AvailableRadios => _pipelines.Registry.Hosts.Count(h => !h.IsRemote && h.Kind != RadioKind.Simulated);
+    public int AvailableRadios => _pipelines.Registry.Hosts.Count(CanDecode);
+
+    /// <summary>A radio here that streams raw IQ, or a probe that decodes ADS-B on the phone.</summary>
+    private static bool CanDecode(RadioHost h) =>
+        h.Kind != RadioKind.Simulated && (!h.IsRemote || h.Device is IAdsbRadio { SupportsAdsb: true });
 
     /// <summary>Seconds on the receiver clock (the clock aircraft times are on).</summary>
     public double NowSeconds => _clock.Elapsed.TotalSeconds;
@@ -414,10 +421,11 @@ public sealed class AdsbService : IDisposable
             var pipeline = _pipelines.For(host);
             if (pipeline == null) continue;
             taken.Add(host.Id);
-            bool rtl = host.Kind == RadioKind.RtlSdr;
+            // An RTL-SDR at its steady rates; a phone at the lowest rates the decoders take, to spare its CPU
+            bool low = host.Kind == RadioKind.RtlSdr || host.IsRemote;
             (double rate, double filter) = link == AdsbLinks.Uat978
-                ? (UatDemodulator.RateFor(rtl ? 2 : 4) / 1e6, rtl ? 2.0 : 1.75)
-                : rtl ? (2.4, 2.4) : (4.0, 3.5);
+                ? (UatDemodulator.RateFor(low ? 2 : 4) / 1e6, low ? 1.75 : 1.75)
+                : low ? (2.4, host.IsRemote ? 2.5 : 2.4) : (4.0, 3.5);
             var ladder = AdsbGainFinder.LadderFor(host.Kind);
             var r = new Receiver
             {
@@ -427,6 +435,7 @@ public sealed class AdsbService : IDisposable
                 RateMHz = rate,
                 FilterMHz = filter,
                 Pipeline = pipeline,
+                Probe = host.IsRemote,
                 Finder = ladder.Count > 0 ? new AdsbGainFinder(ladder) : null,
             };
             r.Lease = await OpenAsync(r, token);
@@ -436,12 +445,15 @@ public sealed class AdsbService : IDisposable
         return receivers;
     }
 
-    private static Task<RadioPipeline.RawRxLease?> OpenAsync(Receiver r, CancellationToken ct)
+    private static async Task<RadioPipeline.RxLease?> OpenAsync(Receiver r, CancellationToken ct)
     {
         var gain = r.Manual ?? r.Finder?.Current;
         double mhz = r.Link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz;
-        return r.Pipeline!.OpenRawRxAsync(mhz, r.RateMHz, r.FilterMHz, enableAmp: gain?.Amp ?? false, cancellationToken: ct,
-            owner: r.Link == AdsbLinks.Uat978 ? "ADS-B (UAT)" : "ADS-B", lnaGainDb: gain?.LnaDb, vgaGainDb: gain?.VgaDb);
+        string owner = r.Link == AdsbLinks.Uat978 ? "ADS-B (UAT)" : "ADS-B";
+        if (r.Probe)
+            return await r.Pipeline!.OpenAdsbRxAsync(r.Link, mhz, r.RateMHz, r.FilterMHz, gain?.Amp ?? false, gain?.LnaDb, gain?.VgaDb, owner, ct);
+        return await r.Pipeline!.OpenRawRxAsync(mhz, r.RateMHz, r.FilterMHz, enableAmp: gain?.Amp ?? false, cancellationToken: ct,
+            owner: owner, lnaGainDb: gain?.LnaDb, vgaGainDb: gain?.VgaDb);
     }
 
     /// <summary>
@@ -460,7 +472,7 @@ public sealed class AdsbService : IDisposable
             Preemptible = true,
             Span = FrequencyRange.Around(mhz, 2),
             MinSampleRateMHz = 2.0,
-            Match = h => !h.IsRemote && h.Kind != RadioKind.Simulated && !taken.Contains(h.Id),
+            Match = h => CanDecode(h) && !taken.Contains(h.Id),
         };
         return _pipelines.Scheduler.Place(request, h => h.Id == main ? 1 : 0);
     }
@@ -501,13 +513,14 @@ public sealed class AdsbService : IDisposable
         try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
         while (r.Lease is { } lease && !token.IsCancellationRequested)
         {
-            bool paused = RunLease(r, lease, token);
+            bool paused = lease is RadioPipeline.AdsbRxLease decoded ? RunProbeLease(r, decoded, token)
+                : RunLease(r, (RadioPipeline.RawRxLease)lease, token);
             if (!paused) break;
 
             r.Paused = true;
             r.Status = $"Paused: {lease.PreemptReason ?? "the radio is needed elsewhere"}. Resumes when the radio is free.";
             Changed?.Invoke();
-            RadioPipeline.RawRxLease? next = null;
+            RadioPipeline.RxLease? next = null;
             try { next = OpenAsync(r, token).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }
             catch (RadioRequestRejectedException ex) { r.Status = ex.Message; }
@@ -556,6 +569,60 @@ public sealed class AdsbService : IDisposable
         {
             Console.WriteLine($"[ADS-B] {r.Radio}: stream ended: {ex.Message}");
             r.Status = $"The radio stopped: {ex.Message}";
+            Changed?.Invoke();
+        }
+        catch (Exception) { /* stopping */ }
+        finally
+        {
+            lease.Dispose();
+        }
+        return lease.IsPreempted && !token.IsCancellationRequested;
+    }
+
+    /// <summary>
+    /// A probe's messages, decoded on the phone. The same path as a local radio's, minus the demodulator: the
+    /// batch's counts feed the stats and the gain finder, and its times move onto this clock.
+    /// </summary>
+    private bool RunProbeLease(Receiver r, RadioPipeline.AdsbRxLease lease, CancellationToken token)
+    {
+        var stats = new ModeSDemodulatorStats();
+        r.Stats = stats;
+        var list = new List<ModeSMessage>();
+        double rate = r.RateMHz * 1e6;
+        using var wake = lease.PreemptRequested.Register(lease.Dispose);
+        try
+        {
+            while (!token.IsCancellationRequested && !lease.IsPreempted)
+            {
+                var batch = lease.Stream.Read();
+                batch.MoveToClock(NowSeconds);
+                stats.Accumulate(batch);
+                r.DroppedTransfers = lease.Stream.DroppedTransfers;
+                list.Clear();
+                list.AddRange(batch.Messages);
+                Deliver(r, list);
+
+                if (r.PendingGain is { } wanted)
+                {
+                    r.PendingGain = null;
+                    lease.SetGains(wanted.LnaDb, wanted.VgaDb, wanted.Amp);
+                }
+                else if (r.Manual == null && r.Finder != null && batch.Samples > 0
+                    && r.Finder.Report(batch.Messages.Count, batch.Clipped, batch.Samples, batch.Samples / rate) is { } next)
+                {
+                    lease.SetGains(next.LnaDb, next.VgaDb, next.Amp);
+                    Changed?.Invoke();
+                }
+            }
+        }
+        catch (Exception ex) when (lease.IsPreempted && !token.IsCancellationRequested)
+        {
+            Console.WriteLine($"[ADS-B] {r.Radio}: pausing: {lease.PreemptReason} ({ex.Message})");
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            Console.WriteLine($"[ADS-B] {r.Radio}: probe stream ended: {ex.Message}");
+            r.Status = $"The probe stopped: {ex.Message}";
             Changed?.Invoke();
         }
         catch (Exception) { /* stopping */ }
