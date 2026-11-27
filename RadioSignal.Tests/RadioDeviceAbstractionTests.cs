@@ -296,6 +296,30 @@ public class RadioDeviceAbstractionTests
     }
 
     [Fact]
+    public async Task RawRxLease_OwnGains_NeverTouchThePipelines()
+    {
+        var radio = new FakeRadio();
+        var pipeline = new RadioPipeline(433.92, () => radio) { LNAGainDb = 24, VGAGainDb = 16 };
+
+        var lease = await pipeline.OpenRawRxAsync(1090, 4, 3.5, owner: "ADS-B", lnaGainDb: 40, vgaGainDb: 20);
+        Assert.NotNull(lease);
+        Assert.Equal(40, radio.LnaDb);
+        Assert.Equal(20, radio.VgaDb);
+
+        Assert.True(lease!.SetGains(32, 30, amp: true));
+        Assert.Equal(32, radio.LnaDb);
+        Assert.Equal(30, radio.VgaDb);
+        Assert.Equal(24, pipeline.LNAGainDb);
+        Assert.Equal(16, pipeline.VGAGainDb);
+
+        lease.Dispose();
+        Assert.Equal(24, radio.LnaDb);
+        Assert.Equal(16, radio.VgaDb);
+        lock (radio.AmpWrites)
+            Assert.False(radio.AmpWrites.Last());
+    }
+
+    [Fact]
     public async Task ATransmission_PreemptsTheListeningLease_WhichCanResumeAfter()
     {
         var radio = new FakeRadio();

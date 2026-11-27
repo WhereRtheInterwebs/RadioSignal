@@ -157,6 +157,7 @@ namespace RadioSignal.Adsb
             _carry = 0;
             _scanFrom = 0;
             _noise = -1;
+            _dcI = _dcQ = double.NaN;
         }
 
         /// <summary>
@@ -180,11 +181,14 @@ namespace RadioSignal.Adsb
 
             var mag = _mag;
             var table = MagnitudeTable;
+            UpdateDcMaps(iq, n);
+            var mapI = _mapI;
+            var mapQ = _mapQ;
             long clipped = 0;
             for (int k = 0, j = _carry; k < n; k++, j++)
             {
                 byte i = iq[2 * k], q = iq[2 * k + 1];
-                mag[j] = table[(i << 8) | q];
+                mag[j] = table[(mapI[i] << 8) | mapQ[q]];
                 if (i is 0x7F or 0x80 || q is 0x7F or 0x80) clipped++;
             }
             Stats.Samples += n;
@@ -213,6 +217,47 @@ namespace RadioSignal.Adsb
             _bufferStart += keepFrom;
             return found;
         }
+
+        private readonly byte[] _mapI = IdentityMap(), _mapQ = IdentityMap();
+        private double _dcI = double.NaN, _dcQ = double.NaN;
+        private int _dcAppliedI, _dcAppliedQ;
+
+        private static byte[] IdentityMap()
+        {
+            var m = new byte[256];
+            for (int k = 0; k < 256; k++) m[k] = (byte)k;
+            return m;
+        }
+
+        /// <summary>
+        /// The radio's DC offset (a HackRF has a few counts of it) adds a constant vector to every sample, which lifts
+        /// the noise floor and bends pulse magnitudes. The mean I and Q are tracked and subtracted, in whole counts,
+        /// through a 256-entry remap per component. That costs nothing per sample beyond the magnitude lookup itself.
+        /// </summary>
+        private void UpdateDcMaps(ReadOnlySpan<byte> iq, int n)
+        {
+            long sumI = 0, sumQ = 0;
+            for (int k = 0; k < n; k++)
+            {
+                sumI += (sbyte)iq[2 * k];
+                sumQ += (sbyte)iq[2 * k + 1];
+            }
+            double mi = (double)sumI / n, mq = (double)sumQ / n;
+            _dcI = double.IsNaN(_dcI) ? mi : _dcI * 0.9 + mi * 0.1;
+            _dcQ = double.IsNaN(_dcQ) ? mq : _dcQ * 0.9 + mq * 0.1;
+            int di = (int)Math.Round(_dcI), dq = (int)Math.Round(_dcQ);
+            if (di != _dcAppliedI) { FillMap(_mapI, di); _dcAppliedI = di; }
+            if (dq != _dcAppliedQ) { FillMap(_mapQ, dq); _dcAppliedQ = dq; }
+        }
+
+        private static void FillMap(byte[] map, int offset)
+        {
+            for (int k = 0; k < 256; k++)
+                map[k] = (byte)(sbyte)Math.Clamp((sbyte)k - offset, -128, 127);
+        }
+
+        /// <summary>The DC offset being removed, in 8-bit counts (I, Q).</summary>
+        public (double I, double Q) DcOffset => (double.IsNaN(_dcI) ? 0 : _dcI, double.IsNaN(_dcQ) ? 0 : _dcQ);
 
         /// <summary>
         /// Noise floor: the 10th percentile of 16 µs block means. Even busy air leaves most such blocks empty, so this

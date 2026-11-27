@@ -1208,9 +1208,9 @@ namespace RadioSignal
         /// What the Listening Post asks the scheduler for: background listening across the band, which pauses for
         /// anything more urgent.
         /// </summary>
-        private static RadioRequest ListeningRequest(double centerFrequencyMHz, double bandwidthMHz) => new()
+        private static RadioRequest ListeningRequest(double centerFrequencyMHz, double bandwidthMHz, string owner = "Listening Post") => new()
         {
-            Owner = "Listening Post",
+            Owner = owner,
             Priority = RadioPriority.Background,
             Preemptible = true,
             Span = FrequencyRange.Around(centerFrequencyMHz, bandwidthMHz),
@@ -1224,12 +1224,19 @@ namespace RadioSignal
         /// wants the radio back. Returns null when there is no radio that can deliver a raw stream (none connected, or
         /// a remote probe, which sends one filtered channel). Throws <see cref="RadioRequestRejectedException"/> when
         /// the user's configuration of the radio rules the band out. Dispose the lease to stop: the amplifier goes
-        /// off, the radio returns to this pipeline's own tuning and the next consumer gets it.
+        /// off, the radio returns to this pipeline's own tuning and gains, and the next consumer gets it.
+        /// <para>
+        /// <paramref name="owner"/> is the name the scheduler and Radio Manager show for the holder.
+        /// <paramref name="lnaGainDb"/> and <paramref name="vgaGainDb"/> start the stream at the consumer's own gains
+        /// instead of this pipeline's, and <see cref="RawRxLease.SetGains"/> changes them live. That way a consumer
+        /// that tunes its own gain (the ADS-B gain finder) never moves the gains the Oscilloscope uses.
+        /// </para>
         /// </summary>
         public async Task<RawRxLease?> OpenRawRxAsync(double centerFrequencyMHz, double sampleRateMHz, double filterBandwidthMHz,
-            bool enableAmp = false, CancellationToken cancellationToken = default)
+            bool enableAmp = false, CancellationToken cancellationToken = default,
+            string owner = "Listening Post", double? lnaGainDb = null, double? vgaGainDb = null)
         {
-            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz), cancellationToken);
+            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz, owner), cancellationToken);
             RawRxLease? lease = null;
             try
             {
@@ -1242,12 +1249,12 @@ namespace RadioSignal
                     hw.SampleFrequencyMHz = sampleRateMHz;
                     hw.FilterBandwidthMHz = filterBandwidthMHz; // after the sample rate, which may reset it
                     hw.CarrierFrequencyMHz = Corrected(hw, centerFrequencyMHz);
-                    hw.LNAGainDb = _LNAGainDb;
-                    hw.VGAGainDb = _VGAGainDb;
+                    hw.LNAGainDb = lnaGainDb ?? _LNAGainDb;
+                    hw.VGAGainDb = vgaGainDb ?? _VGAGainDb;
                     // StartRx sets the amplifier to exactly enableAmp as the stream starts
                     var stream = hw.StartRx(enableAmp);
                     _AMPEnable = enableAmp;
-                    lease = new RawRxLease(this, stream, hold);
+                    lease = new RawRxLease(this, stream, hold, hw);
                 }
                 catch (Exception ex)
                 {
@@ -1364,6 +1371,13 @@ namespace RadioSignal
                 try { hw.AMPEnable = false; } catch { }
                 try
                 {
+                    // A lease may have run on its own gains (OpenRawRxAsync, RawRxLease.SetGains)
+                    hw.LNAGainDb = _LNAGainDb;
+                    hw.VGAGainDb = _VGAGainDb;
+                }
+                catch { }
+                try
+                {
                     hw.SampleFrequencyMHz = _sampleRateMHz;
                     hw.FilterBandwidthMHz = _filterBandwidthMHz;
                     hw.CarrierFrequencyMHz = Corrected(hw, _centerFrequencyMHz);
@@ -1380,11 +1394,43 @@ namespace RadioSignal
         /// </summary>
         public sealed class RawRxLease : RxLease
         {
-            internal RawRxLease(RadioPipeline owner, IRadioRxStream stream, RadioHold hold)
-                : base(owner, hold) => Stream = stream;
+            private readonly IRadioDevice _device;
+            private readonly RadioPipeline _pipeline;
+
+            internal RawRxLease(RadioPipeline owner, IRadioRxStream stream, RadioHold hold, IRadioDevice device)
+                : base(owner, hold)
+            {
+                Stream = stream;
+                _device = device;
+                _pipeline = owner;
+            }
 
             /// <summary>The running stream of interleaved signed 8-bit I/Q.</summary>
             public IRadioRxStream Stream { get; }
+
+            /// <summary>The kind of radio streaming (the gain finder picks its gain ladder by it).</summary>
+            public RadioSignal.Radios.RadioKind Kind => _device.Kind;
+
+            /// <summary>
+            /// Sets the radio's gains for this stream only, live. They are not written to the pipeline, which puts its
+            /// own back when the lease ends. Returns false if the radio refused (the setting is left as it was).
+            /// </summary>
+            public bool SetGains(double lnaGainDb, double vgaGainDb, bool amp)
+            {
+                try
+                {
+                    _device.LNAGainDb = lnaGainDb;
+                    _device.VGAGainDb = vgaGainDb;
+                    _device.AMPEnable = amp;
+                    _pipeline._AMPEnable = amp;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Lease gain change refused: {ex.Message}");
+                    return false;
+                }
+            }
 
             private protected override void DisposeStream() => Stream.Dispose();
         }
