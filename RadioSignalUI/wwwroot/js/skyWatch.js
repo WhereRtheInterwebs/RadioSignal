@@ -7,7 +7,7 @@
     const NM = 1852;
     const STALE_S = 20;          // a position this old is drawn faded
     const SECTORS = 72;          // coverage: 5° sectors
-    const PLANE = '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2c.7 0 1.2.6 1.2 1.4v5.4l7.6 4.4v2l-7.6-2.3v4.6l2.2 1.7v1.6L12 19.9l-3.4.9v-1.6l2.2-1.7v-4.6l-7.6 2.3v-2l7.6-4.4V3.4C10.8 2.6 11.3 2 12 2z"/></svg>';
+    const PLANE = '<svg viewBox="0 0 24 24" width="100%" height="100%"><path d="M12 2c.7 0 1.2.6 1.2 1.4v5.4l7.6 4.4v2l-7.6-2.3v4.6l2.2 1.7v1.6L12 19.9l-3.4.9v-1.6l2.2-1.7v-4.6l-7.6 2.3v-2l7.6-4.4V3.4C10.8 2.6 11.3 2 12 2z"/></svg>';
 
     let map = null, dotNet = null, listEl = null, detailEl = null, countEl = null, alertEl = null;
     let trafficLayer = null, trailLayer = null, ringLayer = null, coverageLayer = null, estLayer = null, refMarker = null, trailRenderer = null;
@@ -20,7 +20,7 @@
     const planes = new Map();   // key -> { a, marker, trail, points, at }
     let selected = null, follow = false, fitted = false, centered = false;
     let sort = { by: 'dist', desc: false };
-    let prefs = { labels: true, trails: 'all', coverage: true, rings: true, alerts: true };
+    let prefs = { labels: true, trails: 'all', coverage: true, rings: true, alerts: true, units: 'nm' };
     let coverage = new Float64Array(SECTORS);
     let listDirty = true, lastList = 0, raf = 0, tick = 0;
 
@@ -73,6 +73,13 @@
     function seen(p) { return (performance.now() - p.at) / 1000 + p.a.seenAgo; }
     function posAge(p) { return isNaN(p.a.posAge) ? NaN : (performance.now() - p.at) / 1000 + p.a.posAge; }
     function fmt(v, digits = 0) { return v == null || isNaN(v) ? '—' : v.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits }); }
+    // Units: nautical (NM, kt) or statute (mi, mph). Altitude stays in feet either way.
+    const MI_PER_NM = 1.150779;
+    function statute() { return prefs.units === 'mi'; }
+    function dist(nm) { return nm == null || isNaN(nm) ? nm : statute() ? nm * MI_PER_NM : nm; }
+    function distUnit() { return statute() ? 'mi' : 'NM'; }
+    function speed(kt) { return kt == null || isNaN(kt) ? kt : statute() ? kt * MI_PER_NM : kt; }
+    function speedUnit() { return statute() ? 'mph' : 'kt'; }
     function squawkText(sq) { return sq == null ? '—' : String(sq).padStart(4, '0'); }
     function emergencyName(sq) { return sq === 7500 ? 'Hijack' : sq === 7600 ? 'Radio failure' : sq === 7700 ? 'Emergency' : null; }
 
@@ -144,9 +151,9 @@
         ringLayer.clearLayers();
         if (!ref || !prefs.rings) return;
         for (const nm of [25, 50, 100, 150, 200]) {
-            L.circle(ref, { radius: nm * NM, color: '#38bdf8', weight: 1, opacity: 0.28, fill: false, dashArray: '3 7', interactive: false }).addTo(ringLayer);
-            const top = L.latLng(ref.lat + nm / 60, ref.lng);
-            L.marker(top, { interactive: false, icon: L.divIcon({ className: 'sw-ring-label', html: `${nm} NM`, iconSize: [48, 14], iconAnchor: [24, 7] }) }).addTo(ringLayer);
+            L.circle(ref, { radius: nm * (statute() ? 1609.344 : NM), color: '#38bdf8', weight: 1, opacity: 0.28, fill: false, dashArray: '3 7', interactive: false }).addTo(ringLayer);
+            const top = L.latLng(ref.lat + nm / (statute() ? 60 * MI_PER_NM : 60), ref.lng);
+            L.marker(top, { interactive: false, icon: L.divIcon({ className: 'sw-ring-label', html: `${nm} ${distUnit()}`, iconSize: [48, 14], iconAnchor: [24, 7] }) }).addTo(ringLayer);
         }
     }
 
@@ -183,7 +190,7 @@
     }
 
     function makeMarker(p) {
-        const icon = L.divIcon({ className: 'sw-plane', html: `<div class="sw-plane-body">${PLANE}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] });
+        const icon = L.divIcon({ className: 'sw-plane', html: `<div class="sw-plane-body">${PLANE}</div>`, iconSize: [32, 32], iconAnchor: [16, 16] });
         const m = L.marker([p.a.lat, p.a.lon], { icon, keyboard: false, riseOnHover: true });
         m.on('click', () => select(p.a.key, false));
         m.addTo(trafficLayer);
@@ -204,7 +211,7 @@
         el.classList.toggle('sw-ground', (a.flags & F.OnGround) !== 0);
         const label = name(a) + (a.alt != null && !(a.flags & F.OnGround) ? ` · ${Math.round(a.alt / 100).toString().padStart(3, '0')}` : '');
         if (prefs.labels) {
-            if (!p.marker.getTooltip()) p.marker.bindTooltip(label, { permanent: true, direction: 'right', offset: [10, 0], className: 'sw-label' });
+            if (!p.marker.getTooltip()) p.marker.bindTooltip(label, { permanent: true, direction: 'right', offset: [14, 0], className: 'sw-label' });
             else p.marker.setTooltipContent(label);
         } else if (p.marker.getTooltip()) p.marker.unbindTooltip();
     }
@@ -337,7 +344,7 @@
         L.circle(ref, { radius: est * NM, ...style, opacity: 0.9, dashArray: '6 6' }).addTo(estLayer);
         L.marker(L.latLng(ref.lat - est / 60, ref.lng), {
             interactive: false,
-            icon: L.divIcon({ className: 'sw-est-label', html: `${escapeHtml(name(p.a))} ~${Math.round(est)} NM`, iconSize: [120, 14], iconAnchor: [60, -2] }),
+            icon: L.divIcon({ className: 'sw-est-label', html: `${escapeHtml(name(p.a))} ~${Math.round(dist(est))} ${distUnit()}`, iconSize: [120, 14], iconAnchor: [60, -2] }),
         }).addTo(estLayer);
     }
 
@@ -359,7 +366,7 @@
 
     function airportHtml(ap) {
         if (!ap) return '';
-        let html = `<div class="sw-d-airport"><div class="sw-d-airport-head"><i class="bi bi-broadcast-pin"></i> ${escapeHtml(ap.name)} · ${fmt(ap.distanceNm, 1)} NM</div>`;
+        let html = `<div class="sw-d-airport"><div class="sw-d-airport-head"><i class="bi bi-broadcast-pin"></i> ${escapeHtml(ap.name)} · ${fmt(dist(ap.distanceNm), 1)} ${distUnit()}</div>`;
         for (const f of ap.frequencies) {
             html += `<div class="sw-d-freq"><span data-freq-mhz="${f.mHz}" data-freq-bw="25" data-freq-label="${escapeHtml(ap.name + ' ' + f.use)}">${f.mHz.toFixed(3).replace(/0+$/, '').replace(/\.$/, '.0')}</span>`
                 + `<span>${escapeHtml(f.use)}</span>`
@@ -412,7 +419,7 @@
         return rows;
     }
 
-    const COLS = [['flight', 'Flight'], ['alt', 'Alt ft'], ['gs', 'Kt'], ['dist', 'NM'], ['squawk', 'Sqk'], ['signal', 'dB'], ['seen', 'Seen']];
+    const cols = () => [['flight', 'Flight'], ['alt', 'Alt ft'], ['gs', statute() ? 'Mph' : 'Kt'], ['dist', distUnit()], ['squawk', 'Sqk'], ['signal', 'dB'], ['seen', 'Seen']];
 
     function renderList() {
         if (!listEl) return;
@@ -420,7 +427,7 @@
         const withPos = rows.filter(r => r.a.flags & F.HasPosition).length;
         if (countEl) countEl.textContent = `${rows.length} aircraft · ${withPos} on the map`;
         let html = '<table class="sw-table"><thead><tr>';
-        for (const [k, label] of COLS)
+        for (const [k, label] of cols())
             html += `<th data-sort="${k}" class="${sort.by === k ? (sort.desc ? 'desc' : 'asc') : ''}">${label}</th>`;
         html += '</tr></thead><tbody>';
         for (const r of rows) {
@@ -433,7 +440,7 @@
                 + ((a.flags & F.Military) ? '<span class="sw-tag mil" title="Its address is in a block allocated to military aircraft">MIL</span>' : '');
             html += `<tr data-key="${a.key}" class="${cls}">`
                 + `<td class="sw-flight"><span class="sw-swatch" style="background:${(a.flags & F.Emergency) ? '#ef4444' : altColor(a)}"></span>${escapeHtml(name(a))}${tag}</td>`
-                + `<td>${alt}${vr}</td><td>${fmt(a.gs)}</td><td>${r.dist != null ? fmt(r.dist) : a.estNm != null ? `<span class="sw-est" title="Estimated from its signal strength: it sends no position">~${fmt(a.estNm)}</span>` : '<span class="sw-dim">—</span>'}</td>`
+                + `<td>${alt}${vr}</td><td>${fmt(speed(a.gs))}</td><td>${r.dist != null ? fmt(dist(r.dist)) : a.estNm != null ? `<span class="sw-est" title="Estimated from its signal strength: it sends no position">~${fmt(dist(a.estNm))}</span>` : '<span class="sw-dim">—</span>'}</td>`
                 + `<td class="${(a.flags & F.Emergency) ? 'sw-emerg-text' : ''}">${squawkText(a.squawk)}</td><td>${a.signal ?? '—'}</td><td>${Math.round(r.seen)}s</td></tr>`;
         }
         html += '</tbody></table>';
@@ -464,12 +471,12 @@
             + '<div class="sw-d-grid">'
             + row('Altitude', (a.flags & F.OnGround) ? 'On the ground' : a.alt == null ? '—' : `${fmt(a.alt)} ft${(a.flags & F.Gnss) ? ' (GNSS)' : ''}`)
             + row('Vertical', a.vr == null ? '—' : `${a.vr > 0 ? '+' : ''}${fmt(a.vr)} ft/min`)
-            + row('Speed', a.gs == null ? '—' : `${fmt(a.gs)} kt`)
+            + row('Speed', a.gs == null ? '—' : `${fmt(speed(a.gs))} ${speedUnit()}`)
             + row((a.flags & F.Heading) ? 'Heading' : 'Track', a.trk == null ? '—' : `${fmt(a.trk)}°`)
             + row('Squawk', squawkText(a.squawk))
             + row('Position', hasPos ? `${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}` : '—')
-            + row('From you', d != null ? `${fmt(d, 1)} NM ${compass(b)} (${fmt(b)}°)`
-                : a.estNm != null ? `<span title="Estimated from signal strength, calibrated on the aircraft that send positions: good to about ±40%">~${fmt(a.estNm)} NM (by signal)</span>` : '—')
+            + row('From you', d != null ? `${fmt(dist(d), 1)} ${distUnit()} ${compass(b)} (${fmt(b)}°)`
+                : a.estNm != null ? `<span title="Estimated from signal strength, calibrated on the aircraft that send positions: good to about ±40%">~${fmt(dist(a.estNm))} ${distUnit()} (by signal)</span>` : '—')
             + ((a.flags & F.Military) ? row('Address', '<span class="sw-mil-text">Military block</span>') : '')
             + row('Signal', a.signal == null ? '—' : `${a.signal} dBFS`)
             + row('Messages', fmt(a.messages))
@@ -555,7 +562,26 @@
             map.on('contextmenu', e => {
                 const at = e.latlng.wrap();
                 const box = document.createElement('div');
-                box.innerHTML = `<div>${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}</div>`;
+                box.className = 'sw-ctx';
+                const apEl = document.createElement('div');
+                box.appendChild(apEl);
+                const pos = document.createElement('div');
+                pos.className = 'sw-ctx-pos';
+                pos.textContent = `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`;
+                box.appendChild(pos);
+                if (dotNet) {
+                    // About 60 px around the click, at this zoom: right-clicking on or next to an airport finds it
+                    const px = map.latLngToContainerPoint(e.latlng);
+                    const km = map.containerPointToLatLng(px.add([60, 0])).distanceTo(e.latlng) / 1000;
+                    apEl.innerHTML = '<div class="sw-d-airport-head sw-ctx-wait">Looking for an airport…</div>';
+                    dotNet.invokeMethodAsync('AirportAt', at.lat, at.lng, Math.max(km, 2))
+                        .then(r => {
+                            apEl.innerHTML = r ? airportHtml(r) : '';
+                            apEl.classList.toggle('sw-ctx-ap', !!r);
+                            if (popup.isOpen()) popup.update();
+                        })
+                        .catch(() => { apEl.innerHTML = ''; });
+                }
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'btn btn-sm btn-info mt-1';
@@ -563,7 +589,7 @@
                 btn.title = 'Make this the receiver position (Home): distances, range rings and coverage are measured from it';
                 btn.onclick = () => { map.closePopup(); if (dotNet) dotNet.invokeMethodAsync('SetHomeFromMap', at.lat, at.lng); };
                 box.appendChild(btn);
-                L.popup({ className: 'fm-popup' }).setLatLng(e.latlng).setContent(box).openOn(map);
+                const popup = L.popup({ className: 'fm-popup', minWidth: 220 }).setLatLng(e.latlng).setContent(box).openOn(map);
             });
             list.addEventListener('click', onListClick);
             detail.addEventListener('click', onDetailClick);
@@ -586,6 +612,10 @@
             restyleAll();
             drawRings();
             drawCoverage();
+            estDrawn = null;
+            drawEstimate();
+            renderList();
+            renderDetail();
             return prefs;
         },
 

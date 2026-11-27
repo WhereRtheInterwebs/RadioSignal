@@ -23,6 +23,7 @@ builder.Services.AddSingleton<ListeningPostService>();
 // More bands at once, each a session of its own below the Listening Post's band
 builder.Services.AddSingleton<ListeningPostHub>();
 // ADS-B: one receiver at 1090 MHz for the server, started by the first page to open it
+builder.Services.AddSingleton(_ => new AdsbGainMemory());
 builder.Services.AddSingleton<AdsbService>();
 // What a frequency is, here: band plan, FCC licence files and broadcast lists, kept under LocalAppData/RadioSignal/fcc
 builder.Services.AddSingleton(_ => new RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService(

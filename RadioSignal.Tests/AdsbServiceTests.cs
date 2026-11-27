@@ -100,6 +100,64 @@ public class AdsbServiceTests
         Assert.True(f.Current.TotalDb > first.TotalDb);
     }
 
+    [Fact]
+    public void Gain_finder_resumes_a_remembered_setting_without_sweeping()
+    {
+        var ladder = AdsbGainFinder.LadderFor(RadioKind.HackRf);
+        var f = new AdsbGainFinder(ladder);
+        var remembered = ladder[7];
+        Assert.True(f.Resume(remembered));
+        Assert.Equal(GainFinderPhase.Holding, f.Phase);
+        Assert.Equal(remembered, f.Current);
+        Assert.True(f.Resumed);
+
+        // Still the best: it is kept through the early check of its neighbours
+        var rng = new Random(5);
+        Run(f, g => Model(g, remembered.TotalDb), 90, rng);
+        Assert.Equal(remembered, f.Current);
+        Assert.False(f.Resumed);
+        Assert.Empty(f.Trials);  // never swept
+
+        // Not on this radio's ladder (an RTL-SDR setting on a HackRF): sweeps as before
+        var g2 = new AdsbGainFinder(ladder);
+        Assert.False(g2.Resume(new GainSetting(42.1, 0, false)));
+        Assert.Equal(GainFinderPhase.Sweeping, g2.Phase);
+    }
+
+    [Fact]
+    public void Gain_finder_leaves_a_remembered_setting_that_no_longer_suits()
+    {
+        var ladder = AdsbGainFinder.LadderFor(RadioKind.HackRf);
+        var f = new AdsbGainFinder(ladder);
+        f.Resume(ladder[2]);
+        // The best is now well above: the first check, a minute in rather than five, moves up
+        Run(f, g => Model(g, 70), 80, new Random(6));
+        Assert.True(f.Current.TotalDb > ladder[2].TotalDb, $"still at {f.Current}");
+    }
+
+    [Fact]
+    public void Gain_memory_round_trips_through_its_file()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"sky-watch-gains-{Guid.NewGuid():N}.json");
+        try
+        {
+            var a = new AdsbGainMemory(path);
+            a.Set("hackrf:123", AdsbLinks.Es1090, new GainSetting(40, 30, true), manual: true);
+            a.Set("hackrf:123", AdsbLinks.Uat978, new GainSetting(32, 20, true), manual: false);
+
+            var b = new AdsbGainMemory(path);
+            var es = b.Get("hackrf:123", AdsbLinks.Es1090)!;
+            Assert.Equal(new GainSetting(40, 30, true), es.Setting);
+            Assert.True(es.Manual);
+            Assert.False(b.Get("hackrf:123", AdsbLinks.Uat978)!.Manual);
+            Assert.Null(b.Get("rtlsdr:1", AdsbLinks.Es1090));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static AircraftView View(uint key, long version, params TrackPoint[] trail) => new(key, key.ToString("X6"),
         AdsbAddressType.Icao, "TEST1", "A3", 7700, 12000, null, 250, 90, null, -640, false, null, false, 38.5, -90.2, 0.5, 0.2,
         10, -12, true, version, trail);

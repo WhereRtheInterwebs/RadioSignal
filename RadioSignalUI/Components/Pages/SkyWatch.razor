@@ -68,6 +68,7 @@
                 <button type="button" class="sw-toggle @(_prefs.Trails != "none" ? "on" : "")" title="@($"Trails: {_prefs.Trails}. Click for all → selected only → none")" @onclick="CycleTrails">Trails@(_prefs.Trails == "selected" ? " (sel)" : "")</button>
                 <button type="button" class="sw-toggle @(_prefs.Rings ? "on" : "")" aria-pressed="@_prefs.Rings" title="Range rings around the receiver" @onclick="() => SetPref(rings: !_prefs.Rings)">Rings</button>
                 <button type="button" class="sw-toggle @(_prefs.Coverage ? "on" : "")" aria-pressed="@_prefs.Coverage" title="Coverage: the farthest aircraft heard in each direction, kept in this browser for this receiver position. It shows what your antenna actually sees." @onclick="() => SetPref(coverage: !_prefs.Coverage)">Coverage</button>
+                <button type="button" class="sw-toggle on" title="@(Statute ? "Statute: distances in miles, speeds in mph. Click for nautical (NM, knots)" : "Nautical: distances in NM, speeds in knots. Click for statute (miles, mph)")" @onclick='() => SetPref(units: Statute ? "nm" : "mi")'>@(Statute ? "mi" : "NM")</button>
                 <button type="button" class="sw-toggle @(_prefs.Alerts ? "on" : "")" aria-pressed="@_prefs.Alerts" title="Alerts: a banner and a chime when an aircraft squawks 7500, 7600 or 7700 or declares an emergency" @onclick="() => SetPref(alerts: !_prefs.Alerts)"><i class="bi @(_prefs.Alerts ? "bi-bell-fill" : "bi-bell-slash")"></i></button>
                 <button type="button" class="sw-toggle" title="Zoom to all aircraft" @onclick="FitAll"><i class="bi bi-arrows-fullscreen"></i></button>
             </div>
@@ -125,7 +126,7 @@
                             {
                                 <span title="Messages only this radio heard: what it adds over the others"><b>@u.ToString("F0")%</b> own</span>
                             }
-                            <span title="The farthest aircraft this radio delivered a position for, from Home">@(r.MaxRangeNm is { } nm ? $"{nm:F0} NM" : "— NM")</span>
+                            <span title="The farthest aircraft this radio delivered a position for, from Home">@(r.MaxRangeNm is { } nm ? $"{(Statute ? nm * 1.150779 : nm):F0} {DistUnit}" : $"— {DistUnit}")</span>
                             <span title="Noise between messages, relative to full scale">@Db(r.NoiseFloorDb)</span>
                             <span class="@(r.ClippedPercent > 0.5 ? "sw-warn" : "")" title="Samples at the converter's limit. Above about 0.5% the gain is too high for the strongest aircraft.">clip @r.ClippedPercent.ToString("F2")%</span>
                             <span title="Messages whose errors the parity or Reed–Solomon code repaired">fix @r.CorrectedPercent.ToString("F0")%</span>
@@ -210,7 +211,12 @@
         public bool Coverage { get; set; } = true;
         public bool Rings { get; set; } = true;
         public bool Alerts { get; set; } = true;
+        /// <summary>"nm" (NM, kt) or "mi" (statute miles, mph).</summary>
+        public string Units { get; set; } = "nm";
     }
+
+    private bool Statute => _prefs.Units == "mi";
+    private string DistUnit => Statute ? "mi" : "NM";
 
     private AdsbReception Rx => Adsb.Reception;
 
@@ -342,16 +348,17 @@
         if (Adsb.IsRunning) await Restart(Adsb.IsSimulated);
     }
 
-    private async Task SetPref(bool? labels = null, bool? coverage = null, bool? rings = null, string? trails = null, bool? alerts = null)
+    private async Task SetPref(bool? labels = null, bool? coverage = null, bool? rings = null, string? trails = null, bool? alerts = null, string? units = null)
     {
         if (labels is { } l) _prefs.Labels = l;
         if (coverage is { } c) _prefs.Coverage = c;
         if (rings is { } r) _prefs.Rings = r;
         if (trails != null) _prefs.Trails = trails;
         if (alerts is { } a) _prefs.Alerts = a;
+        if (units != null) _prefs.Units = units;
         if (_jsReady)
         {
-            try { await JS.InvokeVoidAsync("skyWatch.setPrefs", new { labels = _prefs.Labels, coverage = _prefs.Coverage, rings = _prefs.Rings, trails = _prefs.Trails, alerts = _prefs.Alerts }); }
+            try { await JS.InvokeVoidAsync("skyWatch.setPrefs", new { labels = _prefs.Labels, coverage = _prefs.Coverage, rings = _prefs.Rings, trails = _prefs.Trails, alerts = _prefs.Alerts, units = _prefs.Units }); }
             catch (JSException) { }
         }
     }
@@ -370,11 +377,20 @@
     /// file isn't downloaded or nothing is near.
     /// </summary>
     [JSInvokable]
-    public NearbyAirportInfo? NearbyAirport(double lat, double lon)
+    public NearbyAirportInfo? NearbyAirport(double lat, double lon) => NearestAirport(lat, lon, 18.5);
+
+    /// <summary>
+    /// skyWatch.js, on a right-click: the airport nearest the clicked point within <paramref name="radiusKm"/> (the
+    /// page scales it with the zoom, so the click has to land near the airport), or null.
+    /// </summary>
+    [JSInvokable]
+    public NearbyAirportInfo? AirportAt(double lat, double lon, double radiusKm) => NearestAirport(lat, lon, Math.Clamp(radiusKm, 0.5, 18.5));
+
+    private NearbyAirportInfo? NearestAirport(double lat, double lon, double radiusKm)
     {
         var at = new RadioSignalUI.Services.FrequencyInfo.GeoPoint(lat, lon);
         if (!at.IsValid || Info.Faa.Count == 0) return null;
-        var near = Info.Faa.Within(at, 18.5)
+        var near = Info.Faa.Within(at, radiusKm)
             .Where(f => f.FrequencyHz is >= 118_000_000 and < 137_000_000 && AirportUses.Contains(f.Use))
             .GroupBy(f => f.Facility)
             .Select(g => (Group: g, Km: at.DistanceKm(g.First().Site)))

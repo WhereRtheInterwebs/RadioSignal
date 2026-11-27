@@ -148,6 +148,7 @@ public sealed class AdsbService : IDisposable
     private readonly RadioPipeline _radio;
     private readonly RadioPipelines _pipelines;
     private readonly FrequencyInfoService? _info;
+    private readonly AdsbGainMemory? _gains;
     private readonly object _gate = new();
     private readonly object _traffic = new();
     private readonly Stopwatch _clock = new();
@@ -160,11 +161,12 @@ public sealed class AdsbService : IDisposable
     private int _viewers;
     private Task _stopping = Task.CompletedTask;
 
-    public AdsbService(RadioPipeline radio, RadioPipelines pipelines, FrequencyInfoService? info = null)
+    public AdsbService(RadioPipeline radio, RadioPipelines pipelines, FrequencyInfoService? info = null, AdsbGainMemory? gains = null)
     {
         _radio = radio;
         _pipelines = pipelines;
         _info = info;
+        _gains = gains;
     }
 
     /// <summary>One radio on one link, and everything it measures.</summary>
@@ -173,6 +175,8 @@ public sealed class AdsbService : IDisposable
         public required int Id { get; init; }
         public required AdsbLinks Link { get; init; }
         public required string Radio { get; init; }
+        /// <summary>The radio's id, for the remembered gain.</summary>
+        public string RadioId { get; init; } = "";
         public required double RateMHz { get; init; }
         public double FilterMHz { get; init; }
         public RadioPipeline? Pipeline { get; init; }
@@ -343,6 +347,21 @@ public sealed class AdsbService : IDisposable
         if (r == null) return;
         r.Manual = gain;
         r.PendingGain = gain ?? r.Finder?.Restart();
+        if (gain is { } fixedGain) Remember(r, fixedGain, manual: true);
+        Changed?.Invoke();
+    }
+
+    /// <summary>Saves a receiver's gain for next time (not for the simulator).</summary>
+    private void Remember(Receiver r, GainSetting gain, bool manual)
+    {
+        if (_gains == null || r.Simulated || r.RadioId.Length == 0) return;
+        _gains.Set(r.RadioId, r.Link, gain, manual);
+    }
+
+    /// <summary>After the finder moves: once it settles on a setting, that is the one to start at next time.</summary>
+    private void FinderMoved(Receiver r)
+    {
+        if (r.Finder is { Phase: GainFinderPhase.Holding } f) Remember(r, f.Current, manual: false);
         Changed?.Invoke();
     }
 
@@ -504,12 +523,20 @@ public sealed class AdsbService : IDisposable
                 Id = receivers.Count,
                 Link = link,
                 Radio = host.DisplayName,
+                RadioId = host.Id,
                 RateMHz = rate,
                 FilterMHz = filter,
                 Pipeline = pipeline,
                 Probe = host.IsRemote,
                 Finder = ladder.Count > 0 ? new AdsbGainFinder(ladder) : null,
             };
+            // Start where this radio left off: a gain the user fixed stays fixed; one the finder chose is held
+            // without a sweep, and checked against its neighbours a minute in
+            if (_gains?.Get(host.Id, link) is { } last)
+            {
+                if (last.Manual) r.Manual = last.Setting;
+                else r.Finder?.Resume(last.Setting);
+            }
             r.Lease = await OpenAsync(r, token);
             if (r.Lease == null) continue;
             receivers.Add(r);
@@ -630,7 +657,7 @@ public sealed class AdsbService : IDisposable
                     && r.Finder.Report(r.Stats.Messages - msgs, r.Stats.ClippedSamples - clipped, buffer.Length / 2, BlockSeconds) is { } next)
                 {
                     lease.SetGains(next.LnaDb, next.VgaDb, next.Amp);
-                    Changed?.Invoke();
+                    FinderMoved(r);
                 }
             }
         }
@@ -684,7 +711,7 @@ public sealed class AdsbService : IDisposable
                     && r.Finder.Report(batch.Messages.Count, batch.Clipped, batch.Samples, batch.Samples / rate) is { } next)
                 {
                     lease.SetGains(next.LnaDb, next.VgaDb, next.Amp);
-                    Changed?.Invoke();
+                    FinderMoved(r);
                 }
             }
         }

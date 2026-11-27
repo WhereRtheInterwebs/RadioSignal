@@ -139,7 +139,7 @@ namespace RadioSignal.Adsb
         {
             GainFinderPhase.Sweeping => $"Finding the best gain: trying {Current} ({_index + 1} of {_ladder.Count})",
             GainFinderPhase.Checking => $"Checking a neighbouring gain: {Current}",
-            _ => $"Gain {Current}",
+            _ => Resumed ? $"Gain {Current}, as last time" : $"Gain {Current}",
         };
 
         /// <summary>
@@ -245,6 +245,7 @@ namespace RadioSignal.Adsb
         private GainSetting MoveTo(int index, GainFinderPhase phase)
         {
             Phase = phase;
+            Resumed = false;
             _index = index;
             Reset();
             _settle = SettleSeconds;
@@ -258,6 +259,33 @@ namespace RadioSignal.Adsb
             _phaseTime = 0;
             _guardSeconds = 0;
             _guardClipped = _guardSamples = 0;
+        }
+
+        /// <summary>True while holding a remembered setting that hasn't been checked against its neighbours yet.</summary>
+        public bool Resumed { get; private set; }
+
+        /// <summary>
+        /// Skips the sweep: holds <paramref name="setting"/> (the one that worked last time) straight away. The
+        /// neighbouring settings are checked after <paramref name="firstCheckSeconds"/> rather than the usual
+        /// <see cref="RecheckSeconds"/>, so a setting that no longer suits is left soon. False, sweeping as before, when
+        /// the setting isn't on this ladder.
+        /// </summary>
+        public bool Resume(GainSetting setting, double firstCheckSeconds = 60)
+        {
+            int index = -1;
+            for (int k = 0; k < _ladder.Count; k++)
+            {
+                if (_ladder[k] == setting) { index = k; break; }
+            }
+            if (index < 0) return false;
+            _trials.Clear();
+            _holdIndex = index;
+            _holdRate = 0;
+            MoveTo(index, GainFinderPhase.Holding);
+            _settle = 0;    // the lease opens at this setting: nothing changes
+            _phaseTime = Math.Max(0, RecheckSeconds - firstCheckSeconds);
+            Resumed = true;
+            return true;
         }
 
         /// <summary>Starts a new sweep from the bottom (after a retune, or when asked).</summary>
