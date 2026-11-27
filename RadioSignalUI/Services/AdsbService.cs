@@ -32,8 +32,12 @@ public sealed record AircraftView(
     bool HasAdsb,
     long Version,
     TrackPoint[] Trail,
-    AdsbLinks Links = AdsbLinks.Es1090)
+    AdsbLinks Links = AdsbLinks.Es1090,
+    double? EstimatedRangeNm = null)
 {
+    /// <summary>The military address block it is in ("US military"), or null.</summary>
+    public string? MilitaryBlock => AddressType == AdsbAddressType.Icao ? AdsbAddressInfo.MilitaryBlock(Key) : null;
+
     /// <summary>
     /// Squawks 7500 (unlawful interference), 7600 (radio failure) or 7700 (emergency), or declares an emergency in
     /// its own status message.
@@ -76,7 +80,11 @@ public sealed record AdsbReceiverView(
     bool AutoGain,
     string GainStatus,
     IReadOnlyList<GainSetting> Ladder,
-    IReadOnlyList<GainTrial> Trials)
+    IReadOnlyList<GainTrial> Trials,
+    bool CanRecord = false,
+    double? RecordingSeconds = null,
+    double RecordingTarget = 0,
+    string? LastCapture = null)
 {
     /// <summary>"1090" or "978".</summary>
     public string Band => Link == AdsbLinks.Uat978 ? "978" : "1090";
@@ -184,6 +192,60 @@ public sealed class AdsbService : IDisposable
         public long DroppedTransfers;
         public long LastMessages, LastSamples, LastClipped, LastCorrected;
         public bool Simulated => Pipeline == null;
+
+        // Raw IQ recording (local radios only): seconds asked for, what is gathered, and the last file saved
+        public volatile float RecordWanted;
+        public MemoryStream? Recording;
+        public long RecordingMessages;
+        public volatile string? LastCapture;
+        public double RecordedSeconds => Recording is { } m ? m.Length / 2.0 / (RateMHz * 1e6) : 0;
+    }
+
+    /// <summary>
+    /// Records <paramref name="seconds"/> of a receiver's raw IQ (a local radio, not a probe) into the Capture Vault
+    /// as a .cs8 with its sidecar. Bursts that decoded, and the ones that didn't, can then be looked at in the
+    /// Oscilloscope and Packet Analyzer.
+    /// </summary>
+    public bool StartRecording(int receiverId, double seconds = 5)
+    {
+        var r = _receivers.FirstOrDefault(x => x.Id == receiverId);
+        if (r == null || r.Probe || r.Simulated || r.Recording != null) return false;
+        r.RecordWanted = (float)Math.Clamp(seconds, 1, 30);
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Gathers a block into a recording in progress; saves (off the receiver thread) once it is long enough.</summary>
+    private void Record(Receiver r, byte[] block, long messagesInBlock)
+    {
+        if (r.RecordWanted <= 0) return;
+        r.Recording ??= new MemoryStream();
+        r.Recording.Write(block);
+        r.RecordingMessages += messagesInBlock;
+        if (r.RecordedSeconds < r.RecordWanted) return;
+
+        var data = r.Recording;
+        long messages = r.RecordingMessages;
+        r.Recording = null;
+        r.RecordingMessages = 0;
+        r.RecordWanted = 0;
+        double mhz = r.Link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz;
+        string band = r.Link == AdsbLinks.Uat978 ? "978uat" : "1090";
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string path = RadioSignal.Capture.CaptureManager.SaveRawIqCapture(data.GetBuffer().AsSpan(0, (int)data.Length), mhz, r.RateMHz,
+                    customName: $"skywatch_{band}_{DateTime.Now:yyyyMMdd_HHmmss}",
+                    description: $"Sky Watch {mhz:0} MHz on {r.Radio}: {messages} messages decoded in {data.Length / 2.0 / (r.RateMHz * 1e6):0.#} s");
+                r.LastCapture = Path.GetFileName(path);
+            }
+            catch (Exception ex)
+            {
+                r.Status = $"Recording not saved: {ex.Message}";
+            }
+            Changed?.Invoke();
+        });
     }
 
     /// <summary>Raised (on any thread) when the running state, sources or status change.</summary>
@@ -249,7 +311,8 @@ public sealed class AdsbService : IDisposable
                 return new AdsbReceiverView(r.Id, r.Radio, r.Link, r.RateMHz, r.Simulated, r.Paused, r.Status, r.MessagesPerSecond,
                     unique, r.NoiseFloorDb, r.ClippedPercent, r.CorrectedPercent, r.MaxRangeNm, r.DroppedTransfers,
                     r.Manual ?? finder?.Current, r.Manual == null, gainStatus,
-                    finder?.Ladder ?? Array.Empty<GainSetting>(), finder?.Trials.ToList() ?? (IReadOnlyList<GainTrial>)Array.Empty<GainTrial>());
+                    finder?.Ladder ?? Array.Empty<GainSetting>(), finder?.Trials.ToList() ?? (IReadOnlyList<GainTrial>)Array.Empty<GainTrial>(),
+                    !r.Probe && !r.Simulated, r.RecordWanted > 0 ? r.RecordedSeconds : null, r.RecordWanted, r.LastCapture);
             }).ToList();
         }
     }
@@ -295,15 +358,24 @@ public sealed class AdsbService : IDisposable
         double now = NowSeconds;
         lock (_traffic)
         {
+            var r = _tracker.Reference;
+            // Aircraft with recent positions calibrate signal against distance; those without get a distance from it
+            var calibration = new AdsbAddressInfo.RangeCalibration();
+            if (r is { } at)
+            {
+                foreach (var a in _tracker.Aircraft)
+                    if (a is { Lat: { } la, Lon: { } lo, PositionTime: { } t, Links: AdsbLinks.Es1090 } && now - t < 20)
+                        calibration.Add(a.SignalDb, AdsbGeo.DistanceNm(at.Lat, at.Lon, la, lo));
+            }
             var list = new List<AircraftView>(_tracker.Aircraft.Count);
             foreach (var a in _tracker.Aircraft)
             {
+                double? estimate = a.Lat == null && a.Links == AdsbLinks.Es1090 ? calibration.DistanceNm(a.SignalDb) : null;
                 list.Add(new AircraftView(a.Key, a.Hex, a.AddressType, a.Callsign, a.Category, a.Squawk, a.AltitudeFt,
                     a.GnssAltitudeFt, a.GroundSpeedKt, a.TrackDeg, a.HeadingDeg, a.VerticalRateFpm, a.OnGround, a.Emergency,
                     a.Alert, a.Lat, a.Lon, a.PositionTime is { } pt ? now - pt : null, now - a.LastSeen, a.Messages,
-                    a.SignalDb, a.HasAdsb, a.Version, a.Trail.ToArray(), a.Links));
+                    a.SignalDb, a.HasAdsb, a.Version, a.Trail.ToArray(), a.Links, estimate));
             }
-            var r = _tracker.Reference;
             return new AdsbSnapshot(list, _tracker.Version, r?.Lat, r?.Lon, _tracker.ReferenceIsEstimated, IsSimulated);
         }
     }
@@ -547,6 +619,7 @@ public sealed class AdsbService : IDisposable
                 long msgs = r.Stats!.Messages, clipped = r.Stats.ClippedSamples;
                 decoder(buffer);
                 r.DroppedTransfers = lease.Stream.DroppedTransfers;
+                Record(r, buffer, r.Stats.Messages - msgs);
 
                 if (r.PendingGain is { } wanted)
                 {

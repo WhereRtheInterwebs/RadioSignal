@@ -578,6 +578,14 @@
     [SupplyParameterFromQuery(Name = "iq")]
     public string? CaptureQuery { get; set; }
 
+    /// <summary>A band to switch to on opening (its id: "air", "fm"…), from a link such as Sky Watch's airport card.</summary>
+    [SupplyParameterFromQuery(Name = "band")]
+    public string? BandQuery { get; set; }
+
+    /// <summary>A channel to unmute on opening, in kHz (118300), so it plays as soon as it keys up.</summary>
+    [SupplyParameterFromQuery(Name = "listen")]
+    public int? ListenQuery { get; set; }
+
     /// <summary>Why the capture asked for could not be played, shown in the status line.</summary>
     private string? _captureError;
 
@@ -1341,6 +1349,24 @@
                 StateHasChanged();
             return;
         }
+
+        // A link asked for a band and a channel (Sky Watch's airport card): switch to the band, and have the channel
+        // play as soon as it is found
+        if (ListeningPostBand.Find(BandQuery) is { } askedBand && askedBand != Post.Band && Post.Playback == null)
+        {
+            _switchingBand = true;
+            try
+            {
+                await ClearListening();
+                await Post.SetBandAsync(askedBand);
+            }
+            finally
+            {
+                _switchingBand = false;
+            }
+        }
+        if (ListenQuery is int listenKHz && listenKHz > 0)
+            await SetListen(listenKHz, true);
 
         // A radio that can stream the whole band is already connected: start listening without being asked.
         // Otherwise the Start buttons (radio or simulated air) are offered as before.

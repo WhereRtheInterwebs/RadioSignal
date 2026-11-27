@@ -3,19 +3,24 @@
 // aircraft that didn't change on the browser's own clock, and draws the aircraft list and the detail card from the
 // same state, so the whole picture costs one message per frame.
 (function () {
-    const F = { HasPosition: 1, OnGround: 2, Emergency: 4, Alert: 8, HasAdsb: 16, NonIcao: 32, Rebroadcast: 64, Gnss: 128, Heading: 256, On1090: 512, OnUat: 1024 };
+    const F = { HasPosition: 1, OnGround: 2, Emergency: 4, Alert: 8, HasAdsb: 16, NonIcao: 32, Rebroadcast: 64, Gnss: 128, Heading: 256, On1090: 512, OnUat: 1024, Military: 2048 };
     const NM = 1852;
     const STALE_S = 20;          // a position this old is drawn faded
     const SECTORS = 72;          // coverage: 5° sectors
     const PLANE = '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2c.7 0 1.2.6 1.2 1.4v5.4l7.6 4.4v2l-7.6-2.3v4.6l2.2 1.7v1.6L12 19.9l-3.4.9v-1.6l2.2-1.7v-4.6l-7.6 2.3v-2l7.6-4.4V3.4C10.8 2.6 11.3 2 12 2z"/></svg>';
 
-    let map = null, dotNet = null, listEl = null, detailEl = null, countEl = null;
-    let trafficLayer = null, trailLayer = null, ringLayer = null, coverageLayer = null, refMarker = null, trailRenderer = null;
+    let map = null, dotNet = null, listEl = null, detailEl = null, countEl = null, alertEl = null;
+    let trafficLayer = null, trailLayer = null, ringLayer = null, coverageLayer = null, estLayer = null, refMarker = null, trailRenderer = null;
+    const alerted = new Set();          // aircraft whose emergency has been announced
+    const airports = new Map();         // "lat,lon" rounded -> nearest airport (or null), from the page
+    const airportPending = new Set();
+    let estDrawn = null;                // key + radius of the estimated-range ring on the map
+    let baseTitle = document.title;
     let ref = null, refEstimated = true;
     const planes = new Map();   // key -> { a, marker, trail, points, at }
     let selected = null, follow = false, fitted = false, centered = false;
     let sort = { by: 'dist', desc: false };
-    let prefs = { labels: true, trails: 'all', coverage: true, rings: true };
+    let prefs = { labels: true, trails: 'all', coverage: true, rings: true, alerts: true };
     let coverage = new Float64Array(SECTORS);
     let listDirty = true, lastList = 0, raf = 0, tick = 0;
 
@@ -108,6 +113,7 @@
             a.category = text(2) || null;
             a.callsign = text(8) || null;
             a.messages = dv.getUint32(o, true); o += 4;
+            const est = dv.getFloat32(o, true); o += 4; a.estNm = isNaN(est) ? null : est;
             const pts = dv.getUint16(o, true); o += 2;
             a.trail = [];
             for (let p = 0; p < pts; p++) {
@@ -247,6 +253,9 @@
             }
         }
         if (coverageGrew) { drawCoverage(); saveCoverage(); }
+        for (const a of frame.changed)
+            if ((a.flags & F.Emergency) && !alerted.has(a.key)) announce(a);
+        drawEstimate();
         if (!fitted) fit();
         if (follow && selected != null) {
             const p = planes.get(selected);
@@ -264,6 +273,101 @@
         fitted = true;
     }
 
+    // ---- alerts -----------------------------------------------------------------------------------------------
+    // An emergency squawk (7500, 7600, 7700) or declared emergency: a banner over the map until dismissed, a chime,
+    // and the tab title flagged, once per aircraft.
+
+    function announce(a) {
+        alerted.add(a.key);
+        if (!prefs.alerts || !alertEl) return;
+        const what = emergencyName(a.squawk) || 'Emergency';
+        const row = document.createElement('div');
+        row.className = 'sw-alert';
+        row.dataset.key = a.key;
+        row.innerHTML = `<i class="bi bi-exclamation-triangle-fill"></i> <b>${escapeHtml(name(a))}</b> ${what}`
+            + `${a.squawk != null ? ' · squawk ' + squawkText(a.squawk) : ''}${a.alt != null ? ' · ' + fmt(a.alt) + ' ft' : ''}`
+            + `<button type="button" class="sw-alert-close" title="Dismiss">✕</button>`;
+        row.addEventListener('click', e => {
+            if (e.target.closest('.sw-alert-close')) { row.remove(); updateTitle(); return; }
+            select(a.key, true);
+        });
+        alertEl.appendChild(row);
+        updateTitle();
+        chime();
+    }
+
+    function updateTitle() {
+        const n = alertEl ? alertEl.children.length : 0;
+        document.title = n > 0 ? `⚠ ${n} emergency · ${baseTitle}` : baseTitle;
+    }
+
+    function chime() {
+        try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const t = ctx.currentTime;
+            for (const [i, f] of [[0, 880], [1, 660], [2, 880]]) {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.frequency.value = f;
+                g.gain.setValueAtTime(0.0001, t + i * 0.22);
+                g.gain.exponentialRampToValueAtTime(0.25, t + i * 0.22 + 0.02);
+                g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.22 + 0.2);
+                o.connect(g).connect(ctx.destination);
+                o.start(t + i * 0.22);
+                o.stop(t + i * 0.22 + 0.21);
+            }
+            setTimeout(() => ctx.close(), 1200);
+        } catch { /* no audio until the page has been clicked: the banner still shows */ }
+    }
+
+    // ---- estimated range of the selected Mode S-only aircraft ------------------------------------------------
+    // It sends no position, but its signal says roughly how far it is (calibrated on the aircraft that do): a
+    // dashed ring at the estimate between faint rings at ±40%, the spread of transponder power.
+
+    function drawEstimate() {
+        const p = selected == null ? null : planes.get(selected);
+        const est = p && !(p.a.flags & F.HasPosition) ? p.a.estNm : null;
+        const want = est != null && ref ? `${selected}:${Math.round(est)}` : null;
+        if (want === estDrawn) return;
+        estDrawn = want;
+        estLayer.clearLayers();
+        if (!want) return;
+        const style = { color: '#a78bfa', weight: 1.5, fill: false, interactive: false };
+        L.circle(ref, { radius: est * 0.7 * NM, ...style, opacity: 0.35, weight: 1 }).addTo(estLayer);
+        L.circle(ref, { radius: est * 1.4 * NM, ...style, opacity: 0.35, weight: 1 }).addTo(estLayer);
+        L.circle(ref, { radius: est * NM, ...style, opacity: 0.9, dashArray: '6 6' }).addTo(estLayer);
+        L.marker(L.latLng(ref.lat - est / 60, ref.lng), {
+            interactive: false,
+            icon: L.divIcon({ className: 'sw-est-label', html: `${escapeHtml(name(p.a))} ~${Math.round(est)} NM`, iconSize: [120, 14], iconAnchor: [60, -2] }),
+        }).addTo(estLayer);
+    }
+
+    // ---- nearest airport for a low aircraft -------------------------------------------------------------------
+
+    function airportFor(a) {
+        if (!dotNet || !(a.flags & F.HasPosition)) return undefined;
+        if (!((a.flags & F.OnGround) || (a.alt != null && a.alt < 6000))) return undefined;
+        const key = `${a.lat.toFixed(2)},${a.lon.toFixed(2)}`;
+        if (airports.has(key)) return airports.get(key);
+        if (!airportPending.has(key)) {
+            airportPending.add(key);
+            dotNet.invokeMethodAsync('NearbyAirport', a.lat, a.lon)
+                .then(r => { airports.set(key, r); airportPending.delete(key); renderDetail(); })
+                .catch(() => { airports.set(key, null); airportPending.delete(key); });
+        }
+        return undefined;
+    }
+
+    function airportHtml(ap) {
+        if (!ap) return '';
+        let html = `<div class="sw-d-airport"><div class="sw-d-airport-head"><i class="bi bi-broadcast-pin"></i> ${escapeHtml(ap.name)} · ${fmt(ap.distanceNm, 1)} NM</div>`;
+        for (const f of ap.frequencies) {
+            html += `<div class="sw-d-freq"><span data-freq-mhz="${f.mHz}" data-freq-bw="25" data-freq-label="${escapeHtml(ap.name + ' ' + f.use)}">${f.mHz.toFixed(3).replace(/0+$/, '').replace(/\.$/, '.0')}</span>`
+                + `<span>${escapeHtml(f.use)}</span>`
+                + `<a href="listening-post?band=air&listen=${f.kHz}" target="_blank" title="Open the Listening Post on airband with ${f.mHz} MHz unmuted">Listen</a></div>`;
+        }
+        return html + '</div>';
+    }
+
     // ---- selection, list and detail ---------------------------------------------------------------------------
     function select(key, pan) {
         const was = selected;
@@ -277,20 +381,23 @@
         if (pan && p && (p.a.flags & F.HasPosition)) map.panTo([p.a.lat, p.a.lon]);
         listDirty = true;
         renderDetail();
+        drawEstimate();
     }
 
     function rowsSorted() {
         const rows = [...planes.values()].map(p => {
             const a = p.a;
             const hasPos = (a.flags & F.HasPosition) !== 0;
+            const dist = hasPos && ref ? distNm(ref.lat, ref.lng, a.lat, a.lon) : null;
             return {
-                p, a,
-                dist: hasPos && ref ? distNm(ref.lat, ref.lng, a.lat, a.lon) : null,
+                p, a, dist,
+                // Sorting by distance places the estimated ones among the rest
+                sortDist: dist ?? a.estNm,
                 seen: seen(p),
             };
         });
         const key = sort.by, dir = sort.desc ? -1 : 1;
-        const val = r => key === 'flight' ? name(r.a) : key === 'alt' ? r.a.alt : key === 'gs' ? r.a.gs : key === 'dist' ? r.dist
+        const val = r => key === 'flight' ? name(r.a) : key === 'alt' ? r.a.alt : key === 'gs' ? r.a.gs : key === 'dist' ? r.sortDist
             : key === 'squawk' ? r.a.squawk : key === 'signal' ? r.a.signal : key === 'seen' ? r.seen : r.a.messages;
         rows.sort((x, y) => {
             // Emergencies first, always
@@ -322,10 +429,11 @@
             const alt = (a.flags & F.OnGround) ? 'GND' : fmt(a.alt);
             const vr = a.vr == null || Math.abs(a.vr) < 256 ? '' : a.vr > 0 ? '<span class="sw-up">▲</span>' : '<span class="sw-down">▼</span>';
             const tag = ((a.flags & F.OnUat) ? `<span class="sw-tag uat" title="${(a.flags & F.On1090) ? 'Heard on both 978 MHz UAT and 1090 MHz' : 'Heard on 978 MHz UAT only: invisible to 1090 MHz receivers'}">UAT</span>` : '')
-                + ((a.flags & F.HasAdsb) ? '' : '<span class="sw-tag" title="Mode S only: no ADS-B position, known from replies to radar">S</span>');
+                + ((a.flags & F.HasAdsb) ? '' : '<span class="sw-tag" title="Mode S only: no ADS-B position, known from replies to radar">S</span>')
+                + ((a.flags & F.Military) ? '<span class="sw-tag mil" title="Its address is in a block allocated to military aircraft">MIL</span>' : '');
             html += `<tr data-key="${a.key}" class="${cls}">`
                 + `<td class="sw-flight"><span class="sw-swatch" style="background:${(a.flags & F.Emergency) ? '#ef4444' : altColor(a)}"></span>${escapeHtml(name(a))}${tag}</td>`
-                + `<td>${alt}${vr}</td><td>${fmt(a.gs)}</td><td>${r.dist == null ? '<span class="sw-dim">—</span>' : fmt(r.dist)}</td>`
+                + `<td>${alt}${vr}</td><td>${fmt(a.gs)}</td><td>${r.dist != null ? fmt(r.dist) : a.estNm != null ? `<span class="sw-est" title="Estimated from its signal strength: it sends no position">~${fmt(a.estNm)}</span>` : '<span class="sw-dim">—</span>'}</td>`
                 + `<td class="${(a.flags & F.Emergency) ? 'sw-emerg-text' : ''}">${squawkText(a.squawk)}</td><td>${a.signal ?? '—'}</td><td>${Math.round(r.seen)}s</td></tr>`;
         }
         html += '</tbody></table>';
@@ -360,11 +468,14 @@
             + row((a.flags & F.Heading) ? 'Heading' : 'Track', a.trk == null ? '—' : `${fmt(a.trk)}°`)
             + row('Squawk', squawkText(a.squawk))
             + row('Position', hasPos ? `${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}` : '—')
-            + row('From you', d == null ? '—' : `${fmt(d, 1)} NM ${compass(b)} (${fmt(b)}°)`)
+            + row('From you', d != null ? `${fmt(d, 1)} NM ${compass(b)} (${fmt(b)}°)`
+                : a.estNm != null ? `<span title="Estimated from signal strength, calibrated on the aircraft that send positions: good to about ±40%">~${fmt(a.estNm)} NM (by signal)</span>` : '—')
+            + ((a.flags & F.Military) ? row('Address', '<span class="sw-mil-text">Military block</span>') : '')
             + row('Signal', a.signal == null ? '—' : `${a.signal} dBFS`)
             + row('Messages', fmt(a.messages))
             + row('Last heard', `${Math.round(seen(p))} s ago${hasPos && posAge(p) > STALE_S ? ' · position ' + Math.round(posAge(p)) + ' s old' : ''}`)
             + '</div>'
+            + airportHtml(airportFor(a))
             + (hasPos ? `<div class="sw-d-actions"><button type="button" class="btn btn-sm ${follow ? 'btn-info' : 'btn-outline-info'}" data-act="follow">${follow ? 'Following' : 'Follow'}</button></div>` : '');
     }
 
@@ -429,6 +540,11 @@
             trailRenderer = L.canvas({ padding: 0.3 });
             coverageLayer = L.layerGroup().addTo(map);
             ringLayer = L.layerGroup().addTo(map);
+            estLayer = L.layerGroup().addTo(map);
+            alertEl = document.createElement('div');
+            alertEl.className = 'sw-alerts';
+            mapEl.parentElement.appendChild(alertEl);
+            baseTitle = document.title;
             trailLayer = L.layerGroup().addTo(map);
             trafficLayer = L.layerGroup().addTo(map);
             map.createPane('swHome').style.zIndex = 640;
@@ -500,7 +616,10 @@
             if (listEl) listEl.removeEventListener('click', onListClick);
             if (detailEl) detailEl.removeEventListener('click', onDetailClick);
             if (map) map.remove();
-            map = null; dotNet = null; listEl = detailEl = countEl = null; planes.clear();
+            if (alertEl) alertEl.remove();
+            document.title = baseTitle;
+            alerted.clear(); airports.clear(); airportPending.clear(); estDrawn = null;
+            map = null; dotNet = null; listEl = detailEl = countEl = alertEl = null; planes.clear();
             selected = null; follow = false; fitted = false; centered = false; ref = null; refEstimated = true;
         },
     };

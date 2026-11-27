@@ -126,7 +126,8 @@ public class AdsbServiceTests
         Assert.Equal(2500, BitConverter.ToUInt16(first, o + 28));   // 250.0 kt × 10
         Assert.Equal(7700, BitConverter.ToUInt16(first, o + 32));
         Assert.Equal("TEST1", System.Text.Encoding.ASCII.GetString(first, o + 37, 8).Trim());
-        Assert.Equal(1, BitConverter.ToUInt16(first, o + 49));      // one trail point
+        Assert.True(float.IsNaN(BitConverter.ToSingle(first, o + 49))); // it has a position: no estimated range
+        Assert.Equal(1, BitConverter.ToUInt16(first, o + 53));      // one trail point
 
         // Nothing changed: nothing to send
         Assert.Null(packer.Pack(new AdsbSnapshot(new[] { View(1, 5, p1), View(2, 7) }, 7, 38.2, -90.4, false)));
@@ -139,9 +140,61 @@ public class AdsbServiceTests
         Assert.Equal(2u, BitConverter.ToUInt32(next, o)); o += 4;
         Assert.Equal(1, BitConverter.ToUInt16(next, o)); o += 2;
         Assert.Equal(1u, BitConverter.ToUInt32(next, o));
-        Assert.Equal(1, BitConverter.ToUInt16(next, o + 49));       // only the new point
-        Assert.Equal(38.51f, BitConverter.ToSingle(next, o + 51), 4);
-        Assert.Equal(121, BitConverter.ToInt16(next, o + 59));      // hundreds of feet
+        Assert.Equal(1, BitConverter.ToUInt16(next, o + 53));       // only the new point
+        Assert.Equal(38.51f, BitConverter.ToSingle(next, o + 55), 4);
+        Assert.Equal(121, BitConverter.ToInt16(next, o + 63));      // hundreds of feet
+    }
+
+    [Fact]
+    public void Military_blocks_and_range_from_signal()
+    {
+        Assert.Equal("US military", AdsbAddressInfo.MilitaryBlock(0xAE1234));
+        Assert.Null(AdsbAddressInfo.MilitaryBlock(0xA1B2C3)); // a US civil registration
+
+        // Aircraft at known distances, transponders spread ±3 dB around one power: the estimate lands within ±40%
+        var rng = new Random(2);
+        var cal = new AdsbAddressInfo.RangeCalibration();
+        Assert.Null(cal.DistanceNm(-20));
+        const double k = 15; // signal at 1 NM
+        for (int i = 0; i < 25; i++)
+        {
+            double d = 5 + rng.NextDouble() * 120;
+            cal.Add(k - 20 * Math.Log10(d) + (rng.NextDouble() * 6 - 3), d);
+        }
+        foreach (double truth in new[] { 8.0, 30, 90 })
+        {
+            double est = cal.DistanceNm(k - 20 * Math.Log10(truth))!.Value;
+            _log.WriteLine($"{truth} NM -> ~{est:F1} NM");
+            Assert.InRange(est, truth * 0.7, truth * 1.4);
+        }
+    }
+
+    [Fact]
+    public async Task Service_estimates_range_for_mode_s_only_aircraft()
+    {
+        var pipeline = new RadioPipeline(315, () => null);
+        var service = new AdsbService(pipeline, new RadioPipelines(pipeline)) { Plan = AdsbRadioPlan.One };
+        service.SetReference(39.8617, -104.6731);
+        await service.StartAsync(simulate: true);
+        service.SetReference(39.8617, -104.6731); // the start makes a fresh tracker
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(20);
+            AdsbSnapshot snap;
+            do
+            {
+                await Task.Delay(500);
+                snap = service.Snapshot();
+            } while (!snap.Aircraft.Any(a => a.EstimatedRangeNm != null) && DateTime.UtcNow < deadline);
+            var modeS = snap.Aircraft.Where(a => a.Lat == null && a.EstimatedRangeNm != null).ToList();
+            foreach (var a in modeS) _log.WriteLine($"{a.Hex} {a.Callsign}: ~{a.EstimatedRangeNm:F0} NM");
+            Assert.NotEmpty(modeS);
+            Assert.All(snap.Aircraft.Where(a => a.Lat != null), a => Assert.Null(a.EstimatedRangeNm));
+        }
+        finally
+        {
+            await service.StopAsync();
+        }
     }
 
     [Fact]

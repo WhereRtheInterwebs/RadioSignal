@@ -21,14 +21,15 @@ namespace RadioSignalUI.Services;
 /// A record holds u32 key, u16 flags (see <see cref="Flags"/>), f32 lat, f32 lon, f32 position age s, f32 seen-ago
 /// s, i32 altitude ft (int.MinValue none), i16 vertical rate (ft/min, short.MinValue none), u16 ground speed × 10
 /// (0xFFFF none), u16 track × 100 (0xFFFF none), u16 squawk (0xFFFF none), i8 signal dBFS (−128 none), 2 bytes
-/// category, 8 bytes callsign (ASCII, space padded), u32 messages, u16 new trail points, then per point f32 lat,
+/// category, 8 bytes callsign (ASCII, space padded), u32 messages, f32 estimated range NM for an aircraft without a
+/// position (NaN none), u16 new trail points, then per point f32 lat,
 /// f32 lon, i16 altitude in hundreds of ft (short.MinValue none).
 /// </para>
 /// </summary>
 public sealed class SkyWatchFramePacker
 {
     public const byte Version = 1;
-    private const int RecordBytes = 4 + 2 + 4 * 4 + 4 + 2 + 2 + 2 + 2 + 1 + 2 + 8 + 4 + 2;
+    private const int RecordBytes = 4 + 2 + 4 * 4 + 4 + 2 + 2 + 2 + 2 + 1 + 2 + 8 + 4 + 4 + 2;
     private const int PointBytes = 4 + 4 + 2;
 
     /// <summary>Record flags.</summary>
@@ -46,6 +47,7 @@ public sealed class SkyWatchFramePacker
         TrackIsHeading = 256,
         HeardOn1090 = 512,
         HeardOnUat = 1024,
+        Military = 2048,
     }
 
     private readonly Dictionary<uint, (long Version, double LastTrailTime)> _sent = new();
@@ -106,7 +108,8 @@ public sealed class SkyWatchFramePacker
                 | (a.AltitudeFt == null && a.GnssAltitudeFt != null ? Flags.AltitudeIsGnss : 0)
                 | (a.TrackDeg == null && a.HeadingDeg != null ? Flags.TrackIsHeading : 0)
                 | ((a.Links & AdsbLinks.Es1090) != 0 ? Flags.HeardOn1090 : 0)
-                | ((a.Links & AdsbLinks.Uat978) != 0 ? Flags.HeardOnUat : 0);
+                | ((a.Links & AdsbLinks.Uat978) != 0 ? Flags.HeardOnUat : 0)
+                | (a.MilitaryBlock != null ? Flags.Military : 0);
             BinaryPrimitives.WriteUInt32LittleEndian(s[o..], a.Key); o += 4;
             WriteU16(s, ref o, (int)flags);
             WriteF32(s, ref o, (float)(a.Lat ?? 0));
@@ -122,6 +125,7 @@ public sealed class SkyWatchFramePacker
             WriteAscii(s.Slice(o, 2), a.Category); o += 2;
             WriteAscii(s.Slice(o, 8), a.Callsign); o += 8;
             BinaryPrimitives.WriteUInt32LittleEndian(s[o..], (uint)Math.Min(a.Messages, uint.MaxValue)); o += 4;
+            WriteF32(s, ref o, (float)(a.EstimatedRangeNm ?? double.NaN));
             WriteU16(s, ref o, a.Trail.Length - first);
             for (int k = first; k < a.Trail.Length; k++)
             {

@@ -418,3 +418,48 @@
         display: none;
     }
 }
+
+.sw-rcv-record {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.3rem;
+    font-size: 0.7rem;
+    color: #fca5a5;
+    min-width: 0;
+}
+
+.sw-rec-btn {
+    height: 20px;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0f172a;
+    color: #cbd5e1;
+    font-size: 0.68rem;
+    padding: 0 0.4rem;
+}
+
+.sw-rec-btn:hover {
+    color: #fca5a5;
+    border-color: rgba(252, 165, 165, 0.5);
+}
+
+.sw-rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ef4444;
+    animation: sw-blink 1s steps(2) infinite;
+}
+
+@keyframes sw-blink {
+    50% { opacity: 0.2; }
+}
+
+.sw-rec-saved {
+    color: #7dd3fc;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}

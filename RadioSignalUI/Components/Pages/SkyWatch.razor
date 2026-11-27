@@ -68,6 +68,7 @@
                 <button type="button" class="sw-toggle @(_prefs.Trails != "none" ? "on" : "")" title="@($"Trails: {_prefs.Trails}. Click for all → selected only → none")" @onclick="CycleTrails">Trails@(_prefs.Trails == "selected" ? " (sel)" : "")</button>
                 <button type="button" class="sw-toggle @(_prefs.Rings ? "on" : "")" aria-pressed="@_prefs.Rings" title="Range rings around the receiver" @onclick="() => SetPref(rings: !_prefs.Rings)">Rings</button>
                 <button type="button" class="sw-toggle @(_prefs.Coverage ? "on" : "")" aria-pressed="@_prefs.Coverage" title="Coverage: the farthest aircraft heard in each direction, kept in this browser for this receiver position. It shows what your antenna actually sees." @onclick="() => SetPref(coverage: !_prefs.Coverage)">Coverage</button>
+                <button type="button" class="sw-toggle @(_prefs.Alerts ? "on" : "")" aria-pressed="@_prefs.Alerts" title="Alerts: a banner and a chime when an aircraft squawks 7500, 7600 or 7700 or declares an emergency" @onclick="() => SetPref(alerts: !_prefs.Alerts)"><i class="bi @(_prefs.Alerts ? "bi-bell-fill" : "bi-bell-slash")"></i></button>
                 <button type="button" class="sw-toggle" title="Zoom to all aircraft" @onclick="FitAll"><i class="bi bi-arrows-fullscreen"></i></button>
             </div>
             @if (Adsb.IsRunning)
@@ -133,6 +134,28 @@
                         {
                             <div class="sw-warn sw-rcv-status">@r.Status</div>
                         }
+                        @if (r.CanRecord)
+                        {
+                            var rid = r.Id;
+                            <div class="sw-rcv-record">
+                                @if (r.RecordingSeconds is { } done)
+                                {
+                                    <span class="sw-rec-dot"></span>
+                                    <span>Recording @done.ToString("F1") / @r.RecordingTarget.ToString("F0") s</span>
+                                }
+                                else
+                                {
+                                    <button type="button" class="sw-rec-btn" @onclick="() => Adsb.StartRecording(rid, 5)"
+                                            title="Save 5 seconds of this radio's raw IQ to the Capture Vault, to look at the bursts in the Oscilloscope or Packet Analyzer">
+                                        <i class="bi bi-record-circle"></i> Record 5 s
+                                    </button>
+                                }
+                                @if (r.LastCapture is { } saved)
+                                {
+                                    <a class="sw-rec-saved" href="capture-vault" title="@($"Saved as {saved}. Open the Capture Vault")">@saved</a>
+                                }
+                            </div>
+                        }
                         @if (r.Ladder.Count > 0)
                         {
                             var rid = r.Id;
@@ -186,6 +209,7 @@
         public string Trails { get; set; } = "all";
         public bool Coverage { get; set; } = true;
         public bool Rings { get; set; } = true;
+        public bool Alerts { get; set; } = true;
     }
 
     private AdsbReception Rx => Adsb.Reception;
@@ -318,17 +342,54 @@
         if (Adsb.IsRunning) await Restart(Adsb.IsSimulated);
     }
 
-    private async Task SetPref(bool? labels = null, bool? coverage = null, bool? rings = null, string? trails = null)
+    private async Task SetPref(bool? labels = null, bool? coverage = null, bool? rings = null, string? trails = null, bool? alerts = null)
     {
         if (labels is { } l) _prefs.Labels = l;
         if (coverage is { } c) _prefs.Coverage = c;
         if (rings is { } r) _prefs.Rings = r;
         if (trails != null) _prefs.Trails = trails;
+        if (alerts is { } a) _prefs.Alerts = a;
         if (_jsReady)
         {
-            try { await JS.InvokeVoidAsync("skyWatch.setPrefs", new { labels = _prefs.Labels, coverage = _prefs.Coverage, rings = _prefs.Rings, trails = _prefs.Trails }); }
+            try { await JS.InvokeVoidAsync("skyWatch.setPrefs", new { labels = _prefs.Labels, coverage = _prefs.Coverage, rings = _prefs.Rings, trails = _prefs.Trails, alerts = _prefs.Alerts }); }
             catch (JSException) { }
         }
+    }
+
+    /// <summary>An airport frequency for the map's detail card.</summary>
+    public sealed record AirportFrequency(double MHz, string Use, int KHz);
+
+    /// <summary>The airport nearest a low aircraft, with the frequencies to hear it on.</summary>
+    public sealed record NearbyAirportInfo(string Name, double DistanceNm, IReadOnlyList<AirportFrequency> Frequencies);
+
+    private static readonly string[] AirportUses = { "Tower", "Ground", "Clearance Delivery", "D-ATIS", "ATIS", "CTAF", "UNICOM" };
+
+    /// <summary>
+    /// skyWatch.js, for a low aircraft: the nearest airport within about 10 NM that has VHF airband frequencies
+    /// (tower, ground, ATIS, CTAF) in the FAA data, with each frequency's Listening Post channel. Null when the FAA
+    /// file isn't downloaded or nothing is near.
+    /// </summary>
+    [JSInvokable]
+    public NearbyAirportInfo? NearbyAirport(double lat, double lon)
+    {
+        var at = new RadioSignalUI.Services.FrequencyInfo.GeoPoint(lat, lon);
+        if (!at.IsValid || Info.Faa.Count == 0) return null;
+        var near = Info.Faa.Within(at, 18.5)
+            .Where(f => f.FrequencyHz is >= 118_000_000 and < 137_000_000 && AirportUses.Contains(f.Use))
+            .GroupBy(f => f.Facility)
+            .Select(g => (Group: g, Km: at.DistanceKm(g.First().Site)))
+            .OrderBy(x => x.Km)
+            .FirstOrDefault();
+        if (near.Group == null) return null;
+        // At most three of each role, so a big airport's many tower and ground splits don't crowd out its ATIS
+        var freqs = near.Group
+            .Select(f => new AirportFrequency(f.FrequencyHz / 1e6, f.Use, (int)Math.Round(f.FrequencyHz / 1000.0)))
+            .DistinctBy(f => (f.KHz, f.Use))
+            .GroupBy(f => f.Use)
+            .OrderBy(g => Array.IndexOf(AirportUses, g.Key))
+            .SelectMany(g => g.OrderBy(f => f.KHz).Take(3))
+            .ToList();
+        return new NearbyAirportInfo(near.Group.First().FacilityName, near.Km / 1.852, freqs);
     }
 
     private Task CycleTrails() => SetPref(trails: _prefs.Trails switch { "all" => "selected", "selected" => "none", _ => "all" });

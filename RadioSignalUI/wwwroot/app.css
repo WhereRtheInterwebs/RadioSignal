@@ -972,3 +972,95 @@ body:has(.launcher-shell) article.content {
     color: #f0abfc;
     border-color: rgba(240, 171, 252, 0.5);
 }
+
+.sw-tag.mil {
+    color: #fca5a5;
+    border-color: rgba(252, 165, 165, 0.5);
+}
+
+.sw-mil-text {
+    color: #fca5a5;
+}
+
+.sw-est {
+    color: #c4b5fd;
+    font-style: italic;
+}
+
+.sw-est-label {
+    color: #c4b5fd;
+    font: 600 0.66rem/1 var(--bs-font-monospace, monospace);
+    text-align: center;
+    white-space: nowrap;
+    text-shadow: 0 0 3px #0b1220;
+}
+
+/* Emergency banners over the map */
+.sw-alerts {
+    position: absolute;
+    top: 0.65rem;
+    left: 3.4rem;
+    z-index: 950;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    max-width: calc(100% - 22rem);
+}
+
+.sw-alert {
+    background: rgba(127, 29, 29, 0.94);
+    border: 1px solid #ef4444;
+    color: #fee2e2;
+    border-radius: 6px;
+    padding: 0.35rem 0.6rem;
+    font-size: 0.78rem;
+    cursor: pointer;
+    box-shadow: 0 0 14px rgba(239, 68, 68, 0.45);
+    animation: sw-alert-in 0.3s ease-out;
+}
+
+.sw-alert b {
+    font-family: var(--bs-font-monospace, monospace);
+}
+
+.sw-alert-close {
+    border: none;
+    background: transparent;
+    color: #fecaca;
+    margin-left: 0.5rem;
+}
+
+@keyframes sw-alert-in {
+    from { transform: translateY(-6px); opacity: 0; }
+    to { transform: none; opacity: 1; }
+}
+
+/* Nearest airport in the detail card */
+.sw-d-airport {
+    margin-top: 0.45rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.15);
+    padding-top: 0.35rem;
+    font-size: 0.74rem;
+}
+
+.sw-d-airport-head {
+    color: #94a3b8;
+    margin-bottom: 0.15rem;
+}
+
+.sw-d-freq {
+    display: grid;
+    grid-template-columns: 4.2rem 1fr auto;
+    gap: 0.4rem;
+    align-items: baseline;
+}
+
+.sw-d-freq > span:first-child {
+    color: #7dd3fc;
+    font-family: var(--bs-font-monospace, monospace);
+}
+
+.sw-d-freq a {
+    color: #7dd3fc;
+    font-size: 0.7rem;
+}
