@@ -2,7 +2,10 @@
 @using System.Threading.Channels
 @using RadioSignal.Adsb
 @inject AdsbService Adsb
+@using RadioSignalUI.Components.SkyWatch
+@using RadioSignalUI.Services.Aircraft
 @inject RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService Info
+@inject AircraftInfoService Aircraft
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -71,6 +74,7 @@
                 <button type="button" class="sw-toggle on" title="@(Statute ? "Statute: distances in miles, speeds in mph. Click for nautical (NM, knots)" : "Nautical: distances in NM, speeds in knots. Click for statute (miles, mph)")" @onclick='() => SetPref(units: Statute ? "nm" : "mi")'>@(Statute ? "mi" : "NM")</button>
                 <button type="button" class="sw-toggle @(_prefs.Alerts ? "on" : "")" aria-pressed="@_prefs.Alerts" title="Alerts: a banner and a chime when an aircraft squawks 7500, 7600 or 7700 or declares an emergency" @onclick="() => SetPref(alerts: !_prefs.Alerts)"><i class="bi @(_prefs.Alerts ? "bi-bell-fill" : "bi-bell-slash")"></i></button>
                 <button type="button" class="sw-toggle" title="Zoom to all aircraft" @onclick="FitAll"><i class="bi bi-arrows-fullscreen"></i></button>
+                <button type="button" class="sw-toggle @(_settingsOpen ? "on" : "")" aria-pressed="@_settingsOpen" title="Settings: aircraft registries and downloads" @onclick="ToggleSettings"><i class="bi bi-gear"></i></button>
             </div>
             @if (Adsb.IsRunning)
             {
@@ -102,9 +106,39 @@
         </div>
 
         <aside class="sw-side">
+            @if (_settingsOpen)
+            {
+                <SkyWatchSettings OnClose="() => _settingsOpen = false" />
+            }
             <div class="sw-side-head">
+                <div class="sw-search">
+                    <i class="bi bi-search"></i>
+                    <input type="search" value="@_search" @oninput="OnSearchInput" placeholder="Callsign, registration, hex, type, owner"
+                           aria-label="Search aircraft" title="Filters the list, and looks the text up in your aircraft registries" />
+                    @if (_search.Length > 0)
+                    {
+                        <button type="button" class="sw-search-clear" title="Clear" @onclick="ClearSearch">✕</button>
+                    }
+                </div>
                 <span class="sw-count" @ref="_countEl">0 aircraft</span>
             </div>
+            @if (_search.Trim().Length >= 2 && _registryHits.Count > 0)
+            {
+                var hits = _registryHits.Where(r => !_liveHits.Contains(r.Address)).Take(RegistryHitsShown).ToList();
+                @if (hits.Count > 0)
+                {
+                    <div class="sw-hits">
+                        <div class="sw-hits-title">Not heard now · in your registries</div>
+                        @foreach (var r in hits)
+                        {
+                            <div class="sw-hit" title="@($"{r.Hex}{(r.Place != null ? " · " + r.Place : "")}{(r.Sources.Count > 0 ? " · " + string.Join(" + ", r.Sources) : r.RegistrationComputed ? " · registration from the address" : "")}")">
+                                <span class="sw-hit-reg">@(r.Registration ?? r.Hex)</span>
+                                <span class="sw-hit-text">@HitText(r)</span>
+                            </div>
+                        }
+                    </div>
+                }
+            }
             <div class="sw-list" @ref="_listEl"></div>
             <div class="sw-reception">
                 <div class="sw-rx-title">Receivers</div>
@@ -233,6 +267,7 @@
         Adsb.Changed += OnChanged;
         Adsb.TrafficUpdated += OnTraffic;
         Info.Changed += OnInfoChanged;
+        Aircraft.Changed += OnAircraftChanged;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -245,6 +280,8 @@
             double[]? at = home is { } h ? new[] { h.Latitude, h.Longitude } : null;
             _prefs = await JS.InvokeAsync<MapPrefs>("skyWatch.init", _mapEl, _listEl, _detailEl, _countEl, at, home == null, _self) ?? new();
             _jsReady = true;
+            _registryVersion = Registry.Version;
+            _onlineSettings = Aircraft.Settings;
             StateHasChanged();
         }
         catch (JSException) { }
@@ -277,6 +314,29 @@
     {
         if (Info.Settings.Home is { } home) Adsb.SetReference(home.Latitude, home.Longitude);
         _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void OnAircraftChanged()
+    {
+        // An online lookup or photos turned on or off: the selected aircraft is asked about again
+        if (!ReferenceEquals(Aircraft.Settings, _onlineSettings))
+        {
+            _onlineSettings = Aircraft.Settings;
+            _ = InvokeAsync(async () =>
+            {
+                if (!_jsReady) return;
+                try { await JS.InvokeVoidAsync("skyWatch.clearOnlineInfo"); } catch (JSException) { } catch (JSDisconnectedException) { }
+            });
+        }
+        // A registry was imported or removed: the page asks about every aircraft again
+        if (Registry.Version == _registryVersion || Registry.Running) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (!_jsReady || Registry.Version == _registryVersion) return;
+            _registryVersion = Registry.Version;
+            try { await JS.InvokeVoidAsync("skyWatch.clearAircraftInfo"); } catch (JSException) { } catch (JSDisconnectedException) { }
+            if (_search.Length >= 2) await SearchRegistriesAsync();
+        });
     }
 
     /// <summary>Sends what changed whenever the receiver says the traffic moved; a slow browser just gets fewer, fuller frames.</summary>
@@ -408,6 +468,117 @@
         return new NearbyAirportInfo(near.Group.First().FacilityName, near.Km / 1.852, freqs);
     }
 
+    /// <summary>Who an aircraft is, for the list and the detail card.</summary>
+    public sealed record AircraftIdentity(uint Key, string? Reg, bool RegComputed, string? Aircraft, string? Type, string? Owner,
+        string? Operator, string? Place, string? Country, string? Year, string? Kind, string Sources);
+
+    /// <summary>
+    /// skyWatch.js, about once a second for aircraft it hasn't asked about: what the FAA registry and BaseStation
+    /// (Frequency Directory → Aircraft registries) say about each ICAO address. Aircraft nothing is known about are
+    /// left out, except US ones, which still get the N-number their address encodes.
+    /// </summary>
+    [JSInvokable]
+    public Task<List<AircraftIdentity>> AircraftInfo(uint[] keys) => Task.Run(() =>
+    {
+        var icao = keys.Where(k => k <= 0xFFFFFF).Take(500).ToList();
+        return Registry.Lookup(icao).Values
+            .Where(r => r.Sources.Count > 0 || r.Registration != null)
+            .Select(r => new AircraftIdentity(r.Address, r.Registration, r.RegistrationComputed, r.AircraftText, r.IcaoType,
+                r.Owner, r.Operator, r.Place, r.Country, r.Year, r.Kind, string.Join(" + ", r.Sources)))
+            .ToList();
+    });
+
+    /// <summary>What the online lookups add for the selected aircraft.</summary>
+    public sealed record OnlineDetailResult(string? Callsign, string? Airline, string? FlightIata, IReadOnlyList<RouteAirport>? Route,
+        string? RouteSource, long? RouteAsOfMs, AircraftIdentity? Aircraft, bool Photos);
+
+    /// <summary>
+    /// skyWatch.js, when an aircraft is selected: its route (airline callsigns only) and, when the local registries
+    /// don't know it, who it is, from the enabled online lookups (cached, so asking again is free); and whether this
+    /// browser may fetch its photo. Null when internet access is off.
+    /// </summary>
+    [JSInvokable]
+    public async Task<OnlineDetailResult?> OnlineDetail(uint key, string? callsign)
+    {
+        var settings = Aircraft.Settings;
+        if (!settings.AllowOnline) return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            var routeTask = callsign is { Length: > 0 } cs ? Aircraft.Online.RouteAsync(cs, timeout.Token) : Task.FromResult<FlightRoute?>(null);
+            AircraftIdentity? identity = null;
+            if (key <= 0xFFFFFF && Registry.Lookup(key).Sources.Count == 0
+                && await Aircraft.Online.AircraftAsync(key, timeout.Token) is { } a)
+            {
+                string? text = string.Join(' ', new[] { a.Manufacturer, a.Model }.Where(s => !string.IsNullOrEmpty(s))) is { Length: > 0 } mm
+                    ? (a.IcaoType != null ? $"{mm} ({a.IcaoType})" : mm) : a.IcaoType;
+                identity = new AircraftIdentity(key, a.Registration, false, text, a.IcaoType, a.Owner, a.Operator, null, a.Country, null, null, a.Source);
+            }
+            var route = await routeTask;
+            return new OnlineDetailResult(route?.Callsign, route?.Airline, route?.AirlineIata, route?.Stops, route?.Source,
+                route?.AsOf?.ToUnixTimeMilliseconds(), identity, settings.IsOn(AircraftInfoService.Photos));
+        }
+        catch (OperationCanceledException)
+        {
+            return new OnlineDetailResult(null, null, null, null, null, null, null, settings.IsOn(AircraftInfoService.Photos));
+        }
+    }
+
+    private AircraftInfoSettings? _onlineSettings;
+    private int _registryVersion = -1;
+    private AircraftRegistry Registry => Aircraft.Registry;
+
+    // ---- settings panel and search ------------------------------------------------------------------------------
+
+    private bool _settingsOpen;
+    private string _search = "";
+    private IReadOnlyList<AircraftRecord> _registryHits = Array.Empty<AircraftRecord>();
+    private HashSet<uint> _liveHits = new();
+    private CancellationTokenSource? _searchCts;
+    private const int RegistryHitsShown = 6;
+
+    private void ToggleSettings() => _settingsOpen = !_settingsOpen;
+
+    /// <summary>
+    /// Typing filters the aircraft list in the browser (callsign, registration, address, type, owner, squawk) and,
+    /// after a short pause, looks the text up in the registries, for aircraft that aren't in the sky right now.
+    /// </summary>
+    private async Task OnSearchInput(ChangeEventArgs e)
+    {
+        _search = e.Value?.ToString() ?? "";
+        if (_jsReady)
+        {
+            try { _liveHits = (await JS.InvokeAsync<uint[]>("skyWatch.setFilter", _search)).ToHashSet(); }
+            catch (JSException) { }
+        }
+        _searchCts?.Cancel();
+        var cts = _searchCts = new CancellationTokenSource();
+        try { await Task.Delay(300, cts.Token); }
+        catch (TaskCanceledException) { return; }
+        await SearchRegistriesAsync();
+    }
+
+    private async Task SearchRegistriesAsync()
+    {
+        string text = _search.Trim();
+        _registryHits = text.Length < 2 ? Array.Empty<AircraftRecord>() : await Task.Run(() => Registry.Search(text, 25));
+        StateHasChanged();
+    }
+
+    private async Task ClearSearch()
+    {
+        _searchCts?.Cancel();
+        _search = "";
+        _registryHits = Array.Empty<AircraftRecord>();
+        _liveHits.Clear();
+        if (_jsReady)
+            try { await JS.InvokeAsync<uint[]>("skyWatch.setFilter", ""); } catch (JSException) { }
+    }
+
+    private static string HitText(AircraftRecord r) => string.Join(" · ",
+        new[] { r.AircraftText, r.Operator ?? r.Owner }.Where(s => !string.IsNullOrEmpty(s)));
+
     private Task CycleTrails() => SetPref(trails: _prefs.Trails switch { "all" => "selected", "selected" => "none", _ => "all" });
 
     private async Task FitAll()
@@ -430,6 +601,7 @@
         Adsb.Changed -= OnChanged;
         Adsb.TrafficUpdated -= OnTraffic;
         Info.Changed -= OnInfoChanged;
+        Aircraft.Changed -= OnAircraftChanged;
         Adsb.RemoveViewer();
         try { await JS.InvokeVoidAsync("skyWatch.dispose"); }
         catch { }

@@ -14,6 +14,14 @@
     const alerted = new Set();          // aircraft whose emergency has been announced
     const airports = new Map();         // "lat,lon" rounded -> nearest airport (or null), from the page
     const airportPending = new Set();
+    const regInfo = new Map();          // ICAO address -> who the aircraft is (registries on the server), or null
+    const regPending = new Set();
+    let regAsked = 0;
+    let filter = '';                    // the page's search text, upper case: the list shows only aircraft that match
+    const online = new Map();           // "key|callsign" -> online lookups for a selected aircraft (route, identity), or null
+    const onlinePending = new Set();
+    const photos = new Map();           // hex -> { src, link, by } from Planespotters, or null
+    const photoPending = new Set();
     let estDrawn = null;                // key + radius of the estimated-range ring on the map
     let baseTitle = document.title;
     let ref = null, refEstimated = true;
@@ -69,7 +77,9 @@
     }
 
     function hex(key) { return (key & 0xFFFFFF).toString(16).toUpperCase().padStart(6, '0'); }
-    function name(a) { return a.callsign || hex(a.key); }
+    // Non-ICAO (anonymous / TIS-B track) keys have bit 24 set: their number says nothing about the aircraft
+    function info(a) { return (a.flags & F.NonIcao) || a.key > 0xFFFFFF ? null : regInfo.get(a.key) || null; }
+    function name(a) { const r = info(a); return a.callsign || (r && r.reg) || hex(a.key); }
     function seen(p) { return (performance.now() - p.at) / 1000 + p.a.seenAgo; }
     function posAge(p) { return isNaN(p.a.posAge) ? NaN : (performance.now() - p.at) / 1000 + p.a.posAge; }
     function fmt(v, digits = 0) { return v == null || isNaN(v) ? '—' : v.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits }); }
@@ -375,6 +385,158 @@
         return html + '</div>';
     }
 
+    // ---- who each aircraft is (FAA registry, BaseStation) ----------------------------------------------------
+
+    function requestInfo() {
+        if (!dotNet || regPending.size > 0 || performance.now() - regAsked < 1000) return;
+        const keys = [];
+        for (const p of planes.values()) {
+            const a = p.a;
+            if ((a.flags & F.NonIcao) || a.key > 0xFFFFFF || regInfo.has(a.key)) continue;
+            keys.push(a.key);
+            if (keys.length >= 200) break;
+        }
+        if (keys.length === 0) return;
+        regAsked = performance.now();
+        keys.forEach(k => regPending.add(k));
+        dotNet.invokeMethodAsync('AircraftInfo', keys)
+            .then(list => {
+                for (const k of keys) regInfo.set(k, null);
+                for (const r of list || []) regInfo.set(r.key, r);
+                listDirty = true;
+                restyleAll();
+                renderDetail();
+            })
+            .catch(() => { })
+            .finally(() => keys.forEach(k => regPending.delete(k)));
+    }
+
+    // ---- online lookups for the selected aircraft (route, photo, who it is) -------------------------------------
+
+    function onlineFor(a) {
+        if (!dotNet) return undefined;
+        const icao = !(a.flags & F.NonIcao) && a.key <= 0xFFFFFF;
+        if (!icao && !a.callsign) return null;
+        const k = `${a.key}|${a.callsign || ''}`;
+        if (online.has(k)) return online.get(k);
+        if (!onlinePending.has(k)) {
+            onlinePending.add(k);
+            dotNet.invokeMethodAsync('OnlineDetail', icao ? a.key : 0xFFFFFFFF, a.callsign || null)
+                .then(r => { online.set(k, r); renderDetail(); })
+                .catch(() => online.set(k, null))
+                .finally(() => onlinePending.delete(k));
+        }
+        return undefined;
+    }
+
+    // Planespotters asks programs on servers for a contact address; this browser's own request needs none
+    function photoFor(a, od, reg) {
+        if (!od || !od.photos || (a.flags & F.NonIcao) || a.key > 0xFFFFFF) return null;
+        const h = hex(a.key);
+        if (photos.has(h)) return photos.get(h);
+        if (!photoPending.has(h)) {
+            photoPending.add(h);
+            const first = j => {
+                const ph = j && j.photos && j.photos[0];
+                return ph ? { src: (ph.thumbnail_large || ph.thumbnail).src, link: ph.link, by: ph.photographer } : null;
+            };
+            const get = path => fetch('https://api.planespotters.net/pub/photos/' + path).then(r => r.ok ? r.json() : null).then(first);
+            get('hex/' + h)
+                .then(ph => ph || (reg ? get('reg/' + encodeURIComponent(reg)) : null))
+                .then(ph => { photos.set(h, ph); renderDetail(); })
+                .catch(() => photos.set(h, null))
+                .finally(() => photoPending.delete(h));
+        }
+        return null;
+    }
+
+    function photoHtml(ph) {
+        if (!ph) return '';
+        return `<a class="sw-d-photo" href="${escapeHtml(ph.link)}" target="_blank" rel="noopener" title="Open this photo on Planespotters.net">`
+            + `<img src="${escapeHtml(ph.src)}" alt="" loading="lazy" /></a>`
+            + `<div class="sw-d-credit">© ${escapeHtml(ph.by || 'unknown')} · <a href="${escapeHtml(ph.link)}" target="_blank" rel="noopener">Planespotters.net</a></div>`;
+    }
+
+    // Who it is: the local registries, with an online database filling in when they don't know the aircraft
+    function identity(a, od) {
+        const r = info(a);
+        const o = od && od.aircraft;
+        if (!o || (r && r.sources)) return r;
+        const merged = { ...(r || {}) };
+        for (const f of ['reg', 'aircraft', 'type', 'owner', 'operator', 'country'])
+            if (o[f]) merged[f] = o[f];
+        if (o.reg) merged.regComputed = false;
+        merged.sources = o.sources;
+        merged.online = true;
+        return merged;
+    }
+
+    // Distance (NM) from a point to the route's great-circle legs: far off them, the route isn't this flight's
+    function offRouteNm(lat, lon, stops) {
+        const R = 3440.065, rad = Math.PI / 180;
+        let best = Infinity;
+        for (let i = 0; i + 1 < stops.length; i++) {
+            const s = stops[i], e = stops[i + 1];
+            if (s.latitude == null || e.latitude == null) return null;
+            const d13 = distNm(s.latitude, s.longitude, lat, lon) / R, d12 = distNm(s.latitude, s.longitude, e.latitude, e.longitude) / R;
+            const t13 = bearing(s.latitude, s.longitude, lat, lon) * rad, t12 = bearing(s.latitude, s.longitude, e.latitude, e.longitude) * rad;
+            const xt = Math.asin(Math.sin(d13) * Math.sin(t13 - t12));
+            const at = Math.acos(Math.max(-1, Math.min(1, Math.cos(d13) / Math.cos(xt))));
+            const along = Math.cos(t13 - t12) >= 0 && at <= d12;
+            best = Math.min(best, along ? Math.abs(xt) * R : Math.min(d13 * R, distNm(e.latitude, e.longitude, lat, lon)));
+        }
+        return best;
+    }
+
+    function routeRows(a, od, row) {
+        if (!od || !od.route || od.route.length < 2) return '';
+        const stops = od.route;
+        const code = s => escapeHtml(s.iata || s.icao);
+        const where = s => [s.name, s.city, s.country].filter(Boolean).join(', ');
+        const title = stops.map(s => `${s.icao}${where(s) ? ': ' + where(s) : ''}`).join('\n')
+            + `\nUsual route for ${od.callsign} from ${od.routeSource}${od.routeAsOfMs ? ', last seen ' + new Date(od.routeAsOfMs).toLocaleDateString() : ''}: airlines change and reuse flight numbers`;
+        let note = '';
+        if ((a.flags & F.HasPosition) && !(a.flags & F.OnGround)) {
+            const off = offRouteNm(a.lat, a.lon, stops);
+            const last = stops[stops.length - 1];
+            if (off != null && off > 150)
+                note = ` <span class="sw-d-warn" title="It is ${Math.round(dist(off))} ${distUnit()} from this route: the database is probably wrong or out of date for this flight">· off route</span>`;
+            else if (last.latitude != null)
+                note = ` <span class="sw-dim">· ${fmt(dist(distNm(a.lat, a.lon, last.latitude, last.longitude)))} ${distUnit()} to go</span>`;
+        }
+        const old = od.routeAsOfMs && Date.now() - od.routeAsOfMs > 365 * 864e5 ? ` <span class="sw-dim">(${new Date(od.routeAsOfMs).getFullYear()})</span>` : '';
+        return row('Route', `<span title="${escapeHtml(title)}">${stops.map(code).join(' → ')}</span>${old}${note}`)
+            + (od.airline ? row('Airline', escapeHtml(od.airline + (od.flightIata && od.flightIata !== od.callsign ? ` · ${od.flightIata}` : ''))) : '');
+    }
+
+    function identityRows(a, row, od) {
+        const r = identity(a, od);
+        if (!r) return '';
+        const regTitle = r.regComputed ? 'Worked out from its US transponder address (the FAA N-number rule): not in your registries' : 'From ' + r.sources;
+        const via = r.online ? ` <span class="sw-dim" title="Not in your registries: from ${escapeHtml(r.sources)}">· ${escapeHtml(r.sources)}</span>` : '';
+        return (r.reg ? row('Registration', `<span title="${escapeHtml(regTitle)}">${escapeHtml(r.reg)}${r.regComputed ? ' <span class="sw-dim">(from address)</span>' : ''}</span>${via}`) : '')
+            + (r.aircraft ? row('Aircraft', escapeHtml(r.aircraft)) : '')
+            + (r.kind || r.year ? row('Kind', escapeHtml([r.kind, r.year ? 'built ' + r.year : null].filter(Boolean).join(' · '))) : '')
+            + (r.owner ? row('Owner', `<span title="${escapeHtml(r.place || '')}">${escapeHtml(r.owner)}</span>`) : '')
+            + (r.operator ? row('Operator', escapeHtml(r.operator)) : '')
+            + (r.country ? row('Country', escapeHtml(r.country)) : '');
+    }
+
+    // Search: callsign, address, registration, type, make and model, owner, operator or squawk contains the text
+    function matches(a) {
+        if (!filter) return true;
+        const r = info(a);
+        const text = [name(a), a.callsign, hex(a.key), a.squawk != null ? squawkText(a.squawk) : null,
+            r && r.reg, r && r.type, r && r.aircraft, r && r.owner, r && r.operator].filter(Boolean).join('\n').toUpperCase();
+        return text.includes(filter) || text.replace(/-/g, '').includes(filter.replace(/-/g, ''));
+    }
+
+    // The list cell's tooltip: registration, aircraft and operator or owner, when the registries know them
+    function flightTitle(a) {
+        const r = info(a);
+        return [hex(a.key), r && r.reg, r && (r.type || r.aircraft), r && (r.operator || r.owner)].filter(Boolean).join(' · ');
+    }
+
     // ---- selection, list and detail ---------------------------------------------------------------------------
     function select(key, pan) {
         const was = selected;
@@ -423,9 +585,10 @@
 
     function renderList() {
         if (!listEl) return;
-        const rows = rowsSorted();
-        const withPos = rows.filter(r => r.a.flags & F.HasPosition).length;
-        if (countEl) countEl.textContent = `${rows.length} aircraft · ${withPos} on the map`;
+        const all = rowsSorted();
+        const rows = filter ? all.filter(r => matches(r.a)) : all;
+        const withPos = all.filter(r => r.a.flags & F.HasPosition).length;
+        if (countEl) countEl.textContent = filter ? `${rows.length} of ${all.length} match` : `${all.length} aircraft · ${withPos} on the map`;
         let html = '<table class="sw-table"><thead><tr>';
         for (const [k, label] of cols())
             html += `<th data-sort="${k}" class="${sort.by === k ? (sort.desc ? 'desc' : 'asc') : ''}">${label}</th>`;
@@ -439,12 +602,14 @@
                 + ((a.flags & F.HasAdsb) ? '' : '<span class="sw-tag" title="Mode S only: no ADS-B position, known from replies to radar">S</span>')
                 + ((a.flags & F.Military) ? '<span class="sw-tag mil" title="Its address is in a block allocated to military aircraft">MIL</span>' : '');
             html += `<tr data-key="${a.key}" class="${cls}">`
-                + `<td class="sw-flight"><span class="sw-swatch" style="background:${(a.flags & F.Emergency) ? '#ef4444' : altColor(a)}"></span>${escapeHtml(name(a))}${tag}</td>`
+                + `<td class="sw-flight" title="${escapeHtml(flightTitle(a))}"><span class="sw-swatch" style="background:${(a.flags & F.Emergency) ? '#ef4444' : altColor(a)}"></span>${escapeHtml(name(a))}${tag}</td>`
                 + `<td>${alt}${vr}</td><td>${fmt(speed(a.gs))}</td><td>${r.dist != null ? fmt(dist(r.dist)) : a.estNm != null ? `<span class="sw-est" title="Estimated from its signal strength: it sends no position">~${fmt(dist(a.estNm))}</span>` : '<span class="sw-dim">—</span>'}</td>`
                 + `<td class="${(a.flags & F.Emergency) ? 'sw-emerg-text' : ''}">${squawkText(a.squawk)}</td><td>${a.signal ?? '—'}</td><td>${Math.round(r.seen)}s</td></tr>`;
         }
         html += '</tbody></table>';
-        if (rows.length === 0) html += '<div class="sw-empty">Listening… aircraft appear here as they are heard.</div>';
+        if (rows.length === 0) html += filter && all.length > 0
+            ? '<div class="sw-empty">No aircraft in the sky matches.</div>'
+            : '<div class="sw-empty">Listening… aircraft appear here as they are heard.</div>';
         listEl.innerHTML = html;
     }
 
@@ -462,13 +627,19 @@
         const link = (a.flags & F.OnUat) && (a.flags & F.On1090) ? ' · 978 + 1090' : (a.flags & F.OnUat) ? ' · 978 UAT' : '';
         const kind = ((a.flags & F.Rebroadcast) ? 'Rebroadcast by a ground station (TIS-B / ADS-R)' : (a.flags & F.NonIcao) ? 'ADS-B, anonymous address' : (a.flags & F.HasAdsb) ? 'ADS-B' : 'Mode S only (no position broadcast)') + link;
         const row = (k, v) => `<div class="sw-d-row"><span>${k}</span><span>${v}</span></div>`;
+        const od = onlineFor(a);
+        const ident = identity(a, od);
+        const photo = photoFor(a, od, ident && ident.reg);
         detailEl.hidden = false;
         detailEl.innerHTML =
             `<div class="sw-d-head" style="--sw-color:${em ? '#ef4444' : altColor(a)}">`
-            + `<div><div class="sw-d-title">${escapeHtml(name(a))}</div><div class="sw-d-sub">${hex(a.key)}${a.category ? ' · ' + a.category : ''} · ${kind}</div></div>`
+            + `<div><div class="sw-d-title">${escapeHtml(name(a))}</div><div class="sw-d-sub">${hex(a.key)}${ident && ident.reg && a.callsign ? ' · ' + escapeHtml(ident.reg) : ''}${ident && ident.type ? ' · ' + escapeHtml(ident.type) : ''}${a.category ? ' · ' + a.category : ''} · ${kind}</div></div>`
             + `<button type="button" class="sw-d-close" title="Close" data-act="close">✕</button></div>`
             + (em ? `<div class="sw-d-emerg">${em}${a.squawk != null ? ' · squawk ' + squawkText(a.squawk) : ''}</div>` : '')
+            + photoHtml(photo)
             + '<div class="sw-d-grid">'
+            + routeRows(a, od, row)
+            + identityRows(a, row, od)
             + row('Altitude', (a.flags & F.OnGround) ? 'On the ground' : a.alt == null ? '—' : `${fmt(a.alt)} ft${(a.flags & F.Gnss) ? ' (GNSS)' : ''}`)
             + row('Vertical', a.vr == null ? '—' : `${a.vr > 0 ? '+' : ''}${fmt(a.vr)} ft/min`)
             + row('Speed', a.gs == null ? '—' : `${fmt(speed(a.gs))} ${speedUnit()}`)
@@ -493,6 +664,7 @@
         lastList = now;
         if (listDirty || ++tick % 2 === 0) { renderList(); listDirty = false; }
         if (selected != null) renderDetail();
+        requestInfo();
         // Faded positions age on the browser's clock
         for (const p of planes.values()) {
             const el = p.marker && p.marker.getElement();
@@ -627,6 +799,32 @@
             drawCoverage();
         },
 
+        /**
+         * Shows only the aircraft whose callsign, address, registration, type, owner, operator or squawk contains the
+         * text ('' shows all). Returns the ICAO addresses that match now, so the page can leave them out of its
+         * registry results.
+         */
+        setFilter(text) {
+            filter = String(text || '').trim().toUpperCase();
+            renderList();
+            listDirty = false;
+            return filter ? [...planes.values()].map(p => p.a).filter(a => matches(a) && !(a.flags & F.NonIcao) && a.key <= 0xFFFFFF).map(a => a.key) : [];
+        },
+
+        /** The aircraft registries changed: look every aircraft up again. */
+        /** Online lookups or photos were turned on or off: ask about the selected aircraft again. */
+        clearOnlineInfo() {
+            online.clear();
+            photos.clear();
+            renderDetail();
+        },
+
+        clearAircraftInfo() {
+            regInfo.clear();
+            regAsked = 0;
+            listDirty = true;
+        },
+
         /** Zooms to show every aircraft with a position. */
         fitAll() { fitted = false; fit(); },
 
@@ -648,7 +846,8 @@
             if (map) map.remove();
             if (alertEl) alertEl.remove();
             document.title = baseTitle;
-            alerted.clear(); airports.clear(); airportPending.clear(); estDrawn = null;
+            alerted.clear(); airports.clear(); airportPending.clear(); regInfo.clear(); regPending.clear(); regAsked = 0; filter = '';
+            online.clear(); onlinePending.clear(); photos.clear(); photoPending.clear(); estDrawn = null;
             map = null; dotNet = null; listEl = detailEl = countEl = alertEl = null; planes.clear();
             selected = null; follow = false; fitted = false; centered = false; ref = null; refEstimated = true;
         },

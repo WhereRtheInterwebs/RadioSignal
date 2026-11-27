@@ -201,6 +201,8 @@
     right: 0.65rem;
     z-index: 900;
     width: 280px;
+    max-height: calc(100% - 1.3rem);
+    overflow-y: auto;
     background: rgba(11, 18, 32, 0.95);
     border: 1px solid rgba(56, 189, 248, 0.35);
     border-radius: 8px;
@@ -213,6 +215,7 @@
 }
 
 .sw-side {
+    position: relative; /* the settings panel covers it */
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -224,6 +227,9 @@
 
 .sw-side-head {
     flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
     padding: 0.45rem 0.7rem;
     border-bottom: 1px solid #1e293b;
     color: #94a3b8;
@@ -462,4 +468,89 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+}
+
+/* Search above the aircraft list */
+.sw-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.sw-search .bi-search {
+    position: absolute;
+    left: 0.5rem;
+    color: #64748b;
+    font-size: 0.72rem;
+    pointer-events: none;
+}
+
+.sw-search input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 26px;
+    background: #0b1220;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    font-size: 0.74rem;
+    padding: 0 1.6rem 0 1.6rem;
+}
+
+.sw-search input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.sw-search-clear {
+    position: absolute;
+    right: 0.35rem;
+    border: none;
+    background: none;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    padding: 0 0.15rem;
+}
+
+.sw-search-clear:hover {
+    color: #f8fafc;
+}
+
+/* Registry matches for aircraft not in the sky now */
+.sw-hits {
+    flex: 0 0 auto;
+    max-height: 30%;
+    overflow-y: auto;
+    padding: 0.35rem 0.7rem 0.45rem;
+    border-bottom: 1px solid #1e293b;
+    font-size: 0.72rem;
+}
+
+.sw-hits-title {
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 0.64rem;
+    margin-bottom: 0.2rem;
+}
+
+.sw-hit {
+    display: flex;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.1rem 0;
+    color: #94a3b8;
+}
+
+.sw-hit-reg {
+    flex: 0 0 auto;
+    color: #e2e8f0;
+    font-variant-numeric: tabular-nums;
+    min-width: 4.5rem;
+}
+
+.sw-hit-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

@@ -1,0 +1,330 @@
+@using RadioSignalUI.Services.Aircraft
+@inject AircraftInfoService Aircraft
+@implements IDisposable
+
+@* Sky Watch's settings: covers the aircraft list while open, so the map stays in view *@
+<div class="sws-panel" role="dialog" aria-label="Sky Watch settings" tabindex="-1" @onkeydown="OnKey" @ref="_panel">
+    <div class="sws-head">
+        <span><i class="bi bi-gear"></i> Sky Watch settings</span>
+        <button type="button" class="sws-close" title="Close (Esc)" @onclick="OnClose">✕</button>
+    </div>
+
+    <div class="sws-body">
+        <section class="sws-section">
+            <h6>Online</h6>
+            <label class="sws-check">
+                <input type="checkbox" checked="@Aircraft.Settings.AllowOnline" @onchange="OnAllowOnline" />
+                <span>Allow internet access for aircraft data: registry downloads, online lookups and photos (off: only
+                    what is already on this computer is used)</span>
+            </label>
+        </section>
+
+        <section class="sws-section">
+            <h6>Online lookups</h6>
+            <p class="sws-help">
+                When you select an aircraft, these free services fill in its route and photo, and who it is when your
+                registries don't know it. Off until you turn them on: each lookup sends that aircraft's callsign or
+                address, and the aircraft you hear say roughly where you are. Answers are kept here (routes a day,
+                aircraft a month), so an aircraft seen again isn't asked about again.
+            </p>
+            @foreach (var p in Aircraft.Online.Providers)
+            {
+                var st = Aircraft.Online.Status(p.Id);
+                bool on = Aircraft.Settings.IsOn(p.Id);
+                string id = p.Id;
+                <div class="sws-provider @(on ? "on" : "")">
+                    <label class="sws-check">
+                        <input type="checkbox" checked="@on" disabled="@(!Aircraft.Settings.AllowOnline)" @onchange="e => SetProvider(id, e)" />
+                        <span><a href="@p.Homepage" target="_blank" rel="noopener">@p.Name</a> <span class="sws-sub">· @p.Gives</span></span>
+                    </label>
+                    <div class="sws-provider-status">
+                        @if (_testing.Contains(id))
+                        {
+                            <span class="sws-busy"><span class="spinner-border spinner-border-sm"></span> Testing…</span>
+                        }
+                        else if (_tests.TryGetValue(id, out var result))
+                        {
+                            <span class="@(result.StartsWith("Working") ? "sws-ok" : "sws-error")">@result</span>
+                        }
+                        else if (st.PausedUntil is { } until && until > DateTimeOffset.UtcNow)
+                        {
+                            <span class="sws-error">Paused until @until.ToLocalTime().ToString("t"): it asked to slow down</span>
+                        }
+                        else if (st.LastError != null)
+                        {
+                            <span class="sws-error" title="@st.LastError">Last request failed: @st.LastError</span>
+                        }
+                        else if (st.RequestsToday > 0)
+                        {
+                            <span class="sws-sub">@st.RequestsToday request@(st.RequestsToday == 1 ? "" : "s") today</span>
+                        }
+                        <button type="button" class="sws-link" disabled="@(!Aircraft.Settings.AllowOnline || _testing.Contains(id))"
+                                title="Ask it about a known flight and aircraft now (skips the cache)" @onclick="() => TestAsync(id)">Test</button>
+                    </div>
+                </div>
+            }
+            <div class="sws-provider @(Aircraft.Settings.IsOn(AircraftInfoService.Photos) ? "on" : "")">
+                <label class="sws-check">
+                    <input type="checkbox" checked="@Aircraft.Settings.IsOn(AircraftInfoService.Photos)" disabled="@(!Aircraft.Settings.AllowOnline)"
+                           @onchange="e => SetProvider(AircraftInfoService.Photos, e)" />
+                    <span><a href="https://www.planespotters.net" target="_blank" rel="noopener">Planespotters.net</a>
+                        <span class="sws-sub">· Photos, credited to the photographer and linked to the photo's page. Fetched by
+                            this browser, not the server.</span></span>
+                </label>
+            </div>
+            <div class="sws-cache">
+                <span class="sws-sub">@_cached.ToString("N0") answer@(_cached == 1 ? "" : "s") cached</span>
+                <button type="button" class="sws-link" disabled="@(_cached == 0)" title="Forget every cached route and aircraft, so they're asked for again" @onclick="ClearCache">Clear</button>
+            </div>
+        </section>
+
+        <section class="sws-section">
+            <h6>Aircraft registries</h6>
+            <p class="sws-help">
+                Who an aircraft is, from the address its transponder sends: registration, make and model, owner or
+                operator. Imported into a table on this computer and looked up for every aircraft heard. Where they
+                disagree, the FAA wins, then BaseStation, then OpenSky. US aircraft get their N-number even without any
+                file, because it follows from the address.
+            </p>
+            @foreach (var src in new[] { AircraftRegistry.Faa, AircraftRegistry.BaseStation, AircraftRegistry.OpenSky })
+            {
+                var status = Registry.Status(src);
+                var job = Registry.JobFor(src);
+                bool running = job?.Running == true || _uploads.ContainsKey(src);
+                bool faa = src == AircraftRegistry.Faa, os = src == AircraftRegistry.OpenSky, bs = !faa && !os;
+                <div class="sws-file @(status != null ? "have" : "")">
+                    <div class="sws-file-head">
+                        <span class="sws-file-name">@(faa ? "FAA aircraft registry" : os ? "OpenSky aircraft database" : "BaseStation.sqb")</span>
+                        <span class="sws-sub">@(faa ? "~60 MB · US · updated daily" : os ? "~110 MB · worldwide" : "your own file · worldwide")</span>
+                    </div>
+                    <div class="sws-sub">
+                        @if (faa)
+                        {
+                            <span>Every US-registered aircraft with owner, make and model. If the download is refused, get
+                                <a href="@AircraftRegistry.FaaPage" target="_blank" rel="noopener">ReleasableAircraft.zip</a>
+                                in your browser and import it.</span>
+                        }
+                        else if (os)
+                        {
+                            <span>Aircraft from every country with ICAO type codes and operators, kept by the
+                                <a href="@AircraftRegistry.OpenSkyPage" target="_blank" rel="noopener">OpenSky Network</a> community
+                                and published every few months, so recent changes can be missing. Update fetches the newest
+                                file they have posted.</span>
+                        }
+                        else
+                        {
+                            <span>The SQLite aircraft database of Kinetic SBS and Virtual Radar Server, or a community copy:
+                                adds ICAO type codes and operators, and aircraft from every country. Give a path or URL below
+                                to keep it updated; a file picked with Import is a one-off copy.</span>
+                        }
+                    </div>
+                    <div class="sws-status">
+                        @if (_uploads.TryGetValue(src, out var uploading))
+                        {
+                            <span class="sws-busy"><span class="spinner-border spinner-border-sm"></span> @uploading</span>
+                        }
+                        else if (job?.Running == true)
+                        {
+                            <span class="sws-busy"><span class="spinner-border spinner-border-sm"></span> @job.Message</span>
+                        }
+                        else if (job?.Error != null)
+                        {
+                            <span class="sws-error" title="@job.Error">@job.Error</span>
+                        }
+                        else if (status != null)
+                        {
+                            <span title="@($"Imported {status.ImportedUtc.ToLocalTime():g} from {status.FileName}")">
+                                @status.Rows.ToString("N0") aircraft@(status.FileDate is { } fd ? $" · file of {fd.ToLocalTime():d MMM yyyy}" : "")
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="sws-sub">Not imported</span>
+                        }
+                    </div>
+                    @if (bs)
+                    {
+                        <label class="sws-field">
+                            <span>Update from (path on this computer or URL)</span>
+                            <input @bind="_bsOriginText" @bind:after="SaveBaseStationOrigin" disabled="@running"
+                                   placeholder="C:\ProgramData\Kinetic\BaseStation\BaseStation.sqb or https://…/BaseStation.sqb.gz"
+                                   title="Kinetic SBS and Virtual Radar Server keep their own BaseStation.sqb current: point here at it. A URL may serve a .sqb, a .sqb.gz or a zip." />
+                        </label>
+                    }
+                    <div class="sws-actions">
+                        @if (faa)
+                        {
+                            <button type="button" class="btn btn-sm @(status == null ? "btn-info" : "btn-outline-info")"
+                                    disabled="@(running || !Aircraft.Settings.AllowOnline)"
+                                    title="@(!Aircraft.Settings.AllowOnline ? "Downloads are off (above)" : status == null ? "Download from the FAA and import" : "Download again if the FAA has a newer file")"
+                                    @onclick="Aircraft.DownloadFaaAsync">
+                                <i class="bi @(status == null ? "bi-download" : "bi-arrow-repeat")"></i> @(status == null ? "Download" : "Update")
+                            </button>
+                        }
+                        else if (os)
+                        {
+                            <button type="button" class="btn btn-sm @(status == null ? "btn-info" : "btn-outline-info")"
+                                    disabled="@(running || !Aircraft.Settings.AllowOnline)"
+                                    title="@(!Aircraft.Settings.AllowOnline ? "Downloads are off (above)" : status == null ? "Download OpenSky's newest file and import it" : "Download again if OpenSky has posted a newer file")"
+                                    @onclick="Aircraft.DownloadOpenSkyAsync">
+                                <i class="bi @(status == null ? "bi-download" : "bi-arrow-repeat")"></i> @(status == null ? "Download" : "Update")
+                            </button>
+                        }
+                        else
+                        {
+                            var origin = Registry.BaseStationOrigin;
+                            bool viaUrl = origin != null && AircraftRegistry.IsUrl(origin);
+                            <button type="button" class="btn btn-sm @(status == null && origin != null ? "btn-info" : "btn-outline-info")"
+                                    disabled="@(running || origin == null || viaUrl && !Aircraft.Settings.AllowOnline)"
+                                    title="@(origin == null ? "Set a path or URL to update from first" : viaUrl && !Aircraft.Settings.AllowOnline ? "Downloads are off (above)" : $"Import {origin} again if it changed")"
+                                    @onclick="Aircraft.UpdateBaseStationAsync">
+                                <i class="bi bi-arrow-repeat"></i> Update
+                            </button>
+                        }
+                        <label class="btn btn-sm btn-outline-info mb-0 @(running ? "disabled" : "")"
+                               title="@(faa ? "Import a ReleasableAircraft.zip you downloaded" : os ? "Import an OpenSky aircraft database .csv (or a zip of one) you downloaded" : "Import a BaseStation.sqb, .sqb.gz or zip (it is copied in; the file isn't changed)")">
+                            <i class="bi bi-folder2-open"></i> @(faa ? "Import zip…" : "Import…")
+                            <InputFile OnChange="e => UploadAsync(e, src)" style="display:none;" accept="@(faa ? ".zip" : os ? ".csv,.zip" : ".sqb,.sqlite,.db,.gz,.zip")" disabled="@running" />
+                        </label>
+                        @if (status != null)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@running" title="Delete these aircraft from this computer"
+                                    @onclick="() => Registry.Remove(src)">
+                                <i class="bi bi-trash"></i>
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+            @if (_error != null)
+            {
+                <p class="sws-error">@_error</p>
+            }
+        </section>
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private AircraftRegistry Registry => Aircraft.Registry;
+    private ElementReference _panel;
+    private readonly Dictionary<string, string> _uploads = new();
+    private const long MaxUpload = 2L << 30;
+    private string _bsOriginText = "";
+    private string? _error;
+    private DateTime _lastRefresh;
+
+    private readonly HashSet<string> _testing = new();
+    private readonly Dictionary<string, string> _tests = new();
+    private int _cached;
+
+    protected override void OnInitialized()
+    {
+        _bsOriginText = Registry.BaseStationOrigin ?? "";
+        _cached = Aircraft.Online.CachedCount;
+        Aircraft.Changed += OnChanged;
+    }
+
+    private void SetProvider(string id, ChangeEventArgs e)
+    {
+        _tests.Remove(id);
+        Aircraft.UpdateSettings(Aircraft.Settings.WithProvider(id, e.Value is true));
+    }
+
+    private async Task TestAsync(string id)
+    {
+        _testing.Add(id);
+        _tests.Remove(id);
+        try { _tests[id] = await Aircraft.Online.TestAsync(id); }
+        finally { _testing.Remove(id); }
+    }
+
+    private void ClearCache()
+    {
+        Aircraft.Online.ClearCache();
+        _cached = 0;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Focus, so Esc closes it straight away
+        if (firstRender)
+            try { await _panel.FocusAsync(); } catch (JSException) { }
+    }
+
+    public void Dispose() => Aircraft.Changed -= OnChanged;
+
+    private void OnChanged()
+    {
+        // Imports report often; a few screen updates a second is plenty, and the last report (done) always gets through
+        if (DateTime.UtcNow - _lastRefresh < TimeSpan.FromMilliseconds(250) && Registry.Running)
+            return;
+        _lastRefresh = DateTime.UtcNow;
+        _ = InvokeAsync(() =>
+        {
+            _cached = Aircraft.Online.CachedCount;
+            StateHasChanged();
+        });
+    }
+
+    private async Task OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            await OnClose.InvokeAsync();
+    }
+
+    private void OnAllowOnline(ChangeEventArgs e) =>
+        Aircraft.UpdateSettings(Aircraft.Settings with { AllowOnline = e.Value is true });
+
+    private void SaveBaseStationOrigin()
+    {
+        string text = _bsOriginText.Trim().Trim('"');
+        _bsOriginText = text;
+        if (text != (Registry.BaseStationOrigin ?? ""))
+            Registry.SetBaseStationOrigin(text);
+    }
+
+    /// <summary>Copies a chosen registry file into the registry's folder, then imports it in the background.</summary>
+    private async Task UploadAsync(InputFileChangeEventArgs e, string source)
+    {
+        var file = e.File;
+        string path = Registry.UploadPath(source);
+        _error = null;
+        _uploads[source] = $"Copying {file.Name}…";
+        try
+        {
+            await using (var target = File.Create(path))
+            await using (var stream = file.OpenReadStream(MaxUpload))
+            {
+                var buffer = new byte[1 << 16];
+                long done = 0, last = 0;
+                int read;
+                while ((read = await stream.ReadAsync(buffer)) > 0)
+                {
+                    await target.WriteAsync(buffer.AsMemory(0, read));
+                    done += read;
+                    if (done - last > 4_000_000)
+                    {
+                        last = done;
+                        _uploads[source] = $"Copying {file.Name}… {done / 1e6:F0} of {file.Size / 1e6:F0} MB";
+                        StateHasChanged();
+                    }
+                }
+            }
+            _uploads.Remove(source);
+            _ = source switch
+            {
+                AircraftRegistry.Faa => Registry.ImportFaaZipAsync(path, file.Name, file.LastModified, deleteAfter: true),
+                AircraftRegistry.OpenSky => Registry.ImportOpenSkyAsync(path, file.Name, file.LastModified, deleteAfter: true),
+                _ => Registry.ImportBaseStationAsync(path, file.Name, file.LastModified, deleteAfter: true),
+            };
+        }
+        catch (Exception ex)
+        {
+            _uploads.Remove(source);
+            try { File.Delete(path); } catch (IOException) { }
+            _error = $"Couldn't read {file.Name}: {ex.Message}";
+        }
+    }
+}

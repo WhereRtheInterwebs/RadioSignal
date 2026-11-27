@@ -1089,3 +1089,35 @@ body:has(.launcher-shell) article.content {
     color: #7dd3fc;
     font-size: 0.7rem;
 }
+
+/* Online lookups in the detail card: the aircraft's photo (credited) and a route that doesn't fit the flight */
+.sw-d-photo {
+    display: block;
+    margin-top: 0.45rem;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #0b1220;
+    aspect-ratio: 3 / 2;
+}
+
+.sw-d-photo img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.sw-d-credit {
+    margin-top: 0.15rem;
+    font-size: 0.66rem;
+    color: #64748b;
+    text-align: right;
+}
+
+.sw-d-credit a {
+    color: #7dd3fc;
+}
+
+.sw-d-warn {
+    color: #fbbf24;
+}

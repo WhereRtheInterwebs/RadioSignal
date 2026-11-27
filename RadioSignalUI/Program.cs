@@ -28,6 +28,9 @@ builder.Services.AddSingleton<AdsbService>();
 // What a frequency is, here: band plan, FCC licence files and broadcast lists, kept under LocalAppData/RadioSignal/fcc
 builder.Services.AddSingleton(_ => new RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService(
     builder.Configuration["FrequencyInfo:DataDirectory"]));
+// Who an aircraft is (FAA registry, BaseStation.sqb), for Sky Watch, kept under LocalAppData/RadioSignal/aircraft
+builder.Services.AddSingleton(_ => new RadioSignalUI.Services.Aircraft.AircraftInfoService(
+    builder.Configuration["AircraftInfo:DataDirectory"]));
 // Phones paired as probes (Probes page); the file is shared by every build of the desktop on this machine
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
     builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
