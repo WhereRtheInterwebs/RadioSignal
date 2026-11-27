@@ -1,0 +1,198 @@
+using System;
+using System.Collections.Generic;
+
+namespace RadioSignal.Adsb
+{
+    /// <summary>One aircraft the simulator flies.</summary>
+    public sealed class SimulatedAircraft
+    {
+        /// <summary>24-bit address.</summary>
+        public uint Icao { get; init; }
+        /// <summary>Flight number.</summary>
+        public string Callsign { get; init; } = "";
+        /// <summary>True for ADS-B out; false for a Mode S-only transponder (no position, only replies).</summary>
+        public bool AdsB { get; init; } = true;
+        /// <summary>Current latitude.</summary>
+        public double Lat { get; set; }
+        /// <summary>Current longitude.</summary>
+        public double Lon { get; set; }
+        /// <summary>Barometric altitude, ft.</summary>
+        public double AltitudeFt { get; set; }
+        /// <summary>Ground speed, kt.</summary>
+        public double GroundSpeedKt { get; set; }
+        /// <summary>Track, degrees true.</summary>
+        public double TrackDeg { get; set; }
+        /// <summary>Vertical rate, ft/min.</summary>
+        public int VerticalRateFpm { get; set; }
+        /// <summary>Squawk (four octal digits).</summary>
+        public int Squawk { get; set; } = 1200;
+
+        internal double NextPosition, NextVelocity, NextIdent, NextAllCall, NextReply;
+        internal bool NextOdd;
+    }
+
+    /// <summary>
+    /// Flies made-up traffic around a point and renders what it transmits as 8-bit IQ, so Sim mode exercises the real
+    /// demodulator, tracker and map. Message rates follow real transponders: positions and velocities twice a
+    /// second, identification every 5 s, acquisition squitters every second, and replies to (imagined) radar
+    /// interrogations. Signal falls off with distance, and overlapping messages collide as they do on the air.
+    /// </summary>
+    public sealed class AdsbFlightSimulator
+    {
+        private readonly ModeSSignalSynth _synth;
+        private readonly double _rateHz;
+        private readonly double _centerLat, _centerLon;
+        private readonly Random _rng;
+        private readonly List<SimulatedAircraft> _aircraft = new();
+        private readonly List<(byte[] Msg, double Start, double Amp, double Phase)> _pending = new();
+        private double _time;
+
+        /// <param name="sampleRateHz">The IQ rate to produce.</param>
+        /// <param name="centerLat">Receiver latitude.</param>
+        /// <param name="centerLon">Receiver longitude.</param>
+        /// <param name="aircraft">How many to fly.</param>
+        /// <param name="seed">Traffic and noise seed.</param>
+        /// <param name="radiusNm">How far out they fly before turning back.</param>
+        public AdsbFlightSimulator(double sampleRateHz, double centerLat, double centerLon, int aircraft = 12, int seed = 7, double radiusNm = 120)
+        {
+            _rateHz = sampleRateHz;
+            _centerLat = centerLat;
+            _centerLon = centerLon;
+            RadiusNm = radiusNm;
+            _rng = new Random(seed);
+            _synth = new ModeSSignalSynth(sampleRateHz, 3, seed + 1);
+            NoiseRms = 3;
+            for (int k = 0; k < aircraft; k++) _aircraft.Add(NewAircraft(k));
+        }
+
+        /// <summary>The traffic being flown.</summary>
+        public IReadOnlyList<SimulatedAircraft> Aircraft => _aircraft;
+
+        /// <summary>How far out the traffic flies, NM.</summary>
+        public double RadiusNm { get; }
+
+        /// <summary>Seconds of signal produced so far.</summary>
+        public double TimeSeconds => _time;
+
+        /// <summary>Signal amplitude (8-bit counts) of an aircraft 1 NM away; the rest fall off as 1 / distance.</summary>
+        public double AmplitudeAt1Nm { get; set; } = 3000;
+
+        /// <summary>
+        /// Noise per component at 2.4 MSPS, in 8-bit counts. Other rates scale it by √(rate / 2.4 MHz), as a real
+        /// front end does: noise power grows with the bandwidth let through.
+        /// </summary>
+        public double NoiseRms
+        {
+            get => _synth.NoiseRms / Math.Sqrt(_rateHz / 2.4e6);
+            set => _synth.NoiseRms = value * Math.Sqrt(_rateHz / 2.4e6);
+        }
+
+        private SimulatedAircraft NewAircraft(int k)
+        {
+            double bearing = _rng.NextDouble() * 360, dist = 5 + _rng.NextDouble() * (RadiusNm - 5);
+            var (lat, lon) = AdsbGeo.Offset(_centerLat, _centerLon, bearing, dist);
+            bool adsb = k % 5 != 4; // one in five is Mode S only
+            uint icao = (uint)_rng.Next(0x100000, 0xFFFFFF);
+            return new SimulatedAircraft
+            {
+                Icao = icao,
+                Callsign = $"SIM{100 + k}",
+                AdsB = adsb,
+                Lat = lat,
+                Lon = lon,
+                AltitudeFt = 2000 + _rng.Next(0, 37) * 1000,
+                GroundSpeedKt = 120 + _rng.NextDouble() * 360,
+                TrackDeg = _rng.NextDouble() * 360,
+                VerticalRateFpm = _rng.Next(-3, 4) * 512,
+                Squawk = 1000 + _rng.Next(0, 8) * 100 + _rng.Next(0, 8) * 10 + _rng.Next(0, 8),
+                NextPosition = _rng.NextDouble() * 0.5,
+                NextVelocity = _rng.NextDouble() * 0.5,
+                NextIdent = _rng.NextDouble() * 5,
+                NextAllCall = _rng.NextDouble(),
+                NextReply = _rng.NextDouble() * 1.5,
+                NextOdd = _rng.Next(2) == 0,
+            };
+        }
+
+        /// <summary>Fills <paramref name="iq"/> with the next stretch of signal (2 bytes per sample) and moves the traffic on.</summary>
+        public void Fill(Span<byte> iq)
+        {
+            int n = iq.Length / 2;
+            double dt = n / _rateHz, t1 = _time + dt;
+            foreach (var a in _aircraft)
+            {
+                Move(a, dt);
+                Schedule(a, t1);
+            }
+
+            _synth.Begin(n);
+            long chunkEnd = _synth.ChunkStart + n;
+            for (int k = _pending.Count - 1; k >= 0; k--)
+            {
+                var p = _pending[k];
+                if (p.Start >= chunkEnd) continue;
+                if (!_synth.Add(p.Msg, p.Start, p.Amp, p.Phase)) _pending.RemoveAt(k);
+            }
+            _synth.End(iq);
+            _time = t1;
+        }
+
+        private void Schedule(SimulatedAircraft a, double until)
+        {
+            double amp = Math.Min(100, AmplitudeAt1Nm / Math.Max(AdsbGeo.DistanceNm(_centerLat, _centerLon, a.Lat, a.Lon), 1));
+            int alt = (int)Math.Round(a.AltitudeFt / 25) * 25;
+
+            if (a.AdsB)
+            {
+                while (a.NextPosition < until)
+                {
+                    Queue(ModeSEncoder.AirbornePosition(a.Icao, a.Lat, a.Lon, alt, a.NextOdd), a.NextPosition, amp);
+                    a.NextOdd = !a.NextOdd;
+                    a.NextPosition += Jitter(0.5);
+                }
+                while (a.NextVelocity < until)
+                {
+                    Queue(ModeSEncoder.Velocity(a.Icao, a.GroundSpeedKt, a.TrackDeg, a.VerticalRateFpm), a.NextVelocity, amp);
+                    a.NextVelocity += Jitter(0.5);
+                }
+                while (a.NextIdent < until)
+                {
+                    Queue(ModeSEncoder.Identification(a.Icao, a.Callsign), a.NextIdent, amp);
+                    a.NextIdent += Jitter(5);
+                }
+            }
+            while (a.NextAllCall < until)
+            {
+                Queue(ModeSEncoder.AllCall(a.Icao), a.NextAllCall, amp);
+                a.NextAllCall += Jitter(1);
+            }
+            while (a.NextReply < until)
+            {
+                byte[] reply = _rng.Next(3) switch
+                {
+                    0 => ModeSEncoder.AltitudeReply(a.Icao, alt),
+                    1 => ModeSEncoder.IdentityReply(a.Icao, a.Squawk),
+                    _ => ModeSEncoder.CommBIdentification(a.Icao, alt, a.Callsign),
+                };
+                Queue(reply, a.NextReply, amp);
+                a.NextReply += Jitter(1.5);
+            }
+        }
+
+        private void Queue(byte[] msg, double atSeconds, double amp)
+            => _pending.Add((msg, atSeconds * _rateHz, amp, _rng.NextDouble() * 2 * Math.PI));
+
+        private double Jitter(double period) => period * (0.8 + _rng.NextDouble() * 0.4);
+
+        private void Move(SimulatedAircraft a, double dt)
+        {
+            double distNm = a.GroundSpeedKt * dt / 3600;
+            (a.Lat, a.Lon) = AdsbGeo.Offset(a.Lat, a.Lon, a.TrackDeg, distNm);
+            if (AdsbGeo.DistanceNm(_centerLat, _centerLon, a.Lat, a.Lon) > RadiusNm)
+                a.TrackDeg = (AdsbGeo.BearingDeg(a.Lat, a.Lon, _centerLat, _centerLon) + _rng.NextDouble() * 60 - 30 + 360) % 360;
+            a.AltitudeFt += a.VerticalRateFpm * dt / 60;
+            if (a.AltitudeFt < 1500 && a.VerticalRateFpm < 0 || a.AltitudeFt > 41000 && a.VerticalRateFpm > 0)
+                a.VerticalRateFpm = -a.VerticalRateFpm;
+        }
+    }
+}
