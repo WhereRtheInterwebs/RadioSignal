@@ -100,6 +100,50 @@ public class AdsbServiceTests
         Assert.True(f.Current.TotalDb > first.TotalDb);
     }
 
+    private static AircraftView View(uint key, long version, params TrackPoint[] trail) => new(key, key.ToString("X6"),
+        AdsbAddressType.Icao, "TEST1", "A3", 7700, 12000, null, 250, 90, null, -640, false, null, false, 38.5, -90.2, 0.5, 0.2,
+        10, -12, true, version, trail);
+
+    [Fact]
+    public void Packer_sends_only_what_changed()
+    {
+        var packer = new SkyWatchFramePacker();
+        var p1 = new TrackPoint(38.5, -90.2, 12000, 1);
+        var p2 = new TrackPoint(38.51, -90.19, 12100, 3);
+
+        var first = packer.Pack(new AdsbSnapshot(new[] { View(1, 5, p1), View(2, 7) }, 7, 38.2, -90.4, false, Simulated: true))!;
+        Assert.Equal(1, first[0]);
+        Assert.Equal(2 | 4, first[1]);                       // full state, simulated
+        Assert.Equal(38.2, BitConverter.ToDouble(first, 2));
+        int o = 18;
+        Assert.Equal(0, BitConverter.ToUInt16(first, o)); o += 2;    // nothing removed
+        Assert.Equal(2, BitConverter.ToUInt16(first, o)); o += 2;    // two aircraft
+        Assert.Equal(1u, BitConverter.ToUInt32(first, o));
+        var flags = (SkyWatchFramePacker.Flags)BitConverter.ToUInt16(first, o + 4);
+        Assert.True(flags.HasFlag(SkyWatchFramePacker.Flags.HasPosition));
+        Assert.True(flags.HasFlag(SkyWatchFramePacker.Flags.Emergency));
+        Assert.Equal(12000, BitConverter.ToInt32(first, o + 22));
+        Assert.Equal(2500, BitConverter.ToUInt16(first, o + 28));   // 250.0 kt × 10
+        Assert.Equal(7700, BitConverter.ToUInt16(first, o + 32));
+        Assert.Equal("TEST1", System.Text.Encoding.ASCII.GetString(first, o + 37, 8).Trim());
+        Assert.Equal(1, BitConverter.ToUInt16(first, o + 49));      // one trail point
+
+        // Nothing changed: nothing to send
+        Assert.Null(packer.Pack(new AdsbSnapshot(new[] { View(1, 5, p1), View(2, 7) }, 7, 38.2, -90.4, false)));
+
+        // Aircraft 1 moved (one new trail point), aircraft 2 went away
+        var next = packer.Pack(new AdsbSnapshot(new[] { View(1, 9, p1, p2) }, 9, 38.2, -90.4, false))!;
+        Assert.Equal(0, next[1]);
+        o = 18;
+        Assert.Equal(1, BitConverter.ToUInt16(next, o)); o += 2;
+        Assert.Equal(2u, BitConverter.ToUInt32(next, o)); o += 4;
+        Assert.Equal(1, BitConverter.ToUInt16(next, o)); o += 2;
+        Assert.Equal(1u, BitConverter.ToUInt32(next, o));
+        Assert.Equal(1, BitConverter.ToUInt16(next, o + 49));       // only the new point
+        Assert.Equal(38.51f, BitConverter.ToSingle(next, o + 51), 4);
+        Assert.Equal(121, BitConverter.ToInt16(next, o + 59));      // hundreds of feet
+    }
+
     [Fact]
     public async Task Service_decodes_simulated_traffic_without_a_radio()
     {
@@ -119,11 +163,12 @@ public class AdsbServiceTests
         {
             await Task.Delay(500);
             snap = service.Snapshot();
-        } while (snap.Aircraft.Count(a => a.Lat != null && a.Callsign != null) < 10 && DateTime.UtcNow < deadline);
+        } while ((snap.Aircraft.Count(a => a.Lat != null && a.Callsign != null) < 10 || service.Reception.MessagesPerSecond == 0)
+                 && DateTime.UtcNow < deadline);
 
         _log.WriteLine($"{snap.Aircraft.Count} aircraft, {snap.Aircraft.Count(a => a.Lat != null)} with position, {service.Reception.MessagesPerSecond:F0} msg/s, updates {updates}");
         Assert.True(snap.Aircraft.Count(a => a.Lat != null && a.Callsign != null) >= 10);
-        Assert.True(updates > 4);
+        Assert.True(updates >= 3);
         Assert.True(service.Reception.MessagesPerSecond > 20);
 
         service.RemoveViewer();

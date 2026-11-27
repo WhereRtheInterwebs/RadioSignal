@@ -61,7 +61,8 @@ public sealed record AdsbSnapshot(
     long Version,
     double? ReferenceLat,
     double? ReferenceLon,
-    bool ReferenceIsEstimated);
+    bool ReferenceIsEstimated,
+    bool Simulated = false);
 
 /// <summary>
 /// Runs the ADS-B receiver for the whole server, Listening Post style: the page opens, it starts, and the last page
@@ -165,12 +166,21 @@ public sealed class AdsbService : IDisposable
             _ = StopAsync();
     }
 
+    /// <summary>Pages showing the receiver now.</summary>
+    public int Viewers => Volatile.Read(ref _viewers);
+
     /// <summary>Fixes the gain (null hands it back to the gain finder, which starts a fresh sweep).</summary>
     public void SetManualGain(GainSetting? gain)
     {
         _manualGain = gain;
         _pendingGain = gain ?? _gainFinder?.Restart();
         Changed?.Invoke();
+    }
+
+    /// <summary>Sets where the receiver is (null lets the tracker estimate it from the traffic).</summary>
+    public void SetReference(double? lat, double? lon)
+    {
+        lock (_traffic) _tracker.SetReference(lat, lon);
     }
 
     /// <summary>The aircraft and receiver position as they are now.</summary>
@@ -188,7 +198,7 @@ public sealed class AdsbService : IDisposable
                     a.SignalDb, a.HasAdsb, a.Version, a.Trail.ToArray()));
             }
             var r = _tracker.Reference;
-            return new AdsbSnapshot(list, _tracker.Version, r?.Lat, r?.Lon, _tracker.ReferenceIsEstimated);
+            return new AdsbSnapshot(list, _tracker.Version, r?.Lat, r?.Lon, _tracker.ReferenceIsEstimated, IsSimulated);
         }
     }
 
@@ -268,8 +278,27 @@ public sealed class AdsbService : IDisposable
         Changed?.Invoke();
     }
 
+    private Task _stopping = Task.CompletedTask;
+
+    /// <summary>
+    /// Starts receiving unless it already is. A page opening as another closes (a reload) can find the old page's
+    /// stop still under way, so that stop is waited out first, and then the receiver starts again for the new page.
+    /// </summary>
+    public async Task EnsureRunningAsync(bool simulate = false)
+    {
+        await _stopping;
+        if (!IsRunning) await StartAsync(simulate);
+    }
+
     /// <summary>Stops receiving and frees the radio. The aircraft stay on the page until the next start.</summary>
-    public async Task StopAsync()
+    public Task StopAsync()
+    {
+        var stop = StopCoreAsync();
+        _stopping = stop;
+        return stop;
+    }
+
+    private async Task StopCoreAsync()
     {
         Task? worker;
         lock (_gate)

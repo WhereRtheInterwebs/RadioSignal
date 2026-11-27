@@ -1,0 +1,505 @@
+// Sky Watch: the live ADS-B / Mode S map. The server sends binary frames of what changed (SkyWatchFramePacker.cs)
+// about four times a second. This keeps one marker and one trail per aircraft and moves them in place, ages the
+// aircraft that didn't change on the browser's own clock, and draws the aircraft list and the detail card from the
+// same state, so the whole picture costs one message per frame.
+(function () {
+    const F = { HasPosition: 1, OnGround: 2, Emergency: 4, Alert: 8, HasAdsb: 16, NonIcao: 32, Rebroadcast: 64, Gnss: 128, Heading: 256 };
+    const NM = 1852;
+    const STALE_S = 20;          // a position this old is drawn faded
+    const SECTORS = 72;          // coverage: 5° sectors
+    const PLANE = '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 2c.7 0 1.2.6 1.2 1.4v5.4l7.6 4.4v2l-7.6-2.3v4.6l2.2 1.7v1.6L12 19.9l-3.4.9v-1.6l2.2-1.7v-4.6l-7.6 2.3v-2l7.6-4.4V3.4C10.8 2.6 11.3 2 12 2z"/></svg>';
+
+    let map = null, dotNet = null, listEl = null, detailEl = null, countEl = null;
+    let trafficLayer = null, trailLayer = null, ringLayer = null, coverageLayer = null, refMarker = null, trailRenderer = null;
+    let ref = null, refEstimated = true;
+    const planes = new Map();   // key -> { a, marker, trail, points, at }
+    let selected = null, follow = false, fitted = false, centered = false;
+    let sort = { by: 'dist', desc: false };
+    let prefs = { labels: true, trails: 'all', coverage: true, rings: true };
+    let coverage = new Float64Array(SECTORS);
+    let listDirty = true, lastList = 0, raf = 0, tick = 0;
+
+    // ---- helpers ----------------------------------------------------------------------------------------------
+    function loadPrefs() {
+        try { Object.assign(prefs, JSON.parse(localStorage.getItem('skyWatch.prefs') || '{}')); } catch { }
+    }
+    function savePrefs() { try { localStorage.setItem('skyWatch.prefs', JSON.stringify(prefs)); } catch { } }
+
+    function coverageKey() { return ref ? `skyWatch.coverage.${ref.lat.toFixed(2)},${ref.lng.toFixed(2)}` : null; }
+    function loadCoverage() {
+        coverage = new Float64Array(SECTORS);
+        const key = coverageKey();
+        if (!key) return;
+        try {
+            const saved = JSON.parse(localStorage.getItem(key) || 'null');
+            if (Array.isArray(saved) && saved.length === SECTORS) coverage = Float64Array.from(saved);
+        } catch { }
+    }
+    let coverageSaved = 0;
+    function saveCoverage() {
+        const key = coverageKey();
+        if (!key || refEstimated || performance.now() - coverageSaved < 10000) return;
+        coverageSaved = performance.now();
+        try { localStorage.setItem(key, JSON.stringify(Array.from(coverage, v => Math.round(v * 10) / 10))); } catch { }
+    }
+
+    function distNm(lat1, lon1, lat2, lon2) {
+        const r = Math.PI / 180, dLat = (lat2 - lat1) * r, dLon = (lon2 - lon1) * r;
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
+        return 2 * 3440.065 * Math.asin(Math.min(1, Math.sqrt(a)));
+    }
+    function bearing(lat1, lon1, lat2, lon2) {
+        const r = Math.PI / 180, p1 = lat1 * r, p2 = lat2 * r, dl = (lon2 - lon1) * r;
+        const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+        return (Math.atan2(y, x) / r + 360) % 360;
+    }
+    function compass(deg) { return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(deg / 45) % 8]; }
+
+    // Altitude colour: orange low, through green and cyan, to violet at 40,000 ft; grey on the ground
+    function altColor(a) {
+        if (a.flags & F.OnGround) return '#94a3b8';
+        if (a.alt == null) return '#cbd5e1';
+        const t = Math.max(0, Math.min(1, a.alt / 40000));
+        return `hsl(${Math.round(25 + t * 255)}, 85%, ${Math.round(58 - t * 6)}%)`;
+    }
+
+    function hex(key) { return (key & 0xFFFFFF).toString(16).toUpperCase().padStart(6, '0'); }
+    function name(a) { return a.callsign || hex(a.key); }
+    function seen(p) { return (performance.now() - p.at) / 1000 + p.a.seenAgo; }
+    function posAge(p) { return isNaN(p.a.posAge) ? NaN : (performance.now() - p.at) / 1000 + p.a.posAge; }
+    function fmt(v, digits = 0) { return v == null || isNaN(v) ? '—' : v.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits }); }
+    function squawkText(sq) { return sq == null ? '—' : String(sq).padStart(4, '0'); }
+    function emergencyName(sq) { return sq === 7500 ? 'Hijack' : sq === 7600 ? 'Radio failure' : sq === 7700 ? 'Emergency' : null; }
+
+    // ---- frame decoding ---------------------------------------------------------------------------------------
+    function decode(bytes) {
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        let o = 0;
+        const version = dv.getUint8(o++);
+        if (version !== 1) return null;
+        const flags = dv.getUint8(o++);
+        const refLat = dv.getFloat64(o, true); o += 8;
+        const refLon = dv.getFloat64(o, true); o += 8;
+        const removed = [];
+        let n = dv.getUint16(o, true); o += 2;
+        for (let k = 0; k < n; k++) { removed.push(dv.getUint32(o, true)); o += 4; }
+        const changed = [];
+        n = dv.getUint16(o, true); o += 2;
+        const text = (len) => {
+            let s = '';
+            for (let k = 0; k < len; k++) s += String.fromCharCode(dv.getUint8(o + k));
+            o += len;
+            return s.trim();
+        };
+        for (let k = 0; k < n; k++) {
+            const a = {};
+            a.key = dv.getUint32(o, true); o += 4;
+            a.flags = dv.getUint16(o, true); o += 2;
+            a.lat = dv.getFloat32(o, true); o += 4;
+            a.lon = dv.getFloat32(o, true); o += 4;
+            a.posAge = dv.getFloat32(o, true); o += 4;
+            a.seenAgo = dv.getFloat32(o, true); o += 4;
+            const alt = dv.getInt32(o, true); o += 4; a.alt = alt === -2147483648 ? null : alt;
+            const vr = dv.getInt16(o, true); o += 2; a.vr = vr === -32768 ? null : vr;
+            const gs = dv.getUint16(o, true); o += 2; a.gs = gs === 0xFFFF ? null : gs / 10;
+            const trk = dv.getUint16(o, true); o += 2; a.trk = trk === 0xFFFF ? null : trk / 100;
+            const sq = dv.getUint16(o, true); o += 2; a.squawk = sq === 0xFFFF ? null : sq;
+            const sig = dv.getInt8(o); o += 1; a.signal = sig === -128 ? null : sig;
+            a.category = text(2) || null;
+            a.callsign = text(8) || null;
+            a.messages = dv.getUint32(o, true); o += 4;
+            const pts = dv.getUint16(o, true); o += 2;
+            a.trail = [];
+            for (let p = 0; p < pts; p++) {
+                const lat = dv.getFloat32(o, true), lon = dv.getFloat32(o + 4, true), h = dv.getInt16(o + 8, true);
+                a.trail.push([lat, lon, h === -32768 ? null : h * 100]);
+                o += 10;
+            }
+            changed.push(a);
+        }
+        return { estimated: (flags & 1) !== 0, full: (flags & 2) !== 0, simulated: (flags & 4) !== 0, refLat, refLon, removed, changed };
+    }
+
+    // ---- map objects ------------------------------------------------------------------------------------------
+    function setReference(lat, lon, estimated) {
+        if (lat == null || isNaN(lat)) return;
+        const moved = !ref || Math.abs(ref.lat - lat) > 0.01 || Math.abs(ref.lng - lon) > 0.01;
+        const nowFixed = refEstimated && !estimated;
+        ref = L.latLng(lat, lon);
+        refEstimated = estimated;
+        refMarker.setLatLng(ref);
+        refMarker.setStyle({ fillColor: estimated ? '#64748b' : '#ef4444' });
+        refMarker.unbindTooltip().bindTooltip(estimated ? 'Receiver position estimated from the traffic. Right-click the map where the antenna is: "I\'m here".' : 'Receiver (Home)', { className: 'fm-tip', direction: 'top' });
+        if (moved || nowFixed) { loadCoverage(); drawRings(); drawCoverage(); }
+        if (!fitted && !centered && !estimated) { map.setView(ref, 8); centered = true; }
+    }
+
+    function drawRings() {
+        ringLayer.clearLayers();
+        if (!ref || !prefs.rings) return;
+        for (const nm of [25, 50, 100, 150, 200]) {
+            L.circle(ref, { radius: nm * NM, color: '#38bdf8', weight: 1, opacity: 0.28, fill: false, dashArray: '3 7', interactive: false }).addTo(ringLayer);
+            const top = L.latLng(ref.lat + nm / 60, ref.lng);
+            L.marker(top, { interactive: false, icon: L.divIcon({ className: 'sw-ring-label', html: `${nm} NM`, iconSize: [48, 14], iconAnchor: [24, 7] }) }).addTo(ringLayer);
+        }
+    }
+
+    function drawCoverage() {
+        coverageLayer.clearLayers();
+        if (!ref || !prefs.coverage) return;
+        // One wedge per direction heard from, out to the farthest aircraft there; directions not heard from yet are
+        // left empty rather than drawn at zero (which would make spokes)
+        const at = (deg, d) => {
+            const b = deg * Math.PI / 180;
+            return [ref.lat + d / 60 * Math.cos(b), ref.lng + d / 60 * Math.sin(b) / Math.cos(ref.lat * Math.PI / 180)];
+        };
+        const wedges = [], arcs = [];
+        const step = 360 / SECTORS;
+        for (let s = 0; s < SECTORS; s++) {
+            const d = coverage[s];
+            if (!(d > 0)) continue;
+            const a0 = at(s * step, d), a1 = at((s + 0.5) * step, d), a2 = at((s + 1) * step, d);
+            wedges.push([[[ref.lat, ref.lng], a0, a1, a2]]);
+            arcs.push([a0, a1, a2]);
+        }
+        if (wedges.length === 0) return;
+        L.polygon(wedges, { stroke: false, fillColor: '#22d3ee', fillOpacity: 0.07, interactive: false, renderer: trailRenderer }).addTo(coverageLayer);
+        L.polyline(arcs, { color: '#22d3ee', weight: 1.2, opacity: 0.6, interactive: false, renderer: trailRenderer }).addTo(coverageLayer);
+    }
+
+    function noteCoverage(a) {
+        if (!ref || refEstimated || !(a.flags & F.HasPosition)) return false;
+        const d = distNm(ref.lat, ref.lng, a.lat, a.lon);
+        if (d > 450) return false;
+        const s = Math.floor(bearing(ref.lat, ref.lng, a.lat, a.lon) / (360 / SECTORS)) % SECTORS;
+        if (d > coverage[s]) { coverage[s] = d; return true; }
+        return false;
+    }
+
+    function makeMarker(p) {
+        const icon = L.divIcon({ className: 'sw-plane', html: `<div class="sw-plane-body">${PLANE}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] });
+        const m = L.marker([p.a.lat, p.a.lon], { icon, keyboard: false, riseOnHover: true });
+        m.on('click', () => select(p.a.key, false));
+        m.addTo(trafficLayer);
+        p.marker = m;
+        styleMarker(p);
+    }
+
+    function styleMarker(p) {
+        const el = p.marker && p.marker.getElement();
+        if (!el) return;
+        const body = el.firstChild;
+        const a = p.a;
+        body.style.transform = `rotate(${a.trk ?? 0}deg)`;
+        body.style.color = (a.flags & F.Emergency) ? '#ef4444' : altColor(a);
+        el.classList.toggle('sw-emergency', (a.flags & F.Emergency) !== 0);
+        el.classList.toggle('sw-selected', a.key === selected);
+        el.classList.toggle('sw-stale', posAge(p) > STALE_S);
+        el.classList.toggle('sw-ground', (a.flags & F.OnGround) !== 0);
+        const label = name(a) + (a.alt != null && !(a.flags & F.OnGround) ? ` · ${Math.round(a.alt / 100).toString().padStart(3, '0')}` : '');
+        if (prefs.labels) {
+            if (!p.marker.getTooltip()) p.marker.bindTooltip(label, { permanent: true, direction: 'right', offset: [10, 0], className: 'sw-label' });
+            else p.marker.setTooltipContent(label);
+        } else if (p.marker.getTooltip()) p.marker.unbindTooltip();
+    }
+
+    function trailVisible(p) { return prefs.trails === 'all' || (prefs.trails === 'selected' && p.a.key === selected); }
+
+    function updateTrail(p) {
+        if (!p.trail) {
+            p.trail = L.polyline(p.points.map(q => [q[0], q[1]]), { color: altColor(p.a), weight: 1.6, opacity: 0.65, interactive: false, renderer: trailRenderer });
+        } else {
+            p.trail.setLatLngs(p.points.map(q => [q[0], q[1]]));
+            p.trail.setStyle({ color: (p.a.flags & F.Emergency) ? '#ef4444' : altColor(p.a), weight: p.a.key === selected ? 2.6 : 1.6, opacity: p.a.key === selected ? 0.95 : 0.6 });
+        }
+        const show = trailVisible(p) && p.points.length > 1;
+        if (show && !trailLayer.hasLayer(p.trail)) p.trail.addTo(trailLayer);
+        if (!show && trailLayer.hasLayer(p.trail)) trailLayer.removeLayer(p.trail);
+    }
+
+    function remove(key) {
+        const p = planes.get(key);
+        if (!p) return;
+        if (p.marker) trafficLayer.removeLayer(p.marker);
+        if (p.trail) trailLayer.removeLayer(p.trail);
+        planes.delete(key);
+        if (selected === key) { selected = null; follow = false; renderDetail(); }
+    }
+
+    function apply(frame) {
+        setReference(frame.refLat, frame.refLon, frame.estimated);
+        if (frame.full) for (const key of [...planes.keys()]) remove(key);
+        for (const key of frame.removed) remove(key);
+        let coverageGrew = false;
+        for (const a of frame.changed) {
+            let p = planes.get(a.key);
+            if (!p) { p = { a, marker: null, trail: null, points: [], at: 0 }; planes.set(a.key, p); }
+            p.a = a;
+            p.at = performance.now();
+            for (const q of a.trail) p.points.push(q);
+            if (p.points.length > 600) p.points.splice(0, p.points.length - 600);
+            if (a.flags & F.HasPosition) {
+                if (!p.marker) makeMarker(p);
+                else { p.marker.setLatLng([a.lat, a.lon]); styleMarker(p); }
+                if (a.trail.length || p.trail) updateTrail(p);
+                // Only real traffic says what the antenna sees
+                if (!frame.simulated && noteCoverage(a)) coverageGrew = true;
+            }
+        }
+        if (coverageGrew) { drawCoverage(); saveCoverage(); }
+        if (!fitted) fit();
+        if (follow && selected != null) {
+            const p = planes.get(selected);
+            if (p && (p.a.flags & F.HasPosition)) map.panTo([p.a.lat, p.a.lon], { animate: true, duration: 0.5 });
+        }
+        listDirty = true;
+    }
+
+    function fit() {
+        const pts = [];
+        for (const p of planes.values()) if (p.a.flags & F.HasPosition) pts.push([p.a.lat, p.a.lon]);
+        if (pts.length < 3) return;
+        if (ref) pts.push([ref.lat, ref.lng]);
+        map.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 9 });
+        fitted = true;
+    }
+
+    // ---- selection, list and detail ---------------------------------------------------------------------------
+    function select(key, pan) {
+        const was = selected;
+        selected = selected === key && !pan ? null : key;
+        follow = false;
+        for (const k of [was, selected]) {
+            const p = k == null ? null : planes.get(k);
+            if (p) { styleMarker(p); if (p.trail || p.points.length > 1) updateTrail(p); }
+        }
+        const p = selected == null ? null : planes.get(selected);
+        if (pan && p && (p.a.flags & F.HasPosition)) map.panTo([p.a.lat, p.a.lon]);
+        listDirty = true;
+        renderDetail();
+    }
+
+    function rowsSorted() {
+        const rows = [...planes.values()].map(p => {
+            const a = p.a;
+            const hasPos = (a.flags & F.HasPosition) !== 0;
+            return {
+                p, a,
+                dist: hasPos && ref ? distNm(ref.lat, ref.lng, a.lat, a.lon) : null,
+                seen: seen(p),
+            };
+        });
+        const key = sort.by, dir = sort.desc ? -1 : 1;
+        const val = r => key === 'flight' ? name(r.a) : key === 'alt' ? r.a.alt : key === 'gs' ? r.a.gs : key === 'dist' ? r.dist
+            : key === 'squawk' ? r.a.squawk : key === 'signal' ? r.a.signal : key === 'seen' ? r.seen : r.a.messages;
+        rows.sort((x, y) => {
+            // Emergencies first, always
+            const ex = (x.a.flags & F.Emergency) ? 0 : 1, ey = (y.a.flags & F.Emergency) ? 0 : 1;
+            if (ex !== ey) return ex - ey;
+            const vx = val(x), vy = val(y);
+            if (vx == null && vy == null) return 0;
+            if (vx == null) return 1;
+            if (vy == null) return -1;
+            return (typeof vx === 'string' ? vx.localeCompare(vy) : vx - vy) * dir;
+        });
+        return rows;
+    }
+
+    const COLS = [['flight', 'Flight'], ['alt', 'Alt ft'], ['gs', 'Kt'], ['dist', 'NM'], ['squawk', 'Sqk'], ['signal', 'dB'], ['seen', 'Seen']];
+
+    function renderList() {
+        if (!listEl) return;
+        const rows = rowsSorted();
+        const withPos = rows.filter(r => r.a.flags & F.HasPosition).length;
+        if (countEl) countEl.textContent = `${rows.length} aircraft · ${withPos} on the map`;
+        let html = '<table class="sw-table"><thead><tr>';
+        for (const [k, label] of COLS)
+            html += `<th data-sort="${k}" class="${sort.by === k ? (sort.desc ? 'desc' : 'asc') : ''}">${label}</th>`;
+        html += '</tr></thead><tbody>';
+        for (const r of rows) {
+            const a = r.a;
+            const cls = [a.key === selected ? 'sel' : '', (a.flags & F.Emergency) ? 'emerg' : '', (a.flags & F.HasPosition) ? '' : 'nopos', r.seen > 30 ? 'old' : ''].join(' ');
+            const alt = (a.flags & F.OnGround) ? 'GND' : fmt(a.alt);
+            const vr = a.vr == null || Math.abs(a.vr) < 256 ? '' : a.vr > 0 ? '<span class="sw-up">▲</span>' : '<span class="sw-down">▼</span>';
+            const tag = (a.flags & F.HasAdsb) ? '' : '<span class="sw-tag" title="Mode S only: no ADS-B position, known from replies to radar">S</span>';
+            html += `<tr data-key="${a.key}" class="${cls}">`
+                + `<td class="sw-flight"><span class="sw-swatch" style="background:${(a.flags & F.Emergency) ? '#ef4444' : altColor(a)}"></span>${escapeHtml(name(a))}${tag}</td>`
+                + `<td>${alt}${vr}</td><td>${fmt(a.gs)}</td><td>${r.dist == null ? '<span class="sw-dim">—</span>' : fmt(r.dist)}</td>`
+                + `<td class="${(a.flags & F.Emergency) ? 'sw-emerg-text' : ''}">${squawkText(a.squawk)}</td><td>${a.signal ?? '—'}</td><td>${Math.round(r.seen)}s</td></tr>`;
+        }
+        html += '</tbody></table>';
+        if (rows.length === 0) html += '<div class="sw-empty">Listening… aircraft appear here as they are heard.</div>';
+        listEl.innerHTML = html;
+    }
+
+    function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+    function renderDetail() {
+        if (!detailEl) return;
+        const p = selected == null ? null : planes.get(selected);
+        if (!p) { detailEl.hidden = true; detailEl.innerHTML = ''; return; }
+        const a = p.a;
+        const hasPos = (a.flags & F.HasPosition) !== 0;
+        const d = hasPos && ref ? distNm(ref.lat, ref.lng, a.lat, a.lon) : null;
+        const b = hasPos && ref ? bearing(ref.lat, ref.lng, a.lat, a.lon) : null;
+        const em = emergencyName(a.squawk) || ((a.flags & F.Emergency) ? 'Emergency' : null);
+        const kind = (a.flags & F.Rebroadcast) ? 'Rebroadcast by a ground station (TIS-B / ADS-R)' : (a.flags & F.NonIcao) ? 'ADS-B, anonymous address' : (a.flags & F.HasAdsb) ? 'ADS-B' : 'Mode S only (no position broadcast)';
+        const row = (k, v) => `<div class="sw-d-row"><span>${k}</span><span>${v}</span></div>`;
+        detailEl.hidden = false;
+        detailEl.innerHTML =
+            `<div class="sw-d-head" style="--sw-color:${em ? '#ef4444' : altColor(a)}">`
+            + `<div><div class="sw-d-title">${escapeHtml(name(a))}</div><div class="sw-d-sub">${hex(a.key)}${a.category ? ' · ' + a.category : ''} · ${kind}</div></div>`
+            + `<button type="button" class="sw-d-close" title="Close" data-act="close">✕</button></div>`
+            + (em ? `<div class="sw-d-emerg">${em}${a.squawk != null ? ' · squawk ' + squawkText(a.squawk) : ''}</div>` : '')
+            + '<div class="sw-d-grid">'
+            + row('Altitude', (a.flags & F.OnGround) ? 'On the ground' : a.alt == null ? '—' : `${fmt(a.alt)} ft${(a.flags & F.Gnss) ? ' (GNSS)' : ''}`)
+            + row('Vertical', a.vr == null ? '—' : `${a.vr > 0 ? '+' : ''}${fmt(a.vr)} ft/min`)
+            + row('Speed', a.gs == null ? '—' : `${fmt(a.gs)} kt`)
+            + row((a.flags & F.Heading) ? 'Heading' : 'Track', a.trk == null ? '—' : `${fmt(a.trk)}°`)
+            + row('Squawk', squawkText(a.squawk))
+            + row('Position', hasPos ? `${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}` : '—')
+            + row('From you', d == null ? '—' : `${fmt(d, 1)} NM ${compass(b)} (${fmt(b)}°)`)
+            + row('Signal', a.signal == null ? '—' : `${a.signal} dBFS`)
+            + row('Messages', fmt(a.messages))
+            + row('Last heard', `${Math.round(seen(p))} s ago${hasPos && posAge(p) > STALE_S ? ' · position ' + Math.round(posAge(p)) + ' s old' : ''}`)
+            + '</div>'
+            + (hasPos ? `<div class="sw-d-actions"><button type="button" class="btn btn-sm ${follow ? 'btn-info' : 'btn-outline-info'}" data-act="follow">${follow ? 'Following' : 'Follow'}</button></div>` : '');
+    }
+
+    // Lists and ages are redrawn on the animation clock, at most twice a second
+    function loop(now) {
+        raf = requestAnimationFrame(loop);
+        if (now - lastList < 500) return;
+        lastList = now;
+        if (listDirty || ++tick % 2 === 0) { renderList(); listDirty = false; }
+        if (selected != null) renderDetail();
+        // Faded positions age on the browser's clock
+        for (const p of planes.values()) {
+            const el = p.marker && p.marker.getElement();
+            if (el) el.classList.toggle('sw-stale', posAge(p) > STALE_S);
+        }
+    }
+
+    function onListClick(e) {
+        const th = e.target.closest('th[data-sort]');
+        if (th) {
+            const by = th.dataset.sort;
+            sort = sort.by === by ? { by, desc: !sort.desc } : { by, desc: by === 'signal' || by === 'alt' || by === 'gs' };
+            renderList();
+            return;
+        }
+        const tr = e.target.closest('tr[data-key]');
+        if (tr) select(Number(tr.dataset.key), true);
+    }
+
+    function onDetailClick(e) {
+        const act = e.target.closest('[data-act]')?.dataset.act;
+        if (act === 'close') select(selected, false);
+        if (act === 'follow') {
+            follow = !follow;
+            const p = planes.get(selected);
+            if (follow && p) map.panTo([p.a.lat, p.a.lon]);
+            renderDetail();
+        }
+    }
+
+    function onKey(e) {
+        if (e.key === 'Escape' && selected != null) select(selected, false);
+    }
+
+    function restyleAll() {
+        for (const p of planes.values()) {
+            styleMarker(p);
+            if (p.trail || p.points.length > 1) updateTrail(p);
+        }
+    }
+
+    window.skyWatch = {
+        init(mapEl, list, detail, count, ref0, est0, dotNetRef) {
+            if (map) this.dispose();
+            loadPrefs();
+            dotNet = dotNetRef; listEl = list; detailEl = detail; countEl = count;
+            map = L.map(mapEl, { zoomControl: true, worldCopyJump: true, preferCanvas: false });
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 18,
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
+            }).addTo(map);
+            trailRenderer = L.canvas({ padding: 0.3 });
+            coverageLayer = L.layerGroup().addTo(map);
+            ringLayer = L.layerGroup().addTo(map);
+            trailLayer = L.layerGroup().addTo(map);
+            trafficLayer = L.layerGroup().addTo(map);
+            map.createPane('swHome').style.zIndex = 640;
+            refMarker = L.circleMarker([0, 0], { pane: 'swHome', radius: 6, color: '#f8fafc', weight: 2, fillColor: '#64748b', fillOpacity: 1 });
+            refMarker.addTo(map);
+            map.setView([39.5, -98.35], 4);
+            if (ref0 && ref0.length === 2) setReference(ref0[0], ref0[1], est0);
+            map.on('contextmenu', e => {
+                const at = e.latlng.wrap();
+                const box = document.createElement('div');
+                box.innerHTML = `<div>${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}</div>`;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-sm btn-info mt-1';
+                btn.textContent = "I'm here";
+                btn.title = 'Make this the receiver position (Home): distances, range rings and coverage are measured from it';
+                btn.onclick = () => { map.closePopup(); if (dotNet) dotNet.invokeMethodAsync('SetHomeFromMap', at.lat, at.lng); };
+                box.appendChild(btn);
+                L.popup({ className: 'fm-popup' }).setLatLng(e.latlng).setContent(box).openOn(map);
+            });
+            list.addEventListener('click', onListClick);
+            detail.addEventListener('click', onDetailClick);
+            document.addEventListener('keydown', onKey);
+            raf = requestAnimationFrame(loop);
+            return prefs;
+        },
+
+        /** One packed frame from SkyWatchFramePacker. */
+        frame(bytes) {
+            if (!map) return;
+            const f = decode(bytes);
+            if (f) apply(f);
+        },
+
+        /** Map options from the page's toggles: labels (bool), trails ('all' | 'selected' | 'none'), coverage, rings. */
+        setPrefs(p) {
+            Object.assign(prefs, p);
+            savePrefs();
+            restyleAll();
+            drawRings();
+            drawCoverage();
+            return prefs;
+        },
+
+        /** Forgets the coverage drawn for this receiver position. */
+        clearCoverage() {
+            coverage = new Float64Array(SECTORS);
+            const key = coverageKey();
+            if (key) try { localStorage.removeItem(key); } catch { }
+            drawCoverage();
+        },
+
+        /** Zooms to show every aircraft with a position. */
+        fitAll() { fitted = false; fit(); },
+
+        resize() { setTimeout(() => { if (map) map.invalidateSize(); }, 50); },
+
+        /** For tests and debugging: what is on the map. */
+        state() {
+            return {
+                aircraft: planes.size, markers: [...planes.values()].filter(p => p.marker).length, selected, ref: ref && [ref.lat, ref.lng], refEstimated, zoom: map && map.getZoom(),
+                trails: [...planes.values()].slice(0, 3).map(p => ({ name: name(p.a), now: [p.a.lat, p.a.lon], first: p.points.slice(0, 3) })),
+            };
+        },
+
+        dispose() {
+            cancelAnimationFrame(raf);
+            document.removeEventListener('keydown', onKey);
+            if (listEl) listEl.removeEventListener('click', onListClick);
+            if (detailEl) detailEl.removeEventListener('click', onDetailClick);
+            if (map) map.remove();
+            map = null; dotNet = null; listEl = detailEl = countEl = null; planes.clear();
+            selected = null; follow = false; fitted = false; centered = false; ref = null; refEstimated = true;
+        },
+    };
+})();

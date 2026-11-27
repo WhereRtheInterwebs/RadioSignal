@@ -1,0 +1,307 @@
+@page "/sky-watch"
+@using System.Threading.Channels
+@using RadioSignal.Adsb
+@inject AdsbService Adsb
+@inject RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService Info
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageFavicon Href="favicons/airplane.svg" />
+<PageTitle>Sky Watch — RadioSignal</PageTitle>
+
+<div class="sw-workbench">
+    <header class="sw-topbar">
+        <div class="sw-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2" style="height: 26px; font-size: 0.76rem;" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i>
+                <span class="sw-tools-label">Tools</span>
+            </a>
+            <span class="sw-brand-icon"><i class="bi bi-airplane"></i></span>
+            <h4>Sky Watch</h4>
+            <span class="sw-freq" title="ADS-B and Mode S replies from aircraft transponders">1090 MHz</span>
+        </div>
+
+        <div class="sw-status">
+            @if (Adsb.IsRunning)
+            {
+                <span class="sw-dot @(Adsb.IsPaused ? "paused" : "on")"></span>
+                <span class="sw-source" title="@(Adsb.IsSimulated ? "Made-up traffic rendered as radio samples, decoded by the same receiver" : $"Receiving at {Adsb.SampleRateMHz:0.#} MSPS")">@Adsb.SourceLabel</span>
+                <span class="sw-sep">·</span>
+                <span title="Messages that passed their parity check, per second">@Rx.MessagesPerSecond.ToString("F0") msg/s</span>
+                <span class="sw-sep">·</span>
+                <span>@Rx.Aircraft aircraft</span>
+                @if (Adsb.GainStatus.Length > 0)
+                {
+                    <span class="sw-sep">·</span>
+                    <span class="sw-note" title="The gain finder tries each setting and keeps the one that decodes the most messages, stepping down if strong signals clip">@Adsb.GainStatus</span>
+                }
+                @if (Rx.DroppedTransfers > 0)
+                {
+                    <span class="sw-sep">·</span>
+                    <span class="sw-warn" title="USB transfers lost because processing fell behind">@Rx.DroppedTransfers dropped</span>
+                }
+            }
+            else
+            {
+                <span class="sw-dot"></span>
+                <span>@(_starting ? "Starting…" : "Stopped")</span>
+            }
+            @if (!string.IsNullOrEmpty(Adsb.Status))
+            {
+                <span class="sw-sep">·</span>
+                <span class="sw-note">@Adsb.Status</span>
+            }
+        </div>
+
+        <div class="sw-controls">
+            @if (Adsb.IsRunning && !Adsb.IsSimulated && Adsb.GainLadder.Count > 0)
+            {
+                <label class="sw-control" title="Auto lets the gain finder choose; a fixed setting stays until changed">
+                    <i class="bi bi-reception-4"></i>
+                    <select value="@GainValue" @onchange="OnGainChanged" aria-label="Gain">
+                        <option value="auto">Auto gain</option>
+                        @for (int i = 0; i < Adsb.GainLadder.Count; i++)
+                        {
+                            <option value="@i">@Adsb.GainLadder[i]</option>
+                        }
+                    </select>
+                </label>
+            }
+            <div class="sw-toggles" role="group" aria-label="Map layers">
+                <button type="button" class="sw-toggle @(_prefs.Labels ? "on" : "")" aria-pressed="@_prefs.Labels" title="Callsign and flight level beside each aircraft" @onclick="() => SetPref(labels: !_prefs.Labels)">Labels</button>
+                <button type="button" class="sw-toggle @(_prefs.Trails != "none" ? "on" : "")" title="@($"Trails: {_prefs.Trails}. Click for all → selected only → none")" @onclick="CycleTrails">Trails@(_prefs.Trails == "selected" ? " (sel)" : "")</button>
+                <button type="button" class="sw-toggle @(_prefs.Rings ? "on" : "")" aria-pressed="@_prefs.Rings" title="Range rings around the receiver" @onclick="() => SetPref(rings: !_prefs.Rings)">Rings</button>
+                <button type="button" class="sw-toggle @(_prefs.Coverage ? "on" : "")" aria-pressed="@_prefs.Coverage" title="Coverage: the farthest aircraft heard in each direction, kept in this browser for this receiver position. It shows what your antenna actually sees." @onclick="() => SetPref(coverage: !_prefs.Coverage)">Coverage</button>
+                <button type="button" class="sw-toggle" title="Zoom to all aircraft" @onclick="FitAll"><i class="bi bi-arrows-fullscreen"></i></button>
+            </div>
+            @if (Adsb.IsRunning)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary sw-btn" disabled="@_starting"
+                        title="@(Adsb.IsSimulated ? "Decode a radio instead (if one here can receive 1090 MHz)" : "Decode simulated traffic instead, and free the radio")"
+                        @onclick="() => Restart(!Adsb.IsSimulated)">
+                    @(Adsb.IsSimulated ? "Use radio" : "Simulate")
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger sw-btn" @onclick="Stop" title="Stop receiving and free the radio">Stop</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-sm btn-info sw-btn" disabled="@_starting" @onclick="() => Restart(false)">Start</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary sw-btn" disabled="@_starting" @onclick="() => Restart(true)">Simulate</button>
+            }
+        </div>
+    </header>
+
+    <div class="sw-body">
+        <div class="sw-map-wrap">
+            <div class="sw-map fd-map" @ref="_mapEl"></div>
+            <div class="sw-detail" @ref="_detailEl" hidden></div>
+            @if (Info.Settings.Home == null)
+            {
+                <div class="sw-hint" title="Distances, range rings and coverage are measured from Home (also used by the Frequency Directory)">
+                    <i class="bi bi-geo-alt"></i> Receiver position is estimated from the traffic. Right-click the map where your antenna is and choose <b>I'm here</b>.
+                </div>
+            }
+        </div>
+
+        <aside class="sw-side">
+            <div class="sw-side-head">
+                <span class="sw-count" @ref="_countEl">0 aircraft</span>
+            </div>
+            <div class="sw-list" @ref="_listEl"></div>
+            <div class="sw-reception">
+                <div class="sw-rx-title">Reception</div>
+                <div class="sw-rx-grid">
+                    <span title="Messages that passed their parity check, per second">Messages</span><span>@Rx.MessagesPerSecond.ToString("F0")/s</span>
+                    <span title="Of those, how many needed one or two bits repaired by the parity code">Repaired</span><span>@Rx.CorrectedPercent.ToString("F1")%</span>
+                    <span title="The receiver's noise between messages, relative to full scale">Noise floor</span><span>@Db(Rx.NoiseFloorDb)</span>
+                    <span title="Average message level, relative to full scale">Signal</span><span>@Db(Rx.MeanSignalDb)</span>
+                    <span title="Samples at the converter's limit. Above about 0.5% the gain is too high for the strongest aircraft.">Clipping</span><span class="@(Rx.ClippedPercent > 0.5 ? "sw-warn" : "")">@Rx.ClippedPercent.ToString("F2")%</span>
+                    <span>Sample rate</span><span>@(Adsb.IsRunning ? $"{Adsb.SampleRateMHz:0.#} MSPS" : "—")</span>
+                </div>
+                @if (Adsb.GainTrials.Count > 0)
+                {
+                    var best = Math.Max(1, Adsb.GainTrials.Max(t => t.MessagesPerSecond));
+                    <div class="sw-rx-title mt-2" title="What each gain setting decoded in the last sweep">Gain sweep</div>
+                    <div class="sw-trials">
+                        @foreach (var t in Adsb.GainTrials)
+                        {
+                            bool held = Adsb.Gain == t.Setting;
+                            <div class="sw-trial @(held ? "held" : "")" title="@($"{t.Setting}: {t.MessagesPerSecond:F0} msg/s, {t.ClippedFraction * 100:F2}% clipped")">
+                                <span class="sw-trial-bar" style="height:@(Math.Max(4, 100 * t.MessagesPerSecond / best).ToString("F0", System.Globalization.CultureInfo.InvariantCulture))%"></span>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </aside>
+    </div>
+</div>
+
+@code {
+    private ElementReference _mapEl, _listEl, _detailEl, _countEl;
+    private DotNetObjectReference<SkyWatch>? _self;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+    private readonly SkyWatchFramePacker _packer = new();
+    private bool _jsReady, _starting;
+    private MapPrefs _prefs = new();
+
+    private sealed class MapPrefs
+    {
+        public bool Labels { get; set; } = true;
+        public string Trails { get; set; } = "all";
+        public bool Coverage { get; set; } = true;
+        public bool Rings { get; set; } = true;
+    }
+
+    private AdsbReception Rx => Adsb.Reception;
+
+    private string GainValue => Adsb.AutoGain || Adsb.Gain is not { } g ? "auto" : Math.Max(0, Adsb.GainLadder.ToList().IndexOf(g)).ToString();
+
+    private static string Db(double db) => double.IsFinite(db) ? $"{db:F1} dBFS" : "—";
+
+    protected override void OnInitialized()
+    {
+        Adsb.AddViewer();
+        Adsb.Changed += OnChanged;
+        Adsb.TrafficUpdated += OnTraffic;
+        Info.Changed += OnInfoChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _self = DotNetObjectReference.Create(this);
+            var home = Info.Settings.Home;
+            double[]? at = home is { } h ? new[] { h.Latitude, h.Longitude } : null;
+            _prefs = await JS.InvokeAsync<MapPrefs>("skyWatch.init", _mapEl, _listEl, _detailEl, _countEl, at, home == null, _self) ?? new();
+            _jsReady = true;
+            StateHasChanged();
+        }
+        catch (JSException) { }
+        _ = PumpAsync();
+        _ = RefreshLoopAsync();
+
+        // Open it and it starts: on a radio that can receive 1090 MHz, or on simulated traffic when there is none.
+        // Already running (another tab, or this one reloaded): just show it.
+        _starting = true;
+        StateHasChanged();
+        try { await Adsb.EnsureRunningAsync(); }
+        finally { _starting = false; }
+        if (Info.Settings.Home is { } home2) Adsb.SetReference(home2.Latitude, home2.Longitude);
+        _wake.Writer.TryWrite(true);
+        if (!_cts.IsCancellationRequested) StateHasChanged();
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnTraffic() => _wake.Writer.TryWrite(true);
+
+    private void OnInfoChanged()
+    {
+        if (Info.Settings.Home is { } home) Adsb.SetReference(home.Latitude, home.Longitude);
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Sends what changed whenever the receiver says the traffic moved; a slow browser just gets fewer, fuller frames.</summary>
+    private async Task PumpAsync()
+    {
+        try
+        {
+            await foreach (var _ in _wake.Reader.ReadAllAsync(_cts.Token))
+            {
+                if (!_jsReady) continue;
+                var frame = _packer.Pack(Adsb.Snapshot());
+                if (frame != null)
+                    await JS.InvokeVoidAsync("skyWatch.frame", _cts.Token, frame);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or JSDisconnectedException or JSException or ObjectDisposedException)
+        {
+            // The page is going away
+        }
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_cts.Token))
+                await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task Restart(bool simulate)
+    {
+        _starting = true;
+        StateHasChanged();
+        try
+        {
+            if (Adsb.IsRunning) await Adsb.StopAsync();
+            _packer.Reset();
+            await Adsb.StartAsync(simulate);
+        }
+        finally
+        {
+            _starting = false;
+        }
+        if (!_cts.IsCancellationRequested) StateHasChanged();
+    }
+
+    private async Task Stop()
+    {
+        await Adsb.StopAsync();
+        StateHasChanged();
+    }
+
+    private void OnGainChanged(ChangeEventArgs e)
+    {
+        string v = e.Value?.ToString() ?? "auto";
+        Adsb.SetManualGain(int.TryParse(v, out int i) && i >= 0 && i < Adsb.GainLadder.Count ? Adsb.GainLadder[i] : null);
+    }
+
+    private async Task SetPref(bool? labels = null, bool? coverage = null, bool? rings = null, string? trails = null)
+    {
+        if (labels is { } l) _prefs.Labels = l;
+        if (coverage is { } c) _prefs.Coverage = c;
+        if (rings is { } r) _prefs.Rings = r;
+        if (trails != null) _prefs.Trails = trails;
+        if (_jsReady)
+        {
+            try { await JS.InvokeVoidAsync("skyWatch.setPrefs", new { labels = _prefs.Labels, coverage = _prefs.Coverage, rings = _prefs.Rings, trails = _prefs.Trails }); }
+            catch (JSException) { }
+        }
+    }
+
+    private Task CycleTrails() => SetPref(trails: _prefs.Trails switch { "all" => "selected", "selected" => "none", _ => "all" });
+
+    private async Task FitAll()
+    {
+        if (_jsReady) await JS.InvokeVoidAsync("skyWatch.fitAll");
+    }
+
+    /// <summary>Right-click "I'm here" on the map: the receiver's position, saved as Home for every page.</summary>
+    [JSInvokable]
+    public void SetHomeFromMap(double lat, double lon)
+    {
+        Info.UpdateSettings(Info.Settings with { Latitude = Math.Round(lat, 5), Longitude = Math.Round(lon, 5) });
+        Adsb.SetReference(lat, lon);
+        StateHasChanged();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        Adsb.Changed -= OnChanged;
+        Adsb.TrafficUpdated -= OnTraffic;
+        Info.Changed -= OnInfoChanged;
+        Adsb.RemoveViewer();
+        try { await JS.InvokeVoidAsync("skyWatch.dispose"); }
+        catch { }
+        _self?.Dispose();
+    }
+}
