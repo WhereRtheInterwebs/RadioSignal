@@ -63,7 +63,7 @@
         @if (!_isLibraryCollapsed)
         {
             <div class="pa-lib-column">
-                <PaSignalLibrary OnSignalLoaded="StateHasChanged" OnToggleCollapse="ToggleLibraryCollapse" />
+                <PaSignalLibrary OnSignalLoaded="StateHasChanged" OnToggleCollapse="ToggleLibraryCollapse" FocusLivePacketId="LivePacketId" />
             </div>
 
             <!-- Left Vertical Splitter -->
@@ -208,6 +208,11 @@
     [SupplyParameterFromQuery(Name = "t")]
     public double? StartMs { get; set; }
 
+    /// <summary>An Oscilloscope in-memory capture to open from the Signal Library's Live section (no file needed).</summary>
+    [SupplyParameterFromQuery(Name = "live")]
+    public Guid? LivePacketId { get; set; }
+
+    private Guid? _lastLoadedLivePacketId;
     private Guid? _lastLoadedPacketId;
     private string? _lastLoadedFilePath;
     private double? _lastLoadedStartMs;
@@ -239,7 +244,9 @@
     private DotNetObjectReference<PacketAnalyzer>? _dotNetHelper;
 
     private bool HasPendingSignalParameter() =>
-        !string.IsNullOrWhiteSpace(FilePath) || (PacketId.HasValue && PacketId.Value != Guid.Empty);
+        !string.IsNullOrWhiteSpace(FilePath) || (PacketId.HasValue && PacketId.Value != Guid.Empty) || HasLiveParameter;
+
+    private bool HasLiveParameter => LivePacketId.HasValue && LivePacketId.Value != Guid.Empty;
 
     protected override async Task OnInitializedAsync()
     {
@@ -257,8 +264,18 @@
             _lastLoadedPacketId = PacketId.Value;
         }
 
-        await PaService.EnsureInitializedAsync(PacketId, safePath, StartMs);
+        if (HasLiveParameter)
+        {
+            _lastLoadedLivePacketId = LivePacketId;
+        }
+
+        await PaService.EnsureInitializedAsync(PacketId, safePath, StartMs, LivePacketId);
         _isInitializing = false;
+
+        if (HasLiveParameter && string.IsNullOrWhiteSpace(safePath) && PaService.ActiveSlicerASignalId == null)
+        {
+            ToastService.Show("That Oscilloscope capture is no longer in the live history.");
+        }
     }
 
     protected override async Task OnParametersSetAsync()
@@ -286,6 +303,14 @@
             _isDissectorBottomCollapsed = false;
             string msg = await PaService.LoadCaptureFileAsync(safePath, intoBottomSlicer: false, StartMs);
             ToastService.Show(msg);
+        }
+        else if (HasLiveParameter && LivePacketId != _lastLoadedLivePacketId)
+        {
+            _lastLoadedLivePacketId = LivePacketId;
+            _isDissectorCollapsed = false;
+            _isDissectorBottomCollapsed = false;
+            string? msg = await PaService.LoadLiveSignalAsync(LivePacketId!.Value);
+            ToastService.Show(msg ?? "That Oscilloscope capture is no longer in the live history.");
         }
         else if (PacketId.HasValue && PacketId.Value != Guid.Empty && PacketId.Value != _lastLoadedPacketId)
         {

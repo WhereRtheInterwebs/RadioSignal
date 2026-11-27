@@ -553,13 +553,14 @@ public class PacketAnalyzerService
         return null;
     }
 
-    public async Task EnsureInitializedAsync(Guid? requestedPacketId = null, string? requestedFilePath = null, double? requestedStartMs = null)
+    public async Task EnsureInitializedAsync(Guid? requestedPacketId = null, string? requestedFilePath = null, double? requestedStartMs = null, Guid? requestedLivePacketId = null)
     {
         string? safeFilePath = ResolveSafeCapturePath(requestedFilePath);
+        bool hasLive = requestedLivePacketId.HasValue && requestedLivePacketId.Value != Guid.Empty;
 
         // Pre-emptively open Slicer A if a target file or packet parameter was supplied,
         // preventing the empty state demo from flashing during initial asynchronous load.
-        if (!string.IsNullOrWhiteSpace(safeFilePath) || (requestedPacketId.HasValue && requestedPacketId.Value != Guid.Empty))
+        if (!string.IsNullOrWhiteSpace(safeFilePath) || hasLive || (requestedPacketId.HasValue && requestedPacketId.Value != Guid.Empty))
         {
             ShowSlicerA = true;
             IsSlicerACollapsed = false;
@@ -578,7 +579,33 @@ public class PacketAnalyzerService
             return;
         }
 
+        if (hasLive)
+        {
+            if (await LoadLiveSignalAsync(requestedLivePacketId!.Value) == null)
+            {
+                // The packet left the history: undo the pre-opened (empty) Slicer A
+                ShowSlicerA = false;
+                OnStateChanged?.Invoke();
+            }
+            return;
+        }
+
         EnsureInitialized(requestedPacketId);
+    }
+
+    /// <summary>
+    /// Loads an Oscilloscope in-memory capture (a Live library entry) into Slicer A with its dissection alongside,
+    /// preferring the raw .cs8 window over the synthesized .sub timings. Returns null when the packet is no longer
+    /// in the capture history.
+    /// </summary>
+    public async Task<string?> LoadLiveSignalAsync(Guid packetId)
+    {
+        var entries = LiveSignals.Where(s => s.LivePacketId == packetId).ToList();
+        var sig = entries.FirstOrDefault(s => s.LiveHasCs8) ?? entries.FirstOrDefault();
+        if (sig == null) return null;
+
+        ShowDissector = true;
+        return await InspectSignalInSlicerAAsync(sig);
     }
 
     public void NotifyFileRenamed(string oldPath, string newPath)

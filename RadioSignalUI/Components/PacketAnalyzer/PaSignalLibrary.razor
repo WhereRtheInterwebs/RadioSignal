@@ -263,6 +263,22 @@
     [Parameter] public EventCallback OnSignalLoaded { get; set; }
     [Parameter] public EventCallback OnToggleCollapse { get; set; }
 
+    /// <summary>When set to a new packet (an Oscilloscope "Analyze" link), the library switches to its Live section.</summary>
+    [Parameter] public Guid? FocusLivePacketId { get; set; }
+
+    private Guid? _focusedLivePacketId;
+
+    protected override void OnParametersSet()
+    {
+        if (FocusLivePacketId.HasValue && FocusLivePacketId.Value != Guid.Empty && FocusLivePacketId != _focusedLivePacketId)
+        {
+            _focusedLivePacketId = FocusLivePacketId;
+            _selectedTab = "live";
+            _liveSubFilter = "all";
+            _searchQuery = string.Empty;
+        }
+    }
+
     private string _searchQuery = string.Empty;
     private string _selectedTab = "all";
     private string _fileSubFilter = "all";
