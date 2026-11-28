@@ -182,7 +182,8 @@
                 box.append(text, btn);
                 L.popup().setLatLng(e.latlng).setContent(box).openOn(map);
             });
-            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            // OpenStreetMap tiles through the app's offline cache (MapTileCache.cs)
+            L.tileLayer('/map-tiles/osm/{z}/{x}/{y}.png', {
                 maxZoom: 19,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
             }).addTo(map);

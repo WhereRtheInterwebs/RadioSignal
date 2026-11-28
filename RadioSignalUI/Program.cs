@@ -31,6 +31,9 @@ builder.Services.AddSingleton(_ => new RadioSignalUI.Services.FrequencyInfo.Freq
 // Who an aircraft is (FAA registry, BaseStation.sqb), for Sky Watch, kept under LocalAppData/RadioSignal/aircraft
 builder.Services.AddSingleton(_ => new RadioSignalUI.Services.Aircraft.AircraftInfoService(
     builder.Configuration["AircraftInfo:DataDirectory"]));
+// Map tiles for every map in the app, kept under LocalAppData/RadioSignal/map-tiles so the maps work offline
+builder.Services.AddSingleton(_ => new RadioSignalUI.Services.MapTiles.MapTileCache(
+    builder.Configuration["MapTiles:DataDirectory"], builder.Configuration["MapTiles:Contact"]));
 // Phones paired as probes (Probes page); the file is shared by every build of the desktop on this machine
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
     builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
@@ -103,6 +106,21 @@ app.MapGet("/api/frequency-map", async (RadioSignalUI.Services.FrequencyInfo.Fre
     await RadioSignalUI.Services.FrequencyInfo.FrequencyMap.BuildAsync(info, cancel) is { } map
         ? Results.Json(map)
         : Results.NotFound("Set a location first."));
+
+// The maps' tiles: from the offline cache, or fetched from OpenStreetMap and kept
+app.MapGet(RadioSignalUI.Services.MapTiles.MapTileCache.RoutePrefix + "/{z:int}/{x:int}/{y:int}.png",
+    async (int z, int x, int y, HttpContext http, RadioSignalUI.Services.MapTiles.MapTileCache tiles) =>
+    {
+        var bytes = await tiles.GetAsync(z, x, y, http.RequestAborted);
+        if (bytes == null)
+        {
+            // Not here and not reachable: the map shows a blank square and asks again next time
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.NotFound();
+        }
+        http.Response.Headers.CacheControl = "public, max-age=3600";
+        return Results.Bytes(bytes, "image/png");
+    });
 
 app.MapGet("/api/captures/download", (string? file) =>
 {

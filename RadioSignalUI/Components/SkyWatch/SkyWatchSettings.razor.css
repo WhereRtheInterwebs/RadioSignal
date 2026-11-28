@@ -214,3 +214,10 @@
     gap: 0.5rem;
     margin-top: 0.45rem;
 }
+
+.sws-radius {
+    width: auto;
+    font-size: 0.74rem;
+    padding-top: 0.1rem;
+    padding-bottom: 0.1rem;
+}

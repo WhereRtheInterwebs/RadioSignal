@@ -1,5 +1,8 @@
 @using RadioSignalUI.Services.Aircraft
+@using RadioSignalUI.Services.MapTiles
 @inject AircraftInfoService Aircraft
+@inject MapTileCache Tiles
+@inject RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService Info
 @implements IDisposable
 
 @* Sky Watch's settings: covers the aircraft list while open, so the map stays in view *@
@@ -17,6 +20,66 @@
                 <span>Allow internet access for aircraft data: registry downloads, online lookups and photos (off: only
                     what is already on this computer is used)</span>
             </label>
+        </section>
+
+        <section class="sws-section">
+            <h6>Offline map</h6>
+            <p class="sws-help">
+                Every map tile you look at is kept on this computer, so a place seen once still has a map with no
+                internet. To be ready before going offline, save the area around Home: the whole radius down to
+                zoom 10, and street detail (zoom 12) within @MapTileCache.DetailRadiusNm.ToString("F0") NM. The tiles come
+                from OpenStreetMap, whose rules limit downloads made ahead of time like this.
+            </p>
+            @{
+                var dl = Tiles.Download;
+                var home = Info.Settings.Home;
+                var (files, bytes) = Tiles.Usage();
+            }
+            @if (Tiles.Blocked != null)
+            {
+                <p class="sws-error" title="@Tiles.Blocked">OpenStreetMap is refusing this app's tile requests. Set MapTiles:Contact (a URL or email) in appsettings.json and restart.</p>
+            }
+            <div class="sws-status">
+                @if (dl.Running)
+                {
+                    <span class="sws-busy"><span class="spinner-border spinner-border-sm"></span> @dl.Message</span>
+                }
+                else if (dl.Message.Length > 0)
+                {
+                    <span class="@(dl.Failed > 0 || dl.Total > MapTileCache.MaxDownloadTiles ? "sws-error" : "sws-ok")">@dl.Message</span>
+                }
+                else
+                {
+                    <span class="sws-sub">@files.ToString("N0") tile@(files == 1 ? "" : "s") saved · @((bytes / 1e6).ToString("F0")) MB@(Tiles.Offline ? " · offline now" : "")</span>
+                }
+            </div>
+            <div class="sws-actions">
+                <select class="form-select form-select-sm sws-radius" @bind="_radiusNm" disabled="@dl.Running" aria-label="Radius to save"
+                        title="How far around Home to save">
+                    @foreach (var r in new[] { 50, 100, 150, 250 })
+                    {
+                        <option value="@r">@r NM</option>
+                    }
+                </select>
+                @if (dl.Running)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Tiles.CancelDownload">Stop</button>
+                }
+                else
+                {
+                    var at = home.GetValueOrDefault();
+                    int count = home != null ? MapTileCache.AreaTiles(at.Latitude, at.Longitude, _radiusNm).Count : 0;
+                    <button type="button" class="btn btn-sm btn-outline-info" disabled="@(home == null)"
+                            title="@(home == null ? "Set Home first: right-click the map where your antenna is and choose I'm here" : $"Save the tiles within {_radiusNm} NM of Home that aren't here yet ({count:N0} tiles in all)")"
+                            @onclick="() => Tiles.StartDownload(at.Latitude, at.Longitude, _radiusNm)">
+                        <i class="bi bi-download"></i> Save around Home@(home != null ? $" · {count:N0} tiles" : "")
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(files == 0)" title="Delete every saved map tile from this computer"
+                            @onclick="Tiles.Clear">
+                        <i class="bi bi-trash"></i>
+                    </button>
+                }
+            </div>
         </section>
 
         <section class="sws-section">
@@ -224,7 +287,12 @@
         _bsOriginText = Registry.BaseStationOrigin ?? "";
         _cached = Aircraft.Online.CachedCount;
         Aircraft.Changed += OnChanged;
+        Tiles.Changed += OnTilesChanged;
     }
+
+    private int _radiusNm = 100;
+
+    private void OnTilesChanged() => _ = InvokeAsync(StateHasChanged);
 
     private void SetProvider(string id, ChangeEventArgs e)
     {
@@ -253,7 +321,11 @@
             try { await _panel.FocusAsync(); } catch (JSException) { }
     }
 
-    public void Dispose() => Aircraft.Changed -= OnChanged;
+    public void Dispose()
+    {
+        Aircraft.Changed -= OnChanged;
+        Tiles.Changed -= OnTilesChanged;
+    }
 
     private void OnChanged()
     {

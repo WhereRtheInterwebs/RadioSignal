@@ -28,7 +28,9 @@
     const planes = new Map();   // key -> { a, marker, trail, points, at }
     let selected = null, follow = false, fitted = false, centered = false;
     let sort = { by: 'dist', desc: false };
-    let prefs = { labels: true, trails: 'all', coverage: true, rings: true, alerts: true, units: 'nm' };
+    let prefs = { labels: true, trails: 'all', coverage: true, rings: true, alerts: true, units: 'nm', bearing: 0 };
+    // Rotation: the compass direction at the top of the screen (0 = north up). See setupRotation.
+    let rotWrap = null, sizeRotated = false, compassEl = null, ctxEl = null, rotGesture = null;
     let coverage = new Float64Array(SECTORS);
     let listDirty = true, lastList = 0, raf = 0, tick = 0;
 
@@ -151,8 +153,12 @@
         ref = L.latLng(lat, lon);
         refEstimated = estimated;
         refMarker.setLatLng(ref);
-        refMarker.setStyle({ fillColor: estimated ? '#64748b' : '#ef4444' });
-        refMarker.unbindTooltip().bindTooltip(estimated ? 'Receiver position estimated from the traffic. Right-click the map where the antenna is: "I\'m here".' : 'Receiver (Home)', { className: 'fm-tip', direction: 'top' });
+        // A plain title rather than a Leaflet tooltip, so it reads upright on a rotated map
+        const homeEl = refMarker.getElement();
+        if (homeEl) {
+            homeEl.classList.toggle('sw-home-fixed', !estimated);
+            homeEl.title = estimated ? 'Receiver position estimated from the traffic. Right-click the map where the antenna is: "I\'m here".' : 'Receiver (Home)';
+        }
         if (moved || nowFixed) { loadCoverage(); drawRings(); drawCoverage(); }
         if (!fitted && !centered && !estimated) { map.setView(ref, 8); centered = true; }
     }
@@ -163,7 +169,7 @@
         for (const nm of [25, 50, 100, 150, 200]) {
             L.circle(ref, { radius: nm * (statute() ? 1609.344 : NM), color: '#38bdf8', weight: 1, opacity: 0.28, fill: false, dashArray: '3 7', interactive: false }).addTo(ringLayer);
             const top = L.latLng(ref.lat + nm / (statute() ? 60 * MI_PER_NM : 60), ref.lng);
-            L.marker(top, { interactive: false, icon: L.divIcon({ className: 'sw-ring-label', html: `${nm} ${distUnit()}`, iconSize: [48, 14], iconAnchor: [24, 7] }) }).addTo(ringLayer);
+            L.marker(top, { interactive: false, icon: L.divIcon({ className: 'sw-ring-label', html: `<span class="sw-unrot">${nm} ${distUnit()}</span>`, iconSize: [48, 14], iconAnchor: [24, 7] }) }).addTo(ringLayer);
         }
     }
 
@@ -200,7 +206,8 @@
     }
 
     function makeMarker(p) {
-        const icon = L.divIcon({ className: 'sw-plane', html: `<div class="sw-plane-body">${PLANE}</div>`, iconSize: [32, 32], iconAnchor: [16, 16] });
+        // The label sits in the icon, turned back against the map's rotation so it always reads upright
+        const icon = L.divIcon({ className: 'sw-plane', html: `<div class="sw-plane-body">${PLANE}</div><div class="sw-unrot"><span class="sw-plane-label"></span></div>`, iconSize: [32, 32], iconAnchor: [16, 16] });
         const m = L.marker([p.a.lat, p.a.lon], { icon, keyboard: false, riseOnHover: true });
         m.on('click', () => select(p.a.key, false));
         m.addTo(trafficLayer);
@@ -220,10 +227,11 @@
         el.classList.toggle('sw-stale', posAge(p) > STALE_S);
         el.classList.toggle('sw-ground', (a.flags & F.OnGround) !== 0);
         const label = name(a) + (a.alt != null && !(a.flags & F.OnGround) ? ` · ${Math.round(a.alt / 100).toString().padStart(3, '0')}` : '');
-        if (prefs.labels) {
-            if (!p.marker.getTooltip()) p.marker.bindTooltip(label, { permanent: true, direction: 'right', offset: [14, 0], className: 'sw-label' });
-            else p.marker.setTooltipContent(label);
-        } else if (p.marker.getTooltip()) p.marker.unbindTooltip();
+        const labelEl = el.querySelector('.sw-plane-label');
+        if (labelEl) {
+            labelEl.hidden = !prefs.labels;
+            if (prefs.labels && labelEl.textContent !== label) labelEl.textContent = label;
+        }
     }
 
     function trailVisible(p) { return prefs.trails === 'all' || (prefs.trails === 'selected' && p.a.key === selected); }
@@ -286,8 +294,225 @@
         for (const p of planes.values()) if (p.a.flags & F.HasPosition) pts.push([p.a.lat, p.a.lon]);
         if (pts.length < 3) return;
         if (ref) pts.push([ref.lat, ref.lng]);
-        map.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 9 });
+        map.fitBounds(L.latLngBounds(pts), { padding: fitPadding(), maxZoom: 9 });
         fitted = true;
+    }
+
+    // ---- rotation ---------------------------------------------------------------------------------------------
+    // Leaflet can't rotate, so the panes go in a square wrapper as big as the map's diagonal, turned with CSS
+    // about the map's centre. The map is told its size is that square, so it loads tiles for every corner a
+    // rotation can show, and mouse positions and drags are turned back into the square's frame. Controls stay
+    // in the unrotated container; labels in the panes turn back against the rotation (.sw-unrot).
+
+    function rotVec(x, y, deg) {
+        const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+        return L.point(x * c - y * s, x * s + y * c);
+    }
+
+    function setupRotation(mapEl) {
+        rotWrap = document.createElement('div');
+        rotWrap.className = 'sw-rotate';
+        mapEl.insertBefore(rotWrap, map._mapPane);
+        rotWrap.appendChild(map._mapPane);
+        const baseGetSize = map.getSize;
+        map.getSize = function () {
+            // A rotation that starts or ends changes the size only when Leaflet re-measures (invalidateSize)
+            if (this._sizeChanged || !this._size) sizeRotated = prefs.bearing !== 0;
+            const s = baseGetSize.call(this);
+            if (!sizeRotated) return s;
+            const d = Math.ceil(Math.hypot(s.x, s.y));
+            return L.point(d, d);
+        };
+        map.mouseEventToContainerPoint = function (e) {
+            const r = this._container.getBoundingClientRect(), s = this.getSize();
+            const v = rotVec(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2), sizeRotated ? prefs.bearing : 0);
+            return L.point(s.x / 2 + v.x, s.y / 2 + v.y);
+        };
+        // Dragging moves the panes by the mouse's movement: on a rotated map, by that movement turned back
+        const drag = map.dragging && map.dragging._draggable;
+        if (drag) drag.on('predrag', () => {
+            if (!sizeRotated || !drag._lastEvent || !drag._startPoint) return;
+            const ev = drag._lastEvent.touches && drag._lastEvent.touches.length === 1 ? drag._lastEvent.touches[0] : drag._lastEvent;
+            drag._newPos = drag._startPos.add(rotVec(ev.clientX - drag._startPoint.x, ev.clientY - drag._startPoint.y, prefs.bearing));
+        });
+        map.on('resize', layoutRotation);
+
+        // Ctrl (or Alt) and drag on the map turns it about the centre
+        mapEl.addEventListener('mousedown', onRotateDown, true);
+
+        const Compass = L.Control.extend({
+            options: { position: 'topleft' },
+            onAdd() {
+                const bar = L.DomUtil.create('div', 'leaflet-bar sw-compass');
+                const a = L.DomUtil.create('a', '', bar);
+                a.href = '#';
+                a.role = 'button';
+                a.title = 'North up. Drag this, or Ctrl+drag the map, to rotate; arrow keys here turn it 15°';
+                a.setAttribute('aria-label', 'Map rotation: click for north up');
+                a.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 2l4 10h-8z" fill="#ef4444"/><path d="M12 22l-4-10h8z" fill="#94a3b8"/></svg>';
+                L.DomEvent.disableClickPropagation(bar);
+                L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); if (!a._dragged) setBearing(0, true); a._dragged = false; });
+                L.DomEvent.on(a, 'keydown', e => {
+                    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                        L.DomEvent.preventDefault(e);
+                        setBearing(prefs.bearing + (e.key === 'ArrowLeft' ? -15 : 15), true);
+                    }
+                });
+                // A link drags itself (its URL, ghosted) unless told not to: the drag here is the rotation
+                a.draggable = false;
+                a.addEventListener('dragstart', e => e.preventDefault());
+                a.addEventListener('pointerdown', e => {
+                    if (e.button !== 0) return;
+                    e.preventDefault();
+                    a.setPointerCapture?.(e.pointerId);
+                    const r = a.getBoundingClientRect();
+                    startRotate(e, r.left + r.width / 2, r.top + r.height / 2, () => { a._dragged = true; });
+                });
+                compassEl = a;
+                return bar;
+            },
+        });
+        new Compass().addTo(map);
+        layoutRotation();
+    }
+
+    function onRotateDown(e) {
+        if (e.button !== 0 || !(e.ctrlKey || e.altKey)) return;
+        // Ahead of Leaflet's own drag, which would pan
+        e.stopPropagation();
+        e.preventDefault();
+        const r = map.getContainer().getBoundingClientRect();
+        startRotate(e, r.left + r.width / 2, r.top + r.height / 2);
+    }
+
+    // Turning follows the pointer's angle about a centre (the map's, or the compass's)
+    function startRotate(e, cx, cy, onMoved) {
+        const angle = ev => Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180 / Math.PI;
+        rotGesture = { start: angle(e), bearing: prefs.bearing, x: e.clientX, y: e.clientY, moved: false };
+        const move = ev => {
+            if (!rotGesture) return;
+            if (!rotGesture.moved && Math.abs(ev.clientX - rotGesture.x) + Math.abs(ev.clientY - rotGesture.y) < 4) return;
+            if (!rotGesture.moved) { rotGesture.moved = true; if (onMoved) onMoved(); document.body.classList.add('sw-rotating'); }
+            setBearing(rotGesture.bearing - (angle(ev) - rotGesture.start), false);
+        };
+        const up = () => {
+            document.removeEventListener('pointermove', move);
+            document.removeEventListener('pointerup', up);
+            document.removeEventListener('pointercancel', up);
+            document.body.classList.remove('sw-rotating');
+            if (rotGesture && rotGesture.moved) {
+                // Close to north is north
+                const b = prefs.bearing;
+                setBearing(Math.min(b, 360 - b) < 4 ? 0 : b, true);
+            }
+            rotGesture = null;
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+        document.addEventListener('pointercancel', up);
+    }
+
+    function setBearing(deg, save) {
+        if (!map) return;
+        const b = Math.round((((deg % 360) + 360) % 360) * 10) / 10;
+        const b0 = b === 360 ? 0 : b;
+        const was = prefs.bearing;
+        prefs.bearing = b0;
+        // Starting or ending a rotation changes the size the map thinks it has: re-measure, keeping the centre
+        if ((was !== 0) !== (b0 !== 0)) {
+            closeCtx();
+            map.invalidateSize({ pan: true });
+        }
+        layoutRotation();
+        if (save) savePrefs();
+    }
+
+    function layoutRotation() {
+        if (!map || !rotWrap) return;
+        const c = map.getContainer(), s = map.getSize();
+        rotWrap.style.width = s.x + 'px';
+        rotWrap.style.height = s.y + 'px';
+        rotWrap.style.left = Math.round((c.clientWidth - s.x) / 2) + 'px';
+        rotWrap.style.top = Math.round((c.clientHeight - s.y) / 2) + 'px';
+        rotWrap.style.transform = sizeRotated ? `rotate(${-prefs.bearing}deg)` : '';
+        c.style.setProperty('--sw-unrotate', `${sizeRotated ? prefs.bearing : 0}deg`);
+        // Box zoom draws in the unrotated container: only north up
+        if (map.boxZoom) { if (sizeRotated) map.boxZoom.disable(); else map.boxZoom.enable(); }
+        if (compassEl) {
+            compassEl.firstChild.style.transform = `rotate(${-prefs.bearing}deg)`;
+            compassEl.classList.toggle('sw-compass-on', prefs.bearing !== 0);
+            compassEl.title = prefs.bearing === 0
+                ? 'North up. Drag this, or Ctrl+drag the map, to rotate; arrow keys here turn it 15°'
+                : `${Math.round(prefs.bearing)}° at the top. Click for north up; drag to rotate`;
+        }
+    }
+
+    // fitBounds fills the map's square; on a rotated map only a square inside the visible area is sure to be seen
+    function fitPadding() {
+        if (!sizeRotated) return [40, 40];
+        const c = map.getContainer(), s = map.getSize(), t = prefs.bearing * Math.PI / 180;
+        const side = Math.min(c.clientWidth, c.clientHeight) / (Math.abs(Math.cos(t)) + Math.abs(Math.sin(t)));
+        const pad = Math.max(40, (s.x - side) / 2 + 30);
+        return [pad, pad];
+    }
+
+    // ---- right-click menu -------------------------------------------------------------------------------------
+    // Drawn over the map rather than in Leaflet's popup pane, so it stays upright when the map is rotated.
+
+    function closeCtx() { if (ctxEl) { ctxEl.remove(); ctxEl = null; } }
+
+    function placeCtx(x, y) {
+        if (!ctxEl) return;
+        const wrap = ctxEl.parentElement, w = ctxEl.offsetWidth, h = ctxEl.offsetHeight;
+        ctxEl.style.left = Math.max(4, Math.min(x - w / 2, wrap.clientWidth - w - 4)) + 'px';
+        ctxEl.style.top = Math.max(4, y - h - 10 >= 4 ? y - h - 10 : Math.min(y + 10, wrap.clientHeight - h - 4)) + 'px';
+    }
+
+    function openCtx(e) {
+        closeCtx();
+        const at = e.latlng.wrap();
+        const wrap = map.getContainer().parentElement;
+        const wr = wrap.getBoundingClientRect();
+        const x = e.originalEvent.clientX - wr.left, y = e.originalEvent.clientY - wr.top;
+        const box = document.createElement('div');
+        box.className = 'sw-ctx sw-ctx-menu';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'sw-ctx-close';
+        close.title = 'Close';
+        close.textContent = '✕';
+        close.onclick = closeCtx;
+        box.appendChild(close);
+        const apEl = document.createElement('div');
+        box.appendChild(apEl);
+        const pos = document.createElement('div');
+        pos.className = 'sw-ctx-pos';
+        pos.textContent = `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`;
+        box.appendChild(pos);
+        if (dotNet) {
+            // About 60 px around the click, at this zoom: right-clicking on or next to an airport finds it
+            const px = map.latLngToContainerPoint(e.latlng);
+            const km = map.containerPointToLatLng(px.add([60, 0])).distanceTo(e.latlng) / 1000;
+            apEl.innerHTML = '<div class="sw-d-airport-head sw-ctx-wait">Looking for an airport…</div>';
+            dotNet.invokeMethodAsync('AirportAt', at.lat, at.lng, Math.max(km, 2))
+                .then(r => {
+                    apEl.innerHTML = r ? airportHtml(r) : '';
+                    apEl.classList.toggle('sw-ctx-ap', !!r);
+                    if (ctxEl === box) placeCtx(x, y);
+                })
+                .catch(() => { apEl.innerHTML = ''; });
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-info mt-1';
+        btn.textContent = "I'm here";
+        btn.title = 'Make this the receiver position (Home): distances, range rings and coverage are measured from it';
+        btn.onclick = () => { closeCtx(); if (dotNet) dotNet.invokeMethodAsync('SetHomeFromMap', at.lat, at.lng); };
+        box.appendChild(btn);
+        box.addEventListener('contextmenu', ev => ev.stopPropagation());
+        wrap.appendChild(box);
+        ctxEl = box;
+        placeCtx(x, y);
     }
 
     // ---- alerts -----------------------------------------------------------------------------------------------
@@ -354,7 +579,7 @@
         L.circle(ref, { radius: est * NM, ...style, opacity: 0.9, dashArray: '6 6' }).addTo(estLayer);
         L.marker(L.latLng(ref.lat - est / 60, ref.lng), {
             interactive: false,
-            icon: L.divIcon({ className: 'sw-est-label', html: `${escapeHtml(name(p.a))} ~${Math.round(dist(est))} ${distUnit()}`, iconSize: [120, 14], iconAnchor: [60, -2] }),
+            icon: L.divIcon({ className: 'sw-est-label', html: `<span class="sw-unrot">${escapeHtml(name(p.a))} ~${Math.round(dist(est))} ${distUnit()}</span>`, iconSize: [120, 14], iconAnchor: [60, -2] }),
         }).addTo(estLayer);
     }
 
@@ -696,6 +921,7 @@
     }
 
     function onKey(e) {
+        if (e.key === 'Escape' && ctxEl) { closeCtx(); return; }
         if (e.key === 'Escape' && selected != null) select(selected, false);
     }
 
@@ -711,8 +937,10 @@
             if (map) this.dispose();
             loadPrefs();
             dotNet = dotNetRef; listEl = list; detailEl = detail; countEl = count;
-            map = L.map(mapEl, { zoomControl: true, worldCopyJump: true, preferCanvas: false });
-            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            // No worldCopyJump: it adjusts drags in a way the rotation's drag correction would undo
+            map = L.map(mapEl, { zoomControl: true, worldCopyJump: false, preferCanvas: false });
+            // OpenStreetMap tiles through the app's offline cache (MapTileCache.cs)
+            L.tileLayer('/map-tiles/osm/{z}/{x}/{y}.png', {
                 maxZoom: 18,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
             }).addTo(map);
@@ -727,42 +955,14 @@
             trailLayer = L.layerGroup().addTo(map);
             trafficLayer = L.layerGroup().addTo(map);
             map.createPane('swHome').style.zIndex = 640;
-            refMarker = L.circleMarker([0, 0], { pane: 'swHome', radius: 6, color: '#f8fafc', weight: 2, fillColor: '#64748b', fillOpacity: 1 });
+            refMarker = L.marker([0, 0], { pane: 'swHome', keyboard: false, icon: L.divIcon({ className: 'sw-home', iconSize: [14, 14], iconAnchor: [7, 7] }) });
             refMarker.addTo(map);
             map.setView([39.5, -98.35], 4);
+            setupRotation(mapEl);
+            if (prefs.bearing) { const b = prefs.bearing; prefs.bearing = 0; setBearing(b, false); }
             if (ref0 && ref0.length === 2) setReference(ref0[0], ref0[1], est0);
-            map.on('contextmenu', e => {
-                const at = e.latlng.wrap();
-                const box = document.createElement('div');
-                box.className = 'sw-ctx';
-                const apEl = document.createElement('div');
-                box.appendChild(apEl);
-                const pos = document.createElement('div');
-                pos.className = 'sw-ctx-pos';
-                pos.textContent = `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`;
-                box.appendChild(pos);
-                if (dotNet) {
-                    // About 60 px around the click, at this zoom: right-clicking on or next to an airport finds it
-                    const px = map.latLngToContainerPoint(e.latlng);
-                    const km = map.containerPointToLatLng(px.add([60, 0])).distanceTo(e.latlng) / 1000;
-                    apEl.innerHTML = '<div class="sw-d-airport-head sw-ctx-wait">Looking for an airport…</div>';
-                    dotNet.invokeMethodAsync('AirportAt', at.lat, at.lng, Math.max(km, 2))
-                        .then(r => {
-                            apEl.innerHTML = r ? airportHtml(r) : '';
-                            apEl.classList.toggle('sw-ctx-ap', !!r);
-                            if (popup.isOpen()) popup.update();
-                        })
-                        .catch(() => { apEl.innerHTML = ''; });
-                }
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'btn btn-sm btn-info mt-1';
-                btn.textContent = "I'm here";
-                btn.title = 'Make this the receiver position (Home): distances, range rings and coverage are measured from it';
-                btn.onclick = () => { map.closePopup(); if (dotNet) dotNet.invokeMethodAsync('SetHomeFromMap', at.lat, at.lng); };
-                box.appendChild(btn);
-                const popup = L.popup({ className: 'fm-popup', minWidth: 220 }).setLatLng(e.latlng).setContent(box).openOn(map);
-            });
+            map.on('contextmenu', openCtx);
+            map.on('movestart zoomstart click', closeCtx);
             list.addEventListener('click', onListClick);
             detail.addEventListener('click', onDetailClick);
             document.addEventListener('keydown', onKey);
@@ -825,6 +1025,9 @@
             listDirty = true;
         },
 
+        /** Turns the map so this compass direction is at the top (0 = north up). */
+        setBearing(deg) { setBearing(Number(deg) || 0, true); return prefs.bearing; },
+
         /** Zooms to show every aircraft with a position. */
         fitAll() { fitted = false; fit(); },
 
@@ -833,7 +1036,7 @@
         /** For tests and debugging: what is on the map. */
         state() {
             return {
-                aircraft: planes.size, markers: [...planes.values()].filter(p => p.marker).length, selected, ref: ref && [ref.lat, ref.lng], refEstimated, zoom: map && map.getZoom(),
+                aircraft: planes.size, markers: [...planes.values()].filter(p => p.marker).length, selected, ref: ref && [ref.lat, ref.lng], refEstimated, zoom: map && map.getZoom(), bearing: prefs.bearing, center: map && map.getCenter(),
                 trails: [...planes.values()].slice(0, 3).map(p => ({ name: name(p.a), now: [p.a.lat, p.a.lon], first: p.points.slice(0, 3) })),
             };
         },
@@ -843,7 +1046,9 @@
             document.removeEventListener('keydown', onKey);
             if (listEl) listEl.removeEventListener('click', onListClick);
             if (detailEl) detailEl.removeEventListener('click', onDetailClick);
-            if (map) map.remove();
+            closeCtx();
+            if (map) { map.getContainer().removeEventListener('mousedown', onRotateDown, true); map.remove(); }
+            rotWrap = null; compassEl = null; sizeRotated = false; rotGesture = null;
             if (alertEl) alertEl.remove();
             document.title = baseTitle;
             alerted.clear(); airports.clear(); airportPending.clear(); regInfo.clear(); regPending.clear(); regAsked = 0; filter = '';

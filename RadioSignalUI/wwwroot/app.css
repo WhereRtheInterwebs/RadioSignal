@@ -784,17 +784,103 @@ body:has(.launcher-shell) article.content {
     to { transform: scale(1.6); opacity: 0; }
 }
 
-.leaflet-tooltip.sw-label {
+/* Map rotation (skyWatch.js setupRotation): the panes turn in .sw-rotate; .sw-unrot turns labels back upright */
+.sw-rotate {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    transform-origin: 50% 50%;
+}
+
+.sw-unrot {
+    position: absolute;
+    inset: 0;
+    transform: rotate(var(--sw-unrotate, 0deg));
+    pointer-events: none;
+}
+
+.sw-plane-label {
+    position: absolute;
+    left: 30px;
+    top: 50%;
+    transform: translateY(-50%);
+    white-space: nowrap;
     background: rgba(11, 18, 32, 0.72);
-    border: none;
-    box-shadow: none;
     color: #e2e8f0;
     font: 600 0.66rem/1.1 var(--bs-font-monospace, monospace);
     padding: 1px 4px;
+    border-radius: 3px;
 }
 
-.leaflet-tooltip.sw-label::before {
-    display: none;
+.sw-home {
+    border-radius: 50%;
+    border: 2px solid #f8fafc;
+    background: #64748b;
+    box-sizing: border-box;
+}
+
+.sw-home.sw-home-fixed {
+    background: #ef4444;
+}
+
+.sw-compass a {
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    touch-action: none;
+    -webkit-user-drag: none;
+    user-select: none;
+}
+
+.sw-compass a svg {
+    transition: transform 0.08s linear;
+}
+
+.sw-compass a.sw-compass-on {
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.6);
+}
+
+body.sw-rotating,
+body.sw-rotating * {
+    cursor: grabbing !important;
+    user-select: none;
+}
+
+.sw-ctx-menu {
+    position: absolute;
+    z-index: 1100;
+    min-width: 220px;
+    max-width: 320px;
+    background: rgba(11, 18, 32, 0.97);
+    color: #e2e8f0;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    padding: 0.55rem 0.7rem;
+    font-size: 0.76rem;
+    line-height: 1.35;
+}
+
+.sw-ctx-menu a {
+    color: #7dd3fc;
+}
+
+.sw-ctx-close {
+    position: absolute;
+    top: 0.2rem;
+    right: 0.35rem;
+    border: none;
+    background: none;
+    color: #94a3b8;
+    font-size: 0.8rem;
+    padding: 0.1rem 0.2rem;
+}
+
+.sw-ctx-close:hover {
+    color: #f8fafc;
 }
 
 .sw-ring-label {
