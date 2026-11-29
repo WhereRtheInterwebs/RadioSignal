@@ -1,0 +1,87 @@
+name: Android native libraries
+
+# Builds the patched libhackrf.so and libusb1.0.so from source, so nobody has to trust a binary built on a
+# developer machine. Push a tag named native-android-<anything> to publish the result as a GitHub Release,
+# which native/android/fetch-prebuilt.ps1 (and the RadioSignalProbe build) downloads.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['native-android-*']
+  pull_request:
+    paths:
+      - 'native/android/**'
+      - '.github/workflows/android-native.yml'
+
+permissions:
+  contents: read
+
+env:
+  HACKRF_TAG: v2026.01.3
+  # Commit the annotated tag must resolve to; the build stops if upstream's tag ever moves.
+  HACKRF_COMMIT: 1cfe7dfe98d333450217d50e3f3a1ad0702e000f
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # attaching files to the release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch HackRF source at the pinned commit
+        shell: pwsh
+        run: |
+          git clone --quiet --depth 1 --branch $env:HACKRF_TAG https://github.com/greatscottgadgets/hackrf "$env:RUNNER_TEMP/hackrf"
+          $head = git -C "$env:RUNNER_TEMP/hackrf" rev-parse HEAD
+          if ($head -ne $env:HACKRF_COMMIT) { throw "HackRF $env:HACKRF_TAG is $head, expected $env:HACKRF_COMMIT" }
+
+      - name: Install the Android NDK
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME ?? $env:ANDROID_SDK_ROOT
+          $sdkmanager = Join-Path $sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
+          'y' | & $sdkmanager --licenses | Out-Null
+          & $sdkmanager "ndk;$env:NDK_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw 'sdkmanager failed' }
+          "NDK_PATH=$(Join-Path $sdk "ndk\$env:NDK_VERSION")" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Build
+        shell: pwsh
+        run: ./native/android/build-android.ps1 -HackrfSource "$env:RUNNER_TEMP/hackrf" -NdkPath $env:NDK_PATH
+
+      - name: Write provenance
+        shell: pwsh
+        run: |
+          $out = 'native/android/out/arm64-v8a'
+          $lines = @(
+            'RadioSignal Android native libraries (arm64-v8a)'
+            "Built:      $((Get-Date).ToUniversalTime().ToString('u'))"
+            "Workflow:   $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "Repo commit: $env:GITHUB_SHA"
+            "HackRF:     $env:HACKRF_TAG ($env:HACKRF_COMMIT) + native/android/hackrf-open-by-fd.patch"
+            "Patch SHA-256: $((Get-FileHash native/android/hackrf-open-by-fd.patch).Hash)"
+            "NDK:        $env:NDK_VERSION"
+            'libusb:     see build-android.ps1 (-LibusbVersion), tarball hash-checked'
+            ''
+            'File SHA-256:'
+          )
+          foreach ($f in Get-ChildItem $out -Filter *.so) { $lines += "  $((Get-FileHash $f.FullName).Hash)  $($f.Name)" }
+          $lines | Set-Content "$out/PROVENANCE.txt"
+          Get-Content "$out/PROVENANCE.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-v8a
+          path: native/android/out/arm64-v8a/*
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/native-android-')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME native/android/out/arm64-v8a/* `
+            --title $env:GITHUB_REF_NAME `
+            --notes "Patched libhackrf and libusb for Android arm64-v8a. See PROVENANCE.txt. Licenses: THIRD-PARTY-NOTICES.md."

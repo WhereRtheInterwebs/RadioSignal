@@ -68,8 +68,13 @@
     <PackageReference Include="Xamarin.GooglePlayServices.Code.Scanner" Version="116.1.0.17" />
   </ItemGroup>
 
+  <!-- A clean clone has no .so files (out/ is git-ignored): fetch the ones GitHub Actions built, if gh is installed -->
+  <Target Name="FetchNativeLibs" BeforeTargets="CheckNativeLibs" Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\native\android\fetch-prebuilt.ps1&quot;" ContinueOnError="true" IgnoreExitCode="true" />
+  </Target>
+
   <Target Name="CheckNativeLibs" BeforeTargets="Build">
-    <Error Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')" Text="Android HackRF libraries not found in $(NativeLibDir). Run native\android\build-android.ps1 first." />
+    <Error Condition="!Exists('$(NativeLibDir)libhackrf.so') Or !Exists('$(NativeLibDir)libusb1.0.so')" Text="Android HackRF libraries not found in $(NativeLibDir). Run native\android\fetch-prebuilt.ps1 (needs the GitHub CLI) or native\android\build-android.ps1 (needs the NDK)." />
   </Target>
 
 </Project>

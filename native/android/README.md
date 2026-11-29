@@ -36,7 +36,20 @@ The patch blocks only `SIGALRM`, `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` and `S
 `SIGSEGV` deliverable, which Mono uses to turn null dereferences into `NullReferenceException`. Windows is
 unaffected, because that code is `#ifndef _WIN32`.
 
-## Prerequisites
+## Getting the libraries without the NDK
+
+GitHub Actions builds both libraries from source (`.github/workflows/android-native.yml`: pinned HackRF commit,
+this patch, NDK r29) and publishes them, with a `PROVENANCE.txt` of versions and SHA-256 hashes, as a release
+whose tag starts with `native-android-`. To publish a new build, push a tag such as `native-android-2`.
+
+```powershell
+.\native\android\fetch-prebuilt.ps1      # needs the GitHub CLI (gh), signed in if the repo is private
+```
+
+The RadioSignalProbe build runs this by itself when `out\arm64-v8a\*.so` is missing. Licenses for the
+libraries are in `THIRD-PARTY-NOTICES.md` at the repo root.
+
+## Prerequisites (to build locally)
 
 - **Android NDK** (tested with r29, `ndk;29.0.14206865`; r28 or newer builds the 16 KB-page-aligned libraries
   that Android 15+ devices need): Android Studio > SDK Manager > SDK Tools > *NDK (Side by side)*, or
