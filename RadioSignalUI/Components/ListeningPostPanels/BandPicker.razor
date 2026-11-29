@@ -1,0 +1,289 @@
+@using RadioSignal.ListeningPost
+@using RadioSignalUI.Services
+
+@* The Listening Post's bands, all in one place: tick several to hear them side by side (each on whichever radio the
+   scheduler gives it), or tap a band's name to hear only that one. Ticks are only staged: nothing retunes until
+   "Listen" is pressed, so several can be changed at once. Bands that overlap can't both be open (one audio connection
+   plays every band, so a frequency must name one station): ticking one swaps out the other. *@
+<div class="bp-backdrop" @onclick="Close" @onkeydown="OnKey" tabindex="-1">
+    <div class="bp-dialog" role="dialog" aria-modal="true" aria-labelledby="bp-title" @onclick:stopPropagation="true">
+        <div class="bp-head">
+            <h5 id="bp-title"><i class="bi bi-broadcast me-2"></i>Bands</h5>
+            <span class="bp-radios" title="Each band takes a radio (a wide one may take more). With more bands than radios, the rest wait their turn in the scheduler.">
+                @_selected.Count band@(_selected.Count == 1 ? "" : "s") · @(Radios == 0 ? "no radio connected" : $"{Radios} radio{(Radios == 1 ? "" : "s")}")
+                @if (Radios > 0 && !_simulate && _selected.Count > Radios)
+                {
+                    <span class="bp-warn"> · @(_selected.Count - Radios) wait@(_selected.Count - Radios == 1 ? "s" : "")</span>
+                }
+            </span>
+            <button type="button" class="bp-close" @onclick="Close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
+        </div>
+
+        <div class="bp-search">
+            <i class="bi bi-search"></i>
+            <input type="search" placeholder="airband, 146.52, marine" aria-label="Find a band by name or frequency (MHz)"
+                   value="@_query" @oninput="OnSearch" @onkeydown="OnSearchKey" />
+        </div>
+
+        <div class="bp-chips" aria-label="Bands chosen">
+            @foreach (var band in _selected.OrderBy(b => b.Options.CenterFrequencyMHz))
+            {
+                <button type="button" class="bp-chip" @onclick="() => Toggle(band)" title="Remove @band.Name">
+                    @band.Name<i class="bi bi-x"></i>
+                </button>
+            }
+        </div>
+
+        <div class="bp-list">
+            @{ bool any = false; }
+            @foreach (var (group, bands) in Groups())
+            {
+                var shown = bands.Where(Matches).ToList();
+                if (shown.Count == 0)
+                    continue;
+                any = true;
+                <div class="bp-group">@group</div>
+                @foreach (var band in shown)
+                {
+                    bool on = _selected.Contains(band);
+                    var clash = on ? null : _selected.FirstOrDefault(s => Overlap(s, band));
+                    bool live = Open.Contains(band);
+                    <div class="bp-row @(on ? "on" : null)" @key="band.Id">
+                        <button type="button" class="bp-check" role="checkbox" aria-checked="@(on ? "true" : "false")"
+                                aria-label="@(on ? "Remove" : "Add") @band.Name" @onclick="() => Toggle(band)"
+                                title="@(on ? "Take this band out" : clash != null ? $"Add this band, in place of {clash.Name} (they overlap)" : "Add this band to the others")">
+                            @if (on)
+                            {
+                                <i class="bi bi-check-lg"></i>
+                            }
+                        </button>
+                        <button type="button" class="bp-name" @onclick="() => OnlyAsync(band)" title="@($"Listen to {band.Name} only: {band.Description}")">
+                            <span class="bp-name-main">
+                                @band.Name
+                                @if (live)
+                                {
+                                    <span class="bp-live">· live</span>
+                                }
+                            </span>
+                            <span class="bp-name-dim">
+                                @band.Range · @band.Mode
+                                @if (clash != null)
+                                {
+                                    <span class="bp-clash"> · replaces @clash.Name</span>
+                                }
+                            </span>
+                        </button>
+                        <button type="button" class="bp-only" @onclick="() => OnlyAsync(band)" title="Listen to @band.Name only">Only</button>
+                    </div>
+                }
+            }
+            @if (!any)
+            {
+                <div class="bp-empty">No band covers “@_query”.</div>
+            }
+        </div>
+
+        <div class="bp-foot">
+            @if (_note != null)
+            {
+                <div class="bp-note">@_note</div>
+            }
+            @if (Stopping() is { Length: > 0 } stopping)
+            {
+                <div class="bp-note bp-warn"><i class="bi bi-record-circle me-1"></i>@stopping</div>
+            }
+            @if (_error != null)
+            {
+                <div class="bp-note bp-error">@_error</div>
+            }
+            <div class="bp-actions">
+                <label class="bp-sim" title="Bands added from here play synthetic stations, using no radio">
+                    <input type="checkbox" @bind="_simulate" /> Simulated air
+                </label>
+                @if (Changed)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Revert" disabled="@_busy">Revert</button>
+                }
+                <button type="button" class="btn btn-sm btn-info" @onclick="ApplyAsync" disabled="@_busy">
+                    @if (_busy)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1"></span>
+                    }
+                    @(Changed ? $"Listen to {_selected.Count} band{(_selected.Count == 1 ? "" : "s")}" : "Done")
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>The bands open now, the page's own first.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<ListeningPostBand> Open { get; set; } = Array.Empty<ListeningPostBand>();
+
+    /// <summary>Recordings running on each open band, by band id: closing one of those stops them.</summary>
+    [Parameter] public IReadOnlyDictionary<string, int> Recordings { get; set; } = new Dictionary<string, int>();
+
+    /// <summary>Radios the scheduler can hand out.</summary>
+    [Parameter] public int Radios { get; set; }
+
+    /// <summary>Whether bands added start on simulated air, to begin with.</summary>
+    [Parameter] public bool Simulated { get; set; }
+
+    /// <summary>Opens and closes bands so exactly these are open; null when done, else why not.</summary>
+    [Parameter, EditorRequired] public Func<IReadOnlyList<ListeningPostBand>, bool, Task<string?>> Apply { get; set; } = null!;
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private List<ListeningPostBand> _selected = new();
+    private string _query = "";
+    private bool _simulate;
+    private bool _busy;
+    private string? _note;
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        _selected = Open.ToList();
+        _simulate = Simulated;
+    }
+
+    // What each band is for: the picker's groups, each in frequency order
+    private static readonly (string Group, string[] Ids)[] Services =
+    {
+        ("Broadcast", new[] { "mw", "sw", "fm" }),
+        ("Aviation", new[] { "air", "milair", "hf" }),
+        ("Marine and rail", new[] { "marine", "rail" }),
+        ("Personal and business", new[] { "cb", "cbssb", "lowband", "murs", "uhf", "frs" }),
+        ("Amateur", new[] { "hfham", "10m", "6m", "2m", "125cm", "70cm", "33cm" }),
+    };
+
+    private static IEnumerable<(string Group, List<ListeningPostBand> Bands)> Groups()
+    {
+        var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (group, ids) in Services)
+        {
+            var bands = ListeningPostBand.All.Where(b => ids.Contains(b.Id, StringComparer.OrdinalIgnoreCase))
+                .OrderBy(b => b.Options.CenterFrequencyMHz).ToList();
+            placed.UnionWith(bands.Select(b => b.Id));
+            yield return (group, bands);
+        }
+        // A band added later and not yet given a group still shows
+        var other = ListeningPostBand.All.Where(b => !placed.Contains(b.Id)).OrderBy(b => b.Options.CenterFrequencyMHz).ToList();
+        if (other.Count > 0)
+            yield return ("Other", other);
+    }
+
+    private static bool Overlap(ListeningPostBand a, ListeningPostBand b) =>
+        a.Id != b.Id && ListeningPostHub.SpanOf(a).Overlaps(ListeningPostHub.SpanOf(b));
+
+    /// <summary>A band matches the search by name, group or mode, or by holding a frequency typed in MHz.</summary>
+    private bool Matches(ListeningPostBand band)
+    {
+        string q = _query.Trim();
+        if (q.Length == 0)
+            return true;
+        if (double.TryParse(q, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double mhz))
+        {
+            var span = ListeningPostHub.SpanOf(band);
+            if (span.Contains(mhz) || span.Contains(mhz / 1000)) // 1090 kHz typed for AM broadcast reads as MHz first
+                return true;
+        }
+        string group = Services.FirstOrDefault(s => s.Ids.Contains(band.Id, StringComparer.OrdinalIgnoreCase)).Group ?? "";
+        return band.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || group.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || band.Mode.Equals(q, StringComparison.OrdinalIgnoreCase)
+            || band.Description.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool Changed => !_selected.ToHashSet().SetEquals(Open);
+
+    private void Toggle(ListeningPostBand band)
+    {
+        _error = null;
+        if (_selected.Contains(band))
+        {
+            if (_selected.Count == 1)
+            {
+                _note = "One band stays open: tap another band's name to switch to it.";
+                return;
+            }
+            _selected.Remove(band);
+            _note = null;
+            return;
+        }
+        var swapped = _selected.Where(s => Overlap(s, band)).ToList();
+        _selected.RemoveAll(swapped.Contains);
+        _selected.Add(band);
+        _note = swapped.Count > 0 ? $"{string.Join(", ", swapped.Select(s => s.Name))} taken out: it overlaps {band.Name}." : null;
+    }
+
+    private void Revert()
+    {
+        _selected = Open.ToList();
+        _note = null;
+        _error = null;
+    }
+
+    /// <summary>The recordings that pressing Listen would stop, said in a line; empty when none.</summary>
+    private string Stopping()
+    {
+        var parts = Open.Where(b => !_selected.Contains(b) && Recordings.TryGetValue(b.Id, out int n) && n > 0)
+            .Select(b => $"{Recordings[b.Id]} on {b.Name}").ToList();
+        return parts.Count == 0 ? "" : $"Stops the recordings running: {string.Join(", ", parts)}.";
+    }
+
+    private Task OnlyAsync(ListeningPostBand band)
+    {
+        _selected = new() { band };
+        return ApplyAsync();
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_busy)
+            return;
+        if (!Changed)
+        {
+            await Close();
+            return;
+        }
+        _busy = true;
+        _error = null;
+        try
+        {
+            _error = await Apply(_selected.ToList(), _simulate);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+        if (_error == null)
+            await Close();
+    }
+
+    private Task Close() => _busy ? Task.CompletedTask : OnClose.InvokeAsync();
+
+    private async Task OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            await Close();
+    }
+
+    private void OnSearch(ChangeEventArgs e) => _query = e.Value?.ToString() ?? "";
+
+    /// <summary>Enter in the search: the first band it finds, only.</summary>
+    private async Task OnSearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key != "Enter" || _query.Trim().Length == 0)
+            return;
+        // A band named so first ("rail" is Railroad, not Marine and rail's first band), then any it finds
+        var found = Groups().SelectMany(g => g.Bands).Where(Matches).ToList();
+        var band = found.FirstOrDefault(b => b.Name.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase)) ?? found.FirstOrDefault();
+        if (band != null)
+            await OnlyAsync(band);
+    }
+}

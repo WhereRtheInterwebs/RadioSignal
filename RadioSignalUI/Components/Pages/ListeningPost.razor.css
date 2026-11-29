@@ -77,9 +77,14 @@
     color: #cbd5e1;
 }
 
-.lp-band-name option {
-    background: #0f172a;
-    color: #cbd5e1;
+/* How many more bands are open beside this page's own */
+.lp-band-more {
+    margin-left: 0.3rem;
+    padding: 0 0.35rem;
+    border-radius: 999px;
+    background: rgba(8, 145, 178, 0.25);
+    color: #a5f3fc;
+    font-size: 0.72rem;
 }
 
 .lp-status {

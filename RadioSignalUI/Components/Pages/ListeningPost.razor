@@ -31,14 +31,17 @@
             }
             else
             {
-                <label class="lp-band-pick" title="@($"{Post.Band.Name}, {Post.Band.Range}, {Post.Band.Mode}: {Post.Band.Description}. Choosing another band retunes the radio; recordings running stop.")">
-                    <select class="lp-band-name" value="@Post.Band.Id" @onchange="OnBandChanged" disabled="@(_starting || _switchingBand)" aria-label="Band">
-                        @foreach (var band in ListeningPostBand.All)
+                var open = Hub.All.Select(s => s.Band).ToList();
+                <span class="lp-band-pick">
+                    <button type="button" class="lp-band-name" @onclick="() => _bandPickerOpen = true" disabled="@(_starting || _switchingBand)" aria-haspopup="dialog"
+                            title="@(open.Count == 1 ? $"{Post.Band.Name}, {Post.Band.Range}, {Post.Band.Mode}: {Post.Band.Description}." : $"Open: {string.Join(", ", open.OrderBy(b => b.Options.CenterFrequencyMHz).Select(b => b.Name))}.") Choose the bands to listen to.">
+                        @Post.Band.Name
+                        @if (open.Count > 1)
                         {
-                            <option value="@band.Id">@band.Name · @band.Range</option>
+                            <span class="lp-band-more">+@(open.Count - 1)</span>
                         }
-                    </select>
-                </label>
+                    </button>
+                </span>
             }
         </div>
 
@@ -487,9 +490,6 @@
         </div>
     }
     </section>
-
-    <!-- More bands at once: each added band joins the row above and the station list -->
-    <RadioSignalUI.Components.ListeningPostPanels.BandPanels />
     </div>
 
     <!-- The Audio Library: a side pane, or a rail along the edge while collapsed -->
@@ -513,6 +513,14 @@
     }
     </div>
 </div>
+
+@if (_bandPickerOpen && Post.Playback == null)
+{
+    <RadioSignalUI.Components.ListeningPostPanels.BandPicker Open="@Hub.All.Select(s => s.Band).ToList()"
+        Recordings="@Hub.All.ToDictionary(s => s.Band.Id, s => s.RecordingCount)"
+        Radios="@radio.Registry.Hosts.Count(h => !radio.Registry.IsParked(h.Id))"
+        Simulated="@Post.IsSimulated" Apply="ApplyBandsAsync" OnClose="() => _bandPickerOpen = false" />
+}
 
 @* A capture with no sidecar: its frequency and sample rate are asked for once, and kept in a sidecar written for it *@
 @if (_sidecarAsk is { } ask)
@@ -1467,15 +1475,47 @@
     /// <summary>The bands added that this page draws, with the handlers it gave them.</summary>
     private readonly Dictionary<ListeningPostService, (Action<byte[]> Frame, Action Changed)> _extraBands = new();
 
-    /// <summary>After each render: starts drawing the bands added since the last one, and stops the ones closed.</summary>
+    private bool _syncingBands;
+    private bool _syncBandsAgain;
+
+    /// <summary>
+    /// After each render: starts drawing the bands added since the last one, and stops the ones closed. One at a time:
+    /// it awaits the browser, and closing several bands at once renders again meanwhile, so a render that comes while
+    /// it runs has it run once more after instead of alongside (which would close the same band twice).
+    /// </summary>
     private async Task SyncBandsAsync()
     {
         if (!_jsReady)
             return;
+        if (_syncingBands)
+        {
+            _syncBandsAgain = true;
+            return;
+        }
+        _syncingBands = true;
+        try
+        {
+            do
+            {
+                _syncBandsAgain = false;
+                await SyncBandsOnceAsync();
+            }
+            while (_syncBandsAgain);
+        }
+        finally
+        {
+            _syncingBands = false;
+        }
+    }
+
+    private async Task SyncBandsOnceAsync()
+    {
         var open = Hub.Extra;
         foreach (var session in _extraBands.Keys.Except(open).ToList())
         {
-            var (frame, changed) = _extraBands[session];
+            if (!_extraBands.TryGetValue(session, out var handlers))
+                continue;
+            var (frame, changed) = handlers;
             session.FrameReady -= frame;
             session.Changed -= changed;
             _extraBands.Remove(session);
@@ -1513,19 +1553,58 @@
         await Hub.RemoveAsync(session);
     }
 
-    private async Task OnBandChanged(ChangeEventArgs e)
+    private bool _bandPickerOpen;
+
+    /// <summary>
+    /// The band picker's choice: closes the bands added that aren't wanted, moves this page's own band to a wanted one
+    /// if it isn't, and adds the rest (on simulated air with <paramref name="simulate"/>). The picker hands over bands
+    /// that don't overlap, so each step leaves the open bands clear of one another. Null when done, else why not.
+    /// </summary>
+    private async Task<string?> ApplyBandsAsync(IReadOnlyList<ListeningPostBand> wanted, bool simulate)
     {
-        if (ListeningPostBand.Find(e.Value?.ToString()) is not { } band || band == Post.Band)
-            return;
+        if (wanted.Count == 0)
+            return "Choose a band to listen to.";
         _switchingBand = true;
         try
         {
-            await ClearListening();
-            await Post.SetBandAsync(band);
+            foreach (var session in Hub.Extra.Where(s => !wanted.Contains(s.Band)).ToList())
+                await CloseBandAsync(session);
+
+            if (!wanted.Contains(Post.Band))
+            {
+                // This page's own band moves to a wanted one not yet open; failing that, to one open below it, which closes
+                var band = wanted.Where(b => Hub.Extra.All(s => s.Band != b)).OrderBy(b => b.Options.CenterFrequencyMHz).FirstOrDefault();
+                if (band == null)
+                {
+                    var moved = Hub.Extra.OrderBy(s => s.Band.Options.CenterFrequencyMHz).First(s => wanted.Contains(s.Band));
+                    band = moved.Band;
+                    await CloseBandAsync(moved);
+                }
+                if (Hub.Extra.Count == 0)
+                    await ClearListening();
+                else
+                {
+                    var o = Post.Band.Options;
+                    foreach (int khz in _listening.Where(k => Math.Abs(k / 1000.0 - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2).ToList())
+                        await SetListen(khz, false);
+                    _solo = null;
+                    _beforeSolo = null;
+                }
+                await Post.SetBandAsync(band);
+            }
+
+            foreach (var band in wanted.Where(b => Hub.All.All(s => s.Band != b)))
+                await Hub.AddAsync(band, simulate);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
         }
         finally
         {
             _switchingBand = false;
+            StateHasChanged();
         }
     }
 
