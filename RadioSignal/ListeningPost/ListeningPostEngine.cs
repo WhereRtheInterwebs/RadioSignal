@@ -159,37 +159,44 @@ namespace RadioSignal.ListeningPost
             internal readonly FftChannelBank.Channel? Channel;
             /// <summary>Packed input: this block's samples of the station's channel, split on the probe.</summary>
             internal ComplexF[] PackedSamples = Array.Empty<ComplexF>();
-            internal readonly WfmDemodulator? Demodulator;
-            internal readonly NarrowbandDemodulator? Voice;
+            /// <summary>Demodulated here, from <see cref="Channel"/> or <see cref="PackedSamples"/>; null when the probe demodulates it.</summary>
+            internal readonly StationDemodulator? Local;
+            /// <summary>Demodulated on the probe, which sends its audio and measurements; null when demodulated here.</summary>
+            internal readonly RemoteStationAudio? Remote;
+            private readonly RdsDecoder _rds;
+            private readonly double _deemphasisSeconds;
             internal float[] Left = Array.Empty<float>(), Right = Array.Empty<float>();
             internal double StereoMinimumSnrDb, StereoFullSnrDb;
             internal int AudioCount;
 
-            /// <summary>The multiplex rate of the RDS decoder a voice station has (never fed: only broadcast FM carries RDS).</summary>
-            private const int NoRdsRateHz = 250_000;
-
-            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel? channel, WfmDemodulator demodulator)
+            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel? channel, StationDemodulator local)
             {
                 FrequencyMHz = frequencyMHz;
                 _detected = detected;
                 Channel = channel;
-                Demodulator = demodulator;
-                Rds = new RdsDecoder(demodulator.ChannelSampleRateHz);
+                Local = local;
+                IsVoice = local.Voice != null;
+                _rds = local.Rds;
+                _deemphasisSeconds = local.Wfm?.DeemphasisSeconds ?? 0.0;
             }
 
-            internal Station(double frequencyMHz, StationDetector.Channel detected, FftChannelBank.Channel? channel, NarrowbandDemodulator voice)
+            internal Station(double frequencyMHz, StationDetector.Channel detected, PackedAudio audio)
             {
                 FrequencyMHz = frequencyMHz;
                 _detected = detected;
-                Channel = channel;
-                Voice = voice;
-                Rds = new RdsDecoder(NoRdsRateHz);
+                Remote = new RemoteStationAudio(audio);
+                IsVoice = audio.Modulation != ListeningPostModulation.WidebandFm;
+                _rds = new RdsDecoder(StationDemodulator.NoRdsRateHz);
+                _deemphasisSeconds = IsVoice ? 0.0 : audio.DeemphasisSeconds;
             }
 
             public double FrequencyMHz { get; }
 
+            /// <summary>A voice station (narrowband FM, AM, SSB): listed only once its squelch has opened.</summary>
+            internal bool IsVoice { get; }
+
             /// <summary>What the station says about itself over RDS: its name, radio text, call letters and programme type.</summary>
-            public RdsDecoder Rds { get; }
+            public RdsDecoder Rds => _rds;
 
             /// <summary>Signal above the band's noise floor, as of the last look for stations.</summary>
             public double SnrDb => _detected.SnrDb;
@@ -199,7 +206,12 @@ namespace RadioSignal.ListeningPost
             /// voice band this is the squelch: open only while a signal clean enough to hear is there, not merely
             /// while there is power in the channel (noise and interference have power too).
             /// </summary>
-            public bool Active => Voice != null ? Voice.SquelchOpen : _detected.Active;
+            public bool Active => Remote != null
+                ? IsVoice ? Remote.Last?.SquelchOpen ?? false : _detected.Active
+                : Local!.Active(_detected.Active);
+
+            /// <summary>A voice channel's squelch has opened at least once: it is a station, not just power in the channel.</summary>
+            internal bool HasOpened => Remote != null ? Remote.Last?.HasOpened ?? false : Local!.Voice?.HasOpened ?? false;
 
             /// <summary>In <see cref="Stations"/>: broadcast stations at once, voice channels once their squelch has opened.</summary>
             internal bool Listed;
@@ -208,77 +220,51 @@ namespace RadioSignal.ListeningPost
             public bool AutoSquelch { get; set; } = true;
 
             /// <summary>The carrier's distance from the channel centre: the radio's tuning error at this frequency.</summary>
-            public double CarrierOffsetHz => Demodulator?.CarrierOffsetHz ?? Voice!.CarrierOffsetHz;
+            public double CarrierOffsetHz => Remote != null
+                ? Remote.Last?.CarrierOffsetHz ?? double.NaN
+                : Local!.Wfm?.CarrierOffsetHz ?? Local.Voice!.CarrierOffsetHz;
 
             /// <summary>True while the station broadcasts in stereo and is strong enough for it to be decoded.</summary>
-            public bool Stereo => Demodulator?.IsStereo ?? false;
+            public bool Stereo => Remote != null ? Remote.Last?.Stereo ?? false : Local!.Wfm?.IsStereo ?? false;
 
             /// <summary>
             /// Voice bands: how noisy the channel's signal is (<see cref="NarrowbandDemodulator.NoiseIndex"/>), about
             /// 1 / its signal-to-noise ratio. NaN for broadcast FM.
             /// </summary>
-            public double NoiseIndex => Voice?.NoiseIndex ?? double.NaN;
+            public double NoiseIndex => Remote != null ? Remote.Last?.NoiseIndex ?? double.NaN : Local!.Voice?.NoiseIndex ?? double.NaN;
 
             /// <summary>
             /// How wide the stereo image is while <see cref="Stereo"/>: 1 for full separation, less for a station
             /// blended toward mono because it is too weak to carry full stereo without hiss.
             /// </summary>
-            public double StereoWidth => Demodulator?.StereoWidth ?? 0.0;
+            public double StereoWidth => Remote != null ? Remote.Last?.StereoWidth ?? 0.0 : Local!.Wfm?.StereoWidth ?? 0.0;
 
             /// <summary>Broadcast FM: the noise measured in the multiplex (<see cref="WfmDemodulator.NoiseDensity"/>). NaN for voice bands.</summary>
-            public double NoiseDensity => Demodulator?.NoiseDensity ?? double.NaN;
+            public double NoiseDensity => Remote != null ? Remote.Last?.NoiseDensity ?? double.NaN : Local!.Wfm?.NoiseDensity ?? double.NaN;
 
             /// <summary>Broadcast FM: the de-emphasis applied to the audio, in seconds. 0 for voice bands.</summary>
-            public double DeemphasisSeconds => Demodulator?.DeemphasisSeconds ?? 0.0;
+            public double DeemphasisSeconds => _deemphasisSeconds;
 
             /// <summary>The stereo blend for a signal this far above the noise floor: 0 at the minimum, 1 from full up.</summary>
             internal static double BlendFor(double snrDb, double minimumDb, double fullDb) =>
                 fullDb <= minimumDb ? 1.0 : Math.Clamp((snrDb - minimumDb) / (fullDb - minimumDb), 0.0, 1.0);
 
+            /// <summary>What the demodulator needs from the band's search and the listener this block.</summary>
+            internal StationControl Control => new(AutoSquelch, Listed, SnrDb >= StereoMinimumSnrDb,
+                BlendFor(SnrDb, StereoMinimumSnrDb, StereoFullSnrDb), _detected.Active);
+
             internal void Demodulate()
             {
-                ReadOnlySpan<ComplexF> samples = Channel != null ? Channel.Output : PackedSamples;
-                if (Voice != null)
+                if (Remote != null)
                 {
-                    int room = Voice.MaxAudioCount(samples.Length);
-                    if (Left.Length < room)
-                    {
-                        Left = new float[room];
-                        Right = new float[room];
-                    }
-                    // The demodulator's own noise squelch silences it between transmissions
-                    Voice.SquelchEnabled = AutoSquelch;
-                    if (!Listed)
-                    {
-                        // Not heard yet: only the squelch is needed, to tell a signal from noise
-                        Voice.Measure(samples);
-                        AudioCount = 0;
-                        return;
-                    }
-                    AudioCount = Voice.Process(samples, Left);
-                    Left.AsSpan(0, AudioCount).CopyTo(Right);
+                    AudioCount = Remote.Read(ref Left, ref Right);
                     return;
                 }
-
-                var Demodulator = this.Demodulator!;
-                int capacity = Demodulator.MaxAudioCount(samples.Length);
-                // Stereo only for a station strong enough to carry it: the difference signal is the noisy part of FM.
-                // Between the minimum and full strength, the difference is turned down to keep its hiss in check.
-                Demodulator.StereoEnabled = SnrDb >= StereoMinimumSnrDb;
-                Demodulator.StereoBlend = BlendFor(SnrDb, StereoMinimumSnrDb, StereoFullSnrDb);
-                if (Left.Length < capacity)
-                {
-                    Left = new float[capacity];
-                    Right = new float[capacity];
-                }
-                AudioCount = Demodulator.Process(samples, Left, Right);
-                if (Active)
-                    Rds.Process(Demodulator.Multiplex);
-                if (AutoSquelch && !Active)
-                {
-                    Array.Clear(Left, 0, AudioCount);
-                    Array.Clear(Right, 0, AudioCount);
-                }
+                var local = Local!;
+                local.Demodulate(Channel != null ? Channel.Output : PackedSamples, Control);
+                Left = local.Left;
+                Right = local.Right;
+                AudioCount = local.AudioCount;
             }
         }
 
@@ -351,6 +337,18 @@ namespace RadioSignal.ListeningPost
         /// spectrum and only the channels in <see cref="PackedChannels"/>. Set before the first block.
         /// </summary>
         public bool PackedInput { get; init; }
+
+        /// <summary>
+        /// Packed input: ask the probe to demodulate each station and send its audio (Opus) rather than its channel's
+        /// samples, for about a hundredth of the link. Only when the stream can (<see cref="IPackedRxStream.SupportsAudio"/>)
+        /// and the audio rate is one Opus codes; otherwise the stations come as samples, as before. Set before the first block.
+        /// </summary>
+        public bool PackedAudio { get; init; }
+
+        /// <summary>True when the stations of this packed band are demodulated on the probe.</summary>
+        public bool DemodulatesOnProbe => PackedInput && PackedAudio && ListeningPost.PackedAudio.IsOpusRate(_options.AudioSampleRateHz);
+
+        private PackedAudioControl[] _sentControls = Array.Empty<PackedAudioControl>();
 
         /// <summary>
         /// Packed input: the channels this engine needs from the band now (every station found, and every voice
@@ -494,12 +492,20 @@ namespace RadioSignal.ListeningPost
             foreach (var station in _stationOfChannel)
             {
                 if (station != null)
+                {
                     station.PackedSamples = Array.Empty<ComplexF>();
+                    station.Remote?.Skip();
+                }
             }
             foreach (var (id, samples) in block.Channels)
             {
-                if ((uint)id < (uint)_stationOfChannel.Length && _stationOfChannel[id] is { } station)
+                if ((uint)id < (uint)_stationOfChannel.Length && _stationOfChannel[id] is { Local: not null } station)
                     station.PackedSamples = samples;
+            }
+            foreach (var report in block.Audio)
+            {
+                if ((uint)report.Id < (uint)_stationOfChannel.Length && _stationOfChannel[report.Id] is { Remote: { } remote } station)
+                    remote.Accept(report, station.Rds);
             }
             FinishBlock(block.InputSamples);
         }
@@ -525,6 +531,8 @@ namespace RadioSignal.ListeningPost
                     stream.SetChannels(wanted);
                     sent = wanted;
                 }
+                if (DemodulatesOnProbe && ChangedControls() is { } controls)
+                    stream.SetAudioControls(controls);
 
                 PackedBlock block;
                 try
@@ -551,6 +559,27 @@ namespace RadioSignal.ListeningPost
                     Volatile.Write(ref _load, _load == 0 ? load : _load + (load - _load) * 0.1);
                 }
             }
+        }
+
+        /// <summary>
+        /// The probe-demodulated stations' settings, when any differs from what was last sent (the stereo blend to
+        /// 1/100); null when the probe already has them.
+        /// </summary>
+        internal PackedAudioControl[]? ChangedControls()
+        {
+            var controls = new List<PackedAudioControl>();
+            for (int id = 0; id < _stationOfChannel.Length; id++)
+            {
+                if (_stationOfChannel[id] is { Remote: not null } station)
+                {
+                    var control = station.Control;
+                    controls.Add(new PackedAudioControl(id, control with { StereoBlend = Math.Round(control.StereoBlend, 2) }));
+                }
+            }
+            if (controls.SequenceEqual(_sentControls))
+                return null;
+            _sentControls = controls.ToArray();
+            return _sentControls;
         }
 
         /// <summary>After the band's block is split (here or on a probe): the spectrum, the search for stations, and the demodulating.</summary>
@@ -594,10 +623,10 @@ namespace RadioSignal.ListeningPost
             {
                 Parallel.For(0, stations.Length + candidates.Count,
                     i => (i < stations.Length ? stations[i] : candidates[i - stations.Length]).Demodulate());
-                if (candidates.Count > 0 && candidates.Exists(c => c.Voice!.HasOpened))
+                if (candidates.Count > 0 && candidates.Exists(c => c.HasOpened))
                 {
-                    var heard = candidates.FindAll(c => c.Voice!.HasOpened);
-                    candidates.RemoveAll(c => c.Voice!.HasOpened);
+                    var heard = candidates.FindAll(c => c.HasOpened);
+                    candidates.RemoveAll(c => c.HasOpened);
                     foreach (var station in heard)
                         List(station);
                     stations = _stations;
@@ -618,14 +647,17 @@ namespace RadioSignal.ListeningPost
             double bandwidthHz = _options.ChannelBandwidthKHz * 1e3;
             FftChannelBank.Channel? channel = null;
             double channelRateHz;
+            var modulation = ModulationAt(_options, _rasterMHz[rasterIndex]);
+            PackedAudio? audio = DemodulatesOnProbe ? ListeningPost.PackedAudio.For(_options, modulation) : null;
             if (PackedInput)
             {
-                // Split on the probe, with the bins this engine's own bank would have picked
+                // Split on the probe, with the bins this engine's own bank would have picked (and demodulated there too,
+                // when it can)
                 int bins = FftChannelBank.DefaultBins(_bank.InputSampleRateHz, _bank.FftSize, _bank.Overlap, bandwidthHz);
                 channelRateHz = bins * _bank.BinHz;
                 var requests = new List<PackedChannelRequest>(_packedChannels)
                 {
-                    new PackedChannelRequest(rasterIndex, detected.OffsetHz, bandwidthHz, bins),
+                    new PackedChannelRequest(rasterIndex, detected.OffsetHz, bandwidthHz, bins, audio),
                 };
                 _packedChannels = requests.ToArray();
             }
@@ -634,31 +666,17 @@ namespace RadioSignal.ListeningPost
                 channel = _bank.AddChannel(detected.OffsetHz, bandwidthHz);
                 channelRateHz = channel.OutputSampleRateHz;
             }
-            Station station;
-            if (_options.Modulation == ListeningPostModulation.WidebandFm)
-            {
-                var demodulator = new WfmDemodulator(channelRateHz, _options.AudioSampleRateHz,
-                    deemphasisSeconds: _options.DeemphasisMicroseconds * 1e-6);
-                station = new Station(_rasterMHz[rasterIndex], detected, channel, demodulator) { StereoMinimumSnrDb = _options.StereoMinimumSnrDb, StereoFullSnrDb = _options.StereoFullSnrDb };
-            }
-            else
-            {
-                var mode = ModulationAt(_options, _rasterMHz[rasterIndex]) switch
-                {
-                    ListeningPostModulation.Am => NarrowbandDemodulator.Mode.Am,
-                    ListeningPostModulation.Usb => NarrowbandDemodulator.Mode.Usb,
-                    ListeningPostModulation.Lsb => NarrowbandDemodulator.Mode.Lsb,
-                    _ => NarrowbandDemodulator.Mode.Fm,
-                };
-                var voice = new NarrowbandDemodulator(channelRateHz, mode, _options.AudioSampleRateHz, _options.DeviationKHz * 1e3,
-                    _options.AudioBandwidthKHz * 1e3);
-                station = new Station(_rasterMHz[rasterIndex], detected, channel, voice);
-            }
+            var station = audio != null
+                ? new Station(_rasterMHz[rasterIndex], detected, audio)
+                : new Station(_rasterMHz[rasterIndex], detected, channel, StationDemodulator.Create(modulation, channelRateHz,
+                    _options.AudioSampleRateHz, _options.DeviationKHz * 1e3, _options.AudioBandwidthKHz * 1e3, _options.DeemphasisMicroseconds * 1e-6));
+            station.StereoMinimumSnrDb = _options.StereoMinimumSnrDb;
+            station.StereoFullSnrDb = _options.StereoFullSnrDb;
             _stationOfChannel[rasterIndex] = station;
 
             // A voice channel with power in it may be only noise or interference: it is listened to, but listed only
             // once its squelch opens on a signal clean enough to hear
-            if (station.Voice != null)
+            if (station.IsVoice)
                 _candidates.Add(station);
             else
                 List(station);

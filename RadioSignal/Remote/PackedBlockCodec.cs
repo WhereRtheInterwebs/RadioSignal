@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text;
 using RadioSignal.Dsp;
 using RadioSignal.Hardware;
+using RadioSignal.ListeningPost;
 
 namespace RadioSignal.Remote
 {
@@ -13,8 +14,14 @@ namespace RadioSignal.Remote
     /// <code>
     ///   i64 droppedTransfers (total), f32 ringFill, f64 centreMHz, f64 rateMHz, u32 inputSamples, u16 fftSize,
     ///   u16 powerBlocks, then if powerBlocks > 0: fftSize × u16 power (dB of the average per block, ×100, +30000),
-    ///   u16 channelCount, then per channel: u16 id, u32 sampleCount, f32 scale, sampleCount × (i16 I, i16 Q)
+    ///   u16 channelCount, then per channel: u16 id, u32 sampleCount, f32 scale, sampleCount × (i16 I, i16 Q),
+    ///   then (only when some channel is asked for as audio) u16 audioCount, then per channel:
+    ///   u16 id, u32 audioSamples, u8 flags (squelchOpen 1, hasOpened 2, stereo 4, rdsSynced 8),
+    ///   f32 carrierOffsetHz, f32 stereoWidth, f32 noiseDensity, f32 noiseIndex, f32 rdsErrorRate,
+    ///   u16 groupCount, groupCount × (u16 A, u16 B, u16 C, u16 D, u8 valid), u16 packetCount, packetCount × (u16 length, Opus packet)
     /// </code>
+    /// A desktop from before audio never asks for it, so never sees the audio section. The I/Q channels then carry
+    /// only the channels asked for as I/Q.
     /// Each channel is scaled to its own peak in every block (a sample is its int16 × scale, in 8-bit steps), so a
     /// weak station keeps its noise floor and a strong one does not clip, whatever their levels. The power spectrum
     /// rides along only every ~100 ms.
@@ -30,13 +37,21 @@ namespace RadioSignal.Remote
         /// with its power spectrum when <paramref name="withPower"/> and it has some. Returns the body length.
         /// </summary>
         public static int Encode(BandPacker packer, bool withPower, long dropped, float ringFill, double centreMHz, int inputSamples,
-            ref byte[] buffer)
+            ref byte[] buffer, IReadOnlyList<PackedAudioReport>? audio = null)
         {
             int fftSize = packer.FftSize;
             int powerBlocks = withPower ? Math.Min(packer.Power.Count, ushort.MaxValue) : 0;
             int length = HeaderBytes + (powerBlocks > 0 ? fftSize * 2 : 0) + 2;
+            int iqChannels = 0;
             for (int c = 0; c < packer.ChannelCount; c++)
+            {
+                if (packer.RequestAt(c).Audio != null)
+                    continue; // demodulated here: its audio goes in the audio section
                 length += ChannelHeaderBytes + packer.OutputAt(c).Length * 4;
+                iqChannels++;
+            }
+            if (audio is { Count: > 0 })
+                length += AudioLength(audio);
             if (buffer.Length < length)
                 buffer = new byte[Math.Max(length, buffer.Length * 2)];
 
@@ -61,10 +76,12 @@ namespace RadioSignal.Remote
                 }
             }
 
-            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), (ushort)packer.ChannelCount);
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), (ushort)iqChannels);
             at += 2;
             for (int c = 0; c < packer.ChannelCount; c++)
             {
+                if (packer.RequestAt(c).Audio != null)
+                    continue;
                 var samples = packer.OutputAt(c);
                 float peak = 0f;
                 foreach (var s in samples)
@@ -81,7 +98,128 @@ namespace RadioSignal.Remote
                     BinaryPrimitives.WriteInt16LittleEndian(span.Slice(at + 2), ToInt16(samples[i].Imag * inverse));
                 }
             }
+            if (audio is { Count: > 0 })
+                WriteAudio(span, at, audio);
             return length;
+        }
+
+        private const int AudioHeaderBytes = 2 + 4 + 1 + 5 * 4 + 2;
+        private const int GroupBytes = 9;
+
+        private static int AudioLength(IReadOnlyList<PackedAudioReport> audio)
+        {
+            int length = 2;
+            foreach (var report in audio)
+            {
+                length += AudioHeaderBytes + Math.Min(report.RdsGroups.Count, ushort.MaxValue) * GroupBytes + 2;
+                for (int p = 0; p < Math.Min(report.Packets.Count, ushort.MaxValue); p++)
+                    length += 2 + report.Packets[p].Length;
+            }
+            return length;
+        }
+
+        private static void WriteAudio(Span<byte> span, int at, IReadOnlyList<PackedAudioReport> audio)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), (ushort)audio.Count);
+            at += 2;
+            foreach (var r in audio)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), (ushort)r.Id);
+                BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(at + 2), (uint)r.AudioSamples);
+                span[at + 6] = (byte)((r.SquelchOpen ? 1 : 0) | (r.HasOpened ? 2 : 0) | (r.Stereo ? 4 : 0) | (r.RdsSynced ? 8 : 0));
+                BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 7), r.CarrierOffsetHz);
+                BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 11), r.StereoWidth);
+                BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 15), r.NoiseDensity);
+                BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 19), r.NoiseIndex);
+                BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 23), r.RdsErrorRate);
+                int groups = Math.Min(r.RdsGroups.Count, ushort.MaxValue);
+                BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at + 27), (ushort)groups);
+                at += AudioHeaderBytes;
+                for (int g = 0; g < groups; g++, at += GroupBytes)
+                {
+                    var group = r.RdsGroups[g];
+                    BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), group.A);
+                    BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at + 2), group.B);
+                    BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at + 4), group.C);
+                    BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at + 6), group.D);
+                    span[at + 8] = group.Valid;
+                }
+                int packets = Math.Min(r.Packets.Count, ushort.MaxValue);
+                BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), (ushort)packets);
+                at += 2;
+                for (int p = 0; p < packets; p++)
+                {
+                    var packet = r.Packets[p];
+                    BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), (ushort)packet.Length);
+                    packet.CopyTo(span.Slice(at + 2));
+                    at += 2 + packet.Length;
+                }
+            }
+        }
+
+        /// <summary>Reads the audio section at <paramref name="at"/>; null when it is malformed.</summary>
+        private static List<PackedAudioReport>? ReadAudio(ReadOnlySpan<byte> body, int at)
+        {
+            if (body.Length < at + 2)
+                return null;
+            int count = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at));
+            at += 2;
+            var reports = new List<PackedAudioReport>(count);
+            for (int c = 0; c < count; c++)
+            {
+                if (body.Length < at + AudioHeaderBytes)
+                    return null;
+                int id = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at));
+                long samples = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(at + 2));
+                byte flags = body[at + 6];
+                float offset = BinaryPrimitives.ReadSingleLittleEndian(body.Slice(at + 7));
+                float width = BinaryPrimitives.ReadSingleLittleEndian(body.Slice(at + 11));
+                float density = BinaryPrimitives.ReadSingleLittleEndian(body.Slice(at + 15));
+                float noiseIndex = BinaryPrimitives.ReadSingleLittleEndian(body.Slice(at + 19));
+                float errorRate = BinaryPrimitives.ReadSingleLittleEndian(body.Slice(at + 23));
+                int groupCount = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at + 27));
+                at += AudioHeaderBytes;
+                // A block is ~50 ms: a claim of more than a few seconds of audio is a broken body
+                if (samples > 1_000_000 || body.Length < at + groupCount * GroupBytes + 2)
+                    return null;
+                var groups = new RdsGroup[groupCount];
+                for (int g = 0; g < groupCount; g++, at += GroupBytes)
+                {
+                    groups[g] = new RdsGroup(BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at)),
+                        BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at + 2)), BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at + 4)),
+                        BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at + 6)), body[at + 8]);
+                }
+                int packetCount = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at));
+                at += 2;
+                var packets = new byte[packetCount][];
+                for (int p = 0; p < packetCount; p++)
+                {
+                    if (body.Length < at + 2)
+                        return null;
+                    int length = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at));
+                    if (body.Length < at + 2 + length)
+                        return null;
+                    packets[p] = body.Slice(at + 2, length).ToArray();
+                    at += 2 + length;
+                }
+                reports.Add(new PackedAudioReport
+                {
+                    Id = id,
+                    AudioSamples = (int)samples,
+                    SquelchOpen = (flags & 1) != 0,
+                    HasOpened = (flags & 2) != 0,
+                    Stereo = (flags & 4) != 0,
+                    RdsSynced = (flags & 8) != 0,
+                    CarrierOffsetHz = offset,
+                    StereoWidth = width,
+                    NoiseDensity = density,
+                    NoiseIndex = noiseIndex,
+                    RdsErrorRate = errorRate,
+                    RdsGroups = groups,
+                    Packets = packets,
+                });
+            }
+            return reports;
         }
 
         private static short ToInt16(float v) => (short)Math.Clamp(MathF.Round(v), -short.MaxValue, short.MaxValue);
@@ -134,6 +272,14 @@ namespace RadioSignal.Remote
                 channels.Add((id, samples));
             }
 
+            IReadOnlyList<PackedAudioReport> audio = Array.Empty<PackedAudioReport>();
+            if (at < body.Length)
+            {
+                if (ReadAudio(body, at) is not { } reports)
+                    return null;
+                audio = reports;
+            }
+
             return new PackedBlock
             {
                 CenterMHz = centre,
@@ -142,10 +288,15 @@ namespace RadioSignal.Remote
                 PowerDb = power,
                 PowerBlocks = power != null ? powerBlocks : 0,
                 Channels = channels,
+                Audio = audio,
             };
         }
 
-        /// <summary>The text of a <see cref="ProbeOp.SetPackedChannels"/> request: "id:offsetHz:bandwidthHz:bins" joined by ';'.</summary>
+        /// <summary>
+        /// The text of a <see cref="ProbeOp.SetPackedChannels"/> request: "id:offsetHz:bandwidthHz:bins" joined by ';',
+        /// with ":audio" (<see cref="PackedAudio.Format"/>) on a channel the probe is to demodulate. A probe from before
+        /// audio would skip such entries, but is never sent them.
+        /// </summary>
         public static string FormatChannels(IReadOnlyList<PackedChannelRequest> channels)
         {
             var text = new StringBuilder();
@@ -157,6 +308,8 @@ namespace RadioSignal.Remote
                     .Append(c.OffsetHz.ToString("R", CultureInfo.InvariantCulture)).Append(':')
                     .Append(c.BandwidthHz.ToString("R", CultureInfo.InvariantCulture)).Append(':')
                     .Append(c.Bins.ToString(CultureInfo.InvariantCulture));
+                if (c.Audio != null)
+                    text.Append(':').Append(c.Audio.Format());
             }
             return text.ToString();
         }
@@ -168,13 +321,16 @@ namespace RadioSignal.Remote
             foreach (var entry in (text ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
             {
                 var parts = entry.Split(':');
-                if (parts.Length == 4 &&
+                PackedAudio? audio = null;
+                if (parts.Length == 5 && (audio = PackedAudio.Parse(parts[4])) == null)
+                    continue;
+                if (parts.Length is 4 or 5 &&
                     int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) && id is >= 0 and <= ushort.MaxValue &&
                     double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double offset) && double.IsFinite(offset) &&
                     double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double bandwidth) && bandwidth > 0 &&
                     int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int bins))
                 {
-                    list.Add(new PackedChannelRequest(id, offset, bandwidth, bins));
+                    list.Add(new PackedChannelRequest(id, offset, bandwidth, bins, audio));
                 }
             }
             return list;

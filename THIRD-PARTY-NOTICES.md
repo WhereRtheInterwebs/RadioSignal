@@ -43,6 +43,7 @@ Corresponding source for the libusb binaries is the upstream release for the ver
 | MathNet.Numerics 5.0.0, MathNet.Filtering 0.7.0 | MIT — [text](licenses/MathNet-MIT.txt) |
 | NAudio.WinMM 2.3.0, NAudio.Lame 2.1.0 (wrapper) | MIT — [text](licenses/NAudio-MIT.txt) |
 | QRCoder 1.6.0 | MIT — [text](licenses/QRCoder-MIT.txt) |
+| Concentus 2.2.3 (managed Opus codec: the probe codes stations' audio, the desktop decodes it) | BSD-3-Clause — [text](licenses/Concentus-BSD-3-Clause.txt) |
 | Microsoft.Data.Sqlite 10.0.14 | MIT (Microsoft) |
 | Microsoft.Web.WebView2 1.0.4314.35 | Microsoft WebView2 SDK license (redistribution of the loader is permitted under its terms) |
 | Xamarin.GooglePlayServices.Code.Scanner 116.1.0.17 | MIT binding; talks to Google Play Services on the device, which is not redistributed |

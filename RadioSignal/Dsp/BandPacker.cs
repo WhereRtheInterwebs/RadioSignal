@@ -7,9 +7,11 @@ namespace RadioSignal.Dsp
     /// One channel a <see cref="BandPacker"/> cuts out of the band: <paramref name="OffsetHz"/> from the band's centre,
     /// a flat passband of <paramref name="BandwidthHz"/>, and <paramref name="Bins"/> FFT bins (a power of two), which
     /// set its output rate to <paramref name="Bins"/> × the bank's bin spacing. <paramref name="Id"/> names it on both
-    /// ends of the link.
+    /// ends of the link. With <paramref name="Audio"/> the probe demodulates the channel itself and sends its audio
+    /// (<see cref="RadioSignal.ListeningPost.PackedAudioEncoder"/>) instead of its samples.
     /// </summary>
-    public sealed record PackedChannelRequest(int Id, double OffsetHz, double BandwidthHz, int Bins);
+    public sealed record PackedChannelRequest(int Id, double OffsetHz, double BandwidthHz, int Bins,
+        RadioSignal.ListeningPost.PackedAudio? Audio = null);
 
     /// <summary>
     /// The band's power spectrum as the Listening Post displays and searches it: one block of an
@@ -101,6 +103,9 @@ namespace RadioSignal.Dsp
         public double InputSampleRateHz => _bank.InputSampleRateHz;
 
         public int FftSize => _bank.FftSize;
+
+        /// <summary>The output rate of a channel <paramref name="bins"/> wide.</summary>
+        public double ChannelRateHz(int bins) => bins * _bank.BinHz;
 
         /// <summary>The band's power spectrum, summed since the caller last cleared it.</summary>
         public BandPowerAccumulator Power { get; }

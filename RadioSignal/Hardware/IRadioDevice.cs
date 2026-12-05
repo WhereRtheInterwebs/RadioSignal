@@ -188,6 +188,9 @@ namespace RadioSignal.Hardware
 
         /// <summary>The samples of each packed channel, by request id, in 8-bit (HackRF) units.</summary>
         public IReadOnlyList<(int Id, RadioSignal.Dsp.ComplexF[] Samples)> Channels { get; init; } = Array.Empty<(int, RadioSignal.Dsp.ComplexF[])>();
+
+        /// <summary>The channels asked for as audio: what the radio demodulated for each this block.</summary>
+        public IReadOnlyList<RadioSignal.ListeningPost.PackedAudioReport> Audio { get; init; } = Array.Empty<RadioSignal.ListeningPost.PackedAudioReport>();
     }
 
     /// <summary>A running packed receive (<see cref="IPackingRadio.StartPackedRx"/>). Dispose stops it.</summary>
@@ -201,6 +204,17 @@ namespace RadioSignal.Hardware
 
         /// <summary>Packs exactly these channels from the next blocks on. Returns at once; the newest list wins.</summary>
         void SetChannels(IReadOnlyList<RadioSignal.Dsp.PackedChannelRequest> channels);
+
+        /// <summary>
+        /// True when the radio can demodulate a channel itself and send its audio (a request with
+        /// <see cref="RadioSignal.Dsp.PackedChannelRequest.Audio"/>): a probe app new enough.
+        /// </summary>
+        bool SupportsAudio => false;
+
+        /// <summary>The desktop's settings for the channels asked for as audio, replacing the last. Returns at once.</summary>
+        void SetAudioControls(IReadOnlyList<RadioSignal.ListeningPost.PackedAudioControl> controls)
+        {
+        }
 
         /// <summary>Transfers or blocks lost on the way (a running total).</summary>
         long DroppedTransfers { get; }
