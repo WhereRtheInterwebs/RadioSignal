@@ -216,6 +216,9 @@ namespace RadioSignal.Hardware
         {
         }
 
+        /// <summary>The probe's own report on keeping up (its processing and its link); null when it sends none.</summary>
+        RadioSignal.Remote.ProbePumpStatus? PumpStatus => null;
+
         /// <summary>Transfers or blocks lost on the way (a running total).</summary>
         long DroppedTransfers { get; }
 

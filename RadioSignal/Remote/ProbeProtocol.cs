@@ -175,6 +175,13 @@ namespace RadioSignal.Remote
         /// finder. A few kbit/s instead of the raw IQ's 64+ Mbit/s. <see cref="AdsbBatchCodec"/> has the layout.
         /// </summary>
         AdsbBatch = 23,
+
+        /// <summary>
+        /// Server → client, about once a second while receiving packed: f32 load, f32 peakLoad, f32 sendBusy,
+        /// f32 queueSeconds, i64 droppedBlocks (<see cref="ProbePumpStatus"/>): whether the phone and the link keep up.
+        /// Older desktops ignore it.
+        /// </summary>
+        PumpStatus = 24,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>

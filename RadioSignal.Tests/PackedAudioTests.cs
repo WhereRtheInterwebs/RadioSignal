@@ -272,6 +272,52 @@ public class PackedAudioTests
         Assert.InRange(b, a * 0.9, a * 1.1);
     }
 
+    /// <summary>A link that holds every write until it's let go, as Wi-Fi in power save does.</summary>
+    private sealed class StallingLink : IProbeFrameLink
+    {
+        public readonly ManualResetEventSlim Open = new(false);
+        public readonly List<ProbeMessageType> Written = new();
+        public string RemoteEndPoint => "stalled";
+        public void Write(ReadOnlyMemory<byte> frame)
+        {
+            Open.Wait();
+            lock (Written)
+                Written.Add((ProbeMessageType)frame.Span[4]);
+        }
+        public (ProbeMessageType Type, byte[] Body) Read() => throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void SendQueue_RidesOutAStall_AndDropsTheOldestPastTwoSeconds()
+    {
+        var link = new StallingLink();
+        using var connection = new ProbeConnection(link);
+        var queue = new ProbeSendQueue(connection);
+        // 3 s of 50 ms blocks while the link is stalled: the pump never waits, and only the newest 2 s are kept
+        // (one block is already in the stalled send)
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 60; i++)
+            queue.Enqueue(ProbeMessageType.PackedBlock, new byte[100], 0.05);
+        queue.Enqueue(ProbeMessageType.PumpStatus, ProbeSendQueue.EncodeStatus(new ProbePumpStatus(0.5, 0.7, 0.2, 1.0, 3)), 0);
+        Assert.True(started.ElapsedMilliseconds < 500, "the pump waited on the link");
+        Assert.InRange(queue.QueuedSeconds, 1.95, 2.001);
+        Assert.InRange(queue.DroppedBlocks, 19, 20);
+
+        link.Open.Set();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (queue.QueuedSeconds > 0 && DateTime.UtcNow < deadline)
+            Thread.Sleep(10);
+        queue.Dispose();
+        lock (link.Written)
+        {
+            Assert.Equal(ProbeMessageType.PumpStatus, link.Written[^1]);
+            Assert.Equal(60 - queue.DroppedBlocks, link.Written.Count(t => t == ProbeMessageType.PackedBlock));
+        }
+        Assert.Equal(new ProbePumpStatus(0.5f, 0.7f, 0.2f, 1.0, 3),
+            ProbeSendQueue.DecodeStatus(ProbeSendQueue.EncodeStatus(new ProbePumpStatus(0.5, 0.7, 0.2, 1.0, 3))));
+    }
+
     /// <summary>A radio on synthetic FM air, paced in real time.</summary>
     private sealed class AirRadio : IRadioDevice
     {
@@ -372,5 +418,11 @@ public class PackedAudioTests
         _log.WriteLine($"Link carried {stream.BytesReceived / 1e6:F2} MB, {share:P2} of the raw band's {rawBytes / 1e6:F0} MB");
         Assert.InRange(share, 0.001, 0.02);
         Assert.Equal(0, stream.DroppedTransfers);
+
+        // The phone reports on itself: keeping up, nothing held back or lost
+        var pump = Assert.IsType<ProbePumpStatus>(stream.PumpStatus);
+        _log.WriteLine($"Probe: load {pump.Load:P0} (peak {pump.PeakLoad:P0}), link busy {pump.SendBusy:P0}, queue {pump.QueueSeconds:F2} s");
+        Assert.InRange(pump.Load, 0.0001, 1.0);
+        Assert.Equal(0, pump.DroppedBlocks);
     }
 }

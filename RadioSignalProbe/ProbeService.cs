@@ -21,7 +21,7 @@ public sealed class ProbeService : Service
     private const string ActionStop = "com.radiosignal.probe.STOP_PROBE";
 
     private PowerManager.WakeLock? _wakeLock;
-    private WifiManager.WifiLock? _wifiLock;
+    private WifiManager.WifiLock? _wifiLock, _lowLatencyLock;
     private DetachReceiver? _detach;
     private string? _shownText;
     private bool _started;
@@ -129,14 +129,20 @@ public sealed class ProbeService : Service
         _wakeLock?.Acquire();
 
         var wifi = (WifiManager?)ApplicationContext!.GetSystemService(WifiService);
-        // Low latency (API 29+) keeps Wi-Fi out of power save while the screen is off
-        _wifiLock = OperatingSystem.IsAndroidVersionAtLeast(29)
-            ? wifi?.CreateWifiLock(Android.Net.WifiMode.FullLowLatency, "RadioSignal:probe")
-#pragma warning disable CA1422 // the pre-29 equivalent
-            : wifi?.CreateWifiLock(Android.Net.WifiMode.FullHighPerf, "RadioSignal:probe");
+        // Both kinds, because neither covers every case. Low latency (API 29+) only takes effect while the screen is on
+        // and the app is in front; with the screen off it falls back to high performance, which keeps Wi-Fi out of
+        // power save on the Android versions that still honour it. The pump's send queue rides out what's left.
+#pragma warning disable CA1422 // high performance is deprecated, but still the only screen-off lock on many phones
+        _wifiLock = wifi?.CreateWifiLock(Android.Net.WifiMode.FullHighPerf, "RadioSignal:probe");
 #pragma warning restore CA1422
         _wifiLock?.SetReferenceCounted(false);
         _wifiLock?.Acquire();
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            _lowLatencyLock = wifi?.CreateWifiLock(Android.Net.WifiMode.FullLowLatency, "RadioSignal:probe-low-latency");
+            _lowLatencyLock?.SetReferenceCounted(false);
+            _lowLatencyLock?.Acquire();
+        }
     }
 
     public override void OnDestroy()
@@ -146,6 +152,7 @@ public sealed class ProbeService : Service
             UnregisterReceiver(_detach);
         try { if (_wakeLock?.IsHeld == true) _wakeLock.Release(); } catch { }
         try { if (_wifiLock?.IsHeld == true) _wifiLock.Release(); } catch { }
+        try { if (_lowLatencyLock?.IsHeld == true) _lowLatencyLock.Release(); } catch { }
         if (_started)
             ProbeRuntime.Log("Background running ended.");
         base.OnDestroy();

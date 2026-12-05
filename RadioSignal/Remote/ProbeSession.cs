@@ -30,6 +30,15 @@ namespace RadioSignal.Remote
         private const int SpectrumFftSize = 512;
         /// <summary>Packed band: air time between power spectra (the desktop searches the band about 4 times a second).</summary>
         private const double PackedPowerSeconds = 0.1;
+
+        /// <summary>Packed band: wall time between <see cref="ProbeMessageType.PumpStatus"/> reports.</summary>
+        private const double PumpStatusSeconds = 1.0;
+
+        /// <summary>
+        /// The radio's buffer for a packed band: ~1.6 s at 20 MSPS (the default 16 MB is 0.4 s), so a moment when the
+        /// phone slows down (screen off, thermal limits) is absorbed instead of costing samples.
+        /// </summary>
+        private const int PackedRingBytes = 64 * 1024 * 1024;
         /// <summary>How often a sweep sends what it assembled: the desktop's display rate, give or take.</summary>
         private const int SweepUpdateIntervalMs = 100;
         /// <summary>Points in a sweep's display trace (the same as a local sweep's frame).</summary>
@@ -391,7 +400,9 @@ namespace RadioSignal.Remote
             lock (_rxGate)
             {
                 StopRxLocked();
-                var rx = _radio.StartRx(enableAmp);
+                var rx = packedFftSize > 0 && _radio is HackRfDevice hackrf
+                    ? hackrf.StartRx(enableAmp, PackedRingBytes)
+                    : _radio.StartRx(enableAmp);
                 _rx = rx;
                 _pumpStop = false;
                 ThreadStart run = packedFftSize > 0 ? () => PumpPacked(rx, packedFftSize) : () => Pump(rx);
@@ -694,6 +705,10 @@ namespace RadioSignal.Remote
             var iq = Array.Empty<ComplexF>();
             byte[] body = Array.Empty<byte>();
             long samplesSincePower = 0;
+            // Blocks go out on a thread of their own: a link that stalls must not stop the radio being read
+            using var sender = new ProbeSendQueue(Connection);
+            double load = 0, peakLoad = 0;
+            long statusStarted = Stopwatch.GetTimestamp();
 
             try
             {
@@ -701,6 +716,7 @@ namespace RadioSignal.Remote
                 {
                     if (!ReadBlock(rx, ref raw, ref iq, out int n, out double rateMHz))
                         return;
+                    long started = Stopwatch.GetTimestamp();
 
                     double rateHz = rateMHz * 1e6;
                     if (packer == null || Math.Abs(packer.InputSampleRateHz - rateHz) > 1e-3)
@@ -742,7 +758,22 @@ namespace RadioSignal.Remote
                         packer.Power.Clear();
                         samplesSincePower = 0;
                     }
-                    Connection.Send(ProbeMessageType.PackedBlock, null, body.AsSpan(0, length));
+                    double airSeconds = n / rateHz;
+                    sender.Enqueue(ProbeMessageType.PackedBlock, body.AsSpan(0, length).ToArray(), airSeconds);
+
+                    // How long the phone took over this block's air time, and once a second, the report
+                    double blockLoad = Stopwatch.GetElapsedTime(started).TotalSeconds / airSeconds;
+                    load = load == 0 ? blockLoad : load + (blockLoad - load) * 0.1;
+                    peakLoad = Math.Max(peakLoad, blockLoad);
+                    double span = Stopwatch.GetElapsedTime(statusStarted).TotalSeconds;
+                    if (span >= PumpStatusSeconds)
+                    {
+                        double busy = (double)sender.TakeBusyTicks() / Stopwatch.Frequency / span;
+                        var status = new ProbePumpStatus(load, peakLoad, Math.Min(1.0, busy), sender.QueuedSeconds, sender.DroppedBlocks);
+                        sender.Enqueue(ProbeMessageType.PumpStatus, ProbeSendQueue.EncodeStatus(status), 0);
+                        peakLoad = 0;
+                        statusStarted = Stopwatch.GetTimestamp();
+                    }
                 }
             }
             catch (Exception) when (_pumpStop || _closed)

@@ -248,6 +248,22 @@ heard.
 stereo, RDS name, noise density and carrier offset; that voice channels are listed only once heard; and the
 loopback link above.
 
+### Keeping up on the phone
+
+A dropped transfer means the HackRF's buffer on the phone overflowed. That happens when the packed pump spends
+longer on a block than the buffer covers, whether the phone is slow (screen off, thermal limits) or a send is
+waiting on Wi-Fi. So the pump:
+- **Never waits on the link.** Blocks go to `ProbeSendQueue`, which sends on its own thread. It holds up to 2 s of
+  air; past that the oldest blocks are dropped and counted, so a long stall leaves a gap, not growing delay.
+- **Has a bigger buffer:** 64 MB for a packed band, ~1.6 s at 20 MSPS (16 MB, 0.4 s, otherwise).
+- **Reports on itself** about once a second (`PumpStatus`, type 24): its processing load (average and worst
+  block), how busy the link was, the queue's depth and blocks dropped. The Listening Post shows it as
+  *phone N%* beside the link rate, in amber when the phone is above 85% or the link is falling behind. Above
+  100% the phone itself can't keep up; a growing queue with a low load is the link.
+
+The phone holds both Wi-Fi locks: *low latency* only applies with the screen on and the app in front, so *high
+performance* is held too for the screen-off case, on the Android versions that still honour it.
+
 Not yet:
 - **Every station found is sent.** Silent voice channels cost little now (Opus codes silence in a few bytes), but
   every FM station found still streams its audio. That's fine for any real band at 128 kbit/s each.
@@ -404,6 +420,7 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 20 `TxStatus` | phone → desktop | i64 bytesRadiated, u16 n, n × (i64 atByte, i64 bytes) underruns; ~every 20 ms |
 | 21 `TxEnded` | phone → desktop | reason (the transmission failed on the phone, e.g. unplugged) |
 | 22 `SweepUpdate` | phone → desktop | one `ProbeSweepUpdate` (layout in `ProbeSweepUpdate.cs`) |
+| 24 `PumpStatus` | phone → desktop | f32 load, f32 peakLoad, f32 sendBusy, f32 queueSeconds, i64 droppedBlocks; ~1 a second while packed |
 
 `ServerHello` from newer phones adds `u8 supportsOutbox`, `u8 supportsPacking`, `u8 supportsLinkTransmit` and
 `u8 supportsProbeSweep`, `u8 supportsAdsb` and `u8 supportsPackedAudio`, and a `Request` may end with `string text`. Older readers ignore them. A desktop that

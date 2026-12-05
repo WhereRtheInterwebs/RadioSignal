@@ -490,6 +490,9 @@ public sealed class ListeningPostService : IDisposable
     /// <summary>What the probe link carries while the band is packed, in Mbit/s (measured over the last second or so).</summary>
     public double LinkMbps { get; private set; }
 
+    /// <summary>The probe's own report while the band is packed: whether the phone and its link keep up. Null from an older probe.</summary>
+    public RadioSignal.Remote.ProbePumpStatus? ProbePump => _packedLease?.Stream.PumpStatus;
+
     private readonly Stopwatch _linkClock = new();
     private long _linkBytes;
 

@@ -868,6 +868,10 @@ namespace RadioSignal.Remote
                         case ProbeMessageType.PackedBlock:
                             _packed?.Accept(body);
                             break;
+                        case ProbeMessageType.PumpStatus:
+                            if (_packed != null && ProbeSendQueue.DecodeStatus(body) is { } pump)
+                                _packed.PumpStatus = pump;
+                            break;
                         case ProbeMessageType.AdsbBatch:
                             _adsb?.Accept(body);
                             break;
@@ -1426,6 +1430,22 @@ namespace RadioSignal.Remote
             public RemotePackedStream(RemoteProbeRadio owner) => _owner = owner;
 
             public bool SupportsAudio => _owner.SupportsPackedAudio;
+
+            private ProbePumpStatus? _pumpStatus;
+
+            public ProbePumpStatus? PumpStatus
+            {
+                get
+                {
+                    lock (_gate)
+                        return _pumpStatus;
+                }
+                set
+                {
+                    lock (_gate)
+                        _pumpStatus = value;
+                }
+            }
 
             public bool Ended
             {
