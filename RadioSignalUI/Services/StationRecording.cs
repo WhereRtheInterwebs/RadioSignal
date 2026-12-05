@@ -3,8 +3,6 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using NAudio.Lame;
-using NAudio.Wave;
 using RadioSignal.Dsp;
 
 namespace RadioSignalUI.Services;
@@ -437,7 +435,7 @@ public sealed class StationRecording : IDisposable
     private readonly string _directory;
     private readonly string _sidecarPath;
     private readonly FileStream _file;
-    private readonly LameMP3FileWriter _encoder;
+    private readonly LameEncoder _encoder;
     private readonly StreamWriter _events;
     private readonly RecordingPeaks.Writer _peaks;
     private readonly RecordingSidecar _sidecar;
@@ -482,12 +480,8 @@ public sealed class StationRecording : IDisposable
         // The tag's space comes first; the encoder then writes its frames behind it and never seeks back
         _file = new FileStream(AudioPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
         _file.Write(Id3v2Tag.Build(TagFor(_sidecar), ReservedTagBytes));
-        _encoder = new LameMP3FileWriter(_file, new WaveFormat(SampleRateHz, 16, 2), new LameConfig
-        {
-            BitRate = BitrateKbps,
-            Mode = MPEGMode.JointStereo,
-            WriteVBRTag = false, // constant bit rate needs no index frame, which would have to be rewritten at the end
-        });
+        // Constant bit rate with no index frame, which would have to be rewritten at the end
+        _encoder = new LameEncoder(_file, SampleRateHz, 2, BitrateKbps);
 
         _peaks = new RecordingPeaks.Writer(RecordingPeaks.PathFor(AudioPath), SampleRateHz);
         _rds = new RecordingRds.Writer(RecordingRds.PathFor(AudioPath));

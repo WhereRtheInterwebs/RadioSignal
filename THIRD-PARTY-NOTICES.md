@@ -43,6 +43,7 @@ Corresponding source for the libusb binaries is the upstream release for the ver
 |---|---|
 | MathNet.Numerics 5.0.0, MathNet.Filtering 0.7.0 | MIT — [text](licenses/MathNet-MIT.txt) |
 | NAudio.WinMM 2.3.0, NAudio.Lame 2.1.0 (wrapper) | MIT — [text](licenses/NAudio-MIT.txt) |
+| NLayer 3.0.1 (managed MP3 decoder) | MIT |
 | QRCoder 1.6.0 | MIT — [text](licenses/QRCoder-MIT.txt) |
 | Concentus 2.2.3 (managed Opus codec: the probe codes stations' audio, the desktop decodes it) | BSD-3-Clause — [text](licenses/Concentus-BSD-3-Clause.txt) |
 | Microsoft.Data.Sqlite 10.0.14 | MIT (Microsoft) |
