@@ -308,7 +308,9 @@ namespace RadioSignal.ListeningPost
         {
             _options = options ?? new ListeningPostOptions();
             double rateHz = _options.SampleRateMHz * 1e6;
-            _bank = new FftChannelBank(rateHz, _options.FftSize);
+            // The band split spread over the cores, in pieces of many blocks each (the output is the same as on one
+            // core); the stations already demodulate in parallel
+            _bank = new FftChannelBank(rateHz, _options.FftSize) { Parallelism = Environment.ProcessorCount };
 
             // The raster channels whose passband fits in the captured span. With the radio on 98.0 MHz at 20 MSPS the
             // outermost two (88.1 and 107.9) end exactly at the span's edges.
