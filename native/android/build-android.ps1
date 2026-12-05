@@ -1,20 +1,32 @@
 <#
 .SYNOPSIS
-    Builds libusb and a patched libhackrf as Android shared libraries (.so) for RadioSignal.
+    Builds libusb, a patched libhackrf and libopus as Android shared libraries (.so) for RadioSignal.
 
 .DESCRIPTION
     1. Downloads the libusb release tarball (once) and builds libusb1.0.so with ndk-build.
     2. Copies the libhackrf host sources out of -HackrfSource (which is never modified), applies
        hackrf-open-by-fd.patch, and builds libhackrf.so with CMake + the NDK toolchain, with
        DISABLE_USB_DEVICE_DISCOVERY on so hackrf_init works for a non-root app.
-    3. Copies both libraries to out/<abi>/ and checks that libhackrf.so exports hackrf_open_by_fd,
-       has an unversioned SONAME, and links against libusb1.0.so.
+    3. Downloads the libopus release tarball (once, hash-checked) and builds libopus.so (float, NEON) with CMake.
+       The Concentus Opus library finds it in the APK and uses it instead of its C# encoder, for the stations the
+       probe codes as audio.
+    4. Copies the libraries to out/<abi>/ and checks that libhackrf.so exports hackrf_open_by_fd, has an
+       unversioned SONAME, and links against libusb1.0.so, and that libopus.so exports the encoder.
+
+    -OpusOnly builds only step 3 (no HackRF source needed).
 
     The .so files go in the APK's native library folder (lib/<abi>/). DllImport("hackrf") in
     RadioSignal/Hardware/LibHackrf.cs resolves to libhackrf.so there without code changes.
 
 .PARAMETER HackrfSource
     Root of the HackRF source release (the folder that contains host/), e.g. C:\Users\you\Downloads\hackrf-2026.01.3.
+    Required unless -OpusOnly.
+
+.PARAMETER OpusVersion
+    libopus release to build (downloaded from downloads.xiph.org, SHA-256 checked for versions this script knows).
+
+.PARAMETER OpusOnly
+    Build only libopus.so, leaving libhackrf.so and libusb1.0.so in out/ as they are.
 
 .PARAMETER NdkPath
     Android NDK root. Defaults to $env:ANDROID_NDK_HOME, $env:ANDROID_NDK_ROOT, or the newest ndk\<version> under
@@ -37,7 +49,9 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [string] $HackrfSource,
+    [string] $HackrfSource,
+    [string] $OpusVersion = '1.5.2',
+    [switch] $OpusOnly,
     [string] $NdkPath,
     [string] $Abi = 'arm64-v8a',
     [int] $ApiLevel = 26,
@@ -103,11 +117,79 @@ function Resolve-Ninja {
     throw 'ninja.exe not found. Install the Android SDK "CMake" package or pass -Ninja <path>.'
 }
 
+# Builds libopus.so (step 3) into the work folder and returns its path.
+function Build-Opus {
+    $opusDir = Join-Path $WorkDir "opus-$OpusVersion"
+    if (-not (Test-Path $opusDir)) {
+        $tarball = Join-Path $WorkDir "opus-$OpusVersion.tar.gz"
+        if (-not (Test-Path $tarball)) {
+            $url = "https://downloads.xiph.org/releases/opus/opus-$OpusVersion.tar.gz"
+            Write-Host "Downloading $url"
+            Invoke-WebRequest -Uri $url -OutFile $tarball
+        }
+        # Published hashes of releases this script has built from; any other version is accepted but only reported.
+        $knownOpusHashes = @{
+            '1.5.2' = '65C1D2F78B9F2FB20082C38CBE47C951AD5839345876E46941612EE87F9A7CE1'
+        }
+        $hash = (Get-FileHash $tarball -Algorithm SHA256).Hash
+        Write-Host "SHA-256 $hash  $(Split-Path $tarball -Leaf)"
+        if ($knownOpusHashes.ContainsKey($OpusVersion) -and $hash -ne $knownOpusHashes[$OpusVersion]) {
+            Remove-Item $tarball
+            throw "opus $OpusVersion tarball hash mismatch (expected $($knownOpusHashes[$OpusVersion])). Deleted it; re-run to download again."
+        }
+        Invoke-Native 'tar' @('-xzf', $tarball, '-C', $WorkDir) | Out-Host
+    }
+
+    $opusBuild = Join-Path $WorkDir "opus-$Abi"
+    if (Test-Path $opusBuild) { Remove-Item -Recurse -Force $opusBuild }
+    # Native tool output goes to the console, not into this function's return value
+    # Float build (the C# side hands it floats); NEON is detected for arm64. CMake's Android platform leaves the
+    # SONAME unversioned (libopus.so), which is the only kind Android loads from an APK.
+    Invoke-Native $cmake @(
+        '-S', $opusDir,
+        '-B', $opusBuild,
+        '-G', 'Ninja',
+        "-DCMAKE_MAKE_PROGRAM=$ninjaExe",
+        "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
+        "-DANDROID_ABI=$Abi",
+        "-DANDROID_PLATFORM=android-$ApiLevel",
+        '-DCMAKE_BUILD_TYPE=Release',
+        '-DBUILD_SHARED_LIBS=ON',
+        '-DOPUS_BUILD_SHARED_LIBRARY=ON',
+        '-DOPUS_BUILD_TESTING=OFF',
+        '-DOPUS_BUILD_PROGRAMS=OFF',
+        '-DOPUS_INSTALL_PKG_CONFIG_MODULE=OFF',
+        '-DOPUS_INSTALL_CMAKE_CONFIG_MODULE=OFF') | Out-Host
+    Invoke-Native $cmake @('--build', $opusBuild, '--target', 'opus') | Out-Host
+    $so = Get-ChildItem $opusBuild -Recurse -Filter 'libopus.so' | Select-Object -First 1
+    if (-not $so) { throw "libopus build did not produce libopus.so under $opusBuild" }
+    return $so.FullName
+}
+
+# Copies libopus.so to the output and checks it is one Android can load and Concentus can use.
+function Publish-Opus([string] $opusSo, [string] $abiOut) {
+    $outSo = Join-Path $abiOut 'libopus.so'
+    Copy-Item $opusSo $outSo -Force
+    $llvmBin = Get-ChildItem (Join-Path $ndk 'toolchains\llvm\prebuilt') -Directory | Select-Object -First 1
+    $readelf = Join-Path $llvmBin.FullName 'bin\llvm-readelf.exe'
+    $nm = Join-Path $llvmBin.FullName 'bin\llvm-nm.exe'
+    $soname = (& $readelf -d $outSo | Select-String 'SONAME' | Select-Object -First 1).Line
+    Write-Host "SONAME: $soname"
+    if ($soname -notmatch '\[libopus\.so\]') { throw "Unexpected SONAME ($soname): Android only loads unversioned lib*.so names." }
+    $exports = & $nm -D --defined-only $outSo
+    foreach ($symbol in @('opus_encoder_create', 'opus_encode_float', 'opus_decode_float', 'opus_get_version_string')) {
+        if (-not ($exports | Select-String "\b$symbol\b")) { throw "libopus.so does not export $symbol." }
+    }
+}
+
 # --- Inputs ---------------------------------------------------------------------------------------------------------
-$HackrfSource = (Resolve-Path $HackrfSource).Path
-$libhackrfSrc = Join-Path $HackrfSource 'host\libhackrf'
-if (-not (Test-Path (Join-Path $libhackrfSrc 'src\hackrf.c'))) {
-    throw "$HackrfSource does not look like a HackRF source tree (no host\libhackrf\src\hackrf.c)."
+if (-not $OpusOnly) {
+    if (-not $HackrfSource) { throw 'Pass -HackrfSource (or -OpusOnly to build just libopus).' }
+    $HackrfSource = (Resolve-Path $HackrfSource).Path
+    $libhackrfSrc = Join-Path $HackrfSource 'host\libhackrf'
+    if (-not (Test-Path (Join-Path $libhackrfSrc 'src\hackrf.c'))) {
+        throw "$HackrfSource does not look like a HackRF source tree (no host\libhackrf\src\hackrf.c)."
+    }
 }
 if ([version]$LibusbVersion -lt [version]'1.0.24') { throw 'libusb 1.0.24 or newer is required.' }
 
@@ -120,13 +202,22 @@ foreach ($required in @($ndkBuild, $toolchain)) {
 $ninjaExe = Resolve-Ninja
 $cmake = (Get-Command cmake -ErrorAction SilentlyContinue)?.Source
 if (-not $cmake) { throw 'cmake not found on PATH.' }
-$git = (Get-Command git -ErrorAction SilentlyContinue)?.Source
-if (-not $git) { throw 'git not found on PATH (used to apply the patch).' }
-
 Write-Host "NDK:    $ndk"
 Write-Host "Ninja:  $ninjaExe"
 Write-Host "ABI:    $Abi, API $ApiLevel"
 New-Item -ItemType Directory -Force $WorkDir | Out-Null
+
+if ($OpusOnly) {
+    $abiOut = Join-Path $OutDir $Abi
+    New-Item -ItemType Directory -Force $abiOut | Out-Null
+    Publish-Opus (Build-Opus) $abiOut
+    Write-Host ''
+    Write-Host "Built $Abi libopus $OpusVersion in $abiOut" -ForegroundColor Green
+    return
+}
+
+$git = (Get-Command git -ErrorAction SilentlyContinue)?.Source
+if (-not $git) { throw 'git not found on PATH (used to apply the patch).' }
 
 # --- 1. libusb --------------------------------------------------------------------------------------------------------
 $libusbDir = Join-Path $WorkDir "libusb-$LibusbVersion"
@@ -210,7 +301,10 @@ Invoke-Native $cmake @('--build', $hackrfBuild, '--target', 'hackrf')
 $hackrfSo = Get-ChildItem $hackrfBuild -Recurse -Filter 'libhackrf.so' | Select-Object -First 1
 if (-not $hackrfSo) { throw "libhackrf build did not produce libhackrf.so under $hackrfBuild" }
 
-# --- 3. Output and checks -----------------------------------------------------------------------------------------------
+# --- 3. libopus --------------------------------------------------------------------------------------------------------
+$opusSo = Build-Opus
+
+# --- 4. Output and checks -----------------------------------------------------------------------------------------------
 $abiOut = Join-Path $OutDir $Abi
 New-Item -ItemType Directory -Force $abiOut | Out-Null
 Copy-Item $hackrfSo.FullName (Join-Path $abiOut 'libhackrf.so') -Force
@@ -233,7 +327,8 @@ $needed | ForEach-Object { Write-Host "NEEDED: $_" }
 if (-not $hasFd) { throw 'libhackrf.so does not export hackrf_open_by_fd: the patch did not take effect.' }
 if ($soname -notmatch '\[libhackrf\.so\]') { throw "Unexpected SONAME ($soname): Android only loads unversioned lib*.so names." }
 if (-not ($needed -match 'libusb1\.0\.so')) { throw 'libhackrf.so does not link against libusb1.0.so.' }
+Publish-Opus $opusSo $abiOut
 
 Write-Host ''
-Write-Host "Built $Abi libraries (libhackrf $release, libusb $LibusbVersion) in $abiOut" -ForegroundColor Green
+Write-Host "Built $Abi libraries (libhackrf $release, libusb $LibusbVersion, libopus $OpusVersion) in $abiOut" -ForegroundColor Green
 Get-ChildItem $abiOut | ForEach-Object { Write-Host ("  {0,-16} {1,10:N0} bytes" -f $_.Name, $_.Length) }

@@ -1,6 +1,6 @@
 name: Android native libraries
 
-# Builds the patched libhackrf.so and libusb1.0.so from source, so nobody has to trust a binary built on a
+# Builds the patched libhackrf.so, libusb1.0.so and libopus.so from source, so nobody has to trust a binary built on a
 # developer machine. Push a tag named native-android-<anything> to publish the result as a GitHub Release,
 # which native/android/fetch-prebuilt.ps1 (and the RadioSignalProbe build) downloads.
 on:
@@ -63,6 +63,7 @@ jobs:
             "Patch SHA-256: $((Get-FileHash native/android/hackrf-open-by-fd.patch).Hash)"
             "NDK:        $env:NDK_VERSION"
             'libusb:     see build-android.ps1 (-LibusbVersion), tarball hash-checked'
+            'libopus:    see build-android.ps1 (-OpusVersion), tarball hash-checked'
             ''
             'File SHA-256:'
           )
@@ -84,4 +85,4 @@ jobs:
         run: |
           gh release create $env:GITHUB_REF_NAME native/android/out/arm64-v8a/* `
             --title $env:GITHUB_REF_NAME `
-            --notes "Patched libhackrf and libusb for Android arm64-v8a. See PROVENANCE.txt. Licenses: THIRD-PARTY-NOTICES.md."
+            --notes "Patched libhackrf, libusb and libopus for Android arm64-v8a. See PROVENANCE.txt. Licenses: THIRD-PARTY-NOTICES.md."

@@ -16,7 +16,9 @@ namespace RadioSignal.Remote
     /// <param name="SendBusy">Share of the span the link spent sending: near 1 the link is the bottleneck.</param>
     /// <param name="QueueSeconds">Air time waiting to be sent now.</param>
     /// <param name="DroppedBlocks">Blocks the send queue dropped because the link fell too far behind (a running total).</param>
-    public readonly record struct ProbePumpStatus(double Load, double PeakLoad, double SendBusy, double QueueSeconds, long DroppedBlocks);
+    /// <param name="Codec">The Opus encoder the phone codes stations with ("libopus 1.5.2", or "Concentus …" for the C# one); empty when none yet.</param>
+    public readonly record struct ProbePumpStatus(double Load, double PeakLoad, double SendBusy, double QueueSeconds, long DroppedBlocks,
+        string Codec = "");
 
     /// <summary>
     /// Sends a pump's blocks on a thread of its own, so a link that stalls (Wi-Fi power save, a congested hop) never
@@ -135,8 +137,13 @@ namespace RadioSignal.Remote
         /// <summary>The body of a <see cref="ProbeMessageType.PumpStatus"/>.</summary>
         public static byte[] EncodeStatus(ProbePumpStatus status)
         {
-            var body = new byte[4 * 4 + 8];
+            byte[] codec = System.Text.Encoding.UTF8.GetBytes(status.Codec ?? "");
+            if (codec.Length > 255)
+                Array.Resize(ref codec, 255);
+            var body = new byte[4 * 4 + 8 + 1 + codec.Length];
             var span = body.AsSpan();
+            span[24] = (byte)codec.Length;
+            codec.CopyTo(span.Slice(25));
             System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(span, (float)status.Load);
             System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(span.Slice(4), (float)status.PeakLoad);
             System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(span.Slice(8), (float)status.SendBusy);
@@ -150,12 +157,17 @@ namespace RadioSignal.Remote
         {
             if (body.Length < 24)
                 return null;
+            // Then (newer probes) u8 length and the encoder's name
+            string codec = body.Length > 24 && body.Length >= 25 + body[24]
+                ? System.Text.Encoding.UTF8.GetString(body.Slice(25, body[24]))
+                : "";
             return new ProbePumpStatus(
                 System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(body),
                 System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(body.Slice(4)),
                 System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(body.Slice(8)),
                 System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(body.Slice(12)),
-                System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(body.Slice(16)));
+                System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(body.Slice(16)),
+                codec);
         }
     }
 }

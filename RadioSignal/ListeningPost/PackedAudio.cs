@@ -191,6 +191,12 @@ namespace RadioSignal.ListeningPost
 
         public PackedChannelRequest Request { get; }
 
+        /// <summary>
+        /// The Opus encoder in use: native libopus ("libopus 1.5.2") when the platform has it, else Concentus's own C#
+        /// port ("Concentus …"), which is several times slower.
+        /// </summary>
+        public string CodecVersion => _opus.GetVersionString();
+
         /// <summary>The station's demodulator (for tests and diagnostics).</summary>
         public StationDemodulator Demodulator => _demodulator;
 

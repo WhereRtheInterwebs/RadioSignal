@@ -314,8 +314,10 @@ public class PackedAudioTests
             Assert.Equal(ProbeMessageType.PumpStatus, link.Written[^1]);
             Assert.Equal(60 - queue.DroppedBlocks, link.Written.Count(t => t == ProbeMessageType.PackedBlock));
         }
-        Assert.Equal(new ProbePumpStatus(0.5f, 0.7f, 0.2f, 1.0, 3),
-            ProbeSendQueue.DecodeStatus(ProbeSendQueue.EncodeStatus(new ProbePumpStatus(0.5, 0.7, 0.2, 1.0, 3))));
+        Assert.Equal(new ProbePumpStatus(0.5f, 0.7f, 0.2f, 1.0, 3, "libopus 1.5.2"),
+            ProbeSendQueue.DecodeStatus(ProbeSendQueue.EncodeStatus(new ProbePumpStatus(0.5, 0.7, 0.2, 1.0, 3, "libopus 1.5.2"))));
+        // A status from a probe before the encoder name still reads, with no name
+        Assert.Equal("", ProbeSendQueue.DecodeStatus(ProbeSendQueue.EncodeStatus(new ProbePumpStatus(0.5, 0.7, 0.2, 1.0, 3)).AsSpan(0, 24))!.Value.Codec);
     }
 
     /// <summary>A radio on synthetic FM air, paced in real time.</summary>
@@ -424,5 +426,8 @@ public class PackedAudioTests
         _log.WriteLine($"Probe: load {pump.Load:P0} (peak {pump.PeakLoad:P0}), link busy {pump.SendBusy:P0}, queue {pump.QueueSeconds:F2} s");
         Assert.InRange(pump.Load, 0.0001, 1.0);
         Assert.Equal(0, pump.DroppedBlocks);
+        // No libopus on this machine: the C# encoder, named so the page can say so
+        _log.WriteLine($"Probe codes with {pump.Codec}");
+        Assert.StartsWith("Concentus", pump.Codec);
     }
 }

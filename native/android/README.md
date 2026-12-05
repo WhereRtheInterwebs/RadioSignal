@@ -10,7 +10,7 @@ option, but `hackrf.c` never uses it.
 | File | What it is |
 |---|---|
 | `hackrf-open-by-fd.patch` | Patch against the HackRF 2026.01.3 source: adds `hackrf_open_by_fd(int fd, hackrf_device**)` (via `libusb_wrap_sys_device`), makes `DISABLE_USB_DEVICE_DISCOVERY` set `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` before `libusb_init`, and narrows the transfer thread's signal mask (see below). |
-| `build-android.ps1` | Builds `libusb1.0.so` and the patched `libhackrf.so` with the NDK, and checks the result. |
+| `build-android.ps1` | Builds `libusb1.0.so`, the patched `libhackrf.so` and `libopus.so` with the NDK, and checks the result. |
 | `build/`, `out/` | Build scratch and output (git-ignored). |
 
 The patch is safe on other platforms as long as `DISABLE_USB_DEVICE_DISCOVERY` stays off there. It's off by
@@ -74,9 +74,14 @@ Your HackRF source folder is never modified: the script copies `host\libhackrf` 
 
 - `libhackrf.so`: depends on `libusb1.0.so` and reports its release as `2026.01.3+android-fd`
 - `libusb1.0.so`
+- `libopus.so`: libopus 1.5.2 (float, NEON), downloaded from downloads.xiph.org and hash-checked. The Concentus
+  Opus library finds it in the APK and codes the Listening Post stations' audio with it instead of its own,
+  several times slower, C# encoder. The app works without it. Rebuild just this one with
+  `.\native\android\build-android.ps1 -OpusOnly` (no HackRF source needed).
 
 At the end, the script checks that `hackrf_open_by_fd` is exported, the SONAME is unversioned (Android only
-loads `lib*.so` names), and libhackrf links against `libusb1.0.so`.
+loads `lib*.so` names), and libhackrf links against `libusb1.0.so`; and that libopus exports its encoder
+and decoder.
 
 ## Using it from the app
 

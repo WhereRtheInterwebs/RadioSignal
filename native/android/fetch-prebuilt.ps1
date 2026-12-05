@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Downloads the Android libhackrf.so / libusb1.0.so that GitHub Actions built, into out/arm64-v8a/.
+    Downloads the Android libhackrf.so / libusb1.0.so / libopus.so that GitHub Actions built, into out/arm64-v8a/.
 
 .DESCRIPTION
     Use this instead of build-android.ps1 when you don't have the NDK. Takes the newest release whose tag starts

@@ -708,6 +708,7 @@ namespace RadioSignal.Remote
             // Blocks go out on a thread of their own: a link that stalls must not stop the radio being read
             using var sender = new ProbeSendQueue(Connection);
             double load = 0, peakLoad = 0;
+            bool codecLogged = false;
             long statusStarted = Stopwatch.GetTimestamp();
 
             try
@@ -735,6 +736,11 @@ namespace RadioSignal.Remote
                         applied = wanted;
                         UpdateEncoders(packer, encoders, audioJobs);
                         reports = new PackedAudioReport[audioJobs.Count];
+                        if (audioJobs.Count > 0 && !codecLogged)
+                        {
+                            _log($"Packed band: coding stations with {audioJobs[0].Encoder.CodecVersion}");
+                            codecLogged = true;
+                        }
                     }
 
                     packer.Process(iq.AsSpan(0, n));
@@ -769,7 +775,8 @@ namespace RadioSignal.Remote
                     if (span >= PumpStatusSeconds)
                     {
                         double busy = (double)sender.TakeBusyTicks() / Stopwatch.Frequency / span;
-                        var status = new ProbePumpStatus(load, peakLoad, Math.Min(1.0, busy), sender.QueuedSeconds, sender.DroppedBlocks);
+                        string codec = audioJobs.Count > 0 ? audioJobs[0].Encoder.CodecVersion : "";
+                        var status = new ProbePumpStatus(load, peakLoad, Math.Min(1.0, busy), sender.QueuedSeconds, sender.DroppedBlocks, codec);
                         sender.Enqueue(ProbeMessageType.PumpStatus, ProbeSendQueue.EncodeStatus(status), 0);
                         peakLoad = 0;
                         statusStarted = Stopwatch.GetTimestamp();

@@ -11,10 +11,11 @@ component, as noted.
 | libhackrf | 2026.01.3 | BSD-3-Clause | `RadioSignal/hackrf.dll`; Android `libhackrf.so` (patched, see below) | https://github.com/greatscottgadgets/hackrf |
 | libusb | 1.0.30 (Windows DLL), 1.0.29 (Android build) | LGPL-2.1-or-later | `RadioSignal/libusb-1.0.dll`; Android `libusb1.0.so` | https://github.com/libusb/libusb |
 | pthreads4w (`pthreadVC3.dll`) | 3.0.0 | Apache-2.0 (verify against the build you took the DLL from) | `RadioSignal/pthreadVC3.dll` | https://sourceforge.net/projects/pthreads4w/ |
+| libopus | 1.5.2 | BSD-3-Clause | Android `libopus.so` (built from the xiph.org release, unmodified) | https://opus-codec.org/ |
 | LAME MP3 encoder | via NAudio.Lame 2.1.0 | LGPL-2.0-or-later | native encoder DLLs in the NuGet package, copied at build | https://lame.sourceforge.io/ |
 
 License texts: [libhackrf](licenses/libhackrf-BSD-3-Clause.txt), [libusb](licenses/libusb-LGPL-2.1.txt),
-[pthreads4w](licenses/pthreads4w-Apache-2.0.txt), [LAME](licenses/lame-LGPL-2.0.txt).
+[pthreads4w](licenses/pthreads4w-Apache-2.0.txt), [LAME](licenses/lame-LGPL-2.0.txt), [libopus](licenses/libopus-BSD-3-Clause.txt).
 
 ### Modified libhackrf (Android)
 
