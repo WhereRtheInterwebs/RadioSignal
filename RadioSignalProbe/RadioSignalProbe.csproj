@@ -62,6 +62,12 @@
   <ItemGroup>
     <AndroidNativeLibrary Include="$(NativeLibDir)libhackrf.so" Abi="arm64-v8a" />
     <AndroidNativeLibrary Include="$(NativeLibDir)libusb1.0.so" Abi="arm64-v8a" />
+    <!--
+      Native libopus, when it has been built: the Concentus Opus library finds libopus.so in the APK and codes the
+      stations' audio with it, several times faster than its own C# encoder. Without it the app still works, on the
+      C# encoder (OpusNativeLibWarning says so).
+    -->
+    <AndroidNativeLibrary Include="$(NativeLibDir)libopus.so" Abi="arm64-v8a" Condition="Exists('$(NativeLibDir)libopus.so')" />
   </ItemGroup>
 
   <ItemGroup>
@@ -73,15 +79,7 @@
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\native\android\fetch-prebuilt.ps1&quot;" ContinueOnError="true" IgnoreExitCode="true" />
   </Target>
 
-  <!--
-    Native libopus, when it has been built: the Concentus Opus library finds libopus.so in the APK and codes the
-    stations' audio with it, several times faster than its own C# encoder. Without it the app still works, on the
-    C# encoder. Added in a target so a library built or fetched after the project was loaded is still picked up.
-  -->
-  <Target Name="AddOpusNativeLib" BeforeTargets="BeforeBuild">
-    <ItemGroup Condition="Exists('$(NativeLibDir)libopus.so')">
-      <AndroidNativeLibrary Include="$(NativeLibDir)libopus.so" Abi="arm64-v8a" />
-    </ItemGroup>
+  <Target Name="OpusNativeLibWarning" BeforeTargets="Build">
     <Warning Condition="!Exists('$(NativeLibDir)libopus.so')" Text="libopus.so not found in $(NativeLibDir): the probe will code audio with the slower C# Opus encoder. Run native\android\build-android.ps1 -OpusOnly (needs the NDK) or fetch a native-android release that includes it." />
   </Target>
 
