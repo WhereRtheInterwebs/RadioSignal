@@ -40,10 +40,15 @@ namespace RadioSignal.Remote
         /// with its power spectrum when <paramref name="withPower"/> and it has some. Returns the body length.
         /// </summary>
         public static int Encode(BandPacker packer, bool withPower, long dropped, float ringFill, double centreMHz, int inputSamples,
+            ref byte[] buffer, IReadOnlyList<PackedAudioReport>? audio = null) =>
+            Encode(packer.Snapshot(withPower), dropped, ringFill, centreMHz, inputSamples, ref buffer, audio);
+
+        /// <summary>As above, from a block the packer copied out (<see cref="BandPacker.Snapshot"/>), so the packer can go on to the next.</summary>
+        public static int Encode(PackedSnapshot packer, long dropped, float ringFill, double centreMHz, int inputSamples,
             ref byte[] buffer, IReadOnlyList<PackedAudioReport>? audio = null)
         {
             int fftSize = packer.FftSize;
-            int powerBlocks = withPower ? Math.Min(packer.Power.Count, ushort.MaxValue) : 0;
+            int powerBlocks = packer.PowerDb != null ? Math.Min(packer.PowerBlocks, ushort.MaxValue) : 0;
             int length = HeaderBytes + (powerBlocks > 0 ? fftSize * 2 : 0) + 2;
             int iqChannels = 0;
             for (int c = 0; c < packer.ChannelCount; c++)
@@ -69,11 +74,10 @@ namespace RadioSignal.Remote
             int at = HeaderBytes;
             if (powerBlocks > 0)
             {
-                var power = packer.Power.Power;
-                float scale = 1f / packer.Power.Count;
+                var power = packer.PowerDb!;
                 for (int i = 0; i < fftSize; i++, at += 2)
                 {
-                    float db = 10f * MathF.Log10(power[i] * scale + 1e-12f);
+                    float db = power[i];
                     BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at),
                         (ushort)Math.Clamp(MathF.Round((db + PowerOffsetDb) * PowerStepsPerDb), 0f, ushort.MaxValue));
                 }

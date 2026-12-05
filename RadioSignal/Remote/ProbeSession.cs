@@ -31,6 +31,45 @@ namespace RadioSignal.Remote
         /// <summary>Packed band: air time between power spectra (the desktop searches the band about 4 times a second).</summary>
         private const double PackedPowerSeconds = 0.1;
 
+        /// <summary>Packed band: air time between the pump's breakdown of where its time goes, in the phone's log.</summary>
+        private const double ProfileSeconds = 5.0;
+
+        /// <summary>
+        /// Where the packed pump's time goes, as shares of air time: what it does on its own thread (the band split,
+        /// packing for the wire) and the stations' stage, wall time and summed over the cores (demodulating, coding).
+        /// </summary>
+        private sealed class PumpProfile
+        {
+            public long Convert, Split, Stations, Wire;
+            public double Air;
+
+            /// <summary>The packer's forward-transform and extraction ticks when this profile started.</summary>
+            public (long Forward, long Extract) StartTicks;
+
+            public string Report(List<(PackedAudioEncoder Encoder, int Index)> jobs, (long Forward, long Extract) packerTicks)
+            {
+                long demod = 0, code = 0;
+                int coding = 0;
+                foreach (var (encoder, _) in jobs)
+                {
+                    var (d, c) = encoder.TakeTicks();
+                    demod += d;
+                    code += c;
+                    if (encoder.Coding)
+                        coding++;
+                }
+                string Share(long ticks) => (ticks / (double)Stopwatch.Frequency / Air).ToString("P0", System.Globalization.CultureInfo.InvariantCulture);
+                long forward = packerTicks.Forward - StartTicks.Forward, extract = packerTicks.Extract - StartTicks.Extract;
+                return $"Pump over {Air:F0} s: split {Share(Split)} on the pump thread (summed over cores: transforms {Share(forward)}," +
+                    $" channel extraction {Share(extract)}); stations stage {Share(Stations + Wire)} (wire {Share(Wire)}) alongside it;" +
+                    $" convert {Share(Convert)}. Stations summed over cores: demodulate {Share(demod)}, Opus {Share(code)}" +
+                    $" for {coding} of {jobs.Count} coded; {Environment.ProcessorCount} cores";
+            }
+        }
+
+        /// <summary>The packer's transform and extraction ticks, for the profile (the stations stage reads the pump's packer).</summary>
+        private volatile Func<(long Forward, long Extract)> _packerTicks = () => (0, 0);
+
         /// <summary>Packed band: wall time between <see cref="ProbeMessageType.PumpStatus"/> reports.</summary>
         private const double PumpStatusSeconds = 1.0;
 
@@ -634,8 +673,13 @@ namespace RadioSignal.Remote
         /// Reads the next ~50 ms of the band, writes it to the outbox when recording, and converts it (DC removed).
         /// False when the pump is to stop: stopped on purpose, or the radio failed (reported).
         /// </summary>
-        private bool ReadBlock(IRadioRxStream rx, ref byte[] raw, ref ComplexF[] iq, out int n, out double rateMHz)
+        private bool ReadBlock(IRadioRxStream rx, ref byte[] raw, ref ComplexF[] iq, out int n, out double rateMHz) =>
+            ReadBlock(rx, ref raw, ref iq, out n, out rateMHz, out _);
+
+        /// <summary>As above; <paramref name="convertTicks"/> is the time spent converting the bytes to samples.</summary>
+        private bool ReadBlock(IRadioRxStream rx, ref byte[] raw, ref ComplexF[] iq, out int n, out double rateMHz, out long convertTicks)
         {
+            convertTicks = 0;
             n = 0;
             rateMHz = _radio.SampleFrequencyMHz;
             int blockBytes = Math.Max(1, (int)Math.Round(rateMHz * 1e6 * 2 * BlockSeconds / TransferBytes)) * TransferBytes;
@@ -661,32 +705,36 @@ namespace RadioSignal.Remote
             if (_recording && _outbox != null && !_outbox.Write(raw))
                 EndRecording("the phone's outbox reached its storage cap");
             // The HackRF's DC spike is removed here: the channel at the offset must not carry it
+            long converting = Stopwatch.GetTimestamp();
             n = ComplexF.ConvertFromHackRfBytes(raw, iq, removeDc: true);
+            convertTicks = Stopwatch.GetTimestamp() - converting;
             return true;
         }
 
         /// <summary>
-        /// The packed band: reads ~50 ms blocks, splits each with a <see cref="BandPacker"/> and sends one
-        /// <see cref="ProbeMessageType.PackedBlock"/> with the channels the desktop wants, and the band's power
-        /// spectrum every ~100 ms. Channels asked for as I/Q are demodulated on the desktop; channels asked for as audio
-        /// are demodulated here, all at once, and go as Opus with their measurements and RDS groups.
-        /// </summary>
-        /// <summary>
-        /// After the packer's channels change: one encoder per channel asked for as audio, kept for a channel that stayed
-        /// the same (its demodulator and codec carry on without a break), and where each is in the packer's list.
+        /// After the channels change: one encoder per channel asked for as audio, kept for a channel that stayed the
+        /// same (its demodulator and codec carry on without a break), and where each is in the block's list.
         /// </summary>
         internal static void UpdateEncoders(BandPacker packer, Dictionary<int, PackedAudioEncoder> encoders,
-            List<(PackedAudioEncoder Encoder, int Index)> jobs)
+            List<(PackedAudioEncoder Encoder, int Index)> jobs) =>
+            UpdateEncoders(packer.ChannelCount, packer.RequestAt, bins => packer.ChannelRateHz(bins), encoders, jobs);
+
+        internal static void UpdateEncoders(PackedSnapshot block, Dictionary<int, PackedAudioEncoder> encoders,
+            List<(PackedAudioEncoder Encoder, int Index)> jobs) =>
+            UpdateEncoders(block.ChannelCount, block.RequestAt, bins => bins * block.InputSampleRateHz / block.FftSize, encoders, jobs);
+
+        private static void UpdateEncoders(int count, Func<int, PackedChannelRequest> requestAt, Func<int, double> rateOf,
+            Dictionary<int, PackedAudioEncoder> encoders, List<(PackedAudioEncoder Encoder, int Index)> jobs)
         {
             jobs.Clear();
             var kept = new HashSet<int>();
-            for (int i = 0; i < packer.ChannelCount; i++)
+            for (int i = 0; i < count; i++)
             {
-                var request = packer.RequestAt(i);
+                var request = requestAt(i);
                 if (request.Audio == null)
                     continue;
                 if (!encoders.TryGetValue(request.Id, out var encoder) || encoder.Request != request)
-                    encoders[request.Id] = encoder = new PackedAudioEncoder(request, packer.ChannelRateHz(request.Bins));
+                    encoders[request.Id] = encoder = new PackedAudioEncoder(request, rateOf(request.Bins));
                 jobs.Add((encoder, i));
                 kept.Add(request.Id);
             }
@@ -694,37 +742,78 @@ namespace RadioSignal.Remote
                 encoders.Remove(id);
         }
 
+        /// <summary>
+        /// Pieces each block's band split is spread over (<see cref="FftChannelBank.Parallelism"/>): more than the
+        /// cores, so fast and slow cores (a phone has both) each take as many as they can.
+        /// </summary>
+        private static int SplitParallelism => Math.Max(1, Environment.ProcessorCount * 2);
+
+        /// <summary>One block on its way from the split to the wire.</summary>
+        private sealed class PumpJob
+        {
+            public readonly PackedSnapshot Block = new();
+            public int InputSamples;
+            public double RateHz;
+            public long Dropped;
+            public float RingFill;
+            public double CarrierMHz;
+            public long ReadTicks, ConvertTicks, SplitTicks;
+            public bool ChannelsChanged;
+        }
+
+        /// <summary>
+        /// The packed band, in two stages that overlap: this thread reads ~50 ms blocks and splits each with a
+        /// <see cref="BandPacker"/> (spread over the cores), while a second thread takes the block before it, demodulates
+        /// the channels asked for as audio (all at once, as Opus with their measurements, waveform and RDS groups) and
+        /// queues one <see cref="ProbeMessageType.PackedBlock"/> with the band's power spectrum every ~100 ms. So the
+        /// phone keeps up while either stage alone fits in real time, not only both together. Channels asked for as I/Q
+        /// go as samples, demodulated on the desktop.
+        /// </summary>
         private void PumpPacked(IRadioRxStream rx, int fftSize)
         {
             BandPacker? packer = null;
             IReadOnlyList<PackedChannelRequest>? applied = null;
-            var encoders = new Dictionary<int, PackedAudioEncoder>();
-            var audioJobs = new List<(PackedAudioEncoder Encoder, int Index)>();
-            PackedAudioReport[] reports = Array.Empty<PackedAudioReport>();
             byte[] raw = Array.Empty<byte>();
             var iq = Array.Empty<ComplexF>();
-            byte[] body = Array.Empty<byte>();
             long samplesSincePower = 0;
             // Blocks go out on a thread of their own: a link that stalls must not stop the radio being read
             using var sender = new ProbeSendQueue(Connection);
-            double load = 0, peakLoad = 0;
-            bool codecLogged = false;
-            long statusStarted = Stopwatch.GetTimestamp();
+            // Two blocks in flight: one being split here, one with the stations stage. Taking a free one waits when the
+            // stations stage is behind, and the radio's buffer absorbs that.
+            var free = new System.Collections.Concurrent.BlockingCollection<PumpJob>(2) { new PumpJob(), new PumpJob() };
+            var ready = new System.Collections.Concurrent.BlockingCollection<PumpJob>(2);
+            Exception? stageFailure = null;
+            var stage = new Thread(() =>
+            {
+                try
+                {
+                    RunStationsStage(ready, free, sender);
+                }
+                catch (Exception ex)
+                {
+                    stageFailure = ex;
+                    free.CompleteAdding();
+                }
+            }) { IsBackground = true, Name = "Probe stations", Priority = ThreadPriority.AboveNormal };
+            stage.Start();
+            long lastRead = Stopwatch.GetTimestamp();
 
             try
             {
                 while (!_pumpStop)
                 {
-                    if (!ReadBlock(rx, ref raw, ref iq, out int n, out double rateMHz))
+                    if (!ReadBlock(rx, ref raw, ref iq, out int n, out double rateMHz, out long convertTicks))
                         return;
                     long started = Stopwatch.GetTimestamp();
+                    long readTicks = started - lastRead;
 
                     double rateHz = rateMHz * 1e6;
+                    bool changed = false;
                     if (packer == null || Math.Abs(packer.InputSampleRateHz - rateHz) > 1e-3)
                     {
-                        packer = new BandPacker(rateHz, fftSize);
+                        var created = packer = new BandPacker(rateHz, fftSize) { Parallelism = SplitParallelism };
+                        _packerTicks = () => created.Ticks;
                         applied = null;
-                        encoders.Clear();
                         samplesSincePower = 0;
                     }
                     var wanted = _packedChannels;
@@ -734,53 +823,42 @@ namespace RadioSignal.Remote
                         if (refused > 0)
                             _log($"Packed band: {refused} channel(s) left out (off the band's edge or malformed)");
                         applied = wanted;
-                        UpdateEncoders(packer, encoders, audioJobs);
-                        reports = new PackedAudioReport[audioJobs.Count];
-                        if (audioJobs.Count > 0 && !codecLogged)
-                        {
-                            _log($"Packed band: coding stations with {audioJobs[0].Encoder.CodecVersion}");
-                            codecLogged = true;
-                        }
+                        changed = true;
                     }
 
                     packer.Process(iq.AsSpan(0, n));
-                    if (audioJobs.Count > 0)
-                    {
-                        // Stations share nothing, so they demodulate and code in parallel, as on the desktop
-                        var controls = _audioControls;
-                        Parallel.For(0, audioJobs.Count, j =>
-                        {
-                            var (encoder, index) = audioJobs[j];
-                            var control = controls.TryGetValue(encoder.Request.Id, out var c) ? c : NoControl;
-                            reports[j] = encoder.Process(packer.OutputAt(index), control);
-                        });
-                    }
                     samplesSincePower += n;
                     bool withPower = packer.Power.Count > 0 && samplesSincePower >= PackedPowerSeconds * rateHz;
-                    int length = PackedBlockCodec.Encode(packer, withPower, rx.DroppedTransfers, (float)rx.RingFill,
-                        Volatile.Read(ref _carrierMHz), n, ref body, reports);
+
+                    PumpJob job;
+                    try
+                    {
+                        job = free.Take();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The stations stage ended: a link that is gone ends the pump quietly, anything else is a failure
+                        throw stageFailure is IOException or SocketException or ObjectDisposedException
+                            ? new IOException("The probe link is gone.", stageFailure)
+                            : new InvalidOperationException("The probe's stations stage failed.", stageFailure);
+                    }
+                    packer.Snapshot(withPower, job.Block);
                     if (withPower)
                     {
                         packer.Power.Clear();
                         samplesSincePower = 0;
                     }
-                    double airSeconds = n / rateHz;
-                    sender.Enqueue(ProbeMessageType.PackedBlock, body.AsSpan(0, length).ToArray(), airSeconds);
-
-                    // How long the phone took over this block's air time, and once a second, the report
-                    double blockLoad = Stopwatch.GetElapsedTime(started).TotalSeconds / airSeconds;
-                    load = load == 0 ? blockLoad : load + (blockLoad - load) * 0.1;
-                    peakLoad = Math.Max(peakLoad, blockLoad);
-                    double span = Stopwatch.GetElapsedTime(statusStarted).TotalSeconds;
-                    if (span >= PumpStatusSeconds)
-                    {
-                        double busy = (double)sender.TakeBusyTicks() / Stopwatch.Frequency / span;
-                        string codec = audioJobs.Count > 0 ? audioJobs[0].Encoder.CodecVersion : "";
-                        var status = new ProbePumpStatus(load, peakLoad, Math.Min(1.0, busy), sender.QueuedSeconds, sender.DroppedBlocks, codec);
-                        sender.Enqueue(ProbeMessageType.PumpStatus, ProbeSendQueue.EncodeStatus(status), 0);
-                        peakLoad = 0;
-                        statusStarted = Stopwatch.GetTimestamp();
-                    }
+                    job.InputSamples = n;
+                    job.RateHz = rateHz;
+                    job.Dropped = rx.DroppedTransfers;
+                    job.RingFill = (float)rx.RingFill;
+                    job.CarrierMHz = Volatile.Read(ref _carrierMHz);
+                    job.ReadTicks = readTicks;
+                    job.ConvertTicks = convertTicks;
+                    job.ChannelsChanged = changed;
+                    lastRead = Stopwatch.GetTimestamp();
+                    job.SplitTicks = lastRead - started;
+                    ready.Add(job);
                 }
             }
             catch (Exception) when (_pumpStop || _closed)
@@ -794,6 +872,96 @@ namespace RadioSignal.Remote
             catch (Exception ex)
             {
                 RadioStreamFailed(rx, ex);
+            }
+            finally
+            {
+                ready.CompleteAdding();
+                stage.Join(TimeSpan.FromSeconds(2));
+            }
+        }
+
+        /// <summary>
+        /// The second stage of <see cref="PumpPacked"/>: demodulates and codes each block's audio channels, packs the
+        /// block for the wire and queues it, and reports how both stages keep up.
+        /// </summary>
+        private void RunStationsStage(System.Collections.Concurrent.BlockingCollection<PumpJob> ready,
+            System.Collections.Concurrent.BlockingCollection<PumpJob> free, ProbeSendQueue sender)
+        {
+            var encoders = new Dictionary<int, PackedAudioEncoder>();
+            var audioJobs = new List<(PackedAudioEncoder Encoder, int Index)>();
+            PackedAudioReport[] reports = Array.Empty<PackedAudioReport>();
+            byte[] body = Array.Empty<byte>();
+            double load = 0, peakLoad = 0, lastRate = 0;
+            bool codecLogged = false;
+            var profile = new PumpProfile { StartTicks = _packerTicks() };
+            long statusStarted = Stopwatch.GetTimestamp();
+
+            foreach (var job in ready.GetConsumingEnumerable())
+            {
+                long started = Stopwatch.GetTimestamp();
+                var block = job.Block;
+                if (job.RateHz != lastRate)
+                {
+                    encoders.Clear();
+                    lastRate = job.RateHz;
+                    job.ChannelsChanged = true;
+                }
+                if (job.ChannelsChanged)
+                {
+                    UpdateEncoders(block, encoders, audioJobs);
+                    reports = new PackedAudioReport[audioJobs.Count];
+                    if (audioJobs.Count > 0 && !codecLogged)
+                    {
+                        _log($"Packed band: coding stations with {audioJobs[0].Encoder.CodecVersion}");
+                        codecLogged = true;
+                    }
+                }
+                if (audioJobs.Count > 0)
+                {
+                    // Stations share nothing, so they demodulate and code in parallel, as on the desktop
+                    var controls = _audioControls;
+                    Parallel.For(0, audioJobs.Count, j =>
+                    {
+                        var (encoder, index) = audioJobs[j];
+                        var control = controls.TryGetValue(encoder.Request.Id, out var c) ? c : NoControl;
+                        reports[j] = encoder.Process(block.OutputAt(index), control);
+                    });
+                }
+                long wireStarted = Stopwatch.GetTimestamp();
+                int length = PackedBlockCodec.Encode(block, job.Dropped, job.RingFill, job.CarrierMHz, job.InputSamples, ref body, reports);
+                double airSeconds = job.InputSamples / job.RateHz;
+                sender.Enqueue(ProbeMessageType.PackedBlock, body.AsSpan(0, length).ToArray(), airSeconds);
+                long finished = Stopwatch.GetTimestamp();
+
+                // The stages overlap, so the phone keeps up while the slower of the two fits in the block's air time
+                double splitLoad = job.SplitTicks / (double)Stopwatch.Frequency / airSeconds;
+                double stationsLoad = (finished - started) / (double)Stopwatch.Frequency / airSeconds;
+                double blockLoad = Math.Max(splitLoad, stationsLoad);
+                load = load == 0 ? blockLoad : load + (blockLoad - load) * 0.1;
+                peakLoad = Math.Max(peakLoad, blockLoad);
+
+                profile.Convert += job.ConvertTicks;
+                profile.Split += job.SplitTicks;
+                profile.Stations += wireStarted - started;
+                profile.Wire += finished - wireStarted;
+                profile.Air += airSeconds;
+                free.Add(job);
+                if (profile.Air >= ProfileSeconds)
+                {
+                    _log(profile.Report(audioJobs, _packerTicks()));
+                    profile = new PumpProfile { StartTicks = _packerTicks() };
+                }
+
+                double span = Stopwatch.GetElapsedTime(statusStarted).TotalSeconds;
+                if (span >= PumpStatusSeconds)
+                {
+                    double busy = (double)sender.TakeBusyTicks() / Stopwatch.Frequency / span;
+                    string codec = audioJobs.Count > 0 ? audioJobs[0].Encoder.CodecVersion : "";
+                    var status = new ProbePumpStatus(load, peakLoad, Math.Min(1.0, busy), sender.QueuedSeconds, sender.DroppedBlocks, codec);
+                    sender.Enqueue(ProbeMessageType.PumpStatus, ProbeSendQueue.EncodeStatus(status), 0);
+                    peakLoad = 0;
+                    statusStarted = Stopwatch.GetTimestamp();
+                }
             }
         }
 

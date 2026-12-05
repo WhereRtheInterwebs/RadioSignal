@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Threading;
 using Concentus;
 using Concentus.Enums;
 using RadioSignal.Dsp;
@@ -250,9 +251,38 @@ namespace RadioSignal.ListeningPost
         public StationDemodulator Demodulator => _demodulator;
 
         /// <summary>Demodulates the channel's samples from the last block and codes what audio they made.</summary>
+        /// <summary>True while the codec runs (the desktop wants this station's audio).</summary>
+        public bool Coding => _coding;
+
+        private long _demodTicks, _codeTicks;
+
+        /// <summary>Time spent demodulating and coding since the last call (Stopwatch ticks), for the probe's profile.</summary>
+        public (long Demodulate, long Code) TakeTicks()
+        {
+            var ticks = (Interlocked.Exchange(ref _demodTicks, 0), Interlocked.Exchange(ref _codeTicks, 0));
+            return ticks;
+        }
+
         public PackedAudioReport Process(ReadOnlySpan<ComplexF> samples, in StationControl control)
         {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
+            {
+                return ProcessTimed(samples, control, started);
+            }
+            finally
+            {
+                Interlocked.Add(ref _codeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - _codeFrom);
+            }
+        }
+
+        private long _codeFrom;
+
+        private PackedAudioReport ProcessTimed(ReadOnlySpan<ComplexF> samples, in StationControl control, long started)
+        {
             _demodulator.Demodulate(samples, control);
+            _codeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+            Interlocked.Add(ref _demodTicks, _codeFrom - started);
             int count = _demodulator.AudioCount;
             List<byte[]>? packets = null;
             var left = _demodulator.Left;

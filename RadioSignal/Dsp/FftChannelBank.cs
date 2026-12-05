@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace RadioSignal.Dsp
 {
@@ -76,8 +77,42 @@ namespace RadioSignal.Dsp
 
         public IReadOnlyList<Channel> Channels => _channels;
 
-        /// <summary>Called with every block's spectrum, before the channels take their bins. Null when nobody listens.</summary>
+        /// <summary>
+        /// Called with every block's spectrum, before the channels take their bins. Null when nobody listens. With
+        /// <see cref="Parallelism"/> above 1 it is called from several threads at once, blocks in no particular order.
+        /// </summary>
         public SpectrumHandler? SpectrumReady { get; set; }
+
+        /// <summary>
+        /// How many pieces each <see cref="Process"/> call's blocks are split into, transformed on the thread pool at
+        /// once: 1 (the default) does everything on the calling thread. Several pieces of many blocks each keep the
+        /// cores busy without handing them work too small to be worth it (one 4096-point transform is ~21 µs on a
+        /// Pixel 9). The output is the same either way.
+        /// </summary>
+        public int Parallelism { get; set; } = 1;
+
+        /// <summary>Time spent in forward transforms and in the channels' extraction, summed over threads (Stopwatch ticks).</summary>
+        public long ForwardTicks => Interlocked.Read(ref _forwardTicks);
+
+        public long ExtractTicks => Interlocked.Read(ref _extractTicks);
+
+        private long _forwardTicks, _extractTicks;
+
+        /// <summary>Per-piece scratch for the parallel path: a spectrum and each inverse size's buffers.</summary>
+        private sealed class Scratch
+        {
+            public readonly ComplexF[] Spectrum;
+            public readonly Dictionary<int, (ComplexF[] In, ComplexF[] Out)> Inverse = new();
+            public Scratch(int fftSize) => Spectrum = new ComplexF[fftSize];
+            public (ComplexF[] In, ComplexF[] Out) For(int bins)
+            {
+                if (!Inverse.TryGetValue(bins, out var buffers))
+                    Inverse[bins] = buffers = (new ComplexF[bins], new ComplexF[bins]);
+                return buffers;
+            }
+        }
+
+        private Scratch[] _scratch = Array.Empty<Scratch>();
 
         /// <summary>
         /// Adds a channel centred <paramref name="offsetHz"/> from the stream's centre frequency, flat over
@@ -157,18 +192,32 @@ namespace RadioSignal.Dsp
             int n = FftSize;
             int pos = 0;
             var handler = SpectrumReady;
-            // One core throughout: a 4096-point transform takes ~21 µs on a Pixel 9, too little to hand to another
-            // core, and spreading the transforms or the channels over the cores measured slower there (25 channels at
-            // 20 MSPS: ~300 ms per second of signal on one core, ~390 ms spread out)
-            while (_workCount - pos >= n)
+            int blocks = _workCount >= n ? (_workCount - n) / Hop + 1 : 0;
+            int pieces = Math.Min(Parallelism, blocks / 8);
+            if (pieces > 1)
             {
-                _fft.Forward(_work.AsSpan(pos, n), _spectrum);
-                handler?.Invoke(_spectrum, _block);
-                long blockStart = _block * Hop - _prefix;
-                for (int c = 0; c < _channels.Count; c++)
-                    _channels[c].Extract(_spectrum, _block, blockStart);
-                _block++;
-                pos += Hop;
+                // Spread over the cores in a few large pieces: spreading single transforms or single channels measured
+                // slower on a Pixel 9 (25 channels at 20 MSPS: ~300 ms per second of signal on one core, ~390 ms
+                // spread out), because each piece of work was too small to be worth handing over
+                ProcessParallel(blocks, pieces, handler);
+                pos = blocks * Hop;
+            }
+            else
+            {
+                while (_workCount - pos >= n)
+                {
+                    long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    _fft.Forward(_work.AsSpan(pos, n), _spectrum);
+                    handler?.Invoke(_spectrum, _block);
+                    long transformed = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long blockStart = _block * Hop - _prefix;
+                    for (int c = 0; c < _channels.Count; c++)
+                        _channels[c].Extract(_spectrum, _block, blockStart);
+                    _forwardTicks += transformed - started;
+                    _extractTicks += System.Diagnostics.Stopwatch.GetTimestamp() - transformed;
+                    _block++;
+                    pos += Hop;
+                }
             }
 
             if (pos > 0)
@@ -176,6 +225,52 @@ namespace RadioSignal.Dsp
                 Array.Copy(_work, pos, _work, 0, _workCount - pos);
                 _workCount -= pos;
             }
+        }
+
+        /// <summary>
+        /// The next <paramref name="blocks"/> blocks in <paramref name="pieces"/> pieces on the thread pool. Every block's
+        /// outputs have their place in each channel's output known in advance, so the pieces write side by side.
+        /// </summary>
+        private void ProcessParallel(int blocks, int pieces, SpectrumHandler? handler)
+        {
+            if (_scratch.Length < pieces)
+            {
+                var more = new Scratch[pieces];
+                for (int i = 0; i < pieces; i++)
+                    more[i] = i < _scratch.Length ? _scratch[i] : new Scratch(FftSize);
+                _scratch = more;
+            }
+            var channels = _channels.ToArray();
+            foreach (var channel in channels)
+                channel.Reserve(blocks);
+
+            long firstBlock = _block;
+            var work = _work;
+            int n = FftSize;
+            System.Threading.Tasks.Parallel.For(0, pieces, piece =>
+            {
+                var scratch = _scratch[piece];
+                long forward = 0, extract = 0;
+                for (int b = blocks * piece / pieces, end = blocks * (piece + 1) / pieces; b < end; b++)
+                {
+                    long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long block = firstBlock + b;
+                    _fft.Forward(work.AsSpan(b * Hop, n), scratch.Spectrum);
+                    handler?.Invoke(scratch.Spectrum, block);
+                    long transformed = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long blockStart = block * Hop - _prefix;
+                    foreach (var channel in channels)
+                    {
+                        var (input, output) = scratch.For(channel.Bins);
+                        channel.ExtractInto(scratch.Spectrum, block, blockStart, b, input, output);
+                    }
+                    forward += transformed - started;
+                    extract += System.Diagnostics.Stopwatch.GetTimestamp() - transformed;
+                }
+                Interlocked.Add(ref _forwardTicks, forward);
+                Interlocked.Add(ref _extractTicks, extract);
+            });
+            _block += blocks;
         }
 
         /// <summary>
@@ -279,10 +374,37 @@ namespace RadioSignal.Dsp
             /// <summary>Takes this channel's bins from one block's spectrum and appends the block's outputs.</summary>
             internal void Extract(ReadOnlySpan<ComplexF> spectrum, long block, long blockStart)
             {
-                int bins = _in.Length;
+                if (_outputCount + _keep > _output.Length)
+                    Array.Resize(ref _output, Math.Max(_outputCount + _keep, _output.Length * 2));
+                Write(spectrum, block, blockStart, _output.AsSpan(_outputCount, _keep), _in, _out);
+                _outputCount += _keep;
+            }
+
+            /// <summary>Makes room for <paramref name="blocks"/> blocks' outputs, written by <see cref="ExtractInto"/> in any order.</summary>
+            internal void Reserve(int blocks)
+            {
+                int count = _outputCount + blocks * _keep;
+                if (count > _output.Length)
+                    Array.Resize(ref _output, Math.Max(count, _output.Length * 2));
+                _reserveBase = _outputCount;
+                _outputCount = count;
+            }
+
+            private int _reserveBase;
+
+            /// <summary>
+            /// The parallel path: block number <paramref name="index"/> of those <see cref="Reserve"/>d, written in its
+            /// place, with the caller's own scratch buffers (one set per thread).
+            /// </summary>
+            internal void ExtractInto(ReadOnlySpan<ComplexF> spectrum, long block, long blockStart, int index, ComplexF[] input, ComplexF[] output) =>
+                Write(spectrum, block, blockStart, _output.AsSpan(_reserveBase + index * _keep, _keep), input, output);
+
+            private void Write(ReadOnlySpan<ComplexF> spectrum, long block, long blockStart, Span<ComplexF> into, ComplexF[] input, ComplexF[] output)
+            {
+                int bins = input.Length;
                 for (int q = 0; q < bins; q++)
-                    _in[q] = spectrum[_sourceBin[q]] * _weight[q];
-                _inverse.Inverse(_in, _out);
+                    input[q] = spectrum[_sourceBin[q]] * _weight[q];
+                _inverse.Inverse(input, output);
 
                 // Moving the centre bin to DC mixed with a phase that restarts at every block. Against the stream's
                 // own clock the mixer is e^{−j2π·offset·t/rate}, so this block still needs
@@ -294,21 +416,17 @@ namespace RadioSignal.Dsp
                 fractionTurns -= Math.Floor(fractionTurns);
                 var (sin, cos) = Math.SinCos(-2.0 * Math.PI * ((double)binTurns / n + fractionTurns));
 
-                if (_outputCount + _keep > _output.Length)
-                    Array.Resize(ref _output, Math.Max(_outputCount + _keep, _output.Length * 2));
-
                 int first = (bins - _keep) / 2;
                 for (int i = 0; i < _keep; i++)
                 {
-                    var y = _out[first + i];
-                    _output[_outputCount + i] = new ComplexF(
+                    var y = output[first + i];
+                    into[i] = new ComplexF(
                         (float)(y.Real * cos - y.Imag * sin),
                         (float)(y.Real * sin + y.Imag * cos));
                     double nextCos = cos * _stepCos - sin * _stepSin;
                     sin = sin * _stepCos + cos * _stepSin;
                     cos = nextCos;
                 }
-                _outputCount += _keep;
             }
         }
     }

@@ -13,6 +13,52 @@ namespace RadioSignal.Dsp
     public sealed record PackedChannelRequest(int Id, double OffsetHz, double BandwidthHz, int Bins,
         RadioSignal.ListeningPost.PackedAudio? Audio = null);
 
+    /// <summary>One block of a <see cref="BandPacker"/>, copied out: the channels asked for, their samples, and the spectrum if it rides along.</summary>
+    public sealed class PackedSnapshot
+    {
+        private PackedChannelRequest[] _requests = Array.Empty<PackedChannelRequest>();
+        private ComplexF[][] _samples = Array.Empty<ComplexF[]>();
+        private int[] _counts = Array.Empty<int>();
+        private float[]? _power;
+
+        public double InputSampleRateHz { get; internal set; }
+
+        public int FftSize { get; internal set; }
+
+        public int ChannelCount { get; private set; }
+
+        public PackedChannelRequest RequestAt(int index) => _requests[index];
+
+        public ReadOnlySpan<ComplexF> OutputAt(int index) => _samples[index].AsSpan(0, _counts[index]);
+
+        /// <summary>The average power per block in dB, bins from −rate/2 to +rate/2; null when this block carries none.</summary>
+        public float[]? PowerDb { get; internal set; }
+
+        public int PowerBlocks { get; internal set; }
+
+        internal void SetChannels(int count)
+        {
+            if (_requests.Length < count)
+            {
+                Array.Resize(ref _requests, count);
+                Array.Resize(ref _samples, count);
+                Array.Resize(ref _counts, count);
+            }
+            ChannelCount = count;
+        }
+
+        internal void Copy(int index, PackedChannelRequest request, ReadOnlySpan<ComplexF> samples)
+        {
+            _requests[index] = request;
+            if (_samples[index] == null || _samples[index].Length < samples.Length)
+                _samples[index] = new ComplexF[samples.Length];
+            samples.CopyTo(_samples[index]);
+            _counts[index] = samples.Length;
+        }
+
+        internal float[] PowerBuffer(int size) => _power is { } power && power.Length == size ? power : _power = new float[size];
+    }
+
     /// <summary>
     /// The band's power spectrum as the Listening Post displays and searches it: one block of an
     /// <see cref="FftChannelBank"/> in about <see cref="BlockStride"/>, picked at random, summed into
@@ -26,7 +72,7 @@ namespace RadioSignal.Dsp
 
         private readonly FftChannelBank _bank;
         private readonly float[] _power;
-        private uint _random = 0x9E3779B9;
+        private readonly object _gate = new();
 
         /// <summary>Starts taking <paramref name="bank"/>'s block spectra (it becomes the bank's <see cref="FftChannelBank.SpectrumReady"/>).</summary>
         public BandPowerAccumulator(FftChannelBank bank)
@@ -60,20 +106,49 @@ namespace RadioSignal.Dsp
             Count += blocks;
         }
 
+        // Which blocks go into the spectrum: one random draw per block, in block order, remembered for the last
+        // PickWindow blocks so blocks transformed out of order on several threads get the same answer as in order
+        private const int PickWindow = 1 << 16;
+        private readonly bool[] _picks = new bool[PickWindow];
+        private uint _random = 0x9E3779B9;
+        private long _drawn;
+
+        /// <summary>
+        /// True for the blocks that go into the spectrum: about one in <see cref="BlockStride"/>, picked at random. Not
+        /// every 32nd: a fixed stride strobes against steady modulation (a test tone), catching the carrier at the same
+        /// point of its swing every time, so the station looks one-sided to the detector. The draws follow the block
+        /// numbers, so the same blocks are picked whatever thread transforms them, and a band split on a probe is
+        /// searched exactly as the same band split here.
+        /// </summary>
+        private bool Picks(long block)
+        {
+            lock (_picks)
+            {
+                while (_drawn <= block)
+                {
+                    uint x = _random;
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    _random = x;
+                    _picks[(int)(_drawn % PickWindow)] = x % BlockStride == 0;
+                    _drawn++;
+                }
+                // A block from before the window (the bank was reset): not picked
+                return block > _drawn - PickWindow && _picks[(int)(block % PickWindow)];
+            }
+        }
+
         private void OnSpectrum(ReadOnlySpan<ComplexF> spectrum, long block)
         {
-            // Blocks are picked at random, not every 32nd: a fixed stride strobes against steady modulation (a test
-            // tone), catching the carrier at the same point of its swing every time, so the station looks one-sided
-            // to the detector.
-            uint x = _random;
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            _random = x;
-            if (x % BlockStride != 0)
+            if (!Picks(block))
                 return;
-            _bank.AccumulatePower(spectrum, _power);
-            Count++;
+            // The bank may transform blocks on several threads at once (FftChannelBank.Parallelism)
+            lock (_gate)
+            {
+                _bank.AccumulatePower(spectrum, _power);
+                Count++;
+            }
         }
     }
 
@@ -98,6 +173,43 @@ namespace RadioSignal.Dsp
         {
             _bank = new FftChannelBank(inputSampleRateHz, fftSize);
             Power = new BandPowerAccumulator(_bank);
+        }
+
+        /// <summary>How many pieces each block is split into on the thread pool (<see cref="FftChannelBank.Parallelism"/>).</summary>
+        public int Parallelism
+        {
+            get => _bank.Parallelism;
+            set => _bank.Parallelism = value;
+        }
+
+        /// <summary>Time in the bank's forward transforms and in the channels' extraction, summed over threads (Stopwatch ticks).</summary>
+        public (long Forward, long Extract) Ticks => (_bank.ForwardTicks, _bank.ExtractTicks);
+
+        /// <summary>
+        /// Copies out the block just split: every channel's samples, and with <paramref name="withPower"/> the power
+        /// spectrum (as the average dB per block) when there is some; the caller clears it. <paramref name="reuse"/>'s
+        /// buffers are reused when given. Lets the next block be split while this one is demodulated and sent.
+        /// </summary>
+        public PackedSnapshot Snapshot(bool withPower, PackedSnapshot? reuse = null)
+        {
+            var snapshot = reuse ?? new PackedSnapshot();
+            snapshot.InputSampleRateHz = InputSampleRateHz;
+            snapshot.FftSize = FftSize;
+            snapshot.SetChannels(_channels.Count);
+            for (int c = 0; c < _channels.Count; c++)
+                snapshot.Copy(c, _channels[c].Request, _channels[c].Channel.Output);
+            snapshot.PowerDb = null;
+            snapshot.PowerBlocks = 0;
+            if (withPower && Power.Count > 0)
+            {
+                snapshot.PowerBlocks = Power.Count;
+                var db = snapshot.PowerBuffer(FftSize);
+                float scale = 1f / Power.Count;
+                for (int i = 0; i < db.Length; i++)
+                    db[i] = 10f * MathF.Log10(Power.Power[i] * scale + 1e-12f);
+                snapshot.PowerDb = db;
+            }
+            return snapshot;
         }
 
         public double InputSampleRateHz => _bank.InputSampleRateHz;
