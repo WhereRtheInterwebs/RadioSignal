@@ -11,8 +11,8 @@ public sealed record ProbeDialResult(bool Connected, string Message, bool NotPai
 
 /// <summary>
 /// The desktop dialing paired phones on the LAN (<see cref="RemoteProbeRadio.ConnectLan"/>): one address on request,
-/// or every paired phone at its last LAN address (<see cref="ScanAsync"/>). Only the Probes page calls it, so the
-/// desktop reaches out on the LAN only while someone looks at that page. A phone that answers becomes a probe link
+/// or every paired phone at its last LAN address (<see cref="ScanAsync"/>). The Probes page calls it when it opens,
+/// and the desktop does once at startup (Probe:ScanLanAtStartup=false turns that off). A phone that answers becomes a probe link
 /// like one that dialed in, and replaces that phone's WAN link: the LAN wins.
 /// </summary>
 public sealed class ProbeLanDialer

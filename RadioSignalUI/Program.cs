@@ -73,6 +73,23 @@ if (!string.Equals(builder.Configuration["Radios:OpenAllAtStartup"], "false", St
         Console.WriteLine($"[Radios] Opened {more} more local radio(s)");
 }
 
+// Once the app is up, dial every paired phone at its last LAN address, as the Probes page does when it opens.
+// Probe:ScanLanAtStartup=false turns it off.
+if (!string.Equals(builder.Configuration["Probe:ScanLanAtStartup"], "false", StringComparison.OrdinalIgnoreCase))
+{
+    app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(async () =>
+    {
+        try
+        {
+            await app.Services.GetRequiredService<ProbeLanDialer>().ScanAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Probe] Startup LAN scan failed: {ex.Message}");
+        }
+    }));
+}
+
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
 {
