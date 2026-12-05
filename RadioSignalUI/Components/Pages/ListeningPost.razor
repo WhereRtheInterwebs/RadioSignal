@@ -62,7 +62,9 @@
                 @if (Post.IsPacked)
                 {
                     <span class="lp-sep">·</span>
-                    <span title="What the probe link carries: the band's spectrum and only the stations found, packed on the phone. The whole band, raw, would take @((Post.Band.Options.SampleRateMHz * 16).ToString("F0")) Mbit/s.">link @Post.LinkMbps.ToString("F1") Mbit/s</span>
+                    <span title="@(Post.Engine?.DemodulatesOnProbe == true
+                        ? "What the probe link carries: the band's spectrum and each station's audio, demodulated on the phone and sent as Opus."
+                        : "What the probe link carries: the band's spectrum and only the stations found, packed on the phone.") The whole band, raw, would take @((Post.Band.Options.SampleRateMHz * 16).ToString("F0")) Mbit/s.">link @Post.LinkMbps.ToString("F1") Mbit/s</span>
                 }
                 @if (Post.DroppedTransfers > 0)
                 {

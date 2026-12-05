@@ -71,7 +71,8 @@ namespace RadioSignal.Remote
         /// <summary>
         /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
         /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking, u8 supportsLinkTransmit,
-        /// u8 supportsProbeSweep, u8 supportsAdsb. Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
+        /// u8 supportsProbeSweep, u8 supportsAdsb, u8 supportsPackedAudio (demodulates packed channels and sends Opus,
+        /// <see cref="ProbeOp.SetPackedAudioControls"/>). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
         /// before transmit over the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag
         /// (<see cref="ProbeOp.StartTx"/>). Likewise the legacy <c>supportsSweep</c> (the raw firmware sweep, which the
         /// link can't carry) stays 0; <c>supportsProbeSweep</c> is the real flag (<see cref="ProbeOp.StartSweep"/>).
@@ -250,6 +251,12 @@ namespace RadioSignal.Remote
         /// <see cref="ProbeMessageType.AdsbBatch"/>es until <see cref="StopRx"/>.
         /// </summary>
         StartAdsbRx = 20,
+        /// <summary>
+        /// The desktop's settings for the packed channels the probe demodulates (asked for with audio in
+        /// <see cref="SetPackedChannels"/>), replacing the previous: text = <see cref="RadioSignal.ListeningPost.PackedAudioControl.Format"/>.
+        /// A channel with no setting yet is demodulated with the squelch on, unlisted and in mono.
+        /// </summary>
+        SetPackedAudioControls = 21,
     }
 
     internal static class ProbeOpFlags

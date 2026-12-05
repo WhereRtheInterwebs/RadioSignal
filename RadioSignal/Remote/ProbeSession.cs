@@ -4,9 +4,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
+using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using RadioSignal.Dsp;
 using RadioSignal.Hardware;
+using RadioSignal.ListeningPost;
 
 namespace RadioSignal.Remote
 {
@@ -38,6 +41,12 @@ namespace RadioSignal.Remote
         private volatile ChannelRequest _channel = new(0, 200_000, 16);
         /// <summary>The channels the desktop wants packed (<see cref="ProbeOp.SetPackedChannels"/>). Swapped whole.</summary>
         private volatile IReadOnlyList<PackedChannelRequest> _packedChannels = Array.Empty<PackedChannelRequest>();
+
+        /// <summary>The desktop's settings for the channels demodulated here (<see cref="ProbeOp.SetPackedAudioControls"/>). Swapped whole.</summary>
+        private volatile Dictionary<int, StationControl> _audioControls = new();
+
+        /// <summary>A channel the desktop hasn't sent settings for yet: squelched, unlisted, mono.</summary>
+        private static readonly StationControl NoControl = new(AutoSquelch: true, Listed: false, StereoEnabled: false, StereoBlend: 0, DetectorActive: false);
         private double _carrierMHz;
         private IRadioRxStream? _rx;
         private Thread? _pump;
@@ -175,6 +184,7 @@ namespace RadioSignal.Remote
                 w.Write((byte)(_radio.SupportsTransmit ? 1 : 0)); // transmit over the link (StartTx / TxData)
                 w.Write((byte)(_radio.SupportsSweep ? 1 : 0)); // sweep assembled on the probe (StartSweep / SweepUpdate)
                 w.Write((byte)1); // ADS-B decoded on the probe (StartAdsbRx / AdsbBatch)
+                w.Write((byte)1); // packed channels demodulated here and sent as Opus (SetPackedAudioControls)
             });
             if (version != ProbeProtocol.Version)
             {
@@ -265,11 +275,15 @@ namespace RadioSignal.Remote
                     if (fftSize < 256 || fftSize > 65536 || (fftSize & (fftSize - 1)) != 0)
                         throw new ArgumentOutOfRangeException(nameof(a), "The FFT size must be a power of two from 256 to 65536.");
                     _packedChannels = Array.Empty<PackedChannelRequest>();
+                    _audioControls = new Dictionary<int, StationControl>();
                     StartRx(c != 0, fftSize);
                     break;
                 }
                 case ProbeOp.SetPackedChannels:
                     _packedChannels = PackedBlockCodec.ParseChannels(text);
+                    break;
+                case ProbeOp.SetPackedAudioControls:
+                    _audioControls = PackedAudioControl.Parse(text);
                     break;
                 case ProbeOp.StopRx:
                     StopRx();
@@ -643,12 +657,39 @@ namespace RadioSignal.Remote
         /// <summary>
         /// The packed band: reads ~50 ms blocks, splits each with a <see cref="BandPacker"/> and sends one
         /// <see cref="ProbeMessageType.PackedBlock"/> with the channels the desktop wants, and the band's power
-        /// spectrum every ~100 ms. The desktop does all the demodulating.
+        /// spectrum every ~100 ms. Channels asked for as I/Q are demodulated on the desktop; channels asked for as audio
+        /// are demodulated here, all at once, and go as Opus with their measurements and RDS groups.
         /// </summary>
+        /// <summary>
+        /// After the packer's channels change: one encoder per channel asked for as audio, kept for a channel that stayed
+        /// the same (its demodulator and codec carry on without a break), and where each is in the packer's list.
+        /// </summary>
+        internal static void UpdateEncoders(BandPacker packer, Dictionary<int, PackedAudioEncoder> encoders,
+            List<(PackedAudioEncoder Encoder, int Index)> jobs)
+        {
+            jobs.Clear();
+            var kept = new HashSet<int>();
+            for (int i = 0; i < packer.ChannelCount; i++)
+            {
+                var request = packer.RequestAt(i);
+                if (request.Audio == null)
+                    continue;
+                if (!encoders.TryGetValue(request.Id, out var encoder) || encoder.Request != request)
+                    encoders[request.Id] = encoder = new PackedAudioEncoder(request, packer.ChannelRateHz(request.Bins));
+                jobs.Add((encoder, i));
+                kept.Add(request.Id);
+            }
+            foreach (int id in encoders.Keys.Where(id => !kept.Contains(id)).ToList())
+                encoders.Remove(id);
+        }
+
         private void PumpPacked(IRadioRxStream rx, int fftSize)
         {
             BandPacker? packer = null;
             IReadOnlyList<PackedChannelRequest>? applied = null;
+            var encoders = new Dictionary<int, PackedAudioEncoder>();
+            var audioJobs = new List<(PackedAudioEncoder Encoder, int Index)>();
+            PackedAudioReport[] reports = Array.Empty<PackedAudioReport>();
             byte[] raw = Array.Empty<byte>();
             var iq = Array.Empty<ComplexF>();
             byte[] body = Array.Empty<byte>();
@@ -666,6 +707,7 @@ namespace RadioSignal.Remote
                     {
                         packer = new BandPacker(rateHz, fftSize);
                         applied = null;
+                        encoders.Clear();
                         samplesSincePower = 0;
                     }
                     var wanted = _packedChannels;
@@ -675,13 +717,26 @@ namespace RadioSignal.Remote
                         if (refused > 0)
                             _log($"Packed band: {refused} channel(s) left out (off the band's edge or malformed)");
                         applied = wanted;
+                        UpdateEncoders(packer, encoders, audioJobs);
+                        reports = new PackedAudioReport[audioJobs.Count];
                     }
 
                     packer.Process(iq.AsSpan(0, n));
+                    if (audioJobs.Count > 0)
+                    {
+                        // Stations share nothing, so they demodulate and code in parallel, as on the desktop
+                        var controls = _audioControls;
+                        Parallel.For(0, audioJobs.Count, j =>
+                        {
+                            var (encoder, index) = audioJobs[j];
+                            var control = controls.TryGetValue(encoder.Request.Id, out var c) ? c : NoControl;
+                            reports[j] = encoder.Process(packer.OutputAt(index), control);
+                        });
+                    }
                     samplesSincePower += n;
                     bool withPower = packer.Power.Count > 0 && samplesSincePower >= PackedPowerSeconds * rateHz;
                     int length = PackedBlockCodec.Encode(packer, withPower, rx.DroppedTransfers, (float)rx.RingFill,
-                        Volatile.Read(ref _carrierMHz), n, ref body);
+                        Volatile.Read(ref _carrierMHz), n, ref body, reports);
                     if (withPower)
                     {
                         packer.Power.Clear();

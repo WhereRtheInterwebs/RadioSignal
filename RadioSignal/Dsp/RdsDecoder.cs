@@ -520,6 +520,30 @@ namespace RadioSignal.Dsp
             TakeBlock(_position, cPrime, valid);
         }
 
+        /// <summary>
+        /// Takes a group another decoder received (a probe that demodulates the station): decoded and kept raw exactly
+        /// as if this decoder had found its blocks. Call from the thread that would call <see cref="Process"/>.
+        /// </summary>
+        public void ProcessGroup(RdsGroup group)
+        {
+            _group[0] = group.A;
+            _group[1] = group.B;
+            _group[2] = group.C;
+            _group[3] = group.D;
+            for (int i = 0; i < 4; i++)
+                _groupValid[i] = group.IsValid(i);
+            _groupCPrime = (group.Valid & 16) != 0;
+            DecodeGroup();
+            Array.Clear(_groupValid);
+        }
+
+        /// <summary>The block sync and error rate of the decoder feeding <see cref="ProcessGroup"/>.</summary>
+        public void SetReceiverState(bool synced, double blockErrorRate)
+        {
+            _synced = synced;
+            _errorRate = blockErrorRate;
+        }
+
         private void TakeBlock(int position, bool cPrime, bool valid)
         {
             _group[position] = (_register >> 10) & 0xFFFF;

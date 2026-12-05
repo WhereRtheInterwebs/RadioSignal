@@ -436,7 +436,12 @@ public sealed class ListeningPostService : IDisposable
             }
         }
 
-        var engine = new ListeningPostEngine(options) { PackedInput = packedLease != null };
+        // A probe new enough demodulates the stations itself and sends their audio: a hundredth of the link
+        var engine = new ListeningPostEngine(options)
+        {
+            PackedInput = packedLease != null,
+            PackedAudio = packedLease?.Stream.SupportsAudio == true,
+        };
         engine.StationFound += station =>
         {
             if (RecordAll)

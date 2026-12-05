@@ -212,11 +212,47 @@ The page shows the link rate while the band is packed. `PackedBandTests` checks 
 same stations as the local one, with the same audio and spectrum, and that over a loopback probe only the
 stations cross the network.
 
+### Stations demodulated on the phone (Opus)
+
+Even packed, the FM band is ~10 Mbit/s per station: 18 stations in a city is ~180 Mbit/s. A probe new enough
+(`supportsPackedAudio` in the hello) demodulates the stations itself and sends their audio as Opus, so the same
+city band is about 3 Mbit/s, most of it the spectrum.
+
+How it differs from the packed band above:
+1. **Ask:** the desktop's channel request carries an audio spec (`PackedAudio`: mode, rate, deviation, audio
+   bandwidth, de-emphasis, bitrate) after the bins. An older probe would skip such entries, but is never sent them.
+2. **Settings:** what the desktop decides per station (squelch on, listed, stereo on, stereo blend, on the air)
+   goes with `SetPackedAudioControls` (op 21) whenever it changes.
+3. **Demodulate and code:** the phone runs each station's `StationDemodulator`, the same code the desktop runs
+   locally, in parallel. It codes the audio in 20 ms Opus packets (`PackedAudioEncoder`, Concentus, pure C#): 128
+   kbit/s stereo for broadcast FM, 32 kbit/s mono for voice and AM.
+4. **Send:** each `PackedBlock` gets an audio section after the I/Q channels. Per station it carries the audio
+   sample count, the Opus packets, the RDS groups received, and what the demodulator measured: carrier offset,
+   stereo and its width, noise density, noise index, squelch, RDS sync.
+5. **Play:** the desktop decodes into a queue and gives each block exactly as many samples as the phone's
+   demodulator made (`RemoteStationAudio`). The station keeps the band's timing for the meters, recordings and
+   playback, ~20 ms behind. RDS groups go through `RdsDecoder.ProcessGroup`, so the name, radio text and a
+   recording's raw groups are as if decoded here.
+
+Everything the page does with a station still works: stereo, RDS, recording (MP3 from the decoded Opus, one extra
+lossy pass at a bitrate where it isn't audible), the noise remover (on the desktop, from the reported noise
+density), tuning calibration (from the reported carrier offsets), auto-squelch and voice channels listed only once
+heard.
+
+| Measured | Link |
+|---|---|
+| Loopback probe, 8 MHz slice, 2 FM stations | 0.25 MB in 3 s, 0.5% of the raw band (21.6% with I/Q) |
+| Opus coding cost (Concentus, complexity 5) | ~1/58 of a desktop core per stereo station |
+
+`PackedAudioTests` checks that probe-demodulated stations sound and read as the local engine's: tones within 5%,
+stereo, RDS name, noise density and carrier offset; that voice channels are listed only once heard; and the
+loopback link above.
+
 Not yet:
-- **Silent voice channels are still sent.** Once found, a channel streams even while nobody talks. A squelch on
-  the phone would cut that.
-- **Every station found is sent.** In a city full of FM stations that can exceed Wi-Fi. Sending only the
-  stations listened to or recorded would cut it.
+- **Every station found is sent.** Silent voice channels cost little now (Opus codes silence in a few bytes), but
+  every FM station found still streams its audio. That's fine for any real band at 128 kbit/s each.
+- **An older probe app** sends I/Q as before; update the phone to get audio. A probe swapped mid-session for an
+  older one (after a pause) isn't detected until the Listening Post restarts.
 
 ## Outbox: full-rate recordings
 
@@ -362,7 +398,7 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 6 `Spectrum` | phone → desktop | f64 centreMHz, f64 rateMHz, u16 bins, bins × (f32 powerDb, f32 peakDb) |
 | 7 `RxEnded` | phone → desktop | reason (the phone's radio stopped, e.g. unplugged) |
 | 8 `RecordingEnded` | phone → desktop | reason (the outbox recording stopped on the phone's side, e.g. its cap) |
-| 9 `PackedBlock` | phone → desktop | i64 dropped, f32 ringFill, f64 centreMHz, f64 rateMHz, u32 inputSamples, u16 fftSize, u16 powerBlocks, [fftSize × u16 power], u16 channels, per channel: u16 id, u32 count, f32 scale, count × (i16, i16) |
+| 9 `PackedBlock` | phone → desktop | i64 dropped, f32 ringFill, f64 centreMHz, f64 rateMHz, u32 inputSamples, u16 fftSize, u16 powerBlocks, [fftSize × u16 power], u16 channels, per channel: u16 id, u32 count, f32 scale, count × (i16, i16), then (stations asked for as audio) u16 n, per station: u16 id, u32 audioSamples, u8 flags, 5 × f32 measurements, u16 groups × 9 bytes, u16 packets × (u16 length, Opus) — see `PackedBlockCodec` |
 | 18 `TxData` | desktop → phone | u8 codec (0 raw, 1 deflate), u32 rawLength, samples (8-bit I/Q at the TX rate) |
 | 19 `TxIdle` | desktop → phone | u8 idleExpected, in order with the samples |
 | 20 `TxStatus` | phone → desktop | i64 bytesRadiated, u16 n, n × (i64 atByte, i64 bytes) underruns; ~every 20 ms |
@@ -370,7 +406,7 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 22 `SweepUpdate` | phone → desktop | one `ProbeSweepUpdate` (layout in `ProbeSweepUpdate.cs`) |
 
 `ServerHello` from newer phones adds `u8 supportsOutbox`, `u8 supportsPacking`, `u8 supportsLinkTransmit` and
-`u8 supportsProbeSweep`, and a `Request` may end with `string text`. Older readers ignore them. A desktop that
+`u8 supportsProbeSweep`, `u8 supportsAdsb` and `u8 supportsPackedAudio`, and a `Request` may end with `string text`. Older readers ignore them. A desktop that
 doesn't see `supportsPacking` doesn't offer the Listening Post on that probe. The original `supportsTransmit` and
 `supportsSweep` bytes stay 0, so a desktop from before transmit or sweep over the link keeps using loopback, or
 reports no sweep, rather than trying and failing (the original sweep flag means the raw firmware sweep).
@@ -380,7 +416,8 @@ Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, 
 packed RX (`a` = FFT size); set packed channels (text: `id:offsetHz:bandwidthHz:bins` joined by `;`); start TX
 (`a` = rate, `b` = bytes to buffer before keying up, `c` = amp); stop TX (answered once the last sample has left
 the radio); start sweep (op 18: `a`/`b` = start/stop MHz, `c` = FFT size, plus bit 20 for the amp); reset sweep
-max-hold (op 19).
+max-hold (op 19); set packed audio controls (op 21, text: `id:flags:blend` joined by `;`, flags: squelch 1, listed 2,
+stereo 4, on the air 8). A packed channel entry may end with `:audio` (`PackedAudio.Format`): the phone demodulates it.
 Desktop setters wait for the response, so errors keep their meaning: `OutOfRange` becomes
 `ArgumentOutOfRangeException` (the pipeline ignores it), and anything else, including a lost link, becomes
 `IOException` (the pipeline disconnects the radio). Sample formats: `Cs16` (what the probe sends) and `Cs8`

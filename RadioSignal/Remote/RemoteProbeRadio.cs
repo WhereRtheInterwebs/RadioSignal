@@ -195,12 +195,14 @@ namespace RadioSignal.Remote
                 // Likewise the legacy sweep flag (span[0]); probes that sweep and assemble on the phone say so here
                 bool probeSweep = span.Length > 5 && span[5] != 0;
                 bool adsb = span.Length > 6 && span[6] != 0;
+                bool packedAudio = span.Length > 7 && span[7] != 0;
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit)
                 {
                     SupportsOutbox = outbox,
                     SupportsPacking = packing,
                     SupportsProbeSweep = probeSweep,
                     SupportsAdsb = adsb,
+                    SupportsPackedAudio = packedAudio,
                 };
             }
             catch (Exception ex)
@@ -431,6 +433,12 @@ namespace RadioSignal.Remote
 
         /// <summary>The probe packs its band on the phone (<see cref="StartPackedRx"/>); false for an older probe app.</summary>
         public bool SupportsPacking { get; private init; }
+
+        /// <summary>
+        /// The probe can also demodulate the packed channels and send their audio as Opus
+        /// (<see cref="IPackedRxStream.SupportsAudio"/>); false for an older probe app.
+        /// </summary>
+        public bool SupportsPackedAudio { get; private init; }
 
         public IPackedRxStream StartPackedRx(int fftSize, bool enableAmp)
         {
@@ -1412,9 +1420,12 @@ namespace RadioSignal.Remote
             private Exception? _endReason;
             private bool _disposed;
             private IReadOnlyList<PackedChannelRequest>? _pendingChannels;
+            private IReadOnlyList<RadioSignal.ListeningPost.PackedAudioControl>? _pendingControls;
             private bool _sendingChannels;
 
             public RemotePackedStream(RemoteProbeRadio owner) => _owner = owner;
+
+            public bool SupportsAudio => _owner.SupportsPackedAudio;
 
             public bool Ended
             {
@@ -1498,16 +1509,32 @@ namespace RadioSignal.Remote
                 _ = Task.Run(SendChannels);
             }
 
+            public void SetAudioControls(IReadOnlyList<RadioSignal.ListeningPost.PackedAudioControl> controls)
+            {
+                lock (_gate)
+                {
+                    _pendingControls = controls.ToArray();
+                    if (_sendingChannels)
+                        return;
+                    _sendingChannels = true;
+                }
+                _ = Task.Run(SendChannels);
+            }
+
+            /// <summary>Sends the newest channel list, then the newest controls, until neither is waiting.</summary>
             private void SendChannels()
             {
                 while (true)
                 {
-                    IReadOnlyList<PackedChannelRequest>? next;
+                    IReadOnlyList<PackedChannelRequest>? channels;
+                    IReadOnlyList<RadioSignal.ListeningPost.PackedAudioControl>? controls;
                     lock (_gate)
                     {
-                        next = _pendingChannels;
+                        channels = _pendingChannels;
+                        controls = _pendingControls;
                         _pendingChannels = null;
-                        if (next == null || _endReason != null || _disposed)
+                        _pendingControls = null;
+                        if ((channels == null && controls == null) || _endReason != null || _disposed)
                         {
                             _sendingChannels = false;
                             return;
@@ -1515,7 +1542,10 @@ namespace RadioSignal.Remote
                     }
                     try
                     {
-                        _owner.Call(ProbeOp.SetPackedChannels, text: PackedBlockCodec.FormatChannels(next));
+                        if (channels != null)
+                            _owner.Call(ProbeOp.SetPackedChannels, text: PackedBlockCodec.FormatChannels(channels));
+                        if (controls != null)
+                            _owner.Call(ProbeOp.SetPackedAudioControls, text: RadioSignal.ListeningPost.PackedAudioControl.Format(controls));
                     }
                     catch (Exception ex)
                     {
