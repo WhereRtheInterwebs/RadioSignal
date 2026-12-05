@@ -49,20 +49,38 @@ namespace RadioSignal.Remote
         private readonly BigInteger _w;
         private readonly BigInteger _secretExponent;
 
-        private ProbeCodePake(bool desktop, string code)
+        private ProbeCodePake(bool desktop, BigInteger w)
         {
             _desktop = desktop;
-            _w = CodeScalar(code);
+            _w = w;
             _secretExponent = RandomExponent();
             var blind = BigInteger.ModPow(desktop ? M : N, _w, P);
             Share = Encode(BigInteger.ModPow(G, _secretExponent, P) * blind % P);
         }
 
         /// <summary>The desktop's side (sends X).</summary>
-        public static ProbeCodePake ForDesktop(string code) => new(desktop: true, code);
+        public static ProbeCodePake ForDesktop(string code) => new(desktop: true, CodeScalar(code));
 
         /// <summary>The probe's side (sends Y).</summary>
-        public static ProbeCodePake ForProbe(string code) => new(desktop: false, code);
+        public static ProbeCodePake ForProbe(string code) => new(desktop: false, CodeScalar(code));
+
+        /// <summary>The desktop's side, keyed by a password scalar from <see cref="PasswordScalar"/>.</summary>
+        public static ProbeCodePake ForDesktop(BigInteger w) => new(desktop: true, w);
+
+        /// <summary>The probe's side, keyed by a password scalar from <see cref="PasswordScalar"/>.</summary>
+        public static ProbeCodePake ForProbe(BigInteger w) => new(desktop: false, w);
+
+        /// <summary>
+        /// A password as a scalar for another use of this exchange (the Bluetooth setup code, a LAN key): SHA-256 of
+        /// <paramref name="label"/> and the password, reduced mod q. Each use has its own label, so a share made for
+        /// one is no use in another.
+        /// </summary>
+        internal static BigInteger PasswordScalar(string label, string password)
+        {
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(label + "\0" + password));
+            var w = new BigInteger(hash, isUnsigned: true, isBigEndian: true) % Q;
+            return w.IsZero ? BigInteger.One : w;
+        }
 
         /// <summary>This side's blinded share, to send.</summary>
         public byte[] Share { get; }

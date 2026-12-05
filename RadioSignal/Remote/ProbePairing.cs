@@ -286,7 +286,8 @@ namespace RadioSignal.Remote
 
     /// <summary>A pairing code on show: valid until <see cref="ExpiresAt"/>, once. <see cref="Address"/> is the desktop address the invite gives the phone.</summary>
     /// <remarks><see cref="Secret"/> (only in the QR code) lets the phone pair over the LAN link instead, when it can't reach <see cref="Address"/> (<see cref="ProbeLanPairing"/>).</remarks>
-    public sealed record ProbePairingCode(string Code, DateTimeOffset ExpiresAt, string Address, string Secret = "");
+    /// <remarks><see cref="ViaBluetooth"/>: started by Bluetooth setup, which hands the invite to the probe itself (no QR code to show).</remarks>
+    public sealed record ProbePairingCode(string Code, DateTimeOffset ExpiresAt, string Address, string Secret = "", bool ViaBluetooth = false);
 
     /// <summary>
     /// The desktop's side of pairing: the phones it accepts (a JSON file, by default under the user's local app
@@ -312,6 +313,7 @@ namespace RadioSignal.Remote
             var state = Load(filePath);
             ServerId = state?.ServerId is { Length: > 0 } id ? id : Guid.NewGuid().ToString("N");
             _devices = state?.Devices?.ToList() ?? new List<ProbeDevice>();
+            _revoked = state?.Revoked?.ToList() ?? new List<RevokedProbe>();
             _pairingAddress = state?.PairingAddress;
             _dialAddress = state?.DialAddress;
             if (state == null)
@@ -390,13 +392,13 @@ namespace RadioSignal.Remote
         }
 
         /// <summary>Shows a new pairing code for phones to reach this desktop at <paramref name="address"/>, replacing any other.</summary>
-        public ProbePairingCode StartPairing(string address = "")
+        public ProbePairingCode StartPairing(string address = "", bool viaBluetooth = false)
         {
             ProbePairingCode code;
             lock (_gate)
             {
                 code = new ProbePairingCode(RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6"), _clock() + CodeLifetime, address,
-                    ProbeLanSecurity.NewKey());
+                    ProbeLanSecurity.NewKey(), viaBluetooth);
                 _code = code;
                 _wrongAttempts = 0;
             }
@@ -516,6 +518,7 @@ namespace RadioSignal.Remote
                 _devices[existing] = device;
             else
                 _devices.Add(device);
+            _revoked.RemoveAll(r => r.DeviceId == deviceId);
             return (token, device, existing >= 0 ? deviceId : null);
         }
 
@@ -557,6 +560,25 @@ namespace RadioSignal.Remote
         {
             lock (_gate)
                 return _devices.Find(d => d.DeviceId == deviceId);
+        }
+
+        private readonly List<RevokedProbe> _revoked;
+
+        /// <summary>The LAN key a probe revoked here still holds, or null (see <see cref="Revoke"/>).</summary>
+        public string? RevokedLanKey(string deviceId)
+        {
+            lock (_gate)
+                return _revoked.FindLast(r => r.DeviceId == deviceId)?.LanKey;
+        }
+
+        /// <summary>The revoked probe forgot this desktop too: its key is no longer needed.</summary>
+        public void ForgetRevoked(string deviceId)
+        {
+            lock (_gate)
+            {
+                if (_revoked.RemoveAll(r => r.DeviceId == deviceId) > 0)
+                    Save();
+            }
         }
 
         /// <summary>
@@ -609,12 +631,26 @@ namespace RadioSignal.Remote
         }
 
         /// <summary>Forgets a phone: its token stops working and its live link closes. False when it wasn't paired.</summary>
+        /// <remarks>
+        /// The probe isn't told: it learns on its next link (401). A headless probe that never gets that far (no radio,
+        /// or this desktop's address unreachable from it) would stay paired, so the LAN key it holds is kept in
+        /// <see cref="RevokedLanKey"/>: Bluetooth setup proves it is this desktop with that key and unpairs the probe.
+        /// </remarks>
         public bool Revoke(string deviceId)
         {
             lock (_gate)
             {
-                if (_devices.RemoveAll(d => d.DeviceId == deviceId) == 0)
+                var device = _devices.Find(d => d.DeviceId == deviceId);
+                if (device == null)
                     return false;
+                _devices.Remove(device);
+                _revoked.RemoveAll(r => r.DeviceId == deviceId);
+                if (!string.IsNullOrEmpty(device.LanKey))
+                {
+                    _revoked.Add(new RevokedProbe(deviceId, device.LanKey, _clock()));
+                    if (_revoked.Count > 50)
+                        _revoked.RemoveAt(0);
+                }
                 Save();
             }
             DeviceRemoved?.Invoke(deviceId);
@@ -628,7 +664,11 @@ namespace RadioSignal.Remote
             Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
         /// <summary>The file's contents. The addresses are optional so files written before they existed still load.</summary>
-        public sealed record StoredState(string ServerId, List<ProbeDevice> Devices, string? PairingAddress = null, string? DialAddress = null);
+        public sealed record StoredState(string ServerId, List<ProbeDevice> Devices, string? PairingAddress = null, string? DialAddress = null,
+            List<RevokedProbe>? Revoked = null);
+
+        /// <summary>A probe revoked here, with the LAN key it still holds (so Bluetooth setup can tell it to forget this desktop).</summary>
+        public sealed record RevokedProbe(string DeviceId, string LanKey, DateTimeOffset RevokedAt);
 
         private static StoredState? Load(string path)
         {
@@ -654,7 +694,7 @@ namespace RadioSignal.Remote
                 Directory.CreateDirectory(dir);
             string temp = _path + ".tmp";
             File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(
-                new StoredState(ServerId, _devices, _pairingAddress, _dialAddress), ProbeJsonContext.Default.StoredState));
+                new StoredState(ServerId, _devices, _pairingAddress, _dialAddress, _revoked), ProbeJsonContext.Default.StoredState));
             File.Move(temp, _path, overwrite: true);
         }
     }

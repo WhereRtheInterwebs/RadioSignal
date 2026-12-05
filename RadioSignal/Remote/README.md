@@ -33,6 +33,7 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbeAddress.cs` | phone | the desktop's address as typed → its stream and pairing URLs |
 | `ProbeTrust.cs` | both | the key pin and certificate check (phone); the desktop's self-signed LAN certificate |
 | `RadioSignalUI/Services/ProbeLanHttps.cs` | desktop | the optional LAN HTTPS endpoint (`Probe:LanHttpsUrl`), keeping the profile's URLs |
+| `ProbeSetup.cs` | both | setting up a headless probe over Bluetooth LE: the GATT layout, SPAKE2 on the setup code (or the LAN key once paired), sealed Wi-Fi and pairing requests (see `RadioSignalProbe.Host/README.md`) |
 | `ProbePairing.cs` | both | the invite (QR), the pairing client (phone), and `ProbeDeviceRegistry`, the paired phones (desktop) |
 | `RadioSignalUI/Services/ProbeEndpoint.cs` | desktop | maps `/probe/pair`, `/probe/unpair` and `/probe/stream`; checks tokens; `ProbeLinks` tracks the live links |
 | `RadioSignalUI/Components/Pages/Probes.razor` | desktop | the Probes page: pairing code and QR, paired phones, *Revoke* |

@@ -2,6 +2,7 @@
 @using RadioSignal
 @using RadioSignal.Remote
 @using RadioSignalUI.Services
+@using RadioSignalUI.Components.Probes
 @inject ProbeDeviceRegistry Registry
 @inject ProbeLinks Links
 @inject RadioPipeline Radio
@@ -38,7 +39,17 @@
         <div class="pr-stack">
         <section class="pr-card">
             <h5><i class="bi bi-qr-code"></i> Pair a phone</h5>
-            @if (Registry.ActiveCode is { } active)
+            @if (Registry.ActiveCode is { ViaBluetooth: true } bluetooth)
+            {
+                @* Bluetooth setup handed the invite to the probe itself: no code to scan or type *@
+                <p class="pr-help pr-waiting-note">
+                    <span class="spinner-border spinner-border-sm"></span>
+                    A probe is pairing over Bluetooth (see <strong>Set up a probe over Bluetooth</strong>). It reaches this
+                    desktop at <span class="pr-mono">@bluetooth.Address</span>, or this page reaches it on the LAN, within @Remaining(bluetooth).
+                </p>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelPairing">Cancel</button>
+            }
+            else if (Registry.ActiveCode is { } active)
             {
                 <div class="pr-invite">
                     <img class="pr-qr" src="@QrFor(active)" alt="Pairing QR code" />
@@ -140,32 +151,34 @@
             <p class="pr-help pr-note">
                 Dials the probe app on a phone at this address (port @ProbeProtocol.DefaultPort unless you give one) and makes it
                 the radio. The link is encrypted, and only a phone paired with this desktop answers. For one that isn't, the
-                pairing code shows above, and once the phone scans it they pair right over the LAN. Paired phones are also
+                pairing code shows above, and once the phone scans it they pair right over the LAN. Paired devices are also
                 looked for at their last LAN address whenever this page opens.
             </p>
         </section>
+
+        <ProbeBluetoothSetup Address="@_address" />
         </div>
 
         <section class="pr-card">
             <h5>
-                <i class="bi bi-phone-vibrate"></i> Paired phones
+                <i class="bi bi-hdd-network"></i> Paired devices
                 @if (Registry.Devices.Count > 0)
                 {
                     <button type="button" class="btn btn-sm btn-outline-info py-0 pr-h5-action" disabled="@Dialer.Scanning"
-                            title="Dial every paired phone at its last LAN address" @onclick="ScanLan">
+                            title="Dial every paired device at its last LAN address" @onclick="ScanLan">
                         @(Dialer.Scanning ? "Scanning…" : "Scan LAN")
                     </button>
                 }
             </h5>
             @if (Registry.Devices.Count == 0)
             {
-                <p class="pr-help">No phones yet. Pair one to use its HackRF as this desktop's radio.</p>
+                <p class="pr-help">No devices yet. Pair a phone or a probe to use its HackRF as this desktop's radio.</p>
             }
             else
             {
                 <table class="pr-table">
                     <thead>
-                        <tr><th>Phone</th><th>Status</th><th>LAN address</th><th>Connects</th><th></th></tr>
+                        <tr><th>Device</th><th>Status</th><th>LAN address</th><th>Connects</th><th></th></tr>
                     </thead>
                     <tbody>
                         @foreach (var device in Registry.Devices.OrderBy(d => d.Name))
@@ -473,7 +486,7 @@
         }
     }
 
-    // ---- Paired phones: LAN scan, address, mode --------------------------------------------------------------------
+    // ---- Paired devices: LAN scan, address, mode --------------------------------------------------------------------
 
     private string? _editingLan;
     private string _lanDraft = "";
@@ -566,10 +579,19 @@
 
     private void OnProbeAvailabilityChanged() => InvokeAsync(StateHasChanged);
 
-    private void Revoke(string deviceId)
+    private async Task Revoke(string deviceId)
     {
-        Registry.Revoke(deviceId);
         _confirmRevoke = null;
+        // A probe connected right now forgets this desktop at once; one that isn't learns on its next link, or from
+        // Bluetooth setup (the registry keeps its key for that)
+        string name = Registry.Find(deviceId)?.Name ?? "The probe";
+        bool told = Radio.ProbeLinkOf(deviceId) is { } link && await Task.Run(link.TellRevoked);
+        Registry.Revoke(deviceId);
+        if (told)
+            Registry.ForgetRevoked(deviceId);
+        _justPaired = null;
+        _dialError = null;
+        _dialSuccess = told ? $"{name} was told and forgot this desktop: it can be set up again." : null;
     }
 
     private void OnChanged()

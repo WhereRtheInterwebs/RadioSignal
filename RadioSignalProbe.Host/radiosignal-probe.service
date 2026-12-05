@@ -1,11 +1,12 @@
 # systemd unit for the RadioSignal probe (see README.md).
-# Install: copy the published folder to /opt/radiosignal-probe, then
+# Install: on a Raspberry Pi (or another board), run linux/install-pi.sh from the published folder. By hand: copy the
+# published folder to /opt/radiosignal-probe, then
 #   sudo cp radiosignal-probe.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now radiosignal-probe
 [Unit]
 Description=RadioSignal remote probe (HackRF)
-Wants=network-online.target
-After=network-online.target
+# Not network-online.target: a board set up over Bluetooth has no network yet, and the probe waits for one by itself
+After=network.target bluetooth.target NetworkManager.service
 
 [Service]
 Type=notify
@@ -13,6 +14,9 @@ ExecStart=/opt/radiosignal-probe/radiosignal-probe run
 # A fixed user (not DynamicUser) so "sudo -u radiosignal-probe radiosignal-probe pair ..." can write the pairing
 User=radiosignal-probe
 Group=plugdev
+# bluetooth: the Bluetooth setup service (BlueZ over D-Bus); netdev: Wi-Fi (NetworkManager, with the polkit rule
+# linux/install-pi.sh adds)
+SupplementaryGroups=bluetooth netdev
 StateDirectory=radiosignal-probe
 StateDirectoryMode=0700
 Environment=DOTNET_gcServer=0

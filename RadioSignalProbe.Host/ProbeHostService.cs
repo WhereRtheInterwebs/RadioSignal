@@ -6,7 +6,10 @@ using RadioSignal.Remote;
 namespace RadioSignalProbe.Host;
 
 /// <param name="Interactive">Running in a terminal (not as a service): a pairing code can be typed straight in.</param>
-internal sealed record ProbeHostOptions(string DataDirectory, string DeviceName, string? Serial, bool Interactive = false);
+/// <param name="Bluetooth">Offer Bluetooth LE setup (Linux with BlueZ).</param>
+/// <param name="BluetoothAdapter">The BlueZ adapter for it ("hci0").</param>
+internal sealed record ProbeHostOptions(string DataDirectory, string DeviceName, string? Serial, bool Interactive = false,
+    bool Bluetooth = true, string BluetoothAdapter = "hci0");
 
 /// <summary>
 /// The probe for the paired desktop, for the life of the process: what the Android app's ProbeRuntime does, without a
@@ -29,11 +32,21 @@ internal sealed class ProbeHostService : BackgroundService
     private ProbeServer? _server;
     private string? _lastWait;
 
-    public ProbeHostService(ProbeHostOptions options, ILogger<ProbeHostService> logger)
+    private readonly ProbeHostState _state;
+    private readonly SemaphoreSlim _poked = new(0, 1);
+    private DateTime _nextInviteDial;
+
+    public ProbeHostService(ProbeHostOptions options, ProbeHostState state, ILogger<ProbeHostService> logger)
     {
         _options = options;
+        _state = state;
         _logger = logger;
         _store = new ProbeHostStore(options.DataDirectory);
+        _state.Poke += () =>
+        {
+            _nextInviteDial = DateTime.MinValue;
+            try { _poked.Release(); } catch (SemaphoreFullException) { }
+        };
     }
 
     private void Log(string line) => _logger.LogInformation("{Line}", line);
@@ -65,11 +78,21 @@ internal sealed class ProbeHostService : BackgroundService
                 if (desktop == null)
                 {
                     StartResponder();
+                    if (_store.PendingInvite is { } invite)
+                    {
+                        await DialInvite(invite, stoppingToken);
+                        await WaitForPairingChange(stamp, Poll, stoppingToken);
+                        continue;
+                    }
+                    _state.Pairing = null;
                     Waiting(problem ?? $"Not paired. On the desktop's Probes page, under Connect to a phone on the LAN, connect to {LanAddress.For(ProbeProtocol.DefaultPort) ?? "this machine"}, " +
-                        $"then {(_options.Interactive ? "type the code it shows here" : "run: radiosignal-probe pair <code>")}. Or: radiosignal-probe pair \"<pairing link>\"");
-                    await WaitForPairingChange(stamp, stoppingToken);
+                        $"then {(_options.Interactive ? "type the code it shows here" : "run: radiosignal-probe pair <code>")}. Or: radiosignal-probe pair \"<pairing link>\"" +
+                        (_options.Bluetooth && OperatingSystem.IsLinux() ? ". Or set it up over Bluetooth from the Probes page." : ""));
+                    await WaitForPairingChange(stamp, Timeout.InfiniteTimeSpan, stoppingToken);
                     continue;
                 }
+                _store.ClearPendingInvite();
+                _state.Pairing = null;
 
                 var hackrf = OpenHackRf();
                 if (hackrf == null)
@@ -120,10 +143,11 @@ internal sealed class ProbeHostService : BackgroundService
 
         ProbeServer? server = null;
         if (desktop.LanIdentity(_options.DeviceName) is { } identity)
-            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}")) { Outbox = _outbox, Identity = identity };
+            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}")) { Outbox = _outbox, Identity = identity, Revoked = () => ForgetRevoked(desktop) };
 
         var uplink = new ProbeUplink(hackrf, endpoint, m => Log($"[probe] {m}"))
         {
+            Revoked = () => ForgetRevoked(desktop),
             DeviceToken = desktop.DeviceToken,
             CertificateValidation = desktop.CertificateValidator,
             Outbox = _outbox,
@@ -198,6 +222,16 @@ internal sealed class ProbeHostService : BackgroundService
         return refused.Task.IsCompleted;
     }
 
+    /// <summary>The desktop revoked this probe over the link: forget it (the loop sees the pairing go and starts over unpaired).</summary>
+    private void ForgetRevoked(PairedDesktop desktop)
+    {
+        if (_store.Load()?.ServerId != desktop.ServerId)
+            return;
+        _store.Clear();
+        _logger.LogWarning("{Line}", $"{desktop.ServerName} revoked this probe: forgot it. It can be set up again.");
+        _state.PokeService();
+    }
+
     /// <summary>The link rate against the raw rate it stands for, while streaming.</summary>
     private (long Sent, long Read) ReportStats(double seconds, long lastSent, long lastRead)
     {
@@ -245,10 +279,12 @@ internal sealed class ProbeHostService : BackgroundService
             }
             if (device == null)
             {
+                _state.Radio = "No HackRF found";
                 Waiting(_options.Serial is { Length: > 0 } s ? $"Waiting for HackRF {s}." : "Waiting for a HackRF (none found, or another program has it).");
                 return null;
             }
             Log($"HackRF {device.SerialNumber}, firmware {device.FirmwareVersion}, libhackrf {HackRfDevice.LibraryRelease}");
+            _state.Radio = $"HackRF {device.SerialNumber}";
             return device;
         }
         catch (DllNotFoundException ex)
@@ -263,10 +299,61 @@ internal sealed class ProbeHostService : BackgroundService
         }
     }
 
-    private async Task WaitForPairingChange(DateTime? stamp, CancellationToken token)
+    /// <summary>Waits until the pairing file changes, Bluetooth setup pokes the service, or <paramref name="atMost"/> passes.</summary>
+    private async Task WaitForPairingChange(DateTime? stamp, TimeSpan atMost, CancellationToken token)
     {
-        while (_store.PairingStamp == stamp)
-            await Task.Delay(Poll, token);
+        var until = atMost == Timeout.InfiniteTimeSpan ? DateTime.MaxValue : DateTime.UtcNow + atMost;
+        while (_store.PairingStamp == stamp && DateTime.UtcNow < until)
+        {
+            if (await _poked.WaitAsync(Poll, token))
+                return;
+        }
+    }
+
+    /// <summary>
+    /// A desktop's invite came over Bluetooth: dial its address to pair (every 15 s while it lasts). If that address
+    /// can't be reached from here (a desktop on localhost, or behind Cloudflare Access), the desktop dials this probe on
+    /// the LAN instead, and the responder answers it with the same invite.
+    /// </summary>
+    private async Task DialInvite(ProbeInvite invite, CancellationToken token)
+    {
+        string? lan = LanAddress.For(ProbeProtocol.DefaultPort);
+        if (lan == null)
+        {
+            _state.Pairing = "Waiting for a network connection";
+            Waiting("Pairing invite received: waiting for a network connection.");
+            return;
+        }
+        if (DateTime.UtcNow < _nextInviteDial)
+            return;
+        _nextInviteDial = DateTime.UtcNow.AddSeconds(15);
+        string name = string.IsNullOrEmpty(invite.ServerName) ? invite.Address : invite.ServerName;
+        _state.Pairing = $"Dialing {name} at {invite.Address}";
+        Log($"Pairing with {name} at {invite.Address}");
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var paired = await ProbePairingClient.PairAsync(invite.Address, invite.Code, _store.DeviceId, _options.DeviceName,
+                invite.ServerId, invite.KeyPin, cancellationToken: timeout.Token, lanAddress: lan);
+            if (_store.Load() == null)
+                _store.Save(paired);
+            _store.ClearPendingInvite();
+            _state.Pairing = $"Paired with {paired.ServerName}";
+            Log($"Paired with {paired.ServerName}.");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (_store.Load() != null)
+                return; // paired over the LAN meanwhile
+            string why = ex is ProbePairingException ? ex.Message : ex is OperationCanceledException ? "no answer" : ex.Message;
+            _state.Pairing = $"Can't reach {invite.Address} ({why}); waiting for {name} to connect to this probe at {lan}";
+            Waiting($"Pairing: can't reach {invite.Address} ({why}). Waiting for {name} to connect to {lan} on the LAN.");
+        }
     }
 
     /// <summary>The desktop's LAN HTTPS address changed: kept with the pairing, used from the next start.</summary>
@@ -296,6 +383,8 @@ internal sealed class ProbeHostService : BackgroundService
         var responder = new ProbeLanResponder(_store.DeviceId, _options.DeviceName, () => _store.Load()?.ServerId, log: m => Log($"[lan] {m}"))
         {
             StorePairing = _store.Save,
+            PendingInvite = () => _store.PendingInvite, // sent over Bluetooth setup
+
             PendingCode = () => _store.PendingCode,
             CodeUsed = worked =>
             {
@@ -311,7 +400,12 @@ internal sealed class ProbeHostService : BackgroundService
                 _logger.LogWarning("{Line}", $"{name} ({address}) wants to pair with this probe. " +
                     (_options.Interactive ? "Type the 6-digit code its Probes page shows, then Enter." : "Run: radiosignal-probe pair <the 6-digit code its Probes page shows>"));
         };
-        responder.PairedOverLan += paired => Log($"Paired with {paired.ServerName}.");
+        responder.PairedOverLan += paired =>
+        {
+            _store.ClearPendingInvite();
+            _state.Pairing = $"Paired with {paired.ServerName}";
+            Log($"Paired with {paired.ServerName}.");
+        };
         try
         {
             responder.Start();

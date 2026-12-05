@@ -1,0 +1,569 @@
+@using RadioSignal.Remote
+@using RadioSignalUI.Services
+@inject IJSRuntime JS
+@inject ProbeDeviceRegistry Registry
+@inject ProbeLanHttps Lan
+@inject ProbeLanDialer Dialer
+@implements IAsyncDisposable
+
+@* Setting up a headless probe (a Raspberry Pi) over Bluetooth: Wi-Fi, then pairing with this desktop. The browser's
+   Web Bluetooth only relays bytes; ProbeSetupClient runs the setup-code exchange and seals every request here. *@
+
+<section class="bs-card">
+    <h5><i class="bi bi-bluetooth"></i> Set up a probe over Bluetooth</h5>
+
+    @if (_supported == false)
+    {
+        <p class="bs-help">
+            This browser can't use Bluetooth here. Open this page in Chrome or Edge (on a PC with Bluetooth, or on an Android
+            phone near the probe), over HTTPS or on <code>localhost</code>. The app window can't do it.
+        </p>
+    }
+    else if (_client == null)
+    {
+        <p class="bs-help">
+            For a probe with no screen, such as a Raspberry Pi: give it Wi-Fi and pair it with this desktop, from any device
+            near it that runs this page in Chrome or Edge. If you gave the probe a setup code, the page asks for it.
+        </p>
+        <button type="button" class="btn btn-sm btn-info" @ref="_findButton" disabled="@(_supported != true || _connecting)">
+            <i class="bi bi-search"></i> @(_connecting ? $"Connecting to {_deviceName}…" : "Find a probe")
+        </button>
+    }
+    else
+    {
+        <div class="bs-head">
+            <span><i class="bi bi-cpu"></i> <strong>@(_about?.Name ?? _deviceName)</strong>
+                @if (_client.IsOwner)
+                {
+                    <span class="bs-tag" title="Connected with this desktop's pairing key">paired here</span>
+                }
+            </span>
+            <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="Disconnect">Disconnect</button>
+        </div>
+
+        @if (!_client.Authenticated)
+        {
+            @if (_about is { Paired: true } about && about.ServerId != Registry.ServerId)
+            {
+                <p class="bs-help">This probe is paired with <strong>@about.ServerName</strong>. Unpair it there first; then it can be set up again.</p>
+            }
+            else if (_about is { Paired: true })
+            {
+                <p class="bs-help">
+                    This probe is paired with this desktop, but this desktop no longer has its pairing key (it was revoked
+                    before this version kept revoked keys). On the probe, run <code>radiosignal-probe unpair</code>.
+                </p>
+            }
+            else if (_about is { SetupCode: true })
+            {
+                <form class="bs-row" @onsubmit="Unlock">
+                    <input class="bs-input bs-code" @bind="_setupCode" @bind:event="oninput" placeholder="setup code (1234-5678)"
+                           inputmode="numeric" autocomplete="off" disabled="@_busy" />
+                    <button type="submit" class="btn btn-sm btn-info" disabled="@(_busy || !ProbeSetupClient.LooksLikeSetupCode(_setupCode))">
+                        @(_busy ? "Checking…" : "Unlock")
+                    </button>
+                </form>
+            }
+        }
+        else if (_status is { } status)
+        {
+            <dl class="bs-facts">
+                <dt>Network</dt>
+                <dd>@(status.Networks.Count > 0 ? string.Join(", ", status.Networks) : "none yet")</dd>
+                <dt>Radio</dt>
+                <dd>@(status.Radio ?? "—")</dd>
+                <dt>Paired</dt>
+                <dd>
+                    @if (status.PairedWith != null)
+                    {
+                        <span class="bs-ok"><i class="bi bi-check-circle"></i> with @status.PairedWith</span>
+                    }
+                    else
+                    {
+                        <span>@(status.Pairing ?? "no")</span>
+                    }
+                </dd>
+            </dl>
+
+            <h6>Wi-Fi</h6>
+            @if (_saved is { Count: > 0 })
+            {
+                <ul class="bs-list">
+                    @foreach (var network in _saved)
+                    {
+                        <li>
+                            <span>@network.Ssid @if (network.Active) { <span class="bs-tag">connected</span> }</span>
+                            <button type="button" class="btn btn-sm btn-link py-0 bs-remove" disabled="@_busy" title="Forget @network.Ssid"
+                                    @onclick="() => RemoveWifi(network.Ssid)"><i class="bi bi-x-lg"></i></button>
+                        </li>
+                    }
+                </ul>
+            }
+            else
+            {
+                <p class="bs-help">No saved networks@(status.Networks.Count > 0 ? " (it's on a wired network)" : ""). Add one: the probe joins it by itself from now on.</p>
+            }
+            <form class="bs-wifi" @onsubmit="AddWifi">
+                <div class="bs-row">
+                    <input class="bs-input" list="bs-ssids" @bind="_ssid" @bind:event="oninput" placeholder="network name" disabled="@_busy" />
+                    <datalist id="bs-ssids">
+                        @foreach (var network in _scan ?? new())
+                        {
+                            <option value="@network.Ssid">@network.Signal% @(network.Secured ? "" : "(open)")</option>
+                        }
+                    </datalist>
+                    <button type="button" class="btn btn-sm btn-outline-info" disabled="@_busy" @onclick="Scan"
+                            title="List the networks the probe can hear">@(_scanning ? "Scanning…" : "Scan")</button>
+                </div>
+                <div class="bs-row">
+                    <input class="bs-input" type="password" @bind="_password" @bind:event="oninput" placeholder="password (empty for an open network)"
+                           autocomplete="new-password" disabled="@_busy" />
+                    <button type="submit" class="btn btn-sm btn-info" disabled="@(_busy || string.IsNullOrWhiteSpace(_ssid))">Add</button>
+                </div>
+            </form>
+
+            <h6>Pairing</h6>
+            @if (status.PairedServerId == Registry.ServerId)
+            {
+                <p class="bs-help">Paired with this desktop. It shows under <strong>Paired devices</strong>, and connects once its HackRF is plugged in.</p>
+                @if (_client.IsOwner)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="Unpair">Unpair</button>
+                    <span class="bs-help bs-inline">Forgets this desktop; the probe can then be set up again.</span>
+                }
+            }
+            else if (status.PairedWith != null)
+            {
+                <p class="bs-help">Paired with another desktop (@status.PairedWith).</p>
+            }
+            else
+            {
+                <p class="bs-help">
+                    The probe dials this desktop at <span class="bs-mono">@PairAddress</span> (the address under <strong>Pair a phone</strong>).
+                    If it can't reach that, this page connects to it on the LAN instead@(status.LanAddress != null ? $" ({status.LanAddress})" : ", once it has a network").
+                </p>
+                <button type="button" class="btn btn-sm btn-info" disabled="@(_busy || _pairing)" @onclick="Pair">
+                    @(_pairing ? "Pairing…" : "Pair with this desktop")
+                </button>
+            }
+        }
+
+        @if (_busy && _client.Authenticated)
+        {
+            <p class="bs-help bs-working"><span class="spinner-border spinner-border-sm"></span> @_working</p>
+        }
+    }
+
+    @if (_error != null)
+    {
+        <p class="bs-error">@_error</p>
+    }
+    else if (_message != null)
+    {
+        <p class="bs-success"><i class="bi bi-check-circle"></i> @_message</p>
+    }
+</section>
+
+@code {
+    /// <summary>The desktop address the invite gives the probe (the page's Pair a phone address).</summary>
+    [Parameter] public string Address { get; set; } = "";
+
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<ProbeBluetoothSetup>? _self;
+    private ElementReference _findButton;
+    private bool? _supported;
+    private bool _connecting;
+    private string _deviceName = "probe";
+
+    private ProbeSetupClient? _client;
+    private ProbeSetupAbout? _about;
+    private ProbeSetupStatus? _status;
+    private List<ProbeWifiSaved>? _saved;
+    private List<ProbeWifiNetwork>? _scan;
+    private string _setupCode = "";
+    private string _ssid = "", _password = "";
+    private bool _busy, _scanning, _pairing;
+    private string? _working, _error, _message;
+    private readonly SemaphoreSlim _calls = new(1, 1);
+    private readonly CancellationTokenSource _disposed = new();
+    private Timer? _poll;
+    private DateTime _pairUntil;
+
+    private string PairAddress
+    {
+        get
+        {
+            try { return ProbeAddress.BaseUri(Address).ToString().TrimEnd('/'); }
+            catch (FormatException) { return Address; }
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/probeSetupBle.js");
+                _supported = await _module.InvokeAsync<bool>("supported");
+                _self = DotNetObjectReference.Create(this);
+            }
+            catch (JSException)
+            {
+                _supported = false;
+            }
+            StateHasChanged();
+            return;
+        }
+        if (_supported == true && _client == null && _module != null && _self != null)
+        {
+            try { await _module.InvokeVoidAsync("attach", _findButton, _self); } catch (JSException) { }
+        }
+    }
+
+    // ---- From the browser ----------------------------------------------------------------------------------------------
+
+    [JSInvokable]
+    public Task OnConnecting(string name)
+    {
+        _deviceName = name;
+        _connecting = true;
+        _error = _message = null;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnConnected(string name)
+    {
+        _connecting = false;
+        _deviceName = name;
+        var client = new ProbeSetupClient(Exchange);
+        _client = client;
+        _about = null;
+        _status = null;
+        await InvokeAsync(StateHasChanged);
+        await Run("Asking the probe who it is…", OpenSession);
+    }
+
+    /// <summary>
+    /// Asks the probe who it is and opens a session the way it allows: this desktop's pairing key when paired here
+    /// (also one revoked here, which it then unpairs), no secret for an open probe, else the setup code form shows.
+    /// </summary>
+    private async Task OpenSession(CancellationToken token)
+    {
+        var client = _client!;
+        _about = await client.AboutAsync(token);
+        if (_about.Paired && _about.ServerId == Registry.ServerId)
+        {
+            if (Registry.Find(_about.DeviceId)?.LanKey is { } lanKey)
+            {
+                await Working("Connecting with this desktop's pairing key…");
+                await client.AuthenticateAsync(_about.DeviceId, lanKey, Registry.ServerId, token);
+                await Refresh(token);
+                return;
+            }
+            if (Registry.RevokedLanKey(_about.DeviceId) is { } revokedKey)
+            {
+                // Revoked here, but the probe never heard (no radio to start a link, or this desktop out of its reach)
+                await Working("This probe was revoked here: telling it to forget this desktop…");
+                await client.AuthenticateAsync(_about.DeviceId, revokedKey, Registry.ServerId, token);
+                var unpaired = await client.CallAsync(new ProbeSetupRequest("unpair"), token);
+                if (!unpaired.Ok)
+                    throw new ProbeSetupException(unpaired.Error ?? "The probe refused to unpair.");
+                Registry.ForgetRevoked(_about.DeviceId);
+                _message = "It was revoked here, so it has forgotten this desktop. Set it up again below.";
+                client.Dispose();
+                client = _client = new ProbeSetupClient(Exchange);
+                _about = await client.AboutAsync(token);
+            }
+        }
+        if (_about is { Paired: false, Open: true })
+        {
+            await Working("Connecting…");
+            await client.AuthenticateOpenAsync(_about.DeviceId, token);
+            await Refresh(token);
+        }
+    }
+
+    private Task Working(string text)
+    {
+        _working = text;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnConnectFailed(string message)
+    {
+        _connecting = false;
+        _error = message.Length > 0 ? message : null;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnDisconnected()
+    {
+        bool wasPairing = _pairing;
+        EndSession();
+        _error = wasPairing ? null : "The Bluetooth link to the probe dropped.";
+        if (wasPairing)
+            _message = "The probe left Bluetooth range. If it got the invite, it finishes pairing on the network.";
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task<byte[]> Exchange(byte[] request, CancellationToken token)
+    {
+        if (_module == null)
+            throw new ProbeSetupException("Bluetooth isn't ready.");
+        try
+        {
+            return await _module.InvokeAsync<byte[]>("exchange", token, request);
+        }
+        catch (JSException ex)
+        {
+            throw new ProbeSetupException(ex.Message.Split('\n')[0]);
+        }
+    }
+
+    // ---- Actions ------------------------------------------------------------------------------------------------------
+
+    /// <summary>Runs one step against the probe, one at a time, with its errors shown on the card.</summary>
+    private async Task Run(string working, Func<CancellationToken, Task> step, bool quiet = false)
+    {
+        if (!quiet)
+        {
+            _busy = true;
+            _working = working;
+            _error = null;
+            _message = null;
+            await InvokeAsync(StateHasChanged);
+        }
+        await _calls.WaitAsync();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(90));
+            await step(timeout.Token);
+        }
+        catch (ProbeSetupException ex)
+        {
+            if (!quiet)
+                _error = ex.Message;
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or OperationCanceledException)
+        {
+            // The page went away, or the probe stopped answering
+            if (!quiet && !_disposed.IsCancellationRequested)
+                _error = "The probe stopped answering.";
+        }
+        finally
+        {
+            _calls.Release();
+            if (!quiet)
+                _busy = false;
+            if (!_disposed.IsCancellationRequested)
+                await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private Task Unlock() => _client == null || _about == null ? Task.CompletedTask : Run("Checking the setup code (a few seconds on a Pi)…", async token =>
+    {
+        await _client.AuthenticateAsync(_about.DeviceId, _setupCode, null, token);
+        _setupCode = "";
+        await Refresh(token);
+    });
+
+    private async Task Refresh(CancellationToken token)
+    {
+        if (_client is not { Authenticated: true } client)
+            return;
+        var status = await client.CallAsync(new ProbeSetupRequest("status"), token);
+        if (!status.Ok)
+            throw new ProbeSetupException(status.Error ?? "The probe refused.");
+        _status = status.Status;
+        var saved = await client.CallAsync(new ProbeSetupRequest("wifi-list"), token);
+        _saved = saved.Ok ? saved.Saved : _saved;
+    }
+
+    private Task Scan() => Run("Scanning for Wi-Fi (up to 15 s)…", async token =>
+    {
+        _scanning = true;
+        try
+        {
+            var reply = await _client!.CallAsync(new ProbeSetupRequest("scan"), token);
+            if (!reply.Ok)
+                throw new ProbeSetupException(reply.Error ?? "The scan failed.");
+            _scan = reply.Networks ?? new();
+            if (string.IsNullOrWhiteSpace(_ssid) && _scan.FirstOrDefault(n => !n.Saved) is { } strongest)
+                _ssid = strongest.Ssid;
+            _message = _scan.Count == 0 ? null : $"{_scan.Count} networks in range{(reply.Truncated ? " (the strongest)" : "")}: pick one from the name box.";
+            if (_scan.Count == 0)
+                _error = "The probe hears no Wi-Fi networks. Is its Wi-Fi country set? (sudo raspi-config nonint do_wifi_country US)";
+        }
+        finally
+        {
+            _scanning = false;
+        }
+    });
+
+    private Task AddWifi() => Run($"Saving “{_ssid.Trim()}”…", async token =>
+    {
+        string ssid = _ssid.Trim();
+        var reply = await _client!.CallAsync(new ProbeSetupRequest("wifi-add", Ssid: ssid, Password: _password), token);
+        if (!reply.Ok)
+            throw new ProbeSetupException(reply.Error ?? "The probe refused the network.");
+        _password = "";
+        _saved = reply.Saved;
+        _message = $"Saved “{ssid}”. The probe joins it within a minute when it has no other Wi-Fi.";
+        StartPolling(TimeSpan.FromMinutes(2));
+    });
+
+    private Task RemoveWifi(string ssid) => Run($"Forgetting “{ssid}”…", async token =>
+    {
+        var reply = await _client!.CallAsync(new ProbeSetupRequest("wifi-remove", Ssid: ssid), token);
+        if (!reply.Ok)
+            throw new ProbeSetupException(reply.Error ?? "The probe refused.");
+        _saved = reply.Saved;
+    });
+
+    private Task Pair() => Run("Sending this desktop's pairing invite…", async token =>
+    {
+        string address;
+        try
+        {
+            address = ProbeAddress.BaseUri(Address).ToString().TrimEnd('/');
+        }
+        catch (FormatException ex)
+        {
+            throw new ProbeSetupException($"The desktop address under Pair a phone isn't usable: {ex.Message}");
+        }
+        var code = Registry.StartPairing(address, viaBluetooth: true);
+        var invite = new ProbeInvite(code.Address, code.Code, Registry.ServerId, Registry.ServerName, Lan.KeyPin, code.Secret);
+        var reply = await _client!.CallAsync(new ProbeSetupRequest("pair", Invite: invite.ToUri()), token);
+        if (!reply.Ok)
+        {
+            Registry.CancelPairing();
+            throw new ProbeSetupException(reply.Error ?? "The probe refused the invite.");
+        }
+        _status = reply.Status ?? _status;
+        _pairing = true;
+        StartPolling(ProbeDeviceRegistry.CodeLifetime);
+    });
+
+    private Task Unpair() => Run("Unpairing…", async token =>
+    {
+        string? deviceId = _about?.DeviceId;
+        var reply = await _client!.CallAsync(new ProbeSetupRequest("unpair"), token);
+        if (!reply.Ok)
+            throw new ProbeSetupException(reply.Error ?? "The probe refused.");
+        _status = reply.Status ?? _status;
+        if (deviceId != null)
+        {
+            Registry.Revoke(deviceId);
+            Registry.ForgetRevoked(deviceId); // it has forgotten this desktop already
+        }
+        // The session was opened with the pairing key, which is gone: start over (open, or with its setup code)
+        _client.Dispose();
+        _client = new ProbeSetupClient(Exchange);
+        await OpenSession(token);
+        _message = "Unpaired. It can be set up again.";
+    });
+
+    // ---- While Wi-Fi comes up and pairing goes on: status every few seconds, and the LAN dial -------------------------
+
+    private void StartPolling(TimeSpan forHowLong)
+    {
+        _pairUntil = DateTime.UtcNow + forHowLong;
+        _poll ??= new Timer(_ => _ = InvokeAsync(PollTick), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+    }
+
+    private async Task PollTick()
+    {
+        if (_client is not { Authenticated: true } || DateTime.UtcNow > _pairUntil || _calls.CurrentCount == 0)
+        {
+            if (DateTime.UtcNow > _pairUntil)
+                StopPolling();
+            return;
+        }
+        await Run("", async token =>
+        {
+            var reply = await _client.CallAsync(new ProbeSetupRequest("status"), token);
+            if (reply.Ok)
+                _status = reply.Status;
+        }, quiet: true);
+
+        if (!_pairing || _status == null)
+            return;
+        if (_status.PairedServerId == Registry.ServerId)
+        {
+            _pairing = false;
+            _message = $"Paired {_status.Name} with this desktop.";
+            StopPolling();
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+        // The probe can't reach this desktop's address (localhost, or behind Cloudflare Access): pair over the LAN,
+        // the way Connect on the LAN does for a phone that scanned the QR code
+        if (_status.LanAddress is { } lan && Registry.ActiveCode != null)
+        {
+            var result = await Dialer.PairAsync(lan);
+            if (result.Connected)
+            {
+                _pairing = false;
+                _message = $"{result.Message} It connects once its HackRF is plugged in.";
+                StopPolling();
+            }
+        }
+        else if (Registry.ActiveCode == null)
+        {
+            _pairing = false;
+            _error = "The pairing code expired before the probe paired. Try again once it has a network.";
+            StopPolling();
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void StopPolling()
+    {
+        _poll?.Dispose();
+        _poll = null;
+    }
+
+    private async Task Disconnect()
+    {
+        EndSession();
+        if (_module != null)
+        {
+            try { await _module.InvokeVoidAsync("disconnect"); } catch (JSException) { } catch (JSDisconnectedException) { }
+        }
+    }
+
+    private void EndSession()
+    {
+        StopPolling();
+        _client?.Dispose();
+        _client = null;
+        _about = null;
+        _status = null;
+        _saved = null;
+        _scan = null;
+        _pairing = _busy = _connecting = false;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed.Cancel();
+        StopPolling();
+        _client?.Dispose();
+        if (_module != null)
+        {
+            try
+            {
+                await _module.InvokeVoidAsync("disconnect");
+                await _module.DisposeAsync();
+            }
+            catch (JSDisconnectedException) { }
+            catch (JSException) { }
+        }
+        _self?.Dispose();
+    }
+}

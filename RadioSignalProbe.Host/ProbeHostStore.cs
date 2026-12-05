@@ -122,6 +122,78 @@ internal sealed class ProbeHostStore
         try { File.Delete(PendingCodePath); } catch (IOException) { }
     }
 
+    // ---- Bluetooth setup: the setup code, and the desktop's invite sent over Bluetooth ---------------------------------
+
+    private string SetupCodePath => Path.Combine(Directory, "setup-code");
+
+    /// <summary>The 8-digit code that lets a desktop set this probe up over Bluetooth, or null before one is made.</summary>
+    public string? SetupCode
+    {
+        get
+        {
+            try
+            {
+                return File.Exists(SetupCodePath) && ProbeCodePake.Normalize(File.ReadAllText(SetupCodePath)) is { Length: 8 } code ? code : null;
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>Makes a new random setup code (replacing any other) and returns it.</summary>
+    public string NewSetupCode()
+    {
+        string code = RandomNumberGenerator.GetInt32(0, 100_000_000).ToString("D8");
+        WritePrivate(SetupCodePath, Encoding.UTF8.GetBytes(code + "\n"));
+        return code;
+    }
+
+    /// <summary>Drops the setup code: an unpaired probe can then be set up by anyone in Bluetooth range.</summary>
+    public void ClearSetupCode()
+    {
+        try { File.Delete(SetupCodePath); } catch (IOException) { }
+    }
+
+    /// <summary>The setup code as people type it: 1234-5678.</summary>
+    public static string FormatSetupCode(string code) => code.Length == 8 ? $"{code[..4]}-{code[4..]}" : code;
+
+    private string PendingInvitePath => Path.Combine(Directory, "pending-invite");
+
+    /// <summary>
+    /// A desktop's pairing invite received over Bluetooth, until it is used or expires (the desktop's code lasts
+    /// 5 minutes). The probe dials the invite's address, and answers the desktop on the LAN with it.
+    /// </summary>
+    public ProbeInvite? PendingInvite
+    {
+        get
+        {
+            try
+            {
+                if (!File.Exists(PendingInvitePath))
+                    return null;
+                string[] lines = File.ReadAllLines(PendingInvitePath);
+                if (lines.Length >= 2 && DateTime.TryParse(lines[1], null, System.Globalization.DateTimeStyles.RoundtripKind, out var until) &&
+                    DateTime.UtcNow < until && ProbeInvite.TryParse(lines[0], out var invite))
+                    return invite;
+                ClearPendingInvite();
+            }
+            catch (IOException)
+            {
+            }
+            return null;
+        }
+    }
+
+    public void SetPendingInvite(ProbeInvite invite) =>
+        WritePrivate(PendingInvitePath, Encoding.UTF8.GetBytes($"{invite.ToUri()}\n{DateTime.UtcNow + ProbeDeviceRegistry.CodeLifetime:O}\n"));
+
+    public void ClearPendingInvite()
+    {
+        try { File.Delete(PendingInvitePath); } catch (IOException) { }
+    }
+
     /// <summary>Writes through a temporary file (a reader never sees half a file), owner-only on Linux.</summary>
     private static void WritePrivate(string path, byte[] data)
     {

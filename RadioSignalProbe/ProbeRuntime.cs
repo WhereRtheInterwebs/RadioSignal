@@ -301,11 +301,14 @@ internal static class ProbeRuntime
                 Outbox = Outbox(context),
                 Identity = identity,
                 DeviceStatus = () => BatteryStatus(context),
+                Revoked = () => DesktopRefusedThisPhone(desktop),
             };
 
         var uplink = new ProbeUplink(hackrf, endpoint, m => Log($"[probe] {m}"))
         {
             DeviceStatus = () => BatteryStatus(context),
+            // Revoke on the desktop's Probes page: forget it now, like a refused token
+            Revoked = () => DesktopRefusedThisPhone(desktop),
             DeviceToken = desktop.DeviceToken,
             // A publicly trusted certificate (through Cloudflare), or the desktop's own key from pairing (LAN)
             CertificateValidation = desktop.CertificateValidator,

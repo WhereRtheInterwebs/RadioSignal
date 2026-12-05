@@ -111,6 +111,87 @@ ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", SYMLINK+="hackrf-one-%k", MODE=
 On a Raspberry Pi 3 or another board on 2.4 GHz Wi-Fi, the link carries about 20-30 Mbit/s. Keep the desktop's rate
 low there: it streams channelized audio, not raw I/Q.
 
+## Raspberry Pi with no screen: set up over Bluetooth
+
+A board with no keyboard or screen gets its Wi-Fi and its pairing over Bluetooth LE, from the desktop's Probes page
+in Chrome or Edge on any device near it (a PC with Bluetooth, or an Android phone that opens the desktop's page).
+
+### Install (once per board)
+
+1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. For the install, turn on SSH and either plug in
+   Ethernet or give Imager a Wi-Fi network. Set the Wi-Fi country there too, or pass `--wifi-country` below: until it
+   is set, the Pi keeps its Wi-Fi off.
+2. On the desktop, publish for 64-bit ARM and copy it over:
+
+   ```powershell
+   dotnet publish RadioSignalProbe.Host -c Release -r linux-arm64 --self-contained -o publish/probe-linux-arm64
+   ```
+
+   ```powershell
+   scp -r publish/probe-linux-arm64 pi@raspberrypi.local:radiosignal-probe
+   ```
+
+3. On the Pi:
+
+   ```sh
+   cd radiosignal-probe && sudo sh linux/install-pi.sh --name "Attic probe" --wifi-country US
+   ```
+
+   It installs libhackrf, BlueZ and NetworkManager, creates the service's user, lets it change Wi-Fi (a polkit rule),
+   and starts the service. Running the script again updates the probe.
+
+   Bluetooth setup is **open** by default: while the probe is unpaired, anyone in range can set it up, with no code.
+   To require one, add `--setup-code`: the script prints an 8-digit code for the board's label
+   (`sudo -u radiosignal-probe /opt/radiosignal-probe/radiosignal-probe setup-code` shows it again, `setup-code off`
+   drops it). See *How it's secured* for what open setup gives away.
+
+### Set up
+
+1. On the desktop's **Probes** page, under **Set up a probe over Bluetooth**, click **Find a probe** and pick
+   **RS Probe** in the browser's list. The page connects (a few seconds on a Pi 3: the key exchange is slow on its
+   CPU). A probe with a setup code asks for it first.
+2. **Wi-Fi**: **Scan**, pick the network, type its password, **Add**. Add as many as you like; the one added last
+   wins when several are in range. The probe joins the network at once if it has no Wi-Fi yet.
+3. **Pair with this desktop**. The probe dials the address under **Pair a phone**. If it can't reach that (the page
+   is on `localhost`, or the address is behind Cloudflare Access), the page dials the probe on the LAN instead, as soon
+   as the probe reports its address.
+
+The probe then shows under **Paired devices** and streams once its HackRF is plugged in. Later, **Find a probe** on the
+same desktop opens it straight away: change its Wi-Fi, or **Unpair** it (it can then be set up again, by this or
+another desktop).
+
+**Revoke** on the Probes page doesn't reach a probe that isn't connected, so the probe still thinks it's paired. The
+desktop keeps that probe's pairing key for this: the next **Find a probe** on that probe unpairs it, then carries on
+with setup.
+
+### How it's secured
+
+The Bluetooth link itself isn't encrypted or bonded, so nothing on the board needs pairing with a phone or PC. The
+security is in the messages instead, the same way as typed-code pairing over the LAN:
+
+- **Every session is encrypted.** The desktop and the probe run a SPAKE2 key exchange, and everything after it (Wi-Fi
+  passwords, the pairing invite) is sealed with AES-GCM under its keys. Someone who only listens learns nothing.
+- **Open setup (the default) proves nobody's identity.** While a probe is unpaired, anyone in range can set it up
+  before you do. And a device that pretends to be "RS Probe" would get the Wi-Fi password you type for it. Set up
+  new probes where that's unlikely, or use a setup code.
+- **With a setup code**, the exchange is keyed by it, with key confirmation. The code never crosses the air.
+  Someone pretending to be either side gets one guess per try. After 5 wrong tries, each next try waits 30 s, then
+  1 minute, doubling up to 15 minutes.
+- **Once paired, only the paired desktop gets in**, with the LAN key from its pairing. The code (or open setup) works
+  again only after unpairing.
+- The browser only carries bytes. The exchange and the encryption run on the desktop server, so a phone's browser
+  never sees the Wi-Fi password in clear either.
+
+Not covered yet: someone with the SD card can read the pairing (and the setup code). And a probe whose desktop is
+gone for good (reinstalled, or its probe list deleted) stays paired with it: run `radiosignal-probe unpair` on the
+board, or flash it again.
+
+### What the board needs
+
+The probe only depends on systemd, NetworkManager (Wi-Fi) and BlueZ (Bluetooth), so other boards running Debian or
+Armbian work the same way (use `--hci` if the adapter isn't hci0). `--no-bluetooth`, or `RADIOSIGNAL_PROBE_BLUETOOTH=0`
+in the unit, turns the setup service off.
+
 ## Security
 
 The pairing file holds the device token.
@@ -125,3 +206,6 @@ The pairing file holds the device token.
   (`systemctl restart radiosignal-probe`, or `sc.exe stop`/`start`).
 - **Battery and charging state**: not reported, unlike the phone app.
 - **RTL-SDR dongles**: not used yet, although the library already has `RtlSdrDevice`.
+- **Bluetooth setup**: Linux only (BlueZ). It isn't offered by the Windows probe, or the Android app, which has a
+  screen. The browser has to be Chrome or Edge: Firefox and Safari have no Web Bluetooth, and neither has the
+  desktop's app window.

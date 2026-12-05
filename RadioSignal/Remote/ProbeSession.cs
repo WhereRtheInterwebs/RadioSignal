@@ -122,6 +122,12 @@ namespace RadioSignal.Remote
             _deviceStatus = deviceStatus;
         }
 
+        /// <summary>
+        /// Called (on a pool thread, after the answer is sent) when the desktop says it revoked this probe
+        /// (<see cref="ProbeOp.Revoked"/>): the owner forgets the pairing.
+        /// </summary>
+        public Action? Revoked { get; set; }
+
         /// <summary>How often the phone's battery level goes to the desktop.</summary>
         private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
 
@@ -379,6 +385,18 @@ namespace RadioSignal.Remote
                         _pump.Start();
                     }
                     _log($"ADS-B {(link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 UAT" : "1090")} decoding at {_radio.SampleFrequencyMHz:0.###} MSPS{(amp ? ", RF amp on" : "")}");
+                    break;
+                }
+                case ProbeOp.Revoked:
+                {
+                    var revoked = Revoked ?? throw new NotSupportedException("This probe can't be unpaired over the link.");
+                    _log("The desktop revoked this probe: forgetting it");
+                    // After the answer goes out, so the desktop hears it before the link drops
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        Thread.Sleep(200);
+                        try { revoked(); } catch (Exception ex) { _log($"Forgetting the desktop failed: {ex.Message}"); }
+                    });
                     break;
                 }
                 default:

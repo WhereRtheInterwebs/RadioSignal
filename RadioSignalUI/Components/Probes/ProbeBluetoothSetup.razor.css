@@ -1,0 +1,157 @@
+/* Matches the Probes page cards (Probes.razor.css) */
+.bs-card {
+    background: #111827;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    min-width: 0;
+    color: #e2e8f0;
+    font-size: 0.82rem;
+}
+
+.bs-card h5 {
+    margin: 0 0 0.7rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.bs-card h5 i {
+    color: #38bdf8;
+}
+
+.bs-card h6 {
+    margin: 0.85rem 0 0.4rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #cbd5e1;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.bs-help {
+    color: #94a3b8;
+    margin: 0 0 0.6rem;
+    line-height: 1.45;
+}
+
+.bs-help code,
+.bs-mono {
+    color: #7dd3fc;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.bs-inline {
+    margin-left: 0.5rem;
+}
+
+.bs-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+}
+
+.bs-head i {
+    color: #38bdf8;
+}
+
+.bs-tag {
+    display: inline-block;
+    margin-left: 0.35rem;
+    padding: 0 0.45rem;
+    border-radius: 999px;
+    border: 1px solid #14532d;
+    color: #4ade80;
+    font-size: 0.72rem;
+}
+
+.bs-row {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.4rem;
+}
+
+.bs-input {
+    flex: 1 1 200px;
+    min-width: 0;
+    background: #0b1220;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.3rem 0.55rem;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.bs-input:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
+
+.bs-code {
+    flex: 0 1 220px;
+    letter-spacing: 0.08em;
+}
+
+.bs-facts {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.2rem 0.75rem;
+    margin: 0 0 0.3rem;
+}
+
+.bs-facts dt {
+    color: #94a3b8;
+    font-weight: 400;
+}
+
+.bs-facts dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.bs-list {
+    list-style: none;
+    margin: 0 0 0.5rem;
+    padding: 0;
+}
+
+.bs-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #1f2937;
+    padding: 0.15rem 0;
+}
+
+.bs-remove {
+    color: #94a3b8;
+}
+
+.bs-remove:hover {
+    color: #f87171;
+}
+
+.bs-ok {
+    color: #4ade80;
+}
+
+.bs-working {
+    margin-top: 0.6rem;
+}
+
+.bs-error {
+    color: #f87171;
+    margin: 0.5rem 0 0;
+}
+
+.bs-success {
+    color: #4ade80;
+    margin: 0.5rem 0 0;
+}

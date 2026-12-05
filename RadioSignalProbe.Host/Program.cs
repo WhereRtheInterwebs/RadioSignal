@@ -6,10 +6,12 @@ using RadioSignal.Hardware;
 using RadioSignal.Remote;
 using RadioSignalProbe.Host;
 
-// radiosignal-probe [run] | pair <link> | pair <address> <code> | unpair | status   [--data DIR] [--name NAME] [--serial S] [--ignore-trust]
+// radiosignal-probe [run] | pair <link> | pair <address> <code> | unpair | status | setup-code [new|off]
+//   [--data DIR] [--name NAME] [--serial S] [--ignore-trust] [--no-bluetooth] [--hci ADAPTER]
 
 string? data = null, name = null, serial = null;
-bool ignoreTrust = false;
+bool ignoreTrust = false, bluetooth = Environment.GetEnvironmentVariable("RADIOSIGNAL_PROBE_BLUETOOTH") != "0";
+string hci = Environment.GetEnvironmentVariable("RADIOSIGNAL_PROBE_HCI") is { Length: > 0 } h ? h : "hci0";
 var words = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
@@ -21,6 +23,8 @@ for (int i = 0; i < args.Length; i++)
         case "--name": name = Value(); break;
         case "--serial": serial = Value(); break;
         case "--ignore-trust": ignoreTrust = true; break;
+        case "--no-bluetooth": bluetooth = false; break;
+        case "--hci": hci = Value(); break;
         case "-h" or "--help" or "help": return Usage(0);
         default:
             if (arg.StartsWith("--", StringComparison.Ordinal))
@@ -36,7 +40,8 @@ for (int i = 0; i < args.Length; i++)
 var options = new ProbeHostOptions(
     data ?? ProbeHostStore.DefaultDirectory(),
     name ?? (Environment.GetEnvironmentVariable("RADIOSIGNAL_PROBE_NAME") is { Length: > 0 } n ? n : Environment.MachineName),
-    serial ?? Environment.GetEnvironmentVariable("RADIOSIGNAL_PROBE_SERIAL"));
+    serial ?? Environment.GetEnvironmentVariable("RADIOSIGNAL_PROBE_SERIAL"),
+    Bluetooth: bluetooth, BluetoothAdapter: hci);
 
 string command = words.Count > 0 ? words[0].ToLowerInvariant() : "run";
 try
@@ -50,6 +55,7 @@ try
         "pair" when words.Count is 2 or 3 => await Pair(options, words[1], words.Count == 3 ? words[2] : null, ignoreTrust),
         "unpair" => await Unpair(options),
         "status" => Status(options),
+        "setup-code" when words.Count == 1 || (words.Count == 2 && words[1] is "new" or "off") => SetupCode(options, words.Count == 2 ? words[1] : null),
         _ => Usage(2),
     };
 }
@@ -74,7 +80,9 @@ static int Run(string[] args, ProbeHostOptions options)
     bool interactive = !Microsoft.Extensions.Hosting.Systemd.SystemdHelpers.IsSystemdService() &&
         !Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService() && !Console.IsInputRedirected;
     builder.Services.AddSingleton(options with { Interactive = interactive });
+    builder.Services.AddSingleton<ProbeHostState>();
     builder.Services.AddHostedService<ProbeHostService>();
+    builder.Services.AddHostedService<BluetoothSetupService>();
     builder.Build().Run();
     return 0;
 }
@@ -244,6 +252,28 @@ static async Task<int> Unpair(ProbeHostOptions options)
     return 0;
 }
 
+// The optional code a desktop needs to set this probe up over Bluetooth (Probes > Set up a probe over Bluetooth).
+// Without one (the default), anyone in range can set up an unpaired probe. "new" makes or replaces it, "off" drops it;
+// a running service follows at once.
+static int SetupCode(ProbeHostOptions options, string? change)
+{
+    var store = new ProbeHostStore(options.DataDirectory);
+    if (change == "off")
+        store.ClearSetupCode();
+    else if (change == "new")
+        store.NewSetupCode();
+    if (store.SetupCode is not { } code)
+    {
+        Console.WriteLine("No Bluetooth setup code: while unpaired, anyone in Bluetooth range can set this probe up. " +
+            "'radiosignal-probe setup-code new' makes one.");
+        return 0;
+    }
+    Console.WriteLine($"Bluetooth setup code: {ProbeHostStore.FormatSetupCode(code)}");
+    if (store.Load() is { } paired)
+        Console.WriteLine($"This probe is paired with {paired.ServerName}, so it doesn't take the code until it is unpaired.");
+    return 0;
+}
+
 static int Status(ProbeHostOptions options)
 {
     var store = new ProbeHostStore(options.DataDirectory);
@@ -253,6 +283,8 @@ static int Status(ProbeHostOptions options)
     var paired = store.Load(out string? problem);
     Console.WriteLine($"Paired:   {(paired != null ? $"{paired.ServerName} at {paired.Address}{(paired.LanAddress is { } lan ? $" (LAN {lan})" : "")}" : problem ?? "no")}");
     Console.WriteLine($"LAN:      {LanAddress.For(ProbeProtocol.DefaultPort) ?? "no wired or Wi-Fi address"}");
+    if (OperatingSystem.IsLinux())
+        Console.WriteLine($"Setup:    {(!options.Bluetooth ? "Bluetooth off" : store.SetupCode is { } code ? $"Bluetooth ({options.BluetoothAdapter}), code {ProbeHostStore.FormatSetupCode(code)}" : "Bluetooth, no setup code (open while unpaired)")}");
     try
     {
         Console.WriteLine($"libhackrf {HackRfDevice.LibraryRelease}");
@@ -279,6 +311,8 @@ static int Usage(int code)
           radiosignal-probe pair <address> <code>  Pair with the desktop's address and 6-digit code
           radiosignal-probe unpair                 Forget the desktop (and tell it)
           radiosignal-probe status                 Show the pairing, the LAN address and the HackRF
+          radiosignal-probe setup-code [new|off]   The Bluetooth setup code (Linux), off by default: with one, the
+                                                   desktop needs it to set up this probe over Bluetooth
 
         Options:
           --data <dir>      Data folder (pairing, outbox). Default: %ProgramData%\RadioSignalProbe on Windows,
@@ -286,6 +320,8 @@ static int Usage(int code)
           --name <name>     Name desktops show (default: this computer's name). Env RADIOSIGNAL_PROBE_NAME.
           --serial <s>      Use the HackRF whose serial ends with this (default: the first). Env RADIOSIGNAL_PROBE_SERIAL.
           --ignore-trust    pair: accept the desktop's certificate without checking it (testing only).
+          --no-bluetooth    run: don't offer Bluetooth setup. Env RADIOSIGNAL_PROBE_BLUETOOTH=0.
+          --hci <adapter>   run: the Bluetooth adapter for setup (default hci0). Env RADIOSIGNAL_PROBE_HCI.
         """);
     return code;
 }

@@ -271,6 +271,11 @@ namespace RadioSignal.Remote
         /// A channel with no setting yet is demodulated with the squelch on, unlisted and in mono.
         /// </summary>
         SetPackedAudioControls = 21,
+        /// <summary>
+        /// The desktop revoked this probe (Probes page > Revoke): the probe forgets the pairing, after it answers, and
+        /// goes back to waiting for one. Older probes answer Unsupported and learn on their next link (401).
+        /// </summary>
+        Revoked = 22,
     }
 
     internal static class ProbeOpFlags

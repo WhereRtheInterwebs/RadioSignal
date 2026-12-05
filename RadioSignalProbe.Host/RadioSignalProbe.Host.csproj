@@ -28,10 +28,12 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.0" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+    <!-- BlueZ (Bluetooth setup) and NetworkManager (Wi-Fi) over D-Bus, on Linux -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2" />
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="radiosignal-probe.service;README.md">
+    <None Update="radiosignal-probe.service;README.md;linux/*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

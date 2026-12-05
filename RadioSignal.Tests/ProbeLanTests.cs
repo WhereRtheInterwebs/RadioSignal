@@ -182,6 +182,33 @@ public class ProbeLanTests
         Assert.Equal("phone-1", probe.DeviceId);
     }
 
+    // ---- Revoke reaches a connected probe -------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task TellRevoked_ReachesTheProbe_WhichForgetsTheDesktop()
+    {
+        int revoked = 0;
+        using var phone = new ProbeServer(new ToneRadio(), port: 0, log: _ => { })
+        {
+            Identity = new ProbeLanIdentity("phone-1", "Test phone", ServerId, Key),
+            Revoked = () => Interlocked.Increment(ref revoked),
+        };
+        phone.Start();
+        using var probe = Dial(phone);
+
+        Assert.True(probe.TellRevoked());
+        await WaitFor(() => Volatile.Read(ref revoked) == 1, "the probe to forget the desktop");
+    }
+
+    [Fact]
+    public void TellRevoked_IsFalse_ForAProbeThatCantForget()
+    {
+        using var phone = StartPhone(new ToneRadio()); // no Revoked handler: like an older probe
+        using var probe = Dial(phone);
+
+        Assert.False(probe.TellRevoked());
+    }
+
     // ---- Pairing over the LAN, for a phone that can't reach the desktop's address ---------------------------------------
 
     private static (ProbeDeviceRegistry Registry, string Path) TempRegistry()

@@ -90,6 +90,9 @@ namespace RadioSignal.Remote
         /// <summary>The phone's battery level, sent to the desktop every ~30 s (null: none sent).</summary>
         public Func<ProbeDeviceStatus?>? DeviceStatus { get; init; }
 
+        /// <summary>The desktop revoked this probe over a link (<see cref="ProbeOp.Revoked"/>): forget the pairing. Null: refused as unsupported.</summary>
+        public Action? Revoked { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -240,7 +243,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus);
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked };
                 bool suspended;
                 lock (_gate)
                 {

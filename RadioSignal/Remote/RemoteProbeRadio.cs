@@ -738,6 +738,23 @@ namespace RadioSignal.Remote
             return parts.Length >= 2 && long.TryParse(parts[0], out long a) && long.TryParse(parts[1], out long b) ? (a, b) : (0, 0);
         }
 
+        /// <summary>
+        /// Tells the probe this desktop revoked it, so it forgets the pairing at once instead of on its next link (which
+        /// a headless probe may never get through). False when it couldn't be told (link down, or an older probe).
+        /// </summary>
+        public bool TellRevoked()
+        {
+            try
+            {
+                Call(ProbeOp.Revoked, timeout: TimeSpan.FromSeconds(3));
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or InvalidOperationException or ObjectDisposedException or ArgumentException)
+            {
+                return false;
+            }
+        }
+
         private string Call(ProbeOp op, double a = 0, double b = 0, int c = 0, string? text = null, TimeSpan? timeout = null)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
