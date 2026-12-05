@@ -66,20 +66,26 @@ public sealed class ProbeLanDialer
             return new ProbeDialResult(false, ex.Message);
         }
 
-        RemoteProbeRadio probe;
-        try
+        // Caught inside the task, so the debugger doesn't report the failure as unhandled where it's thrown
+        var (probe, failure) = await Task.Run<(RemoteProbeRadio?, ProbeDialResult?)>(() =>
         {
-            probe = await Task.Run(() => RemoteProbeRadio.ConnectLan(host, port, _registry.ServerId,
-                id => _registry.Find(id)?.LanKey, timeout ?? DialTimeout, _registry.ServerName));
-        }
-        catch (ProbeLanException ex)
-        {
-            return new ProbeDialResult(false, ex.Message, NotPaired: ex.Refusal != ProbeLanRefusal.ProbeStopped, ex.DeviceId, Answered: true);
-        }
-        catch (Exception ex)
-        {
-            return new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}");
-        }
+            try
+            {
+                var connected = RemoteProbeRadio.ConnectLan(host, port, _registry.ServerId,
+                    id => _registry.Find(id)?.LanKey, timeout ?? DialTimeout, _registry.ServerName);
+                return (connected, null);
+            }
+            catch (ProbeLanException ex)
+            {
+                return (null, new ProbeDialResult(false, ex.Message, NotPaired: ex.Refusal != ProbeLanRefusal.ProbeStopped, ex.DeviceId, Answered: true));
+            }
+            catch (Exception ex)
+            {
+                return (null, new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}"));
+            }
+        });
+        if (probe == null)
+            return failure!;
 
         var device = probe.DeviceId is { } id ? _registry.Find(id) : null;
         if (device == null)
