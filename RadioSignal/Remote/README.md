@@ -239,6 +239,13 @@ lossy pass at a bitrate where it isn't audible), the noise remover (on the deskt
 density), tuning calibration (from the reported carrier offsets), auto-squelch and voice channels listed only once
 heard.
 
+**Only what is heard is coded.** Opus is most of the phone's work, so the phone codes a station only while a page
+is listening to it or it is recording (`StationControl.WantAudio`, control flag 16). Every station still sends its
+waveform, computed from the demodulator's audio on the phone (`WaveformPeaks`: 5 columns of left and right
+min/max, 20 bytes a block), with its measurements and RDS. Its row and meter look the same either way. Unmuting a
+station starts its audio after about a packet's buffering. A desktop asks for peaks with flag 32; one from before
+sends neither flag and gets audio for every station, as before.
+
 | Measured | Link |
 |---|---|
 | Loopback probe, 8 MHz slice, 2 FM stations | 0.25 MB in 3 s, 0.5% of the raw band (21.6% with I/Q) |

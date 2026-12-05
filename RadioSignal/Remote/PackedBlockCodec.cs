@@ -16,10 +16,13 @@ namespace RadioSignal.Remote
     ///   u16 powerBlocks, then if powerBlocks > 0: fftSize × u16 power (dB of the average per block, ×100, +30000),
     ///   u16 channelCount, then per channel: u16 id, u32 sampleCount, f32 scale, sampleCount × (i16 I, i16 Q),
     ///   then (only when some channel is asked for as audio) u16 audioCount, then per channel:
-    ///   u16 id, u32 audioSamples, u8 flags (squelchOpen 1, hasOpened 2, stereo 4, rdsSynced 8),
+    ///   u16 id, u32 audioSamples, u8 flags (squelchOpen 1, hasOpened 2, stereo 4, rdsSynced 8, peaks 16),
     ///   f32 carrierOffsetHz, f32 stereoWidth, f32 noiseDensity, f32 noiseIndex, f32 rdsErrorRate,
-    ///   u16 groupCount, groupCount × (u16 A, u16 B, u16 C, u16 D, u8 valid), u16 packetCount, packetCount × (u16 length, Opus packet)
+    ///   u16 groupCount, then (with the peaks flag) u8 columns, columns × (i8 leftMin, leftMax, rightMin, rightMax),
+    ///   then groupCount × (u16 A, u16 B, u16 C, u16 D, u8 valid), u16 packetCount, packetCount × (u16 length, Opus packet)
     /// </code>
+    /// Peaks go only to a desktop that asked for them (<see cref="PackedAudioControl"/>), so an older desktop never
+    /// meets the flag.
     /// A desktop from before audio never asks for it, so never sees the audio section. The I/Q channels then carry
     /// only the channels asked for as I/Q.
     /// Each channel is scaled to its own peak in every block (a sample is its int16 × scale, in 8-bit steps), so a
@@ -112,6 +115,8 @@ namespace RadioSignal.Remote
             foreach (var report in audio)
             {
                 length += AudioHeaderBytes + Math.Min(report.RdsGroups.Count, ushort.MaxValue) * GroupBytes + 2;
+                if (report.Peaks is { } peaks)
+                    length += 1 + Math.Min(peaks.Length / 4, byte.MaxValue) * 4;
                 for (int p = 0; p < Math.Min(report.Packets.Count, ushort.MaxValue); p++)
                     length += 2 + report.Packets[p].Length;
             }
@@ -126,7 +131,8 @@ namespace RadioSignal.Remote
             {
                 BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at), (ushort)r.Id);
                 BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(at + 2), (uint)r.AudioSamples);
-                span[at + 6] = (byte)((r.SquelchOpen ? 1 : 0) | (r.HasOpened ? 2 : 0) | (r.Stereo ? 4 : 0) | (r.RdsSynced ? 8 : 0));
+                span[at + 6] = (byte)((r.SquelchOpen ? 1 : 0) | (r.HasOpened ? 2 : 0) | (r.Stereo ? 4 : 0) | (r.RdsSynced ? 8 : 0) |
+                    (r.Peaks != null ? 16 : 0));
                 BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 7), r.CarrierOffsetHz);
                 BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 11), r.StereoWidth);
                 BinaryPrimitives.WriteSingleLittleEndian(span.Slice(at + 15), r.NoiseDensity);
@@ -135,6 +141,13 @@ namespace RadioSignal.Remote
                 int groups = Math.Min(r.RdsGroups.Count, ushort.MaxValue);
                 BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(at + 27), (ushort)groups);
                 at += AudioHeaderBytes;
+                if (r.Peaks is { } peaks)
+                {
+                    int columns = Math.Min(peaks.Length / 4, byte.MaxValue);
+                    span[at] = (byte)columns;
+                    peaks.AsSpan(0, columns * 4).CopyTo(span.Slice(at + 1));
+                    at += 1 + columns * 4;
+                }
                 for (int g = 0; g < groups; g++, at += GroupBytes)
                 {
                     var group = r.RdsGroups[g];
@@ -179,6 +192,14 @@ namespace RadioSignal.Remote
                 float errorRate = BinaryPrimitives.ReadSingleLittleEndian(body.Slice(at + 23));
                 int groupCount = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at + 27));
                 at += AudioHeaderBytes;
+                byte[]? peaks = null;
+                if ((flags & 16) != 0)
+                {
+                    if (body.Length < at + 1 || body.Length < at + 1 + body[at] * 4)
+                        return null;
+                    peaks = body.Slice(at + 1, body[at] * 4).ToArray();
+                    at += 1 + peaks.Length;
+                }
                 // A block is ~50 ms: a claim of more than a few seconds of audio is a broken body
                 if (samples > 1_000_000 || body.Length < at + groupCount * GroupBytes + 2)
                     return null;
@@ -210,6 +231,7 @@ namespace RadioSignal.Remote
                     HasOpened = (flags & 2) != 0,
                     Stereo = (flags & 4) != 0,
                     RdsSynced = (flags & 8) != 0,
+                    Peaks = peaks,
                     CarrierOffsetHz = offset,
                     StereoWidth = width,
                     NoiseDensity = density,

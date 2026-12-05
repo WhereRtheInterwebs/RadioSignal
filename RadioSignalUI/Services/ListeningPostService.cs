@@ -25,7 +25,7 @@ public sealed class ListeningPostService : IDisposable
     public const int SpectrumPoints = 1024;
 
     /// <summary>Waveform columns (a minimum and a maximum each) per station per block: 100 a second.</summary>
-    public const int PeakColumnsPerBlock = 5;
+    public const int PeakColumnsPerBlock = WaveformPeaks.Columns;
 
     /// <summary>The spectrum is sent as one byte per point: dB = value / 3 − 40.</summary>
     public const float SpectrumByteOffsetDb = 40f, SpectrumByteScale = 3f;
@@ -1224,27 +1224,20 @@ public sealed class ListeningPostService : IDisposable
             Changed?.Invoke();
         Record(station, khz, audio, right);
 
-        // Waveform peaks for the page, per channel so a stereo station can be drawn (and metered) as two
+        // A station the probe demodulates sends its audio only while a page listens to it or it is recorded: coding
+        // the rest would cost the phone for nothing (it sends their waveforms anyway). Applies from the next block.
+        station.AudioWanted = _recordings.ContainsKey(khz) || WantedByAClient(khz);
+
+        // Waveform peaks for the page, per channel so a stereo station can be drawn (and metered) as two. From the
+        // probe's demodulator when it demodulates the station (its audio may not be coming at all), else from the audio.
         Span<byte> entry = stackalloc byte[6 + 4 * PeakColumnsPerBlock];
         BinaryPrimitives.WriteUInt32LittleEndian(entry, (uint)khz);
         entry[4] = (byte)((station.Active ? 1 : 0) | (station.Stereo ? 2 : 0));
         entry[5] = PeakColumnsPerBlock;
-        for (int c = 0; c < PeakColumnsPerBlock; c++)
-        {
-            int from = audio.Length * c / PeakColumnsPerBlock, to = audio.Length * (c + 1) / PeakColumnsPerBlock;
-            float leftMin = 0f, leftMax = 0f, rightMin = 0f, rightMax = 0f;
-            for (int i = from; i < to; i++)
-            {
-                leftMin = MathF.Min(leftMin, audio[i]);
-                leftMax = MathF.Max(leftMax, audio[i]);
-                rightMin = MathF.Min(rightMin, right[i]);
-                rightMax = MathF.Max(rightMax, right[i]);
-            }
-            entry[6 + 4 * c] = PeakByte(leftMin);
-            entry[7 + 4 * c] = PeakByte(leftMax);
-            entry[8 + 4 * c] = PeakByte(rightMin);
-            entry[9 + 4 * c] = PeakByte(rightMax);
-        }
+        if (station.ProbePeaks is { Length: WaveformPeaks.Bytes } probePeaks)
+            probePeaks.CopyTo(entry.Slice(6));
+        else
+            WaveformPeaks.Compute(audio, right, entry.Slice(6));
         // Several engines add to the frame while the band is split over radios
         lock (_frame)
         {
@@ -1282,7 +1275,16 @@ public sealed class ListeningPostService : IDisposable
     /// <summary>An audio packet's header: kHz (int32), noise density, stereo width, de-emphasis seconds (float32 each).</summary>
     private const int AudioHeaderBytes = 16;
 
-    private static byte PeakByte(float value) => unchecked((byte)(sbyte)Math.Clamp(value * 127f, -127f, 127f));
+    /// <summary>True while some page plays <paramref name="khz"/>.</summary>
+    private bool WantedByAClient(int khz)
+    {
+        foreach (var client in _audioClients.Keys)
+        {
+            if (client.Wants(khz))
+                return true;
+        }
+        return false;
+    }
 
     private void FinishFrame()
     {

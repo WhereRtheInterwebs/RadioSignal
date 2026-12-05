@@ -78,7 +78,11 @@ namespace RadioSignal.ListeningPost
     /// <summary>The desktop's word on one probe-demodulated channel (<see cref="PackedChannelRequest.Id"/>), sent whenever it changes.</summary>
     public readonly record struct PackedAudioControl(int Id, StationControl Control)
     {
-        private const int AutoSquelchFlag = 1, ListedFlag = 2, StereoFlag = 4, ActiveFlag = 8;
+        /// <summary>
+        /// <see cref="PeaksFlag"/> marks a desktop that knows about waveform peaks; only from such a desktop does a
+        /// missing <see cref="AudioFlag"/> mean "no audio". An older desktop sets neither and gets audio for every station.
+        /// </summary>
+        private const int AutoSquelchFlag = 1, ListedFlag = 2, StereoFlag = 4, ActiveFlag = 8, AudioFlag = 16, PeaksFlag = 32;
 
         /// <summary>"id:flags:blend" joined by ';'.</summary>
         public static string Format(IReadOnlyList<PackedAudioControl> controls)
@@ -89,7 +93,7 @@ namespace RadioSignal.ListeningPost
                 if (text.Length > 0)
                     text.Append(';');
                 int flags = (c.AutoSquelch ? AutoSquelchFlag : 0) | (c.Listed ? ListedFlag : 0) | (c.StereoEnabled ? StereoFlag : 0) |
-                    (c.DetectorActive ? ActiveFlag : 0);
+                    (c.DetectorActive ? ActiveFlag : 0) | (c.WantAudio ? AudioFlag : 0) | (c.Peaks ? PeaksFlag : 0);
                 text.Append(id.ToString(CultureInfo.InvariantCulture)).Append(':')
                     .Append(flags.ToString(CultureInfo.InvariantCulture)).Append(':')
                     .Append(c.StereoBlend.ToString("0.###", CultureInfo.InvariantCulture));
@@ -109,8 +113,10 @@ namespace RadioSignal.ListeningPost
                     int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int flags) &&
                     double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double blend) && double.IsFinite(blend))
                 {
+                    bool peaks = (flags & PeaksFlag) != 0;
                     controls[id] = new StationControl((flags & AutoSquelchFlag) != 0, (flags & ListedFlag) != 0, (flags & StereoFlag) != 0,
-                        Math.Clamp(blend, 0.0, 1.0), (flags & ActiveFlag) != 0);
+                        Math.Clamp(blend, 0.0, 1.0), (flags & ActiveFlag) != 0,
+                        WantAudio: !peaks || (flags & AudioFlag) != 0, Peaks: peaks);
                 }
             }
             return controls;
@@ -149,6 +155,48 @@ namespace RadioSignal.ListeningPost
 
         /// <summary>20 ms Opus packets, in order. A block can end with part of a packet's audio still to come.</summary>
         public IReadOnlyList<byte[]> Packets { get; init; } = Array.Empty<byte[]>();
+
+        /// <summary>
+        /// The block's waveform from the demodulator (<see cref="WaveformPeaks"/>), when the desktop asked for peaks;
+        /// sent whether or not the audio is.
+        /// </summary>
+        public byte[]? Peaks { get; init; }
+    }
+
+    /// <summary>
+    /// A block's waveform for the Listening Post's rows and meters: <see cref="Columns"/> columns, each the left and
+    /// right minimum and maximum as signed bytes (±127 at full deviation). The same whether the desktop computes it from
+    /// audio or a probe computes it from its demodulator, which saves the probe coding audio nobody is listening to.
+    /// </summary>
+    public static class WaveformPeaks
+    {
+        public const int Columns = 5;
+
+        /// <summary>Bytes per block: min and max of left and right per column.</summary>
+        public const int Bytes = 4 * Columns;
+
+        /// <summary>Writes the peaks of <paramref name="left"/> and <paramref name="right"/> (the same length) into <paramref name="into"/>.</summary>
+        public static void Compute(ReadOnlySpan<float> left, ReadOnlySpan<float> right, Span<byte> into)
+        {
+            for (int c = 0; c < Columns; c++)
+            {
+                int from = left.Length * c / Columns, to = left.Length * (c + 1) / Columns;
+                float leftMin = 0f, leftMax = 0f, rightMin = 0f, rightMax = 0f;
+                for (int i = from; i < to; i++)
+                {
+                    leftMin = MathF.Min(leftMin, left[i]);
+                    leftMax = MathF.Max(leftMax, left[i]);
+                    rightMin = MathF.Min(rightMin, right[i]);
+                    rightMax = MathF.Max(rightMax, right[i]);
+                }
+                into[4 * c] = PeakByte(leftMin);
+                into[4 * c + 1] = PeakByte(leftMax);
+                into[4 * c + 2] = PeakByte(rightMin);
+                into[4 * c + 3] = PeakByte(rightMax);
+            }
+        }
+
+        private static byte PeakByte(float value) => unchecked((byte)(sbyte)Math.Clamp(value * 127f, -127f, 127f));
     }
 
     /// <summary>
@@ -168,6 +216,7 @@ namespace RadioSignal.ListeningPost
         private readonly int _channels, _frame;
         private readonly float[] _pending;   // interleaved, one frame's room
         private int _pendingCount;           // samples per channel in _pending
+        private bool _coding;                // the codec is running (the desktop wants this station's audio)
         private readonly byte[] _packet = new byte[MaxPacketBytes];
         private long _rdsCursor;
         private readonly RdsGroup[] _groups = new RdsGroup[64];
@@ -208,6 +257,26 @@ namespace RadioSignal.ListeningPost
             List<byte[]>? packets = null;
             var left = _demodulator.Left;
             var right = _demodulator.Right;
+
+            byte[]? peaks = null;
+            if (control.Peaks)
+            {
+                peaks = new byte[WaveformPeaks.Bytes];
+                WaveformPeaks.Compute(left.AsSpan(0, count), right.AsSpan(0, count), peaks);
+            }
+            if (!control.WantAudio)
+            {
+                // Nobody is listening or recording: no coding, the costly part. A partial packet is dropped, and the
+                // codec starts afresh when the audio is wanted again.
+                _pendingCount = 0;
+                _coding = false;
+                count = 0;
+            }
+            else if (!_coding)
+            {
+                _opus.ResetState();
+                _coding = true;
+            }
             for (int i = 0; i < count; i++)
             {
                 if (_channels == 2)
@@ -241,7 +310,9 @@ namespace RadioSignal.ListeningPost
             return new PackedAudioReport
             {
                 Id = Request.Id,
-                AudioSamples = count,
+                // The air time the block covers, coded or not: the desktop keeps the band's timing either way
+                AudioSamples = _demodulator.AudioCount,
+                Peaks = peaks,
                 SquelchOpen = voice?.SquelchOpen ?? false,
                 HasOpened = voice?.HasOpened ?? false,
                 Stereo = wfm?.IsStereo ?? false,
@@ -294,6 +365,7 @@ namespace RadioSignal.ListeningPost
         public void Accept(PackedAudioReport report, RdsDecoder rds)
         {
             Last = report;
+            Peaks = report.Peaks;
             _due = report.AudioSamples;
             foreach (var group in report.RdsGroups)
                 rds.ProcessGroup(group);
@@ -314,7 +386,14 @@ namespace RadioSignal.ListeningPost
         }
 
         /// <summary>A block with nothing for this station (it was asked for too recently).</summary>
-        public void Skip() => _due = 0;
+        public void Skip()
+        {
+            _due = 0;
+            Peaks = null;
+        }
+
+        /// <summary>This block's waveform as the probe's demodulator made it; null when the probe sent none.</summary>
+        public byte[]? Peaks { get; private set; }
 
         private void Append(int n)
         {
@@ -388,6 +467,10 @@ namespace RadioSignal.ListeningPost
             _count -= take;
             if (_count == 0)
                 _start = 0;
+            // Ran short (the audio was off, or the link stalled): fill a packet's worth again before playing, rather
+            // than stutter from packet to packet
+            if (take < n)
+                _started = false;
             return n;
         }
     }

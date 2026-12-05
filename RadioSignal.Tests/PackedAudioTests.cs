@@ -53,9 +53,96 @@ public class PackedAudioTests
         {
             new PackedAudioControl(4, new StationControl(true, true, true, 0.42, true)),
             new PackedAudioControl(6, new StationControl(false, false, false, 0, false)),
+            new PackedAudioControl(7, new StationControl(true, true, false, 0, true, WantAudio: false, Peaks: true)),
+            new PackedAudioControl(8, new StationControl(true, true, false, 0, true, WantAudio: true, Peaks: true)),
         };
         var parsed = PackedAudioControl.Parse(PackedAudioControl.Format(controls));
         Assert.Equal(controls.Select(c => (c.Id, c.Control)), parsed.Select(p => (p.Key, p.Value)).OrderBy(p => p.Key));
+
+        // A desktop from before peaks sends neither flag: every station still gets its audio
+        var old = PackedAudioControl.Parse("3:15:0.5")[3];
+        Assert.True(old.WantAudio);
+        Assert.False(old.Peaks);
+    }
+
+    [Fact]
+    public void ProbeDemodulated_MutedStationsSendTheirWaveformButNoAudio()
+    {
+        const double rate = 8e6;
+        FmBandSynthesizer.Station[] stations = { new(-1.1e6, 40, 1_000, RightToneHz: 2_500), new(0.7e6, 30, 700) };
+        var options = new ListeningPostOptions
+        {
+            SampleRateMHz = 8.0,
+            FirstChannelMHz = 94.1,
+            LastChannelMHz = 101.9,
+            FilterBandwidthMHz = 8.0,
+            DetectIntervalSeconds = 0.05,
+        };
+        var local = new ListeningPostEngine(options);
+        var remote = new ListeningPostEngine(options) { PackedInput = true, PackedAudio = true };
+        const double mutedMHz = 98.7;
+        var localPeaks = new Dictionary<double, List<byte[]>>();
+        var remotePeaks = new Dictionary<double, List<byte[]>>();
+        var mutedAudio = new List<float>();
+        int block = 0, mutedPackets = 0, mutedReports = 0;
+        var firstBlocks = new HashSet<double>();
+        local.AudioReady += (s, l, r) =>
+        {
+            var peaks = new byte[WaveformPeaks.Bytes];
+            WaveformPeaks.Compute(l, r, peaks);
+            (localPeaks.TryGetValue(s.FrequencyMHz, out var list) ? list : localPeaks[s.FrequencyMHz] = new()).Add(peaks);
+        };
+        remote.AudioReady += (s, l, _) =>
+        {
+            // The station's first block comes before the probe has its channel: no peaks yet
+            if (s.ProbePeaks is { } peaks)
+                (remotePeaks.TryGetValue(s.FrequencyMHz, out var list) ? list : remotePeaks[s.FrequencyMHz] = new()).Add(peaks);
+            else
+                Assert.True(firstBlocks.Add(s.FrequencyMHz), $"no peaks for {s.FrequencyMHz} MHz in block {block}");
+            // The desktop says which it is listening to, as the service does from its pages
+            s.AudioWanted = s.FrequencyMHz != mutedMHz || block >= 30;
+            if (s.FrequencyMHz == mutedMHz && block >= 30)
+                mutedAudio.AddRange(l.ToArray());
+            if (s.FrequencyMHz == mutedMHz && block is >= 10 and < 30)
+                Assert.True(l.ToArray().All(x => x == 0f), "a muted station's audio should be silence here");
+        };
+
+        var air = new FmBandSynthesizer(rate, stations);
+        var probe = new ProbeInProcess(rate, options.FftSize);
+        var iq = new byte[800_000];
+        int mutedId = -1;
+        for (; block < 40; block++)
+        {
+            air.Fill(iq);
+            local.ProcessBlock(iq);
+            var packed = probe.Next(remote, iq);
+            if (mutedId < 0 && remote.PackedChannels.FirstOrDefault(c => Math.Abs(c.OffsetHz - 0.7e6) < 1) is { } muted)
+                mutedId = muted.Id;
+            foreach (var report in packed.Audio.Where(a => a.Id == mutedId && block is >= 10 and < 30))
+            {
+                mutedReports++;
+                mutedPackets += report.Packets.Count;
+                Assert.NotNull(report.Peaks);
+            }
+            remote.ProcessPacked(packed);
+        }
+
+        // While muted: measurements and waveform, no Opus at all
+        Assert.True(mutedReports >= 19, $"only {mutedReports} reports for the muted station");
+        Assert.Equal(0, mutedPackets);
+        // The probe's waveform is the local engine's, block for block (the probe starts a block later, so compare the tails)
+        foreach (double mhz in new[] { 96.9, mutedMHz })
+        {
+            var want = localPeaks[mhz].TakeLast(20).ToList();
+            var got = remotePeaks[mhz].TakeLast(20).ToList();
+            int worst = want.Zip(got, (a, b) => a.Zip(b, (x, y) => Math.Abs((sbyte)x - (sbyte)y)).Max()).Max();
+            _log.WriteLine($"{mhz} MHz: waveform within {worst} steps of 127 of the local engine's");
+            Assert.True(worst <= 3, $"{mhz} MHz: waveform off by {worst} steps");
+        }
+        // Unmuted again: the audio comes back after a packet's buffering
+        double level = ToneAmplitude(mutedAudio.Skip(mutedAudio.Count / 2).ToList(), 700);
+        _log.WriteLine($"Unmuted: 700 Hz at {level:F3}");
+        Assert.True(level > 0.3, $"unmuted tone at only {level:F3}");
     }
 
     [Fact]

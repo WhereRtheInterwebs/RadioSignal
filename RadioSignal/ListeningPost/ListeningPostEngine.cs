@@ -219,6 +219,19 @@ namespace RadioSignal.ListeningPost
             /// <summary>Silences the audio while the station is off the air. On by default.</summary>
             public bool AutoSquelch { get; set; } = true;
 
+            /// <summary>
+            /// A station the probe demodulates: whether its audio is wanted (someone is listening or recording). Off,
+            /// the probe sends only its waveform (<see cref="ProbePeaks"/>) and measurements, sparing the phone the
+            /// coding, and the station's audio here is silence. On by default; no effect on a station demodulated here.
+            /// </summary>
+            public bool AudioWanted { get; set; } = true;
+
+            /// <summary>
+            /// A station the probe demodulates: this block's waveform as the probe's demodulator made it
+            /// (<see cref="WaveformPeaks"/>), whether or not its audio came too; null otherwise. Valid during <see cref="AudioReady"/>.
+            /// </summary>
+            public byte[]? ProbePeaks => Remote?.Peaks;
+
             /// <summary>The carrier's distance from the channel centre: the radio's tuning error at this frequency.</summary>
             public double CarrierOffsetHz => Remote != null
                 ? Remote.Last?.CarrierOffsetHz ?? double.NaN
@@ -251,7 +264,7 @@ namespace RadioSignal.ListeningPost
 
             /// <summary>What the demodulator needs from the band's search and the listener this block.</summary>
             internal StationControl Control => new(AutoSquelch, Listed, SnrDb >= StereoMinimumSnrDb,
-                BlendFor(SnrDb, StereoMinimumSnrDb, StereoFullSnrDb), _detected.Active);
+                BlendFor(SnrDb, StereoMinimumSnrDb, StereoFullSnrDb), _detected.Active, WantAudio: AudioWanted, Peaks: true);
 
             internal void Demodulate()
             {

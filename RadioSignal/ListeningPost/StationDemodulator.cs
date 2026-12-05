@@ -13,7 +13,13 @@ namespace RadioSignal.ListeningPost
     /// <param name="StereoEnabled">Broadcast FM: strong enough to decode stereo.</param>
     /// <param name="StereoBlend">Broadcast FM: the stereo width, 0 (mono) to 1, for its signal strength.</param>
     /// <param name="DetectorActive">Broadcast FM: the band's search sees the station on the air.</param>
-    public readonly record struct StationControl(bool AutoSquelch, bool Listed, bool StereoEnabled, double StereoBlend, bool DetectorActive);
+    /// <param name="WantAudio">
+    /// A probe-demodulated station: code its audio (someone is listening to it or recording it). Without it the probe
+    /// sends only its waveform and measurements, which costs the phone a fraction of the work.
+    /// </param>
+    /// <param name="Peaks">A probe-demodulated station: send its waveform peaks, computed from the demodulator's audio.</param>
+    public readonly record struct StationControl(bool AutoSquelch, bool Listed, bool StereoEnabled, double StereoBlend, bool DetectorActive,
+        bool WantAudio = true, bool Peaks = false);
 
     /// <summary>
     /// One station's demodulator: broadcast FM (stereo and RDS) or a voice mode, with the audio of the last block. The
