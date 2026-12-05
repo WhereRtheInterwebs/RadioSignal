@@ -108,6 +108,8 @@ public partial class MainActivity : Activity
             Connect();
         else if (intent?.Action == Intent.ActionView)
             OnInviteScanned(intent.DataString);
+        else if (intent?.GetStringExtra("devtool") == "fft")
+            RunTest(FftBenchmark); // adb shell am start -n com.radiosignal.probe/crc64e62c811f35a00627.MainActivity --es devtool fft
     }
 
     protected override void OnDestroy()
@@ -468,6 +470,7 @@ public partial class MainActivity : Activity
         AddDevButton(grid, "DSP benchmark", () => RunTest(DspBenchmark));
         AddDevButton(grid, "Packed benchmark", () => RunTest(PackedBenchmark));
         AddDevButton(grid, "Copy speeds", () => RunTest(CopyBenchmark));
+        AddDevButton(grid, "FFT sizes", () => RunTest(FftBenchmark));
         AddDevButton(grid, "Soak: old FIR", () => RunTest(() => ChannelizerSoak(0)));
         AddDevButton(grid, "Soak: streaming", () => RunTest(() => ChannelizerSoak(1)));
         AddDevButton(grid, "Soak: old, Span copy", () => RunTest(() => ChannelizerSoak(2)));

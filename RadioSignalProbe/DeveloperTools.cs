@@ -158,6 +158,91 @@ public partial class MainActivity
     }
 
     /// <summary>
+    /// The band split's large transform at 4096 points (FM) and 16384 (airband), on one core and on every core at
+    /// once (as the probe's split runs), then the real split at both sizes. Reported as the share
+    /// of a core 20 MSPS at overlap 2 would take, summed over cores. Interleaved passes, best of 3. Needs no HackRF.
+    /// Also started with: adb shell am start -n com.radiosignal.probe/crc64e62c811f35a00627.MainActivity --es devtool fft
+    /// </summary>
+    private void FftBenchmark()
+    {
+        const double perSecond = 2 * 20e6; // samples transformed a second: 20 MSPS at overlap 2
+        var variants = new (string Name, int Size, Func<Action<ComplexF[], ComplexF[]>> Make)[]
+        {
+            ("radix-2 4096", 4096, () => { var f = new FloatFft(4096); return (x, y) => f.Forward(x, y); }),
+            ("radix-2 16384", 16384, () => { var f = new FloatFft(16384); return (x, y) => f.Forward(x, y); }),
+        };
+        Log($"FFT benchmark: share of a core for 20 MSPS at overlap 2, one core and {Environment.ProcessorCount} at once, best of 3");
+        var oneCore = new double[variants.Length];
+        var allCores = new double[variants.Length];
+        Array.Fill(oneCore, double.MaxValue);
+        Array.Fill(allCores, double.MaxValue);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            for (int v = 0; v < variants.Length; v++)
+            {
+                var (_, size, make) = variants[v];
+                int reps = 8_000_000 / size; // ~0.2 s of 20 MSPS at overlap 2
+                double Run()
+                {
+                    var transform = make();
+                    var x = new ComplexF[size];
+                    var y = new ComplexF[size];
+                    var random = new Random(size);
+                    for (int i = 0; i < size; i++)
+                        x[i] = new ComplexF((float)random.NextDouble(), (float)random.NextDouble());
+                    for (int i = 0; i < reps / 8; i++)
+                        transform(x, y);
+                    var sw = Stopwatch.StartNew();
+                    for (int i = 0; i < reps; i++)
+                        transform(x, y);
+                    return sw.Elapsed.TotalSeconds / ((double)reps * size) * perSecond;
+                }
+                oneCore[v] = Math.Min(oneCore[v], Run());
+                // Every core at once, each on its own buffers: the caches and memory are shared, as in the split
+                var shares = new double[Environment.ProcessorCount];
+                Parallel.For(0, shares.Length, new ParallelOptions { MaxDegreeOfParallelism = shares.Length }, t => shares[t] = Run());
+                allCores[v] = Math.Min(allCores[v], shares.Average());
+            }
+        }
+        for (int v = 0; v < variants.Length; v++)
+            Log($"  {variants[v].Name,-16} one core {oneCore[v]:P0}, all cores {allCores[v]:P0} per core");
+        // The real band split as the probe runs it: FM-like (4096, 15 channels of 64 bins) and airband-like (16384,
+        // 50 channels of 16 bins), on one core and spread (2 pieces per core), on 1 s of 20 MSPS noise in 50 ms blocks
+        var noise = new ComplexF[1_048_576];
+        var rng = new Random(2);
+        for (int i = 0; i < noise.Length; i++)
+            noise[i] = new ComplexF((float)(rng.NextDouble() - 0.5) * 40, (float)(rng.NextDouble() - 0.5) * 40);
+        foreach (var (name, size, channels, bins) in new[] { ("FM 4096", 4096, 15, 64), ("air 16384", 16384, 50, 16) })
+        {
+            foreach (int parallelism in new[] { 1, Environment.ProcessorCount * 2 })
+            {
+                double best = double.MaxValue, forward = 0, extract = 0;
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    var packer = new BandPacker(20e6, size) { Parallelism = parallelism };
+                    packer.SetChannels(Enumerable.Range(0, channels)
+                        .Select(i => new PackedChannelRequest(i, -9.5e6 + 19e6 * (i + 0.5) / channels, bins * 20e6 / size / 2, bins)).ToList());
+                    packer.Process(noise); // warm up
+                    var (f0, e0) = packer.Ticks;
+                    var sw = Stopwatch.StartNew();
+                    for (int b = 0; b < 19; b++)
+                        packer.Process(noise);
+                    double wall = sw.Elapsed.TotalSeconds / (19 * noise.Length / 20e6);
+                    if (wall < best)
+                    {
+                        best = wall;
+                        var (f1, e1) = packer.Ticks;
+                        double air = 19 * noise.Length / 20e6 * Stopwatch.Frequency;
+                        forward = (f1 - f0) / air;
+                        extract = (e1 - e0) / air;
+                    }
+                }
+                Log($"  split {name,-10} {(parallelism == 1 ? "one core" : $"{parallelism} pieces"),-10} {best:P0} of real time (summed over cores: transforms {forward:P0}, extraction {extract:P0})");
+            }
+        }
+    }
+
+    /// <summary>
     /// Where the packed band's time goes, on 1 s of 20 MSPS noise in 50 ms blocks (as the probe reads): byte
     /// conversion, the bank with no channels (forward FFTs and the power spectrum), with 5 and 25 channels, and the
     /// wire encoding. Best of 3. Needs no HackRF.
