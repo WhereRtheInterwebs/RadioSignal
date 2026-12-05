@@ -192,6 +192,9 @@
                 (about @UsbTopology.Usb2PracticalMBps.ToString("0") MB/s), whichever ports they use. A HackRF at 20 MSPS needs 40 MB/s, so give
                 fast radios separate controllers.
             </p>
+            <label class="rm-dim d-inline-flex align-items-center gap-1 mb-2" title="List the other USB devices on each controller (not hubs), to see what else shares its bandwidth">
+                <input type="checkbox" @bind="_showOtherUsb" /> Show other USB devices
+            </label>
             @if (_bandwidth is { Count: > 0 } results)
             {
                 <table class="rm-table rm-bandwidth">
@@ -266,6 +269,25 @@
                                     <strong>@radio.RadioName</strong>
                                     <span class="rm-dim">@(radio.MegabytesPerSecond > 0 ? $"{radio.MegabytesPerSecond:0.#} MB/s" : "idle")</span>
                                 </div>
+                            }
+                            @if (_showOtherUsb)
+                            {
+                                foreach (var other in _peripherals.Where(p => p.Path.Controller.InstanceId.Equals(controller.InstanceId, StringComparison.OrdinalIgnoreCase))
+                                             .OrderBy(p => p.Path.ToString()))
+                                {
+                                    <div class="rm-usb-radio rm-dim" title="@other.InstanceId">
+                                        @foreach (var hub in other.Path.ExternalHubs)
+                                        {
+                                            <span class="rm-usb-hub"><i class="bi bi-diagram-2"></i> @hub.Name ›</span>
+                                        }
+                                        <span>@(other.Path.Port ?? "port ?") ›</span>
+                                        <span>@other.Name</span>
+                                        @if (other.Kind != null)
+                                        {
+                                            <span>· @other.Kind</span>
+                                        }
+                                    </div>
+                                }
                             }
                         </div>
                     }
@@ -482,10 +504,16 @@
     private IReadOnlyList<UsbNode>? _usbControllersCache;
     private IReadOnlyList<UsbNode> _usbControllers => _usbControllersCache ??= UsbTopology.Controllers();
 
+    // Non-radio USB devices, shown on request
+    private bool _showOtherUsb;
+    private IReadOnlyList<UsbPeripheral>? _peripheralsCache;
+    private IReadOnlyList<UsbPeripheral> _peripherals => _peripheralsCache ??= UsbTopology.Peripherals();
+
     private void RefreshUsb()
     {
         _usbPaths.Clear();
         _usbControllersCache = null;
+        _peripheralsCache = null;
     }
 
     private string? _calReference;

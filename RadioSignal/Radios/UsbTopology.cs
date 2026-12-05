@@ -35,6 +35,9 @@ namespace RadioSignal.Radios
     /// <summary>A radio's place in the USB tree and the data it moves now, for <see cref="UsbTopology.Assess"/>.</summary>
     public sealed record UsbRadio(string RadioId, string RadioName, UsbPath Path, double MegabytesPerSecond);
 
+    /// <summary>A non-radio device in the USB tree: what it is called, a hint at its kind ("Camera"), and where it is plugged in.</summary>
+    public sealed record UsbPeripheral(string InstanceId, string Name, string? Kind, UsbPath Path);
+
     /// <summary>A shared link that matters: the radios on it and what they move together.</summary>
     public sealed record UsbWarning(string Message, IReadOnlyList<string> RadioIds, double MegabytesPerSecond, bool Severe);
 
@@ -96,6 +99,25 @@ namespace RadioSignal.Radios
             }
         }
 
+        /// <summary>
+        /// Everything else plugged into the USB tree besides hubs and radios: one entry per physical device, with a name that
+        /// isn't a generic driver title where Windows knows a better one. Empty when it can't be read.
+        /// </summary>
+        public static IReadOnlyList<UsbPeripheral> Peripherals()
+        {
+            if (!IsSupported)
+                return Array.Empty<UsbPeripheral>();
+            try
+            {
+                return WindowsUsb.Peripherals(new[] { ("1D50", new[] { "6089", "604B", "CC15" }), ("0BDA", new[] { "2838", "2832" }) });
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or ExternalException)
+            {
+                Console.WriteLine($"[USB] Could not list the USB devices: {ex.Message}");
+                return Array.Empty<UsbPeripheral>();
+            }
+        }
+
         /// <summary>Whether a controller's name marks it as an older USB 2 (EHCI) one.</summary>
         public static bool IsUsb2Controller(UsbNode controller) =>
             controller.Name.Contains("Enhanced", StringComparison.OrdinalIgnoreCase)
@@ -153,7 +175,7 @@ namespace RadioSignal.Radios
         {
             private const int CrSuccess = 0;
             private const uint FilterEnumerator = 0x1, FilterPresent = 0x100;
-            private const uint DrpDeviceDesc = 0x1, DrpFriendlyName = 0xD, DrpLocationInformation = 0xE;
+            private const uint DrpDeviceDesc = 0x1, DrpService = 0x5, DrpClass = 0x8, DrpFriendlyName = 0xD, DrpLocationInformation = 0xE;
 
             [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Get_Device_ID_List_SizeW")]
             private static extern int CM_Get_Device_ID_List_Size(out uint length, string? filter, uint flags);
@@ -166,6 +188,12 @@ namespace RadioSignal.Radios
 
             [DllImport("cfgmgr32.dll")]
             private static extern int CM_Get_Parent(out uint parent, uint devInst, uint flags);
+
+            [DllImport("cfgmgr32.dll")]
+            private static extern int CM_Get_Child(out uint child, uint devInst, uint flags);
+
+            [DllImport("cfgmgr32.dll")]
+            private static extern int CM_Get_Sibling(out uint sibling, uint devInst, uint flags);
 
             [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Get_Device_IDW")]
             private static extern int CM_Get_Device_ID(uint devInst, char[] buffer, int length, uint flags);
@@ -196,14 +224,116 @@ namespace RadioSignal.Radios
                 return result;
             }
 
-            public static UsbPath? Find(string vid, string[] pids, string serial)
+            private static List<string> UsbDeviceIds()
             {
                 if (CM_Get_Device_ID_List_Size(out uint length, "USB", FilterEnumerator | FilterPresent) != CrSuccess || length == 0)
-                    return null;
+                    return new List<string>();
                 var buffer = new char[length];
                 if (CM_Get_Device_ID_List("USB", buffer, length, FilterEnumerator | FilterPresent) != CrSuccess)
+                    return new List<string>();
+                return new string(buffer).Split('\0', StringSplitOptions.RemoveEmptyEntries).ToList();
+            }
+
+            /// <summary>
+            /// The things plugged into the USB tree that aren't hubs or the given radios: one entry per physical device (not
+            /// per interface), named as helpfully as Windows allows.
+            /// </summary>
+            public static IReadOnlyList<UsbPeripheral> Peripherals(IReadOnlyCollection<(string Vid, string[] Pids)> radios)
+            {
+                var result = new List<UsbPeripheral>();
+                foreach (string id in UsbDeviceIds())
+                {
+                    // USB\VID_046D&PID_085E\1234; interfaces of composite devices are USB\VID_046D&PID_085E&MI_00\...
+                    var parts = id.Split('\\');
+                    if (parts.Length != 3 || !parts[1].StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
+                        || parts[1].Contains("&MI_", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (radios.Any(r => r.Pids.Any(pid => parts[1].Equals($"VID_{r.Vid}&PID_{pid}", StringComparison.OrdinalIgnoreCase))))
+                        continue;
+                    if (CM_Locate_DevNode(out uint node, id, 0) != CrSuccess)
+                        continue;
+                    if ((Property(node, DrpService) ?? "").StartsWith("usbhub", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var path = PathOf(node);
+                    if (path == null)
+                        continue;
+                    string name = Property(node, DrpFriendlyName) ?? Property(node, DrpDeviceDesc) ?? "";
+                    if (IsGeneric(name))
+                        name = BetterName(node, 3) ?? (name.Length > 0 ? $"{name} ({parts[1].Replace("&", " ")})" : parts[1].Replace("&", " "));
+                    result.Add(new UsbPeripheral(id, name, Kinds(node), path));
+                }
+                return result;
+            }
+
+            private static readonly string[] GenericNames =
+            {
+                "USB Composite Device", "USB Input Device", "USB Mass Storage Device", "HID-compliant", "Unknown USB Device",
+                "USB Device", "Generic", "USB Audio Device", "USB Video Device",
+            };
+
+            private static bool IsGeneric(string name) =>
+                name.Length == 0 || GenericNames.Any(g => name.StartsWith(g, StringComparison.OrdinalIgnoreCase));
+
+            /// <summary>The first non-generic name among a device's children, grandchildren and so on (a webcam's camera, a stick's disk).</summary>
+            private static string? BetterName(uint node, int depth)
+            {
+                if (depth == 0)
                     return null;
-                string? match = new string(buffer).Split('\0', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(id =>
+                for (int hasChild = CM_Get_Child(out uint child, node, 0); hasChild == CrSuccess; hasChild = CM_Get_Sibling(out child, child, 0))
+                {
+                    string name = Property(child, DrpFriendlyName) ?? Property(child, DrpDeviceDesc) ?? "";
+                    if (!IsGeneric(name))
+                        return name;
+                    if (BetterName(child, depth - 1) is { } deeper)
+                        return deeper;
+                }
+                return null;
+            }
+
+            /// <summary>What it is, from the device classes of its interfaces: "Camera, Audio" ("USB" and plain HID leave nothing).</summary>
+            private static string? Kinds(uint node)
+            {
+                var kinds = new List<string>();
+                void Add(uint n)
+                {
+                    string? cls = Property(n, DrpClass);
+                    string? label = cls?.ToLowerInvariant() switch
+                    {
+                        "camera" or "image" => "Camera",
+                        "media" or "audioendpoint" => "Audio",
+                        "keyboard" => "Keyboard",
+                        "mouse" => "Mouse",
+                        "diskdrive" or "scsiadapter" or "wpd" => "Storage",
+                        "net" => "Network",
+                        "ports" or "modem" => "Serial",
+                        "bluetooth" => "Bluetooth",
+                        "printer" => "Printer",
+                        "hidclass" => "HID",
+                        _ => null,
+                    };
+                    if (label != null && !kinds.Contains(label))
+                        kinds.Add(label);
+                }
+                void Walk(uint n, int depth)
+                {
+                    for (int has = CM_Get_Child(out uint child, n, 0); has == CrSuccess; has = CM_Get_Sibling(out child, child, 0))
+                    {
+                        Add(child);
+                        if (depth > 0)
+                            Walk(child, depth - 1);
+                    }
+                }
+                Add(node);
+                Walk(node, 2);
+                // A bare HID entry says little next to a real kind
+                if (kinds.Count > 1)
+                    kinds.Remove("HID");
+                return kinds.Count == 0 ? null : string.Join(", ", kinds);
+            }
+
+            public static UsbPath? Find(string vid, string[] pids, string serial)
+            {
+                string? match = UsbDeviceIds().FirstOrDefault(id =>
                 {
                     // USB\VID_1D50&PID_6089\0000000000000000F77C60DC299F6DC3
                     var parts = id.Split('\\');
@@ -213,7 +343,11 @@ namespace RadioSignal.Radios
                 });
                 if (match == null || CM_Locate_DevNode(out uint node, match, 0) != CrSuccess)
                     return null;
+                return PathOf(node);
+            }
 
+            private static UsbPath? PathOf(uint node)
+            {
                 string? port = Property(node, DrpLocationInformation);
                 var hubs = new List<UsbNode>();
                 uint current = node;
