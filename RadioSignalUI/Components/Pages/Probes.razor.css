@@ -217,6 +217,23 @@
     font-variant-numeric: tabular-nums;
 }
 
+/* Copies "radiosignal-probe pair <link>" for RadioSignalProbe.Host */
+.pr-command {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-bottom: 0.5rem;
+}
+
+.pr-command-text {
+    display: block;
+    width: 100%;
+    font-size: 0.72rem;
+    word-break: break-all;
+    resize: none;
+    margin-bottom: 0.5rem;
+}
+
 .pr-expiry {
     color: #94a3b8;
     font-variant-numeric: tabular-nums;

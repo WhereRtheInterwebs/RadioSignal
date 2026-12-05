@@ -40,6 +40,18 @@ namespace RadioSignal.Remote
         /// </summary>
         public Func<ProbeInvite?>? PendingInvite { get; init; }
 
+        /// <summary>
+        /// The pairing code typed into this probe (a probe without a camera), or null. While there is one, a desktop
+        /// polling to pair is told so and pairs by the code (<see cref="ProbeLanPairing.PairPhoneWithCode"/>).
+        /// </summary>
+        public Func<string?>? PendingCode { get; init; }
+
+        /// <summary>
+        /// Called after each attempt to pair by the typed code, whether it worked or not (true when it did). A code is
+        /// good for one attempt: drop it, so a wrong one isn't tried again and nobody gets a second guess at it.
+        /// </summary>
+        public Action<bool>? CodeUsed { get; init; }
+
         /// <summary>Keeps a pairing made over the LAN (before the phone confirms it to the desktop).</summary>
         public Action<PairedDesktop>? StorePairing { get; init; }
 
@@ -98,6 +110,32 @@ namespace RadioSignal.Remote
             try
             {
                 var hello = ProbeLanSecurity.ReadHello(link);
+                string? code = PendingCode?.Invoke() is { Length: > 0 } typed && StorePairing != null ? typed : null;
+                if (hello.Type == ProbeMessageType.LanCodeHello)
+                {
+                    if (code == null)
+                    {
+                        ProbeLanSecurity.Refuse(link, paired: false, _deviceId, _deviceName);
+                        return;
+                    }
+                    bool worked = false;
+                    try
+                    {
+                        var stored = ProbeLanPairing.AnswerCode(link, hello, code, _deviceId, _deviceName, StorePairing!);
+                        worked = true;
+                        _log($"Paired with {stored.ServerName} over the LAN by its code ({who})");
+                        try { PairedOverLan?.Invoke(stored); } catch (Exception ex) { _log($"PairedOverLan handler: {ex.Message}"); }
+                    }
+                    catch (Exception ex)
+                    {
+                        _log($"Pairing with {(string.IsNullOrWhiteSpace(hello.ServerName) ? who : hello.ServerName)} by code failed: {ex.Message}");
+                    }
+                    finally
+                    {
+                        try { CodeUsed?.Invoke(worked); } catch (Exception ex) { _log($"CodeUsed handler: {ex.Message}"); }
+                    }
+                    return;
+                }
                 if (hello.Type == ProbeMessageType.LanPairHello)
                 {
                     if (PendingInvite?.Invoke() is { PairingSecret.Length: > 0 } invite && invite.ServerId == hello.ServerId && StorePairing != null)
@@ -105,6 +143,10 @@ namespace RadioSignal.Remote
                         var stored = ProbeLanPairing.Answer(link, hello, invite, _deviceId, _deviceName, StorePairing);
                         _log($"Paired with {stored.ServerName} over the LAN ({who})");
                         try { PairedOverLan?.Invoke(stored); } catch (Exception ex) { _log($"PairedOverLan handler: {ex.Message}"); }
+                    }
+                    else if (code != null)
+                    {
+                        ProbeLanSecurity.RefuseAwaitingCode(link, _deviceId, _deviceName);
                     }
                     else
                     {
@@ -114,6 +156,11 @@ namespace RadioSignal.Remote
                     return;
                 }
                 bool paired = hello.ServerId == _pairedServerId();
+                if (!paired && code != null)
+                {
+                    ProbeLanSecurity.RefuseAwaitingCode(link, _deviceId, _deviceName);
+                    return;
+                }
                 ProbeLanSecurity.Refuse(link, paired, _deviceId, _deviceName);
                 string name = string.IsNullOrWhiteSpace(hello.ServerName) ? "A desktop" : hello.ServerName;
                 _log(paired

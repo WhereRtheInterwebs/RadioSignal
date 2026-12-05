@@ -7,7 +7,8 @@ namespace RadioSignalUI.Services;
 /// <summary>The outcome of dialing a phone on the LAN, ready to show.</summary>
 /// <param name="NotPaired">The phone answered but isn't paired with this desktop (or the keys differ): pairing would fix it.</param>
 /// <param name="Answered">A phone answered (even if it refused): it's on the LAN at that address.</param>
-public sealed record ProbeDialResult(bool Connected, string Message, bool NotPaired = false, string? DeviceId = null, bool Answered = false);
+/// <param name="WrongCode">The probe had a different pairing code typed in (it dropped it; it can be typed again).</param>
+public sealed record ProbeDialResult(bool Connected, string Message, bool NotPaired = false, string? DeviceId = null, bool Answered = false, bool WrongCode = false);
 
 /// <summary>
 /// The desktop dialing paired phones on the LAN (<see cref="RemoteProbeRadio.ConnectLan"/>): one address on request,
@@ -130,15 +131,40 @@ public sealed class ProbeLanDialer
         if (_registry.ActiveCode is not { Secret.Length: > 0 } code)
             return new ProbeDialResult(false, "No pairing code is on show.");
         string phoneLan = port == ProbeProtocol.DefaultPort ? host : $"{host}:{port}";
+        ProbeLanPairOffer Issue(string id, string phoneName)
+        {
+            var (token, device) = _registry.PairOverLan(code.Secret, id, phoneName, phoneLan);
+            return new ProbeLanPairOffer(token, _registry.ServerId, _registry.ServerName, device.LanKey!, _lan.KeyPin, _lan.AddressFor(phoneLan),
+                string.IsNullOrEmpty(code.Address) ? null : code.Address);
+        }
         try
         {
             var (deviceId, name) = await Task.Run(() => ProbeLanPairing.PairPhone(host, port, _registry.ServerId, _registry.ServerName, code.Secret,
-                (id, phoneName) =>
-                {
-                    var (token, device) = _registry.PairOverLan(code.Secret, id, phoneName, phoneLan);
-                    return new ProbeLanPairOffer(token, _registry.ServerId, _registry.ServerName, device.LanKey!, _lan.KeyPin, _lan.AddressFor(phoneLan));
-                }, ScanTimeout));
+                Issue, ScanTimeout));
             return new ProbeDialResult(true, $"Paired {name} over the LAN.", DeviceId: deviceId, Answered: true);
+        }
+        catch (ProbeLanException ex) when (ex.Refusal == ProbeLanRefusal.AwaitingCode)
+        {
+            // A probe without a camera (Windows / Linux) with the code typed in: pair by the code itself
+            try
+            {
+                var (deviceId, name) = await Task.Run(() => ProbeLanPairing.PairPhoneWithCode(host, port, _registry.ServerId, _registry.ServerName, code.Code,
+                    Issue, ScanTimeout));
+                return new ProbeDialResult(true, $"Paired {name} over the LAN by its typed code.", DeviceId: deviceId, Answered: true);
+            }
+            catch (ProbeLanException wrong) when (wrong.Refusal == ProbeLanRefusal.WrongCode)
+            {
+                string message = _registry.WrongCodeTyped() ? wrong.Message : "Wrong code, too many times: that code no longer works. Show a new one.";
+                return new ProbeDialResult(false, message, NotPaired: true, wrong.DeviceId, Answered: true, WrongCode: true);
+            }
+            catch (ProbeLanException other)
+            {
+                return new ProbeDialResult(false, other.Message, NotPaired: true, other.DeviceId, Answered: true);
+            }
+            catch (Exception other) when (other is IOException or ProbePairingException)
+            {
+                return new ProbeDialResult(false, other.Message, NotPaired: true, ex.DeviceId, Answered: true);
+            }
         }
         catch (ProbeLanException ex)
         {

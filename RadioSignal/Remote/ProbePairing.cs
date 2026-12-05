@@ -454,6 +454,26 @@ namespace RadioSignal.Remote
         }
 
         /// <summary>
+        /// A probe had a different code typed in (<see cref="ProbeLanRefusal.WrongCode"/>): counts as a wrong try, like
+        /// a wrong code sent to <see cref="Pair"/>. Returns false when that ended the code.
+        /// </summary>
+        public bool WrongCodeTyped()
+        {
+            bool alive;
+            lock (_gate)
+            {
+                if (_code == null)
+                    return false;
+                if (++_wrongAttempts >= MaxCodeAttempts)
+                    _code = null;
+                alive = _code != null;
+            }
+            if (!alive)
+                Changed?.Invoke();
+            return alive;
+        }
+
+        /// <summary>
         /// Pairs a phone over the LAN link (<see cref="ProbeLanPairing"/>): the phone proved in the handshake that it
         /// holds <paramref name="secret"/> from the QR code on show. Throws <see cref="ProbePairingException"/> when
         /// that code is gone or expired.

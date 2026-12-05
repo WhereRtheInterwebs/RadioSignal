@@ -1,0 +1,29 @@
+# systemd unit for the RadioSignal probe (see README.md).
+# Install: copy the published folder to /opt/radiosignal-probe, then
+#   sudo cp radiosignal-probe.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now radiosignal-probe
+[Unit]
+Description=RadioSignal remote probe (HackRF)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/opt/radiosignal-probe/radiosignal-probe run
+# A fixed user (not DynamicUser) so "sudo -u radiosignal-probe radiosignal-probe pair ..." can write the pairing
+User=radiosignal-probe
+Group=plugdev
+StateDirectory=radiosignal-probe
+StateDirectoryMode=0700
+Environment=DOTNET_gcServer=0
+# Environment=RADIOSIGNAL_PROBE_NAME=Attic probe
+# Environment=RADIOSIGNAL_PROBE_SERIAL=a06063c8
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

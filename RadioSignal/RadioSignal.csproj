@@ -30,6 +30,8 @@
     <InternalsVisibleTo Include="RadioSignal.Cli" />
     <!-- The Android probe app's diagnostics and kernel benchmarks (M0 state, SimdKernels) -->
     <InternalsVisibleTo Include="RadioSignalProbe" />
+    <!-- The Windows / Linux probe (RadioSignalProbe.Host): reads typed pairing codes like the library does -->
+    <InternalsVisibleTo Include="radiosignal-probe" />
   </ItemGroup>
 
   <ItemGroup>

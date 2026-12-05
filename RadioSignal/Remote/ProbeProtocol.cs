@@ -182,6 +182,13 @@ namespace RadioSignal.Remote
         /// Older desktops ignore it.
         /// </summary>
         PumpStatus = 24,
+
+        /// <summary>
+        /// LAN pairing by typed code, desktop → probe: u32 magic, u16 version, string serverId, string serverName,
+        /// share[256] (SPAKE2 over the 6-digit code, see <see cref="ProbeCodePake"/>). Answered with a
+        /// <see cref="LanReply"/>, then <see cref="LanConfirm"/>; see <see cref="ProbeLanSecurity"/>.
+        /// </summary>
+        LanCodeHello = 25,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>
