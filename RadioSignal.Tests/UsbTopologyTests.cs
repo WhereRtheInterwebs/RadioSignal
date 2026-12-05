@@ -5,8 +5,8 @@ using Xunit;
 namespace RadioSignal.Tests;
 
 /// <summary>
-/// <see cref="UsbTopology.Assess"/>: radios behind one hub, or on one older USB 2 controller, share a link worth
-/// warning about. Separate root ports of a USB 3 controller don't.
+/// <see cref="UsbTopology.Assess"/>: radios behind one hub, or on one controller (any port), share bandwidth worth
+/// warning about. Radios on different controllers don't.
 /// </summary>
 public class UsbTopologyTests
 {
@@ -20,14 +20,25 @@ public class UsbTopologyTests
         new(id, id, new UsbPath(controller, hubs, "port 2"), mbps);
 
     [Fact]
-    public void RadiosOnSeparateRootPortsOfAUsb3Controller_AreFine()
+    public void RadiosOnSeparatePortsOfOneController_StillShareItsUsb2Bandwidth()
     {
-        var warnings = UsbTopology.Assess(new[]
+        var warning = Assert.Single(UsbTopology.Assess(new[]
         {
             Radio("hackrf:a", Xhci, 40, Root),
             Radio("hackrf:b", Xhci, 40, Root),
-        });
-        Assert.Empty(warnings);
+        }));
+        Assert.True(warning.Severe);
+        Assert.Contains("eXtensible Host Controller", warning.Message);
+    }
+
+    [Fact]
+    public void RadiosOnDifferentControllers_AreFine()
+    {
+        Assert.Empty(UsbTopology.Assess(new[]
+        {
+            Radio("hackrf:a", Xhci, 40, Root),
+            Radio("hackrf:b", Ehci, 40, Root2),
+        }));
     }
 
     [Fact]
@@ -63,7 +74,7 @@ public class UsbTopologyTests
             Radio("hackrf:a", Ehci, 16, Root2),
             Radio("rtlsdr:1", Ehci, 4.8, Root2),
         }));
-        Assert.Contains("USB 2 controller", warning.Message);
+        Assert.Contains("Enhanced Host Controller", warning.Message);
         Assert.False(warning.Severe);
     }
 

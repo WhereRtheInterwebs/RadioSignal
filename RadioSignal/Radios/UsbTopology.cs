@@ -80,11 +80,32 @@ namespace RadioSignal.Radios
             }
         }
 
+        /// <summary>Every USB host controller on this computer, whether or not a radio is plugged into it (empty when unreadable).</summary>
+        public static IReadOnlyList<UsbNode> Controllers()
+        {
+            if (!IsSupported)
+                return Array.Empty<UsbNode>();
+            try
+            {
+                return WindowsUsb.Controllers();
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or ExternalException)
+            {
+                Console.WriteLine($"[USB] Could not list the USB controllers: {ex.Message}");
+                return Array.Empty<UsbNode>();
+            }
+        }
+
+        /// <summary>Whether a controller's name marks it as an older USB 2 (EHCI) one.</summary>
+        public static bool IsUsb2Controller(UsbNode controller) =>
+            controller.Name.Contains("Enhanced", StringComparison.OrdinalIgnoreCase)
+            || controller.Name.Contains("EHCI", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>
         /// The shared links worth knowing about:
         /// <list type="bullet">
         /// <item>radios behind the same external hub (one USB 2 link between them);</item>
-        /// <item>radios on the same older USB 2 controller (one bus between them).</item>
+        /// <item>radios on the same controller, on any port (the radios are USB 2 devices, so they share its USB 2 bandwidth).</item>
         /// </list>
         /// A warning is severe when what the radios move together now is more than one USB 2 link carries.
         /// </summary>
@@ -104,15 +125,19 @@ namespace RadioSignal.Radios
                     $"{Names(on)} share {hub.First().Hub.Name}: one USB 2 link, about {Usb2PracticalMBps:0} MB/s between them ({total:0.#} MB/s now)",
                     on.Select(r => r.RadioId).ToList(), total, total > Usb2PracticalMBps));
             }
-            foreach (var controller in list.Where(r => r.Path.IsUsb2Controller)
-                         .GroupBy(r => r.Path.Controller.InstanceId, StringComparer.OrdinalIgnoreCase)
+            // Every radio is a USB 2 device, so on any controller they all draw on its USB 2 bandwidth, even on separate
+            // ports. Skipped where a hub already warned about exactly these radios.
+            foreach (var controller in list.GroupBy(r => r.Path.Controller.InstanceId, StringComparer.OrdinalIgnoreCase)
                          .Where(g => g.Count() > 1))
             {
                 var on = controller.ToList();
+                var ids = on.Select(r => r.RadioId).ToList();
+                if (warnings.Any(w => w.RadioIds.Count == ids.Count && !w.RadioIds.Except(ids).Any()))
+                    continue;
                 double total = on.Sum(r => r.MegabytesPerSecond);
                 warnings.Add(new UsbWarning(
-                    $"{Names(on)} share the USB 2 controller {on[0].Path.Controller.Name}: one bus, about {Usb2PracticalMBps:0} MB/s between them ({total:0.#} MB/s now)",
-                    on.Select(r => r.RadioId).ToList(), total, total > Usb2PracticalMBps));
+                    $"{Names(on)} share the USB controller {on[0].Path.Controller.Name}: separate ports, but one USB 2 bandwidth, about {Usb2PracticalMBps:0} MB/s between them ({total:0.#} MB/s now)",
+                    ids, total, total > Usb2PracticalMBps));
             }
             return warnings;
         }
@@ -148,6 +173,28 @@ namespace RadioSignal.Radios
             [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Get_DevNode_Registry_PropertyW")]
             private static extern int CM_Get_DevNode_Registry_Property(uint devInst, uint property, out uint type, byte[]? buffer,
                 ref uint length, uint flags);
+
+            /// <summary>Every USB host controller present, found as the parent of each root hub.</summary>
+            public static IReadOnlyList<UsbNode> Controllers()
+            {
+                var result = new List<UsbNode>();
+                if (CM_Get_Device_ID_List_Size(out uint length, "USB", FilterEnumerator | FilterPresent) != CrSuccess || length == 0)
+                    return result;
+                var buffer = new char[length];
+                if (CM_Get_Device_ID_List("USB", buffer, length, FilterEnumerator | FilterPresent) != CrSuccess)
+                    return result;
+                foreach (string id in new string(buffer).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!id.StartsWith(@"USB\ROOT_HUB", StringComparison.OrdinalIgnoreCase)
+                        || CM_Locate_DevNode(out uint hub, id, 0) != CrSuccess
+                        || CM_Get_Parent(out uint parent, hub, 0) != CrSuccess)
+                        continue;
+                    string parentId = DeviceId(parent);
+                    if (parentId.Length > 0 && !result.Any(c => c.InstanceId.Equals(parentId, StringComparison.OrdinalIgnoreCase)))
+                        result.Add(new UsbNode(parentId, Property(parent, DrpFriendlyName) ?? Property(parent, DrpDeviceDesc) ?? parentId));
+                }
+                return result;
+            }
 
             public static UsbPath? Find(string vid, string[] pids, string serial)
             {

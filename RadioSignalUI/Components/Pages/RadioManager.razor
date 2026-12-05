@@ -188,8 +188,9 @@
                 </button>
             </h5>
             <p class="rm-help">
-                Where each radio is plugged in. Radios behind one hub share a single USB 2 link (about @UsbTopology.Usb2PracticalMBps.ToString("0") MB/s),
-                and a HackRF at 20 MSPS needs 40 MB/s, so give fast radios their own port, ideally on separate controllers.
+                Where each radio is plugged in. Radios are USB 2 devices, so all the radios on one controller share its USB 2 bandwidth
+                (about @UsbTopology.Usb2PracticalMBps.ToString("0") MB/s), whichever ports they use. A HackRF at 20 MSPS needs 40 MB/s, so give
+                fast radios separate controllers.
             </p>
             @if (_bandwidth is { Count: > 0 } results)
             {
@@ -234,18 +235,27 @@
             {
                 <p class="rm-dim">No radio could be found in the USB tree (an RTL-SDR whose serial isn't unique can't be told apart).</p>
             }
-            else
+            @{
+                // Every controller, with the radios on it; controllers with none are listed too
+                var byController = usb.GroupBy(r => r.Path.Controller.InstanceId, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+                var controllers = _usbControllers.ToList();
+                foreach (var radioController in usb.Select(r => r.Path.Controller))
+                    if (!controllers.Any(c => c.InstanceId.Equals(radioController.InstanceId, StringComparison.OrdinalIgnoreCase)))
+                        controllers.Add(radioController);
+            }
+            @if (controllers.Count > 0)
             {
                 <div class="rm-usb-tree">
-                    @foreach (var controller in usb.GroupBy(r => r.Path.Controller.InstanceId))
+                    @foreach (var controller in controllers)
                     {
-                        var first = controller.First().Path;
+                        var radios = byController.GetValueOrDefault(controller.InstanceId) ?? new List<UsbRadio>();
                         <div class="rm-usb-controller">
-                            <div class="rm-usb-node" title="@controller.Key">
-                                <i class="bi bi-cpu"></i> @first.Controller.Name
-                                <span class="rm-dim">@(first.IsUsb2Controller ? "USB 2: one shared bus" : "a link per root port") · @controller.Sum(r => r.MegabytesPerSecond).ToString("0.#") MB/s now</span>
+                            <div class="rm-usb-node" title="@controller.InstanceId">
+                                <i class="bi bi-cpu"></i> @controller.Name
+                                <span class="rm-dim">@(UsbTopology.IsUsb2Controller(controller) ? "USB 2: one shared bus" : "ports are separate, USB 2 bandwidth is shared") ·@(radios.Count == 0 ? "nothing plugged in" : $"{radios.Sum(r => r.MegabytesPerSecond):0.#} MB/s now")</span>
                             </div>
-                            @foreach (var radio in controller.OrderBy(r => r.Path.ToString()))
+                            @foreach (var radio in radios.OrderBy(r => r.Path.ToString()))
                             {
                                 <div class="rm-usb-radio">
                                     @foreach (var hub in radio.Path.ExternalHubs)
@@ -468,7 +478,15 @@
         return radios;
     }
 
-    private void RefreshUsb() => _usbPaths.Clear();
+    // Every USB host controller, read once (like the paths) so it can show even with no radio on it
+    private IReadOnlyList<UsbNode>? _usbControllersCache;
+    private IReadOnlyList<UsbNode> _usbControllers => _usbControllersCache ??= UsbTopology.Controllers();
+
+    private void RefreshUsb()
+    {
+        _usbPaths.Clear();
+        _usbControllersCache = null;
+    }
 
     private string? _calReference;
     private string? _calTarget;
