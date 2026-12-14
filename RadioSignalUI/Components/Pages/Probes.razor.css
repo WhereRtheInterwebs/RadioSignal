@@ -420,3 +420,23 @@
     margin-right: 0.35rem;
     vertical-align: -0.1em;
 }
+
+/* A probe's software update, under its row */
+.pr-update {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0 0.4rem;
+}
+
+.pr-update .pr-error,
+.pr-update .pr-success {
+    margin: 0;
+}
+
+.pr-update-progress {
+    width: 12rem;
+    height: 0.6rem;
+    accent-color: #38bdf8;
+}

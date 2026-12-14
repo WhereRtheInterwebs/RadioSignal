@@ -141,6 +141,10 @@ namespace RadioSignal.Remote
     [JsonSerializable(typeof(ProbeUploadComplete))]
     [JsonSerializable(typeof(ProbeUploadDone))]
     [JsonSerializable(typeof(OutboxItem))]
+    [JsonSerializable(typeof(ProbeUpdateInfo))]
+    [JsonSerializable(typeof(ProbeUpdateOffer))]
+    [JsonSerializable(typeof(ProbeUpdateReply))]
+    [JsonSerializable(typeof(ProbeUpdateResult))]
     public sealed partial class ProbeJsonContext : JsonSerializerContext
     {
         // Source-generated: the Android app is trimmed, which turns off reflection-based JSON

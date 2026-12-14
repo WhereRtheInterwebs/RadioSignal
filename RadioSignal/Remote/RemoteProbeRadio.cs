@@ -88,6 +88,16 @@ namespace RadioSignal.Remote
             string serverName = "")
         {
             var limit = timeout ?? TimeSpan.FromSeconds(5);
+            var (link, deviceId) = DialLan(host, port, serverId, lanKeyFor, limit, serverName, ProbeMessageType.LanHello);
+            var radio = Handshake(new ProbeConnection(link), $"{host}:{port}", limit);
+            radio.DeviceId = deviceId;
+            return radio;
+        }
+
+        /// <summary>The paired LAN handshake on a new connection, bounded by <paramref name="limit"/>: the sealed link and who answered.</summary>
+        internal static (IProbeFrameLink Link, string DeviceId) DialLan(string host, int port, string serverId, Func<string, string?> lanKeyFor,
+            TimeSpan limit, string serverName, ProbeMessageType helloType)
+        {
             string who = $"{host}:{port}";
             var raw = new SocketFrameLink(OpenSocket(host, port, limit));
             int outcome = 0; // 0 = waiting, 1 = done, 2 = timed out (the timer closed the connection)
@@ -101,7 +111,7 @@ namespace RadioSignal.Remote
             {
                 try
                 {
-                    (link, deviceId, _) = ProbeLanSecurity.Dial(raw, serverId, serverName, lanKeyFor);
+                    (link, deviceId, _) = ProbeLanSecurity.Dial(raw, serverId, serverName, lanKeyFor, helloType);
                     if (Interlocked.CompareExchange(ref outcome, 1, 0) != 0)
                         throw new ObjectDisposedException(nameof(SocketFrameLink));
                 }
@@ -113,13 +123,13 @@ namespace RadioSignal.Remote
                     if (Volatile.Read(ref outcome) == 2)
                         throw new IOException($"No answer from a probe at {who} within {limit.TotalSeconds:0} s.", ex);
                     if (ex is EndOfStreamException or SocketException or ObjectDisposedException)
-                        throw new IOException($"{who} closed the connection during the LAN handshake (an older probe app, or not a probe).", ex);
+                        throw new IOException(helloType == ProbeMessageType.LanUpdateHello
+                            ? $"{who} closed the connection: it doesn't take updates over the LAN. A phone updates through its app store or APK; a Linux probe older than LAN updates needs the current build once (flash the new probe image, or run install-pi.sh)."
+                            : $"{who} closed the connection during the LAN handshake (an older probe app, or not a probe).", ex);
                     throw;
                 }
             }
-            var radio = Handshake(new ProbeConnection(link), who, limit);
-            radio.DeviceId = deviceId;
-            return radio;
+            return (link, deviceId);
         }
 
         internal static Socket OpenSocket(string host, int port, TimeSpan limit)

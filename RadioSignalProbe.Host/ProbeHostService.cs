@@ -26,6 +26,7 @@ internal sealed class ProbeHostService : BackgroundService
     private readonly ProbeHostOptions _options;
     private readonly ILogger _logger;
     private readonly ProbeHostStore _store;
+    private readonly ProbeUpdater _updater;
     private ProbeOutbox? _outbox;
     private ProbeLanResponder? _responder;
     private ProbeUplink? _uplink;
@@ -42,6 +43,7 @@ internal sealed class ProbeHostService : BackgroundService
         _state = state;
         _logger = logger;
         _store = new ProbeHostStore(options.DataDirectory);
+        _updater = new ProbeUpdater(_store.Directory, Log);
         _state.Poke += () =>
         {
             _nextInviteDial = DateTime.MinValue;
@@ -65,6 +67,8 @@ internal sealed class ProbeHostService : BackgroundService
         await Task.Yield();
         Log($"RadioSignal probe \"{_options.DeviceName}\" (id {_store.DeviceId}), data in {_store.Directory}");
         _outbox = new ProbeOutbox(_store.OutboxDirectory, m => Log($"[outbox] {m}"));
+        Log($"Version {ProbeUpdater.Version} ({ProbeUpdater.Runtime})");
+        _updater.MarkRunning(); // an update in progress waits for this before it calls the new version good
         _ = UploadOutboxAsync(stoppingToken);
         if (_options.Interactive)
             StartCodeReader();
@@ -143,7 +147,7 @@ internal sealed class ProbeHostService : BackgroundService
 
         ProbeServer? server = null;
         if (desktop.LanIdentity(_options.DeviceName) is { } identity)
-            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}")) { Outbox = _outbox, Identity = identity, Revoked = () => ForgetRevoked(desktop) };
+            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}")) { Outbox = _outbox, Identity = identity, Revoked = () => ForgetRevoked(desktop), UpdateTarget = _updater };
 
         var uplink = new ProbeUplink(hackrf, endpoint, m => Log($"[probe] {m}"))
         {
@@ -384,6 +388,9 @@ internal sealed class ProbeHostService : BackgroundService
         {
             StorePairing = _store.Save,
             PendingInvite = () => _store.PendingInvite, // sent over Bluetooth setup
+            // The paired desktop can update this probe while it waits for a HackRF
+            Identity = () => _store.Load()?.LanIdentity(_options.DeviceName),
+            UpdateTarget = _updater,
 
             PendingCode = () => _store.PendingCode,
             CodeUsed = worked =>

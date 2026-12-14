@@ -52,6 +52,12 @@ namespace RadioSignal.Remote
         /// </summary>
         public Action<bool>? CodeUsed { get; init; }
 
+        /// <summary>The paired desktop's LAN identity, for software updates while the probe isn't running (null: none).</summary>
+        public Func<ProbeLanIdentity?>? Identity { get; init; }
+
+        /// <summary>Installs software updates from the paired desktop (null: refused).</summary>
+        public IProbeUpdateTarget? UpdateTarget { get; init; }
+
         /// <summary>Keeps a pairing made over the LAN (before the phone confirms it to the desktop).</summary>
         public Action<PairedDesktop>? StorePairing { get; init; }
 
@@ -156,6 +162,22 @@ namespace RadioSignal.Remote
                     return;
                 }
                 bool paired = hello.ServerId == _pairedServerId();
+                if (hello.Type == ProbeMessageType.LanUpdateHello)
+                {
+                    // A software update from the paired desktop: it doesn't need the probe running (or a HackRF)
+                    if (paired && Identity?.Invoke() is { } identity && identity.ServerId == hello.ServerId && UpdateTarget != null)
+                    {
+                        var secured = ProbeLanSecurity.Accept(link, hello, identity);
+                        timer.Change(Timeout.Infinite, Timeout.Infinite); // the update session has its own idle limit
+                        ProbeUpdateSession.Serve(secured, UpdateTarget, _log);
+                    }
+                    else if (!paired)
+                    {
+                        ProbeLanSecurity.Refuse(link, paired: false, _deviceId, _deviceName);
+                    }
+                    // Paired, but this device doesn't update over the LAN (the phone app): closing says so
+                    return;
+                }
                 if (!paired && code != null)
                 {
                     ProbeLanSecurity.RefuseAwaitingCode(link, _deviceId, _deviceName);

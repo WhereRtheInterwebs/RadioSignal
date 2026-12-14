@@ -3,23 +3,28 @@
 # Debian-family board with systemd, NetworkManager and BlueZ. Run it on the board, as root, from the published folder:
 #
 #   sudo sh linux/install-pi.sh [--name "Attic probe"] [--wifi-country US] [--setup-code | --no-setup-code]
+#                               [--update-signer probe-update-signer.pem]
 #
 # build-pi-image.sh runs it with --image inside the image it builds: it then starts nothing and leaves the board's
 # name, device id and setup to its first boot.
 #
 # It installs libhackrf, BlueZ and NetworkManager; creates the radiosignal-probe user (plugdev for the HackRF,
 # bluetooth for the setup service, netdev for Wi-Fi); copies the probe to /opt/radiosignal-probe; lets that user
-# change Wi-Fi through a polkit rule; and starts the service. Run it again to update.
+# change Wi-Fi through a polkit rule; installs the root helper that takes updates from the paired desktop over the LAN;
+# and starts the service. Run it again to update by hand.
 #
 # Bluetooth setup is open by default: while unpaired, anyone in range can set the probe up from a Probes page.
 # --setup-code makes an 8-digit code the desktop must enter (printed at the end); --no-setup-code drops it again.
 # Without either, an update keeps whatever the probe had. The Wi-Fi country can also be set later, over Bluetooth.
+# --update-signer pins the desktop's update key (its probe-update-signer.pem): only updates it signed are installed.
+# Without it, the first update the probe installs pins its signer.
 set -eu
 
 NAME=""
 COUNTRY=""
 CODE_CHANGE=""
 IMAGE=""
+SIGNER=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --name) NAME="$2"; shift 2 ;;
@@ -27,13 +32,19 @@ while [ $# -gt 0 ]; do
         --setup-code) CODE_CHANGE=new; shift ;;
         --no-setup-code) CODE_CHANGE=off; shift ;;
         --image) IMAGE=1; shift ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        --update-signer) SIGNER="$2"; shift 2 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
 done
 
 if [ -n "$IMAGE" ] && [ -n "$NAME$COUNTRY$CODE_CHANGE" ]; then
     echo "--image makes one image for many boards: give each its name, country and setup code after it boots." >&2
+    exit 2
+fi
+
+if [ -n "$SIGNER" ] && ! grep -q 'BEGIN PUBLIC KEY' "$SIGNER" 2>/dev/null; then
+    echo "--update-signer needs the desktop's probe-update-signer.pem (a PUBLIC KEY file): $SIGNER isn't one." >&2
     exit 2
 fi
 
@@ -101,8 +112,15 @@ echo "== Service"
 cp "$DEST/radiosignal-probe.service" /etc/systemd/system/radiosignal-probe.service
 # Bluetooth and Wi-Fi on at every boot, and the Wi-Fi country the Bluetooth setup saves (that takes root)
 cp "$DEST/linux/radiosignal-probe-radios.service" "$DEST/linux/radiosignal-probe-country.path" /etc/systemd/system/
+# Updates from the paired desktop: the probe stages them, this root helper installs them (radiosignal-probe-update.sh)
+cp "$DEST/linux/radiosignal-probe-update.service" "$DEST/linux/radiosignal-probe-update.path" /etc/systemd/system/
 # (a folder published on Windows has every file executable, and systemd warns about executable units)
-chmod 0644 /etc/systemd/system/radiosignal-probe.service /etc/systemd/system/radiosignal-probe-radios.service /etc/systemd/system/radiosignal-probe-country.path
+chmod 0644 /etc/systemd/system/radiosignal-probe.service /etc/systemd/system/radiosignal-probe-radios.service /etc/systemd/system/radiosignal-probe-country.path \
+    /etc/systemd/system/radiosignal-probe-update.service /etc/systemd/system/radiosignal-probe-update.path
+if [ -n "$SIGNER" ]; then
+    install -D -m 0644 "$SIGNER" /etc/radiosignal-probe/update-signer.pem
+    echo "Updates: only from the desktop whose key is in /etc/radiosignal-probe/update-signer.pem"
+fi
 if [ -n "$COUNTRY" ]; then
     echo "$COUNTRY" | tr 'a-z' 'A-Z' > "$DATA/wifi-country"
     chown "$USER_NAME:$USER_NAME" "$DATA/wifi-country"
@@ -116,7 +134,7 @@ if [ -n "$IMAGE" ]; then
     cp "$DEST/linux/radiosignal-probe-firstboot.service" /etc/systemd/system/
     chmod 0644 /etc/systemd/system/radiosignal-probe-firstboot.service
     systemctl enable radiosignal-probe-firstboot.service
-    systemctl enable bluetooth NetworkManager radiosignal-probe-radios.service radiosignal-probe-country.path radiosignal-probe
+    systemctl enable bluetooth NetworkManager radiosignal-probe-radios.service radiosignal-probe-country.path radiosignal-probe-update.path radiosignal-probe
     # No console prompt for a user on first boot: the board is set up over Bluetooth
     systemctl mask userconfig.service 2>/dev/null || true
     rm -f "$DATA/device-id" "$DATA/pairing.dat"
@@ -127,9 +145,9 @@ fi
 systemctl daemon-reload
 systemctl enable --now bluetooth
 systemctl enable --now NetworkManager
-systemctl enable radiosignal-probe-radios.service radiosignal-probe-country.path
+systemctl enable radiosignal-probe-radios.service radiosignal-probe-country.path radiosignal-probe-update.path
 systemctl restart radiosignal-probe-radios.service
-systemctl start radiosignal-probe-country.path
+systemctl start radiosignal-probe-country.path radiosignal-probe-update.path
 
 CODE_LINE="$(runuser -u "$USER_NAME" -- env RADIOSIGNAL_PROBE_DATA="$DATA" "$DEST/radiosignal-probe" setup-code $CODE_CHANGE | head -n 1)"
 

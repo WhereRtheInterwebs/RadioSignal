@@ -56,6 +56,9 @@ try
         "unpair" => await Unpair(options),
         "status" => Status(options),
         "setup-code" when words.Count == 1 || (words.Count == 2 && words[1] is "new" or "off") => SetupCode(options, words.Count == 2 ? words[1] : null),
+        "version" => PrintVersion(),
+        // The root update helper (linux/radiosignal-probe-update.sh) checks a staged update with the installed binary
+        "verify-update" when words.Count == 3 => ProbeUpdater.VerifyStaged(words[1], words[2]),
         _ => Usage(2),
     };
 }
@@ -298,6 +301,12 @@ static int Status(ProbeHostOptions options)
     return 0;
 }
 
+static int PrintVersion()
+{
+    Console.WriteLine($"{ProbeUpdater.Version} {ProbeUpdater.Runtime}");
+    return 0;
+}
+
 static int Usage(int code)
 {
     Console.WriteLine("""
@@ -313,6 +322,9 @@ static int Usage(int code)
           radiosignal-probe status                 Show the pairing, the LAN address and the HackRF
           radiosignal-probe setup-code [new|off]   The Bluetooth setup code (Linux), off by default: with one, the
                                                    desktop needs it to set up this probe over Bluetooth
+          radiosignal-probe version                This build's version and runtime
+          radiosignal-probe verify-update <dir> <pin>
+                                                   (Used by the root update helper) check a staged update's signature
 
         Options:
           --data <dir>      Data folder (pairing, outbox). Default: %ProgramData%\RadioSignalProbe on Windows,

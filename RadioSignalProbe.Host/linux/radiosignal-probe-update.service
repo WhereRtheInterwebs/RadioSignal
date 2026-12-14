@@ -1,0 +1,10 @@
+# Installs a probe update the paired desktop sent over the LAN, as root (the probe service can only stage it), and
+# rolls back if the new version doesn't start. Started by radiosignal-probe-update.path; see radiosignal-probe-update.sh.
+[Unit]
+Description=RadioSignal probe: install a staged update
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/radiosignal-probe/linux/radiosignal-probe-update.sh
+# Unpacking on a Pi 3's SD card, then up to 2 minutes for the new version to start
+TimeoutStartSec=10min
