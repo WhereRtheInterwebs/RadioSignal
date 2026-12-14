@@ -15,14 +15,16 @@ internal sealed class ProbeSetupHandler : IProbeSetupHandler
     private readonly ProbeHostStore _store;
     private readonly ProbeHostState _state;
     private readonly NetworkManagerWifi _wifi;
+    private readonly WifiCountry _country;
     private readonly Action<string> _log;
 
-    public ProbeSetupHandler(ProbeHostOptions options, ProbeHostStore store, ProbeHostState state, NetworkManagerWifi wifi, Action<string> log)
+    public ProbeSetupHandler(ProbeHostOptions options, ProbeHostStore store, ProbeHostState state, NetworkManagerWifi wifi, WifiCountry country, Action<string> log)
     {
         _options = options;
         _store = store;
         _state = state;
         _wifi = wifi;
+        _country = country;
         _log = log;
     }
 
@@ -60,6 +62,8 @@ internal sealed class ProbeSetupHandler : IProbeSetupHandler
                 case "wifi-add":
                     if (string.IsNullOrEmpty(request.Ssid))
                         return new ProbeSetupReply(false, "Which network?");
+                    if (!string.IsNullOrWhiteSpace(request.Country))
+                        await _country.SetAsync(request.Country, cancellationToken); // first: Wi-Fi may be off until it is set
                     await _wifi.AddAsync(request.Ssid, request.Password, request.Priority, request.Hidden, cancellationToken);
                     return new ProbeSetupReply(true, Saved: await _wifi.SavedAsync(cancellationToken));
 
@@ -122,6 +126,7 @@ internal sealed class ProbeSetupHandler : IProbeSetupHandler
             networks.Add($"{nic.Name} {v4.Address}{(wireless && ssid != null ? $" ({ssid})" : "")}");
         }
         return new ProbeSetupStatus(_store.DeviceId, _options.DeviceName, paired?.ServerName, paired?.ServerId,
-            paired != null ? null : _state.Pairing, LanAddress.For(ProbeProtocol.DefaultPort), networks, _state.Radio);
+            paired != null ? null : _state.Pairing, LanAddress.For(ProbeProtocol.DefaultPort), networks, _state.Radio,
+            await _country.CurrentAsync(cancellationToken));
     }
 }

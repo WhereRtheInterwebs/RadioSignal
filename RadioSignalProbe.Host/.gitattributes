@@ -1,0 +1,4 @@
+# These run on Linux: keep LF even on a Windows checkout with core.autocrlf=true
+*.sh text eol=lf
+*.service text eol=lf
+*.path text eol=lf

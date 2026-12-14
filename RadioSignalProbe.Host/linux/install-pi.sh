@@ -4,28 +4,38 @@
 #
 #   sudo sh linux/install-pi.sh [--name "Attic probe"] [--wifi-country US] [--setup-code | --no-setup-code]
 #
+# build-pi-image.sh runs it with --image inside the image it builds: it then starts nothing and leaves the board's
+# name, device id and setup to its first boot.
+#
 # It installs libhackrf, BlueZ and NetworkManager; creates the radiosignal-probe user (plugdev for the HackRF,
 # bluetooth for the setup service, netdev for Wi-Fi); copies the probe to /opt/radiosignal-probe; lets that user
 # change Wi-Fi through a polkit rule; and starts the service. Run it again to update.
 #
 # Bluetooth setup is open by default: while unpaired, anyone in range can set the probe up from a Probes page.
 # --setup-code makes an 8-digit code the desktop must enter (printed at the end); --no-setup-code drops it again.
-# Without either, an update keeps whatever the probe had.
+# Without either, an update keeps whatever the probe had. The Wi-Fi country can also be set later, over Bluetooth.
 set -eu
 
 NAME=""
 COUNTRY=""
 CODE_CHANGE=""
+IMAGE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --name) NAME="$2"; shift 2 ;;
         --wifi-country) COUNTRY="$2"; shift 2 ;;
         --setup-code) CODE_CHANGE=new; shift ;;
         --no-setup-code) CODE_CHANGE=off; shift ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+        --image) IMAGE=1; shift ;;
+        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
 done
+
+if [ -n "$IMAGE" ] && [ -n "$NAME$COUNTRY$CODE_CHANGE" ]; then
+    echo "--image makes one image for many boards: give each its name, country and setup code after it boots." >&2
+    exit 2
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run this as root: sudo sh $0" >&2
@@ -49,24 +59,7 @@ esac
 echo "== Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q libhackrf0 hackrf bluez network-manager rfkill
-
-echo "== Radios on"
-if [ -n "$COUNTRY" ]; then
-    if command -v raspi-config >/dev/null 2>&1; then
-        raspi-config nonint do_wifi_country "$COUNTRY"
-    else
-        iw reg set "$COUNTRY" || true
-    fi
-fi
-# Raspberry Pi OS ships with Bluetooth soft-blocked. systemd-rfkill keeps the unblocked state across reboots.
-rfkill unblock wifi
-rfkill unblock bluetooth
-systemctl enable --now bluetooth
-systemctl enable --now NetworkManager
-if command -v raspi-config >/dev/null 2>&1 && [ -z "$COUNTRY" ] && [ -z "$(raspi-config nonint get_wifi_country 2>/dev/null)" ]; then
-    echo "   Note: no Wi-Fi country is set, so the Pi's Wi-Fi stays off. Run this again with --wifi-country XX (e.g. US, GB)."
-fi
+apt-get install -y -q libhackrf0 hackrf bluez network-manager iw
 
 echo "== User $USER_NAME"
 for group in plugdev bluetooth netdev; do
@@ -85,10 +78,13 @@ mkdir -p "$DEST"
 cp -r "$SRC"/. "$DEST"/
 chmod 0755 "$DEST/radiosignal-probe"
 
+# Root helpers (linux/radiosignal-probe-radios.sh and the first-boot naming) run from here
+chmod 0755 "$DEST"/linux/*.sh 2>/dev/null || true
+
 # The HackRF for plugdev, in case the distribution's package doesn't say so
 if [ ! -f /etc/udev/rules.d/53-hackrf.rules ] && ! grep -rqs 6089 /lib/udev/rules.d/ /usr/lib/udev/rules.d/; then
     echo 'ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", SYMLINK+="hackrf-one-%k", MODE="660", GROUP="plugdev"' > /etc/udev/rules.d/53-hackrf.rules
-    udevadm control --reload-rules && udevadm trigger
+    [ -n "$IMAGE" ] || { udevadm control --reload-rules && udevadm trigger; }
 fi
 
 # Wi-Fi from the Bluetooth setup: NetworkManager asks polkit, which refuses a service with no login session
@@ -103,11 +99,37 @@ EOF
 
 echo "== Service"
 cp "$DEST/radiosignal-probe.service" /etc/systemd/system/radiosignal-probe.service
+# Bluetooth and Wi-Fi on at every boot, and the Wi-Fi country the Bluetooth setup saves (that takes root)
+cp "$DEST/linux/radiosignal-probe-radios.service" "$DEST/linux/radiosignal-probe-country.path" /etc/systemd/system/
+# (a folder published on Windows has every file executable, and systemd warns about executable units)
+chmod 0644 /etc/systemd/system/radiosignal-probe.service /etc/systemd/system/radiosignal-probe-radios.service /etc/systemd/system/radiosignal-probe-country.path
+if [ -n "$COUNTRY" ]; then
+    echo "$COUNTRY" | tr 'a-z' 'A-Z' > "$DATA/wifi-country"
+    chown "$USER_NAME:$USER_NAME" "$DATA/wifi-country"
+fi
 mkdir -p /etc/systemd/system/radiosignal-probe.service.d
 if [ -n "$NAME" ]; then
     printf '[Service]\nEnvironment="RADIOSIGNAL_PROBE_NAME=%s"\n' "$NAME" > /etc/systemd/system/radiosignal-probe.service.d/name.conf
 fi
+if [ -n "$IMAGE" ]; then
+    # Each board names itself on its first boot, and makes its device id on the probe's first run
+    cp "$DEST/linux/radiosignal-probe-firstboot.service" /etc/systemd/system/
+    chmod 0644 /etc/systemd/system/radiosignal-probe-firstboot.service
+    systemctl enable radiosignal-probe-firstboot.service
+    systemctl enable bluetooth NetworkManager radiosignal-probe-radios.service radiosignal-probe-country.path radiosignal-probe
+    # No console prompt for a user on first boot: the board is set up over Bluetooth
+    systemctl mask userconfig.service 2>/dev/null || true
+    rm -f "$DATA/device-id" "$DATA/pairing.dat"
+    echo "Installed into the image."
+    exit 0
+fi
+
 systemctl daemon-reload
+systemctl enable --now bluetooth
+systemctl enable --now NetworkManager
+systemctl enable radiosignal-probe-radios.service radiosignal-probe-country.path
+systemctl restart radiosignal-probe-radios.service
+systemctl start radiosignal-probe-country.path
 
 CODE_LINE="$(runuser -u "$USER_NAME" -- env RADIOSIGNAL_PROBE_DATA="$DATA" "$DEST/radiosignal-probe" setup-code $CODE_CHANGE | head -n 1)"
 

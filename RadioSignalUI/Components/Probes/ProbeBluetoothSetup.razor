@@ -24,6 +24,7 @@
         <p class="bs-help">
             For a probe with no screen, such as a Raspberry Pi: give it Wi-Fi and pair it with this desktop, from any device
             near it that runs this page in Chrome or Edge. If you gave the probe a setup code, the page asks for it.
+            A probe already paired here opens straight away: change its Wi-Fi networks, or unpair it.
         </p>
         <button type="button" class="btn btn-sm btn-info" @ref="_findButton" disabled="@(_supported != true || _connecting)">
             <i class="bi bi-search"></i> @(_connecting ? $"Connecting to {_deviceName}…" : "Find a probe")
@@ -38,7 +39,9 @@
                     <span class="bs-tag" title="Connected with this desktop's pairing key">paired here</span>
                 }
             </span>
-            <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="Disconnect">Disconnect</button>
+            <button type="button" class="btn btn-sm btn-outline-light py-0" @onclick="Disconnect" title="Disconnect from the probe and close this card">
+                <i class="bi bi-x-lg"></i> Close
+            </button>
         </div>
 
         @if (!_client.Authenticated)
@@ -92,7 +95,9 @@
                     @foreach (var network in _saved)
                     {
                         <li>
-                            <span>@network.Ssid @if (network.Active) { <span class="bs-tag">connected</span> }</span>
+                            <button type="button" class="btn btn-sm btn-link py-0 bs-saved" disabled="@_busy" title="Change the password for @network.Ssid"
+                                    @onclick="() => EditWifi(network.Ssid)">@network.Ssid</button>
+                            @if (network.Active) { <span class="bs-tag">connected</span> }
                             <button type="button" class="btn btn-sm btn-link py-0 bs-remove" disabled="@_busy" title="Forget @network.Ssid"
                                     @onclick="() => RemoveWifi(network.Ssid)"><i class="bi bi-x-lg"></i></button>
                         </li>
@@ -116,8 +121,16 @@
                             title="List the networks the probe can hear">@(_scanning ? "Scanning…" : "Scan")</button>
                 </div>
                 <div class="bs-row">
-                    <input class="bs-input" type="password" @bind="_password" @bind:event="oninput" placeholder="password (empty for an open network)"
-                           autocomplete="new-password" disabled="@_busy" />
+                    <span class="bs-password">
+                        <input class="bs-input" type="@(_showPassword ? "text" : "password")" @bind="_password" @bind:event="oninput"
+                               placeholder="password (empty for an open network)" autocomplete="new-password" spellcheck="false" disabled="@_busy" />
+                        <button type="button" class="bs-eye" @onclick="TogglePassword" disabled="@_busy"
+                                title="@(_showPassword ? "Hide the password" : "Show the password (for 15 s)")" aria-label="@(_showPassword ? "Hide the password" : "Show the password")">
+                            <i class="bi @(_showPassword ? "bi-eye-slash" : "bi-eye")"></i>
+                        </button>
+                    </span>
+                    <input class="bs-input bs-country" @bind="_country" @bind:event="oninput" maxlength="2" placeholder="US" disabled="@_busy"
+                           title="Wi-Fi country (two letters: US, GB, DE…). The probe's Wi-Fi uses only the channels allowed there.@(status.WifiCountry == null ? " It has none yet." : $" Now: {status.WifiCountry}.")" />
                     <button type="submit" class="btn btn-sm btn-info" disabled="@(_busy || string.IsNullOrWhiteSpace(_ssid))">Add</button>
                 </div>
             </form>
@@ -125,7 +138,10 @@
             <h6>Pairing</h6>
             @if (status.PairedServerId == Registry.ServerId)
             {
-                <p class="bs-help">Paired with this desktop. It shows under <strong>Paired devices</strong>, and connects once its HackRF is plugged in.</p>
+                <p class="bs-help">
+                    Paired with this desktop. It shows under <strong>Paired devices</strong>, and connects once its HackRF is plugged in.
+                    Its Wi-Fi stays editable here: later, click <strong>Find a probe</strong> near it to come back to this card.
+                </p>
                 @if (_client.IsOwner)
                 {
                     <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="Unpair">Unpair</button>
@@ -142,8 +158,9 @@
                     The probe dials this desktop at <span class="bs-mono">@PairAddress</span> (the address under <strong>Pair a phone</strong>).
                     If it can't reach that, this page connects to it on the LAN instead@(status.LanAddress != null ? $" ({status.LanAddress})" : ", once it has a network").
                 </p>
-                <button type="button" class="btn btn-sm btn-info" disabled="@(_busy || _pairing)" @onclick="Pair">
-                    @(_pairing ? "Pairing…" : "Pair with this desktop")
+                <button type="button" class="btn btn-sm btn-info" disabled="@(_busy || _pairing || (NoNetwork && !WifiTyped))" @onclick="Pair"
+                        title="@(NoNetwork && !WifiTyped ? "Give the probe a Wi-Fi network first" : null)">
+                    @(_pairing ? "Pairing…" : WifiTyped ? $"Add “{_ssid.Trim()}” and pair" : "Pair with this desktop")
                 </button>
             }
         }
@@ -151,6 +168,16 @@
         @if (_busy && _client.Authenticated)
         {
             <p class="bs-help bs-working"><span class="spinner-border spinner-border-sm"></span> @_working</p>
+        }
+        @if (_status != null)
+        {
+            <div class="bs-done">
+                <button type="button" class="btn btn-sm btn-outline-info" disabled="@(_busy || _pairing)" @onclick="Done"
+                        title="@(_pairing ? "Wait until it has paired: this page helps it pair over the LAN" : null)">
+                    <i class="bi bi-check-lg"></i> Done
+                </button>
+                <span class="bs-help bs-inline">Disconnects from the probe. It keeps its settings.</span>
+            </div>
         }
     }
 
@@ -182,6 +209,24 @@
     private List<ProbeWifiNetwork>? _scan;
     private string _setupCode = "";
     private string _ssid = "", _password = "";
+    private string? _country; // null until the probe's status says which it has
+
+    /// <summary>The country to offer when the probe has none: this desktop's region.</summary>
+    private static string DesktopCountry
+    {
+        get
+        {
+            try
+            {
+                string code = System.Globalization.RegionInfo.CurrentRegion.TwoLetterISORegionName;
+                return code.Length == 2 && code != "IV" ? code : "";
+            }
+            catch (ArgumentException)
+            {
+                return "";
+            }
+        }
+    }
     private bool _busy, _scanning, _pairing;
     private string? _working, _error, _message;
     private readonly SemaphoreSlim _calls = new(1, 1);
@@ -380,6 +425,7 @@
         if (!status.Ok)
             throw new ProbeSetupException(status.Error ?? "The probe refused.");
         _status = status.Status;
+        _country ??= _status?.WifiCountry ?? DesktopCountry;
         var saved = await client.CallAsync(new ProbeSetupRequest("wifi-list"), token);
         _saved = saved.Ok ? saved.Saved : _saved;
     }
@@ -397,7 +443,7 @@
                 _ssid = strongest.Ssid;
             _message = _scan.Count == 0 ? null : $"{_scan.Count} networks in range{(reply.Truncated ? " (the strongest)" : "")}: pick one from the name box.";
             if (_scan.Count == 0)
-                _error = "The probe hears no Wi-Fi networks. Is its Wi-Fi country set? (sudo raspi-config nonint do_wifi_country US)";
+                _error = "The probe hears no Wi-Fi networks. You can still type the network's name and add it, with the Wi-Fi country (the box next to Add).";
         }
         finally
         {
@@ -407,26 +453,96 @@
 
     private Task AddWifi() => Run($"Saving “{_ssid.Trim()}”…", async token =>
     {
-        string ssid = _ssid.Trim();
-        var reply = await _client!.CallAsync(new ProbeSetupRequest("wifi-add", Ssid: ssid, Password: _password), token);
-        if (!reply.Ok)
-            throw new ProbeSetupException(reply.Error ?? "The probe refused the network.");
-        _password = "";
-        _saved = reply.Saved;
+        string ssid = await SaveWifi(token);
         _message = $"Saved “{ssid}”. The probe joins it within a minute when it has no other Wi-Fi.";
         StartPolling(TimeSpan.FromMinutes(2));
     });
 
+    /// <summary>Sends the network typed in the Wi-Fi form (with the country), and clears the form.</summary>
+    private async Task<string> SaveWifi(CancellationToken token)
+    {
+        string ssid = _ssid.Trim();
+        if (_password.Length == 0 && _scan?.FirstOrDefault(n => n.Ssid == ssid) is { Secured: true })
+            throw new ProbeSetupException($"“{ssid}” needs its password: type it in the password box.");
+        string? country = _country?.Trim().ToUpperInvariant() is { Length: 2 } c ? c : null;
+        var reply = await _client!.CallAsync(new ProbeSetupRequest("wifi-add", Ssid: ssid, Password: _password, Country: country), token);
+        if (!reply.Ok)
+            throw new ProbeSetupException(reply.Error ?? "The probe refused the network.");
+        _ssid = _password = "";
+        HidePassword();
+        _saved = reply.Saved;
+        if (country != null && _status != null)
+            _status = _status with { WifiCountry = country };
+        return ssid;
+    }
+
+    /// <summary>A network typed in the form but not added yet (Pair adds it first).</summary>
+    private bool WifiTyped => !string.IsNullOrWhiteSpace(_ssid) &&
+        (_password.Length > 0 || _saved?.Any(s => s.Ssid == _ssid.Trim()) != true);
+
+    /// <summary>The probe has no network and none saved, so pairing can't finish.</summary>
+    private bool NoNetwork => _status is { Networks.Count: 0 } && _saved is not { Count: > 0 };
+
+    /// <summary>Puts a saved network in the form, to change its password (adding it again replaces it).</summary>
+    private void EditWifi(string ssid)
+    {
+        _ssid = ssid;
+        _password = "";
+        _message = $"Type the new password for “{ssid}” and click Add: it replaces the saved one.";
+        _error = null;
+    }
+
+    // ---- Show password: for 15 s at most, so it isn't left on screen ---------------------------------------------------
+
+    private bool _showPassword;
+    private Timer? _hidePassword;
+
+    private void TogglePassword()
+    {
+        if (_showPassword)
+        {
+            HidePassword();
+            return;
+        }
+        _showPassword = true;
+        _hidePassword?.Dispose();
+        _hidePassword = new Timer(_ => _ = InvokeAsync(() => { HidePassword(); StateHasChanged(); }), null,
+            TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+    }
+
+    private void HidePassword()
+    {
+        _showPassword = false;
+        _hidePassword?.Dispose();
+        _hidePassword = null;
+    }
+
     private Task RemoveWifi(string ssid) => Run($"Forgetting “{ssid}”…", async token =>
     {
+        bool last = _saved is { Count: 1 };
         var reply = await _client!.CallAsync(new ProbeSetupRequest("wifi-remove", Ssid: ssid), token);
+        // Whatever the answer, show what the probe has now (its network drops when the active one goes)
+        await Refresh(token);
         if (!reply.Ok)
             throw new ProbeSetupException(reply.Error ?? "The probe refused.");
-        _saved = reply.Saved;
+        _message = last
+            ? $"Forgot “{ssid}”. The probe has no Wi-Fi now: add another network, or it stays reachable only over Bluetooth."
+            : $"Forgot “{ssid}”.";
+        StartPolling(TimeSpan.FromSeconds(30));
     });
 
-    private Task Pair() => Run("Sending this desktop's pairing invite…", async token =>
+    private Task Pair() => Run(WifiTyped ? $"Saving “{_ssid.Trim()}”, then sending this desktop's pairing invite…" : "Sending this desktop's pairing invite…", async token =>
     {
+        // A network typed but not added yet: add it first, or the probe has nothing to pair over
+        if (WifiTyped)
+        {
+            string ssid = await SaveWifi(token);
+            _message = $"Saved “{ssid}”: the probe joins it, then pairs.";
+        }
+        else if (NoNetwork)
+        {
+            throw new ProbeSetupException("The probe has no network yet: type a Wi-Fi network and its password above first.");
+        }
         string address;
         try
         {
@@ -484,12 +600,8 @@
                 StopPolling();
             return;
         }
-        await Run("", async token =>
-        {
-            var reply = await _client.CallAsync(new ProbeSetupRequest("status"), token);
-            if (reply.Ok)
-                _status = reply.Status;
-        }, quiet: true);
+        // Status and the saved networks ("connected" moves as Wi-Fi comes up or drops)
+        await Run("", Refresh, quiet: true);
 
         if (!_pairing || _status == null)
             return;
@@ -528,9 +640,18 @@
         _poll = null;
     }
 
+    /// <summary>Closes the card after changing a probe. The probe keeps its settings.</summary>
+    private async Task Done()
+    {
+        string name = _status?.Name ?? _deviceName;
+        await Disconnect();
+        _message = $"Disconnected from {name}.";
+    }
+
     private async Task Disconnect()
     {
         EndSession();
+        _error = _message = null;
         if (_module != null)
         {
             try { await _module.InvokeVoidAsync("disconnect"); } catch (JSException) { } catch (JSDisconnectedException) { }
@@ -546,6 +667,8 @@
         _status = null;
         _saved = null;
         _scan = null;
+        _ssid = _password = "";
+        HidePassword();
         _pairing = _busy = _connecting = false;
     }
 
@@ -553,6 +676,7 @@
     {
         _disposed.Cancel();
         StopPolling();
+        HidePassword();
         _client?.Dispose();
         if (_module != null)
         {

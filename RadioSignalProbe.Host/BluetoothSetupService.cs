@@ -32,7 +32,7 @@ internal sealed class BluetoothSetupService : BackgroundService
         await Task.Yield();
 
         var store = new ProbeHostStore(_options.DataDirectory);
-        var handler = new ProbeSetupHandler(_options, store, _state, new NetworkManagerWifi(Log), Log);
+        var handler = new ProbeSetupHandler(_options, store, _state, new NetworkManagerWifi(Log), new WifiCountry(store.Directory, Log), Log);
         var server = new ProbeSetupServer(handler, log: Log);
 
         string? lastError = null;

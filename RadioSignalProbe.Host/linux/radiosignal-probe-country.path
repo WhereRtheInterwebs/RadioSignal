@@ -1,0 +1,10 @@
+# Applies a Wi-Fi country as soon as the probe's Bluetooth setup saves it (the service can't: that takes root).
+[Unit]
+Description=RadioSignal probe: watch for a new Wi-Fi country
+
+[Path]
+PathChanged=/var/lib/radiosignal-probe/wifi-country
+Unit=radiosignal-probe-radios.service
+
+[Install]
+WantedBy=multi-user.target

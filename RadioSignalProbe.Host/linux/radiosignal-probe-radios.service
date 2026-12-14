@@ -1,0 +1,14 @@
+# Turns Bluetooth and Wi-Fi on and applies the Wi-Fi country the Bluetooth setup saved (see radiosignal-probe-radios.sh).
+# Installed by install-pi.sh; runs at boot, and again from radiosignal-probe-country.path.
+[Unit]
+Description=RadioSignal probe: radios on, Wi-Fi country
+After=systemd-rfkill.service bluetooth.service NetworkManager.service
+Wants=bluetooth.service
+Before=radiosignal-probe.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/radiosignal-probe/linux/radiosignal-probe-radios.sh
+
+[Install]
+WantedBy=multi-user.target

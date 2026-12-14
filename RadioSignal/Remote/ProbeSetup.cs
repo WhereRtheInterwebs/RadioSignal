@@ -170,12 +170,14 @@ namespace RadioSignal.Remote
 
     /// <summary>
     /// One request. <see cref="Op"/>: <c>status</c>, <c>scan</c> (Wi-Fi networks in range), <c>wifi-list</c> (the saved
-    /// ones), <c>wifi-add</c> (<see cref="Ssid"/>, <see cref="Password"/>, <see cref="Priority"/>, <see cref="Hidden"/>),
-    /// <c>wifi-remove</c> (<see cref="Ssid"/>), <c>pair</c> (<see cref="Invite"/>, the desktop's rsprobe link), and
-    /// <c>unpair</c> (owner mode only).
+    /// ones), <c>wifi-add</c> (<see cref="Ssid"/>, <see cref="Password"/>, <see cref="Priority"/>, <see cref="Hidden"/>,
+    /// and optionally <see cref="Country"/>), <c>wifi-remove</c> (<see cref="Ssid"/>), <c>pair</c> (<see cref="Invite"/>,
+    /// the desktop's rsprobe link), and <c>unpair</c> (owner mode only).
     /// </summary>
+    /// <param name="Country">The Wi-Fi regulatory country (ISO 3166 alpha-2, "US"), which the probe sets before it saves
+    /// the network. Older probes ignore it.</param>
     public sealed record ProbeSetupRequest(string Op, string? Ssid = null, string? Password = null, int? Priority = null,
-        bool Hidden = false, string? Invite = null);
+        bool Hidden = false, string? Invite = null, string? Country = null);
 
     public sealed record ProbeSetupReply(bool Ok, string? Error = null, ProbeSetupStatus? Status = null,
         List<ProbeWifiNetwork>? Networks = null, List<ProbeWifiSaved>? Saved = null, bool Truncated = false);
@@ -184,8 +186,10 @@ namespace RadioSignal.Remote
     /// <param name="Pairing">What pairing with the desktop is doing right now (null when nothing is going on).</param>
     /// <param name="LanAddress">Where the desktop can dial the probe's LAN listener ("ip:port"), or null without a network.</param>
     /// <param name="Networks">Each network interface that is up: "wlan0 192.168.1.40 (MyWifi)".</param>
+    /// <param name="WifiCountry">The Wi-Fi regulatory country in force ("US"), or null when none is set (the world
+    /// domain) or the probe can't tell. Older probes don't send it.</param>
     public sealed record ProbeSetupStatus(string DeviceId, string Name, string? PairedWith, string? PairedServerId,
-        string? Pairing, string? LanAddress, List<string> Networks, string? Radio);
+        string? Pairing, string? LanAddress, List<string> Networks, string? Radio, string? WifiCountry = null);
 
     /// <summary>A Wi-Fi network in range. <see cref="Signal"/> is 0-100.</summary>
     public sealed record ProbeWifiNetwork(string Ssid, int Signal, bool Secured, bool Saved);

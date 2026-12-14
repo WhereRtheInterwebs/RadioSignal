@@ -6,7 +6,9 @@
 [Unit]
 Description=RadioSignal remote probe (HackRF)
 # Not network-online.target: a board set up over Bluetooth has no network yet, and the probe waits for one by itself
-After=network.target bluetooth.target NetworkManager.service
+After=network.target bluetooth.target NetworkManager.service radiosignal-probe-radios.service
+# Bluetooth and Wi-Fi on, and the Wi-Fi country (linux/radiosignal-probe-radios.sh; absent when installed by hand)
+Wants=radiosignal-probe-radios.service
 
 [Service]
 Type=notify

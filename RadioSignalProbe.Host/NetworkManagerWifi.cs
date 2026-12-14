@@ -145,7 +145,18 @@ internal sealed class NetworkManagerWifi
         bool any = false;
         foreach (var connection in (await WifiConnectionsAsync(cancellationToken)).Where(c => c.Ssid == ssid))
         {
-            await NmcliAsync(cancellationToken, "connection", "delete", "uuid", connection.Uuid);
+            try
+            {
+                await NmcliAsync(cancellationToken, "connection", "delete", "uuid", connection.Uuid);
+            }
+            catch (ProbeSetupException ex)
+            {
+                // Deleting the active network makes NetworkManager (with netplan, on Raspberry Pi OS) reload its
+                // profiles, so the delete can report "no such connection profile" for one that is in fact gone
+                await Task.Delay(1000, cancellationToken);
+                if ((await WifiConnectionsAsync(cancellationToken)).Any(c => c.Uuid == connection.Uuid))
+                    throw new ProbeSetupException($"NetworkManager didn't forget \"{ssid}\": {ex.Message}");
+            }
             any = true;
         }
         if (any)
@@ -178,7 +189,15 @@ internal sealed class NetworkManagerWifi
             if (fields.Count < 4 || fields[1] != "802-11-wireless")
                 continue;
             int.TryParse(fields[2], out int priority);
-            string ssid = (await NmcliAsync(cancellationToken, "-g", "802-11-wireless.ssid", "connection", "show", "uuid", fields[0])).TrimEnd('\n', '\r');
+            string ssid;
+            try
+            {
+                ssid = (await NmcliAsync(cancellationToken, "-g", "802-11-wireless.ssid", "connection", "show", "uuid", fields[0])).TrimEnd('\n', '\r');
+            }
+            catch (ProbeSetupException)
+            {
+                continue; // deleted (or reloaded) between the list and this query
+            }
             result.Add(new WifiConnection(fields[0], ssid, priority, fields[3] == "yes"));
         }
         return result;

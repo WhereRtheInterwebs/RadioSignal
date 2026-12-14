@@ -116,11 +116,41 @@ low there: it streams channelized audio, not raw I/Q.
 A board with no keyboard or screen gets its Wi-Fi and its pairing over Bluetooth LE, from the desktop's Probes page
 in Chrome or Edge on any device near it (a PC with Bluetooth, or an Android phone that opens the desktop's page).
 
-### Install (once per board)
+### Flash the probe image (no SSH needed)
+
+The quickest way: build an image with the probe already installed, and flash it to every board's card.
+
+1. Build it on Windows, with Docker Desktop running:
+
+   ```powershell
+   .\RadioSignalProbe.Host\image\build-pi-image.ps1
+   ```
+
+   It publishes the probe for linux-arm64, downloads the newest official **Raspberry Pi OS Lite (64-bit)** (kept in
+   `publish\pi-image\cache`, checked against its SHA-256), installs the probe into it with `linux/install-pi.sh
+   --image`, and writes `publish\pi-image\radiosignal-probe-<date>-arm64-lite.img.xz`. It takes about 10 minutes.
+   `-Base <url of an .img.xz>` starts from a given release instead of the newest. On Linux, run
+   `image/build-pi-image.sh` as root directly (it needs arm64 binfmt, which Docker Desktop has).
+2. Flash it with Raspberry Pi Imager (**Choose OS › Use custom**, and **No** to OS customisation) or any card writer.
+3. Put the card in the board and power it on. The first boot takes a minute or two (it grows the file system to fill
+   the card). Then it advertises **RS Probe** over Bluetooth: carry on with *Set up* below.
+
+What the image does on its own, so the board needs nothing typed into it:
+
+- **Bluetooth and Wi-Fi on.** Raspberry Pi OS starts its radios soft-blocked, and keeps Wi-Fi off until a Wi-Fi
+  country is set. `radiosignal-probe-radios.service` turns both on at every boot. Until it has a country, the Wi-Fi
+  uses the world domain (2.4 GHz channels 1-11). The Probes page sends the country with the first network.
+- **Its own name.** On first boot each board renames itself `rs-probe-xxxx`, from the end of its serial number
+  (`radiosignal-probe-firstboot.service`), and that's the name desktops show. Its device id, SSH host keys and machine
+  id are all made on the board, not in the image.
+- **No login prompt and no user.** The image has no account and SSH off. To get in for debugging, set a user and SSH
+  in Imager's OS customisation when you flash (it writes cloud-init's `user-data` on the boot partition), or plug
+  in a screen and keyboard and add one. A name set in Imager replaces `rs-probe-xxxx`.
+
+### Or install over SSH (once per board)
 
 1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. For the install, turn on SSH and either plug in
-   Ethernet or give Imager a Wi-Fi network. Set the Wi-Fi country there too, or pass `--wifi-country` below: until it
-   is set, the Pi keeps its Wi-Fi off.
+   Ethernet or give Imager a Wi-Fi network.
 2. On the desktop, publish for 64-bit ARM and copy it over:
 
    ```powershell
@@ -138,7 +168,8 @@ in Chrome or Edge on any device near it (a PC with Bluetooth, or an Android phon
    ```
 
    It installs libhackrf, BlueZ and NetworkManager, creates the service's user, lets it change Wi-Fi (a polkit rule),
-   and starts the service. Running the script again updates the probe.
+   turns Bluetooth and Wi-Fi on at every boot (`radiosignal-probe-radios.service`), and starts the service. Running
+   the script again updates the probe. `--wifi-country` is optional: the Probes page sets it too.
 
    Bluetooth setup is **open** by default: while the probe is unpaired, anyone in range can set it up, with no code.
    To require one, add `--setup-code`: the script prints an 8-digit code for the board's label
@@ -150,15 +181,17 @@ in Chrome or Edge on any device near it (a PC with Bluetooth, or an Android phon
 1. On the desktop's **Probes** page, under **Set up a probe over Bluetooth**, click **Find a probe** and pick
    **RS Probe** in the browser's list. The page connects (a few seconds on a Pi 3: the key exchange is slow on its
    CPU). A probe with a setup code asks for it first.
-2. **Wi-Fi**: **Scan**, pick the network, type its password, **Add**. Add as many as you like; the one added last
-   wins when several are in range. The probe joins the network at once if it has no Wi-Fi yet.
-3. **Pair with this desktop**. The probe dials the address under **Pair a phone**. If it can't reach that (the page
-   is on `localhost`, or the address is behind Cloudflare Access), the page dials the probe on the LAN instead, as soon
-   as the probe reports its address.
+2. **Wi-Fi**: **Scan**, pick the network, type its password, check the Wi-Fi country in the small box (it starts as
+   the probe's country, or this desktop's region when the probe has none), **Add**. The eye in the password box
+   shows it for 15 seconds. Add as many as you like; the one added last wins when several are in range. The probe joins
+   the network at once if it has no Wi-Fi yet.
+3. **Pair with this desktop**. A network still typed in the form is added first (the button says so). The probe
+   dials the address under **Pair a phone**. If it can't reach that (the page is on `localhost`, or the address is
+   behind Cloudflare Access), the page dials the probe on the LAN instead, as soon as the probe reports its address.
 
 The probe then shows under **Paired devices** and streams once its HackRF is plugged in. Later, **Find a probe** on the
-same desktop opens it straight away: change its Wi-Fi, or **Unpair** it (it can then be set up again, by this or
-another desktop).
+same desktop opens it straight away: add or forget networks, click a saved one to change its password, or **Unpair**
+it (it can then be set up again, by this or another desktop).
 
 **Revoke** on the Probes page doesn't reach a probe that isn't connected, so the probe still thinks it's paired. The
 desktop keeps that probe's pairing key for this: the next **Find a probe** on that probe unpairs it, then carries on

@@ -1,0 +1,14 @@
+# Flashed image only (build-pi-image): names the board on its first boot. See radiosignal-probe-firstboot.sh.
+[Unit]
+Description=RadioSignal probe: name this board
+ConditionFirstBoot=yes
+DefaultDependencies=no
+After=local-fs.target systemd-machine-id-commit.service
+Before=sysinit.target NetworkManager.service avahi-daemon.service radiosignal-probe.service cloud-init-network.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/radiosignal-probe/linux/radiosignal-probe-firstboot.sh
+
+[Install]
+WantedBy=sysinit.target

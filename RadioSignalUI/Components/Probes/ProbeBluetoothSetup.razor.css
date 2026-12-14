@@ -98,6 +98,12 @@
     letter-spacing: 0.08em;
 }
 
+.bs-country {
+    flex: 0 0 3.2rem;
+    text-transform: uppercase;
+    text-align: center;
+}
+
 .bs-facts {
     display: grid;
     grid-template-columns: auto 1fr;
@@ -125,13 +131,52 @@
 .bs-list li {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     border-bottom: 1px solid #1f2937;
     padding: 0.15rem 0;
 }
 
 .bs-remove {
+    margin-left: auto;
     color: #94a3b8;
+}
+
+.bs-saved {
+    padding-left: 0;
+    color: #e2e8f0;
+    text-decoration: none;
+}
+
+.bs-saved:hover {
+    color: #38bdf8;
+    text-decoration: underline;
+}
+
+/* The password box with its show/hide button inside it */
+.bs-password {
+    position: relative;
+    display: flex;
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.bs-password .bs-input {
+    padding-right: 2rem;
+}
+
+.bs-eye {
+    position: absolute;
+    right: 0.25rem;
+    top: 50%;
+    transform: translateY(-50%);
+    border: none;
+    background: none;
+    color: #94a3b8;
+    padding: 0 0.3rem;
+    line-height: 1;
+}
+
+.bs-eye:hover:not(:disabled) {
+    color: #38bdf8;
 }
 
 .bs-remove:hover {
@@ -154,4 +199,13 @@
 .bs-success {
     color: #4ade80;
     margin: 0.5rem 0 0;
+}
+
+.bs-done {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.8rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid #1f2937;
 }
