@@ -77,6 +77,26 @@ namespace RadioSignal.Hardware
 
         IRadioTxStream IRadioDevice.StartTx(bool enableAmp, double sampleRateMHz) => StartTx(enableAmp, sampleRateMHz);
 
+        /// <summary>
+        /// True when libhackrf can be loaded. False means hackrf.dll (libhackrf.so.0) or a library it needs is missing.
+        /// Reads only the library's version string, so it doesn't initialize libusb.
+        /// </summary>
+        public static bool IsLibraryAvailable
+        {
+            get
+            {
+                try
+                {
+                    LibHackrf.hackrf_library_version();
+                    return true;
+                }
+                catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+                {
+                    return false;
+                }
+            }
+        }
+
         /// <summary>libhackrf release string, e.g. "2026.01.3".</summary>
         public static string LibraryRelease
         {

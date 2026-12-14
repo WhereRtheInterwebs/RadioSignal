@@ -406,6 +406,20 @@
     font-size: 0.74rem;
 }
 
+.rm-driver-missing {
+    display: flex;
+    gap: 0.5rem;
+    align-items: baseline;
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    border-radius: 6px;
+    padding: 0.45rem 0.75rem;
+    margin: 0 0 0.6rem;
+    max-width: 75ch;
+    line-height: 1.45;
+}
+
 .rm-usb-warning {
     color: #fbbf24;
     margin: 0 0 0.45rem;

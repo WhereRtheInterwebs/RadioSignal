@@ -38,6 +38,14 @@
 
     <section class="rm-card">
         <h5><i class="bi bi-hdd-rack"></i> Radios</h5>
+        @foreach (var driver in _missingDrivers)
+        {
+            <div class="rm-driver-missing" title="Without this library the app can't see any @driver.Radio, even one that Windows shows as plugged in">
+                <i class="bi bi-exclamation-triangle"></i>
+                <span><strong>@driver.Radio radios can't be found:</strong> <span class="rm-mono">@driver.File</span> is missing.
+                    @driver.Fix Then restart the app and choose <strong>Scan for radios</strong>.</span>
+            </div>
+        }
         @if (Hosts.Count == 0)
         {
             <p class="rm-help">
@@ -641,10 +649,12 @@
     private bool _scanning;
     private string? _message;
     private bool _messageIsError;
+    private IReadOnlyList<RadioPipelines.MissingDriver> _missingDrivers = [];
 
 
     protected override void OnInitialized()
     {
+        _missingDrivers = RadioPipelines.MissingDrivers();
         Registry.Changed += OnChanged;
         Scheduler.Changed += OnChanged;
         // The timeline's "now" moves on even when nothing changes
@@ -675,7 +685,10 @@
         if (!Pipelines.Primary.IsHardwareConnected)
             Pipelines.Primary.TryConnectHardware();
         _scanning = false;
-        Show(found == 0 ? "No new radio found." : $"Found {found} new radio{(found == 1 ? "" : "s")}.", error: false);
+        _missingDrivers = RadioPipelines.MissingDrivers();
+        string missing = string.Join(" or ", _missingDrivers.Select(d => d.Radio));
+        Show(found == 0 && missing.Length > 0 ? $"No new radio found (can't look for {missing}: a library is missing)."
+            : found == 0 ? "No new radio found." :$"Found {found} new radio{(found == 1 ? "" : "s")}.", error: false);
     }
 
     private void Use(RadioHost host)

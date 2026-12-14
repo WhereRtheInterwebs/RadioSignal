@@ -119,6 +119,32 @@ namespace RadioSignal.Radios
             get { lock (_gate) return _byRadio.Values.ToList(); }
         }
 
+        /// <summary>A radio library this process can't load, so radios of that kind are never found.</summary>
+        public sealed record MissingDriver(RadioKind Kind, string Radio, string File, string Fix);
+
+        /// <summary>
+        /// The radio libraries that can't be loaded here (none when every kind can be opened). A missing library makes
+        /// <see cref="OpenLocalRadios"/> find no radios of that kind without saying why, so the UI shows these.
+        /// </summary>
+        public static IReadOnlyList<MissingDriver> MissingDrivers()
+        {
+            bool windows = OperatingSystem.IsWindows();
+            var missing = new List<MissingDriver>();
+            if (!HackRfDevice.IsLibraryAvailable)
+                missing.Add(new MissingDriver(RadioKind.HackRf, "HackRF",
+                    windows ? "hackrf.dll" : "libhackrf.so.0",
+                    windows
+                        ? "Put hackrf.dll (with libusb-1.0.dll and pthreadVC3.dll) next to the app."
+                        : "Install the hackrf package (libhackrf0)."));
+            if (!RtlSdrDevice.IsLibraryAvailable)
+                missing.Add(new MissingDriver(RadioKind.RtlSdr, "RTL-SDR",
+                    windows ? "rtlsdr.dll" : "librtlsdr.so",
+                    windows
+                        ? "Put an x64 rtlsdr.dll (from the rtl-sdr-blog Windows release) next to the app."
+                        : "Install the rtl-sdr package (librtlsdr)."));
+            return missing;
+        }
+
         /// <summary>
         /// Opens every local radio this process doesn't hold yet (each HackRF and RTL-SDR on USB) and adds it to the registry,
         /// where the scheduler can hand it out. Returns how many it added. Never throws: a missing driver just means

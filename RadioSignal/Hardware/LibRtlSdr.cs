@@ -9,10 +9,10 @@ namespace RadioSignal.Hardware
     /// All entry points are __cdecl. The async callback is an unmanaged function pointer to a static
     /// [UnmanagedCallersOnly] method, so there is no delegate the GC could collect while librtlsdr holds the pointer.
     /// <para>
-    /// The DLL is not bundled. To use an RTL-SDR, put <c>rtlsdr.dll</c> (and the <c>libusb-1.0.dll</c> it needs; the
-    /// HackRF one already here works) from an x64 rtl-sdr build, e.g. the osmocom or rtl-sdr-blog Windows release, into
-    /// <c>RadioSignal/</c> next to <c>hackrf.dll</c>: the project copies it to the output when present. The device also
-    /// needs the WinUSB driver (Zadig) on Windows. Without the DLL, <see cref="RtlSdrDevice.OpenFirst"/> returns null.
+    /// On Windows the x64 <c>rtlsdr.dll</c> from the rtl-sdr-blog release (libusb linked in) sits in <c>RadioSignal/</c>
+    /// next to <c>hackrf.dll</c> (see <c>rtlsdr.dll.txt</c>); elsewhere install the rtl-sdr package. The device also
+    /// needs the WinUSB driver (Zadig) on Windows. Without the library, <see cref="RtlSdrDevice.OpenFirst"/> returns
+    /// null and Radio Manager says which library is missing (<see cref="Radios.RadioPipelines.MissingDrivers"/>).
     /// </para>
     /// <para>
     /// <c>rtlsdr_set_tuner_bandwidth</c> and <c>rtlsdr_set_bias_tee</c> exist only in newer builds; callers catch
