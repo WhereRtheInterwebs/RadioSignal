@@ -4,8 +4,8 @@
 # /var/lib/radiosignal-probe/update/request. The probe service itself runs unprivileged and can only stage the bundle.
 #
 #  1. The installed (old) probe binary checks the staged bundle: size, SHA-256, runtime, and the desktop's signature
-#     against the pinned key in /etc/radiosignal-probe/update-signer.pem (the first update pins its signer when the
-#     image didn't come with one).
+#     against the update key the paired desktop handed over when it paired (kept with the pairing), or the image's
+#     fixed key in /etc/radiosignal-probe/update-signer.pem when it was built with one).
 #  2. The bundle is unpacked next to the install, then swapped in: /opt/radiosignal-probe.previous keeps the old one.
 #  3. The units are refreshed from the new install, and the probe restarted. It must write its version to
 #     update/running within 2 minutes and still be running 10 s later; otherwise the old install goes back.
@@ -20,7 +20,7 @@ STAGE=$DATA/update
 DEST=/opt/radiosignal-probe
 NEW=/opt/radiosignal-probe.new
 OLD=/opt/radiosignal-probe.previous
-PIN=/etc/radiosignal-probe/update-signer.pem
+IMAGE_KEY=/etc/radiosignal-probe/update-signer.pem
 USER_NAME=radiosignal-probe
 SERVICE=radiosignal-probe.service
 
@@ -80,7 +80,7 @@ if [ ! -x "$DEST/radiosignal-probe" ]; then
     finish failed "$REQUESTED" "No probe installed in $DEST to check the update with."
     exit 1
 fi
-CHECK="$("$DEST/radiosignal-probe" verify-update "$STAGE" "$PIN" 2>&1)"
+CHECK="$("$DEST/radiosignal-probe" verify-update "$STAGE" "$IMAGE_KEY" 2>&1)"
 if [ $? -ne 0 ]; then
     finish failed "$REQUESTED" "Not installed: $(echo "$CHECK" | tail -n 1)"
     exit 1

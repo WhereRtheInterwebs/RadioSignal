@@ -241,15 +241,16 @@ How updates are secured:
 
 - **Only the paired desktop gets in.** The update link uses the same LAN handshake as the probe link, keyed by the
   pairing's LAN key, and is encrypted. Anyone else on the LAN is turned away before anything is sent.
-- **Only this desktop's builds are installed.** The desktop signs each bundle with its own update key (ECDSA P-256,
-  `%LOCALAPPDATA%\RadioSignal\probe-update-key.pem`, made the first time it updates a probe). The root helper checks
-  that signature against the key it pinned in `/etc/radiosignal-probe/update-signer.pem`, so even code running as
-  the probe's own account (which can write the staging folder) can't get root by staging its own "update".
-- **Which key is pinned:** an image built on this desktop's machine pins its key from the start
-  (`build-pi-image.ps1` picks up `%LOCALAPPDATA%\RadioSignal\probe-update-signer.pem`, or `-UpdateSigner <pem>`;
-  `install-pi.sh --update-signer <pem>` does the same). Otherwise the first update the board installs pins its
-  signer (trust on first use). A probe paired with another desktop later still takes updates only from the pinned
-  key: flash it again, or replace that file, to move it.
+- **Only the paired desktop's builds are installed.** The desktop signs each bundle with its own update key (ECDSA
+  P-256, `%LOCALAPPDATA%\RadioSignal\probe-update-key.pem`, made the first time it pairs a probe), and hands the
+  public half to the probe when it pairs, over the pairing's authenticated link. The probe keeps it with the pairing;
+  the root helper installs only bundles signed by that key. Pairing with another desktop moves updates to it, and an
+  unpaired probe takes none. A probe paired by a desktop older than LAN updates has no key: pair it again.
+- **The trade-off:** the pairing file belongs to the probe's own account, so code that had already taken over the
+  probe service could put its own key there and get root through an "update". That account already owns the radio
+  and the network; for a board that must hold the line, fix the key in the image instead
+  (`build-pi-image.ps1 -UpdateSigner <pem>`, or `install-pi.sh --update-signer <pem>`, with the desktop's
+  `probe-update-signer.pem`). It then takes updates from that key only, whatever it is paired with.
 
 ### How it's secured
 

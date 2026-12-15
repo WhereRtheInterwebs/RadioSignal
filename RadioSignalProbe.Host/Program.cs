@@ -323,7 +323,7 @@ static int Usage(int code)
           radiosignal-probe setup-code [new|off]   The Bluetooth setup code (Linux), off by default: with one, the
                                                    desktop needs it to set up this probe over Bluetooth
           radiosignal-probe version                This build's version and runtime
-          radiosignal-probe verify-update <dir> <pin>
+          radiosignal-probe verify-update <dir> <image key>
                                                    (Used by the root update helper) check a staged update's signature
 
         Options:

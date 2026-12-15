@@ -335,6 +335,20 @@ namespace RadioSignal.Remote
         public static string FingerprintOf(string publicKeyBase64) =>
             Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(publicKeyBase64)), 0, 8).ToLowerInvariant();
 
+        /// <summary>Whether two public keys (SPKI, base64) are the same key; false when either isn't base64.</summary>
+        public static bool SameKey(string? a, string? b)
+        {
+            try
+            {
+                return !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) &&
+                    Convert.FromBase64String(a).AsSpan().SequenceEqual(Convert.FromBase64String(b));
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
+
         /// <summary>Signs an offer for a bundle of <paramref name="size"/> bytes with SHA-256 <paramref name="sha256"/> (hex).</summary>
         public ProbeUpdateOffer Sign(string version, string runtime, long size, string sha256)
         {

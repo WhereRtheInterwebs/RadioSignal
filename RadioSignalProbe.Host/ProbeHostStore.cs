@@ -14,7 +14,7 @@ namespace RadioSignalProbe.Host;
 /// </summary>
 internal sealed class ProbeHostStore
 {
-    private const string PairingFile = "pairing.dat";
+    public const string PairingFile = "pairing.dat";
     private const string DeviceIdFile = "device-id";
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("RadioSignalProbe.Host pairing v1");
 

@@ -10,7 +10,7 @@
 #   2. grow its root file system so the probe and its packages fit;
 #   3. chroot into it and run linux/install-pi.sh --image: libhackrf, BlueZ, NetworkManager, the service and its
 #      helpers (radios on at boot, Wi-Fi country from the Bluetooth setup, the board's own name on first boot, LAN
-#      updates from the paired desktop, which take only updates signed by --update-signer's key when it's given);
+#      updates from the paired desktop, signed with its key, or --update-signer's key when it's given);
 #   4. check that nothing board-specific is baked in (machine id, SSH host keys, the probe's device id, pairing);
 #   5. compress it to radiosignal-probe-<date>-arm64-lite.img.xz, with a .sha256 beside it.
 set -euo pipefail

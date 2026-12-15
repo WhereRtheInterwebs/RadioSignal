@@ -43,7 +43,7 @@ internal sealed class ProbeHostService : BackgroundService
         _state = state;
         _logger = logger;
         _store = new ProbeHostStore(options.DataDirectory);
-        _updater = new ProbeUpdater(_store.Directory, Log);
+        _updater = new ProbeUpdater(_store.Directory, () => _store.Load(), Log);
         _state.Poke += () =>
         {
             _nextInviteDial = DateTime.MinValue;

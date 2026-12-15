@@ -75,6 +75,9 @@ public class ProbeUplinkTests
             var registry = new ProbeDeviceRegistry(registryPath);
             builder.Services.AddSingleton(registry);
             builder.Services.AddSingleton<ProbeLinks>();
+            // This desktop's update key, handed to probes as they pair: a throwaway one beside the registry
+            builder.Configuration["Probe:UpdateKeyFile"] = registryPath + ".update-key.pem";
+            builder.Services.AddSingleton<ProbeUpdateKey>();
             string captures = Path.Combine(Path.GetTempPath(), $"probe-captures-{Guid.NewGuid():N}");
             builder.Services.AddSingleton(new ProbeOutboxReceiver(captures));
             var app = builder.Build();
@@ -102,6 +105,9 @@ public class ProbeUplinkTests
             return uplink;
         }
 
+        /// <summary>This desktop's probe update key.</summary>
+        public ProbeUpdateKey UpdateKey => _app.Services.GetRequiredService<ProbeUpdateKey>();
+
         /// <summary>What the phone stored from the last <see cref="StartPairedUplinkAsync"/>.</summary>
         public PairedDesktop? LastPairing { get; private set; }
 
@@ -111,6 +117,7 @@ public class ProbeUplinkTests
             await _app.DisposeAsync();
             Pipeline.Dispose();
             try { File.Delete(_registryPath); } catch { }
+            try { File.Delete(_registryPath + ".update-key.pem"); File.Delete(ProbeUpdateSigner.PublicPathFor(_registryPath + ".update-key.pem")); } catch { }
             try { Directory.Delete(CapturesDirectory, recursive: true); } catch { }
         }
     }
@@ -153,6 +160,20 @@ public class ProbeUplinkTests
     public void EndpointFromAddress_RejectsWhatIsNotAnAddress(string typed)
     {
         Assert.Throws<FormatException>(() => ProbeUplink.EndpointFromAddress(typed));
+    }
+
+    [Fact]
+    public async Task Pairing_HandsTheProbeTheDesktopsUpdateKey()
+    {
+        await using var desktop = await Desktop.StartAsync();
+
+        var paired = await desktop.PairAsync();
+
+        Assert.NotNull(paired.UpdateSigner);
+        Assert.True(ProbeUpdateSigner.SameKey(desktop.UpdateKey.Signer.PublicKey, paired.UpdateSigner));
+        // An update this desktop signs checks out against what the probe kept
+        var offer = desktop.UpdateKey.Signer.Sign("2026.1214.1530", "linux-arm64", 1234, new string('a', 64));
+        Assert.Null(ProbeUpdateSigner.Verify(offer, paired.UpdateSigner!));
     }
 
     [Fact]

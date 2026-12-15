@@ -38,6 +38,7 @@ builder.Services.AddSingleton(_ => new RadioSignalUI.Services.MapTiles.MapTileCa
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
     builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
 builder.Services.AddSingleton<ProbeLinks>();
+builder.Services.AddSingleton<ProbeUpdateKey>();
 builder.Services.AddSingleton<ProbeLanDialer>();
 // Software updates for paired Linux probes, sent over the LAN (Probes page > Update)
 builder.Services.AddSingleton<ProbeUpdateService>();

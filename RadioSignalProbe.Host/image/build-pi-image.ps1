@@ -7,10 +7,9 @@ Publishes the probe for linux-arm64, then runs build-pi-image.sh in a privileged
 runs arm64 binaries through its qemu binfmt handler). The result is publish\pi-image\radiosignal-probe-<date>-arm64-lite.img.xz.
 The base image is cached in publish\pi-image\cache.
 
-The image takes software updates over the LAN from its paired desktop (Probes page > Update). When this machine's
-desktop already has an update key (%LOCALAPPDATA%\RadioSignal\probe-update-signer.pem, made the first time the Probes
-page offers an update), the image takes only updates signed with it. Otherwise each board pins the key of the first
-desktop that updates it.
+The image takes software updates over the LAN from its paired desktop (Probes page > Update), signed with the update
+key that desktop handed over when it paired. -UpdateSigner <pem> instead fixes one desktop's key in the image for every
+board (pairing with another desktop then doesn't move updates to it).
 
 .EXAMPLE
 .\RadioSignalProbe.Host\image\build-pi-image.ps1
@@ -23,8 +22,9 @@ param(
     [string]$Base = "https://downloads.raspberrypi.com/raspios_lite_arm64_latest",
     # Skip dotnet publish and use what is already in publish\probe-linux-arm64
     [switch]$NoPublish,
-    # The desktop's public update key to pin in the image (default: this machine's desktop's, if it has one). "none": don't pin.
-    [string]$UpdateSigner = (Join-Path $env:LOCALAPPDATA "RadioSignal\probe-update-signer.pem")
+    # A desktop's public update key (its probe-update-signer.pem) to fix in the image. Default "none": each board takes
+    # updates from the desktop it is paired with.
+    [string]$UpdateSigner = "none"
 )
 $ErrorActionPreference = "Stop"
 
@@ -47,14 +47,15 @@ docker version --format "{{.Server.Version}}" *> $null
 if ($LASTEXITCODE -ne 0) { throw "Docker isn't running: start Docker Desktop." }
 
 $signerArgs = @()
-if ($UpdateSigner -ne "none" -and (Test-Path $UpdateSigner)) {
+if ($UpdateSigner -ne "none") {
+    if (-not (Test-Path $UpdateSigner)) { throw "No update key at $UpdateSigner." }
     # Into the mounted repo, where the container reads it (a public key)
     New-Item -ItemType Directory -Force (Join-Path $repo "publish\pi-image") | Out-Null
     Copy-Item $UpdateSigner (Join-Path $repo "publish\pi-image\update-signer.pem") -Force
     $signerArgs = @("--update-signer", "publish/pi-image/update-signer.pem")
     Write-Host "== Updates: the image takes only those signed with the key in $UpdateSigner"
 } else {
-    Write-Host "== Updates: no desktop key to pin (each board pins the first desktop that updates it)"
+    Write-Host "== Updates: from whichever desktop each board is paired with"
 }
 
 Write-Host "== Building the image in Docker"

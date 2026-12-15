@@ -16,8 +16,8 @@
 # Bluetooth setup is open by default: while unpaired, anyone in range can set the probe up from a Probes page.
 # --setup-code makes an 8-digit code the desktop must enter (printed at the end); --no-setup-code drops it again.
 # Without either, an update keeps whatever the probe had. The Wi-Fi country can also be set later, over Bluetooth.
-# --update-signer pins the desktop's update key (its probe-update-signer.pem): only updates it signed are installed.
-# Without it, the first update the probe installs pins its signer.
+# Updates are installed only when signed by the update key the paired desktop handed over when it paired.
+# --update-signer fixes one desktop's key instead (its probe-update-signer.pem), whatever the probe is paired with.
 set -eu
 
 NAME=""

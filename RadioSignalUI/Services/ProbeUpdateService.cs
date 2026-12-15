@@ -32,20 +32,18 @@ public sealed class ProbeUpdateService
     private readonly ProbeDeviceRegistry _registry;
     private readonly ProbeLanDialer _dialer;
     private readonly ILogger<ProbeUpdateService> _logger;
-    private readonly string _keyPath;
-    private readonly Lazy<ProbeUpdateSigner> _signer;
+    private readonly ProbeUpdateKey _key;
     private readonly ConcurrentDictionary<string, ProbeUpdateStatus> _status = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _running = new();
 
-    public ProbeUpdateService(ProbeDeviceRegistry registry, ProbeLanDialer dialer, IConfiguration configuration, IWebHostEnvironment environment,
+    public ProbeUpdateService(ProbeDeviceRegistry registry, ProbeLanDialer dialer, ProbeUpdateKey key, IConfiguration configuration, IWebHostEnvironment environment,
         ILogger<ProbeUpdateService> logger)
     {
         _registry = registry;
         _dialer = dialer;
         _logger = logger;
         Folder = configuration["Probe:UpdateFolder"] is { Length: > 0 } folder ? folder : DefaultFolder(environment.ContentRootPath);
-        _keyPath = configuration["Probe:UpdateKeyFile"] is { Length: > 0 } key ? key : ProbeUpdateSigner.DefaultPath;
-        _signer = new Lazy<ProbeUpdateSigner>(() => ProbeUpdateSigner.LoadOrCreate(_keyPath));
+        _key = key;
         registry.DeviceRemoved += id => _status.TryRemove(id, out _);
     }
 
@@ -53,10 +51,10 @@ public sealed class ProbeUpdateService
     public string Folder { get; }
 
     /// <summary>The public half of this desktop's update key, which probes pin (made on first use).</summary>
-    public string SignerPublicPath => ProbeUpdateSigner.PublicPathFor(_keyPath);
+    public string SignerPublicPath => _key.PublicPath;
 
     /// <summary>A short fingerprint of this desktop's update key, as probes report a pin mismatch.</summary>
-    public string SignerFingerprint => _signer.Value.Fingerprint;
+    public string SignerFingerprint => _key.Signer.Fingerprint;
 
     /// <summary>Raised (on any thread) when an update's state changes.</summary>
     public event Action? Changed;
@@ -146,7 +144,7 @@ public sealed class ProbeUpdateService
                 string sha;
                 using (var file = File.OpenRead(bundle.Path))
                     sha = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
-                var offer = _signer.Value.Sign(bundle.Version, bundle.Runtime, bundle.Size, sha);
+                var offer = _key.Signer.Sign(bundle.Version, bundle.Runtime, bundle.Size, sha);
                 using var stream = File.OpenRead(bundle.Path);
                 var lastShown = DateTime.MinValue;
                 return ProbeUpdateClient.Push(host, port, serverId, lanKeyFor, deviceId, offer, stream, sent =>

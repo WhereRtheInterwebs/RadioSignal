@@ -11,7 +11,7 @@ namespace RadioSignalProbe.Host;
 /// sends in <c>{data}/update</c>, then asks the root helper to install it. The service runs unprivileged with
 /// ProtectSystem=strict, so it can't replace <c>/opt/radiosignal-probe</c> itself: <c>radiosignal-probe-update.path</c>
 /// sees the <c>request</c> file and starts <c>radiosignal-probe-update.service</c> (linux/radiosignal-probe-update.sh,
-/// as root), which checks the signature against its pinned key, swaps the install, restarts this service, waits for
+/// as root), which checks the signature against the paired desktop's update key (<see cref="TrustedSigner"/>), swaps the install, restarts this service, waits for
 /// <see cref="MarkRunning"/>, and rolls back if it doesn't come. Its report is <c>result.json</c>.
 /// </summary>
 internal sealed class ProbeUpdater : IProbeUpdateTarget
@@ -22,13 +22,18 @@ internal sealed class ProbeUpdater : IProbeUpdateTarget
     /// <summary>The biggest bundle taken (a linux-arm64 probe is ~35 MB compressed).</summary>
     private const long MaxBundleBytes = 400L * 1024 * 1024;
 
+    /// <summary>A key the image fixes for every board (build-pi-image --update-signer): it wins over the pairing's.</summary>
+    public const string ImageSignerPath = "/etc/radiosignal-probe/update-signer.pem";
+
     private readonly string _directory;
+    private readonly Func<PairedDesktop?> _pairing;
     private readonly Action<string> _log;
     private int _staging;
 
-    public ProbeUpdater(string dataDirectory, Action<string> log)
+    public ProbeUpdater(string dataDirectory, Func<PairedDesktop?> pairing, Action<string> log)
     {
         _directory = Path.Combine(dataDirectory, "update");
+        _pairing = pairing;
         _log = log;
     }
 
@@ -55,7 +60,7 @@ internal sealed class ProbeUpdater : IProbeUpdateTarget
             ? "Only Linux probes update over the LAN (Windows: copy the new build over the old one)."
             : !File.Exists(HelperUnit)
                 ? "This probe has no update helper: install it once with linux/install-pi.sh, or flash the current probe image."
-                : null;
+                : TrustedSigner(_pairing(), ImageSignerPath, out string? why) == null ? why : null;
         bool busy = Volatile.Read(ref _staging) != 0 || File.Exists(RequestPath) || File.Exists(TakenPath);
         return new ProbeUpdateInfo(Version, Runtime, reason == null, reason, busy, LastResult());
     }
@@ -108,6 +113,9 @@ internal sealed class ProbeUpdater : IProbeUpdateTarget
             throw new InvalidOperationException($"A {offer.Size / 1e6:0} MB bundle is out of range.");
         if (ProbeUpdateSigner.Verify(offer, offer.SignerKey) is { } bad)
             throw new InvalidOperationException(bad);
+        string trusted = TrustedSigner(_pairing(), ImageSignerPath, out string? noKey) ?? throw new InvalidOperationException(noKey);
+        if (!ProbeUpdateSigner.SameKey(offer.SignerKey, trusted))
+            throw new InvalidOperationException(OtherSigner(offer.SignerKey, trusted));
         if (Interlocked.CompareExchange(ref _staging, 1, 0) != 0)
             throw new InvalidOperationException("Another update is arriving now.");
         try
@@ -184,14 +192,45 @@ internal sealed class ProbeUpdater : IProbeUpdateTarget
         }
     }
 
-    // ---- The root helper's check: radiosignal-probe verify-update <stage dir> <pin file> -----------------------------
+    /// <summary>
+    /// The key updates must be signed with: the image's fixed key at <paramref name="imagePin"/> when it has one, else the
+    /// one the paired desktop handed over when it paired (so pairing with another desktop moves updates to it, and
+    /// unpairing stops them). Null, with <paramref name="why"/>, when there is none.
+    /// </summary>
+    public static string? TrustedSigner(PairedDesktop? pairing, string imagePin, out string? why)
+    {
+        why = null;
+        try
+        {
+            if (File.Exists(imagePin))
+                return ProbeUpdateSigner.PublicKeyFromPem(File.ReadAllText(imagePin));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or CryptographicException)
+        {
+            why = $"The image's update key ({imagePin}) can't be read: {ex.Message}";
+            return null;
+        }
+        if (pairing == null)
+            why = "This probe isn't paired, so it takes updates from no desktop.";
+        else if (string.IsNullOrEmpty(pairing.UpdateSigner))
+            why = $"{pairing.ServerName} paired this probe without an update key (a desktop older than LAN updates): pair it again, then update.";
+        else
+            return pairing.UpdateSigner;
+        return null;
+    }
+
+    private static string OtherSigner(string signer, string trusted) =>
+        $"Signed by another desktop's key ({ProbeUpdateSigner.FingerprintOf(signer)}) than the one this probe takes updates from ({ProbeUpdateSigner.FingerprintOf(trusted)}).";
+
+    // ---- The root helper's check: radiosignal-probe verify-update <stage dir> <image key file> ------------------------
 
     /// <summary>
     /// Run by the root helper with the installed (old) binary, before it installs anything: checks the staged bundle's
-    /// size, SHA-256, runtime and signature against the pinned key. With no pin yet, pins the bundle's signer (trust on
-    /// first use). Prints the version on success.
+    /// size, SHA-256, runtime and signature against <see cref="TrustedSigner"/> (the image's key at
+    /// <paramref name="imagePin"/>, else the one in the pairing beside <paramref name="stageDirectory"/>). Prints the
+    /// version on success.
     /// </summary>
-    public static int VerifyStaged(string stageDirectory, string pinPath)
+    public static int VerifyStaged(string stageDirectory, string imagePin)
     {
         try
         {
@@ -212,26 +251,18 @@ internal sealed class ProbeUpdater : IProbeUpdateTarget
                     throw new InvalidOperationException("The bundle's SHA-256 differs from its offer.");
             }
 
-            string pinned;
-            if (File.Exists(pinPath))
-            {
-                pinned = ProbeUpdateSigner.PublicKeyFromPem(File.ReadAllText(pinPath));
-            }
-            else
-            {
-                pinned = offer.SignerKey;
-                System.IO.Directory.CreateDirectory(Path.GetDirectoryName(pinPath)!);
-                File.WriteAllText(pinPath, ProbeUpdateSigner.PemFromPublicKey(pinned) + "\n");
-                Console.Error.WriteLine($"No update key pinned yet: pinned this desktop's ({ProbeUpdateSigner.FingerprintOf(pinned)}) in {pinPath}");
-            }
-            if (ProbeUpdateSigner.Verify(offer, pinned) is { } bad)
-                throw new InvalidOperationException(offer.SignerKey != pinned
-                    ? $"Signed by another desktop's key ({ProbeUpdateSigner.FingerprintOf(offer.SignerKey)}) than the one this probe takes updates from ({ProbeUpdateSigner.FingerprintOf(pinned)})."
-                    : bad);
+            string dataDirectory = Path.GetDirectoryName(Path.GetFullPath(stageDirectory).TrimEnd('/', '\\'))
+                ?? throw new InvalidOperationException("The stage folder has no parent.");
+            var pairing = File.Exists(Path.Combine(dataDirectory, ProbeHostStore.PairingFile)) ? new ProbeHostStore(dataDirectory).Load(out _) : null;
+            string trusted = TrustedSigner(pairing, imagePin, out string? why) ?? throw new InvalidOperationException(why);
+            if (!ProbeUpdateSigner.SameKey(offer.SignerKey, trusted))
+                throw new InvalidOperationException(OtherSigner(offer.SignerKey, trusted));
+            if (ProbeUpdateSigner.Verify(offer, trusted) is { } bad)
+                throw new InvalidOperationException(bad);
             Console.WriteLine(offer.Version);
             return 0;
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or JsonException or UnauthorizedAccessException or CryptographicException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or JsonException or UnauthorizedAccessException or CryptographicException or ArgumentException or FormatException)
         {
             Console.Error.WriteLine(ex.Message);
             return 1;
