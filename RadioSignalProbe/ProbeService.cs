@@ -11,7 +11,8 @@ namespace RadioSignalProbe;
 /// the HackRF on USB) with an ongoing notification that shows the link and has a Stop button. While it runs it
 /// holds a partial wake lock (the CPU keeps channelizing with the screen off) and a low-latency Wi-Fi lock (the
 /// radio stays out of power save, which would otherwise add tens of ms of latency and drop throughput). It
-/// stops itself when the probe stops (<see cref="ProbeRuntime.IsRunning"/>).
+/// stops itself when the probe stops (<see cref="ProbeRuntime.IsRunning"/>), and stops the probe once it has gone
+/// <see cref="NoRadioTimeout"/> with no radio plugged in, so a forgotten probe doesn't run on in the background.
 /// </summary>
 [Service(Exported = false, ForegroundServiceType = ForegroundService.TypeConnectedDevice)]
 public sealed class ProbeService : Service
@@ -20,11 +21,17 @@ public sealed class ProbeService : Service
     private const string ChannelId = "probe";
     private const string ActionStop = "com.radiosignal.probe.STOP_PROBE";
 
+    /// <summary>How long the probe runs with no radio plugged in before it stops itself.</summary>
+    private static readonly TimeSpan NoRadioTimeout = TimeSpan.FromMinutes(5);
+
     private PowerManager.WakeLock? _wakeLock;
     private WifiManager.WifiLock? _wifiLock, _lowLatencyLock;
     private DetachReceiver? _detach;
     private string? _shownText;
     private bool _started;
+    private readonly object _noRadioGate = new();
+    private Timer? _noRadioTimer;
+    private DateTime? _noRadioDeadline;
 
     /// <summary>Starts (or refreshes) the service. Call from the foreground: Android 12+ refuses it from the background.</summary>
     public static void Start(Context context) =>
@@ -62,6 +69,7 @@ public sealed class ProbeService : Service
                 RegisterReceiver(_detach, filter);
             ProbeRuntime.Changed += OnRuntimeChanged;
             ProbeRuntime.Log("Running in the background: the probe keeps going with the screen off or the app closed.");
+            OnRuntimeChanged(); // a probe started with no radio starts its countdown now
         }
         // Not restarted by the system after being killed: the radio's USB connection died with the process
         return StartCommandResult.NotSticky;
@@ -72,17 +80,69 @@ public sealed class ProbeService : Service
         // An outbox upload keeps the service (and the process) up after the link stops
         if (!ProbeRuntime.IsRunning && !ProbeRuntime.IsUploading)
         {
+            CancelNoRadioCountdown();
             StopForeground(StopForegroundFlags.Remove);
             StopSelf();
             return;
         }
+        DateTime? deadline = UpdateNoRadioCountdown();
         string text = ProbeRuntime.IsRunning ? ProbeRuntime.StatusLine : "Uploading the outbox";
+        if (deadline is { } stopsAt)
+            text += $"\nStops at {stopsAt:t} unless a radio is plugged in";
         if (ProbeRuntime.OutboxLine is { } outbox)
             text += "\n" + outbox;
         if (text == _shownText)
             return;
         var manager = (NotificationManager?)GetSystemService(NotificationService);
         manager?.Notify(NotificationId, BuildNotification(text));
+    }
+
+    /// <summary>
+    /// Starts the countdown when the running probe has no radio and cancels it when one is plugged in (or the probe
+    /// stops). Returns when the probe will stop, while counting down.
+    /// </summary>
+    private DateTime? UpdateNoRadioCountdown()
+    {
+        lock (_noRadioGate)
+        {
+            if (!ProbeRuntime.IsRunning || ProbeRuntime.Radio != null)
+            {
+                CancelNoRadioCountdown();
+                return null;
+            }
+            if (_noRadioDeadline == null)
+            {
+                _noRadioDeadline = DateTime.Now + NoRadioTimeout;
+                _noRadioTimer = new Timer(_ => OnNoRadioTimeout(), null, NoRadioTimeout, Timeout.InfiniteTimeSpan);
+                ProbeRuntime.Log($"No radio plugged in: the probe stops in {NoRadioTimeout.TotalMinutes:0} minutes unless one is.");
+            }
+            return _noRadioDeadline;
+        }
+    }
+
+    private void CancelNoRadioCountdown()
+    {
+        lock (_noRadioGate)
+        {
+            _noRadioTimer?.Dispose();
+            _noRadioTimer = null;
+            _noRadioDeadline = null;
+        }
+    }
+
+    private void OnNoRadioTimeout()
+    {
+        lock (_noRadioGate)
+        {
+            // A radio was plugged in (or the probe stopped) just as the timer fired
+            if (_noRadioDeadline == null || !ProbeRuntime.IsRunning || ProbeRuntime.Radio != null)
+                return;
+            _noRadioTimer?.Dispose();
+            _noRadioTimer = null;
+            _noRadioDeadline = null;
+        }
+        ProbeRuntime.Log($"No radio plugged in for {NoRadioTimeout.TotalMinutes:0} minutes: stopping the probe.");
+        ProbeRuntime.StopProbe(); // Changed then stops this service
     }
 
     private void CreateChannel()
@@ -148,6 +208,7 @@ public sealed class ProbeService : Service
     public override void OnDestroy()
     {
         ProbeRuntime.Changed -= OnRuntimeChanged;
+        CancelNoRadioCountdown();
         if (_detach != null)
             UnregisterReceiver(_detach);
         try { if (_wakeLock?.IsHeld == true) _wakeLock.Release(); } catch { }
