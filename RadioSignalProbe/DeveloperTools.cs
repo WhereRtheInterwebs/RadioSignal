@@ -20,16 +20,18 @@ public partial class MainActivity
     /// </summary>
     private void RxTest(double rateMHz, bool channelize)
     {
-        var device = _hackrf ?? throw new InvalidOperationException("Connect the HackRF first.");
+        var device = _radio ?? throw new InvalidOperationException("Connect the radio first.");
+        var hackrf = device as HackRfDevice;
         const double seconds = 10.0;
-        const int decimation = 16;
-        // Channelizing reads ~50 ms at a time (whole 256 KB transfers): each StreamingChannelizer call is a
+        // An RTL-SDR's few MSPS decimate by 8, so the 200 kHz channel still fits the output rate
+        int decimation = rateMHz < 5 ? 8 : 16;
+        // Channelizing reads ~50 ms at a time (whole USB transfers): each StreamingChannelizer call is a
         // fork/join, and per-transfer calls spend more time waking threads than filtering
-        const int transferBytes = 256 * 1024;
+        int transferBytes = TransferBytes(device);
         int readBytes = channelize
             ? Math.Max(1, (int)Math.Round(rateMHz * 1e6 * 2 * 0.05 / transferBytes)) * transferBytes
             : transferBytes;
-        Log($"RX {rateMHz} MSPS at 915 MHz for {seconds:0} s{(channelize ? $", streaming channelizer (M={decimation}, {readBytes / 1024} KB reads)" : "")}...");
+        Log($"{device.Name}: RX {rateMHz} MSPS at 915 MHz for {seconds:0} s{(channelize ? $", streaming channelizer (M={decimation}, {readBytes / 1024} KB reads)" : "")}...");
 
         device.SampleFrequencyMHz = rateMHz;
         device.FilterBandwidthMHz = rateMHz * 0.75;
@@ -49,7 +51,7 @@ public partial class MainActivity
         using (var rx = device.StartRx(enableAmp: false))
         {
             // The firmware resets its shortfall counter when streaming starts, so take the baseline after that
-            uint? shortfallsBefore = device.TryGetM0State()?.NumShortfalls;
+            uint? shortfallsBefore = hackrf?.TryGetM0State()?.NumShortfalls;
             while (sw.Elapsed.TotalSeconds < seconds)
             {
                 rx.Read(buffer);
@@ -69,12 +71,14 @@ public partial class MainActivity
                 }
             }
             double elapsed = sw.Elapsed.TotalSeconds;
-            uint? shortfallsAfter = device.TryGetM0State()?.NumShortfalls;
+            uint? shortfallsAfter = hackrf?.TryGetM0State()?.NumShortfalls;
             double expectedMBps = rateMHz * 2.0;
             double mbps = bytes / elapsed / 1e6;
             Log($"Result: {mbps:0.00} MB/s of {expectedMBps:0.00} expected ({mbps / expectedMBps * 100:0.0}%)");
-            Log($"  host drops: {rx.DroppedTransfers} transfers ({rx.DroppedBytes / 1e6:0.0} MB)");
-            Log(shortfallsBefore.HasValue && shortfallsAfter.HasValue
+            long droppedBytes = rx switch { HackRfRxStream h => h.DroppedBytes, RtlSdrRxStream r => r.DroppedBytes, _ => 0 };
+            Log($"  host drops: {rx.DroppedTransfers} transfers ({droppedBytes / 1e6:0.0} MB)");
+            Log(hackrf == null ? "  firmware shortfalls: n/a (not a HackRF)"
+                : shortfallsBefore.HasValue && shortfallsAfter.HasValue
                 ? $"  firmware shortfalls: {(shortfallsAfter.Value >= shortfallsBefore.Value ? shortfallsAfter.Value - shortfallsBefore.Value : shortfallsAfter.Value)}"
                 : "  firmware shortfalls: n/a (firmware too old for M0 state)");
             if (channelize)
@@ -86,21 +90,25 @@ public partial class MainActivity
         Log("");
     }
 
+    /// <summary>One USB transfer of the radio (256 KB on a HackRF, 64 KB on an RTL-SDR): reads are whole ones.</summary>
+    private static int TransferBytes(IRadioDevice device) =>
+        device is RtlSdrDevice ? (int)RtlSdrRxStream.BufferLength : 256 * 1024;
+
     /// <summary>
     /// The Listening Post's packed band on live RX: streams 10 s at <paramref name="rateMHz"/> and packs every ~50 ms
-    /// block as the probe does (<see cref="BandPacker"/>, 4096-point bank, power spectrum every 100 ms, encoded for
+    /// block as the probe does (<see cref="BandPacker"/>, bank of ~5 kHz bins, power spectrum every 100 ms, encoded for
     /// the wire), with <paramref name="channels"/> FM-broadcast-sized channels (200 kHz) spread across the band.
     /// Reports the share of real time it took and what the link would carry.
     /// </summary>
     private void PackedRxTest(double rateMHz, int channels)
     {
-        var device = _hackrf ?? throw new InvalidOperationException("Connect the HackRF first.");
+        var device = _radio ?? throw new InvalidOperationException("Connect the radio first.");
         const double seconds = 10.0;
-        const int transferBytes = 256 * 1024;
-        const int fftSize = 4096;
+        int transferBytes = TransferBytes(device);
         double rateHz = rateMHz * 1e6;
+        int fftSize = PackedFftSize(rateHz);
         int readBytes = Math.Max(1, (int)Math.Round(rateHz * 2 * 0.05 / transferBytes)) * transferBytes;
-        Log($"RX {rateMHz} MSPS at 98 MHz for {seconds:0} s, packed band: {channels} channels of 200 kHz, {readBytes / 1024} KB reads...");
+        Log($"{device.Name}: RX {rateMHz} MSPS at 98 MHz for {seconds:0} s, packed band: {channels} channels of 200 kHz, {fftSize}-point bank, {readBytes / 1024} KB reads...");
 
         device.SampleFrequencyMHz = rateMHz;
         device.FilterBandwidthMHz = rateMHz * 0.75;
@@ -242,20 +250,25 @@ public partial class MainActivity
         }
     }
 
+    private void PackedBenchmark() => PackedBenchmark(20.0);
+
     /// <summary>
-    /// Where the packed band's time goes, on 1 s of 20 MSPS noise in 50 ms blocks (as the probe reads): byte
-    /// conversion, the bank with no channels (forward FFTs and the power spectrum), with 5 and 25 channels, and the
-    /// wire encoding. Best of 3. Needs no HackRF.
+    /// Where the packed band's time goes, on 1 s of noise at <paramref name="rateMHz"/> in ~50 ms blocks (as the
+    /// probe reads): byte conversion, the bank with no channels (forward FFTs and the power spectrum), with 5 and 25
+    /// channels, and the wire encoding. The bank is sized as <see cref="PackedRxTest"/> sizes it. Best of 3. Needs no
+    /// radio.
     /// </summary>
-    private void PackedBenchmark()
+    private void PackedBenchmark(double rateMHz)
     {
-        const double rateHz = 20e6;
-        const int fftSize = 4096, blockSamples = 1_048_576;
-        int blocks = (int)(rateHz / blockSamples);
+        double rateHz = rateMHz * 1e6;
+        int fftSize = PackedFftSize(rateHz);
+        int blockSamples = rateHz >= 10e6 ? 1_048_576 : 131_072;
+        int blocks = Math.Max(1, (int)Math.Round(rateHz / blockSamples));
+        double toOneSecond = rateHz / ((double)blocks * blockSamples);
         var raw = new byte[blockSamples * 2];
         new Random(1).NextBytes(raw);
         var iq = new ComplexF[blockSamples];
-        Log($"Packed band benchmark: {blocks} blocks of {blockSamples / 1024}K samples (~1 s of 20 MSPS), best of 3");
+        Log($"Packed band benchmark: {blocks} blocks of {blockSamples / 1024}K samples (~1 s of {rateMHz} MSPS), {fftSize}-point bank, best of 3");
 
         double Time(Action<int> perBlock)
         {
@@ -267,7 +280,7 @@ public partial class MainActivity
                     perBlock(b);
                 best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
             }
-            return best;
+            return best * toOneSecond;
         }
 
         Log($"  convert (DC removed): {Time(_ => ComplexF.ConvertFromHackRfBytes(raw, iq, removeDc: true)):0} ms");
@@ -287,6 +300,15 @@ public partial class MainActivity
         }
         Log("  (each figure is the time for 1 s of signal; under 1000 ms keeps up)");
         Log("");
+    }
+
+    /// <summary>Bins about 5 kHz wide, as the Listening Post sizes an FM band (CaptureBand): 4096 at 20 MSPS, 1024 at 2.4.</summary>
+    private static int PackedFftSize(double rateHz)
+    {
+        int fftSize = 1024;
+        while (fftSize < 65536 && fftSize * 1.5 < rateHz / 5000)
+            fftSize <<= 1;
+        return fftSize;
     }
 
     /// <summary>

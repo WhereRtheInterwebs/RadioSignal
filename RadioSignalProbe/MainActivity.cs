@@ -113,8 +113,29 @@ public partial class MainActivity : Activity
             Connect();
         else if (intent?.Action == Intent.ActionView)
             OnInviteScanned(intent.DataString);
-        else if (intent?.GetStringExtra("devtool") == "fft")
-            RunTest(FftBenchmark); // adb shell am start -n com.radiosignal.probe/crc64e62c811f35a00627.MainActivity --es devtool fft
+        else if (intent?.GetStringExtra("devtool") is { } devtool)
+            RunDevTool(devtool, intent);
+    }
+
+    /// <summary>
+    /// Developer tools started over adb, for benchmarking without touching the phone:
+    /// <c>adb shell am start -n com.radiosignal.probe/crc64e62c811f35a00627.MainActivity --es devtool rx --ef rate 2.4 --ez channel true</c>
+    /// (also <c>packed</c> with <c>--ef rate</c> and <c>--ei channels</c>, <c>packedbench</c> with <c>--ef rate</c>, <c>fft</c>, <c>dsp</c>, <c>env</c>).
+    /// </summary>
+    private void RunDevTool(string devtool, Intent intent)
+    {
+        // --ef is a float: 3.2 arrives as 3.2000000477, past the RTL-SDR's 3.2 MSPS limit
+        double rate = Math.Round(intent.GetFloatExtra("rate", 20f), 4);
+        switch (devtool)
+        {
+            case "fft": RunTest(FftBenchmark); break;
+            case "dsp": RunTest(DspBenchmark); break;
+            case "packedbench": RunTest(() => PackedBenchmark(rate)); break;
+            case "env": LogEnvironment(); break;
+            case "rx": RunTest(() => RxTest(rate, intent.GetBooleanExtra("channel", false))); break;
+            case "packed": RunTest(() => PackedRxTest(rate, intent.GetIntExtra("channels", 5))); break;
+            default: Log($"Unknown devtool \"{devtool}\"."); break;
+        }
     }
 
     protected override void OnDestroy()
@@ -464,7 +485,7 @@ public partial class MainActivity : Activity
         var hide = Ui.Button(this, "Hide", ButtonKind.Ghost, () => SetDeveloperMode(false));
         var card = Card(this, "Developer", out var body, out var title, hide);
         title.SetTextColor(Amber);
-        body.AddView(Label(this, "Bring-up tests and benchmarks. RX tests need the HackRF and a stopped probe.", 12.5f, Muted));
+        body.AddView(Label(this, "Bring-up tests and benchmarks. RX tests need a radio (HackRF or RTL-SDR) and a stopped probe.", 12.5f, Muted));
         var grid = new GridLayout(this) { ColumnCount = 2 };
         AddDevButton(grid, "RX 10 MSPS", () => RunTest(() => RxTest(10.0, channelize: false)));
         AddDevButton(grid, "RX 20 MSPS", () => RunTest(() => RxTest(20.0, channelize: false)));
@@ -472,6 +493,10 @@ public partial class MainActivity : Activity
         AddDevButton(grid, "RX 20 + channel", () => RunTest(() => RxTest(20.0, channelize: true)));
         AddDevButton(grid, "RX 20 + packed 5", () => RunTest(() => PackedRxTest(20.0, 5)));
         AddDevButton(grid, "RX 20 + packed 25", () => RunTest(() => PackedRxTest(20.0, 25)));
+        AddDevButton(grid, "RTL 2.4 MSPS", () => RunTest(() => RxTest(2.4, channelize: false)));
+        AddDevButton(grid, "RTL 3.2 MSPS", () => RunTest(() => RxTest(3.2, channelize: false)));
+        AddDevButton(grid, "RTL 2.4 + channel", () => RunTest(() => RxTest(2.4, channelize: true)));
+        AddDevButton(grid, "RTL 2.4 + packed 5", () => RunTest(() => PackedRxTest(2.4, 5)));
         AddDevButton(grid, "DSP benchmark", () => RunTest(DspBenchmark));
         AddDevButton(grid, "Packed benchmark", () => RunTest(PackedBenchmark));
         AddDevButton(grid, "Copy speeds", () => RunTest(CopyBenchmark));

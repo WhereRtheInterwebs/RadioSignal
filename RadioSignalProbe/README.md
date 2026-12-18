@@ -153,9 +153,10 @@ real Wi-Fi or cellular.
 
 It answers three questions on the phone itself:
 
-1. **Can the HackRF be opened through Android's USB permission flow?** It uses the patched
-   libhackrf's `hackrf_open_by_fd` through `HackRfDevice.OpenFromFileDescriptor`.
-2. **Does USB keep up?** *RX 10/20 MSPS* streams for 10 s at 915 MHz and reports:
+1. **Can the radio be opened through Android's USB permission flow?** It uses the patched
+   libhackrf's `hackrf_open_by_fd` through `HackRfDevice.OpenFromFileDescriptor`, or the patched librtlsdr through
+   `RtlSdrDevice.OpenFromFileDescriptor`.
+2. **Does USB keep up?** *RX 10/20 MSPS* (HackRF) or *RTL 2.4/3.2 MSPS* streams for 10 s at 915 MHz and reports:
    - MB/s against the expected rate (sample rate × 2 bytes)
    - host drops (the app fell behind)
    - firmware shortfalls (USB didn't drain the HackRF fast enough)
@@ -269,6 +270,16 @@ What it shows:
   "Pump over 5 s" lines while the probe streams).
 - **The link is sized by stations, not by the band.** Each 200 kHz station goes out as ~300 kHz of samples
   (~9.6 Mbit/s, the same at either radio's rate), so 5 stations already need more than the raw 2.4 MSPS band (38 Mbit/s as 8-bit I/Q).
+
+The RTL-SDR has its own buttons in the Developer card (*RTL 2.4 MSPS*, *RTL 3.2 MSPS*, *RTL 2.4 + channel*,
+*RTL 2.4 + packed 5*). All the RX tests now use whichever radio is connected. Over adb, with the probe stopped:
+
+```powershell
+adb shell am start -n com.radiosignal.probe/crc64e62c811f35a00627.MainActivity --es devtool rx --ef rate 2.4 --ez channel true
+adb shell am start -n com.radiosignal.probe/crc64e62c811f35a00627.MainActivity --es devtool packed --ef rate 2.4 --ei channels 5
+adb shell am start -n com.radiosignal.probe/crc64e62c811f35a00627.MainActivity --es devtool packedbench --ef rate 2.4
+adb logcat -s RSProbe
+```
 
 ## Build
 
