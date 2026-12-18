@@ -144,9 +144,14 @@ public static class ProbeEndpoint
                 return;
             }
 
-            // The phone's LAN listener, for the desktop to dial (Probes page); and this desktop's own, for the phone to try first
+            // Which of the probe's radios this link carries (a probe with several runs a link for each)
+            int radio = int.TryParse(context.Request.Headers[ProbeAddress.RadioIndexHeader].FirstOrDefault(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out int index) && index is > 0 and < 16 ? index : 0;
+
+            // The phone's LAN listener, for the desktop to dial (Probes page); and this desktop's own, for the phone to try first.
+            // The first radio's listener is the probe's address; the others listen on the ports after it.
             string? phoneLan = context.Request.Headers[ProbeAddress.PhoneLanHeader].FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(phoneLan))
+            if (radio == 0 && !string.IsNullOrWhiteSpace(phoneLan))
             {
                 try { registry.SetLanAddress(device.DeviceId, phoneLan); } catch (FormatException) { }
             }
@@ -176,7 +181,7 @@ public static class ProbeEndpoint
                 KeepAliveTimeout = KeepAlive,
             });
             registry.Touch(device.DeviceId);
-            using var link = links.Open(device.DeviceId, context.RequestAborted, onLan, onLan ? "LAN, phone dialed" : "WAN");
+            using var link = links.Open(device.DeviceId, context.RequestAborted, onLan, onLan ? "LAN, phone dialed" : "WAN", radio);
             await pipeline.AcceptProbeAsync(socket, $"{device.Name} at {DescribePeer(context)}", link.Token, device.DeviceId);
         });
     }
@@ -244,11 +249,12 @@ public static class ProbeEndpoint
 
 /// <summary>
 /// The probe links open right now, by paired device: what the Probes page shows as connected, and what revoking a
-/// phone closes.
+/// phone closes. A probe with several radios (a HackRF and an RTL-SDR) runs one link per radio: they are kept apart by
+/// radio, and the per-phone answers take any of them.
 /// </summary>
 public sealed class ProbeLinks
 {
-    private readonly ConcurrentDictionary<string, Link> _links = new();
+    private readonly ConcurrentDictionary<(string DeviceId, int Radio), Link> _links = new();
 
     public ProbeLinks(ProbeDeviceRegistry registry)
     {
@@ -258,25 +264,34 @@ public sealed class ProbeLinks
     /// <summary>Raised when a link opens or closes.</summary>
     public event Action? Changed;
 
-    public bool IsConnected(string deviceId) => _links.ContainsKey(deviceId);
+    private IEnumerable<Link> LinksOf(string deviceId) =>
+        _links.Where(pair => pair.Key.DeviceId == deviceId).OrderBy(pair => pair.Key.Radio).Select(pair => pair.Value);
+
+    public bool IsConnected(string deviceId) => LinksOf(deviceId).Any();
 
     /// <summary>How the phone's link runs now (e.g. "LAN, desktop dialed"), or null when it has none.</summary>
-    public string? PathOf(string deviceId) => _links.TryGetValue(deviceId, out var link) ? link.Path : null;
+    public string? PathOf(string deviceId) => LinksOf(deviceId).FirstOrDefault()?.Path;
 
-    /// <summary>True when the phone's link runs over the LAN.</summary>
-    public bool IsOnLan(string deviceId) => _links.TryGetValue(deviceId, out var link) && link.OnLan;
+    /// <summary>True when the phone's link runs over the LAN (its first radio's, when it has several).</summary>
+    public bool IsOnLan(string deviceId) => LinksOf(deviceId).FirstOrDefault()?.OnLan ?? false;
+
+    /// <summary>True when the phone's radio <paramref name="radio"/> has a link over the LAN.</summary>
+    public bool IsOnLan(string deviceId, int radio) => _links.TryGetValue((deviceId, radio), out var link) && link.OnLan;
 
     /// <summary>
-    /// Registers a link for <paramref name="deviceId"/>; its token cancels when the request ends or the device is
-    /// revoked. A newer link from the same phone closes the older one. Dispose when the link ends.
+    /// Registers a link for radio <paramref name="radio"/> of <paramref name="deviceId"/>; its token cancels when the
+    /// request ends or the device is revoked. A newer link for the same radio of the same phone closes the older one.
+    /// Dispose when the link ends.
     /// </summary>
     /// <param name="onLan">The link runs over the LAN (not through the public address).</param>
     /// <param name="path">How it runs, for display.</param>
-    public Link Open(string deviceId, CancellationToken requestAborted, bool onLan, string path)
+    /// <param name="radio">Which of the phone's radios (0 = the first).</param>
+    public Link Open(string deviceId, CancellationToken requestAborted, bool onLan, string path, int radio = 0)
     {
-        var link = new Link(this, deviceId, requestAborted) { OnLan = onLan, Path = path };
+        var key = (deviceId, radio);
+        var link = new Link(this, key, requestAborted) { OnLan = onLan, Path = path };
         Link? previous = null;
-        _links.AddOrUpdate(deviceId, link, (_, old) =>
+        _links.AddOrUpdate(key, link, (_, old) =>
         {
             previous = old;
             return link;
@@ -288,20 +303,20 @@ public sealed class ProbeLinks
 
     private void Close(string deviceId)
     {
-        if (_links.TryGetValue(deviceId, out var link))
+        foreach (var link in LinksOf(deviceId).ToList())
             link.Cancel();
     }
 
     public sealed class Link : IDisposable
     {
         private readonly ProbeLinks _owner;
-        private readonly string _deviceId;
+        private readonly (string DeviceId, int Radio) _key;
         private readonly CancellationTokenSource _cts;
 
-        internal Link(ProbeLinks owner, string deviceId, CancellationToken requestAborted)
+        internal Link(ProbeLinks owner, (string DeviceId, int Radio) key, CancellationToken requestAborted)
         {
             _owner = owner;
-            _deviceId = deviceId;
+            _key = key;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
         }
 
@@ -318,7 +333,7 @@ public sealed class ProbeLinks
 
         public void Dispose()
         {
-            if (((ICollection<KeyValuePair<string, Link>>)_owner._links).Remove(new KeyValuePair<string, Link>(_deviceId, this)))
+            if (((ICollection<KeyValuePair<(string, int), Link>>)_owner._links).Remove(new KeyValuePair<(string, int), Link>(_key, this)))
                 _owner.Changed?.Invoke();
             _cts.Dispose();
         }

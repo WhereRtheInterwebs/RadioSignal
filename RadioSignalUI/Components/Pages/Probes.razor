@@ -204,6 +204,12 @@
                                             @(inUse ? "In use (main radio)" : usedBy != null ? $"In use by {usedBy}" : parked ? "Connected, set aside" : "Connected, not in use")
                                         </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
+                                        @if (Radio.ProbeRadiosOf(device.DeviceId) is { Count: > 1 } radios)
+                                        {
+                                            <div class="pr-dim" title="The radios on this probe: each is a radio of its own, so tools can use them at the same time">
+                                                <i class="bi bi-broadcast"></i> @string.Join(" · ", radios.Select(r => r.Name.Replace(" (probe)", "")))
+                                            </div>
+                                        }
                                         @if (Radio.ProbeLinkOf(device.DeviceId) is { } probe)
                                         {
                                             <div class="pr-dim pr-live">

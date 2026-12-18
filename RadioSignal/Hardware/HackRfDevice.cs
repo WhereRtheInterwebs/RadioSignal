@@ -159,6 +159,24 @@ namespace RadioSignal.Hardware
             return opened;
         }
 
+        /// <summary>How many HackRFs are plugged in, open or not (0 when libhackrf is missing).</summary>
+        public static int ConnectedCount()
+        {
+            try
+            {
+                EnsureInitialized();
+                var list = LibHackrf.hackrf_device_list();
+                if (list == null)
+                    return 0;
+                try { return list->DeviceCount; }
+                finally { LibHackrf.hackrf_device_list_free(list); }
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                return 0;
+            }
+        }
+
         /// <summary>
         /// Opens the first connected HackRF whose serial <paramref name="skipSerial"/> does not reject (pass one to skip
         /// the HackRFs this process already has open), or returns null when there is no such HackRF.

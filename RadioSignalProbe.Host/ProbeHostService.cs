@@ -15,6 +15,8 @@ internal sealed record ProbeHostOptions(string DataDirectory, string DeviceName,
 /// The probe for the paired desktop, for the life of the process: what the Android app's ProbeRuntime does, without a
 /// screen. Waits for a pairing and a radio (HackRF or RTL-SDR), then dials the desktop (its LAN address first, then its public one) and
 /// listens on the LAN for the desktop to dial in; a LAN link takes the radio and the dial-out waits until it ends.
+/// Every free radio is served, each on links of its own (the second listens on the LAN port after the first's), so
+/// a board with a HackRF and an RTL-SDR is two radios on the desktop. A radio plugged in later joins at the next idle moment.
 /// A pairing made or forgotten by another process (the <c>pair</c> / <c>unpair</c> commands) is picked up within a
 /// few seconds. While no probe runs, the LAN port still answers, so a desktop that dials learns why.
 /// </summary>
@@ -29,8 +31,8 @@ internal sealed class ProbeHostService : BackgroundService
     private readonly ProbeUpdater _updater;
     private ProbeOutbox? _outbox;
     private ProbeLanResponder? _responder;
-    private ProbeUplink? _uplink;
-    private ProbeServer? _server;
+    private ProbeUplink[] _uplinks = Array.Empty<ProbeUplink>();
+    private ProbeServer?[] _servers = Array.Empty<ProbeServer?>();
     private string? _lastWait;
 
     private readonly ProbeHostState _state;
@@ -98,8 +100,8 @@ internal sealed class ProbeHostService : BackgroundService
                 _store.ClearPendingInvite();
                 _state.Pairing = null;
 
-                var radio = OpenRadio();
-                if (radio == null)
+                var radios = OpenRadios();
+                if (radios.Count == 0)
                 {
                     StartResponder(); // a desktop that dials learns the probe is stopped
                     await Task.Delay(Poll, stoppingToken);
@@ -107,13 +109,20 @@ internal sealed class ProbeHostService : BackgroundService
                 }
 
                 _lastWait = null;
-                using (radio)
+                try
                 {
-                    bool refused = await RunProbe(desktop, radio, stamp, stoppingToken);
+                    bool refused = await RunProbe(desktop, radios, stamp, stoppingToken);
                     if (refused)
                     {
                         _store.Clear();
                         Waiting($"{desktop.ServerName} no longer accepts this probe. Pair again: on the desktop, open Probes > Pair a phone.");
+                    }
+                }
+                finally
+                {
+                    foreach (var radio in radios)
+                    {
+                        try { radio.Dispose(); } catch (Exception ex) { Log($"Closing {radio.Name}: {ex.Message}"); }
                     }
                 }
             }
@@ -130,10 +139,11 @@ internal sealed class ProbeHostService : BackgroundService
     }
 
     /// <summary>
-    /// Runs the uplink and the LAN listener until the service stops, the pairing file changes, or the desktop refuses
-    /// this probe's token (returns true then).
+    /// Runs an uplink and a LAN listener for each radio until the service stops, the pairing file changes, a radio is
+    /// plugged in while nothing streams (to serve it too), or the desktop refuses this probe's token (returns true then).
+    /// The first radio listens on the probe's LAN port, the others on the ports after it.
     /// </summary>
-    private async Task<bool> RunProbe(PairedDesktop desktop, IRadioDevice radio, DateTime? stamp, CancellationToken stoppingToken)
+    private async Task<bool> RunProbe(PairedDesktop desktop, IReadOnlyList<IRadioDevice> radios, DateTime? stamp, CancellationToken stoppingToken)
     {
         var endpoint = ProbeAddress.StreamUri(desktop.Address);
         Uri? lanEndpoint = null;
@@ -144,63 +154,92 @@ internal sealed class ProbeHostService : BackgroundService
 
         StopResponder(); // the probe's own listener takes the LAN port over
         var refused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        ProbeServer? server = null;
-        if (desktop.LanIdentity(_options.DeviceName) is { } identity)
-            server = new ProbeServer(radio, log: m => Log($"[lan] {m}")) { Outbox = _outbox, Identity = identity, Revoked = () => ForgetRevoked(desktop), UpdateTarget = _updater };
-
-        var uplink = new ProbeUplink(radio, endpoint, m => Log($"[probe] {m}"))
-        {
-            Revoked = () => ForgetRevoked(desktop),
-            DeviceToken = desktop.DeviceToken,
-            CertificateValidation = desktop.CertificateValidator,
-            Outbox = _outbox,
-            LanEndpoint = lanEndpoint,
-            PhoneLanAddress = () => _server is { } listening ? LanAddress.For(listening.Port) : null,
-        };
-        uplink.StateChanged += () =>
-        {
-            Log($"[probe] {uplink.StatusMessage}");
-            if (uplink.State == ProbeUplinkState.Unpaired)
-                refused.TrySetResult();
-        };
-        uplink.DesktopLanAddressSeen += address => RememberDesktopLanAddress(desktop.ServerId, address);
-
-        if (server != null)
-        {
-            server.LinkStarted += () =>
-            {
-                uplink.Suspend(); // frees the radio before the desktop's LAN session uses it
-                Log($"[lan] {desktop.ServerName} connected on the LAN");
-            };
-            server.LinkEnded += () =>
-            {
-                Log($"[lan] {desktop.ServerName} left the LAN link; dialing it again");
-                uplink.Resume();
-            };
-            try
-            {
-                server.Start();
-            }
-            catch (Exception ex)
-            {
-                Log($"[lan] Can't listen on LAN port {ProbeProtocol.DefaultPort}: {ex.Message}");
-                server.Dispose();
-                server = null;
-            }
-        }
-        else
-        {
+        var identity = desktop.LanIdentity(_options.DeviceName);
+        if (identity == null)
             Log("Paired before LAN links: the desktop can't dial this probe until it pairs again.");
+
+        int count = radios.Count;
+        var uplinks = new ProbeUplink[count];
+        var servers = new ProbeServer?[count];
+        for (int index = 0; index < count; index++)
+        {
+            var radio = radios[index];
+            int radioIndex = index;
+            string tag = count > 1 ? $" {radio.Name}" : "";
+
+            ProbeServer? server = null;
+            if (identity != null)
+            {
+                // Only the first radio's link takes updates and stages full-rate recordings: they are the probe's, not a radio's
+                server = new ProbeServer(radio, ProbeProtocol.DefaultPort + index, log: m => Log($"[lan{tag}] {m}"))
+                {
+                    Outbox = index == 0 ? _outbox : null,
+                    Identity = identity,
+                    Revoked = () => ForgetRevoked(desktop),
+                    UpdateTarget = index == 0 ? _updater : null,
+                    RadioIndex = index,
+                    RadioCount = count,
+                };
+            }
+
+            var uplink = new ProbeUplink(radio, endpoint, m => Log($"[probe{tag}] {m}"))
+            {
+                Revoked = () => ForgetRevoked(desktop),
+                DeviceToken = desktop.DeviceToken,
+                CertificateValidation = desktop.CertificateValidator,
+                Outbox = index == 0 ? _outbox : null,
+                LanEndpoint = lanEndpoint,
+                PhoneLanAddress = () => _servers.ElementAtOrDefault(radioIndex) is { } listening ? LanAddress.For(listening.Port) : null,
+                RadioIndex = index,
+                RadioCount = count,
+            };
+            uplink.StateChanged += () =>
+            {
+                Log($"[probe{tag}] {uplink.StatusMessage}");
+                if (uplink.State == ProbeUplinkState.Unpaired)
+                    refused.TrySetResult();
+            };
+            if (index == 0)
+                uplink.DesktopLanAddressSeen += address => RememberDesktopLanAddress(desktop.ServerId, address);
+
+            if (server != null)
+            {
+                server.LinkStarted += () =>
+                {
+                    uplink.Suspend(); // frees the radio before the desktop's LAN session uses it
+                    Log($"[lan{tag}] {desktop.ServerName} connected on the LAN");
+                };
+                server.LinkEnded += () =>
+                {
+                    Log($"[lan{tag}] {desktop.ServerName} left the LAN link; dialing it again");
+                    uplink.Resume();
+                };
+                try
+                {
+                    server.Start();
+                }
+                catch (Exception ex)
+                {
+                    Log($"[lan{tag}] Can't listen on LAN port {ProbeProtocol.DefaultPort + index}: {ex.Message}");
+                    server.Dispose();
+                    server = null;
+                }
+            }
+            uplinks[index] = uplink;
+            servers[index] = server;
         }
 
-        _uplink = uplink;
-        _server = server;
-        Log($"Dialing {desktop.ServerName} at {(lanEndpoint != null ? $"{lanEndpoint.Authority} (LAN), then " : "")}{endpoint}");
-        uplink.Start();
+        _uplinks = uplinks;
+        _servers = servers;
+        Log($"Dialing {desktop.ServerName} at {(lanEndpoint != null ? $"{lanEndpoint.Authority} (LAN), then " : "")}{endpoint}" +
+            (count > 1 ? $", a link for each of {count} radios" : ""));
+        foreach (var uplink in uplinks)
+            uplink.Start();
 
-        long lastSent = 0, lastRead = 0;
+        var lastSent = new long[count];
+        var lastRead = new long[count];
         var lastStats = DateTime.UtcNow;
+        int attached = AttachedRadios();
         try
         {
             while (!stoppingToken.IsCancellationRequested && !refused.Task.IsCompleted && _store.PairingStamp == stamp)
@@ -210,10 +249,20 @@ internal sealed class ProbeHostService : BackgroundService
                 {
                     double seconds = (DateTime.UtcNow - lastStats).TotalSeconds;
                     lastStats = DateTime.UtcNow;
-                    (lastSent, lastRead) = ReportStats(seconds, lastSent, lastRead);
+                    for (int index = 0; index < count; index++)
+                        (lastSent[index], lastRead[index]) = ReportStats(index, seconds, lastSent[index], lastRead[index]);
+
+                    // A radio plugged in since: start over to serve it too, but never in the middle of a stream
+                    int now = AttachedRadios();
+                    if (now > attached && !IsStreamingNow)
+                    {
+                        Log("Another radio was plugged in: restarting the probe to serve it too.");
+                        break;
+                    }
+                    attached = Math.Min(attached, now);
                 }
             }
-            if (!stoppingToken.IsCancellationRequested && !refused.Task.IsCompleted)
+            if (!stoppingToken.IsCancellationRequested && !refused.Task.IsCompleted && _store.PairingStamp != stamp)
                 Log("The pairing changed: restarting the probe.");
         }
         catch (OperationCanceledException)
@@ -226,6 +275,13 @@ internal sealed class ProbeHostService : BackgroundService
         return refused.Task.IsCompleted;
     }
 
+    /// <summary>HackRFs and RTL-SDRs plugged in, open or not.</summary>
+    private static int AttachedRadios()
+    {
+        try { return HackRfDevice.ConnectedCount() + RtlSdrDevice.ConnectedCount(); }
+        catch (Exception) { return 0; }
+    }
+
     /// <summary>The desktop revoked this probe over the link: forget it (the loop sees the pairing go and starts over unpaired).</summary>
     private void ForgetRevoked(PairedDesktop desktop)
     {
@@ -236,63 +292,57 @@ internal sealed class ProbeHostService : BackgroundService
         _state.PokeService();
     }
 
-    /// <summary>The link rate against the raw rate it stands for, while streaming.</summary>
-    private (long Sent, long Read) ReportStats(double seconds, long lastSent, long lastRead)
+    /// <summary>The link rate against the raw rate it stands for, while radio <paramref name="index"/> streams.</summary>
+    private (long Sent, long Read) ReportStats(int index, double seconds, long lastSent, long lastRead)
     {
         bool streaming;
         long sent, read;
         string peer;
-        if (_server is { ClientEndPoint: { } client } server)
+        if (_servers.ElementAtOrDefault(index) is { ClientEndPoint: { } client } server)
             (streaming, sent, read, peer) = (server.IsStreaming, server.BytesSent, server.RadioBytesRead, $"{client} (LAN)");
-        else if (_uplink is { } uplink)
+        else if (_uplinks.ElementAtOrDefault(index) is { } uplink)
             (streaming, sent, read, peer) = (uplink.IsStreaming, uplink.BytesSent, uplink.RadioBytesRead, uplink.CurrentEndpoint.Authority);
         else
             return (0, 0);
         double linkMbps = (sent - lastSent) * 8 / seconds / 1e6, rawMbps = (read - lastRead) * 8 / seconds / 1e6;
         if (streaming && sent >= lastSent && read >= lastRead && rawMbps > 0)
-            Log($"[probe] {peer}: link {linkMbps:0.0} Mbit/s for {rawMbps:0} Mbit/s of raw samples ({linkMbps / rawMbps * 100:0.0}%)");
+            Log($"[probe{(_uplinks.Length > 1 ? $" radio {index + 1}" : "")}] {peer}: link {linkMbps:0.0} Mbit/s for {rawMbps:0} Mbit/s of raw samples ({linkMbps / rawMbps * 100:0.0}%)");
         return (sent, read);
     }
 
     private void StopProbe()
     {
-        var uplink = _uplink;
-        var server = _server;
-        _uplink = null;
-        _server = null;
-        try { uplink?.Dispose(); } catch (Exception ex) { Log($"[probe] {ex.Message}"); }
-        try { server?.Dispose(); } catch (Exception ex) { Log($"[lan] {ex.Message}"); }
+        var uplinks = _uplinks;
+        var servers = _servers;
+        _uplinks = Array.Empty<ProbeUplink>();
+        _servers = Array.Empty<ProbeServer?>();
+        foreach (var uplink in uplinks)
+        {
+            try { uplink.Dispose(); } catch (Exception ex) { Log($"[probe] {ex.Message}"); }
+        }
+        foreach (var server in servers)
+        {
+            try { server?.Dispose(); } catch (Exception ex) { Log($"[lan] {ex.Message}"); }
+        }
     }
 
     /// <summary>
-    /// The radio named by --serial (a HackRF or RTL-SDR whose serial ends with it), or the first free one, HackRF
-    /// first; null (and why, logged once) when there is none.
+    /// Every free radio, HackRFs first, then RTL-SDRs; with --serial, only those whose serial ends with it. Empty (and
+    /// why, logged once) when there is none.
     /// </summary>
-    private IRadioDevice? OpenRadio()
+    private List<IRadioDevice> OpenRadios()
     {
         string? wanted = _options.Serial is { Length: > 0 } s ? s : null;
         bool Matches(string serial) => wanted == null || serial.EndsWith(wanted, StringComparison.OrdinalIgnoreCase);
         var problems = new List<string>();
+        var radios = new List<IRadioDevice>();
 
         try
         {
-            HackRfDevice? hackrf;
-            if (wanted == null)
-            {
-                hackrf = HackRfDevice.OpenFirst();
-            }
-            else
-            {
-                var opened = HackRfDevice.OpenAll(serial => !Matches(serial));
-                hackrf = opened.FirstOrDefault();
-                foreach (var extra in opened.Skip(1))
-                    extra.Dispose();
-            }
-            if (hackrf != null)
+            foreach (var hackrf in HackRfDevice.OpenAll(serial => !Matches(serial), (serial, ex) => problems.Add($"can't open HackRF {serial}: {ex.Message}")))
             {
                 Log($"HackRF {hackrf.SerialNumber}, firmware {hackrf.FirmwareVersion}, libhackrf {HackRfDevice.LibraryRelease}");
-                _state.Radio = $"HackRF {hackrf.SerialNumber}";
-                return hackrf;
+                radios.Add(hackrf);
             }
         }
         catch (DllNotFoundException)
@@ -310,11 +360,16 @@ internal sealed class ProbeHostService : BackgroundService
             {
                 problems.Add(OperatingSystem.IsLinux() ? "librtlsdr isn't installed (sudo apt install librtlsdr0)" : "rtlsdr.dll is missing");
             }
-            else if (RtlSdrDevice.OpenFirst(identity => !Matches(identity)) is { } rtl)
+            else
             {
-                Log($"RTL-SDR: {rtl.Description}");
-                _state.Radio = $"RTL-SDR {rtl.Identity}";
-                return rtl;
+                var opened = new HashSet<string>(StringComparer.Ordinal);
+                while (RtlSdrDevice.OpenFirst(identity => !Matches(identity) || opened.Contains(identity)) is { } rtl)
+                {
+                    Log($"RTL-SDR: {rtl.Description}");
+                    radios.Add(rtl);
+                    if (!opened.Add(rtl.Identity))
+                        break; // two dongles that look the same: OpenFirst would hand this one back again
+                }
             }
         }
         catch (Exception ex)
@@ -322,10 +377,21 @@ internal sealed class ProbeHostService : BackgroundService
             problems.Add($"can't open the RTL-SDR: {ex.Message}");
         }
 
+        if (radios.Count > 0)
+        {
+            _state.Radio = string.Join(", ", radios.Select(r => r switch
+            {
+                HackRfDevice h => $"HackRF {h.SerialNumber}",
+                RtlSdrDevice t => $"RTL-SDR {t.Identity}",
+                _ => r.Name,
+            }));
+            return radios;
+        }
+
         _state.Radio = "No radio found";
         string what = wanted != null ? $"a HackRF or RTL-SDR with serial {wanted}" : "a HackRF or RTL-SDR";
         Waiting($"Waiting for {what} (none found, or another program has it)" + (problems.Count > 0 ? $"; {string.Join("; ", problems)}." : "."));
-        return null;
+        return radios;
     }
 
     /// <summary>Waits until the pairing file changes, Bluetooth setup pokes the service, or <paramref name="atMost"/> passes.</summary>
@@ -491,7 +557,7 @@ internal sealed class ProbeHostService : BackgroundService
 
     // ---- Outbox: full-rate recordings the desktop asked for, uploaded when it isn't streaming from this probe ---------
 
-    private bool IsStreamingNow => (_uplink?.IsStreaming ?? false) || (_server?.IsStreaming ?? false);
+    private bool IsStreamingNow => _uplinks.Any(u => u.IsStreaming) || _servers.Any(s => s?.IsStreaming ?? false);
 
     private async Task UploadOutboxAsync(CancellationToken token)
     {

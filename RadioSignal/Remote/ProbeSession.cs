@@ -128,6 +128,12 @@ namespace RadioSignal.Remote
         /// </summary>
         public Action? Revoked { get; set; }
 
+        /// <summary>Which of the probe's radios this session serves (0 = the first), sent in the hello.</summary>
+        public int RadioIndex { get; init; }
+
+        /// <summary>How many radios the probe serves, each on a link of its own (sent in the hello).</summary>
+        public int RadioCount { get; init; } = 1;
+
         /// <summary>How often the phone's battery level goes to the desktop.</summary>
         private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
 
@@ -240,6 +246,9 @@ namespace RadioSignal.Remote
                 w.Write((byte)1); // ADS-B decoded on the probe (StartAdsbRx / AdsbBatch)
                 w.Write((byte)1); // packed channels demodulated here and sent as Opus (SetPackedAudioControls)
                 ProbeProtocol.WriteRadioCapabilities(w, _radio); // which radio this is, so an RTL-SDR isn't taken for a HackRF
+                // Which of the probe's radios this link carries, of how many: a probe with a HackRF and an RTL-SDR runs one link each
+                w.Write((byte)Math.Clamp(RadioIndex, 0, 255));
+                w.Write((byte)Math.Clamp(RadioCount, 1, 255));
             });
             if (version != ProbeProtocol.Version)
             {

@@ -131,6 +131,19 @@ namespace RadioSignal.Hardware
         private static bool _missingLibraryLogged;
         private static readonly HashSet<string> CollisionHintsLogged = new();
 
+        /// <summary>How many RTL-SDRs are plugged in, open or not (0 when librtlsdr is missing).</summary>
+        public static int ConnectedCount()
+        {
+            try
+            {
+                return (int)LibRtlSdr.rtlsdr_get_device_count();
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                return 0;
+            }
+        }
+
         /// <summary>
         /// Opens the first connected RTL-SDR whose identity (<see cref="Identity"/>) <paramref name="skipSerial"/> does not
         /// reject (pass one to skip the dongles this process already has open), or returns null when there is no such

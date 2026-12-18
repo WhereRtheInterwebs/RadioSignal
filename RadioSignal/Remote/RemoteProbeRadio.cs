@@ -158,7 +158,17 @@ namespace RadioSignal.Remote
 
         public RadioSignal.Radios.RadioKind Kind => RadioSignal.Radios.RadioKind.Probe;
 
-        string? IRadioDevice.Serial => DeviceId;
+        /// <summary>
+        /// Which of the probe's radios this link carries (0 = the first): a probe with a HackRF and an RTL-SDR runs a link
+        /// for each, and each is a radio of its own here.
+        /// </summary>
+        public int RadioIndex { get; private init; }
+
+        /// <summary>How many radios the probe serves (1 for a probe too old to say).</summary>
+        public int RadioCount { get; private init; } = 1;
+
+        /// <summary>The paired phone for the first radio (as before); the phone and the radio's number for the others.</summary>
+        string? IRadioDevice.Serial => DeviceId == null ? null : RadioIndex == 0 ? DeviceId : $"{DeviceId}#{RadioIndex + 1}";
 
         /// <summary>The radio plugged into the probe: HackRF for probes too old to say.</summary>
         public RadioSignal.Radios.RadioKind RemoteRadioKind { get; private init; } = RadioSignal.Radios.RadioKind.HackRf;
@@ -233,6 +243,10 @@ namespace RadioSignal.Remote
                 bool packedAudio = span.Length > 7 && span[7] != 0;
                 // Newer probes say which radio they have; older ones all have a HackRF
                 var radio = span.Length > 8 ? ProbeProtocol.ReadRadioCapabilities(span.Slice(8)) : null;
+                // Probes with several radios say which this link carries; older ones have one
+                int at = 8 + ProbeProtocol.RadioCapabilitiesBytes;
+                bool counted = radio != null && span.Length >= at + 2 && span[at + 1] >= 1 && span[at] < span[at + 1];
+                int radioIndex = counted ? span[at] : 0, radioCount = counted ? span[at + 1] : 1;
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit)
                 {
                     SupportsOutbox = outbox,
@@ -242,6 +256,8 @@ namespace RadioSignal.Remote
                     SupportsPackedAudio = packedAudio,
                     RemoteRadioKind = radio?.Kind ?? RadioSignal.Radios.RadioKind.HackRf,
                     RemoteCapabilities = radio?.Capabilities,
+                    RadioIndex = radioIndex,
+                    RadioCount = radioCount,
                 };
             }
             catch (Exception ex)

@@ -299,13 +299,20 @@ namespace RadioSignal
         /// <summary>The paired phone whose probe is the radio in use, or null.</summary>
         public string? ProbeDeviceInUse => (device as Remote.RemoteProbeRadio)?.DeviceId;
 
+        /// <summary>
+        /// Every connected radio of a paired phone, its first radio first: one for most probes, more for a board with a
+        /// HackRF and an RTL-SDR (each a radio of its own here).
+        /// </summary>
+        public IReadOnlyList<Remote.RemoteProbeRadio> ProbeRadiosOf(string deviceId) =>
+            _registry.Hosts.Select(h => h.Device).OfType<Remote.RemoteProbeRadio>().Where(p => p.DeviceId == deviceId)
+                .OrderBy(p => p.RadioIndex).ToList();
+
         /// <summary>The live probe link of a paired phone, in use or waiting as <see cref="AvailableProbe"/>; null when it has none.</summary>
         public Remote.RemoteProbeRadio? ProbeLinkOf(string deviceId)
         {
             if (device is Remote.RemoteProbeRadio inUse && inUse.DeviceId == deviceId)
                 return inUse;
-            var waiting = AvailableProbe;
-            return waiting?.DeviceId == deviceId ? waiting : null;
+            return AvailableProbes.Where(p => p.DeviceId == deviceId).OrderBy(p => p.RadioIndex).FirstOrDefault();
         }
         public string HardwareStatusMessage { get; private set; } = "Not initialized";
 
@@ -571,8 +578,10 @@ namespace RadioSignal
         /// </summary>
         public bool UseProbe(string deviceId)
         {
-            _registry.Unpark(RadioRegistry.IdFor(RadioKind.Probe, deviceId));
-            var probe = AvailableProbes.LastOrDefault(p => p.DeviceId == deviceId);
+            foreach (string id in ProbeRadioIds(deviceId))
+                _registry.Unpark(id);
+            // A probe with several radios: its first one, unless only another is waiting
+            var probe = AvailableProbes.Where(p => p.DeviceId == deviceId).OrderBy(p => p.RadioIndex).FirstOrDefault();
             if (probe == null)
                 return false;
             AutoUseProbe = true;
@@ -586,13 +595,38 @@ namespace RadioSignal
         /// </summary>
         public void ParkProbe(string deviceId, string reason = "disconnected by the user")
         {
-            string id = RadioRegistry.IdFor(RadioKind.Probe, deviceId);
-            _registry.Park(id);
-            if (device is Remote.RemoteProbeRadio inUse && inUse.DeviceId == deviceId)
-                DisconnectHardware(reason);
-            else if (_registry.Find(id) is { IsIdle: false } busy)
-                _registry.Remove(busy.Device); // a tool's own pipeline has it: closing the link ends that session
+            // Every radio of the probe (a HackRF and an RTL-SDR on one board are a radio each here)
+            foreach (string id in ProbeRadioIds(deviceId))
+            {
+                _registry.Park(id);
+                if (device is Remote.RemoteProbeRadio inUse && inUse.DeviceId == deviceId && _registry.FindByDevice(inUse)?.Id == id)
+                    DisconnectHardware(reason);
+                else if (_registry.Find(id) is { IsIdle: false } busy)
+                    _registry.Remove(busy.Device); // a tool's own pipeline has it: closing the link ends that session
+            }
             ProbeAvailabilityChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// The registry ids of phone <paramref name="deviceId"/>'s radios: its first radio's (whether connected or not)
+        /// and those of any other radio it has connected or that was set aside.
+        /// </summary>
+        private IReadOnlyList<string> ProbeRadioIds(string deviceId)
+        {
+            string first = RadioRegistry.IdFor(RadioKind.Probe, deviceId);
+            var ids = new List<string> { first };
+            foreach (var host in _registry.Hosts)
+            {
+                if (host.Device is Remote.RemoteProbeRadio probe && probe.DeviceId == deviceId && !ids.Contains(host.Id))
+                    ids.Add(host.Id);
+            }
+            for (int radio = 2; radio <= 16; radio++)
+            {
+                string other = $"{first}#{radio}";
+                if (!ids.Contains(other) && _registry.IsParked(other))
+                    ids.Add(other);
+            }
+            return ids;
         }
 
         /// <summary>True when the user disconnected phone <paramref name="deviceId"/>'s probe (<see cref="ParkProbe"/>).</summary>

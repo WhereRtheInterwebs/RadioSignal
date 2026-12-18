@@ -101,22 +101,61 @@ public sealed class ProbeLanDialer
             probe.Dispose();
             return new ProbeDialResult(false, $"{device.Name} is set to WAN only. Set it to Auto or LAN to connect on the LAN.", DeviceId: device.DeviceId);
         }
+        // A probe with several radios listens for each on the ports after its first: the address is the first's
+        int basePort = port - probe.RadioIndex;
         try
         {
-            _registry.SetLanAddress(device.DeviceId, port == ProbeProtocol.DefaultPort ? host : $"{host}:{port}");
+            _registry.SetLanAddress(device.DeviceId, basePort == ProbeProtocol.DefaultPort ? host : $"{host}:{basePort}");
         }
         catch (FormatException)
         {
             // Parsed above: can't happen
         }
         _registry.Touch(device.DeviceId);
-        var link = _links.Open(device.DeviceId, CancellationToken.None, onLan: true, "LAN, desktop dialed");
+        Serve(device.DeviceId, probe, takeOver);
+
+        // Its other radios: each a link (and a radio here) of its own, none taking over the radio in use
+        int others = 0;
+        for (int radio = 0; radio < probe.RadioCount; radio++)
+        {
+            if (radio == probe.RadioIndex || _links.IsOnLan(device.DeviceId, radio))
+                continue;
+            int radioPort = basePort + radio;
+            var other = await Task.Run(() =>
+            {
+                try
+                {
+                    return RemoteProbeRadio.ConnectLan(host, radioPort, _registry.ServerId,
+                        id => _registry.Find(id)?.LanKey, timeout ?? DialTimeout, _registry.ServerName);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Probe] {device.Name}'s radio {radio + 1} at {host}:{radioPort}: {ex.Message}");
+                    return null;
+                }
+            });
+            if (other == null)
+                continue;
+            if (other.DeviceId != device.DeviceId || other.RadioIndex != radio)
+            {
+                other.Dispose();
+                continue;
+            }
+            Serve(device.DeviceId, other, takeOver: false);
+            others++;
+        }
+        return new ProbeDialResult(true, $"Connected to {device.Name} on the LAN{(others > 0 ? $", with {others + 1} radios" : "")}.", DeviceId: device.DeviceId);
+    }
+
+    /// <summary>Holds a probe link the desktop dialed until it ends.</summary>
+    private void Serve(string deviceId, RemoteProbeRadio probe, bool takeOver)
+    {
+        var link = _links.Open(deviceId, CancellationToken.None, onLan: true, "LAN, desktop dialed", probe.RadioIndex);
         _ = Task.Run(async () =>
         {
             using (link)
                 await _radio.ServeProbeAsync(probe, link.Token, takeOver);
         });
-        return new ProbeDialResult(true, $"Connected to {device.Name} on the LAN.", DeviceId: device.DeviceId);
     }
 
     /// <summary>

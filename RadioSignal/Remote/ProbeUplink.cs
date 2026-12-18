@@ -93,6 +93,12 @@ namespace RadioSignal.Remote
         /// <summary>The desktop revoked this probe over a link (<see cref="ProbeOp.Revoked"/>): forget the pairing. Null: refused as unsupported.</summary>
         public Action? Revoked { get; init; }
 
+        /// <summary>Which of the probe's radios this uplink serves (0 = the first); see <see cref="ProbeAddress.RadioIndexHeader"/>.</summary>
+        public int RadioIndex { get; init; }
+
+        /// <summary>How many radios the probe serves, each on an uplink of its own.</summary>
+        public int RadioCount { get; init; } = 1;
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -243,7 +249,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked };
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount };
                 bool suspended;
                 lock (_gate)
                 {
@@ -303,6 +309,8 @@ namespace RadioSignal.Remote
                     socket.Options.SetRequestHeader("Authorization", $"Bearer {DeviceToken}");
                 if (PhoneLanAddress?.Invoke() is { Length: > 0 } lan)
                     socket.Options.SetRequestHeader(ProbeAddress.PhoneLanHeader, lan);
+                if (RadioIndex > 0)
+                    socket.Options.SetRequestHeader(ProbeAddress.RadioIndexHeader, RadioIndex.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 if (CertificateValidation != null)
                     socket.Options.RemoteCertificateValidationCallback = CertificateValidation;
                 ConfigureWebSocket?.Invoke(socket.Options);

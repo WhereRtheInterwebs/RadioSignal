@@ -4,7 +4,7 @@
 HackRF or an RTL-SDR to a paired RadioSignal desktop. It reuses the probe code in `RadioSignal/Remote`:
 
 - it dials the desktop, trying its LAN address first and then its public one;
-- it listens on LAN port 5317 so the desktop can dial in;
+- it listens on LAN port 5317 so the desktop can dial in (and on 5318 and up for a second radio and more);
 - it keeps the outbox of full-rate recordings and uploads them when the desktop isn't streaming.
 
 The only differences from the phone app: it opens the radio directly instead of through Android's USB permission, it
@@ -21,7 +21,13 @@ dotnet publish RadioSignalProbe.Host -c Release -r linux-arm64 --self-contained 
 ```
 
 The Windows build includes `hackrf.dll`, `libusb-1.0.dll` and `rtlsdr.dll`. On Linux, install libhackrf and librtlsdr
-from the distribution. With both radios plugged in, the probe takes the HackRF; `--serial` picks one by its serial.
+from the distribution.
+
+It serves every radio plugged in, each as a radio of its own on the desktop: a board with a HackRF and an RTL-SDR
+shows both on the Probes page, and tools can use them at the same time. Each radio has its own links: the first
+listens on LAN port 5317, the second on 5318, and so on. A radio plugged in later is picked up within about 30
+seconds, once nothing is streaming. `--serial` serves only the radios whose serial ends with what it's given.
+Updates and the outbox of full-rate recordings go with the first radio only.
 
 ## Pair
 
@@ -60,8 +66,8 @@ the LAN. That only works while the service isn't running, because the service ho
 A running service picks up a new pairing within a few seconds. `unpair` forgets the desktop and tells it, and
 `status` shows the pairing, the LAN address and the HackRF.
 
-Options: `--name` sets the name desktops show (the default is the computer's name). `--serial` picks one HackRF by the
-end of its serial number. `--data` uses another data folder. Each can also be set through an environment variable:
+Options: `--name` sets the name desktops show (the default is the computer's name). `--serial` serves only the HackRF or
+RTL-SDR whose serial ends with it. `--data` uses another data folder. Each can also be set through an environment variable:
 `RADIOSIGNAL_PROBE_NAME`, `RADIOSIGNAL_PROBE_SERIAL` and `RADIOSIGNAL_PROBE_DATA`.
 
 ## Run
@@ -83,10 +89,10 @@ Run it in a terminal with `radiosignal-probe`. Press Ctrl+C to stop.
    ```
 
 The service runs as LocalSystem and logs to the Windows Application event log. Allow TCP 5317 in
-Windows Firewall so the desktop can dial in:
+Windows Firewall so the desktop can dial in (5317–5318 with two radios):
 
 ```powershell
-New-NetFirewallRule -DisplayName "RadioSignal probe" -Direction Inbound -Protocol TCP -LocalPort 5317 -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "RadioSignal probe" -Direction Inbound -Protocol TCP -LocalPort 5317-5318 -Action Allow -Profile Private
 ```
 
 ### As a systemd service (Linux, Raspberry Pi)

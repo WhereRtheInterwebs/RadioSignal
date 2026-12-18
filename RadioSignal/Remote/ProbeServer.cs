@@ -51,6 +51,12 @@ namespace RadioSignal.Remote
         /// <summary>Installs software updates the paired desktop sends over the LAN (null: this probe can't update itself).</summary>
         public IProbeUpdateTarget? UpdateTarget { get; init; }
 
+        /// <summary>Which of the probe's radios this listener serves (0 = the first, on the default port).</summary>
+        public int RadioIndex { get; init; }
+
+        /// <summary>How many radios the probe serves, each on a listener of its own.</summary>
+        public int RadioCount { get; init; } = 1;
+
         /// <summary>The paired desktop this listener accepts (null: any desktop, unauthenticated; tests only).</summary>
         public ProbeLanIdentity? Identity { get; init; }
 
@@ -180,7 +186,7 @@ namespace RadioSignal.Remote
 
         private void StartSession(ProbeConnection connection)
         {
-            var session = new ProbeSession(_radio, connection, _log, Outbox, DeviceStatus) { Revoked = Revoked };
+            var session = new ProbeSession(_radio, connection, _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount };
             ProbeSession? previous;
             lock (_sessionGate)
             {

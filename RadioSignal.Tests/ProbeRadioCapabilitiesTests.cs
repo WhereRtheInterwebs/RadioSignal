@@ -83,6 +83,43 @@ public class ProbeRadioCapabilitiesTests
     }
 
     [Fact]
+    public void ProbeWithTwoRadios_IsTwoRadiosOnTheDesktop()
+    {
+        // A board with a HackRF and an RTL-SDR: a listener (and an uplink) per radio, each saying which it is
+        using var first = new ProbeServer(new RemoteProbeTests.ToneRadio(), port: 0, log: _ => { }) { RadioIndex = 0, RadioCount = 2 };
+        using var second = new ProbeServer(new RtlLikeRadio(), port: 0, log: _ => { }) { RadioIndex = 1, RadioCount = 2 };
+        first.Start();
+        second.Start();
+        using var hackrf = RemoteProbeRadio.Connect("127.0.0.1", first.Port);
+        using var rtl = RemoteProbeRadio.Connect("127.0.0.1", second.Port);
+        hackrf.DeviceId = "board";
+        rtl.DeviceId = "board";
+
+        Assert.Equal((0, 2), (hackrf.RadioIndex, hackrf.RadioCount));
+        Assert.Equal((1, 2), (rtl.RadioIndex, rtl.RadioCount));
+        Assert.Equal(RadioKind.RtlSdr, rtl.RemoteRadioKind);
+
+        // The first keeps the id a one-radio probe had; the second is a radio of its own beside it, not a redial
+        using var registry = new RadioRegistry();
+        var hackrfHost = registry.Add(hackrf, out var none);
+        var rtlHost = registry.Add(rtl, out var displaced);
+        Assert.Null(none);
+        Assert.Null(displaced);
+        Assert.Equal(RadioRegistry.IdFor(RadioKind.Probe, "board"), hackrfHost.Id);
+        Assert.Equal(RadioRegistry.IdFor(RadioKind.Probe, "board#2"), rtlHost.Id);
+        Assert.Equal(2, registry.Hosts.Count);
+    }
+
+    [Fact]
+    public void OneRadioProbe_SaysItIsTheOnlyOne()
+    {
+        using var server = new ProbeServer(new RtlLikeRadio(), port: 0, log: _ => { });
+        server.Start();
+        using var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        Assert.Equal((0, 1), (remote.RadioIndex, remote.RadioCount));
+    }
+
+    [Fact]
     public async Task OlderProbe_WithoutARadioDescription_IsTakenForAHackRf()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

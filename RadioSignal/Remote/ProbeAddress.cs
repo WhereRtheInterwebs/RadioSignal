@@ -71,6 +71,12 @@ namespace RadioSignal.Remote
         public const string DesktopLanHeader = "X-RadioSignal-Desktop-Lan";
 
         /// <summary>
+        /// Request header on the uplink of a probe that serves several radios, one link each: which one this link carries
+        /// (1 for the second; absent for the first). The desktop keeps one link per radio, so they don't replace each other.
+        /// </summary>
+        public const string RadioIndexHeader = "X-RadioSignal-Probe-Radio";
+
+        /// <summary>
         /// A probe's LAN listener as typed: <c>host</c> or <c>host:port</c> (default port
         /// <see cref="ProbeProtocol.DefaultPort"/>); a bracketed IPv6 literal may carry a port, a bare one can't. Throws
         /// <see cref="FormatException"/> for something that isn't one.
