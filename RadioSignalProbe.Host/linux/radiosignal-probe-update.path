@@ -1,0 +1,10 @@
+# Starts the root update helper when the probe stages an update its paired desktop sent (see radiosignal-probe-update.sh).
+[Unit]
+Description=RadioSignal probe: watch for a staged update
+
+[Path]
+PathExists=/var/lib/radiosignal-probe/update/request
+Unit=radiosignal-probe-update.service
+
+[Install]
+WantedBy=multi-user.target

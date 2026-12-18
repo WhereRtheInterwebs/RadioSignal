@@ -145,9 +145,17 @@ namespace RadioSignal.Remote
         /// the paired one (told so, then the caller closes). Throws <see cref="IOException"/> for a desktop that fails
         /// the check or doesn't speak the handshake.
         /// </summary>
-        public static IProbeFrameLink? Answer(IProbeFrameLink link, ProbeLanIdentity identity)
+        public static IProbeFrameLink? Answer(IProbeFrameLink link, ProbeLanIdentity identity) => Answer(link, identity, out _);
+
+        /// <summary>
+        /// <see cref="Answer(IProbeFrameLink, ProbeLanIdentity)"/>, also saying which link the desktop opened:
+        /// <see cref="ProbeMessageType.LanHello"/> (a probe session) or <see cref="ProbeMessageType.LanUpdateHello"/>
+        /// (a software update, <see cref="ProbeUpdateSession"/>).
+        /// </summary>
+        public static IProbeFrameLink? Answer(IProbeFrameLink link, ProbeLanIdentity identity, out ProbeMessageType helloType)
         {
             var hello = ReadHello(link);
+            helloType = hello.Type;
             // A desktop that wants to pair talks to the responder, not to a running probe
             if (hello.ServerId != identity.ServerId || hello.Type is ProbeMessageType.LanPairHello or ProbeMessageType.LanCodeHello)
             {
@@ -166,7 +174,7 @@ namespace RadioSignal.Remote
         public static DesktopHello ReadHello(IProbeFrameLink link)
         {
             var (type, hello) = link.Read();
-            if (type is not (ProbeMessageType.LanHello or ProbeMessageType.LanPairHello or ProbeMessageType.LanCodeHello) ||
+            if (type is not (ProbeMessageType.LanHello or ProbeMessageType.LanPairHello or ProbeMessageType.LanCodeHello or ProbeMessageType.LanUpdateHello) ||
                 hello.Length < 6 || BinaryPrimitives.ReadUInt32LittleEndian(hello) != ProbeProtocol.Magic)
                 throw new IOException("not a RadioSignal desktop (or one older than this app)");
             ushort version = BinaryPrimitives.ReadUInt16LittleEndian(hello.AsSpan(4));

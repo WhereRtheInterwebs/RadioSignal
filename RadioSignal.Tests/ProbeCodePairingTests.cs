@@ -83,7 +83,7 @@ public class ProbeCodePairingTests
         ProbeLanPairing.PairPhoneWithCode("127.0.0.1", port, registry.ServerId, "SEVEN", typed, (id, name) =>
         {
             var (token, device) = registry.PairOverLan(code.Secret, id, name, $"127.0.0.1:{port}");
-            return new ProbeLanPairOffer(token, registry.ServerId, registry.ServerName, device.LanKey!, "pin-1", "https://192.168.5.2:5307", code.Address);
+            return new ProbeLanPairOffer(token, registry.ServerId, registry.ServerName, device.LanKey!, "pin-1", "https://192.168.5.2:5307", code.Address, "signer-1");
         }, TimeSpan.FromSeconds(10));
 
     private static void WithRegistry(Action<ProbeDeviceRegistry, ProbePairingCode> test)
@@ -120,6 +120,7 @@ public class ProbeCodePairingTests
         Assert.Equal("https://radio.example.com", stored.Address); // from the offer: no QR code to take it from
         Assert.Equal("pin-1", stored.KeyPin);
         Assert.Equal("https://192.168.5.2:5307", stored.LanAddress);
+        Assert.Equal("signer-1", stored.UpdateSigner); // the key its updates must be signed with
         Assert.Equal("pc-1", registry.Authenticate(stored.DeviceToken)?.DeviceId);
         Assert.Null(registry.ActiveCode); // works once
     });

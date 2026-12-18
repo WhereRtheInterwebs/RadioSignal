@@ -25,12 +25,14 @@ public sealed class ProbeLanDialer
     private readonly ProbeLinks _links;
     private readonly RadioPipeline _radio;
     private readonly ProbeLanHttps _lan;
+    private readonly ProbeUpdateKey _updateKey;
     private readonly ConcurrentDictionary<string, ProbeDialResult> _scanResults = new();
     private int _scanning;
 
-    public ProbeLanDialer(ProbeDeviceRegistry registry, ProbeLinks links, RadioPipeline radio, ProbeLanHttps lan)
+    public ProbeLanDialer(ProbeDeviceRegistry registry, ProbeLinks links, RadioPipeline radio, ProbeLanHttps lan, ProbeUpdateKey updateKey)
     {
         _lan = lan;
+        _updateKey = updateKey;
         _registry = registry;
         _links = links;
         _radio = radio;
@@ -141,7 +143,7 @@ public sealed class ProbeLanDialer
         {
             var (token, device) = _registry.PairOverLan(code.Secret, id, phoneName, phoneLan);
             return new ProbeLanPairOffer(token, _registry.ServerId, _registry.ServerName, device.LanKey!, _lan.KeyPin, _lan.AddressFor(phoneLan),
-                string.IsNullOrEmpty(code.Address) ? null : code.Address);
+                string.IsNullOrEmpty(code.Address) ? null : code.Address, _updateKey.PublicKey);
         }
         try
         {

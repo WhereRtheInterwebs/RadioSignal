@@ -46,10 +46,12 @@ public static class ProbeEndpoint
                 var (token, device) = registry.Pair(request.Code, request.DeviceId, request.DeviceName, request.LanAddress);
                 Console.WriteLine($"[Probe] Paired {device.Name} ({DescribePeer(context)})");
                 // The LAN certificate's key and address: a phone pairing through Cloudflare can then also reach the
-                // desktop directly; the LAN key admits this desktop to the phone's own listener
+                // desktop directly; the LAN key admits this desktop to the phone's own listener; a Linux probe takes updates
+                // signed by the update key only
                 string? keyPin = context.RequestServices.GetService<ProbeLanHttps>()?.KeyPin;
                 return Results.Json(new ProbePairResponse(token, registry.ServerId, registry.ServerName, keyPin,
-                    device.LanKey, DesktopLanAddress(context, request.LanAddress)), ProbeJsonContext.Default.ProbePairResponse);
+                    device.LanKey, DesktopLanAddress(context, request.LanAddress), context.RequestServices.GetService<ProbeUpdateKey>()?.PublicKey),
+                    ProbeJsonContext.Default.ProbePairResponse);
             }
             catch (ProbePairingException ex)
             {

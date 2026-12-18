@@ -48,6 +48,9 @@ namespace RadioSignal.Remote
         /// <summary>The desktop revoked this probe over a link (<see cref="ProbeOp.Revoked"/>): forget the pairing. Null: refused as unsupported.</summary>
         public Action? Revoked { get; init; }
 
+        /// <summary>Installs software updates the paired desktop sends over the LAN (null: this probe can't update itself).</summary>
+        public IProbeUpdateTarget? UpdateTarget { get; init; }
+
         /// <summary>The paired desktop this listener accepts (null: any desktop, unauthenticated; tests only).</summary>
         public ProbeLanIdentity? Identity { get; init; }
 
@@ -116,8 +119,10 @@ namespace RadioSignal.Remote
                 // The handshake on its own thread: a slow or silent caller mustn't hold up the next one
                 _ = Task.Factory.StartNew(() =>
                 {
-                    var link = Secure(new SocketFrameLink(socket), identity);
-                    if (link != null && !_disposed)
+                    var link = Secure(new SocketFrameLink(socket), identity, out var helloType);
+                    if (link != null && !_disposed && helloType == ProbeMessageType.LanUpdateHello)
+                        ServeUpdate(link);
+                    else if (link != null && !_disposed)
                         StartSession(new ProbeConnection(link));
                     else
                         link?.Dispose();
@@ -126,8 +131,9 @@ namespace RadioSignal.Remote
         }
 
         /// <summary>The paired LAN handshake, bounded in time; null (connection closed) for anyone but the paired desktop.</summary>
-        private IProbeFrameLink? Secure(SocketFrameLink raw, ProbeLanIdentity identity)
+        private IProbeFrameLink? Secure(SocketFrameLink raw, ProbeLanIdentity identity, out ProbeMessageType helloType)
         {
+            helloType = ProbeMessageType.LanHello;
             string who = raw.RemoteEndPoint;
             int outcome = 0; // 0 = waiting, 1 = done, 2 = timed out (the timer closed the connection)
             using var timer = new Timer(_ =>
@@ -137,7 +143,7 @@ namespace RadioSignal.Remote
             }, null, HandshakeTimeout, Timeout.InfiniteTimeSpan);
             try
             {
-                var link = ProbeLanSecurity.Answer(raw, identity);
+                var link = ProbeLanSecurity.Answer(raw, identity, out helloType);
                 if (Interlocked.CompareExchange(ref outcome, 1, 0) != 0)
                     throw new TimeoutException();
                 if (link == null)
@@ -155,6 +161,21 @@ namespace RadioSignal.Remote
                     : $"{who} refused: {ex.Message}");
                 return null;
             }
+        }
+
+        /// <summary>
+        /// A software update from the paired desktop (<see cref="ProbeUpdateSession"/>): beside the probe session, which
+        /// it doesn't replace or touch. Refused when this probe has no <see cref="UpdateTarget"/>.
+        /// </summary>
+        private void ServeUpdate(IProbeFrameLink link)
+        {
+            if (UpdateTarget is not { } target)
+            {
+                _log($"{link.RemoteEndPoint} asked to update this probe, which can't update itself");
+                link.Dispose();
+                return;
+            }
+            ProbeUpdateSession.Serve(link, target, _log);
         }
 
         private void StartSession(ProbeConnection connection)

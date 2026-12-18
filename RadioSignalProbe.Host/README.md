@@ -144,6 +144,8 @@ What the image does on its own, so the board needs nothing typed into it:
 - **Its own name.** On first boot each board renames itself `rs-probe-xxxx`, from the end of its serial number
   (`radiosignal-probe-firstboot.service`), and that's the name desktops show. Its device id, SSH host keys and machine
   id are all made on the board, not in the image.
+- **Updates from its desktop.** `radiosignal-probe-update.path` installs new probe builds the paired desktop sends
+  over the LAN (see *Update a probe* below), so a fix doesn't mean flashing the card again.
 - **No login prompt and no user.** The image has no account and SSH off. To get in for debugging, set a user and SSH
   in Imager's OS customisation when you flash (it writes cloud-init's `user-data` on the boot partition), or plug
   in a screen and keyboard and add one. A name set in Imager replaces `rs-probe-xxxx`.
@@ -171,7 +173,8 @@ What the image does on its own, so the board needs nothing typed into it:
    It installs libhackrf, librtlsdr, BlueZ and NetworkManager, keeps the DVB-T TV driver off RTL-SDR dongles,
    creates the service's user, lets it change Wi-Fi (a polkit rule),
    turns Bluetooth and Wi-Fi on at every boot (`radiosignal-probe-radios.service`), and starts the service. Running
-   the script again updates the probe. `--wifi-country` is optional: the Probes page sets it too.
+   the script again updates the probe by hand; after this, the Probes page updates it over the LAN (*Update a probe*
+   below). `--wifi-country` is optional: the Probes page sets it too.
 
    Bluetooth setup is **open** by default: while the probe is unpaired, anyone in range can set it up, with no code.
    To require one, add `--setup-code`: the script prints an 8-digit code for the board's label
@@ -198,6 +201,58 @@ it (it can then be set up again, by this or another desktop).
 **Revoke** on the Probes page doesn't reach a probe that isn't connected, so the probe still thinks it's paired. The
 desktop keeps that probe's pairing key for this: the next **Find a probe** on that probe unpairs it, then carries on
 with setup.
+
+### Update a probe (no reflash, no SSH)
+
+A paired Linux probe takes new probe software from its desktop over the LAN. It keeps everything in
+`/var/lib/radiosignal-probe` (its device id, pairing, Wi-Fi country, outbox), its Wi-Fi networks and its name.
+
+1. On the desktop, build the bundle:
+
+   ```powershell
+   .\RadioSignalProbe.Host\image\build-probe-update.ps1
+   ```
+
+   It publishes the probe for linux-arm64 (`-Runtime linux-x64` for a PC), stamps it with the build time and commit
+   (`2026.1214.1530+e553d35`), and writes `publish\probe-update\radiosignal-probe-linux-arm64.tar.gz` with a `.json`
+   manifest. The desktop looks there (set `Probe:UpdateFolder` for another folder).
+2. On the **Probes** page, click **Update** on the probe's row. The desktop dials the probe on the LAN and shows what it
+   runs. Click **Install** and it sends the bundle (about 40 MB: well under a minute on a Pi 3's Wi-Fi).
+3. The probe installs it and restarts. The row follows along, and ends with *Updated: it runs …*, or says why not.
+
+What happens on the board: the probe service (unprivileged, read-only system) only stages the bundle in
+`/var/lib/radiosignal-probe/update`. `radiosignal-probe-update.path` sees it and starts the root helper
+(`linux/radiosignal-probe-update.sh`), which:
+
+- checks the bundle with the installed probe binary: size, SHA-256, runtime (linux-arm64), and the desktop's signature;
+- unpacks it beside the install and runs `radiosignal-probe version` to see it runs on this board;
+- swaps it into `/opt/radiosignal-probe` (the old one stays in `/opt/radiosignal-probe.previous`), refreshes the units,
+  and restarts the probe;
+- waits up to 2 minutes for the new version to say it started (and still run 10 s later). If it doesn't, it puts the
+  previous version back and restarts that. The Probes page then says *didn't start, so the probe went back to …*.
+
+The update link works without a HackRF plugged in and beside a link that's streaming (the stream drops while the probe
+restarts, and the page dials it again after). It needs the probe on the LAN: **Update** isn't offered for a probe set to
+*WAN only*. An update replaces the probe and its units only, not Debian packages: a build that needs a new package takes
+`install-pi.sh` or a new image.
+
+**A board flashed before LAN updates** (the image from before this feature) has no update helper: flash the current
+image once, or run `install-pi.sh` on it. The Probes page says so when you click **Update**.
+
+How updates are secured:
+
+- **Only the paired desktop gets in.** The update link uses the same LAN handshake as the probe link, keyed by the
+  pairing's LAN key, and is encrypted. Anyone else on the LAN is turned away before anything is sent.
+- **Only the paired desktop's builds are installed.** The desktop signs each bundle with its own update key (ECDSA
+  P-256, `%LOCALAPPDATA%\RadioSignal\probe-update-key.pem`, made the first time it pairs a probe), and hands the
+  public half to the probe when it pairs, over the pairing's authenticated link. The probe keeps it with the pairing;
+  the root helper installs only bundles signed by that key. Pairing with another desktop moves updates to it, and an
+  unpaired probe takes none. A probe paired by a desktop older than LAN updates has no key: pair it again.
+- **The trade-off:** the pairing file belongs to the probe's own account, so code that had already taken over the
+  probe service could put its own key there and get root through an "update". That account already owns the radio
+  and the network; for a board that must hold the line, fix the key in the image instead
+  (`build-pi-image.ps1 -UpdateSigner <pem>`, or `install-pi.sh --update-signer <pem>`, with the desktop's
+  `probe-update-signer.pem`). It then takes updates from that key only, whatever it is paired with.
 
 ### How it's secured
 

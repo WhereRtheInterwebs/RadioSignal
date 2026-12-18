@@ -77,10 +77,12 @@ namespace RadioSignal.Remote
     /// own certificate key (for the LAN path); <see cref="IgnoreTrust"/> accepts any certificate (see <see cref="ProbeTrust"/>).
     /// <see cref="LanKey"/> admits this desktop to the phone's LAN listener (<see cref="ProbeLanSecurity"/>); null for a
     /// pairing made before LAN links, which needs pairing again for them. <see cref="LanAddress"/> is the desktop's own
-    /// LAN HTTPS address, which the uplink tries before <see cref="Address"/> (null when it has none).
+    /// LAN HTTPS address, which the uplink tries before <see cref="Address"/> (null when it has none). <see cref="UpdateSigner"/>
+    /// is the desktop's update key (SPKI, base64): a Linux probe installs only updates it signed (<see cref="ProbeUpdateSigner"/>);
+    /// null when the desktop sent none (an older desktop), and then the probe takes no updates until it pairs again.
     /// </summary>
     public sealed record PairedDesktop(string Address, string ServerId, string ServerName, string DeviceId, string DeviceToken,
-        string? KeyPin = null, bool IgnoreTrust = false, string? LanKey = null, string? LanAddress = null)
+        string? KeyPin = null, bool IgnoreTrust = false, string? LanKey = null, string? LanAddress = null, string? UpdateSigner = null)
     {
         /// <summary>The server certificate check for this desktop (not stored: built from <see cref="KeyPin"/> and <see cref="IgnoreTrust"/>).</summary>
         [JsonIgnore]
@@ -123,10 +125,10 @@ namespace RadioSignal.Remote
     /// <summary>
     /// <see cref="KeyPin"/>: the desktop's own certificate key, so a phone paired through a proxy can later reach it
     /// directly on the LAN. <see cref="LanKey"/>: the shared key for the phone's LAN listener. <see cref="LanAddress"/>:
-    /// the desktop's LAN HTTPS address (null when it has none).
+    /// the desktop's LAN HTTPS address (null when it has none). <see cref="UpdateSigner"/>: the desktop's update key (see <see cref="PairedDesktop"/>).
     /// </summary>
     public sealed record ProbePairResponse(string Token, string ServerId, string ServerName, string? KeyPin = null,
-        string? LanKey = null, string? LanAddress = null);
+        string? LanKey = null, string? LanAddress = null, string? UpdateSigner = null);
 
     public sealed record ProbePairError(string Error);
 
@@ -141,6 +143,10 @@ namespace RadioSignal.Remote
     [JsonSerializable(typeof(ProbeUploadComplete))]
     [JsonSerializable(typeof(ProbeUploadDone))]
     [JsonSerializable(typeof(OutboxItem))]
+    [JsonSerializable(typeof(ProbeUpdateInfo))]
+    [JsonSerializable(typeof(ProbeUpdateOffer))]
+    [JsonSerializable(typeof(ProbeUpdateReply))]
+    [JsonSerializable(typeof(ProbeUpdateResult))]
     public sealed partial class ProbeJsonContext : JsonSerializerContext
     {
         // Source-generated: the Android app is trimmed, which turns off reflection-based JSON
@@ -238,7 +244,7 @@ namespace RadioSignal.Remote
                 // connection, which was itself trusted (public certificate, or the user chose to ignore trust)
                 string? pin = !string.IsNullOrEmpty(keyPin) ? keyPin : paired.KeyPin;
                 return new PairedDesktop(address.Trim(), paired.ServerId, paired.ServerName, deviceId, paired.Token, pin, ignoreTrust,
-                    paired.LanKey, paired.LanAddress);
+                    paired.LanKey, paired.LanAddress, paired.UpdateSigner);
             }
         }
 

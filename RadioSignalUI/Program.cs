@@ -38,7 +38,10 @@ builder.Services.AddSingleton(_ => new RadioSignalUI.Services.MapTiles.MapTileCa
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
     builder.Configuration["Probe:DevicesFile"] ?? RadioSignal.Remote.ProbeDeviceRegistry.DefaultPath));
 builder.Services.AddSingleton<ProbeLinks>();
+builder.Services.AddSingleton<ProbeUpdateKey>();
 builder.Services.AddSingleton<ProbeLanDialer>();
+// Software updates for paired Linux probes, sent over the LAN (Probes page > Update)
+builder.Services.AddSingleton<ProbeUpdateService>();
 // Full-rate recordings uploaded from a phone's outbox land in Captures
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeOutboxReceiver(RadioSignal.Capture.CaptureManager.DefaultCaptureDirectory));
 // Optional HTTPS for phones on the LAN, with the desktop's own certificate (pinned by the pairing QR code)

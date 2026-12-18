@@ -9,6 +9,7 @@
 @inject NavigationManager Navigation
 @inject ProbeLanHttps Lan
 @inject ProbeLanDialer Dialer
+@inject ProbeUpdateService Updates
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -299,11 +300,51 @@
                                                 @(_rowDialing == device.DeviceId ? "…" : "Connect")
                                             </button>
                                         }
+                                        @if (device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" disabled="@(Updates.StatusOf(device.DeviceId) is { Working: true })"
+                                                    title="See which version @device.Name runs, and send it the newest probe build (Linux probes, over the LAN)"
+                                                    @onclick="() => Updates.CheckAsync(device.DeviceId)">Update</button>
+                                        }
                                         <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Stop accepting this phone. It can pair again later."
                                                 @onclick="() => _confirmRevoke = device.DeviceId">Revoke</button>
                                     }
                                 </td>
                             </tr>
+                            @if (Updates.StatusOf(device.DeviceId) is { } update)
+                            {
+                                <tr class="pr-row-note pr-update-row">
+                                    <td colspan="5">
+                                        <div class="pr-update">
+                                            <i class="bi @UpdateIcon(update)"></i>
+                                            <span class="@(update.Phase == ProbeUpdatePhase.Failed ? "pr-error" : update.Phase == ProbeUpdatePhase.Done ? "pr-success" : null)">@update.Message</span>
+                                            @if (update is { Phase: ProbeUpdatePhase.Sending, Total: > 0 })
+                                            {
+                                                <progress class="pr-update-progress" max="@update.Total" value="@update.Sent"></progress>
+                                                <span class="pr-dim">@($"{update.Sent / 1e6:0.0} / {update.Total / 1e6:0.0} MB")</span>
+                                                <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => Updates.Cancel(device.DeviceId)">Cancel</button>
+                                            }
+                                            else if (update is { Phase: ProbeUpdatePhase.Checking or ProbeUpdatePhase.Installing })
+                                            {
+                                                <span class="spinner-border spinner-border-sm"></span>
+                                            }
+                                            @if (update is { Phase: ProbeUpdatePhase.Ready, Bundle: { } bundle })
+                                            {
+                                                <button type="button" class="btn btn-sm btn-info py-0"
+                                                        title="@($"Signed by this desktop's key {Updates.SignerFingerprint}. The probe installs it, restarts, and goes back to its current version if the new one doesn't start. Its pairing, Wi-Fi and settings stay.")"
+                                                        @onclick="() => Updates.UpdateAsync(device.DeviceId)">
+                                                    @(bundle.Version == update.Info?.Version ? "Send it again" : $"Install {bundle.Version}")
+                                                </button>
+                                                <span class="pr-dim">@($"{bundle.Size / 1e6:0.0} MB{(bundle.BuiltAt is { } built ? $", built {When(built)}" : "")}")</span>
+                                            }
+                                            @if (!update.Working)
+                                            {
+                                                <button type="button" class="pr-icon-btn" title="Close" @onclick="() => Updates.Dismiss(device.DeviceId)"><i class="bi bi-x"></i></button>
+                                            }
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
                             @if (_rowMessage is { } note && note.DeviceId == device.DeviceId)
                             {
                                 <tr class="pr-row-note"><td colspan="5" class="@(note.Connected ? "pr-success" : "pr-error")">@note.Message</td></tr>
@@ -315,6 +356,12 @@
                     A phone's LAN address updates itself when the phone connects or answers; change it here if the phone
                     moved and hasn't connected since. Revoking closes the phone's link at once, and the phone stops
                     redialing until it pairs again.
+                </p>
+                <p class="pr-help">
+                    <strong>Update</strong> sends a Linux probe (a Raspberry Pi from the probe image, or one set up with
+                    <code>install-pi.sh</code>) the newest probe build over the LAN, signed by this desktop: build it with
+                    <code>.\RadioSignalProbe.Host\image\build-probe-update.ps1</code> (it lands in <span class="pr-mono">@Updates.Folder</span>).
+                    The probe keeps its pairing, Wi-Fi and settings, and goes back to its previous version if the new one doesn't start.
                 </p>
             }
         </section>
@@ -338,6 +385,7 @@
         _address = Registry.PairingAddress ?? Navigation.BaseUri.TrimEnd('/');
         _dialAddress = Registry.DialAddress ?? "";
         Dialer.Changed += OnDialerChanged;
+        Updates.Changed += OnDialerChanged;
         Registry.Changed += OnChanged;
         Links.Changed += OnChanged;
         Radio.HardwareConnected += OnRadioChanged;
@@ -555,6 +603,13 @@
 
     private void OnDialerChanged() => InvokeAsync(StateHasChanged);
 
+    private static string UpdateIcon(ProbeUpdateStatus update) => update.Phase switch
+    {
+        ProbeUpdatePhase.Done => "bi-check-circle",
+        ProbeUpdatePhase.Failed => "bi-exclamation-triangle",
+        _ => "bi-cloud-arrow-down",
+    };
+
     private void DisconnectProbe(string deviceId)
     {
         // Set aside: when the phone redials, no tool uses it until "Use"
@@ -737,5 +792,6 @@
         Radio.Registry.Changed -= OnProbeAvailabilityChanged;
         Radio.Scheduler.Changed -= OnProbeAvailabilityChanged;
         Dialer.Changed -= OnDialerChanged;
+        Updates.Changed -= OnDialerChanged;
     }
 }

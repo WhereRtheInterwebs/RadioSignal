@@ -241,6 +241,29 @@ namespace RadioSignal.Remote
         /// <see cref="LanReply"/>, then <see cref="LanConfirm"/>; see <see cref="ProbeLanSecurity"/>.
         /// </summary>
         LanCodeHello = 25,
+
+        /// <summary>
+        /// Software update link, desktop → probe: a <see cref="LanHello"/> (same body, same LAN key) that opens a
+        /// maintenance link instead of a probe session. It doesn't touch the radio or the running session, so it works
+        /// without a HackRF. The probe answers the handshake, then sends <see cref="UpdateInfo"/>. See <see cref="ProbeUpdateSession"/>.
+        /// Older probes don't know it and close the connection.
+        /// </summary>
+        LanUpdateHello = 26,
+
+        /// <summary>Update link, probe → desktop, first: JSON <see cref="ProbeUpdateInfo"/>.</summary>
+        UpdateInfo = 27,
+
+        /// <summary>Update link, desktop → probe: JSON <see cref="ProbeUpdateOffer"/>. Answered by <see cref="UpdateReply"/>.</summary>
+        UpdateBegin = 28,
+
+        /// <summary>Update link, desktop → probe: the next bytes of the bundle, in order. Not answered.</summary>
+        UpdateData = 29,
+
+        /// <summary>Update link, desktop → probe: the bundle is all sent (empty body). Answered by <see cref="UpdateReply"/>.</summary>
+        UpdateCommit = 30,
+
+        /// <summary>Update link, probe → desktop: JSON <see cref="ProbeUpdateReply"/>.</summary>
+        UpdateReply = 31,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>

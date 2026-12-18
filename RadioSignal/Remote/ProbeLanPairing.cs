@@ -9,10 +9,11 @@ namespace RadioSignal.Remote
     /// <summary>
     /// What the desktop hands a phone that paired over the LAN: as <see cref="ProbePairResponse"/>, plus the LAN key.
     /// <paramref name="Address"/> is the desktop's address for the probe to dial (the one its pairing code shows); a
-    /// probe paired by typed code has no QR code to take it from. Older phones ignore it.
+    /// probe paired by typed code has no QR code to take it from. Older phones ignore it. <paramref name="UpdateSigner"/>:
+    /// the desktop's update key, for a Linux probe to take updates from it (see <see cref="PairedDesktop"/>).
     /// </summary>
     public sealed record ProbeLanPairOffer(string Token, string ServerId, string ServerName, string LanKey,
-        string? KeyPin = null, string? LanAddress = null, string? Address = null);
+        string? KeyPin = null, string? LanAddress = null, string? Address = null, string? UpdateSigner = null);
 
     /// <summary>
     /// Pairing without reaching the desktop's address, for a phone that is only on the LAN (no VPN to the public
@@ -91,7 +92,7 @@ namespace RadioSignal.Remote
             var link = ProbeLanSecurity.Accept(raw, hello, new ProbeLanIdentity(deviceId, deviceName, invite.ServerId, invite.PairingSecret!));
             // The address from the QR code stays the one the phone dials when away; the desktop's own LAN address comes first at home
             return Receive(link, invite.ServerId, offer => new PairedDesktop(invite.Address, offer.ServerId, offer.ServerName, deviceId, offer.Token,
-                !string.IsNullOrEmpty(invite.KeyPin) ? invite.KeyPin : offer.KeyPin, IgnoreTrust: false, offer.LanKey, offer.LanAddress), store);
+                !string.IsNullOrEmpty(invite.KeyPin) ? invite.KeyPin : offer.KeyPin, IgnoreTrust: false, offer.LanKey, offer.LanAddress, offer.UpdateSigner), store);
         }
 
         /// <summary>
@@ -109,7 +110,7 @@ namespace RadioSignal.Remote
                     : !string.IsNullOrEmpty(offer.LanAddress) ? offer.LanAddress
                     : throw new IOException("the desktop sent no address to reach it at");
                 return new PairedDesktop(address, offer.ServerId, offer.ServerName, deviceId, offer.Token, offer.KeyPin, IgnoreTrust: false,
-                    offer.LanKey, offer.LanAddress);
+                    offer.LanKey, offer.LanAddress, offer.UpdateSigner);
             }, store);
         }
 

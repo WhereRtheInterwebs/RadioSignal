@@ -3,12 +3,14 @@
 # Linux machine (or a privileged container) that can run arm64 binaries (binfmt with qemu, "F" flag), from the repo:
 #
 #   build-pi-image.sh --probe publish/probe-linux-arm64 --out publish/pi-image [--base URL-of-.img.xz]
+#                     [--update-signer probe-update-signer.pem]
 #
 # On Windows, build-pi-image.ps1 publishes the probe and runs this in Docker. The steps:
 #   1. download the official Raspberry Pi OS Lite arm64 image (the newest, or --base) and check its SHA-256;
 #   2. grow its root file system so the probe and its packages fit;
 #   3. chroot into it and run linux/install-pi.sh --image: libhackrf, librtlsdr, BlueZ, NetworkManager, the service and its
-#      helpers (radios on at boot, Wi-Fi country from the Bluetooth setup, the board's own name on first boot);
+#      helpers (radios on at boot, Wi-Fi country from the Bluetooth setup, the board's own name on first boot, LAN
+#      updates from the paired desktop, signed with its key, or --update-signer's key when it's given);
 #   4. check that nothing board-specific is baked in (machine id, SSH host keys, the probe's device id, pairing);
 #   5. compress it to radiosignal-probe-<date>-arm64-lite.img.xz, with a .sha256 beside it.
 set -euo pipefail
@@ -17,12 +19,14 @@ PROBE=""
 OUT=""
 BASE_URL="https://downloads.raspberrypi.com/raspios_lite_arm64_latest"
 GROW_MB=1024
+SIGNER=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --probe) PROBE="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
         --base) BASE_URL="$2"; shift 2 ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        --update-signer) SIGNER="$2"; shift 2 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -112,7 +116,12 @@ chmod 0755 "$ROOT/usr/sbin/policy-rc.d"
 
 rm -rf "$ROOT/tmp/radiosignal-probe"
 cp -r "$PROBE" "$ROOT/tmp/radiosignal-probe"
-chroot "$ROOT" /bin/sh /tmp/radiosignal-probe/linux/install-pi.sh --image
+if [ -n "$SIGNER" ]; then
+    cp "$SIGNER" "$ROOT/tmp/radiosignal-probe/update-signer.pem"
+    chroot "$ROOT" /bin/sh /tmp/radiosignal-probe/linux/install-pi.sh --image --update-signer /tmp/radiosignal-probe/update-signer.pem
+else
+    chroot "$ROOT" /bin/sh /tmp/radiosignal-probe/linux/install-pi.sh --image
+fi
 chroot "$ROOT" apt-get clean
 rm -rf "$ROOT/tmp/radiosignal-probe" "$ROOT"/var/lib/apt/lists/* "$ROOT/usr/sbin/policy-rc.d" "$ROOT/etc/resolv.conf"
 [ -n "$RESOLV_SAVED" ] && mv "$WORK/resolv.conf.image" "$ROOT/etc/resolv.conf"
@@ -127,6 +136,7 @@ ls "$ROOT"/etc/ssh/ssh_host_* >/dev/null 2>&1 && fail="$fail ssh-host-keys"
 [ -e "$ROOT/var/lib/radiosignal-probe/setup-code" ] && fail="$fail probe-setup-code"
 [ -L "$ROOT/etc/systemd/system/multi-user.target.wants/radiosignal-probe.service" ] || fail="$fail service-not-enabled"
 [ -L "$ROOT/etc/systemd/system/sysinit.target.wants/radiosignal-probe-firstboot.service" ] || fail="$fail firstboot-not-enabled"
+[ -L "$ROOT/etc/systemd/system/multi-user.target.wants/radiosignal-probe-update.path" ] || fail="$fail update-helper-not-enabled"
 if [ -n "$fail" ]; then
     echo "The image isn't generic:$fail" >&2
     exit 1
