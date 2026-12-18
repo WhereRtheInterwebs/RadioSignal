@@ -124,7 +124,8 @@ namespace RadioSignal.Remote
         /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking, u8 supportsLinkTransmit,
         /// u8 supportsProbeSweep, u8 supportsAdsb, u8 supportsPackedAudio (demodulates packed channels and sends Opus,
         /// <see cref="ProbeOp.SetPackedAudioControls"/>), then the probe's radio (<see cref="ProbeProtocol.WriteRadioCapabilities"/>;
-        /// a desktop that finds none takes the radio for a HackRF). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
+        /// a desktop that finds none takes the radio for a HackRF), then u8 radioIndex, u8 radioCount (0: no radio is plugged in
+        /// behind this link, which only shows the probe online; then u8 links, how many the probe has). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
         /// before transmit over the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag
         /// (<see cref="ProbeOp.StartTx"/>). Likewise the legacy <c>supportsSweep</c> (the raw firmware sweep, which the
         /// link can't carry) stays 0; <c>supportsProbeSweep</c> is the real flag (<see cref="ProbeOp.StartSweep"/>).
@@ -264,6 +265,14 @@ namespace RadioSignal.Remote
 
         /// <summary>Update link, probe → desktop: JSON <see cref="ProbeUpdateReply"/>.</summary>
         UpdateReply = 31,
+
+        /// <summary>
+        /// Server → client: the radio behind this link changed (unplugged, or one plugged in) while the link stays up:
+        /// string name, string description, u8 supportsLinkTransmit, u8 supportsProbeSweep, the radio
+        /// (<see cref="ProbeProtocol.WriteRadioCapabilities"/>), u8 radioIndex, u8 radioCount, u8 hasRadio. Any stream
+        /// on the old radio has ended. Older desktops ignore it.
+        /// </summary>
+        RadioChanged = 32,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>

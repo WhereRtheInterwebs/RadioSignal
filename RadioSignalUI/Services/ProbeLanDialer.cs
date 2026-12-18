@@ -113,6 +113,8 @@ public sealed class ProbeLanDialer
         }
         _registry.Touch(device.DeviceId);
         Serve(device.DeviceId, probe, takeOver);
+        if (!probe.HasRadio)
+            return new ProbeDialResult(true, $"Connected to {device.Name} on the LAN. No radio is plugged into it yet: the same link serves one once it is.", DeviceId: device.DeviceId);
 
         // Its other radios: each a link (and a radio here) of its own, none taking over the radio in use
         int others = 0;

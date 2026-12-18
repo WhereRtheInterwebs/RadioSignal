@@ -55,6 +55,19 @@ proxy, the LAN) carries the probe link too, because it's a WebSocket on the same
 - **Desktop:** nothing to do. When the desktop has no radio, or another probe, the phone becomes its radio at
   once, and Home shows *HackRF One (probe)*. When a local HackRF is in use, the phone waits, and Home offers *Use
   probe*.
+- **No radio plugged in:** the probe links all the same (`ProbeNoRadio`; its hello says "radio i of 0"), so the
+  Probes page shows it *Connected, no radio plugged in*, with its battery. The desktop never takes that link as a
+  radio.
+- **Plugging radios in and out:** each link serves a `ProbeRadioSlot`. Unplugging the radio swaps a `ProbeNoRadio`
+  into the slot, and plugging one in swaps it in; the links stay up. The probe stops what ran on the old radio and
+  sends `RadioChanged`, and the desktop moves that same link between its radios and the radio-less links (the
+  radio in use falls back to Sim first). The phone swaps as soon as Android reports the USB change; a
+  Linux/Windows probe checks USB every 5 s (a radio missing twice in a row counts as unplugged, streaming or not).
+  Only a radio plugged in when every link already has one restarts a Linux/Windows probe, to give it a link of its
+  own, and not in the middle of a stream. When a stream on a probe radio fails because the probe itself ended it
+  (`RxEnded`, `TxEnded`, `RadioChanged`), the desktop lets that radio go but keeps the link: the radio stays in the
+  Radio Manager for the next session, and the main radio takes it back after 2 s. Only a link that went quiet is
+  closed for a stream error, so the probe redials.
 
 The link stays up on its own:
 - **Phone:** if the link drops or the desktop can't be reached, the phone retries after 1 s, doubling to 30 s.

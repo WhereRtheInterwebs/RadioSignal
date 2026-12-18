@@ -184,6 +184,13 @@ namespace RadioSignal.Remote
                     return;
                 HandshakeDone = true;
                 _log($"{who} connected");
+                if (_radio is ProbeRadioSlot slot)
+                {
+                    slot.Changed += OnRadioChanged;
+                    // Changed between the hello and here: the desktop has the old radio
+                    if (!ReferenceEquals(slot.Current, _helloRadio))
+                        OnRadioChanged();
+                }
                 if (_deviceStatus != null)
                     _statusTimer = new Timer(_ => SendDeviceStatus(), null, TimeSpan.Zero, DeviceStatusInterval);
                 while (!_closed)
@@ -246,9 +253,15 @@ namespace RadioSignal.Remote
                 w.Write((byte)1); // ADS-B decoded on the probe (StartAdsbRx / AdsbBatch)
                 w.Write((byte)1); // packed channels demodulated here and sent as Opus (SetPackedAudioControls)
                 ProbeProtocol.WriteRadioCapabilities(w, _radio); // which radio this is, so an RTL-SDR isn't taken for a HackRF
-                // Which of the probe's radios this link carries, of how many: a probe with a HackRF and an RTL-SDR runs one link each
+                // Which of the probe's radios this link carries, of how many: a probe with a HackRF and an RTL-SDR runs one link each.
+                // A link with no radio plugged in says "of 0", then how many links the probe has (an older desktop reads
+                // that as one radio, whose streams fail)
+                _helloRadio = ProbeRadioSlot.Unwrap(_radio);
+                bool none = _helloRadio is ProbeNoRadio;
                 w.Write((byte)Math.Clamp(RadioIndex, 0, 255));
-                w.Write((byte)Math.Clamp(RadioCount, 1, 255));
+                w.Write((byte)(none ? 0 : Math.Clamp(RadioCount, 1, 255)));
+                if (none)
+                    w.Write((byte)Math.Clamp(RadioCount, 1, 255));
             });
             if (version != ProbeProtocol.Version)
             {
@@ -467,7 +480,7 @@ namespace RadioSignal.Remote
             lock (_rxGate)
             {
                 StopRxLocked();
-                var rx = packedFftSize > 0 && _radio is HackRfDevice hackrf
+                var rx = packedFftSize > 0 && ProbeRadioSlot.Unwrap(_radio) is HackRfDevice hackrf
                     ? hackrf.StartRx(enableAmp, PackedRingBytes)
                     : _radio.StartRx(enableAmp);
                 _rx = rx;
@@ -1109,11 +1122,71 @@ namespace RadioSignal.Remote
             }
         }
 
+        /// <summary>The radio the hello described (the slot's radio at the time, for a <see cref="ProbeRadioSlot"/>).</summary>
+        private IRadioDevice? _helloRadio;
+
+        private readonly object _radioChangeGate = new();
+
+        /// <summary>
+        /// The probe's radio was unplugged, or one was plugged in, behind this link (<see cref="ProbeRadioSlot.Changed"/>):
+        /// tells the desktop which radio the link carries now, then stops whatever ran on the old radio. Runs on the
+        /// thread that swapped the radio, before it closes the old one.
+        /// </summary>
+        private void OnRadioChanged()
+        {
+            if (_closed || _radio is not ProbeRadioSlot slot)
+                return;
+            lock (_radioChangeGate)
+            {
+                var tx = _tx;
+                _tx = null;
+                tx?.Abort();
+                lock (_rxGate)
+                {
+                    // The desktop hears first: stopping a stream on a radio that was just unplugged can take a while.
+                    // Under the RX lock, so a stream the desktop starts on the new radio waits for the old one to stop.
+                    var radio = slot.Current;
+                    if (!ReferenceEquals(radio, _helloRadio))
+                        SendRadioChanged(radio);
+                    StopRxLocked();
+                }
+                EndRecording("the probe's radio was unplugged");
+            }
+        }
+
+        /// <summary>Tells the desktop which radio the link carries now.</summary>
+        private void SendRadioChanged(IRadioDevice radio)
+        {
+            _helloRadio = radio;
+            bool none = radio is ProbeNoRadio;
+            _log(none ? "The radio was unplugged: the link stays up without it" : $"{radio.Name} serves this link now");
+            try
+            {
+                Connection.Send(ProbeMessageType.RadioChanged, w =>
+                {
+                    ProbeProtocol.WriteString(w, radio.Name);
+                    ProbeProtocol.WriteString(w, radio.Description);
+                    w.Write((byte)(radio.SupportsTransmit ? 1 : 0));
+                    w.Write((byte)(radio.SupportsSweep ? 1 : 0));
+                    ProbeProtocol.WriteRadioCapabilities(w, radio);
+                    w.Write((byte)Math.Clamp(RadioIndex, 0, 255));
+                    w.Write((byte)Math.Clamp(RadioCount, 1, 255));
+                    w.Write((byte)(none ? 0 : 1));
+                });
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException)
+            {
+                // The link is going anyway
+            }
+        }
+
         public void Close()
         {
             if (_closed)
                 return;
             _closed = true;
+            if (_radio is ProbeRadioSlot slot)
+                slot.Changed -= OnRadioChanged;
             _statusTimer?.Dispose();
             // The desktop is gone mid-transmission: stop at once rather than radiate what it queued
             var tx = _tx;

@@ -37,8 +37,16 @@ internal static class ProbeRuntime
 
     public static ProbeServer? Server { get; private set; }
 
+    /// <summary>
+    /// What the running probe's links serve: <see cref="Radio"/>, or a <see cref="ProbeNoRadio"/> while none is
+    /// plugged in. Plugging the radio in or out swaps it here, and the links stay up (the desktop is told over them).
+    /// </summary>
+    private static ProbeRadioSlot? _slot;
+
     /// <summary>A link (uplink or LAN listener) is running: the foreground service should be up.</summary>
     public static bool IsRunning => Uplink != null || Server != null;
+
+    private static readonly object SwapGate = new();
 
     // ---- Outbox: full-rate recordings the desktop asked for, staged here until it has them ----------------------------
 
@@ -189,17 +197,19 @@ internal static class ProbeRuntime
     {
         get
         {
+            // The running probe serves no radio: the desktop sees the phone online, with nothing to stream
+            string noRadio = _slot is { HasRadio: false } ? " · no radio plugged in" : "";
             if (Server is { ClientEndPoint: { } client } server)
             {
                 return server.IsStreaming
                     ? $"Streaming to {PeerName} on the LAN · {LinkMbps:0.0} Mbit/s"
-                    : $"Connected to {PeerName} on the LAN ({client})";
+                    : $"Connected to {PeerName} on the LAN ({client}){noRadio}";
             }
             if (Uplink is { } uplink)
             {
                 string line = uplink.State == ProbeUplinkState.Connected && uplink.IsStreaming
                     ? $"Streaming to {PeerName} · {LinkMbps:0.0} Mbit/s"
-                    : uplink.StatusMessage;
+                    : uplink.StatusMessage + noRadio;
                 return Server is { } listening && uplink.State != ProbeUplinkState.Connected
                     ? $"{line} · listening on LAN port {listening.Port}"
                     : line;
@@ -232,25 +242,46 @@ internal static class ProbeRuntime
         Radio = radio;
         DeviceLabel = label;
         _usbDeviceName = usbDeviceName;
-        RaiseChanged();
-    }
-
-    /// <summary>Stops the probe and closes the radio.</summary>
-    public static void CloseDevice()
-    {
-        StopProbe();
-        try { Radio?.Dispose(); } catch { }
-        Radio = null;
-        DeviceLabel = null;
-        _usbDeviceName = null;
-        try { Connection?.Close(); } catch { }
-        Connection = null;
+        // The probe runs without a radio: its links serve this one from now on, without going down
+        lock (SwapGate)
+        {
+            if (IsRunning && _slot is { HasRadio: false } slot)
+            {
+                Log($"{radio.Name} plugged in: the probe serves it now.");
+                slot.Swap(radio).Dispose();
+            }
+        }
         RaiseChanged();
     }
 
     /// <summary>
-    /// A USB device was unplugged. When it is the radio (or Android didn't say which), close it: a probe without its
-    /// radio is no use to the desktop.
+    /// Closes the radio. A running probe carries on without one, its links up, so the desktop still sees the phone
+    /// online, and takes the next radio plugged in.
+    /// </summary>
+    public static void CloseDevice()
+    {
+        lock (SwapGate)
+        {
+            // The links let go of the radio (their streams stop, the desktop is told) before it closes
+            if (_slot is { HasRadio: true } slot)
+            {
+                slot.Swap(new ProbeNoRadio());
+                if (IsRunning)
+                    Log("The probe carries on without a radio until one is plugged in.");
+            }
+            try { Radio?.Dispose(); } catch { }
+            Radio = null;
+            DeviceLabel = null;
+            _usbDeviceName = null;
+            try { Connection?.Close(); } catch { }
+            Connection = null;
+        }
+        RaiseChanged();
+    }
+
+    /// <summary>
+    /// A USB device was unplugged. When it is the radio (or Android didn't say which), close it; a running probe
+    /// carries on without a radio.
     /// </summary>
     public static void DeviceDetached(string? usbDeviceName = null)
     {
@@ -301,7 +332,12 @@ internal static class ProbeRuntime
     /// </summary>
     public static void StartUplink(Context context, PairedDesktop desktop)
     {
-        var radio = Radio ?? throw new InvalidOperationException("Connect the radio first.");
+        // No radio plugged in: link all the same, so the desktop sees the phone online. The links serve a slot, so a
+        // radio plugged in or out later changes what they serve while they stay up
+        ProbeRadioSlot radio;
+        lock (SwapGate)
+            _slot = radio = new ProbeRadioSlot(Radio ?? new ProbeNoRadio());
+        _context ??= context.ApplicationContext;
         var endpoint = ProbeAddress.StreamUri(desktop.Address);
         Uri? lanEndpoint = null;
         if (!string.IsNullOrEmpty(desktop.LanAddress))
@@ -409,6 +445,7 @@ internal static class ProbeRuntime
             return;
         Uplink = null;
         Server = null;
+        _slot = null;
         _stats?.Dispose();
         _stats = null;
         LinkMbps = 0;

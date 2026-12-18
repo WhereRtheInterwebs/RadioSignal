@@ -159,6 +159,33 @@ namespace RadioSignal.Hardware
             return opened;
         }
 
+        /// <summary>
+        /// The serials of the HackRFs plugged in, open or not; null when the list can't be read (libhackrf missing, or
+        /// USB failed), which is not the same as none plugged in.
+        /// </summary>
+        public static List<string>? ConnectedSerials()
+        {
+            try
+            {
+                EnsureInitialized();
+                var list = LibHackrf.hackrf_device_list();
+                if (list == null)
+                    return null;
+                try
+                {
+                    var serials = new List<string>(list->DeviceCount);
+                    for (int i = 0; i < list->DeviceCount; i++)
+                        serials.Add(list->SerialNumbers != null ? LibHackrf.PtrToString(list->SerialNumbers[i]) ?? "" : "");
+                    return serials;
+                }
+                finally { LibHackrf.hackrf_device_list_free(list); }
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                return null;
+            }
+        }
+
         /// <summary>How many HackRFs are plugged in, open or not (0 when libhackrf is missing).</summary>
         public static int ConnectedCount()
         {

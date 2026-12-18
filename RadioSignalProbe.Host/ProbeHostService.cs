@@ -13,8 +13,10 @@ internal sealed record ProbeHostOptions(string DataDirectory, string DeviceName,
 
 /// <summary>
 /// The probe for the paired desktop, for the life of the process: what the Android app's ProbeRuntime does, without a
-/// screen. Waits for a pairing and a radio (HackRF or RTL-SDR), then dials the desktop (its LAN address first, then its public one) and
+/// screen. Waits for a pairing, then dials the desktop (its LAN address first, then its public one) and
 /// listens on the LAN for the desktop to dial in; a LAN link takes the radio and the dial-out waits until it ends.
+/// With no radio (HackRF or RTL-SDR) plugged in it links all the same, so the desktop sees it online, and starts over
+/// with the radio once one is plugged in.
 /// Every free radio is served, each on links of its own (the second listens on the LAN port after the first's), so
 /// a board with a HackRF and an RTL-SDR is two radios on the desktop. A radio plugged in later joins at the next idle moment.
 /// A pairing made or forgotten by another process (the <c>pair</c> / <c>unpair</c> commands) is picked up within a
@@ -103,15 +105,18 @@ internal sealed class ProbeHostService : BackgroundService
                 var radios = OpenRadios();
                 if (radios.Count == 0)
                 {
-                    StartResponder(); // a desktop that dials learns the probe is stopped
-                    await Task.Delay(Poll, stoppingToken);
-                    continue;
+                    // Serve anyway, so the desktop can connect and see the probe online; a radio plugged in joins the same link
+                    radios.Add(new ProbeNoRadio());
                 }
-
-                _lastWait = null;
+                else
+                {
+                    _lastWait = null;
+                }
+                // Each link serves a slot: a radio unplugged, or one plugged in, changes the slot and the link stays up
+                var slots = radios.Select(r => new ProbeRadioSlot(r)).ToList();
                 try
                 {
-                    bool refused = await RunProbe(desktop, radios, stamp, stoppingToken);
+                    bool refused = await RunProbe(desktop, slots, stamp, stoppingToken);
                     if (refused)
                     {
                         _store.Clear();
@@ -120,9 +125,9 @@ internal sealed class ProbeHostService : BackgroundService
                 }
                 finally
                 {
-                    foreach (var radio in radios)
+                    foreach (var slot in slots)
                     {
-                        try { radio.Dispose(); } catch (Exception ex) { Log($"Closing {radio.Name}: {ex.Message}"); }
+                        try { slot.Dispose(); } catch (Exception ex) { Log($"Closing {slot.Name}: {ex.Message}"); }
                     }
                 }
             }
@@ -143,7 +148,7 @@ internal sealed class ProbeHostService : BackgroundService
     /// plugged in while nothing streams (to serve it too), or the desktop refuses this probe's token (returns true then).
     /// The first radio listens on the probe's LAN port, the others on the ports after it.
     /// </summary>
-    private async Task<bool> RunProbe(PairedDesktop desktop, IReadOnlyList<IRadioDevice> radios, DateTime? stamp, CancellationToken stoppingToken)
+    private async Task<bool> RunProbe(PairedDesktop desktop, IReadOnlyList<ProbeRadioSlot> radios, DateTime? stamp, CancellationToken stoppingToken)
     {
         var endpoint = ProbeAddress.StreamUri(desktop.Address);
         Uri? lanEndpoint = null;
@@ -165,7 +170,7 @@ internal sealed class ProbeHostService : BackgroundService
         {
             var radio = radios[index];
             int radioIndex = index;
-            string tag = count > 1 ? $" {radio.Name}" : "";
+            string tag = count > 1 ? $" radio {index + 1}" : "";
 
             ProbeServer? server = null;
             if (identity != null)
@@ -232,34 +237,28 @@ internal sealed class ProbeHostService : BackgroundService
         _uplinks = uplinks;
         _servers = servers;
         Log($"Dialing {desktop.ServerName} at {(lanEndpoint != null ? $"{lanEndpoint.Authority} (LAN), then " : "")}{endpoint}" +
-            (count > 1 ? $", a link for each of {count} radios" : ""));
+            (count > 1 ? $", a link for each of {count} radios" : radios[0].HasRadio ? "" : " with no radio plugged in"));
         foreach (var uplink in uplinks)
             uplink.Start();
 
         var lastSent = new long[count];
         var lastRead = new long[count];
         var lastStats = DateTime.UtcNow;
-        int attached = AttachedRadios();
+        var watch = new RadioWatch(count) { TriedAt = AttachedRadios() };
         try
         {
             while (!stoppingToken.IsCancellationRequested && !refused.Task.IsCompleted && _store.PairingStamp == stamp)
             {
                 await Task.WhenAny(refused.Task, Task.Delay(Poll, stoppingToken));
+                // Radios unplugged and plugged in change the links' slots; the links stay up
+                if (CheckRadios(radios, watch))
+                    break;
                 if (DateTime.UtcNow - lastStats >= StatsEvery)
                 {
                     double seconds = (DateTime.UtcNow - lastStats).TotalSeconds;
                     lastStats = DateTime.UtcNow;
                     for (int index = 0; index < count; index++)
                         (lastSent[index], lastRead[index]) = ReportStats(index, seconds, lastSent[index], lastRead[index]);
-
-                    // A radio plugged in since: start over to serve it too, but never in the middle of a stream
-                    int now = AttachedRadios();
-                    if (now > attached && !IsStreamingNow)
-                    {
-                        Log("Another radio was plugged in: restarting the probe to serve it too.");
-                        break;
-                    }
-                    attached = Math.Min(attached, now);
                 }
             }
             if (!stoppingToken.IsCancellationRequested && !refused.Task.IsCompleted && _store.PairingStamp != stamp)
@@ -275,11 +274,125 @@ internal sealed class ProbeHostService : BackgroundService
         return refused.Task.IsCompleted;
     }
 
+    /// <summary>What <see cref="CheckRadios"/> carries from one poll to the next.</summary>
+    private sealed class RadioWatch(int links)
+    {
+        /// <summary>Polls in a row each link's radio has been missing from USB.</summary>
+        public int[] Missing { get; } = new int[links];
+
+        /// <summary>How many radios were plugged in when opening found no more to serve (try again when more are).</summary>
+        public int TriedAt { get; set; }
+
+        public DateTime LastOpenTry { get; set; } = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// Once a poll: a radio gone from USB (two polls in a row, so one bad enumeration doesn't count) leaves its link
+    /// with no radio, and a radio plugged in takes a link that has none. Neither touches the links: the desktop is
+    /// told over them (<see cref="ProbeRadioSlot"/>). True when a radio was plugged in that needs a link of its own
+    /// (every link has one) and nothing streams: the probe starts over to add it.
+    /// </summary>
+    private bool CheckRadios(IReadOnlyList<ProbeRadioSlot> slots, RadioWatch watch)
+    {
+        var hackrfs = HackRfDevice.ConnectedSerials();
+        var rtlsdrs = RtlSdrDevice.ConnectedIdentities();
+        bool changed = false;
+
+        for (int i = 0; i < slots.Count; i++)
+        {
+            var radio = slots[i].Current;
+            bool? present = radio switch
+            {
+                HackRfDevice h => hackrfs?.Contains(h.SerialNumber),
+                RtlSdrDevice t => rtlsdrs?.Contains(t.Identity),
+                _ => null,
+            };
+            if (present != false)
+            {
+                watch.Missing[i] = 0;
+                continue;
+            }
+            if (++watch.Missing[i] < 2)
+                continue;
+            watch.Missing[i] = 0;
+            Log($"{radio.Name} was unplugged: {LinkName(slots, i)} stays up without a radio until one is plugged in.");
+            // On a thread of its own: stopping and closing a radio that's gone can hang in its driver, and must hold
+            // up neither this poll nor the other radios' links. The slot empties at once (Swap), so the next poll
+            // doesn't see it again.
+            var slot = slots[i];
+            var none = new ProbeNoRadio();
+            var swapped = new ManualResetEventSlim();
+            new Thread(() =>
+            {
+                var old = slot.Swap(none, swapped);
+                try { old.Dispose(); } catch (Exception ex) { Log($"Closing {old.Name}: {ex.Message}"); }
+            }) { IsBackground = true, Name = "Unplugged radio" }.Start();
+            swapped.Wait(TimeSpan.FromSeconds(1));
+            changed = true;
+        }
+
+        int plugged = (hackrfs?.Count ?? 0) + (rtlsdrs?.Length ?? 0);
+        watch.TriedAt = Math.Min(watch.TriedAt, plugged);
+        bool restart = false;
+        int served = slots.Count(s => s.HasRadio);
+        bool hasEmpty = served < slots.Count;
+        // More plugged in than served: open the new ones (one that wouldn't open is tried again now and then)
+        if (plugged > served && (plugged > watch.TriedAt || DateTime.UtcNow - watch.LastOpenTry >= StatsEvery) && (hasEmpty || !IsStreamingNow))
+        {
+            watch.LastOpenTry = DateTime.UtcNow;
+            watch.TriedAt = plugged;
+            var open = new HashSet<string>(slots.Select(s => s.Current switch
+            {
+                HackRfDevice h => h.SerialNumber,
+                RtlSdrDevice t => t.Identity,
+                _ => null,
+            }).OfType<string>(), StringComparer.Ordinal);
+            foreach (var radio in OpenRadios(open, report: false))
+            {
+                int empty = slots.ToList().FindIndex(s => !s.HasRadio);
+                if (empty >= 0)
+                {
+                    Log($"{radio.Name} plugged in: {LinkName(slots, empty)} serves it now.");
+                    var none = slots[empty].Swap(radio);
+                    none.Dispose();
+                    changed = true;
+                    continue;
+                }
+                // Every link has a radio: this one needs a link of its own, which takes starting over
+                restart = !IsStreamingNow;
+                try { radio.Dispose(); } catch (Exception ex) { Log($"Closing {radio.Name}: {ex.Message}"); }
+            }
+            if (restart)
+                Log("Another radio was plugged in: restarting the probe to give it a link of its own.");
+        }
+        if (changed)
+            ShowRadios(slots.Select(s => s.Current));
+        return restart;
+    }
+
+    private static string LinkName(IReadOnlyList<ProbeRadioSlot> slots, int index) =>
+        slots.Count > 1 ? $"link {index + 1} to the desktop" : "the link to the desktop";
+
+    /// <summary>The radios served, for the Bluetooth setup's status.</summary>
+    private void ShowRadios(IEnumerable<IRadioDevice> radios)
+    {
+        var names = radios.Where(r => r is not ProbeNoRadio).Select(r => r switch
+        {
+            HackRfDevice h => $"HackRF {h.SerialNumber}",
+            RtlSdrDevice t => $"RTL-SDR {t.Identity}",
+            _ => r.Name,
+        }).ToList();
+        _state.Radio = names.Count > 0 ? string.Join(", ", names) : "No radio found";
+    }
+
     /// <summary>HackRFs and RTL-SDRs plugged in, open or not.</summary>
     private static int AttachedRadios()
     {
-        try { return HackRfDevice.ConnectedCount() + RtlSdrDevice.ConnectedCount(); }
-        catch (Exception) { return 0; }
+        // Each on its own: a missing libhackrf mustn't hide the RTL-SDRs (and look like an unplug)
+        int hackrfs = 0, rtlsdrs = 0;
+        try { hackrfs = HackRfDevice.ConnectedCount(); } catch (Exception) { }
+        try { rtlsdrs = RtlSdrDevice.ConnectedCount(); } catch (Exception) { }
+        return hackrfs + rtlsdrs;
     }
 
     /// <summary>The desktop revoked this probe over the link: forget it (the loop sees the pairing go and starts over unpaired).</summary>
@@ -328,12 +441,13 @@ internal sealed class ProbeHostService : BackgroundService
 
     /// <summary>
     /// Every free radio, HackRFs first, then RTL-SDRs; with --serial, only those whose serial ends with it. Empty (and
-    /// why, logged once) when there is none.
+    /// why, logged once) when there is none. Skips the radios in <paramref name="alreadyOpen"/> (serials and RTL-SDR
+    /// identities); with <paramref name="report"/> off, leaves the status and the waiting line alone (a poll for new radios).
     /// </summary>
-    private List<IRadioDevice> OpenRadios()
+    private List<IRadioDevice> OpenRadios(ISet<string>? alreadyOpen = null, bool report = true)
     {
         string? wanted = _options.Serial is { Length: > 0 } s ? s : null;
-        bool Matches(string serial) => wanted == null || serial.EndsWith(wanted, StringComparison.OrdinalIgnoreCase);
+        bool Matches(string serial) => (wanted == null || serial.EndsWith(wanted, StringComparison.OrdinalIgnoreCase)) && alreadyOpen?.Contains(serial) != true;
         var problems = new List<string>();
         var radios = new List<IRadioDevice>();
 
@@ -377,18 +491,11 @@ internal sealed class ProbeHostService : BackgroundService
             problems.Add($"can't open the RTL-SDR: {ex.Message}");
         }
 
-        if (radios.Count > 0)
-        {
-            _state.Radio = string.Join(", ", radios.Select(r => r switch
-            {
-                HackRfDevice h => $"HackRF {h.SerialNumber}",
-                RtlSdrDevice t => $"RTL-SDR {t.Identity}",
-                _ => r.Name,
-            }));
+        if (!report)
             return radios;
-        }
-
-        _state.Radio = "No radio found";
+        ShowRadios(radios);
+        if (radios.Count > 0)
+            return radios;
         string what = wanted != null ? $"a HackRF or RTL-SDR with serial {wanted}" : "a HackRF or RTL-SDR";
         Waiting($"Waiting for {what} (none found, or another program has it)" + (problems.Count > 0 ? $"; {string.Join("; ", problems)}." : "."));
         return radios;

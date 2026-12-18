@@ -197,7 +197,23 @@
                                     <div class="pr-dim">Last connected @(device.LastSeen is { } seen ? When(seen) : "never")</div>
                                 </td>
                                 <td>
-                                    @if (path != null)
+                                    @if (path != null && Radio.ProbeRadiosOf(device.DeviceId).Count == 0 && Radio.ProbeWithoutRadio(device.DeviceId) is { } radioless)
+                                    {
+                                        <span class="pr-status pr-waiting" title="The probe is connected, but no HackRF or RTL-SDR is plugged into it. Plug one in: the probe serves it over the same link.">
+                                            Connected, no radio plugged in
+                                        </span>
+                                        <div class="pr-dim" title="How the link runs">@path</div>
+                                        @if (radioless.DeviceStatus is { BatteryPercent: >= 0 } battery)
+                                        {
+                                            <div class="pr-dim pr-live">
+                                                <span class="@(battery is { BatteryPercent: <= 15, Charging: false } ? "pr-battery-low" : null)"
+                                                      title="@(battery.Charging ? "The phone's battery, charging" : "The phone's battery")">
+                                                    <i class="bi @BatteryIcon(battery)"></i> @battery.BatteryPercent%
+                                                </span>
+                                            </div>
+                                        }
+                                    }
+                                    else if (path != null)
                                     {
                                         <span class="pr-status @(inUse || usedBy != null ? "pr-online" : "pr-waiting")"
                                               title="@(inUse ? "This desktop's main radio: the Oscilloscope and transmissions use it" : usedBy != null ? $"{usedBy} uses it on a pipeline of its own, beside the main radio" : parked ? "You disconnected it: no tool uses it until you choose Use" : "Connected: any tool may be given it")">

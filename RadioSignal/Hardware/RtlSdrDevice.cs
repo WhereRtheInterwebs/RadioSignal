@@ -230,6 +230,26 @@ namespace RadioSignal.Hardware
             return device;
         }
 
+        /// <summary>
+        /// The identities (<see cref="Identity"/>) of the dongles plugged in, open or not; null when librtlsdr is
+        /// missing.
+        /// </summary>
+        public static string[]? ConnectedIdentities()
+        {
+            try
+            {
+                uint count = LibRtlSdr.rtlsdr_get_device_count();
+                var serials = new string[count];
+                for (uint i = 0; i < count; i++)
+                    serials[i] = ReadUsbSerial(i);
+                return AssignIdentities(serials);
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                return null;
+            }
+        }
+
         private static string ReadUsbSerial(uint index)
         {
             byte* manufacturer = stackalloc byte[LibRtlSdr.UsbStringLength];

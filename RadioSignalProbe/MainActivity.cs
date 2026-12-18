@@ -579,8 +579,8 @@ public partial class MainActivity : Activity
         _probeHeadline.SetTextColor(running ? badgeColor : Strong);
         _probeDetail.Text = running
             ? ProbeRuntime.StatusLine
-            : radio == null ? "Connect the radio to start."
             : _paired == null ? "Pair with a desktop to start."
+            : radio == null ? $"No radio plugged in: {_paired.ServerName} can still connect, and the probe takes the radio once one is plugged in."
             : _paired.LanKey == null
                 ? $"Starts streaming to {_paired.ServerName} when it asks. Pair again so it can also reach this phone on the LAN."
             : $"Starts streaming to {_paired.ServerName} when it asks, through its address or on the LAN.";
@@ -588,7 +588,7 @@ public partial class MainActivity : Activity
         Restyle(_probeToggle, running ? ButtonKind.Stop : ButtonKind.Run);
         int v = Dp(this, 14);
         _probeToggle.SetPadding(_probeToggle.PaddingLeft, v, _probeToggle.PaddingRight, v);
-        Ui.SetEnabled(_probeToggle, running || (!_busy && radio != null && _paired != null));
+        Ui.SetEnabled(_probeToggle, running || (!_busy && _paired != null));
         string cap = ProbeRuntime.CapGigabytes(this) is { } gb ? $"cap {gb:0.#} GB" : "cap: half the free space";
         _outboxStatus.Text = $"{ProbeRuntime.OutboxLine ?? "Outbox: empty"} ({cap})";
 
@@ -982,11 +982,6 @@ public partial class MainActivity : Activity
             Log("The probe is already running.");
             return false;
         }
-        if (_radio == null)
-        {
-            Log("Connect the radio first.");
-            return false;
-        }
         if (_busy)
         {
             Log("Wait for the running test to finish.");
@@ -1236,16 +1231,9 @@ public partial class MainActivity : Activity
         _desktopNote = null;
         OnPairingChanged();
         Log($"Paired with {paired.ServerName}.");
-        if (_radio != null)
-        {
-            if (ProbeRuntime.IsRunning)
-                StopServing();
-            StartUplink();
-        }
-        else
-        {
-            Log("Connect the radio, then Start probe.");
-        }
+        if (ProbeRuntime.IsRunning)
+            StopServing();
+        StartUplink();
     }
 
     private void OnPairedOverLan(RadioSignal.Remote.PairedDesktop paired) => RunOnUiThread(() =>

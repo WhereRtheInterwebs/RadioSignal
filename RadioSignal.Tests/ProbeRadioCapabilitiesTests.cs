@@ -120,6 +120,201 @@ public class ProbeRadioCapabilitiesTests
     }
 
     [Fact]
+    public async Task ProbeWithNoRadio_ConnectsButIsNoRadioOnTheDesktop()
+    {
+        using var server = new ProbeServer(new ProbeNoRadio(), port: 0, log: _ => { });
+        server.Start();
+        var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        remote.DeviceId = "empty-board";
+        Assert.False(remote.HasRadio);
+        Assert.Equal(1, remote.RadioCount);
+
+        // Tuning is harmless; a stream fails with why
+        remote.CarrierFrequencyMHz = 433.92;
+        Assert.ThrowsAny<Exception>(() => remote.StartRx(false));
+
+        // The desktop holds the link (the probe shows online) but never takes it as a radio
+        var pipeline = new RadioPipeline(433.92);
+        using var cts = new CancellationTokenSource();
+        var serving = pipeline.ServeProbeAsync(remote, cts.Token);
+        Assert.Same(remote, pipeline.ProbeWithoutRadio("empty-board"));
+        Assert.Empty(pipeline.AvailableProbes);
+        Assert.False(pipeline.IsProbeConnected);
+
+        cts.Cancel();
+        await serving.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(pipeline.ProbeWithoutRadio("empty-board"));
+    }
+
+    [Fact]
+    public async Task RadioUnpluggedAndPluggedBackIn_LinkStaysUp()
+    {
+        var slot = new ProbeRadioSlot(new RemoteProbeTests.ToneRadio());
+        using var server = new ProbeServer(slot, port: 0, log: _ => { });
+        server.Start();
+        var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        remote.DeviceId = "board";
+        Assert.True(remote.HasRadio);
+
+        var pipeline = new RadioPipeline(433.92) { AutoUseProbe = false };
+        using var cts = new CancellationTokenSource();
+        var serving = pipeline.ServeProbeAsync(remote, cts.Token);
+        await WaitUntil(() => pipeline.AvailableProbes.Contains(remote));
+
+        // Unplugged in the middle of a stream: the stream ends, the link stays, but it's no radio any more
+        var rx = remote.StartRx(false);
+        var buffer = new byte[4096];
+        rx.Read(buffer);
+        slot.Swap(new ProbeNoRadio()).Dispose();
+        await Assert.ThrowsAnyAsync<IOException>(() => Task.Run(() =>
+        {
+            while (true)
+                rx.Read(buffer);
+        }).WaitAsync(TimeSpan.FromSeconds(5)));
+        rx.Dispose();
+        await WaitUntil(() => pipeline.ProbeWithoutRadio("board") == remote);
+        Assert.False(remote.HasRadio);
+        Assert.DoesNotContain(remote, pipeline.AvailableProbes);
+        Assert.False(remote.Closed.IsCompleted);
+        Assert.ThrowsAny<Exception>(() => remote.StartRx(false));
+
+        // Plugged back in: the same link is a radio again
+        slot.Swap(new RemoteProbeTests.ToneRadio()).Dispose();
+        await WaitUntil(() => pipeline.AvailableProbes.Contains(remote));
+        Assert.True(remote.HasRadio);
+        Assert.Null(pipeline.ProbeWithoutRadio("board"));
+        Assert.False(remote.Closed.IsCompleted);
+
+        cts.Cancel();
+        await serving.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task MainRadioUnplugged_OnlyItsLinkChanges_AndTheOtherRadioStays()
+    {
+        // A board with two radios: a link each
+        var slotA = new ProbeRadioSlot(new RemoteProbeTests.ToneRadio());
+        var slotB = new ProbeRadioSlot(new RemoteProbeTests.ToneRadio());
+        using var serverA = new ProbeServer(slotA, port: 0, log: _ => { }) { RadioIndex = 0, RadioCount = 2 };
+        using var serverB = new ProbeServer(slotB, port: 0, log: _ => { }) { RadioIndex = 1, RadioCount = 2 };
+        serverA.Start();
+        serverB.Start();
+        var a = RemoteProbeRadio.Connect("127.0.0.1", serverA.Port);
+        var b = RemoteProbeRadio.Connect("127.0.0.1", serverB.Port);
+        a.DeviceId = b.DeviceId = "board";
+
+        var pipeline = new RadioPipeline(433.92) { AutoUseProbe = true };
+        using var cts = new CancellationTokenSource();
+        var servingA = pipeline.ServeProbeAsync(a, cts.Token);
+        await WaitUntil(() => pipeline.CurrentDevice == a);
+        var servingB = pipeline.ServeProbeAsync(b, cts.Token);
+        await WaitUntil(() => pipeline.AvailableProbes.Contains(b));
+
+        // The main radio is unplugged mid-stream; the stream's reader lets the radio go, as a tool's does
+        var rx = a.StartRx(false);
+        var buffer = new byte[4096];
+        rx.Read(buffer);
+        slotA.Swap(new ProbeNoRadio()).Dispose();
+        var error = await Assert.ThrowsAnyAsync<IOException>(() => Task.Run(() =>
+        {
+            while (true)
+                rx.Read(buffer);
+        }).WaitAsync(TimeSpan.FromSeconds(5)));
+        rx.Dispose();
+        pipeline.DisconnectHardware(error.Message);
+
+        // Its link stays up as a probe with no radio; the other radio's link isn't touched
+        await WaitUntil(() => pipeline.ProbeWithoutRadio("board") == a);
+        Assert.False(a.Closed.IsCompleted);
+        Assert.False(b.Closed.IsCompleted);
+        Assert.Contains(b, pipeline.AvailableProbes);
+
+        // Plugged back in: the same link is the main radio again
+        slotA.Swap(new RemoteProbeTests.ToneRadio()).Dispose();
+        await WaitUntil(() => pipeline.CurrentDevice == a);
+        Assert.False(a.Closed.IsCompleted);
+        Assert.False(b.Closed.IsCompleted);
+
+        // A stream the probe ends itself (its radio stopped) lets the radio go, but keeps the link, and the radio comes back
+        var rx2 = a.StartRx(false);
+        rx2.Read(buffer);
+        slotA.Swap(new RemoteProbeTests.ToneRadio()).Dispose(); // another radio in its place: the stream ends
+        await Assert.ThrowsAnyAsync<IOException>(() => Task.Run(() =>
+        {
+            while (true)
+                rx2.Read(buffer);
+        }).WaitAsync(TimeSpan.FromSeconds(5)));
+        rx2.Dispose();
+        pipeline.DisconnectHardware("The probe's radio stopped");
+        Assert.False(a.Closed.IsCompleted);
+        await WaitUntil(() => pipeline.CurrentDevice == a);
+
+        cts.Cancel();
+        await Task.WhenAll(servingA, servingB).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task UsingAnotherProbe_KeepsTheFirstConnected_AndARadioForOtherTools()
+    {
+        using var serverA = new ProbeServer(new RemoteProbeTests.ToneRadio(), port: 0, log: _ => { });
+        using var serverB = new ProbeServer(new RemoteProbeTests.ToneRadio(), port: 0, log: _ => { });
+        serverA.Start();
+        serverB.Start();
+        var a = RemoteProbeRadio.Connect("127.0.0.1", serverA.Port);
+        var b = RemoteProbeRadio.Connect("127.0.0.1", serverB.Port);
+        a.DeviceId = "phone";
+        b.DeviceId = "pi";
+
+        var pipeline = new RadioPipeline(433.92) { AutoUseProbe = true };
+        using var cts = new CancellationTokenSource();
+        var servingA = pipeline.ServeProbeAsync(a, cts.Token);
+        await WaitUntil(() => pipeline.CurrentDevice == a);
+        var servingB = pipeline.ServeProbeAsync(b, cts.Token);
+        await WaitUntil(() => pipeline.AvailableProbes.Contains(b));
+
+        // A streams while the user picks B: A's stream ends, its link doesn't
+        var rx = a.StartRx(false);
+        var buffer = new byte[4096];
+        rx.Read(buffer);
+        Assert.True(pipeline.UseProbe("pi"));
+        Assert.Same(b, pipeline.CurrentDevice);
+        var error = await Assert.ThrowsAnyAsync<IOException>(() => Task.Run(() =>
+        {
+            while (true)
+                rx.Read(buffer);
+        }).WaitAsync(TimeSpan.FromSeconds(5)));
+        rx.Dispose();
+        Assert.False(a.Closed.IsCompleted);
+        Assert.Contains(a, pipeline.AvailableProbes);
+        Assert.NotNull(pipeline.Registry.FindByDevice(a));
+
+        // That stream's error, reported late, doesn't take the new main radio down
+        typeof(RadioPipeline).GetMethod("DisconnectHardware", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
+            [typeof(string), typeof(RadioSignal.Hardware.IRadioDevice)])!.Invoke(pipeline, [error.Message, a]);
+        Assert.Same(b, pipeline.CurrentDevice);
+
+        // And back: B stays connected too
+        Assert.True(pipeline.UseProbe("phone"));
+        Assert.Same(a, pipeline.CurrentDevice);
+        Assert.False(b.Closed.IsCompleted);
+        Assert.Contains(b, pipeline.AvailableProbes);
+
+        cts.Cancel();
+        await Task.WhenAll(servingA, servingB).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > until)
+                throw new TimeoutException("The condition never came true.");
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
     public async Task OlderProbe_WithoutARadioDescription_IsTakenForAHackRf()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

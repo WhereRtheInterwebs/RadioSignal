@@ -116,7 +116,15 @@ namespace RadioSignal.Radios
         /// Removes <paramref name="device"/> and disposes it. False when it was not registered (it was displaced, or
         /// removed already); then it is not disposed here.
         /// </summary>
-        public bool Remove(IRadioDevice device)
+        public bool Remove(IRadioDevice device) => Remove(device, dispose: true);
+
+        /// <summary>
+        /// Takes <paramref name="device"/> out of the registry without closing it (a probe whose radio was unplugged:
+        /// its link stays up). False when it was not registered.
+        /// </summary>
+        public bool Detach(IRadioDevice device) => Remove(device, dispose: false);
+
+        private bool Remove(IRadioDevice device, bool dispose)
         {
             RadioHost? host;
             lock (_gate)
@@ -127,7 +135,8 @@ namespace RadioSignal.Radios
                 host = _hosts[index];
                 _hosts.RemoveAt(index);
             }
-            DisposeQuietly(host.Device);
+            if (dispose)
+                DisposeQuietly(host.Device);
             Console.WriteLine($"[Radios] Removed {host}");
             RaiseChanged();
             return true;

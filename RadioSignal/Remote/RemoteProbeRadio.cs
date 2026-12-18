@@ -164,17 +164,62 @@ namespace RadioSignal.Remote
         /// </summary>
         public int RadioIndex { get; private init; }
 
-        /// <summary>How many radios the probe serves (1 for a probe too old to say).</summary>
+        /// <summary>How many radios (links) the probe serves (1 for a probe too old to say).</summary>
         public int RadioCount { get; private init; } = 1;
+
+        /// <summary>
+        /// False while no radio is plugged in behind this link: it only shows the probe online (battery, updates), and
+        /// isn't a radio for any tool. Changes while the link stays up (<see cref="RadioChanged"/>) when the probe's
+        /// radio is unplugged or one is plugged in.
+        /// </summary>
+        public bool HasRadio { get; private set; } = true;
+
+        /// <summary>
+        /// Raised on the link's reader thread when the probe says its radio changed behind this link (unplugged, or one
+        /// plugged in): <see cref="HasRadio"/>, <see cref="Name"/> and the capabilities are the new radio's, and any
+        /// stream on the old one has ended.
+        /// </summary>
+        public event Action? RadioChanged;
+
+        private long _probeEndedStreamAt; // Stopwatch ticks; 0: never
+
+        /// <summary>
+        /// True for a little while after the probe itself ended a stream: its radio stopped, was unplugged or changed.
+        /// The probe answered, so the link is fine: closing it for that stream's error would only make the probe redial.
+        /// </summary>
+        public bool ProbeEndedStreamRecently
+        {
+            get
+            {
+                long at = Interlocked.Read(ref _probeEndedStreamAt);
+                return at != 0 && Stopwatch.GetElapsedTime(at) < TimeSpan.FromSeconds(15);
+            }
+        }
+
+        /// <summary>
+        /// Ends this desktop's streams on the probe's radio (their readers get an <see cref="IOException"/> and stop
+        /// them as usual), leaving the link up: the main pipeline switched to another radio.
+        /// </summary>
+        public void EndStreams(string reason)
+        {
+            var gone = new IOException(reason);
+            _rx?.End(gone);
+            _packed?.End(gone);
+            _adsb?.End(gone);
+            _sweep?.End(gone);
+            _tx?.Fail(gone);
+        }
+
+        private void NoteProbeEndedStream() => Interlocked.Exchange(ref _probeEndedStreamAt, Stopwatch.GetTimestamp());
 
         /// <summary>The paired phone for the first radio (as before); the phone and the radio's number for the others.</summary>
         string? IRadioDevice.Serial => DeviceId == null ? null : RadioIndex == 0 ? DeviceId : $"{DeviceId}#{RadioIndex + 1}";
 
         /// <summary>The radio plugged into the probe: HackRF for probes too old to say.</summary>
-        public RadioSignal.Radios.RadioKind RemoteRadioKind { get; private init; } = RadioSignal.Radios.RadioKind.HackRf;
+        public RadioSignal.Radios.RadioKind RemoteRadioKind { get; private set; } = RadioSignal.Radios.RadioKind.HackRf;
 
         /// <summary>What the probe said its radio can do, or null for a probe too old to say (then a HackRF is assumed).</summary>
-        internal RadioSignal.Radios.RadioCapabilities? RemoteCapabilities { get; private init; }
+        internal RadioSignal.Radios.RadioCapabilities? RemoteCapabilities { get; private set; }
 
         /// <summary>
         /// The probe radio's tuning range and sample rates (a HackRF's for an older probe), with what the link itself
@@ -246,7 +291,11 @@ namespace RadioSignal.Remote
                 // Probes with several radios say which this link carries; older ones have one
                 int at = 8 + ProbeProtocol.RadioCapabilitiesBytes;
                 bool counted = radio != null && span.Length >= at + 2 && span[at + 1] >= 1 && span[at] < span[at + 1];
-                int radioIndex = counted ? span[at] : 0, radioCount = counted ? span[at + 1] : 1;
+                // "Of 0": no radio is plugged in behind this link; then how many links the probe has (absent: 1)
+                bool none = radio != null && span.Length >= at + 2 && span[at + 1] == 0;
+                int links = none && span.Length >= at + 3 && span[at + 2] > span[at] ? span[at + 2] : 1;
+                int radioIndex = counted || none && span[at] < links ? span[at] : 0;
+                int radioCount = counted ? span[at + 1] : none ? links : 1;
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit)
                 {
                     SupportsOutbox = outbox,
@@ -258,6 +307,7 @@ namespace RadioSignal.Remote
                     RemoteCapabilities = radio?.Capabilities,
                     RadioIndex = radioIndex,
                     RadioCount = radioCount,
+                    HasRadio = !none,
                 };
             }
             catch (Exception ex)
@@ -271,6 +321,52 @@ namespace RadioSignal.Remote
             }
         }
 
+        /// <summary>
+        /// The probe's radio changed behind this link (<see cref="ProbeMessageType.RadioChanged"/>): take on the new
+        /// radio, end the streams that ran on the old one, and raise <see cref="RadioChanged"/> off the reader thread
+        /// (whoever handles it may make requests over this link, whose answers this thread reads).
+        /// </summary>
+        private void AcceptRadioChanged(byte[] body)
+        {
+            try
+            {
+                var span = (ReadOnlySpan<byte>)body;
+                string name = ProbeProtocol.ReadString(ref span);
+                string description = ProbeProtocol.ReadString(ref span);
+                if (span.Length < 2 + ProbeProtocol.RadioCapabilitiesBytes + 3)
+                    return;
+                bool transmit = span[0] != 0, sweep = span[1] != 0;
+                var radio = ProbeProtocol.ReadRadioCapabilities(span.Slice(2));
+                bool hasRadio = span[2 + ProbeProtocol.RadioCapabilitiesBytes + 2] != 0;
+                Name = $"{name} (probe)";
+                Description = $"{description} via probe {_connection.RemoteEndPoint}";
+                SupportsTransmit = transmit;
+                SupportsProbeSweep = sweep;
+                if (radio is { } r)
+                {
+                    RemoteRadioKind = r.Kind;
+                    RemoteCapabilities = r.Capabilities;
+                }
+                HasRadio = hasRadio;
+            }
+            catch (Exception ex) when (ex is ArgumentException or IndexOutOfRangeException)
+            {
+                return; // malformed: keep the radio as it was
+            }
+            NoteProbeEndedStream();
+            var gone = new IOException(HasRadio ? "The probe's radio changed." : "The probe's radio was unplugged.");
+            _rx?.End(gone);
+            _packed?.End(gone);
+            _adsb?.End(gone);
+            _sweep?.End(gone);
+            _tx?.Fail(gone);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { RadioChanged?.Invoke(); }
+                catch (Exception ex) { Console.WriteLine($"[Probe] Radio change: {ex.Message}"); }
+            });
+        }
+
         /// <summary>Completes when the link ends: lost, closed by the probe, or this radio disposed.</summary>
         public Task Closed => _closed.Task;
 
@@ -280,13 +376,13 @@ namespace RadioSignal.Remote
         /// <summary>Bytes this desktop has sent over the link, framing included (TX samples are most of it).</summary>
         internal long LinkBytesSent => _connection.BytesSent;
 
-        public string Name { get; }
+        public string Name { get; private set; }
 
-        public string Description { get; }
+        public string Description { get; private set; }
 
         public bool SupportsSweep { get; }
 
-        public bool SupportsTransmit { get; }
+        public bool SupportsTransmit { get; private set; }
 
         public double CarrierFrequencyMHz { set => Call(ProbeOp.SetCarrierMHz, value); }
 
@@ -546,7 +642,7 @@ namespace RadioSignal.Remote
             throw new NotSupportedException("A probe can't send the raw sweep: it assembles the sweep on the phone (StartProbeSweep).");
 
         /// <summary>The probe runs the frequency sweep and assembles it on the phone (<see cref="StartProbeSweep"/>).</summary>
-        public bool SupportsProbeSweep { get; private init; }
+        public bool SupportsProbeSweep { get; private set; }
 
         /// <summary>
         /// Starts the frequency sweep on the probe. The phone does the per-block FFTs and pass assembly and sends
@@ -951,6 +1047,7 @@ namespace RadioSignal.Remote
                         {
                             var span = (ReadOnlySpan<byte>)body;
                             string reason = ProbeProtocol.ReadString(ref span);
+                            NoteProbeEndedStream();
                             _rx?.End(new IOException($"The probe's radio stopped: {reason}"));
                             _packed?.End(new IOException($"The probe's radio stopped: {reason}"));
                             _adsb?.End(new IOException($"The probe's radio stopped: {reason}"));
@@ -964,11 +1061,15 @@ namespace RadioSignal.Remote
                         {
                             var span = (ReadOnlySpan<byte>)body;
                             string reason = ProbeProtocol.ReadString(ref span);
+                            NoteProbeEndedStream();
                             _tx?.Fail(new IOException($"The probe's radio stopped transmitting: {reason}"));
                             break;
                         }
                         case ProbeMessageType.SweepUpdate:
                             _sweep?.Accept(body);
+                            break;
+                        case ProbeMessageType.RadioChanged:
+                            AcceptRadioChanged(body);
                             break;
                         case ProbeMessageType.RecordingEnded:
                         {

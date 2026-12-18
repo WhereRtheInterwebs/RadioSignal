@@ -520,6 +520,75 @@ namespace RadioSignal
         {
             ArgumentNullException.ThrowIfNull(probe);
 
+            // The probe's radio can be unplugged, or one plugged in, while the link stays up: the link then moves between
+            // the registry (a radio for the tools) and the radio-less links (the probe online, nothing to use)
+            var changed = new SemaphoreSlim(0);
+            void OnRadioChanged()
+            {
+                try { changed.Release(); } catch (ObjectDisposedException) { }
+            }
+            probe.RadioChanged += OnRadioChanged;
+            bool inRegistry = false, radioless = false;
+            bool first = true, wasInUse = false;
+            try
+            {
+                while (true)
+                {
+                    if (probe.HasRadio)
+                    {
+                        EnterRegistry(probe, first ? takeOver : wasInUse);
+                        inRegistry = true;
+                    }
+                    else
+                    {
+                        EnterRadioless(probe);
+                        radioless = true;
+                    }
+                    first = false;
+
+                    var change = changed.WaitAsync(cancellationToken);
+                    var done = await Task.WhenAny(probe.Closed, change).ConfigureAwait(false);
+                    if (done != change || cancellationToken.IsCancellationRequested || probe.Closed.IsCompleted)
+                        break;
+
+                    wasInUse = ReferenceEquals(device, probe);
+                    if (inRegistry)
+                    {
+                        LeaveRegistry(probe, probe.HasRadio ? "the probe's radio changed" : "the probe's radio was unplugged");
+                        inRegistry = false;
+                    }
+                    if (radioless)
+                    {
+                        LeaveRadioless(probe);
+                        radioless = false;
+                    }
+                    Console.WriteLine($"[RadioPipeline] Probe {probe.DeviceId ?? probe.RemoteEndPoint}: {(probe.HasRadio ? $"now serves {probe.Name}" : "its radio was unplugged; the link stays up")}");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The desktop is shutting down
+            }
+            finally
+            {
+                probe.RadioChanged -= OnRadioChanged;
+                if (inRegistry)
+                    LeaveRegistry(probe, "the probe link closed");
+                if (radioless)
+                    LeaveRadioless(probe);
+                probe.Dispose();
+            }
+        }
+
+        /// <summary>Adds a probe link that has a radio to the registry, and makes it the radio when it should be.</summary>
+        private void EnterRegistry(Remote.RemoteProbeRadio probe, bool takeOver)
+        {
+            // The same radio's link from while it had no radio (a redial): this one replaces it
+            if (_probesWithoutRadio.TryGetValue(RadiolessKey(probe), out var stale) && !ReferenceEquals(stale, probe))
+            {
+                try { stale.Dispose(); } catch { }
+            }
+
             var host = _registry.Add(probe, out var displaced);
             // The phone's older link: close it, unless it is still the radio in use (switching below, or its link
             // closing, disconnects it then)
@@ -536,25 +605,64 @@ namespace RadioSignal
             // disconnected (parked) waits until they choose it again.
             if (takeOver || (!host.IsParked && (replacesRadioInUse || (AutoUseProbe && device == null))))
                 UseProbe(probe);
-
-            try
-            {
-                await probe.Closed.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // The desktop is shutting down
-            }
-            finally
-            {
-                if (device == probe)
-                    DisconnectHardware("the probe link closed");
-                bool wasAvailable = _registry.Remove(probe);
-                probe.Dispose();
-                if (wasAvailable)
-                    ProbeAvailabilityChanged?.Invoke();
-            }
         }
+
+        /// <summary>Takes a probe link out of the registry, leaving the link up; the radio in use falls back first.</summary>
+        private void LeaveRegistry(Remote.RemoteProbeRadio probe, string reason)
+        {
+            // Out of the registry first, so letting go of it below can't close the link (the link closing is what
+            // ends it otherwise)
+            bool left = _registry.Detach(probe);
+            if (ReferenceEquals(device, probe))
+                DisconnectHardware(reason);
+            if (left)
+                ProbeAvailabilityChanged?.Invoke();
+        }
+
+        /// <summary>Links of probes with no radio plugged in behind them: the probe online, but no radio for any tool.</summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Remote.RemoteProbeRadio> _probesWithoutRadio = new();
+
+        /// <summary>Which of which probe's links: the phone (or the address, for a link that didn't say) and the radio's number.</summary>
+        private static string RadiolessKey(Remote.RemoteProbeRadio probe) =>
+            $"{probe.DeviceId ?? $"@{probe.RemoteEndPoint}"}#{probe.RadioIndex}";
+
+        /// <summary>Holds a probe link with no radio plugged in behind it: online, never a radio.</summary>
+        private void EnterRadioless(Remote.RemoteProbeRadio probe)
+        {
+            string key = RadiolessKey(probe);
+            if (_probesWithoutRadio.TryGetValue(key, out var older) && !ReferenceEquals(older, probe))
+            {
+                try { older.Dispose(); } catch { } // the probe redialed: the older link is stale
+            }
+            // Likewise an older link of the same radio still in the registry
+            if (probe.DeviceId != null)
+            {
+                foreach (var host in _registry.Hosts)
+                {
+                    if (host.Device is Remote.RemoteProbeRadio other && !ReferenceEquals(other, probe) &&
+                        other.DeviceId == probe.DeviceId && other.RadioIndex == probe.RadioIndex)
+                    {
+                        try { other.Dispose(); } catch { }
+                    }
+                }
+            }
+            _probesWithoutRadio[key] = probe;
+            Console.WriteLine($"[RadioPipeline] Probe {probe.DeviceId ?? probe.RemoteEndPoint} is connected with no radio plugged in");
+            ProbeAvailabilityChanged?.Invoke();
+        }
+
+        private void LeaveRadioless(Remote.RemoteProbeRadio probe)
+        {
+            if (_probesWithoutRadio.TryRemove(new KeyValuePair<string, Remote.RemoteProbeRadio>(RadiolessKey(probe), probe)))
+                ProbeAvailabilityChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// A link of phone <paramref name="deviceId"/>'s probe with no radio plugged in behind it (its first such link),
+        /// or null.
+        /// </summary>
+        public Remote.RemoteProbeRadio? ProbeWithoutRadio(string deviceId) =>
+            _probesWithoutRadio.Values.Where(p => p.DeviceId == deviceId).OrderBy(p => p.RadioIndex).FirstOrDefault();
 
         /// <summary>
         /// Makes <see cref="AvailableProbe"/> the pipeline's radio, replacing the current one, and turns
@@ -641,7 +749,7 @@ namespace RadioSignal
             if (host == null || !host.IsIdle)
                 return false;
             if (device != null)
-                DisconnectHardware($"switching to {probe.Name}");
+                Disconnect($"switching to {probe.Name}", onlyIf: null, letGo: true);
             bool connected = Attach(host, removeIfRefused: false);
             ProbeAvailabilityChanged?.Invoke();
             return connected;
@@ -786,11 +894,31 @@ namespace RadioSignal
         /// Safely disconnects and disposes the radio in use (removing it from the registry), engaging simulation mode
         /// in the GUI. Invoked when a hardware glitch/stall is detected or when disconnected manually.
         /// </summary>
-        public void DisconnectHardware(string reason = "Hardware glitch detected")
+        public void DisconnectHardware(string reason = "Hardware glitch detected") => Disconnect(reason, onlyIf: null, letGo: false);
+
+        /// <summary>
+        /// A stream on <paramref name="streamRadio"/> failed: disconnects it, but only if it is still the radio in use.
+        /// A stream left over from a radio this pipeline switched away from must not take the new one down.
+        /// </summary>
+        private void DisconnectHardware(string reason, IRadioDevice? streamRadio) =>
+            Disconnect(reason, streamRadio, letGo: false);
+
+        /// <summary>
+        /// The core of <see cref="DisconnectHardware(string)"/>. With <paramref name="onlyIf"/>, only that radio is
+        /// disconnected (nothing happens when another is in use). With <paramref name="letGo"/> (switching to another
+        /// radio), a probe whose link is up is only let go: its streams end, and it stays a radio for the other tools.
+        /// </summary>
+        private void Disconnect(string reason, IRadioDevice? onlyIf, bool letGo)
         {
             // Several threads can get here at once (a stalled reader, a failed setting, the UI). Take the device
             // atomically so exactly one of them disposes it and the others see null from then on.
-            var dev = Interlocked.Exchange(ref device, null);
+            var dev = onlyIf == null ? Interlocked.Exchange(ref device, null)
+                : ReferenceEquals(Interlocked.CompareExchange(ref device, null, onlyIf), onlyIf) ? onlyIf : null;
+            if (onlyIf != null && dev == null)
+            {
+                Console.WriteLine($"[RadioPipeline] A stream on {onlyIf.Name} ended ({reason}); it isn't the radio in use any more");
+                return;
+            }
             if (dev != null)
                 SignalRadioChanged();
             if (dev != null && dev == _probeRecordingRadio)
@@ -799,9 +927,25 @@ namespace RadioSignal
             if (dev != null)
             {
                 name = _registry.FindByDevice(dev)?.DisplayName ?? name;
+                if (letGo && dev is Remote.RemoteProbeRadio other && !other.Closed.IsCompleted)
+                {
+                    // Another radio becomes the main one: this probe stays connected and listed, free for any tool
+                    // Its streams end first, so a tool given it next isn't caught by that
+                    other.EndStreams($"{reason}: the main radio changed");
+                    _registry.FindByDevice(dev)?.Release();
+                }
+                else if (dev is Remote.RemoteProbeRadio probe && KeepsProbeLink(probe))
+                {
+                    // The probe ended the stream itself (its radio stopped, or was unplugged): the link is fine. It
+                    // stays up and the radio stays listed, free for the next session; closing it would only make the
+                    // probe redial, and take the radio off every tool meanwhile.
+                    _registry.FindByDevice(dev)?.Release();
+                    if (_boundRadioId == null && probe.HasRadio)
+                        ReattachProbeSoon(probe);
+                }
                 // Removing it disposes it. A probe link replaced by the phone's newer one has already left the
                 // registry: dispose that one here.
-                if (!_registry.Remove(dev))
+                else if (!_registry.Remove(dev))
                 {
                     try
                     {
@@ -818,6 +962,37 @@ namespace RadioSignal
             Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
             HardwareDisconnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// A probe link to keep when its radio is let go: it is up, and the probe itself said why the stream ended (its
+        /// radio stopped or was unplugged). A link that just went quiet is closed as before, so the probe redials.
+        /// </summary>
+        private static bool KeepsProbeLink(Remote.RemoteProbeRadio probe) =>
+            !probe.Closed.IsCompleted && (!probe.HasRadio || probe.ProbeEndedStreamRecently);
+
+        /// <summary>
+        /// The main radio was a probe whose stream the probe ended, link still up: take it back shortly, as its redial
+        /// used to, unless something else became the radio, the user set it aside, or a tool has it.
+        /// </summary>
+        private void ReattachProbeSoon(Remote.RemoteProbeRadio probe)
+        {
+            if (!AutoUseProbe)
+                return;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                try
+                {
+                    if (device == null && AutoUseProbe && probe.HasRadio && !probe.Closed.IsCompleted &&
+                        _registry.FindByDevice(probe) is { IsParked: false, IsIdle: true })
+                        UseProbe(probe);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The desktop is shutting down
+                }
+            });
         }
 
         #region Set Functions
@@ -1117,6 +1292,8 @@ namespace RadioSignal
                 Interlocked.Exchange(ref _liveOverruns, 0);
                 Interlocked.Exchange(ref _liveFramesDropped, 0);
 
+                // The radio this stream runs on: its failure disconnects only that one, should another be in use by then
+                var liveRadio = device;
                 if (RxSourceFactory != null || device != null)
                 {
                     try
@@ -1161,7 +1338,7 @@ namespace RadioSignal
                         readerStalled = error is TimeoutException;
                         Console.WriteLine($"[RadioPipeline] {(simulated ? "Simulated" : RadioName ?? "Radio")} stream read failure: {error.Message}");
                         if (!simulated)
-                            DisconnectHardware(error.Message);
+                            DisconnectHardware(error.Message, liveRadio);
                         break;
                     }
                     if (frame == null)
@@ -2312,7 +2489,7 @@ namespace RadioSignal
                     {
                         // The probe's radio failed or the link was lost: as with a local sweep, the radio is gone
                         Console.WriteLine($"[RadioPipeline] Probe sweep failure: {ex.Message}");
-                        DisconnectHardware(ex.Message);
+                        DisconnectHardware(ex.Message, probe);
                         yield break;
                     }
                     if (update == null)
@@ -2487,7 +2664,7 @@ namespace RadioSignal
                                 if (readException != null)
                                 {
                                     Console.WriteLine($"[RadioPipeline] HackRF sweep read failure: {readException.Message}");
-                                    DisconnectHardware(readException.Message);
+                                    DisconnectHardware(readException.Message, hw);
                                     break;
                                 }
 
@@ -3708,9 +3885,10 @@ namespace RadioSignal
                 RawBuffer = new byte[bufferSize];
                 await WaitFinishStreaming();
                 IRadioRxStream? rxStream = null;
+                IRadioDevice? rawRadio = null;
                 try
                 {
-                    rxStream = RequireDevice().StartRx(enableAmp: false);
+                    rxStream = (rawRadio = RequireDevice()).StartRx(enableAmp: false);
                     _AMPEnable = false;
                 }
                 catch (Exception ex)
@@ -3738,7 +3916,7 @@ namespace RadioSignal
                             }
                             catch (Exception ex)
                             {
-                                DisconnectHardware($"Raw stream error: {ex.Message}");
+                                DisconnectHardware($"Raw stream error: {ex.Message}", rawRadio);
                                 break;
                             }
 
