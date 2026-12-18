@@ -956,6 +956,10 @@ namespace RadioSignal
                         Console.WriteLine($"[RadioPipeline] Exception while disposing {dev.Name}: {ex.Message}");
                     }
                 }
+                // A radio on this computer was the main one: closing it ended its streams, now it comes back as a
+                // radio for the other tools
+                if (letGo && dev is HackRfDevice or RtlSdrDevice)
+                    ReopenLocalRadioSoon(dev);
             }
 
             HardwareStatusMessage = $"{name} disconnected ({reason}) — Simulation / Replay Mode active";
@@ -970,6 +974,50 @@ namespace RadioSignal
         /// </summary>
         private static bool KeepsProbeLink(Remote.RemoteProbeRadio probe) =>
             !probe.Closed.IsCompleted && (!probe.HasRadio || probe.ProbeEndedStreamRecently);
+
+        /// <summary>
+        /// Opens again the radio on this computer that the main pipeline closed to switch to another (<paramref name="closed"/>,
+        /// by its serial: no other), and lists it for the other tools. Closing is what ends every stream that ran on it;
+        /// the short wait lets the driver let go of it first.
+        /// </summary>
+        private void ReopenLocalRadioSoon(IRadioDevice closed)
+        {
+            string? hackrf = (closed as HackRfDevice)?.SerialNumber;
+            string? rtl = (closed as RtlSdrDevice)?.Identity;
+            string name = closed.Name;
+            _ = Task.Run(async () =>
+            {
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500 * (attempt + 1))).ConfigureAwait(false);
+                    try
+                    {
+                        IRadioDevice? reopened = null;
+                        if (hackrf != null && !_registry.Contains(RadioRegistry.IdFor(RadioKind.HackRf, hackrf)))
+                            reopened = HackRfDevice.OpenAll(serial => serial != hackrf).FirstOrDefault();
+                        else if (rtl != null && !_registry.Contains(RadioRegistry.IdFor(RadioKind.RtlSdr, rtl)))
+                            reopened = RtlSdrDevice.OpenFirst(id => id != rtl);
+                        else
+                            return; // back already (a scan found it)
+                        if (reopened != null)
+                        {
+                            _registry.Add(reopened);
+                            Console.WriteLine($"[RadioPipeline] {name} is a radio for the other tools again");
+                            return;
+                        }
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return; // the desktop is shutting down
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] Reopening {name}: {ex.Message}");
+                    }
+                }
+                Console.WriteLine($"[RadioPipeline] {name} didn't open again: scan for it in the Radio Manager");
+            });
+        }
 
         /// <summary>
         /// The main radio was a probe whose stream the probe ended, link still up: take it back shortly, as its redial
