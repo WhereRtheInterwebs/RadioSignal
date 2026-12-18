@@ -72,9 +72,6 @@ namespace RadioSignal.Radios
 
         public bool IsIdle => Holder == null;
 
-        /// <summary>True when the user set this radio aside (<see cref="RadioRegistry.Park"/>): no tool may use it.</summary>
-        public bool IsParked => _registry.IsParked(Id);
-
         /// <summary>A radio reached over a network (a probe) rather than plugged into this computer.</summary>
         public bool IsRemote => Kind == RadioKind.Probe;
 

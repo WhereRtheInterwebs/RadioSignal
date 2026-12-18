@@ -384,14 +384,14 @@ public class RadioRegistryTests
     }
 
     [Fact]
-    public void Pipeline_SettingTheRadioAside_KeepsItOpen_AndReconnectSkipsIt()
+    public void Pipeline_DisablingTheRadio_KeepsItOpen_AndReconnectSkipsIt()
     {
         var radio = new StubRadio(serial: "1");
         using var registry = new RadioRegistry();
         using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
         pipeline.ConnectRadio(radio);
 
-        registry.Park("hackrf:1");
+        registry.UpdateProfile(registry.Find("hackrf:1")!.Profile with { Enabled = false });
         pipeline.DetachRadio("test");
 
         Assert.False(pipeline.IsHardwareConnected);
@@ -399,7 +399,7 @@ public class RadioRegistryTests
         Assert.True(registry.Find("hackrf:1")!.IsIdle);
         Assert.False(pipeline.TryConnectHardware());
 
-        registry.Unpark("hackrf:1");
+        registry.UpdateProfile(registry.Find("hackrf:1")!.Profile with { Enabled = true });
         Assert.True(pipeline.TryConnectHardware());
         Assert.Equal("hackrf:1", pipeline.RadioIdInUse);
     }

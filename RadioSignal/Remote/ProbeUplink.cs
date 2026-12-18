@@ -361,6 +361,7 @@ namespace RadioSignal.Remote
         {
             ProbePairingClient.LanOnlyValue => "the desktop takes this phone on the LAN only (its Probes page says so)",
             ProbePairingClient.WanOnlyValue => "the desktop takes this phone through its public address only (its Probes page says so)",
+            ProbePairingClient.HeldValue => "the desktop disconnected this probe: choose Connect on its Probes page",
             _ => $"the desktop refused ({refusal})",
         };
 

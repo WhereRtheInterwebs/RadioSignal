@@ -522,11 +522,6 @@ namespace RadioSignal.Radios
                 why = "it is disabled";
                 return false;
             }
-            if (host.IsParked)
-            {
-                why = "it was disconnected by the user";
-                return false;
-            }
             if (request.Transmit && !caps.CanTransmit)
             {
                 why = "it can't transmit";

@@ -189,11 +189,22 @@
                             bool canDial = device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan && !Links.IsOnLan(device.DeviceId);
                             bool inUse = Radio.ProbeDeviceInUse == device.DeviceId;
                             string? usedBy = UsedBy(device.DeviceId);
-                            bool parked = Radio.IsProbeParked(device.DeviceId);
-                            bool waitingToUse = !inUse && usedBy == null && Radio.AvailableProbes.Any(p => p.DeviceId == device.DeviceId);
                             <tr>
                                 <td title="Paired @When(device.PairedAt)">
-                                    @device.Name
+                                    @if (_renaming == device.DeviceId)
+                                    {
+                                        <form class="pr-inline-edit" @onsubmit="() => SaveName(device.DeviceId)">
+                                            <input class="pr-input pr-input-sm" @bind="_nameDraft" @bind:event="oninput" maxlength="@ProbeDeviceRegistry.MaxNameLength"
+                                                   aria-label="Name" @onkeydown="OnRenameKey" />
+                                            <button type="submit" class="btn btn-sm btn-info py-0">Save</button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => _renaming = null">Cancel</button>
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        <span class="pr-name">@device.Name</span>
+                                        <button type="button" class="pr-icon-btn" title="Rename (on this desktop)" @onclick="() => StartRename(device)"><i class="bi bi-pencil"></i></button>
+                                    }
                                     @if (device.About is { } about)
                                     {
                                         <div class="pr-dim" title="@(about.Runtime.Length > 0 ? $"{about.Version} ({about.Runtime})" : about.Version)">
@@ -227,8 +238,8 @@
                                     else if (path != null)
                                     {
                                         <span class="pr-status @(inUse || usedBy != null ? "pr-online" : "pr-waiting")"
-                                              title="@(inUse ? "This desktop's main radio: the Oscilloscope and transmissions use it" : usedBy != null ? $"{usedBy} uses it on a pipeline of its own, beside the main radio" : parked ? "You disconnected it: no tool uses it until you choose Use" : "Connected: any tool may be given it")">
-                                            @(inUse ? "In use (main radio)" : usedBy != null ? $"In use by {usedBy}" : parked ? "Connected, set aside" : "Connected, not in use")
+                                              title="@(inUse ? "This desktop's main radio: the Oscilloscope and transmissions use it (Radio Manager chooses it)" : usedBy != null ? $"{usedBy} uses it on a pipeline of its own, beside the main radio" : "Connected: Radio Manager may give its radios to any tool")">
+                                            @(inUse ? "Main radio" : usedBy != null ? $"In use by {usedBy}" : "Connected")
                                         </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
                                         @if (Radio.ProbeRadiosOf(device.DeviceId) is { Count: > 1 } radios)
@@ -255,6 +266,14 @@
                                                 }
                                             </div>
                                         }
+                                    }
+                                    else if (device.Held)
+                                    {
+                                        <span class="pr-status" title="You disconnected it: this desktop refuses its links and doesn't dial it until you choose Connect">Disconnected</span>
+                                    }
+                                    else if (_waitingFor.Contains(device.DeviceId))
+                                    {
+                                        <span class="pr-status pr-waiting" title="It dials this desktop itself, and tries again within half a minute">Waiting for it to call in…</span>
                                     }
                                     else if (Dialer.Scanning && canDial)
                                     {
@@ -314,22 +333,17 @@
                                     }
                                     else
                                     {
-                                        @if (inUse || usedBy != null)
+                                        @if (path != null)
                                         {
                                             <button type="button" class="btn btn-sm btn-outline-warning py-0"
-                                                    title="@($"Stop using {device.Name}{(usedBy != null ? $" (ends the {usedBy} session on it)" : " (Sim / Replay mode)")}. If it reconnects, it waits here until you choose Use.")"
-                                                    @onclick="() => DisconnectProbe(device.DeviceId)">Disconnect</button>
+                                                    title="@($"Close {device.Name}'s link{(usedBy != null ? $" (ends the {usedBy} session on it)" : inUse ? " (the main radio falls back)" : "")}. Its radios leave Radio Manager, and it stays disconnected until you choose Connect.")"
+                                                    @onclick="() => DisconnectDevice(device.DeviceId)">Disconnect</button>
                                         }
-                                        else if (waitingToUse)
-                                        {
-                                            <button type="button" class="btn btn-sm btn-info py-0"
-                                                    title="@(Radio.IsHardwareConnected ? $"Use {device.Name} instead of {Radio.RadioName}" : $"Make {device.Name} this desktop's radio")"
-                                                    @onclick="() => UseProbe(device.DeviceId)">Use</button>
-                                        }
-                                        @if (canDial)
+                                        else if (device.Held || canDial)
                                         {
                                             <button type="button" class="btn btn-sm btn-outline-info py-0" disabled="@(_rowDialing == device.DeviceId)"
-                                                    title="Dial @device.Name at @device.LanAddress and make it the radio" @onclick="() => DialDevice(device)">
+                                                    title="@(canDial ? $"Dial {device.Name} at {device.LanAddress}" : $"Let {device.Name} connect again: it calls this desktop itself")"
+                                                    @onclick="() => ConnectDevice(device)">
                                                 @(_rowDialing == device.DeviceId ? "…" : "Connect")
                                             </button>
                                         }
@@ -621,6 +635,68 @@
         }
     }
 
+    /// <summary>Probes let connect again that dial this desktop themselves: "waiting for it to call in" until they do.</summary>
+    private readonly HashSet<string> _waitingFor = new();
+
+    /// <summary>Connect: lets a disconnected probe connect again, and dials it when it can be reached on the LAN.</summary>
+    private async Task ConnectDevice(ProbeDevice device)
+    {
+        _rowMessage = null;
+        bool canDial = device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan;
+        Registry.SetHeld(device.DeviceId, false);
+        if (canDial)
+        {
+            await DialDevice(device);
+            if (_rowMessage is { Connected: true })
+                return;
+        }
+        // It dials in itself (behind NAT, or the LAN dial failed): its next try gets in, within its backoff (≤ 30 s)
+        _waitingFor.Add(device.DeviceId);
+        string id = device.DeviceId;
+        _ = Task.Delay(TimeSpan.FromSeconds(60)).ContinueWith(_ => InvokeAsync(() =>
+        {
+            _waitingFor.Remove(id);
+            StateHasChanged();
+        }));
+    }
+
+    /// <summary>Disconnect: closes every link of the probe (its radios leave the desktop) and keeps it out until Connect.</summary>
+    private void DisconnectDevice(string deviceId)
+    {
+        _rowMessage = null;
+        _waitingFor.Remove(deviceId);
+        Registry.SetHeld(deviceId, true);
+        Links.Close(deviceId);
+    }
+
+    private string? _renaming;
+    private string _nameDraft = "";
+
+    private void StartRename(ProbeDevice device)
+    {
+        _renaming = device.DeviceId;
+        _nameDraft = device.Name;
+    }
+
+    private void OnRenameKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _renaming = null;
+    }
+
+    private void SaveName(string deviceId)
+    {
+        try
+        {
+            Registry.Rename(deviceId, _nameDraft);
+            _renaming = null;
+        }
+        catch (FormatException)
+        {
+            // Blank: keep the field open
+        }
+    }
+
     private void EditLanAddress(ProbeDevice device)
     {
         _editingLan = device.DeviceId;
@@ -657,12 +733,6 @@
         _ => "bi-cloud-arrow-down",
     };
 
-    private void DisconnectProbe(string deviceId)
-    {
-        // Set aside: when the phone redials, no tool uses it until "Use"
-        Radio.ParkProbe(deviceId);
-    }
-
     /// <summary>The tool using a phone's probe on its own pipeline (not the main one), or null.</summary>
     private string? UsedBy(string deviceId)
     {
@@ -670,13 +740,6 @@
         if (Radio.ProbeDeviceInUse == deviceId || Radio.Registry.Find(id) is not { IsIdle: false })
             return null;
         return Radio.Scheduler.LeaseOn(id)?.Request.Owner ?? "another tool";
-    }
-
-    private void UseProbe(string deviceId)
-    {
-        _dialError = null;
-        if (!Radio.UseProbe(deviceId))
-            _dialError = Radio.HardwareStatusMessage;
     }
 
     private void OnProbeAvailabilityChanged() => InvokeAsync(StateHasChanged);
@@ -711,6 +774,7 @@
             }
         }
         // The phone the last dial was about connected (after pairing, or once its probe started)
+        _waitingFor.RemoveWhere(Links.IsConnected);
         if (_awaitingDevice is { } waiting && Links.PathOf(waiting) is { } path)
         {
             _dialError = null;

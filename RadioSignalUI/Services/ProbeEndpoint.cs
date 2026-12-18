@@ -159,17 +159,20 @@ public static class ProbeEndpoint
                 context.Response.Headers[ProbeAddress.DesktopLanHeader] = desktopLan;
 
             bool onLan = ArrivedOnLan(context);
-            string? refusal = (device.Mode, onLan) switch
+            string? refusal = (device.Held, device.Mode, onLan) switch
             {
-                (ProbeLinkMode.Lan, false) => ProbePairingClient.LanOnlyValue,
-                (ProbeLinkMode.Wan, true) => ProbePairingClient.WanOnlyValue,
+                (true, _, _) => ProbePairingClient.HeldValue,
+                (_, ProbeLinkMode.Lan, false) => ProbePairingClient.LanOnlyValue,
+                (_, ProbeLinkMode.Wan, true) => ProbePairingClient.WanOnlyValue,
                 _ => null,
             };
             if (refusal != null)
             {
                 context.Response.Headers[ProbePairingClient.RefusalHeader] = refusal;
                 context.Response.StatusCode = StatusCodes.Status409Conflict;
-                await context.Response.WriteAsync($"{device.Name} is set to {(refusal == ProbePairingClient.LanOnlyValue ? "LAN" : "WAN")} only on this desktop.");
+                await context.Response.WriteAsync(refusal == ProbePairingClient.HeldValue
+                    ? $"{device.Name} was disconnected on this desktop's Probes page."
+                    : $"{device.Name} is set to {(refusal == ProbePairingClient.LanOnlyValue ? "LAN" : "WAN")} only on this desktop.");
                 return;
             }
 
@@ -301,7 +304,8 @@ public sealed class ProbeLinks
         return link;
     }
 
-    private void Close(string deviceId)
+    /// <summary>Closes every link of <paramref name="deviceId"/> now (revoked, or disconnected on the Probes page).</summary>
+    public void Close(string deviceId)
     {
         foreach (var link in LinksOf(deviceId).ToList())
             link.Cancel();

@@ -133,19 +133,19 @@ public class RadioSchedulerTests
     }
 
     [Fact]
-    public async Task AParkedRadio_IsNotHandedOut()
+    public async Task ADisabledRadio_IsNotHandedOut_UntilEnabled()
     {
         var (registry, scheduler) = Make(radios: new StubRadio("1"));
         using (registry)
         using (scheduler)
         {
-            registry.Park("hackrf:1");
+            registry.UpdateProfile(registry.Find("hackrf:1")!.Profile with { Enabled = false });
             Assert.Null(scheduler.Place(Background()));
             await Assert.ThrowsAsync<RadioRequestRejectedException>(() => scheduler.AcquireAsync(Scope() with { RadioId = "hackrf:1" }));
 
             var waiting = scheduler.AcquireAsync(Background());
             Assert.False(waiting.IsCompleted);
-            registry.Unpark("hackrf:1");
+            registry.UpdateProfile(registry.Find("hackrf:1")!.Profile with { Enabled = true });
             using var lease = await waiting.WaitAsync(Wait);
         }
     }

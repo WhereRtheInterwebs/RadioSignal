@@ -527,7 +527,7 @@
 {
     <RadioSignalUI.Components.ListeningPostPanels.BandPicker Open="@Hub.All.Select(s => s.Band).ToList()"
         Recordings="@Hub.All.ToDictionary(s => s.Band.Id, s => s.RecordingCount)"
-        Radios="@radio.Registry.Hosts.Count(h => !radio.Registry.IsParked(h.Id))"
+        Radios="@radio.Registry.Hosts.Count(h => h.Profile.Enabled)"
         Simulated="@Post.IsSimulated" Apply="ApplyBandsAsync" OnClose="() => _bandPickerOpen = false" />
 }
 
