@@ -76,6 +76,16 @@ if (!string.Equals(builder.Configuration["Radios:OpenAllAtStartup"], "false", St
         Console.WriteLine($"[Radios] Opened {more} more local radio(s)");
 }
 
+// What each probe says it is when it connects (phone or Pi, version, whether it updates), kept with its pairing
+{
+    var probes = app.Services.GetRequiredService<RadioSignal.Remote.ProbeDeviceRegistry>();
+    app.Services.GetRequiredService<RadioPipeline>().ProbeLinkStarted += probe =>
+    {
+        if (probe.DeviceId is { } id && probe.About is { } about && probe.RadioIndex == 0)
+            probes.NoteAbout(id, about);
+    };
+}
+
 // Once the app is up, dial every paired phone at its last LAN address, as the Probes page does when it opens.
 // Probe:ScanLanAtStartup=false turns it off.
 if (!string.Equals(builder.Configuration["Probe:ScanLanAtStartup"], "false", StringComparison.OrdinalIgnoreCase))

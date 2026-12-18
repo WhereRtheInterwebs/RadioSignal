@@ -99,6 +99,9 @@ namespace RadioSignal.Remote
         /// <summary>How many radios the probe serves, each on an uplink of its own.</summary>
         public int RadioCount { get; init; } = 1;
 
+        /// <summary>What the probe is, for the desktop (<see cref="ProbeSession.About"/>).</summary>
+        public Func<ProbeAbout?>? About { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -249,7 +252,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount };
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About };
                 bool suspended;
                 lock (_gate)
                 {

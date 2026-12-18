@@ -107,6 +107,31 @@ public sealed class ProbeUpdateService
 
     private sealed record Manifest(string? Version, string? Runtime, string? File, DateTimeOffset? BuiltAt);
 
+    private readonly ConcurrentDictionary<string, (DateTime At, ProbeUpdateBundle? Bundle)> _bundleCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The newer build for a paired probe, from what it said it runs when it last connected (<see cref="ProbeDevice.About"/>),
+    /// without dialing it; null when it's up to date, can't update, or hasn't said. The Probes page renders this every
+    /// second, so the bundle folder is read at most every few seconds.
+    /// </summary>
+    public ProbeUpdateBundle? AvailableFor(ProbeDevice device)
+    {
+        if (device.About is not { CanUpdate: true, Runtime: { Length: > 0 } runtime } about)
+            return null;
+        var now = DateTime.UtcNow;
+        if (!_bundleCache.TryGetValue(runtime, out var cached) || now - cached.At > TimeSpan.FromSeconds(5))
+            _bundleCache[runtime] = cached = (now, BundleFor(runtime));
+        return cached.Bundle is { } bundle && ProbeVersion.IsNewer(bundle.Version, about.Version) ? bundle : null;
+    }
+
+    /// <summary>Asks the probe what it runs and, when the build here is newer, sends it (<see cref="CheckAsync"/>, then <see cref="UpdateAsync"/>).</summary>
+    public async Task UpdateNowAsync(string deviceId)
+    {
+        await CheckAsync(deviceId);
+        if (StatusOf(deviceId) is { UpdateAvailable: true })
+            await UpdateAsync(deviceId);
+    }
+
     /// <summary>Asks the probe what it runs, and finds the bundle for it.</summary>
     public async Task CheckAsync(string deviceId)
     {

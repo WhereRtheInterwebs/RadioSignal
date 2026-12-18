@@ -57,6 +57,27 @@ internal sealed class ProbeHostService : BackgroundService
 
     private void Log(string line) => _logger.LogInformation("{Line}", line);
 
+    /// <summary>What this probe is, sent in each link's hello: the desktop shows Update and Wi-Fi only where they work.</summary>
+    private ProbeAbout About() => new(ProbeAbout.CurrentPlatform, ProbeUpdater.Version, ProbeUpdater.Runtime, BoardModel.Value,
+        CanUpdate: _updater.Info().CanUpdate,
+        // Wi-Fi is set up through the Bluetooth setup service (NetworkManager), which runs on Linux
+        CanConfigureWifi: OperatingSystem.IsLinux() && _options.Bluetooth);
+
+    /// <summary>The board, from the device tree ("Raspberry Pi 3 Model B Rev 1.2"); empty where there's none (a PC).</summary>
+    private static readonly Lazy<string> BoardModel = new(() =>
+    {
+        try
+        {
+            const string path = "/proc/device-tree/model";
+            if (OperatingSystem.IsLinux() && File.Exists(path))
+                return File.ReadAllText(path).Trim('\0', '\n', ' ');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return "";
+    });
+
     /// <summary>Logs why the probe waits, once per reason (the loop polls every few seconds).</summary>
     private void Waiting(string reason)
     {
@@ -184,6 +205,7 @@ internal sealed class ProbeHostService : BackgroundService
                     UpdateTarget = index == 0 ? _updater : null,
                     RadioIndex = index,
                     RadioCount = count,
+                    About = About,
                 };
             }
 
@@ -197,6 +219,7 @@ internal sealed class ProbeHostService : BackgroundService
                 PhoneLanAddress = () => _servers.ElementAtOrDefault(radioIndex) is { } listening ? LanAddress.For(listening.Port) : null,
                 RadioIndex = index,
                 RadioCount = count,
+                About = About,
             };
             uplink.StateChanged += () =>
             {

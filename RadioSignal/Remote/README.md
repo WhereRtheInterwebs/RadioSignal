@@ -449,6 +449,12 @@ doesn't see `supportsPacking` doesn't offer the Listening Post on that probe. Th
 `supportsSweep` bytes stay 0, so a desktop from before transmit or sweep over the link keeps using loopback, or
 reports no sweep, rather than trying and failing (the original sweep flag means the raw firmware sweep).
 
+After the radio description and its index and count, a newer probe ends `ServerHello` with what it is
+(`ProbeAbout`): `u16 length`, then `string platform` (`android`, `linux`, `windows`), `string version`,
+`string runtime` (the RID an update bundle must match; empty on a phone), `string model`, and `u8 flags` (1 installs
+updates, 2 sets up Wi-Fi). The length lets a later probe add fields. The desktop keeps it with the pairing, so the
+Probes page knows a phone from a Pi, shows the version, and offers Update only where a newer build fits.
+
 Request ops: set carrier, sample rate, filter bandwidth, LNA, VGA, TX VGA, amp, channel; start RX; stop RX
 (also stops a sweep); start recording (text: name), stop recording (`c` = 1 discards), recording status; start
 packed RX (`a` = FFT size); set packed channels (text: `id:offsetHz:bandwidthHz:bins` joined by `;`); start TX

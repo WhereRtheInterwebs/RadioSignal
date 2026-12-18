@@ -167,6 +167,9 @@ namespace RadioSignal.Remote
         /// <summary>How many radios (links) the probe serves (1 for a probe too old to say).</summary>
         public int RadioCount { get; private init; } = 1;
 
+        /// <summary>What the probe said it is in its hello (platform, version, what it can do); null for a probe too old to say.</summary>
+        public ProbeAbout? About { get; private init; }
+
         /// <summary>
         /// False while no radio is plugged in behind this link: it only shows the probe online (battery, updates), and
         /// isn't a radio for any tool. Changes while the link stays up (<see cref="RadioChanged"/>) when the probe's
@@ -296,6 +299,8 @@ namespace RadioSignal.Remote
                 int links = none && span.Length >= at + 3 && span[at + 2] > span[at] ? span[at + 2] : 1;
                 int radioIndex = counted || none && span[at] < links ? span[at] : 0;
                 int radioCount = counted ? span[at + 1] : none ? links : 1;
+                // What the probe is, after the radio count (and the link count, with no radio)
+                var about = counted || none ? ProbeProtocol.ReadAbout(span.Slice(Math.Min(span.Length, at + (none ? 3 : 2)))) : null;
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit)
                 {
                     SupportsOutbox = outbox,
@@ -308,6 +313,7 @@ namespace RadioSignal.Remote
                     RadioIndex = radioIndex,
                     RadioCount = radioCount,
                     HasRadio = !none,
+                    About = about,
                 };
             }
             catch (Exception ex)

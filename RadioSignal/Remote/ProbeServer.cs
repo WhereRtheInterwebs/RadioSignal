@@ -57,6 +57,9 @@ namespace RadioSignal.Remote
         /// <summary>How many radios the probe serves, each on a listener of its own.</summary>
         public int RadioCount { get; init; } = 1;
 
+        /// <summary>What the probe is, for the desktop (<see cref="ProbeSession.About"/>).</summary>
+        public Func<ProbeAbout?>? About { get; init; }
+
         /// <summary>The paired desktop this listener accepts (null: any desktop, unauthenticated; tests only).</summary>
         public ProbeLanIdentity? Identity { get; init; }
 
@@ -186,7 +189,7 @@ namespace RadioSignal.Remote
 
         private void StartSession(ProbeConnection connection)
         {
-            var session = new ProbeSession(_radio, connection, _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount };
+            var session = new ProbeSession(_radio, connection, _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About };
             ProbeSession? previous;
             lock (_sessionGate)
             {

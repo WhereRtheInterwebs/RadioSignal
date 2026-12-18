@@ -286,9 +286,11 @@ namespace RadioSignal.Remote
     /// A phone paired with this desktop. Only the token's SHA-256 is kept. <see cref="LanKey"/> is kept as is (the LAN
     /// handshake needs it); null for a phone paired before LAN links. <see cref="LanAddress"/> is where its LAN
     /// listener was last seen ("host" or "host:port"); it changes with the phone's network, the pairing doesn't.
+    /// <see cref="About"/> is what the probe last said it is (<see cref="ProbeAbout"/>), kept so an offline row still
+    /// knows a phone from a Pi; null until a probe new enough to say connects.
     /// </summary>
     public sealed record ProbeDevice(string DeviceId, string Name, string TokenHash, DateTimeOffset PairedAt, DateTimeOffset? LastSeen,
-        string? LanKey = null, string? LanAddress = null, ProbeLinkMode Mode = ProbeLinkMode.Auto);
+        string? LanKey = null, string? LanAddress = null, ProbeLinkMode Mode = ProbeLinkMode.Auto, ProbeAbout? About = null);
 
     /// <summary>A pairing code on show: valid until <see cref="ExpiresAt"/>, once. <see cref="Address"/> is the desktop address the invite gives the phone.</summary>
     /// <remarks><see cref="Secret"/> (only in the QR code) lets the phone pair over the LAN link instead, when it can't reach <see cref="Address"/> (<see cref="ProbeLanPairing"/>).</remarks>
@@ -597,6 +599,9 @@ namespace RadioSignal.Remote
                 ?? throw new FormatException($"\"{address.Trim()}\" isn't an IP address or host name, with an optional :port.");
             return Update(deviceId, d => d with { LanAddress = normalized });
         }
+
+        /// <summary>Records what a paired probe said it is when it connected. False when it isn't paired.</summary>
+        public bool NoteAbout(string deviceId, ProbeAbout about) => Update(deviceId, d => d with { About = about });
 
         /// <summary>Sets how a paired phone may connect. False when it isn't paired.</summary>
         public bool SetMode(string deviceId, ProbeLinkMode mode) => Update(deviceId, d => d with { Mode = mode });

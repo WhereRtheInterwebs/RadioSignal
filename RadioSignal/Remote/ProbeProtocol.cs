@@ -96,6 +96,52 @@ namespace RadioSignal.Remote
             });
         }
 
+        /// <summary>
+        /// Appends <paramref name="about"/>: u16 length, then string platform, string version, string runtime, string
+        /// model, u8 flags (1 can update, 2 can configure Wi-Fi). The length lets a later probe add fields an older
+        /// desktop skips.
+        /// </summary>
+        internal static void WriteAbout(BinaryWriter w, ProbeAbout about)
+        {
+            using var body = new MemoryStream();
+            using (var b = new BinaryWriter(body, Encoding.UTF8, leaveOpen: true))
+            {
+                WriteString(b, about.Platform);
+                WriteString(b, about.Version);
+                WriteString(b, about.Runtime);
+                WriteString(b, about.Model);
+                b.Write((byte)((about.CanUpdate ? 1 : 0) | (about.CanConfigureWifi ? 2 : 0)));
+            }
+            w.Write((ushort)body.Length);
+            w.Write(body.GetBuffer(), 0, (int)body.Length);
+        }
+
+        /// <summary>Reads <see cref="WriteAbout"/> at the start of <paramref name="span"/>, or null when there's none (an older probe) or it's malformed.</summary>
+        internal static ProbeAbout? ReadAbout(ReadOnlySpan<byte> span)
+        {
+            try
+            {
+                if (span.Length < 2)
+                    return null;
+                int length = BinaryPrimitives.ReadUInt16LittleEndian(span);
+                if (span.Length < 2 + length)
+                    return null;
+                var body = span.Slice(2, length);
+                string platform = ReadString(ref body);
+                string version = ReadString(ref body);
+                string runtime = ReadString(ref body);
+                string model = ReadString(ref body);
+                byte flags = body.Length > 0 ? body[0] : (byte)0;
+                if (platform.Length == 0 || platform.Length > 32 || version.Length > 100)
+                    return null;
+                return new ProbeAbout(platform, version, runtime, model, (flags & 1) != 0, (flags & 2) != 0);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return null;
+            }
+        }
+
         internal static string ReadString(ref ReadOnlySpan<byte> span)
         {
             int length = BinaryPrimitives.ReadUInt16LittleEndian(span);
@@ -125,7 +171,7 @@ namespace RadioSignal.Remote
         /// u8 supportsProbeSweep, u8 supportsAdsb, u8 supportsPackedAudio (demodulates packed channels and sends Opus,
         /// <see cref="ProbeOp.SetPackedAudioControls"/>), then the probe's radio (<see cref="ProbeProtocol.WriteRadioCapabilities"/>;
         /// a desktop that finds none takes the radio for a HackRF), then u8 radioIndex, u8 radioCount (0: no radio is plugged in
-        /// behind this link, which only shows the probe online; then u8 links, how many the probe has). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
+        /// behind this link, which only shows the probe online; then u8 links, how many the probe has), then (newer probes) what the probe is (<see cref="ProbeProtocol.WriteAbout"/>). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
         /// before transmit over the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag
         /// (<see cref="ProbeOp.StartTx"/>). Likewise the legacy <c>supportsSweep</c> (the raw firmware sweep, which the
         /// link can't carry) stays 0; <c>supportsProbeSweep</c> is the real flag (<see cref="ProbeOp.StartSweep"/>).
@@ -282,6 +328,30 @@ namespace RadioSignal.Remote
 
         /// <summary>Raw deflate (RFC 1951). OOK and FSK bursts are mostly silence and repeating tones, so they shrink 10–100×.</summary>
         Deflate = 1,
+    }
+
+    /// <summary>
+    /// What a probe is, at the end of its <see cref="ProbeMessageType.ServerHello"/> (<see cref="ProbeProtocol.WriteAbout"/>),
+    /// so the desktop knows a phone from a Raspberry Pi before it asks anything: which version it runs, and what it can
+    /// do beside being a radio. Probes from before it send none.
+    /// </summary>
+    /// <param name="Platform"><see cref="Android"/>, <see cref="Linux"/> or <see cref="Windows"/>.</param>
+    /// <param name="Version">The probe's version (<see cref="ProbeVersion"/>): the app's on a phone, the probe host's elsewhere.</param>
+    /// <param name="Runtime">The .NET runtime identifier an update bundle must be built for ("linux-arm64"); empty on a phone.</param>
+    /// <param name="Model">The hardware, when it can say ("Raspberry Pi 3 Model B Rev 1.2", "Google Pixel 9").</param>
+    /// <param name="CanUpdate">It installs updates its desktop sends (<see cref="ProbeUpdateClient"/>).</param>
+    /// <param name="CanConfigureWifi">Its Wi-Fi networks can be set up from the desktop (<see cref="ProbeSetupRequest"/>).</param>
+    public sealed record ProbeAbout(string Platform, string Version, string Runtime = "", string Model = "", bool CanUpdate = false,
+        bool CanConfigureWifi = false)
+    {
+        public const string Android = "android";
+        public const string Linux = "linux";
+        public const string Windows = "windows";
+
+        public bool IsPhone => Platform == Android;
+
+        /// <summary>The platform this process runs on (not Android: the app says so itself).</summary>
+        public static string CurrentPlatform => OperatingSystem.IsWindows() ? Windows : OperatingSystem.IsAndroid() ? Android : Linux;
     }
 
     /// <summary>The phone's own state, as the probe reports it (<see cref="ProbeMessageType.DeviceStatus"/>).</summary>

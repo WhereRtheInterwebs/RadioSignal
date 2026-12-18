@@ -483,6 +483,9 @@ namespace RadioSignal
         /// <summary>Raised when <see cref="AvailableProbe"/> changes.</summary>
         public event Action? ProbeAvailabilityChanged;
 
+        /// <summary>Raised when a probe link is through its handshake, whichever side dialed, before it's served (its <see cref="Remote.RemoteProbeRadio.About"/> is known).</summary>
+        public event Action<Remote.RemoteProbeRadio>? ProbeLinkStarted;
+
         /// <summary>
         /// Serves one probe link a phone opened to this desktop (<see cref="Remote.ProbeUplink"/>) and returns when it
         /// ends: completes the handshake, then makes the probe the radio (see <see cref="AutoUseProbe"/>) or holds it as
@@ -519,6 +522,8 @@ namespace RadioSignal
         public async Task ServeProbeAsync(Remote.RemoteProbeRadio probe, CancellationToken cancellationToken = default, bool takeOver = false)
         {
             ArgumentNullException.ThrowIfNull(probe);
+            try { ProbeLinkStarted?.Invoke(probe); }
+            catch (Exception ex) { Console.WriteLine($"[RadioPipeline] ProbeLinkStarted: {ex.Message}"); }
 
             // The probe's radio can be unplugged, or one plugged in, while the link stays up: the link then moves between
             // the registry (a radio for the tools) and the radio-less links (the probe online, nothing to use)

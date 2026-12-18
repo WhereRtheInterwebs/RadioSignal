@@ -134,6 +134,9 @@ namespace RadioSignal.Remote
         /// <summary>How many radios the probe serves, each on a link of its own (sent in the hello).</summary>
         public int RadioCount { get; init; } = 1;
 
+        /// <summary>What the probe is (platform, version, what it can do), sent at the end of the hello; null sends none.</summary>
+        public Func<ProbeAbout?>? About { get; init; }
+
         /// <summary>How often the phone's battery level goes to the desktop.</summary>
         private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
 
@@ -262,6 +265,11 @@ namespace RadioSignal.Remote
                 w.Write((byte)(none ? 0 : Math.Clamp(RadioCount, 1, 255)));
                 if (none)
                     w.Write((byte)Math.Clamp(RadioCount, 1, 255));
+                // What the probe is: after everything older desktops read, so they skip it
+                ProbeAbout? about = null;
+                try { about = About?.Invoke(); } catch (Exception ex) { _log($"About: {ex.Message}"); }
+                if (about != null)
+                    ProbeProtocol.WriteAbout(w, about);
             });
             if (version != ProbeProtocol.Version)
             {

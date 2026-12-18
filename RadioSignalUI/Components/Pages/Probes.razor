@@ -194,6 +194,17 @@
                             <tr>
                                 <td title="Paired @When(device.PairedAt)">
                                     @device.Name
+                                    @if (device.About is { } about)
+                                    {
+                                        <div class="pr-dim" title="@(about.Runtime.Length > 0 ? $"{about.Version} ({about.Runtime})" : about.Version)">
+                                            <i class="bi @(about.IsPhone ? "bi-phone" : "bi-cpu")"></i>
+                                            @(about.Model.Length > 0 ? about.Model : PlatformName(about.Platform)) · @ProbeVersion.Short(about.Version)
+                                            @if (Updates.AvailableFor(device) is { } newer)
+                                            {
+                                                <span class="pr-update-available">→ @ProbeVersion.Short(newer.Version)</span>
+                                            }
+                                        </div>
+                                    }
                                     <div class="pr-dim">Last connected @(device.LastSeen is { } seen ? When(seen) : "never")</div>
                                 </td>
                                 <td>
@@ -322,11 +333,25 @@
                                                 @(_rowDialing == device.DeviceId ? "…" : "Connect")
                                             </button>
                                         }
-                                        @if (device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan)
+                                        @* Update only where the probe can install one: a probe that said it can't (a phone, Windows) has no button;
+                                           one too old to say keeps it, and the check says why not *@
+                                        @if (device.About is not { CanUpdate: false } && device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan)
                                         {
-                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" disabled="@(Updates.StatusOf(device.DeviceId) is { Working: true })"
-                                                    title="See which version @device.Name runs, and send it the newest probe build (Linux probes, over the LAN)"
-                                                    @onclick="() => Updates.CheckAsync(device.DeviceId)">Update</button>
+                                            bool updating = Updates.StatusOf(device.DeviceId) is { Working: true };
+                                            if (Updates.AvailableFor(device) is { } newer)
+                                            {
+                                                <button type="button" class="btn btn-sm btn-info py-0" disabled="@updating"
+                                                        title="@($"Install {ProbeVersion.Short(newer.Version)} on {device.Name} (it runs {ProbeVersion.Short(device.About!.Version)}). Its pairing, Wi-Fi and settings stay.")"
+                                                        @onclick="() => Updates.UpdateNowAsync(device.DeviceId)">
+                                                    <i class="bi bi-arrow-up-circle"></i> Update
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="btn btn-sm btn-outline-secondary py-0" disabled="@updating"
+                                                        title="See which version @device.Name runs, and whether there's a newer probe build"
+                                                        @onclick="() => Updates.CheckAsync(device.DeviceId)">Check version</button>
+                                            }
                                         }
                                         <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Stop accepting this phone. It can pair again later."
                                                 @onclick="() => _confirmRevoke = device.DeviceId">Revoke</button>
@@ -781,6 +806,13 @@
             left = TimeSpan.Zero;
         return $"{(int)left.TotalMinutes}:{left.Seconds:00}";
     }
+
+    private static string PlatformName(string platform) => platform switch
+    {
+        ProbeAbout.Android => "Android phone",
+        ProbeAbout.Windows => "Windows",
+        _ => "Linux",
+    };
 
     private static string BatteryIcon(ProbeDeviceStatus battery) => battery switch
     {

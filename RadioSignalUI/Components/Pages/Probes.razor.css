@@ -440,3 +440,9 @@
     height: 0.6rem;
     accent-color: #38bdf8;
 }
+/* A newer probe build than the probe runs: "1.0.0 → 1.1.0" */
+.pr-update-available {
+    margin-left: 0.25rem;
+    color: #5ec8e8;
+    font-weight: 600;
+}
