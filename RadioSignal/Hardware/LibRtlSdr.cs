@@ -23,6 +23,9 @@ namespace RadioSignal.Hardware
     {
         private const string Dll = "rtlsdr";
 
+        // Linux packages ship only librtlsdr.so.0 (or .so.2) at run time: see NativeLibraryResolver
+        static LibRtlSdr() => NativeLibraryResolver.Ensure();
+
         public const int Success = 0;
 
         /// <summary>Length of each string buffer rtlsdr_get_device_usb_strings fills (the header asks for 256).</summary>
@@ -45,6 +48,8 @@ namespace RadioSignal.Hardware
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int rtlsdr_get_device_usb_strings(uint index, byte* manufacturer, byte* product, byte* serial);
 
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int rtlsdr_open(IntPtr* device, uint index);
+        /// <summary>Android only: the patched librtlsdr in native/android (rtlsdr-open-by-fd.patch).</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int rtlsdr_open_by_fd(IntPtr* device, int fd);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int rtlsdr_close(IntPtr device);
 
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern Tuner rtlsdr_get_tuner_type(IntPtr device);

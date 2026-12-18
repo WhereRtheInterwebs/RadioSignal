@@ -15,9 +15,9 @@ using static RadioSignalProbe.Ui;
 namespace RadioSignalProbe;
 
 /// <summary>
-/// The app's one screen: a top bar with the link indicator and the Probe / View tabs. Probe holds the HackRF, the
+/// The app's one screen: a top bar with the link indicator and the Probe / View tabs. Probe holds the radio, the
 /// paired desktop, the probe's start/stop, its activity log and settings; View shows the desktop's own UI.
-/// Plugging the HackRF in launches the app (USB device filter), and Android then asks once whether this app may
+/// Plugging a HackRF or an RTL-SDR in launches the app (USB device filter), and Android then asks once whether this app may
 /// use it. The developer tools (benchmarks) stay hidden until the version in Settings is tapped seven times.
 /// </summary>
 [Activity(Label = "Radio Signal Probe", Icon = "@mipmap/ic_launcher", RoundIcon = "@mipmap/ic_launcher_round", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop,
@@ -34,6 +34,8 @@ public partial class MainActivity : Activity
     private const string ActionUsbPermission = "com.radiosignal.probe.USB_PERMISSION";
     private const int GsgVendorId = 0x1d50;
     private static readonly int[] HackRfProductIds = { 0x6089, 0x604b, 0xcc15 }; // HackRF One, Jawbreaker, rad1o
+    private const int RtlVendorId = 0x0bda; // Realtek
+    private static readonly int[] RtlProductIds = { 0x2838, 0x2832 }; // RTL2832U dongles (NooElec, RTL-SDR Blog, most others)
 
     private const string UiPrefs = "ui";
     private const string DevModeKey = "developer_mode";
@@ -45,7 +47,10 @@ public partial class MainActivity : Activity
     private UsbReceiver? _receiver;
     private volatile bool _busy;
 
-    /// <summary>The open HackRF lives in <see cref="ProbeRuntime"/>, so it outlives this screen while the probe runs.</summary>
+    /// <summary>The open radio lives in <see cref="ProbeRuntime"/>, so it outlives this screen while the probe runs.</summary>
+    private static IRadioDevice? _radio => ProbeRuntime.Radio;
+
+    /// <summary>The open radio when it is a HackRF (the developer tools' RX tests).</summary>
     private static HackRfDevice? _hackrf => ProbeRuntime.HackRf;
 
     private ISharedPreferences Prefs => GetSharedPreferences(UiPrefs, FileCreationMode.Private)!;
@@ -104,7 +109,7 @@ public partial class MainActivity : Activity
     protected override void OnNewIntent(Intent? intent)
     {
         base.OnNewIntent(intent);
-        if (intent?.Action == UsbManager.ActionUsbDeviceAttached && _hackrf == null)
+        if (intent?.Action == UsbManager.ActionUsbDeviceAttached && _radio == null)
             Connect();
         else if (intent?.Action == Intent.ActionView)
             OnInviteScanned(intent.DataString);
@@ -120,7 +125,7 @@ public partial class MainActivity : Activity
         ProbeRuntime.PairedOverLan -= OnPairedOverLan;
         if (_receiver != null)
             UnregisterReceiver(_receiver);
-        // A running probe carries on in ProbeService; otherwise nothing needs the HackRF any more
+        // A running probe carries on in ProbeService; otherwise nothing needs the radio any more
         if (!ProbeRuntime.IsRunning && !_busy)
             ProbeRuntime.CloseDevice();
         base.OnDestroy();
@@ -181,7 +186,7 @@ public partial class MainActivity : Activity
     private Badge _linkBadge = null!;
     private TextView _probeTab = null!, _viewTab = null!;
 
-    // HackRF card
+    // Radio card
     private TextView _radioState = null!, _radioDetail = null!;
     private Button _radioToggle = null!;
 
@@ -318,7 +323,7 @@ public partial class MainActivity : Activity
 
     private View BuildRadioCard()
     {
-        var card = Card(this, "HackRF", out var body, out _);
+        var card = Card(this, "Radio", out var body, out _);
         var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         row.SetGravity(GravityFlags.CenterVertical);
         var text = new LinearLayout(this) { Orientation = Orientation.Vertical };
@@ -500,24 +505,24 @@ public partial class MainActivity : Activity
     /// <summary>Brings every card and the link badge up to date with the runtime and the pairing.</summary>
     private void RefreshUi()
     {
-        var hackrf = _hackrf;
+        var radio = _radio;
         bool running = ProbeRuntime.IsRunning;
 
-        // HackRF
-        if (hackrf != null)
+        // Radio
+        if (radio != null)
         {
-            _radioState.Text = "Connected";
+            _radioState.Text = $"{radio.Name} connected";
             _radioState.SetTextColor(GreenText);
-            _radioDetail.Text = ProbeRuntime.DeviceLabel ?? hackrf.ToString();
+            _radioDetail.Text = ProbeRuntime.DeviceLabel ?? radio.ToString();
             _radioToggle.Text = "Disconnect";
             Restyle(_radioToggle, ButtonKind.Stop);
         }
         else
         {
-            bool plugged = FindHackRf() != null;
-            _radioState.Text = plugged ? "Plugged in" : "Not connected";
-            _radioState.SetTextColor(plugged ? Amber : Strong);
-            _radioDetail.Text = plugged ? "Tap Connect to open it." : "Plug the HackRF into the phone's USB-C port.";
+            var plugged = FindRadio();
+            _radioState.Text = plugged != null ? $"{RadioKindName(plugged)} plugged in" : "Not connected";
+            _radioState.SetTextColor(plugged != null ? Amber : Strong);
+            _radioDetail.Text = plugged != null ? "Tap Connect to open it." : "Plug a HackRF or an RTL-SDR into the phone's USB-C port.";
             _radioToggle.Text = "Connect";
             Restyle(_radioToggle, ButtonKind.Outline);
         }
@@ -549,7 +554,7 @@ public partial class MainActivity : Activity
         _probeHeadline.SetTextColor(running ? badgeColor : Strong);
         _probeDetail.Text = running
             ? ProbeRuntime.StatusLine
-            : hackrf == null ? "Connect the HackRF to start."
+            : radio == null ? "Connect the radio to start."
             : _paired == null ? "Pair with a desktop to start."
             : _paired.LanKey == null
                 ? $"Starts streaming to {_paired.ServerName} when it asks. Pair again so it can also reach this phone on the LAN."
@@ -558,7 +563,7 @@ public partial class MainActivity : Activity
         Restyle(_probeToggle, running ? ButtonKind.Stop : ButtonKind.Run);
         int v = Dp(this, 14);
         _probeToggle.SetPadding(_probeToggle.PaddingLeft, v, _probeToggle.PaddingRight, v);
-        Ui.SetEnabled(_probeToggle, running || (!_busy && hackrf != null && _paired != null));
+        Ui.SetEnabled(_probeToggle, running || (!_busy && radio != null && _paired != null));
         string cap = ProbeRuntime.CapGigabytes(this) is { } gb ? $"cap {gb:0.#} GB" : "cap: half the free space";
         _outboxStatus.Text = $"{ProbeRuntime.OutboxLine ?? "Outbox: empty"} ({cap})";
 
@@ -795,6 +800,9 @@ public partial class MainActivity : Activity
         {
             Log($"libhackrf FAILED to load/init: {ex.GetType().Name}: {ex.Message}");
         }
+        Log(NativeLibrary.TryLoad("rtlsdr", typeof(RtlSdrDevice).Assembly, null, out _)
+            ? "librtlsdr: loaded"
+            : "librtlsdr: missing (RTL-SDR dongles can't be opened; build it with native/android/build-android.ps1 -RtlsdrSource)");
         Log("");
     }
 
@@ -802,34 +810,47 @@ public partial class MainActivity : Activity
     // USB permission and open
     // ---------------------------------------------------------------------------------------------------------------
 
-    private UsbDevice? FindHackRf() =>
-        _usb.DeviceList?.Values.FirstOrDefault(d => d.VendorId == GsgVendorId && HackRfProductIds.Contains(d.ProductId));
+    private static bool IsHackRf(UsbDevice d) => d.VendorId == GsgVendorId && HackRfProductIds.Contains(d.ProductId);
+
+    private static bool IsRtlSdr(UsbDevice d) => d.VendorId == RtlVendorId && RtlProductIds.Contains(d.ProductId);
+
+    private static string RadioKindName(UsbDevice d) => IsHackRf(d) ? "HackRF" : "RTL-SDR";
+
+    /// <summary>The radio plugged into the phone: a HackRF when there is one, otherwise an RTL-SDR dongle.</summary>
+    private UsbDevice? FindRadio()
+    {
+        var devices = _usb.DeviceList?.Values;
+        if (devices == null)
+            return null;
+        return devices.FirstOrDefault(IsHackRf) ?? devices.FirstOrDefault(IsRtlSdr);
+    }
 
     private void ToggleRadio()
     {
-        if (_hackrf == null)
+        if (_radio == null)
         {
             Connect();
             return;
         }
         if (_busy)
             return;
+        string name = _radio.Name;
         CloseDevice();
-        Log("HackRF disconnected.");
+        Log($"{name} disconnected.");
     }
 
     private void Connect()
     {
-        if (_hackrf != null)
+        if (_radio != null)
         {
-            Log($"Already connected: {_hackrf}");
+            Log($"Already connected: {_radio}");
             return;
         }
-        var device = FindHackRf();
+        var device = FindRadio();
         if (device == null)
         {
-            Log("No HackRF found. Plug it into the phone's USB-C port.");
-            Toast.MakeText(this, "No HackRF found. Plug it into the phone's USB-C port.", ToastLength.Short)!.Show();
+            Log("No radio found. Plug a HackRF or an RTL-SDR into the phone's USB-C port.");
+            Toast.MakeText(this, "No radio found. Plug a HackRF or an RTL-SDR into the phone's USB-C port.", ToastLength.Short)!.Show();
             return;
         }
         if (_usb.HasPermission(device))
@@ -857,15 +878,15 @@ public partial class MainActivity : Activity
 
     internal void OnDetached(UsbDevice? device)
     {
-        if (device == null || device.VendorId != GsgVendorId || _hackrf == null)
+        if (device == null || !(IsHackRf(device) || IsRtlSdr(device)) || _radio == null)
         {
             RefreshUi();
             return;
         }
         if (_busy)
-            Log("HackRF unplugged.");
+            Log($"{RadioKindName(device)} unplugged.");
         else
-            ProbeRuntime.DeviceDetached();
+            ProbeRuntime.DeviceDetached(device.DeviceName);
     }
 
     private void OpenDevice(UsbDevice device)
@@ -876,13 +897,33 @@ public partial class MainActivity : Activity
             connection = _usb.OpenDevice(device) ?? throw new InvalidOperationException("UsbManager.OpenDevice returned null");
             int fd = connection.FileDescriptor;
             var sw = Stopwatch.StartNew();
-            var hackrf = HackRfDevice.OpenFromFileDescriptor(fd, device.SerialNumber ?? "");
             string serial = device.SerialNumber is { Length: > 8 } s ? "…" + s[^8..] : device.SerialNumber ?? "";
-            ProbeRuntime.SetDevice(connection, hackrf, $"{device.ProductName ?? "HackRF"} · {serial} · firmware {hackrf.FirmwareVersion}");
-            Log($"Opened via fd {fd} in {sw.ElapsedMilliseconds} ms");
-            Log($"  {device.ProductName} serial {device.SerialNumber}");
-            Log($"  firmware {hackrf.FirmwareVersion}, USB API 0x{hackrf.UsbApiVersion:x4}, libhackrf {HackRfDevice.LibraryRelease}");
+            if (IsHackRf(device))
+            {
+                var hackrf = HackRfDevice.OpenFromFileDescriptor(fd, device.SerialNumber ?? "");
+                ProbeRuntime.SetDevice(connection, hackrf, $"{device.ProductName ?? "HackRF"} · {serial} · firmware {hackrf.FirmwareVersion}", device.DeviceName);
+                Log($"Opened via fd {fd} in {sw.ElapsedMilliseconds} ms");
+                Log($"  {device.ProductName} serial {device.SerialNumber}");
+                Log($"  firmware {hackrf.FirmwareVersion}, USB API 0x{hackrf.UsbApiVersion:x4}, libhackrf {HackRfDevice.LibraryRelease}");
+            }
+            else
+            {
+                // Take the dongle from a kernel DVB-T driver, if the phone's kernel has one (librtlsdr can't on Android)
+                if (device.InterfaceCount > 0)
+                    connection.ClaimInterface(device.GetInterface(0), true);
+                string product = device.ProductName ?? "RTL2832U";
+                var rtl = RtlSdrDevice.OpenFromFileDescriptor(fd, device.SerialNumber ?? "", product);
+                ProbeRuntime.SetDevice(connection, rtl, $"{product} · {serial} · tuner {rtl.TunerName}", device.DeviceName);
+                Log($"Opened via fd {fd} in {sw.ElapsedMilliseconds} ms");
+                Log($"  {device.ManufacturerName} {device.ProductName} serial {device.SerialNumber}");
+                Log($"  RTL-SDR, tuner {rtl.TunerName}, {rtl.GainTableTenthsDb.Count} gain steps, receive only up to {RtlSdrDevice.DefaultCapabilities.MaxSampleRateMHz:0.#} MSPS");
+            }
             Log("");
+        }
+        catch (DllNotFoundException ex) when (IsRtlSdr(device))
+        {
+            Log($"Open FAILED: librtlsdr.so is missing from this build ({ex.Message}).");
+            try { connection?.Close(); } catch { }
         }
         catch (Exception ex)
         {
@@ -916,9 +957,9 @@ public partial class MainActivity : Activity
             Log("The probe is already running.");
             return false;
         }
-        if (_hackrf == null)
+        if (_radio == null)
         {
-            Log("Connect the HackRF first.");
+            Log("Connect the radio first.");
             return false;
         }
         if (_busy)
@@ -1170,7 +1211,7 @@ public partial class MainActivity : Activity
         _desktopNote = null;
         OnPairingChanged();
         Log($"Paired with {paired.ServerName}.");
-        if (_hackrf != null)
+        if (_radio != null)
         {
             if (ProbeRuntime.IsRunning)
                 StopServing();
@@ -1178,7 +1219,7 @@ public partial class MainActivity : Activity
         }
         else
         {
-            Log("Connect the HackRF, then Start probe.");
+            Log("Connect the radio, then Start probe.");
         }
     }
 

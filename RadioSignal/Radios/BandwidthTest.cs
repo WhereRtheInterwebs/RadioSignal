@@ -26,7 +26,7 @@ namespace RadioSignal.Radios
     {
         /// <summary>The rate a radio is tested at: the most it does reliably.</summary>
         public static double TestRateMHz(RadioHost host) =>
-            host.Kind == RadioKind.RtlSdr ? Math.Min(2.4, host.Capabilities.MaxSampleRateMHz) : host.Capabilities.MaxSampleRateMHz;
+            host.HardwareKind == RadioKind.RtlSdr ? Math.Min(2.4, host.Capabilities.MaxSampleRateMHz) : host.Capabilities.MaxSampleRateMHz;
 
         public static async Task<IReadOnlyList<BandwidthResult>> RunAsync(RadioScheduler scheduler, IReadOnlyList<RadioHost> radios,
             TimeSpan duration, CancellationToken cancellationToken = default)

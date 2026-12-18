@@ -63,7 +63,7 @@ public sealed class ProbeService : Service
             ProbeRuntime.Changed += OnRuntimeChanged;
             ProbeRuntime.Log("Running in the background: the probe keeps going with the screen off or the app closed.");
         }
-        // Not restarted by the system after being killed: the HackRF's USB connection died with the process
+        // Not restarted by the system after being killed: the radio's USB connection died with the process
         return StartCommandResult.NotSticky;
     }
 
@@ -89,7 +89,7 @@ public sealed class ProbeService : Service
     {
         var channel = new NotificationChannel(ChannelId, "Probe link", NotificationImportance.Low)
         {
-            Description = "Shown while the phone serves its HackRF to the desktop",
+            Description = "Shown while the phone serves its radio to the desktop",
         };
         channel.SetShowBadge(false);
         ((NotificationManager?)GetSystemService(NotificationService))?.CreateNotificationChannel(channel);
@@ -158,13 +158,21 @@ public sealed class ProbeService : Service
         base.OnDestroy();
     }
 
-    /// <summary>With the activity closed, this is what notices the HackRF being unplugged.</summary>
+    /// <summary>With the activity closed, this is what notices the radio being unplugged.</summary>
     private sealed class DetachReceiver : BroadcastReceiver
     {
         public override void OnReceive(Context? context, Intent? intent)
         {
             if (intent?.Action == UsbManager.ActionUsbDeviceDetached)
-                Task.Run(ProbeRuntime.DeviceDetached);
+            {
+                UsbDevice? device = OperatingSystem.IsAndroidVersionAtLeast(33)
+                    ? (UsbDevice?)intent.GetParcelableExtra(UsbManager.ExtraDevice, Java.Lang.Class.FromType(typeof(UsbDevice)))
+#pragma warning disable CA1422 // the typed overload above is API 33+
+                    : (UsbDevice?)intent.GetParcelableExtra(UsbManager.ExtraDevice);
+#pragma warning restore CA1422
+                string? name = device?.DeviceName;
+                Task.Run(() => ProbeRuntime.DeviceDetached(name));
+            }
         }
     }
 }

@@ -6,7 +6,7 @@ using RadioSignal.Remote;
 namespace RadioSignalProbe;
 
 /// <summary>
-/// The probe's state for the whole process, not for one screen: the open HackRF, the running link (an uplink to
+/// The probe's state for the whole process, not for one screen: the open radio, the running link (an uplink to
 /// the paired desktop, or the LAN listener), its statistics and a log. The activity is only a view onto it, so
 /// closing the activity (or the screen turning off) leaves the probe running; <see cref="ProbeService"/> keeps the
 /// process in the foreground while a link runs.
@@ -24,7 +24,14 @@ internal static class ProbeRuntime
 
     public static UsbDeviceConnection? Connection { get; private set; }
 
-    public static HackRfDevice? HackRf { get; private set; }
+    /// <summary>The open radio: a HackRF or an RTL-SDR dongle.</summary>
+    public static IRadioDevice? Radio { get; private set; }
+
+    /// <summary>The open radio when it is a HackRF (the developer tools' RX tests need one).</summary>
+    public static HackRfDevice? HackRf => Radio as HackRfDevice;
+
+    /// <summary>What to call the open radio on screen: "HackRF" or "RTL-SDR".</summary>
+    public static string RadioName => Radio?.Name ?? "radio";
 
     public static ProbeUplink? Uplink { get; private set; }
 
@@ -197,7 +204,7 @@ internal static class ProbeRuntime
                     ? $"{line} · listening on LAN port {listening.Port}"
                     : line;
             }
-            return HackRf != null ? "HackRF connected, probe stopped" : "No HackRF";
+            return Radio != null ? $"{Radio.Name} connected, probe stopped" : "No radio";
         }
     }
 
@@ -213,35 +220,45 @@ internal static class ProbeRuntime
         Logged?.Invoke(line);
     }
 
-    /// <summary>One line naming the open HackRF for the screen (product, serial, firmware).</summary>
+    /// <summary>One line naming the open radio for the screen (product, serial, firmware or tuner).</summary>
     public static string? DeviceLabel { get; private set; }
 
-    public static void SetDevice(UsbDeviceConnection connection, HackRfDevice hackrf, string? label = null)
+    /// <summary>Android's name for the open radio's USB device (its /dev/bus/usb path), to match an unplug against.</summary>
+    private static string? _usbDeviceName;
+
+    public static void SetDevice(UsbDeviceConnection connection, IRadioDevice radio, string? label = null, string? usbDeviceName = null)
     {
         Connection = connection;
-        HackRf = hackrf;
+        Radio = radio;
         DeviceLabel = label;
+        _usbDeviceName = usbDeviceName;
         RaiseChanged();
     }
 
-    /// <summary>Stops the probe and closes the HackRF.</summary>
+    /// <summary>Stops the probe and closes the radio.</summary>
     public static void CloseDevice()
     {
         StopProbe();
-        try { HackRf?.Dispose(); } catch { }
-        HackRf = null;
+        try { Radio?.Dispose(); } catch { }
+        Radio = null;
         DeviceLabel = null;
+        _usbDeviceName = null;
         try { Connection?.Close(); } catch { }
         Connection = null;
         RaiseChanged();
     }
 
-    /// <summary>The HackRF was unplugged: a probe without its radio is no use to the desktop.</summary>
-    public static void DeviceDetached()
+    /// <summary>
+    /// A USB device was unplugged. When it is the radio (or Android didn't say which), close it: a probe without its
+    /// radio is no use to the desktop.
+    /// </summary>
+    public static void DeviceDetached(string? usbDeviceName = null)
     {
-        if (HackRf == null)
+        if (Radio == null)
             return;
-        Log("HackRF unplugged.");
+        if (usbDeviceName != null && _usbDeviceName != null && usbDeviceName != _usbDeviceName)
+            return;
+        Log($"{Radio.Name} unplugged.");
         CloseDevice();
     }
 
@@ -284,7 +301,7 @@ internal static class ProbeRuntime
     /// </summary>
     public static void StartUplink(Context context, PairedDesktop desktop)
     {
-        var hackrf = HackRf ?? throw new InvalidOperationException("Connect the HackRF first.");
+        var radio = Radio ?? throw new InvalidOperationException("Connect the radio first.");
         var endpoint = ProbeAddress.StreamUri(desktop.Address);
         Uri? lanEndpoint = null;
         if (!string.IsNullOrEmpty(desktop.LanAddress))
@@ -296,7 +313,7 @@ internal static class ProbeRuntime
         StopResponder();
         ProbeServer? server = null;
         if (desktop.LanIdentity(DeviceName) is { } identity)
-            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}"))
+            server = new ProbeServer(radio, log: m => Log($"[lan] {m}"))
             {
                 Outbox = Outbox(context),
                 Identity = identity,
@@ -304,7 +321,7 @@ internal static class ProbeRuntime
                 Revoked = () => DesktopRefusedThisPhone(desktop),
             };
 
-        var uplink = new ProbeUplink(hackrf, endpoint, m => Log($"[probe] {m}"))
+        var uplink = new ProbeUplink(radio, endpoint, m => Log($"[probe] {m}"))
         {
             DeviceStatus = () => BatteryStatus(context),
             // Revoke on the desktop's Probes page: forget it now, like a refused token

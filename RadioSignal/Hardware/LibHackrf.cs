@@ -14,15 +14,8 @@ namespace RadioSignal.Hardware
     {
         private const string Dll = "hackrf";
 
-        // Linux packages ship only libhackrf.so.0 at run time (the plain .so comes with the -dev package), and .NET
-        // looks for the plain name: try the versioned one as well. Windows and Android keep the default lookup.
-        static LibHackrf() => NativeLibrary.SetDllImportResolver(typeof(LibHackrf).Assembly, (name, assembly, path) =>
-        {
-            if (name == Dll && OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid()
-                && NativeLibrary.TryLoad("libhackrf.so.0", assembly, path, out var handle))
-                return handle;
-            return IntPtr.Zero;
-        });
+        // Linux packages ship only libhackrf.so.0 at run time: see NativeLibraryResolver
+        static LibHackrf() => NativeLibraryResolver.Ensure();
 
         public const int Success = 0;
         public const int True = 1;

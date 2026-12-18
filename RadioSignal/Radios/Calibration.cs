@@ -78,7 +78,7 @@ namespace RadioSignal.Radios
             var rx = target.Device;
             double referencePpm = reference.Profile.Correction?.Ppm ?? 0;
             double txRateMHz = Math.Max(2.0, reference.Capabilities.MinSampleRateMHz);
-            double rxRateMHz = Math.Min(target.Kind == RadioKind.RtlSdr ? 2.4 : 2.0, target.Capabilities.MaxSampleRateMHz);
+            double rxRateMHz = Math.Min(target.HardwareKind == RadioKind.RtlSdr ? 2.4 : 2.0, target.Capabilities.MaxSampleRateMHz);
             double listenMHz = frequencyMHz + ListenOffsetMHz;
 
             using var stopTx = new CancellationTokenSource();

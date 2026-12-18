@@ -22,6 +22,7 @@ namespace RadioSignal.Radios
             Device = device;
             Persistent = persistent;
             Kind = device.Kind;
+            HardwareKind = device is RadioSignal.Remote.RemoteProbeRadio probe ? probe.RemoteRadioKind : device.Kind;
             Capabilities = device.Capabilities;
             AddedUtc = DateTime.UtcNow;
         }
@@ -30,6 +31,9 @@ namespace RadioSignal.Radios
         public string Id { get; }
 
         public RadioKind Kind { get; }
+
+        /// <summary>The radio hardware itself: <see cref="Kind"/>, or for a probe the radio plugged into it (HackRF or RTL-SDR).</summary>
+        public RadioKind HardwareKind { get; }
 
         public IRadioDevice Device { get; }
 

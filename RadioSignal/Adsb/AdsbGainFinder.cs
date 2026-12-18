@@ -72,7 +72,7 @@ namespace RadioSignal.Adsb
         /// <summary>The settings a radio of this kind offers, lowest gain first.</summary>
         public static IReadOnlyList<GainSetting> LadderFor(RadioKind kind) => kind switch
         {
-            // A probe is a phone with a HackRF
+            // A probe from before it said which radio it has is a phone with a HackRF
             RadioKind.HackRf or RadioKind.Probe => new GainSetting[]
             {
                 new(16, 10, false), new(24, 10, false), new(32, 10, false), new(40, 10, false), new(40, 20, false),

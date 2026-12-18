@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Great Scott Gadgets VID 0x1d50: HackRF One (0x6089), Jawbreaker (0x604b), rad1o (0xcc15). Decimal values. -->
+<!--
+  Great Scott Gadgets VID 0x1d50: HackRF One (0x6089), Jawbreaker (0x604b), rad1o (0xcc15).
+  Realtek VID 0x0bda: RTL2832U dongles (0x2838, used by NooElec, RTL-SDR Blog and most others; 0x2832).
+  Decimal values.
+-->
 <resources>
   <usb-device vendor-id="7504" product-id="24713" />
   <usb-device vendor-id="7504" product-id="24651" />
   <usb-device vendor-id="7504" product-id="52245" />
+  <usb-device vendor-id="3034" product-id="10296" />
+  <usb-device vendor-id="3034" product-id="10290" />
 </resources>

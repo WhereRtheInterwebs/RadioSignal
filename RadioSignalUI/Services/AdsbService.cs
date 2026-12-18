@@ -517,7 +517,7 @@ public sealed class AdsbService : IDisposable
             (double rate, double filter) = link == AdsbLinks.Uat978
                 ? (UatDemodulator.RateFor(low ? 2 : 4) / 1e6, low ? 1.75 : 1.75)
                 : low ? (2.4, host.IsRemote ? 2.5 : 2.4) : (4.0, 3.5);
-            var ladder = AdsbGainFinder.LadderFor(host.Kind);
+            var ladder = AdsbGainFinder.LadderFor(host.HardwareKind);
             var r = new Receiver
             {
                 Id = receivers.Count,

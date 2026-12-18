@@ -45,6 +45,57 @@ namespace RadioSignal.Remote
         /// <summary>Largest body accepted: guards against a corrupt or hostile length prefix.</summary>
         internal const int MaxBodyBytes = 16 * 1024 * 1024;
 
+        /// <summary>Bytes of the radio description at the end of <see cref="ProbeMessageType.ServerHello"/>.</summary>
+        internal const int RadioCapabilitiesBytes = 1 + 8 * 8;
+
+        /// <summary>
+        /// Appends what the probe's own radio is and can do, so the desktop doesn't take every probe for a HackRF:
+        /// u8 kind (<see cref="Radios.RadioKind"/>), f64 rxLowMHz, f64 rxHighMHz, f64 txLowMHz, f64 txHighMHz (both 0 when
+        /// it can't transmit), f64 minSampleRateMHz, f64 maxSampleRateMHz, f64 usableBandwidthFraction, f64 dcKeepOutKHz.
+        /// The sweep, channelizing and packing flags are not here: the desktop knows those from the link itself.
+        /// </summary>
+        internal static void WriteRadioCapabilities(BinaryWriter w, Hardware.IRadioDevice radio)
+        {
+            var caps = radio.Capabilities;
+            w.Write((byte)radio.Kind);
+            w.Write(caps.Receive.LowMHz);
+            w.Write(caps.Receive.HighMHz);
+            w.Write(caps.Transmit?.LowMHz ?? 0);
+            w.Write(caps.Transmit?.HighMHz ?? 0);
+            w.Write(caps.MinSampleRateMHz);
+            w.Write(caps.MaxSampleRateMHz);
+            w.Write(caps.UsableBandwidthFraction);
+            w.Write(caps.DcKeepOutKHz);
+        }
+
+        /// <summary>
+        /// Reads <see cref="WriteRadioCapabilities"/>, or returns null when the span is too short (an older probe) or
+        /// the values make no sense.
+        /// </summary>
+        internal static (Radios.RadioKind Kind, Radios.RadioCapabilities Capabilities)? ReadRadioCapabilities(ReadOnlySpan<byte> span)
+        {
+            if (span.Length < RadioCapabilitiesBytes)
+                return null;
+            var kind = (Radios.RadioKind)span[0];
+            var f = new double[8];
+            for (int i = 0; i < f.Length; i++)
+                f[i] = BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(1 + 8 * i));
+            double rxLow = f[0], rxHigh = f[1], txLow = f[2], txHigh = f[3], minRate = f[4], maxRate = f[5], usable = f[6], dc = f[7];
+            bool Sane(double v) => double.IsFinite(v) && v >= 0;
+            if (!Enum.IsDefined(kind) || !Sane(rxLow) || !Sane(rxHigh) || rxHigh <= rxLow || !Sane(txLow) || !Sane(txHigh)
+                || !Sane(minRate) || !Sane(maxRate) || maxRate <= 0 || minRate > maxRate || !(usable > 0 && usable <= 1) || !Sane(dc))
+                return null;
+            return (kind, new Radios.RadioCapabilities
+            {
+                Receive = new Radios.FrequencyRange(rxLow, rxHigh),
+                Transmit = txHigh > txLow ? new Radios.FrequencyRange(txLow, txHigh) : null,
+                MinSampleRateMHz = minRate,
+                MaxSampleRateMHz = maxRate,
+                UsableBandwidthFraction = usable,
+                DcKeepOutKHz = dc,
+            });
+        }
+
         internal static string ReadString(ref ReadOnlySpan<byte> span)
         {
             int length = BinaryPrimitives.ReadUInt16LittleEndian(span);
@@ -72,7 +123,8 @@ namespace RadioSignal.Remote
         /// Server → client: u32 magic, u16 version, string name, string description, u8 supportsSweep,
         /// u8 supportsTransmit, then (newer probes) u8 supportsOutbox, u8 supportsPacking, u8 supportsLinkTransmit,
         /// u8 supportsProbeSweep, u8 supportsAdsb, u8 supportsPackedAudio (demodulates packed channels and sends Opus,
-        /// <see cref="ProbeOp.SetPackedAudioControls"/>). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
+        /// <see cref="ProbeOp.SetPackedAudioControls"/>), then the probe's radio (<see cref="ProbeProtocol.WriteRadioCapabilities"/>;
+        /// a desktop that finds none takes the radio for a HackRF). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
         /// before transmit over the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag
         /// (<see cref="ProbeOp.StartTx"/>). Likewise the legacy <c>supportsSweep</c> (the raw firmware sweep, which the
         /// link can't carry) stays 0; <c>supportsProbeSweep</c> is the real flag (<see cref="ProbeOp.StartSweep"/>).

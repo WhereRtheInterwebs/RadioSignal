@@ -1,0 +1,122 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e2946ba..bd32152 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -125,6 +125,11 @@ else (DETACH_KERNEL_DRIVER)
+     message (STATUS "Building with kernel driver detaching disabled, use -DDETACH_KERNEL_DRIVER=ON to enable")
+ endif (DETACH_KERNEL_DRIVER)
+ 
++option(DISABLE_USB_DEVICE_DISCOVERY "Turn off libusb device discovery (Android: open devices with rtlsdr_open_by_fd)" OFF)
++if (DISABLE_USB_DEVICE_DISCOVERY)
++    add_definitions(-DDISABLE_USB_DEVICE_DISCOVERY=1)
++endif (DISABLE_USB_DEVICE_DISCOVERY)
++
+ option(ENABLE_ZEROCOPY "Enable usbfs zero-copy support" OFF)
+ if (ENABLE_ZEROCOPY)
+     message (STATUS "Building with usbfs zero-copy support enabled")
+diff --git a/include/rtl-sdr.h b/include/rtl-sdr.h
+index 33159f4..ba7519c 100644
+--- a/include/rtl-sdr.h
++++ b/include/rtl-sdr.h
+@@ -69,6 +69,18 @@ RTLSDR_API int rtlsdr_get_index_by_serial(const char *serial);
+ 
+ RTLSDR_API int rtlsdr_open(rtlsdr_dev_t **dev, uint32_t index);
+ 
++/*!
++ * Open a device from a USB file descriptor the OS already opened, e.g. on Android from
++ * UsbDeviceConnection.getFileDescriptor() after the user granted USB permission. Build with
++ * DISABLE_USB_DEVICE_DISCOVERY on Android so libusb_init works without enumeration rights.
++ * The caller keeps fd open until after rtlsdr_close.
++ *
++ * \param dev device handle
++ * \param fd open USB device file descriptor
++ * \return 0 on success, -EINVAL for a NULL dev or negative fd, a negative libusb error otherwise
++ */
++RTLSDR_API int rtlsdr_open_by_fd(rtlsdr_dev_t **dev, int fd);
++
+ RTLSDR_API int rtlsdr_close(rtlsdr_dev_t *dev);
+ 
+ /* configuration functions */
+diff --git a/src/librtlsdr.c b/src/librtlsdr.c
+index e9d7bcf..053c6e8 100644
+--- a/src/librtlsdr.c
++++ b/src/librtlsdr.c
+@@ -1499,7 +1499,12 @@ int rtlsdr_check_dongle_model(void *dev, char *manufact_check, char *product_che
+ }
+ 
+ 
+-int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
++/*
++ * fd < 0: open the index'th known device found by enumeration (rtlsdr_open).
++ * fd >= 0: wrap a USB device file descriptor the OS already opened for this
++ * process (rtlsdr_open_by_fd), e.g. on Android, where an app may not enumerate.
++ */
++static int rtlsdr_open_internal(rtlsdr_dev_t **out_dev, uint32_t index, int fd)
+ {
+ 	int r;
+ 	int i;
+@@ -1519,6 +1524,15 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
+ 	memset(dev, 0, sizeof(rtlsdr_dev_t));
+ 	memcpy(dev->fir, fir_default, sizeof(fir_default));
+ 
++#ifdef DISABLE_USB_DEVICE_DISCOVERY
++	/*
++	 * Non-root Android apps may not scan /dev/bus/usb, and libusb_init fails
++	 * there unless discovery is off. Needs libusb >= 1.0.27 (NULL sets the
++	 * default for every new context). Devices are opened by file descriptor.
++	 */
++	libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
++#endif
++
+ 	r = libusb_init(&dev->ctx);
+ 	if(r < 0){
+ 		free(dev);
+@@ -1527,6 +1541,20 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
+ 
+ 	dev->dev_lost = 1;
+ 
++	if (fd >= 0) {
++		/* libusb does not take ownership: the caller keeps fd open until
++		 * after rtlsdr_close. Unsupported platforms return NOT_SUPPORTED. */
++		r = libusb_wrap_sys_device(dev->ctx, (intptr_t) fd, &dev->devh);
++		if (r < 0 || dev->devh == NULL) {
++			fprintf(stderr, "usb_wrap_sys_device error %d\n", r);
++			dev->devh = NULL;
++			if (r >= 0)
++				r = -1;
++			goto err;
++		}
++		goto opened;
++	}
++
+ 	cnt = libusb_get_device_list(dev->ctx, &list);
+ 
+ 	for (i = 0; i < cnt; i++) {
+@@ -1561,6 +1589,7 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
+ 
+ 	libusb_free_device_list(list, 1);
+ 
++opened:
+ 	if (libusb_kernel_driver_active(dev->devh, 0) == 1) {
+ 		dev->driver_active = 1;
+ 
+@@ -1727,6 +1756,19 @@ err:
+ 	return r;
+ }
+ 
++int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
++{
++	return rtlsdr_open_internal(out_dev, index, -1);
++}
++
++int rtlsdr_open_by_fd(rtlsdr_dev_t **out_dev, int fd)
++{
++	if (out_dev == NULL || fd < 0)
++		return -EINVAL;
++
++	return rtlsdr_open_internal(out_dev, 0, fd);
++}
++
+ int rtlsdr_close(rtlsdr_dev_t *dev)
+ {
+ 	if (!dev)

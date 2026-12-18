@@ -68,6 +68,11 @@
       C# encoder (OpusNativeLibWarning says so).
     -->
     <AndroidNativeLibrary Include="$(NativeLibDir)libopus.so" Abi="arm64-v8a" Condition="Exists('$(NativeLibDir)libopus.so')" />
+    <!--
+      librtlsdr patched to open a dongle by file descriptor (native/android/rtlsdr-open-by-fd.patch), when it has been
+      built: without it the app still works with a HackRF, and says an RTL-SDR can't be opened (RtlSdrNativeLibWarning).
+    -->
+    <AndroidNativeLibrary Include="$(NativeLibDir)librtlsdr.so" Abi="arm64-v8a" Condition="Exists('$(NativeLibDir)librtlsdr.so')" />
   </ItemGroup>
 
   <ItemGroup>
@@ -81,6 +86,10 @@
 
   <Target Name="OpusNativeLibWarning" BeforeTargets="Build">
     <Warning Condition="!Exists('$(NativeLibDir)libopus.so')" Text="libopus.so not found in $(NativeLibDir): the probe will code audio with the slower C# Opus encoder. Run native\android\build-android.ps1 -OpusOnly (needs the NDK) or fetch a native-android release that includes it." />
+  </Target>
+
+  <Target Name="RtlSdrNativeLibWarning" BeforeTargets="Build">
+    <Warning Condition="!Exists('$(NativeLibDir)librtlsdr.so')" Text="librtlsdr.so not found in $(NativeLibDir): the probe will work with a HackRF only, not an RTL-SDR dongle. Run native\android\build-android.ps1 -RtlsdrOnly -RtlsdrSource &lt;rtl-sdr-blog V1.4.1 source&gt; (needs the NDK) or fetch a native-android release that includes it." />
   </Target>
 
   <Target Name="CheckNativeLibs" BeforeTargets="Build">

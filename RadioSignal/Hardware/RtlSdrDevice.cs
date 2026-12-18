@@ -87,6 +87,9 @@ namespace RadioSignal.Hardware
 
         internal LibRtlSdr.Tuner Tuner { get; } = LibRtlSdr.Tuner.Unknown;
 
+        /// <summary>The tuner chip, e.g. "R820T" (Unknown when librtlsdr couldn't tell).</summary>
+        public string TunerName => Tuner.ToString();
+
         /// <summary>The tuner's gain steps, in tenths of a dB, ascending.</summary>
         public IReadOnlyList<int> GainTableTenthsDb => _gainTable;
 
@@ -183,6 +186,35 @@ namespace RadioSignal.Hardware
                 return device;
             }
             return null;
+        }
+
+        /// <summary>
+        /// Opens a dongle from a USB file descriptor the OS already opened, e.g. on Android from
+        /// <c>UsbDeviceConnection.FileDescriptor</c> after the user granted permission. Needs the patched librtlsdr
+        /// from native/android (<c>rtlsdr_open_by_fd</c>). Keep the descriptor open until this device is disposed.
+        /// </summary>
+        /// <param name="serialNumber">The dongle's USB serial, as Android reports it ("" when it has none).</param>
+        /// <param name="deviceName">What to call the dongle, e.g. Android's product name.</param>
+        public static RtlSdrDevice OpenFromFileDescriptor(int fileDescriptor, string serialNumber = "", string deviceName = "")
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(fileDescriptor);
+            IntPtr handle;
+            int result = LibRtlSdr.rtlsdr_open_by_fd(&handle, fileDescriptor);
+            if (result != LibRtlSdr.Success || handle == IntPtr.Zero)
+                throw new RtlSdrException("rtlsdr_open_by_fd", result);
+            string serial = serialNumber ?? "";
+            var device = new RtlSdrDevice(handle, 0, serial.Length > 0 ? serial : "rtl#0", serial,
+                string.IsNullOrWhiteSpace(deviceName) ? "RTL2832U" : deviceName);
+            try
+            {
+                device.EnterSafeState();
+            }
+            catch
+            {
+                device.Dispose();
+                throw;
+            }
+            return device;
         }
 
         private static string ReadUsbSerial(uint index)

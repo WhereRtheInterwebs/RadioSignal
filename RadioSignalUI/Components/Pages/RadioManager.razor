@@ -82,7 +82,7 @@
                         var caps = host.Capabilities;
                         <tr>
                             <td>
-                                <i class="bi @KindIcon(host.Kind) rm-kind" title="@KindName(host.Kind)"></i>
+                                <i class="bi @KindIcon(host.Kind) rm-kind" title="@KindTitle(host)"></i>
                                 <span class="rm-name">@Inline(host, "name", profile.DisplayName ?? "", host.DisplayName, host.Device.Name, "Click to rename this radio (clear it to use the radio's own name)")</span>
                                 <div class="rm-dim rm-mono" title="@host.Device.Description">@host.Id</div>
                             </td>
@@ -888,11 +888,14 @@
         _ => "bi-usb-symbol",
     };
 
+    private static string KindTitle(RadioHost host) => host.Kind != RadioKind.Probe ? KindName(host.Kind)
+        : host.HardwareKind == RadioKind.RtlSdr ? "Remote probe with an RTL-SDR" : "Remote probe with a HackRF";
+
     private static string KindName(RadioKind kind) => kind switch
     {
         RadioKind.HackRf => "HackRF on USB",
         RadioKind.RtlSdr => "RTL-SDR on USB",
-        RadioKind.Probe => "Remote probe (a phone's radio)",
+        RadioKind.Probe => "Remote probe (a phone or computer with a radio)",
         RadioKind.Simulated => "Simulated radio",
         _ => "Radio",
     };

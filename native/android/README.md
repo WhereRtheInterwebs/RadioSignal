@@ -10,7 +10,8 @@ option, but `hackrf.c` never uses it.
 | File | What it is |
 |---|---|
 | `hackrf-open-by-fd.patch` | Patch against the HackRF 2026.01.3 source: adds `hackrf_open_by_fd(int fd, hackrf_device**)` (via `libusb_wrap_sys_device`), makes `DISABLE_USB_DEVICE_DISCOVERY` set `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` before `libusb_init`, and narrows the transfer thread's signal mask (see below). |
-| `build-android.ps1` | Builds `libusb1.0.so`, the patched `libhackrf.so` and `libopus.so` with the NDK, and checks the result. |
+| `rtlsdr-open-by-fd.patch` | Patch against rtl-sdr-blog V1.4.1 (the release the Windows `rtlsdr.dll` comes from): adds `rtlsdr_open_by_fd(rtlsdr_dev_t**, int fd)` (via `libusb_wrap_sys_device`) and a `DISABLE_USB_DEVICE_DISCOVERY` CMake option that sets `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` before `libusb_init`. |
+| `build-android.ps1` | Builds `libusb1.0.so`, the patched `libhackrf.so` and `librtlsdr.so`, and `libopus.so` with the NDK, and checks the result. |
 | `build/`, `out/` | Build scratch and output (git-ignored). |
 
 The patch is safe on other platforms as long as `DISABLE_USB_DEVICE_DISCOVERY` stays off there. It's off by
@@ -97,3 +98,20 @@ and decoder.
 
 Don't use `HackRfDevice.OpenFirst()` on Android. It enumerates devices, and with discovery disabled the list is
 always empty.
+
+## RTL-SDR dongles (librtlsdr.so)
+
+The same approach as libhackrf: `rtlsdr-open-by-fd.patch` lets librtlsdr open a dongle from the descriptor Android
+hands the app. Build it with the rest by adding `-RtlsdrSource`, or on its own:
+
+```powershell
+git clone --depth 1 --branch V1.4.1 https://github.com/rtlsdrblog/rtl-sdr-blog C:\src\rtl-sdr-blog
+.\native\android\build-android.ps1 -RtlsdrOnly -RtlsdrSource C:\src\rtl-sdr-blog
+```
+
+The app opens it with `RtlSdrDevice.OpenFromFileDescriptor(connection.FileDescriptor, serial, productName)`, after
+claiming interface 0 with `force` so a kernel DVB-T driver (if the phone's kernel has one) lets go of the dongle.
+The device filter covers Realtek `0x0bda`:`0x2838` and `0x2832`. `librtlsdr.so` is optional in the APK: without
+it the probe still works with a HackRF and logs that an RTL-SDR can't be opened.
+
+As with libhackrf, don't call `RtlSdrDevice.OpenFirst()` on Android: with discovery disabled it finds nothing.

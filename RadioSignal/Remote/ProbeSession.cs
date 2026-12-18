@@ -239,6 +239,7 @@ namespace RadioSignal.Remote
                 w.Write((byte)(_radio.SupportsSweep ? 1 : 0)); // sweep assembled on the probe (StartSweep / SweepUpdate)
                 w.Write((byte)1); // ADS-B decoded on the probe (StartAdsbRx / AdsbBatch)
                 w.Write((byte)1); // packed channels demodulated here and sent as Opus (SetPackedAudioControls)
+                ProbeProtocol.WriteRadioCapabilities(w, _radio); // which radio this is, so an RTL-SDR isn't taken for a HackRF
             });
             if (version != ProbeProtocol.Version)
             {
@@ -384,7 +385,7 @@ namespace RadioSignal.Remote
                         _pump = new Thread(() => PumpAdsb(rx, link)) { IsBackground = true, Name = "Probe ADS-B pump", Priority = ThreadPriority.AboveNormal };
                         _pump.Start();
                     }
-                    _log($"ADS-B {(link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 UAT" : "1090")} decoding at {_radio.SampleFrequencyMHz:0.###} MSPS{(amp ? ", RF amp on" : "")}");
+                    _log($"ADS-B {(link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 UAT" : "1090")} decoding at {_radio.SampleFrequencyMHz:0.###} MSPS{(amp && _radio.Kind != RadioSignal.Radios.RadioKind.RtlSdr ? ", RF amp on" : "")}");
                     break;
                 }
                 case ProbeOp.Revoked:

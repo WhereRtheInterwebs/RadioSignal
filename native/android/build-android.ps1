@@ -7,20 +7,30 @@
     2. Copies the libhackrf host sources out of -HackrfSource (which is never modified), applies
        hackrf-open-by-fd.patch, and builds libhackrf.so with CMake + the NDK toolchain, with
        DISABLE_USB_DEVICE_DISCOVERY on so hackrf_init works for a non-root app.
-    3. Downloads the libopus release tarball (once, hash-checked) and builds libopus.so (float, NEON) with CMake.
+    3. With -RtlsdrSource: copies the librtlsdr sources out of it (never modified), applies rtlsdr-open-by-fd.patch,
+       and builds librtlsdr.so the same way, for RTL-SDR dongles.
+    4. Downloads the libopus release tarball (once, hash-checked) and builds libopus.so (float, NEON) with CMake.
        The Concentus Opus library finds it in the APK and uses it instead of its C# encoder, for the stations the
        probe codes as audio.
-    4. Copies the libraries to out/<abi>/ and checks that libhackrf.so exports hackrf_open_by_fd, has an
-       unversioned SONAME, and links against libusb1.0.so, and that libopus.so exports the encoder.
+    5. Copies the libraries to out/<abi>/ and checks that libhackrf.so and librtlsdr.so export their open-by-fd
+       function, have unversioned SONAMEs and link against libusb1.0.so, and that libopus.so exports the encoder.
 
-    -OpusOnly builds only step 3 (no HackRF source needed).
+    -OpusOnly builds only step 4 (no HackRF source needed). -RtlsdrOnly builds only steps 1 and 3.
 
     The .so files go in the APK's native library folder (lib/<abi>/). DllImport("hackrf") in
-    RadioSignal/Hardware/LibHackrf.cs resolves to libhackrf.so there without code changes.
+    RadioSignal/Hardware/LibHackrf.cs resolves to libhackrf.so there without code changes, and DllImport("rtlsdr")
+    in LibRtlSdr.cs to librtlsdr.so.
 
 .PARAMETER HackrfSource
     Root of the HackRF source release (the folder that contains host/), e.g. C:\Users\you\Downloads\hackrf-2026.01.3.
-    Required unless -OpusOnly.
+    Required unless -OpusOnly or -RtlsdrOnly.
+
+.PARAMETER RtlsdrSource
+    Root of the librtlsdr source (the folder that contains src/librtlsdr.c): the rtl-sdr-blog fork, tag V1.4.1, the
+    same release as the Windows rtlsdr.dll. Optional: without it, librtlsdr.so is not built.
+
+.PARAMETER RtlsdrOnly
+    Build only libusb1.0.so and librtlsdr.so, leaving libhackrf.so and libopus.so in out/ as they are.
 
 .PARAMETER OpusVersion
     libopus release to build (downloaded from downloads.xiph.org, SHA-256 checked for versions this script knows).
@@ -50,6 +60,8 @@
 [CmdletBinding()]
 param(
     [string] $HackrfSource,
+    [string] $RtlsdrSource,
+    [switch] $RtlsdrOnly,
     [string] $OpusVersion = '1.5.2',
     [switch] $OpusOnly,
     [string] $NdkPath,
@@ -182,9 +194,70 @@ function Publish-Opus([string] $opusSo, [string] $abiOut) {
     }
 }
 
+# Builds the patched librtlsdr.so (step 3) against the libusb1.0.so of step 1 and returns its path.
+function Build-Rtlsdr {
+    # Work on a copy in its own (empty) git repo, for the same reasons as libhackrf below.
+    $rtlsdrCopy = Join-Path $WorkDir 'rtlsdr'
+    if (Test-Path $rtlsdrCopy) { Remove-Item -Recurse -Force $rtlsdrCopy }
+    New-Item -ItemType Directory -Force $rtlsdrCopy | Out-Null
+    foreach ($part in @('CMakeLists.txt', 'cmake', 'include', 'src', 'librtlsdr.pc.in', 'rtl-sdr.rules')) {
+        Copy-Item -Recurse (Join-Path $RtlsdrSource $part) $rtlsdrCopy
+    }
+    Invoke-Native $git @('init', '--quiet', $rtlsdrCopy) | Out-Host
+    Invoke-Native $git @('-C', $rtlsdrCopy, 'apply', '--whitespace=nowarn', (Join-Path $PSScriptRoot 'rtlsdr-open-by-fd.patch')) | Out-Host
+
+    $rtlsdrBuild = Join-Path $WorkDir "librtlsdr-$Abi"
+    if (Test-Path $rtlsdrBuild) { Remove-Item -Recurse -Force $rtlsdrBuild }
+    # No pkg-config: a host one would find the wrong libusb. The manual LIBUSB_* variables are used instead.
+    # CMake's Android platform leaves the SONAME unversioned (librtlsdr.so).
+    Invoke-Native $cmake @(
+        '-S', $rtlsdrCopy,
+        '-B', $rtlsdrBuild,
+        '-G', 'Ninja',
+        "-DCMAKE_MAKE_PROGRAM=$ninjaExe",
+        "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
+        "-DANDROID_ABI=$Abi",
+        "-DANDROID_PLATFORM=android-$ApiLevel",
+        '-DCMAKE_BUILD_TYPE=Release',
+        '-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON',
+        # Its version comes from git describe, which has no tags in the copy (it only names the pkg-config file)
+        '-DCMAKE_DISABLE_FIND_PACKAGE_Git=ON',
+        '-DDISABLE_USB_DEVICE_DISCOVERY=ON',
+        "-DLIBUSB_INCLUDE_DIRS=$((Join-Path $libusbDir 'libusb') -replace '\\','/')",
+        "-DLIBUSB_LIBRARIES=$($libusbSo -replace '\\','/')") | Out-Host
+    Invoke-Native $cmake @('--build', $rtlsdrBuild, '--target', 'rtlsdr') | Out-Host
+    $so = Get-ChildItem $rtlsdrBuild -Recurse -Filter 'librtlsdr.so' | Select-Object -First 1
+    if (-not $so) { throw "librtlsdr build did not produce librtlsdr.so under $rtlsdrBuild" }
+    return $so.FullName
+}
+
+# Copies a libusb-based library to the output and checks Android can load it and it can open a device by descriptor.
+function Publish-FdLibrary([string] $so, [string] $name, [string] $openByFd, [string] $abiOut) {
+    $outSo = Join-Path $abiOut $name
+    Copy-Item $so $outSo -Force
+    $llvmBin = Get-ChildItem (Join-Path $ndk 'toolchains\llvm\prebuilt') -Directory | Select-Object -First 1
+    $dynamic = & (Join-Path $llvmBin.FullName 'bin\llvm-readelf.exe') -d $outSo
+    $soname = ($dynamic | Select-String 'SONAME' | Select-Object -First 1).Line
+    $needed = $dynamic | Select-String 'NEEDED' | ForEach-Object { $_.Line }
+    $exports = & (Join-Path $llvmBin.FullName 'bin\llvm-nm.exe') -D --defined-only $outSo
+    Write-Host ''
+    Write-Host "$name SONAME: $soname"
+    $needed | ForEach-Object { Write-Host "$name NEEDED: $_" }
+    if (-not ($exports | Select-String "\b$openByFd\b")) { throw "$name does not export ${openByFd}: the patch did not take effect." }
+    if ($soname -notmatch "\[$([regex]::Escape($name))\]") { throw "Unexpected SONAME ($soname): Android only loads unversioned lib*.so names." }
+    if (-not ($needed -match 'libusb1\.0\.so')) { throw "$name does not link against libusb1.0.so." }
+}
+
 # --- Inputs ---------------------------------------------------------------------------------------------------------
-if (-not $OpusOnly) {
-    if (-not $HackrfSource) { throw 'Pass -HackrfSource (or -OpusOnly to build just libopus).' }
+if ($RtlsdrSource -or $RtlsdrOnly) {
+    if (-not $RtlsdrSource) { throw 'Pass -RtlsdrSource with -RtlsdrOnly.' }
+    $RtlsdrSource = (Resolve-Path $RtlsdrSource).Path
+    if (-not (Test-Path (Join-Path $RtlsdrSource 'src\librtlsdr.c'))) {
+        throw "$RtlsdrSource does not look like a librtlsdr source tree (no src\librtlsdr.c)."
+    }
+}
+if (-not $OpusOnly -and -not $RtlsdrOnly) {
+    if (-not $HackrfSource) { throw 'Pass -HackrfSource (or -OpusOnly to build just libopus, -RtlsdrOnly for librtlsdr).' }
     $HackrfSource = (Resolve-Path $HackrfSource).Path
     $libhackrfSrc = Join-Path $HackrfSource 'host\libhackrf'
     if (-not (Test-Path (Join-Path $libhackrfSrc 'src\hackrf.c'))) {
@@ -257,6 +330,16 @@ Invoke-Native $ndkBuild @(
 $libusbSo = Join-Path $libusbLibs "$Abi\libusb1.0.so"
 if (-not (Test-Path $libusbSo)) { throw "libusb build did not produce $libusbSo" }
 
+if ($RtlsdrOnly) {
+    $abiOut = Join-Path $OutDir $Abi
+    New-Item -ItemType Directory -Force $abiOut | Out-Null
+    Copy-Item $libusbSo (Join-Path $abiOut 'libusb1.0.so') -Force
+    Publish-FdLibrary (Build-Rtlsdr) 'librtlsdr.so' 'rtlsdr_open_by_fd' $abiOut
+    Write-Host ''
+    Write-Host "Built $Abi librtlsdr and libusb $LibusbVersion in $abiOut" -ForegroundColor Green
+    return
+}
+
 # --- 2. Patched libhackrf -----------------------------------------------------------------------------------------------
 # Work on a copy so the source release stays pristine (it may also be what your Windows hackrf.dll is built from).
 $hackrfCopy = Join-Path $WorkDir 'hackrf'
@@ -301,10 +384,13 @@ Invoke-Native $cmake @('--build', $hackrfBuild, '--target', 'hackrf')
 $hackrfSo = Get-ChildItem $hackrfBuild -Recurse -Filter 'libhackrf.so' | Select-Object -First 1
 if (-not $hackrfSo) { throw "libhackrf build did not produce libhackrf.so under $hackrfBuild" }
 
-# --- 3. libopus --------------------------------------------------------------------------------------------------------
+# --- 3. Patched librtlsdr ----------------------------------------------------------------------------------------------
+$rtlsdrSo = if ($RtlsdrSource) { Build-Rtlsdr } else { $null }
+
+# --- 4. libopus --------------------------------------------------------------------------------------------------------
 $opusSo = Build-Opus
 
-# --- 4. Output and checks -----------------------------------------------------------------------------------------------
+# --- 5. Output and checks -----------------------------------------------------------------------------------------------
 $abiOut = Join-Path $OutDir $Abi
 New-Item -ItemType Directory -Force $abiOut | Out-Null
 Copy-Item $hackrfSo.FullName (Join-Path $abiOut 'libhackrf.so') -Force
@@ -327,8 +413,10 @@ $needed | ForEach-Object { Write-Host "NEEDED: $_" }
 if (-not $hasFd) { throw 'libhackrf.so does not export hackrf_open_by_fd: the patch did not take effect.' }
 if ($soname -notmatch '\[libhackrf\.so\]') { throw "Unexpected SONAME ($soname): Android only loads unversioned lib*.so names." }
 if (-not ($needed -match 'libusb1\.0\.so')) { throw 'libhackrf.so does not link against libusb1.0.so.' }
+if ($rtlsdrSo) { Publish-FdLibrary $rtlsdrSo 'librtlsdr.so' 'rtlsdr_open_by_fd' $abiOut }
 Publish-Opus $opusSo $abiOut
 
 Write-Host ''
-Write-Host "Built $Abi libraries (libhackrf $release, libusb $LibusbVersion, libopus $OpusVersion) in $abiOut" -ForegroundColor Green
+$rtlNote = if ($rtlsdrSo) { ', librtlsdr' } else { '' }
+Write-Host "Built $Abi libraries (libhackrf $release$rtlNote, libusb $LibusbVersion, libopus $OpusVersion) in $abiOut" -ForegroundColor Green
 Get-ChildItem $abiOut | ForEach-Object { Write-Host ("  {0,-16} {1,10:N0} bytes" -f $_.Name, $_.Length) }

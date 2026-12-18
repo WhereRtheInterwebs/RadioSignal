@@ -1,13 +1,13 @@
 # RadioSignal probe for Windows and Linux
 
 `radiosignal-probe` does the same job as the Android probe app, on a PC, a Linux box or a Raspberry Pi. It streams a
-HackRF to a paired RadioSignal desktop. It reuses the probe code in `RadioSignal/Remote`:
+HackRF or an RTL-SDR to a paired RadioSignal desktop. It reuses the probe code in `RadioSignal/Remote`:
 
 - it dials the desktop, trying its LAN address first and then its public one;
 - it listens on LAN port 5317 so the desktop can dial in;
 - it keeps the outbox of full-rate recordings and uploads them when the desktop isn't streaming.
 
-The only differences from the phone app: it opens the HackRF directly instead of through Android's USB permission, it
+The only differences from the phone app: it opens the radio directly instead of through Android's USB permission, it
 has no screen, and you pair it with a command instead of a QR scan.
 
 ## Build
@@ -20,7 +20,8 @@ dotnet publish RadioSignalProbe.Host -c Release -r linux-x64 --self-contained -o
 dotnet publish RadioSignalProbe.Host -c Release -r linux-arm64 --self-contained -o publish/probe-linux-arm64
 ```
 
-The Windows build includes `hackrf.dll` and `libusb-1.0.dll`. On Linux, install libhackrf from the distribution.
+The Windows build includes `hackrf.dll`, `libusb-1.0.dll` and `rtlsdr.dll`. On Linux, install libhackrf and librtlsdr
+from the distribution. With both radios plugged in, the probe takes the HackRF; `--serial` picks one by its serial.
 
 ## Pair
 
@@ -91,7 +92,7 @@ New-NetFirewallRule -DisplayName "RadioSignal probe" -Direction Inbound -Protoco
 ### As a systemd service (Linux, Raspberry Pi)
 
 ```sh
-sudo apt install libhackrf0            # brings the udev rule that gives the plugdev group the HackRF
+sudo apt install libhackrf0 rtl-sdr    # bring the udev rules that give the plugdev group the radios
 sudo useradd --system --no-create-home --groups plugdev radiosignal-probe
 sudo cp -r publish/probe-linux-arm64 /opt/radiosignal-probe
 sudo cp /opt/radiosignal-probe/radiosignal-probe.service /etc/systemd/system/
@@ -167,7 +168,8 @@ What the image does on its own, so the board needs nothing typed into it:
    cd radiosignal-probe && sudo sh linux/install-pi.sh --name "Attic probe" --wifi-country US
    ```
 
-   It installs libhackrf, BlueZ and NetworkManager, creates the service's user, lets it change Wi-Fi (a polkit rule),
+   It installs libhackrf, librtlsdr, BlueZ and NetworkManager, keeps the DVB-T TV driver off RTL-SDR dongles,
+   creates the service's user, lets it change Wi-Fi (a polkit rule),
    turns Bluetooth and Wi-Fi on at every boot (`radiosignal-probe-radios.service`), and starts the service. Running
    the script again updates the probe. `--wifi-country` is optional: the Probes page sets it too.
 
@@ -235,10 +237,11 @@ The pairing file holds the device token.
 
 ## Known gaps
 
-- **Unplugging the HackRF**: the probe doesn't notice. Plug it back in and restart the service
+- **Unplugging the radio**: the probe doesn't notice. Plug it back in and restart the service
   (`systemctl restart radiosignal-probe`, or `sc.exe stop`/`start`).
 - **Battery and charging state**: not reported, unlike the phone app.
-- **RTL-SDR dongles**: not used yet, although the library already has `RtlSdrDevice`.
+- **RTL-SDR as the main radio**: the desktop's Oscilloscope still asks it for 8 MSPS, which an RTL-SDR can't do.
+  Sky Watch and the scheduler use its real limits.
 - **Bluetooth setup**: Linux only (BlueZ). It isn't offered by the Windows probe, or the Android app, which has a
   screen. The browser has to be Chrome or Edge: Firefox and Safari have no Web Bluetooth, and neither has the
   desktop's app window.

@@ -150,6 +150,31 @@ namespace RadioSignal.Remote
 
         string? IRadioDevice.Serial => DeviceId;
 
+        /// <summary>The radio plugged into the probe: HackRF for probes too old to say.</summary>
+        public RadioSignal.Radios.RadioKind RemoteRadioKind { get; private init; } = RadioSignal.Radios.RadioKind.HackRf;
+
+        /// <summary>What the probe said its radio can do, or null for a probe too old to say (then a HackRF is assumed).</summary>
+        internal RadioSignal.Radios.RadioCapabilities? RemoteCapabilities { get; private init; }
+
+        /// <summary>
+        /// The probe radio's tuning range and sample rates (a HackRF's for an older probe), with what the link itself
+        /// can carry: channelizing, packing, and transmit and sweep only when the probe offers them over the link.
+        /// </summary>
+        public RadioSignal.Radios.RadioCapabilities Capabilities
+        {
+            get
+            {
+                var radio = RemoteCapabilities ?? RadioSignal.Radios.RadioCapabilities.HackRf;
+                return radio with
+                {
+                    Transmit = SupportsTransmit ? radio.Transmit : null,
+                    CanSweep = SupportsSweep,
+                    IsChannelizing = true,
+                    CanPackBand = SupportsPacking,
+                };
+            }
+        }
+
         /// <summary>
         /// Takes a WebSocket a probe opened to the desktop (<see cref="ProbeUplink"/>; the desktop accepted it at
         /// <see cref="ProbeProtocol.StreamPath"/>) and completes the handshake. The radio owns the socket from here.
@@ -196,6 +221,8 @@ namespace RadioSignal.Remote
                 bool probeSweep = span.Length > 5 && span[5] != 0;
                 bool adsb = span.Length > 6 && span[6] != 0;
                 bool packedAudio = span.Length > 7 && span[7] != 0;
+                // Newer probes say which radio they have; older ones all have a HackRF
+                var radio = span.Length > 8 ? ProbeProtocol.ReadRadioCapabilities(span.Slice(8)) : null;
                 return new RemoteProbeRadio(connection, name, description, sweep, transmit)
                 {
                     SupportsOutbox = outbox,
@@ -203,6 +230,8 @@ namespace RadioSignal.Remote
                     SupportsProbeSweep = probeSweep,
                     SupportsAdsb = adsb,
                     SupportsPackedAudio = packedAudio,
+                    RemoteRadioKind = radio?.Kind ?? RadioSignal.Radios.RadioKind.HackRf,
+                    RemoteCapabilities = radio?.Capabilities,
                 };
             }
             catch (Exception ex)

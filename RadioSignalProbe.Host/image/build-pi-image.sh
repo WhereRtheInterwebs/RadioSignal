@@ -7,7 +7,7 @@
 # On Windows, build-pi-image.ps1 publishes the probe and runs this in Docker. The steps:
 #   1. download the official Raspberry Pi OS Lite arm64 image (the newest, or --base) and check its SHA-256;
 #   2. grow its root file system so the probe and its packages fit;
-#   3. chroot into it and run linux/install-pi.sh --image: libhackrf, BlueZ, NetworkManager, the service and its
+#   3. chroot into it and run linux/install-pi.sh --image: libhackrf, librtlsdr, BlueZ, NetworkManager, the service and its
 #      helpers (radios on at boot, Wi-Fi country from the Bluetooth setup, the board's own name on first boot);
 #   4. check that nothing board-specific is baked in (machine id, SSH host keys, the probe's device id, pairing);
 #   5. compress it to radiosignal-probe-<date>-arm64-lite.img.xz, with a .sha256 beside it.

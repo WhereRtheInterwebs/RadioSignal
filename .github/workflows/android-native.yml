@@ -1,8 +1,8 @@
 name: Android native libraries
 
-# Builds the patched libhackrf.so, libusb1.0.so and libopus.so from source, so nobody has to trust a binary built on a
-# developer machine. Push a tag named native-android-<anything> to publish the result as a GitHub Release,
-# which native/android/fetch-prebuilt.ps1 (and the RadioSignalProbe build) downloads.
+# Builds the patched libhackrf.so and librtlsdr.so, libusb1.0.so and libopus.so from source, so nobody has to trust
+# a binary built on a developer machine. Push a tag named native-android-<anything> to publish the result as a
+# GitHub Release, which native/android/fetch-prebuilt.ps1 (and the RadioSignalProbe build) downloads.
 on:
   workflow_dispatch:
   push:
@@ -19,6 +19,9 @@ env:
   HACKRF_TAG: v2026.01.3
   # Commit the annotated tag must resolve to; the build stops if upstream's tag ever moves.
   HACKRF_COMMIT: 1cfe7dfe98d333450217d50e3f3a1ad0702e000f
+  # librtlsdr: the rtl-sdr-blog fork at the release the Windows rtlsdr.dll comes from
+  RTLSDR_TAG: V1.4.1
+  RTLSDR_COMMIT: 67d4a4ed54e964be128a69c05bf95625a16c52d2
   NDK_VERSION: 29.0.14206865
 
 jobs:
@@ -36,6 +39,13 @@ jobs:
           $head = git -C "$env:RUNNER_TEMP/hackrf" rev-parse HEAD
           if ($head -ne $env:HACKRF_COMMIT) { throw "HackRF $env:HACKRF_TAG is $head, expected $env:HACKRF_COMMIT" }
 
+      - name: Fetch librtlsdr source at the pinned commit
+        shell: pwsh
+        run: |
+          git clone --quiet --depth 1 --branch $env:RTLSDR_TAG https://github.com/rtlsdrblog/rtl-sdr-blog "$env:RUNNER_TEMP/rtl-sdr"
+          $head = git -C "$env:RUNNER_TEMP/rtl-sdr" rev-parse HEAD
+          if ($head -ne $env:RTLSDR_COMMIT) { throw "rtl-sdr-blog $env:RTLSDR_TAG is $head, expected $env:RTLSDR_COMMIT" }
+
       - name: Install the Android NDK
         shell: pwsh
         run: |
@@ -48,7 +58,7 @@ jobs:
 
       - name: Build
         shell: pwsh
-        run: ./native/android/build-android.ps1 -HackrfSource "$env:RUNNER_TEMP/hackrf" -NdkPath $env:NDK_PATH
+        run: ./native/android/build-android.ps1 -HackrfSource "$env:RUNNER_TEMP/hackrf" -RtlsdrSource "$env:RUNNER_TEMP/rtl-sdr" -NdkPath $env:NDK_PATH
 
       - name: Write provenance
         shell: pwsh
@@ -61,6 +71,8 @@ jobs:
             "Repo commit: $env:GITHUB_SHA"
             "HackRF:     $env:HACKRF_TAG ($env:HACKRF_COMMIT) + native/android/hackrf-open-by-fd.patch"
             "Patch SHA-256: $((Get-FileHash native/android/hackrf-open-by-fd.patch).Hash)"
+            "librtlsdr:  rtl-sdr-blog $env:RTLSDR_TAG ($env:RTLSDR_COMMIT) + native/android/rtlsdr-open-by-fd.patch"
+            "Patch SHA-256: $((Get-FileHash native/android/rtlsdr-open-by-fd.patch).Hash)"
             "NDK:        $env:NDK_VERSION"
             'libusb:     see build-android.ps1 (-LibusbVersion), tarball hash-checked'
             'libopus:    see build-android.ps1 (-OpusVersion), tarball hash-checked'
@@ -85,4 +97,4 @@ jobs:
         run: |
           gh release create $env:GITHUB_REF_NAME native/android/out/arm64-v8a/* `
             --title $env:GITHUB_REF_NAME `
-            --notes "Patched libhackrf, libusb and libopus for Android arm64-v8a. See PROVENANCE.txt. Licenses: THIRD-PARTY-NOTICES.md."
+            --notes "Patched libhackrf and librtlsdr, libusb and libopus for Android arm64-v8a. See PROVENANCE.txt. Licenses: THIRD-PARTY-NOTICES.md."

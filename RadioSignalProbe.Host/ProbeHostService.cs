@@ -13,7 +13,7 @@ internal sealed record ProbeHostOptions(string DataDirectory, string DeviceName,
 
 /// <summary>
 /// The probe for the paired desktop, for the life of the process: what the Android app's ProbeRuntime does, without a
-/// screen. Waits for a pairing and a HackRF, then dials the desktop (its LAN address first, then its public one) and
+/// screen. Waits for a pairing and a radio (HackRF or RTL-SDR), then dials the desktop (its LAN address first, then its public one) and
 /// listens on the LAN for the desktop to dial in; a LAN link takes the radio and the dial-out waits until it ends.
 /// A pairing made or forgotten by another process (the <c>pair</c> / <c>unpair</c> commands) is picked up within a
 /// few seconds. While no probe runs, the LAN port still answers, so a desktop that dials learns why.
@@ -94,8 +94,8 @@ internal sealed class ProbeHostService : BackgroundService
                 _store.ClearPendingInvite();
                 _state.Pairing = null;
 
-                var hackrf = OpenHackRf();
-                if (hackrf == null)
+                var radio = OpenRadio();
+                if (radio == null)
                 {
                     StartResponder(); // a desktop that dials learns the probe is stopped
                     await Task.Delay(Poll, stoppingToken);
@@ -103,9 +103,9 @@ internal sealed class ProbeHostService : BackgroundService
                 }
 
                 _lastWait = null;
-                using (hackrf)
+                using (radio)
                 {
-                    bool refused = await RunProbe(desktop, hackrf, stamp, stoppingToken);
+                    bool refused = await RunProbe(desktop, radio, stamp, stoppingToken);
                     if (refused)
                     {
                         _store.Clear();
@@ -129,7 +129,7 @@ internal sealed class ProbeHostService : BackgroundService
     /// Runs the uplink and the LAN listener until the service stops, the pairing file changes, or the desktop refuses
     /// this probe's token (returns true then).
     /// </summary>
-    private async Task<bool> RunProbe(PairedDesktop desktop, HackRfDevice hackrf, DateTime? stamp, CancellationToken stoppingToken)
+    private async Task<bool> RunProbe(PairedDesktop desktop, IRadioDevice radio, DateTime? stamp, CancellationToken stoppingToken)
     {
         var endpoint = ProbeAddress.StreamUri(desktop.Address);
         Uri? lanEndpoint = null;
@@ -143,9 +143,9 @@ internal sealed class ProbeHostService : BackgroundService
 
         ProbeServer? server = null;
         if (desktop.LanIdentity(_options.DeviceName) is { } identity)
-            server = new ProbeServer(hackrf, log: m => Log($"[lan] {m}")) { Outbox = _outbox, Identity = identity, Revoked = () => ForgetRevoked(desktop) };
+            server = new ProbeServer(radio, log: m => Log($"[lan] {m}")) { Outbox = _outbox, Identity = identity, Revoked = () => ForgetRevoked(desktop) };
 
-        var uplink = new ProbeUplink(hackrf, endpoint, m => Log($"[probe] {m}"))
+        var uplink = new ProbeUplink(radio, endpoint, m => Log($"[probe] {m}"))
         {
             Revoked = () => ForgetRevoked(desktop),
             DeviceToken = desktop.DeviceToken,
@@ -260,43 +260,68 @@ internal sealed class ProbeHostService : BackgroundService
         try { server?.Dispose(); } catch (Exception ex) { Log($"[lan] {ex.Message}"); }
     }
 
-    /// <summary>The HackRF named by --serial, or the first one; null (and why, logged once) when there is none.</summary>
-    private HackRfDevice? OpenHackRf()
+    /// <summary>
+    /// The radio named by --serial (a HackRF or RTL-SDR whose serial ends with it), or the first free one, HackRF
+    /// first; null (and why, logged once) when there is none.
+    /// </summary>
+    private IRadioDevice? OpenRadio()
     {
+        string? wanted = _options.Serial is { Length: > 0 } s ? s : null;
+        bool Matches(string serial) => wanted == null || serial.EndsWith(wanted, StringComparison.OrdinalIgnoreCase);
+        var problems = new List<string>();
+
         try
         {
-            HackRfDevice? device;
-            if (_options.Serial is { Length: > 0 } serial)
+            HackRfDevice? hackrf;
+            if (wanted == null)
             {
-                var opened = HackRfDevice.OpenAll(s => !s.EndsWith(serial, StringComparison.OrdinalIgnoreCase));
-                device = opened.FirstOrDefault();
-                foreach (var extra in opened.Skip(1))
-                    extra.Dispose();
+                hackrf = HackRfDevice.OpenFirst();
             }
             else
             {
-                device = HackRfDevice.OpenFirst();
+                var opened = HackRfDevice.OpenAll(serial => !Matches(serial));
+                hackrf = opened.FirstOrDefault();
+                foreach (var extra in opened.Skip(1))
+                    extra.Dispose();
             }
-            if (device == null)
+            if (hackrf != null)
             {
-                _state.Radio = "No HackRF found";
-                Waiting(_options.Serial is { Length: > 0 } s ? $"Waiting for HackRF {s}." : "Waiting for a HackRF (none found, or another program has it).");
-                return null;
+                Log($"HackRF {hackrf.SerialNumber}, firmware {hackrf.FirmwareVersion}, libhackrf {HackRfDevice.LibraryRelease}");
+                _state.Radio = $"HackRF {hackrf.SerialNumber}";
+                return hackrf;
             }
-            Log($"HackRF {device.SerialNumber}, firmware {device.FirmwareVersion}, libhackrf {HackRfDevice.LibraryRelease}");
-            _state.Radio = $"HackRF {device.SerialNumber}";
-            return device;
         }
-        catch (DllNotFoundException ex)
+        catch (DllNotFoundException)
         {
-            Waiting($"libhackrf isn't installed ({ex.Message}). On Linux: sudo apt install libhackrf0");
-            return null;
+            problems.Add(OperatingSystem.IsLinux() ? "libhackrf isn't installed (sudo apt install libhackrf0)" : "hackrf.dll is missing");
         }
         catch (Exception ex)
         {
-            Waiting($"Can't open the HackRF: {ex.Message}");
-            return null;
+            problems.Add($"can't open the HackRF: {ex.Message}");
         }
+
+        try
+        {
+            if (!RtlSdrDevice.IsLibraryAvailable)
+            {
+                problems.Add(OperatingSystem.IsLinux() ? "librtlsdr isn't installed (sudo apt install librtlsdr0)" : "rtlsdr.dll is missing");
+            }
+            else if (RtlSdrDevice.OpenFirst(identity => !Matches(identity)) is { } rtl)
+            {
+                Log($"RTL-SDR: {rtl.Description}");
+                _state.Radio = $"RTL-SDR {rtl.Identity}";
+                return rtl;
+            }
+        }
+        catch (Exception ex)
+        {
+            problems.Add($"can't open the RTL-SDR: {ex.Message}");
+        }
+
+        _state.Radio = "No radio found";
+        string what = wanted != null ? $"a HackRF or RTL-SDR with serial {wanted}" : "a HackRF or RTL-SDR";
+        Waiting($"Waiting for {what} (none found, or another program has it)" + (problems.Count > 0 ? $"; {string.Join("; ", problems)}." : "."));
+        return null;
     }
 
     /// <summary>Waits until the pairing file changes, Bluetooth setup pokes the service, or <paramref name="atMost"/> passes.</summary>

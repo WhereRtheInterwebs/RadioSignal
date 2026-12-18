@@ -295,13 +295,29 @@ static int Status(ProbeHostOptions options)
     {
         Console.WriteLine($"HackRF:   {ex.Message}");
     }
+    if (!RtlSdrDevice.IsLibraryAvailable)
+    {
+        Console.WriteLine(OperatingSystem.IsLinux() ? "RTL-SDR:  librtlsdr isn't installed (sudo apt install librtlsdr0)" : "RTL-SDR:  rtlsdr.dll is missing");
+    }
+    else
+    {
+        try
+        {
+            using var rtl = RtlSdrDevice.OpenFirst();
+            Console.WriteLine(rtl != null ? $"RTL-SDR:  {rtl.Description}" : "RTL-SDR:  none free (not connected, or the probe service has it)");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"RTL-SDR:  {ex.Message}");
+        }
+    }
     return 0;
 }
 
 static int Usage(int code)
 {
     Console.WriteLine("""
-        RadioSignal remote probe: streams a HackRF to the paired RadioSignal desktop.
+        RadioSignal remote probe: streams a HackRF or RTL-SDR to the paired RadioSignal desktop.
 
           radiosignal-probe [run]                  Run the probe (in a terminal, as a Windows service, or under systemd)
           radiosignal-probe pair "<link>"          Pair with a desktop: Probes > Pair a phone, copy the pairing link
@@ -310,7 +326,7 @@ static int Usage(int code)
                                                    'radiosignal-probe run' also takes the code typed straight in.
           radiosignal-probe pair <address> <code>  Pair with the desktop's address and 6-digit code
           radiosignal-probe unpair                 Forget the desktop (and tell it)
-          radiosignal-probe status                 Show the pairing, the LAN address and the HackRF
+          radiosignal-probe status                 Show the pairing, the LAN address and the radios
           radiosignal-probe setup-code [new|off]   The Bluetooth setup code (Linux), off by default: with one, the
                                                    desktop needs it to set up this probe over Bluetooth
 
@@ -318,7 +334,8 @@ static int Usage(int code)
           --data <dir>      Data folder (pairing, outbox). Default: %ProgramData%\RadioSignalProbe on Windows,
                             /var/lib/radiosignal-probe on Linux (or ~/.local/share/radiosignal-probe). Env RADIOSIGNAL_PROBE_DATA.
           --name <name>     Name desktops show (default: this computer's name). Env RADIOSIGNAL_PROBE_NAME.
-          --serial <s>      Use the HackRF whose serial ends with this (default: the first). Env RADIOSIGNAL_PROBE_SERIAL.
+          --serial <s>      Use the HackRF or RTL-SDR whose serial ends with this (default: the first HackRF, else the
+                            first RTL-SDR). Env RADIOSIGNAL_PROBE_SERIAL.
           --ignore-trust    pair: accept the desktop's certificate without checking it (testing only).
           --no-bluetooth    run: don't offer Bluetooth setup. Env RADIOSIGNAL_PROBE_BLUETOOTH=0.
           --hci <adapter>   run: the Bluetooth adapter for setup (default hci0). Env RADIOSIGNAL_PROBE_HCI.

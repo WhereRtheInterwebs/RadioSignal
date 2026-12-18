@@ -11,11 +11,13 @@ component, as noted.
 | libhackrf | 2026.01.3 | BSD-3-Clause | `RadioSignal/hackrf.dll`; Android `libhackrf.so` (patched, see below) | https://github.com/greatscottgadgets/hackrf |
 | libusb | 1.0.30 (Windows DLL), 1.0.29 (Android build) | LGPL-2.1-or-later | `RadioSignal/libusb-1.0.dll`; Android `libusb1.0.so` | https://github.com/libusb/libusb |
 | pthreads4w (`pthreadVC3.dll`) | 3.0.0 | Apache-2.0 (verify against the build you took the DLL from) | `RadioSignal/pthreadVC3.dll` | https://sourceforge.net/projects/pthreads4w/ |
+| librtlsdr (rtl-sdr-blog fork) | V1.4.1 | GPL-2.0-or-later | `RadioSignal/rtlsdr.dll` (libusb linked in statically); Android `librtlsdr.so` (patched, see below) | https://github.com/rtlsdrblog/rtl-sdr-blog |
 | libopus | 1.5.2 | BSD-3-Clause | Android `libopus.so` (built from the xiph.org release, unmodified) | https://opus-codec.org/ |
 | LAME MP3 encoder | via NAudio.Lame 2.1.0 | LGPL-2.0-or-later | native encoder DLLs in the NuGet package, copied at build | https://lame.sourceforge.io/ |
 
 License texts: [libhackrf](licenses/libhackrf-BSD-3-Clause.txt), [libusb](licenses/libusb-LGPL-2.1.txt),
-[pthreads4w](licenses/pthreads4w-Apache-2.0.txt), [LAME](licenses/lame-LGPL-2.0.txt), [libopus](licenses/libopus-BSD-3-Clause.txt).
+[pthreads4w](licenses/pthreads4w-Apache-2.0.txt), [LAME](licenses/lame-LGPL-2.0.txt), [libopus](licenses/libopus-BSD-3-Clause.txt),
+[librtlsdr](licenses/librtlsdr-GPL-2.0.txt).
 
 ### Modified libhackrf (Android)
 
@@ -24,6 +26,14 @@ The Android `libhackrf.so` is built from HackRF 2026.01.3 with
 [`native/android/build-android.ps1`](native/android/build-android.ps1). The patch is released under the same
 BSD-3-Clause terms as libhackrf. It is a modified version, not the upstream release; the library reports itself as
 `2026.01.3+android-fd`.
+
+### Modified librtlsdr (Android)
+
+The Android `librtlsdr.so` is built from rtl-sdr-blog V1.4.1 with
+[`native/android/rtlsdr-open-by-fd.patch`](native/android/rtlsdr-open-by-fd.patch) applied (it adds
+`rtlsdr_open_by_fd`), via [`native/android/build-android.ps1`](native/android/build-android.ps1). The patch is
+released under the same GPL-2.0-or-later terms as librtlsdr; the corresponding source is that release plus the
+patch. The Windows `rtlsdr.dll` is the unmodified binary from the V1.4.1 release.
 
 ### Replacing the LGPL libraries (libusb, LAME)
 
@@ -77,6 +87,9 @@ committed here.
 ## Things to re-check before a public release
 
 - Confirm the pthreads4w license against the DLL's source archive.
+- librtlsdr is GPL, not LGPL: shipping `rtlsdr.dll` or the Android `librtlsdr.so` with an app that is not GPL-compatible
+  needs a decision (ship the source and the offer the GPL asks for, keep the library a separate optional download, or
+  license RadioSignal compatibly).
 - The app fetches tiles from `tile.openstreetmap.org` as they are viewed and caches them locally. That is
   allowed by the OSM tile usage policy as long as it sends a valid identifying User-Agent, honours cache headers,
   shows the attribution, and never bulk-pre-downloads. Check those four points; for wider public use, move to a

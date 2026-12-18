@@ -7,9 +7,10 @@
 # build-pi-image.sh runs it with --image inside the image it builds: it then starts nothing and leaves the board's
 # name, device id and setup to its first boot.
 #
-# It installs libhackrf, BlueZ and NetworkManager; creates the radiosignal-probe user (plugdev for the HackRF,
-# bluetooth for the setup service, netdev for Wi-Fi); copies the probe to /opt/radiosignal-probe; lets that user
-# change Wi-Fi through a polkit rule; and starts the service. Run it again to update.
+# It installs libhackrf, librtlsdr, BlueZ and NetworkManager; keeps the kernel's DVB-T driver off RTL-SDR dongles;
+# creates the radiosignal-probe user (plugdev for the HackRF or RTL-SDR, bluetooth for the setup service, netdev for
+# Wi-Fi); copies the probe to /opt/radiosignal-probe; lets that user change Wi-Fi through a polkit rule; and starts
+# the service. Run it again to update.
 #
 # Bluetooth setup is open by default: while unpaired, anyone in range can set the probe up from a Probes page.
 # --setup-code makes an 8-digit code the desktop must enter (printed at the end); --no-setup-code drops it again.
@@ -27,7 +28,7 @@ while [ $# -gt 0 ]; do
         --setup-code) CODE_CHANGE=new; shift ;;
         --no-setup-code) CODE_CHANGE=off; shift ;;
         --image) IMAGE=1; shift ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -59,7 +60,8 @@ esac
 echo "== Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q libhackrf0 hackrf bluez network-manager iw
+# rtl-sdr brings whichever librtlsdr the release has (librtlsdr0 on Bookworm, librtlsdr2 on Trixie)
+apt-get install -y -q libhackrf0 hackrf rtl-sdr bluez network-manager iw
 
 echo "== User $USER_NAME"
 for group in plugdev bluetooth netdev; do
@@ -85,6 +87,30 @@ chmod 0755 "$DEST"/linux/*.sh 2>/dev/null || true
 if [ ! -f /etc/udev/rules.d/53-hackrf.rules ] && ! grep -rqs 6089 /lib/udev/rules.d/ /usr/lib/udev/rules.d/; then
     echo 'ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", SYMLINK+="hackrf-one-%k", MODE="660", GROUP="plugdev"' > /etc/udev/rules.d/53-hackrf.rules
     [ -n "$IMAGE" ] || { udevadm control --reload-rules && udevadm trigger; }
+fi
+
+# RTL-SDR dongles (RTL2832U: 0bda:2832 and 0bda:2838, which NooElec, RTL-SDR Blog and most others use) for plugdev
+if [ ! -f /etc/udev/rules.d/53-rtl-sdr.rules ] && ! grep -rqs 2838 /lib/udev/rules.d/ /usr/lib/udev/rules.d/; then
+    cat > /etc/udev/rules.d/53-rtl-sdr.rules <<'EOF'
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2832", MODE="660", GROUP="plugdev"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="660", GROUP="plugdev"
+EOF
+    [ -n "$IMAGE" ] || { udevadm control --reload-rules && udevadm trigger; }
+fi
+
+# The kernel takes an RTL-SDR as a DVB-T TV tuner, and librtlsdr can't open it while that driver holds it
+cat > /etc/modprobe.d/radiosignal-probe-rtl-sdr.conf <<'EOF'
+# RadioSignal probe: leave RTL-SDR dongles to librtlsdr instead of the DVB-T TV driver
+blacklist dvb_usb_rtl28xxu
+blacklist rtl2832
+blacklist rtl2830
+blacklist rtl2832_sdr
+EOF
+if [ -z "$IMAGE" ]; then
+    # Free a dongle that is already plugged in, without a reboot
+    for module in rtl2832_sdr dvb_usb_rtl28xxu rtl2832 rtl2830; do
+        modprobe -r "$module" 2>/dev/null || true
+    done
 fi
 
 # Wi-Fi from the Bluetooth setup: NetworkManager asks polkit, which refuses a service with no login session
