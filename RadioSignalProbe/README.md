@@ -236,6 +236,40 @@ Spreading the bank over the cores was tried and was slower on the Pixel. Each 40
 21 µs, too little to hand to another core. With 25 channels, spreading them over the cores took 390–435 ms against
 about 300 ms on one core. So the bank stays on one core.
 
+### RTL-SDR beside the HackRF
+
+**Measured 2026-12-17**: Pixel 9, Android 17, .NET 11.0.1 Release, CoreCLR, screen on, probe stopped, phone on
+wireless adb. The radio is a Nooelec NESDR SMArt v5 (R820T tuner, librtlsdr = rtl-sdr-blog 1.4.1 opened by fd). The
+same tests as above: 10 s per run, 915 MHz for RX and channelizing, 98 MHz for the packed band. Ranges are over 2–3
+runs. The packed bank is sized for ~5 kHz bins, as the Listening Post sizes an FM band: 4096 points at 20 MSPS and
+1024 at 2.4 MSPS.
+
+| | HackRF One (from above) | NESDR SMArt v5 |
+|---|---|---|
+| Opened by fd | yes | yes, in ~1.2 s |
+| Highest rate tested | 20 MSPS | 3.2 MSPS (2.4 is the stable limit) |
+| RX throughput | 99.9% at 10 and 20 MSPS, 0 drops, 0 shortfalls | 99.7–99.8% at 2.4, 2.88 and 3.2 MSPS, 0 drops |
+| Live RX + channelizing (200 kHz channel) | 37% at 20 MSPS, 27% at 10 MSPS (M=16) | 10–11.5% at 2.4 MSPS, 13% at 3.2 MSPS (M=8) |
+| Live packed band, 5 stations | 60% at 20 MSPS, 50.5 Mbit/s link | 36–37% at 2.4 MSPS, 48 Mbit/s link |
+| Live packed band, 10 stations | — | 39% at 2.4 MSPS, 96 Mbit/s link |
+| Live packed band, 25 stations | 70% at 20 MSPS, 249 Mbit/s link | — (2 MHz of band holds ~10 stations) |
+| *Packed benchmark*, no radio, per 1 s of signal | conversion 17 ms, bank 186 / 201 / 294 ms (0 / 5 / 25 ch), encode 69–77 ms (re-run today) | conversion 2 ms, bank 17 / 33 / 112 ms, encode 16–77 ms |
+
+What it shows:
+
+- **USB is not a constraint.** 2.4 MSPS is only 4.8 MB/s, and the ring never rose above 0%. At 3.2 MSPS every byte
+  arrived too. The RTL2832 can lose samples inside the dongle above 2.4 MSPS, which a byte count can't see, so the
+  probe still offers 2.4 as the stable rate.
+- **The live share of real time doesn't scale down with the sample rate.** At 2.4 MSPS the work is ~8× smaller
+  than at 20 MSPS. The no-radio benchmark agrees: ~51 ms per second of signal for 5 stations. But live it takes
+  36%, about 7× the benchmark, against ~2.7× for the HackRF. The channelizer does the same: ~1% expected from the
+  20 MSPS benchmark, 10% live. Most likely, with so little to do, the phone runs the streaming thread on its slower cores and
+  clocks, and a ~50 ms burst of work is mostly ramp-up. So read the RTL-SDR percentages as a light load on a
+  slow core, not as headroom used up. Absolute phone load is the better number to watch (`adb logcat -s RSProbe`
+  "Pump over 5 s" lines while the probe streams).
+- **The link is sized by stations, not by the band.** Each 200 kHz station goes out as ~300 kHz of samples
+  (~9.6 Mbit/s, the same at either radio's rate), so 5 stations already need more than the raw 2.4 MSPS band (38 Mbit/s as 8-bit I/Q).
+
 ## Build
 
 ```powershell
