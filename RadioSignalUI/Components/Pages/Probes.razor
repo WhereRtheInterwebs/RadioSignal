@@ -352,10 +352,10 @@
                                             }
                                             @if (update is { Phase: ProbeUpdatePhase.Ready, Bundle: { } bundle })
                                             {
-                                                <button type="button" class="btn btn-sm btn-info py-0"
+                                                <button type="button" class="btn btn-sm @(update.UpdateAvailable ? "btn-info" : "btn-outline-secondary") py-0"
                                                         title="@($"Signed by this desktop's key {Updates.SignerFingerprint}. The probe installs it, restarts, and goes back to its current version if the new one doesn't start. Its pairing, Wi-Fi and settings stay.")"
                                                         @onclick="() => Updates.UpdateAsync(device.DeviceId)">
-                                                    @(bundle.Version == update.Info?.Version ? "Send it again" : $"Install {bundle.Version}")
+                                                    @(update.UpdateAvailable ? "Update" : bundle.Version == update.Info?.Version ? "Send it again" : $"Install {ProbeVersion.Short(bundle.Version)} anyway")
                                                 </button>
                                                 <span class="pr-dim">@($"{bundle.Size / 1e6:0.0} MB{(bundle.BuiltAt is { } built ? $", built {When(built)}" : "")}")</span>
                                             }

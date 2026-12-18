@@ -15,6 +15,9 @@ public sealed record ProbeUpdateStatus(ProbeUpdatePhase Phase, string Message, P
     long Sent = 0, long Total = 0, bool Succeeded = false)
 {
     public bool Working => Phase is ProbeUpdatePhase.Checking or ProbeUpdatePhase.Sending or ProbeUpdatePhase.Installing;
+
+    /// <summary>The bundle on offer is newer than what the probe runs (<see cref="ProbeVersion"/>).</summary>
+    public bool UpdateAvailable => Bundle != null && Info != null && ProbeVersion.IsNewer(Bundle.Version, Info.Version);
 }
 
 /// <summary>
@@ -117,8 +120,13 @@ public sealed class ProbeUpdateService
             string message = !info.CanUpdate ? info.Reason ?? "This probe can't install updates."
                 : info.Busy ? "The probe is installing an update now."
                 : bundle == null ? $"No {info.Runtime} bundle in {Folder}. Build one: .\\RadioSignalProbe.Host\\image\\build-probe-update.ps1{(info.Runtime != "linux-arm64" ? $" -Runtime {info.Runtime}" : "")}"
-                : bundle.Version == info.Version ? $"Up to date: it runs {info.Version}, the newest build here."
-                : $"It runs {info.Version}. Send {bundle.Version}?";
+                : ProbeVersion.Compare(bundle.Version, info.Version) switch
+                {
+                    > 0 => $"{ProbeVersion.Short(info.Version)} → {ProbeVersion.Short(bundle.Version)}",
+                    0 when bundle.Version == info.Version => $"Up to date ({ProbeVersion.Short(info.Version)})",
+                    0 => $"{ProbeVersion.Short(info.Version)}: the build here is the same version from another commit",
+                    _ => $"{ProbeVersion.Short(info.Version)}: the build here ({ProbeVersion.Short(bundle.Version)}) is older",
+                };
             Set(deviceId, new ProbeUpdateStatus(ProbeUpdatePhase.Ready, message, info, info.CanUpdate && !info.Busy ? bundle : null));
         }
         catch (Exception ex)

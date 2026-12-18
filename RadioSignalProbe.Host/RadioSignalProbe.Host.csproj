@@ -17,6 +17,13 @@
     <AssemblyName>radiosignal-probe</AssemblyName>
     <!-- Small Linux images (Raspberry Pi OS Lite) need no ICU -->
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      The probe's own version, apart from the desktop's: bump it when the probe changes (this project, or what it uses
+      from RadioSignal: Remote, Hardware), and only then. A push to the default branch with a version that has no
+      probe-v<version> release yet publishes one (.github/workflows/probe-release.yml); probes see it as an update.
+      Local builds (image\build-probe-update.ps1) are pre-releases of it: 1.0.0-dev.<UTC time>+<commit>.
+    -->
+    <Version>1.0.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

@@ -219,9 +219,10 @@ A paired Linux probe takes new probe software from its desktop over the LAN. It 
    .\RadioSignalProbe.Host\image\build-probe-update.ps1
    ```
 
-   It publishes the probe for linux-arm64 (`-Runtime linux-x64` for a PC), stamps it with the build time and commit
-   (`2026.1214.1530+e553d35`), and writes `publish\probe-update\radiosignal-probe-linux-arm64.tar.gz` with a `.json`
-   manifest. The desktop looks there (set `Probe:UpdateFolder` for another folder).
+   It publishes the probe for linux-arm64 (`-Runtime linux-x64` for a PC), stamps it with the probe's version as a
+   local build (`1.0.0-dev.202612181530+e553d35`, see [Versions](#versions)), and writes
+   `publish\probe-update\radiosignal-probe-linux-arm64.tar.gz` with a `.json` manifest. The desktop looks there (set
+   `Probe:UpdateFolder` for another folder).
 2. On the **Probes** page, click **Update** on the probe's row. The desktop dials the probe on the LAN and shows what it
    runs. Click **Install** and it sends the bundle (about 40 MB: well under a minute on a Pi 3's Wi-Fi).
 3. The probe installs it and restarts. The row follows along, and ends with *Updated: it runs …*, or says why not.
@@ -241,6 +242,24 @@ The update link works without a HackRF plugged in and beside a link that's strea
 restarts, and the page dials it again after). It needs the probe on the LAN: **Update** isn't offered for a probe set to
 *WAN only*. An update replaces the probe and its units only, not Debian packages: a build that needs a new package takes
 `install-pi.sh` or a new image.
+
+### Versions
+
+The probe has a version of its own, apart from the desktop's: `<Version>` in `RadioSignalProbe.Host.csproj`. Bump it
+when the probe changes (this project, or what it uses from `RadioSignal/Remote` and `RadioSignal/Hardware`), and only
+then: desktop-only changes never need a probe release.
+
+- **Releases.** When the default branch has a version with no `probe-v<version>` release yet,
+  `.github/workflows/probe-release.yml` publishes one: the linux-arm64 and linux-x64 bundles with their manifests,
+  then a ready-to-flash Raspberry Pi image. On a pull request it fails when the probe changed but the version didn't,
+  and warns when the shared code it uses changed.
+- **Local builds** (`build-probe-update.ps1`, `build-pi-image.ps1`) are pre-releases of the csproj version, stamped
+  with the UTC build time and commit: `1.0.0-dev.202612181530+e553d35`. They rank below `1.0.0` and above `0.9.x`, so
+  bump the version when you start a probe change and your builds show as updates. `-Release` stamps the version exactly.
+- Builds from before probe versions (`2026.1214.1530+e553d35`) rank below every numbered version.
+
+The Probes page compares them (`RadioSignal.Remote.ProbeVersion`): a newer bundle shows as `1.0.0 → 1.1.0` with an
+**Update** button.
 
 **A board flashed before LAN updates** (the image from before this feature) has no update helper: flash the current
 image once, or run `install-pi.sh` on it. The Probes page says so when you click **Update**.

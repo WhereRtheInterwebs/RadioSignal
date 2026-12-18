@@ -3,8 +3,9 @@
 Builds a probe update bundle that the desktop's Probes page sends to paired Linux probes over the LAN.
 
 .DESCRIPTION
-Publishes the probe (self-contained, for linux-arm64 by default), stamps it with a version made of the UTC build time
-and the git commit (e.g. 2026.1214.1530+e553d35, "-dirty" with uncommitted changes), and packs it into
+Publishes the probe (self-contained, for linux-arm64 by default), stamps it with its version (probe-version.ps1: the
+<Version> in RadioSignalProbe.Host.csproj as a local pre-release, e.g. 1.0.0-dev.202612181530+e553d35, or that version
+exactly with -Release), and packs it into
 publish\probe-update\radiosignal-probe-<runtime>.tar.gz with a .json manifest beside it. The desktop finds the bundle
 there (Probe:UpdateFolder sets another folder), signs it with its update key and offers it on the Probes page.
 
@@ -13,22 +14,26 @@ there (Probe:UpdateFolder sets another folder), signs it with its update key and
 
 .EXAMPLE
 .\RadioSignalProbe.Host\image\build-probe-update.ps1 -Runtime linux-x64
+
+.EXAMPLE
+.\RadioSignalProbe.Host\image\build-probe-update.ps1 -Release
+The csproj version exactly, as the release workflow (.github/workflows/probe-release.yml) builds it.
 #>
 param(
     # The probe's runtime: linux-arm64 (Raspberry Pi OS 64-bit) or linux-x64
     [string]$Runtime = "linux-arm64",
     # Where the bundle goes (the desktop's default Probe:UpdateFolder)
-    [string]$Out
+    [string]$Out,
+    # Stamp the csproj version exactly instead of a dev pre-release of it
+    [switch]$Release
 )
 $ErrorActionPreference = "Stop"
 
-$repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-if (-not $Out) { $Out = Join-Path $repo "publish\probe-update" }
-$publish = Join-Path $repo "publish\probe-$Runtime"
+$repo = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
+if (-not $Out) { $Out = Join-Path $repo "publish/probe-update" }
+$publish = Join-Path $repo "publish/probe-$Runtime"
 
-$commit = (git -C $repo rev-parse --short HEAD).Trim()
-if (git -C $repo status --porcelain --untracked-files=no) { $commit += "-dirty" }
-$version = "{0:yyyy.MMdd.HHmm}+{1}" -f (Get-Date).ToUniversalTime(), $commit
+$version = & (Join-Path $PSScriptRoot "probe-version.ps1") -Release:$Release
 
 Write-Host "== Publishing the probe $version for $Runtime"
 if (Test-Path $publish) { Remove-Item -Recurse -Force $publish }
@@ -52,6 +57,7 @@ Move-Item -Force $staging $bundle
     version = $version
     runtime = $Runtime
     file    = $name
+    sha256  = (Get-FileHash -Algorithm SHA256 $bundle).Hash.ToLowerInvariant()
     builtAt = (Get-Date).ToUniversalTime().ToString("o")
 } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $Out "radiosignal-probe-$Runtime.json")
 
