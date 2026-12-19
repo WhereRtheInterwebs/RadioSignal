@@ -344,8 +344,14 @@
             @if (_gainsFor is { } gf && gf.Session == session && radios.FirstOrDefault(r => r.Id == gf.RadioId) is { } gainRadio)
             {
                 var gain = session.GainOf(gainRadio.Id);
-                string left = gainRadio.Covers is { } gc ? Pct(gc.LowMHz) : "0";
-                <div class="lp-gains" style="left: min(@(left)%, calc(100% - 300px));">
+                // Right edge to right edge with the radio's stretch, under its cog; kept on the band when the stretch
+                // is near its left end. A radio standing by has no stretch: the box starts at the band's left.
+                // (the box is about 275 px wide for an RTL-SDR's one gain, 360 px for a HackRF's LNA, VGA and AMP)
+                int boxPx = gainRadio.Kind == RadioSignal.Radios.RadioKind.RtlSdr ? 275 : 360;
+                string place = gainRadio.Covers is { } gc
+                    ? $"right: min(calc(100% - {Pct(gc.HighMHz)}%), calc(100% - {boxPx}px));"
+                    : "left: 0;";
+                <div class="lp-gains" style="@place">
                     <span class="lp-radio-name">@gainRadio.Name</span>
                     @if (gainRadio.Kind == RadioSignal.Radios.RadioKind.RtlSdr)
                     {
