@@ -227,7 +227,7 @@
             </h5>
             @if (Registry.Devices.Count == 0)
             {
-                <p class="pr-help">No devices yet. Pair a phone or a probe to use its HackRF as this desktop's radio.</p>
+                <p class="pr-help">None yet: start with <strong>Add a probe</strong>.</p>
             }
             else
             {
@@ -275,7 +275,7 @@
                                 <td>
                                     @if (path != null && Radio.ProbeRadiosOf(device.DeviceId).Count == 0 && Radio.ProbeWithoutRadio(device.DeviceId) is { } radioless)
                                     {
-                                        <span class="pr-status pr-waiting" title="The probe is connected, but no HackRF or RTL-SDR is plugged into it. Plug one in: the probe serves it over the same link.">
+                                        <span class="pr-status pr-waiting" title="Connected, with no radio plugged in">
                                             Connected, no radio plugged in
                                         </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
@@ -314,7 +314,7 @@
                                                 }
                                                 @if (probe.IsStreaming)
                                                 {
-                                                    <span title="What the link carries from the phone now (the filtered channel, or the packed band, plus spectra), and the band the phone's HackRF samples">
+                                                    <span title="What the link carries now, and the band the radio samples">
                                                         <i class="bi bi-activity"></i> @DataRate(probe.ReceiveBytesPerSecond) · @probe.SampleFrequencyMHz.ToString("0.##") MSPS band
                                                     </span>
                                                 }
@@ -366,7 +366,7 @@
                                     else
                                     {
                                         <span class="pr-mono">@(device.LanAddress ?? "unknown")</span>
-                                        <button type="button" class="pr-icon-btn" title="Change the address the desktop dials. The pairing stays."
+                                        <button type="button" class="pr-icon-btn" title="Change the address this desktop dials (it updates itself when the probe connects)"
                                                 @onclick="() => EditLanAddress(device)"><i class="bi bi-pencil"></i></button>
                                     }
                                 </td>
@@ -428,7 +428,7 @@
                                                         @onclick="() => Updates.CheckAsync(device.DeviceId)">Check version</button>
                                             }
                                         }
-                                        <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Stop accepting this phone. It can pair again later."
+                                        <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Forget it: it has to pair again"
                                                 @onclick="() => _confirmRevoke = device.DeviceId">Revoke</button>
                                     }
                                 </td>
@@ -480,11 +480,6 @@
                         }
                     </tbody>
                 </table>
-                <p class="pr-help">
-                    A phone's LAN address updates itself when the phone connects or answers; change it here if the phone
-                    moved and hasn't connected since. Revoking closes the phone's link at once, and the phone stops
-                    redialing until it pairs again.
-                </p>
                 <p class="pr-help">
                     @if (Releases.Enabled)
                     {
@@ -806,7 +801,7 @@
         _kind = ProbeKind.Pi;
         _where ??= ProbeWhere.Lan;
         _rowMessage = new ProbeDialResult(false,
-            $"{device.Name} isn't connected, so its Wi-Fi is changed over Bluetooth: near it, choose Find a probe under Add a probe.",
+            $"Not connected: change its Wi-Fi over Bluetooth, near it (Find a probe, under Add a probe).",
             DeviceId: device.DeviceId);
     }
 

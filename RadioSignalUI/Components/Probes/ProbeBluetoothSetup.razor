@@ -38,8 +38,7 @@
     else if (_supported == false)
     {
         <p class="bs-help">
-            This browser can't use Bluetooth here. Open this page in Chrome or Edge (on a PC with Bluetooth, or on an Android
-            phone near the probe), over HTTPS or on <code>localhost</code>. The app window can't do it.
+            No Bluetooth in this browser. Use Chrome or Edge, over HTTPS or on <code>localhost</code> (not the app window).
         </p>
     }
     else if (_client == null)
@@ -128,7 +127,7 @@
             }
             else
             {
-                <p class="bs-help">No saved networks@(status.Networks.Count > 0 ? " (it's on a wired network)" : ""). Add one: the probe joins it by itself from now on.</p>
+                <p class="bs-help">No saved networks@(status.Networks.Count > 0 ? " (it's on a wired network)" : "").</p>
             }
             <form class="bs-wifi" @onsubmit="AddWifi">
                 <div class="bs-row">
@@ -160,14 +159,10 @@
             <h6>Pairing</h6>
             @if (status.PairedServerId == Registry.ServerId)
             {
-                <p class="bs-help">
-                    Paired with this desktop. It shows under <strong>Paired devices</strong>, and connects once its HackRF is plugged in.
-                    Its Wi-Fi stays editable: <strong>Wi-Fi</strong> on its row, over its link while it's connected.
-                </p>
+                <p class="bs-help">Paired with this desktop: it's under <strong>Paired devices</strong>.</p>
                 @if (_client.IsOwner && LinkDevice == null)
                 {
-                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="Unpair">Unpair</button>
-                    <span class="bs-help bs-inline">Forgets this desktop; the probe can then be set up again.</span>
+                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="Unpair" title="It forgets this desktop and can be set up again">Unpair</button>
                 }
             }
             else if (status.PairedWith != null)
@@ -176,10 +171,7 @@
             }
             else
             {
-                <p class="bs-help">
-                    The probe dials this desktop at <span class="bs-mono">@PairAddress</span> (the address under <strong>Pair a phone</strong>).
-                    If it can't reach that, this page connects to it on the LAN instead@(status.LanAddress != null ? $" ({status.LanAddress})" : ", once it has a network").
-                </p>
+                <p class="bs-help">It will call <span class="bs-mono">@PairAddress</span>, or this page calls it on the LAN.</p>
                 <button type="button" class="btn btn-sm btn-info" disabled="@(_busy || _pairing || (NoNetwork && !WifiTyped))" @onclick="Pair"
                         title="@(NoNetwork && !WifiTyped ? "Give the probe a Wi-Fi network first" : null)">
                     @(_pairing ? "Pairing…" : WifiTyped ? $"Add “{_ssid.Trim()}” and pair" : "Pair with this desktop")
@@ -198,7 +190,6 @@
                         title="@(_pairing ? "Wait until it has paired: this page helps it pair over the LAN" : null)">
                     <i class="bi bi-check-lg"></i> Done
                 </button>
-                <span class="bs-help bs-inline">Disconnects from the probe. It keeps its settings.</span>
             </div>
         }
     }

@@ -85,7 +85,7 @@ public sealed class ProbeLanDialer
             }
             catch (Exception ex)
             {
-                return (null, new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}"));
+                return (null, new ProbeDialResult(false, ex.Message.StartsWith("No answer", StringComparison.Ordinal) ? ex.Message : $"No probe answered at {host}:{port}: {ex.Message}"));
             }
         });
         if (probe == null)
@@ -237,7 +237,7 @@ public sealed class ProbeLanDialer
         }
         catch (Exception ex)
         {
-            return new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}");
+            return new ProbeDialResult(false, ex.Message.StartsWith("No answer", StringComparison.Ordinal) ? ex.Message : $"No probe answered at {host}:{port}: {ex.Message}");
         }
     }
 
