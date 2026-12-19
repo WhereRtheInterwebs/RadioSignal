@@ -1,4 +1,4 @@
-# Raspberry Pi 3 B, 2026-12-18, after the packed band picks its own parallelism (BandPacker.PickParallelism)
+# Raspberry Pi 3 B, 2026-12-18, after the packed band picks its own parallelism (BandPacker.PickParallelism). Sections before FINAL are the first version (alternating calls).
 # Same board, supply and radios as pi3b-2026-12-18.txt. Build: this branch (version string still says 029865e).
 
 ## bench packedbench 2.4
@@ -100,3 +100,47 @@ Result: 15.05 MB/s of 40.00 expected (37.6%), host drops 884
   split: 8 piece(s): one core 268.1 ms, 8 pieces 95.5 ms per million samples
   link: 19.1 Mbit/s (raw band 320 Mbit/s)
   [49.4 °C, cpufreq 1200 MHz, supply ok]
+
+## FINAL version (8f9faf8: a run of each way, spread kept at <= 80% of one core)
+### bench packedbench 2.4
+inactive
+radiosignal-probe 1.0.0+8f9faf8ea4d214f35c692ab7aaa20639cbb947d6 bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [39.2 °C, cpufreq 1200 MHz, supply ok]
+Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+  convert (DC removed): 18 ms
+   0 channels: bank   167 ms (8 piece(s); one core 505, 8 pieces 180)
+   5 channels: bank   270 ms (8 piece(s); one core 875, 8 pieces 285), encode 140 ms
+  25 channels: bank   671 ms (8 piece(s); one core 2380, 8 pieces 649), encode 636 ms
+  (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+### bench packed (live RX), 2.4 MSPS
+  [39.7 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5471 ms for 10.0 s of air time = 54.5% of real time
+  split: 8 piece(s): one core 483.3 ms, 8 pieces 117.3 ms per million samples
+  link: 48.0 Mbit/s (raw band 38 Mbit/s)
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.77 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8042 ms for 10.0 s of air time = 80.0% of real time
+  split: 8 piece(s): one core 556.2 ms, 8 pieces 165.1 ms per million samples
+  link: 95.7 Mbit/s (raw band 38 Mbit/s)
+  [42.4 °C, cpufreq 1200 MHz, supply ok]
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.77 MB/s of 4.80 expected (99.4%), host drops 0
+  packer: 5615 ms for 10.0 s of air time = 56.1% of real time
+  split: 8 piece(s): one core 387.6 ms, 8 pieces 195.5 ms per million samples
+  link: 47.9 Mbit/s (raw band 38 Mbit/s)
+  [42.4 °C, cpufreq 1200 MHz, supply ok]
+  [42.4 °C, cpufreq 1200 MHz, supply ok]
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.72 MB/s of 4.80 expected (98.4%), host drops 6
+  packer: 8023 ms for 10.0 s of air time = 79.9% of real time
+  split: 8 piece(s): one core 558.9 ms, 8 pieces 168.0 ms per million samples
+  link: 94.7 Mbit/s (raw band 38 Mbit/s)
+  [42.9 °C, cpufreq 1200 MHz, supply ok]

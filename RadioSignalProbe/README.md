@@ -235,7 +235,18 @@ gives a streaming thread, not the work itself.
 
 Spreading the bank over the cores was tried and was slower on the Pixel. Each 4096-point transform takes about
 21 µs, too little to hand to another core. With 25 channels, spreading them over the cores took 390–435 ms against
-about 300 ms on one core. So the bank stays on one core.
+about 300 ms on one core. On a Raspberry Pi 3 it is the other way round: spreading is ~3× faster. So the packer now
+picks per machine (`BandPacker.PickParallelism`): it times a run of blocks on one core, then a run spread over
+2 pieces per core, keeps spreading only if it takes at most 80% of one core's time, and times both again when the
+channels change and about once a minute. *Packed benchmark* now prints one core, spread and the pick for each line.
+
+**2026-12-18, Pixel 9 with the RTL-SDR** (raw logs:
+[docs/benchmarks/pixel9-2026-12-18-parallel-split.txt](../docs/benchmarks/pixel9-2026-12-18-parallel-split.txt)).
+Before the change, live packed band at 2.4 MSPS: 37–39% of real time with 5 stations, 39–41% with 10; *Packed
+benchmark* bank 18 / 32 / 101 ms (0 / 5 / 25 ch) at 2.4 MSPS, 178–181 / 204–205 / 305–306 ms at 20 MSPS. A first
+version that timed the two ways call by call often picked spreading on the Pixel when one core was ~2× faster
+(0 channels at 2.4 MSPS: 34 ms against 18), because a one-core call right after a spread one ran slow. Runs of each
+way fixed that on paper. **Pending:** the final version's numbers on the Pixel (same tests).
 
 ### RTL-SDR beside the HackRF
 
