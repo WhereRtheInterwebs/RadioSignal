@@ -74,10 +74,13 @@ var app = builder.Build();
 // different tool. Radios:OpenAllAtStartup=false leaves the others for another program to use.
 if (!string.Equals(builder.Configuration["Radios:OpenAllAtStartup"], "false", StringComparison.OrdinalIgnoreCase))
 {
-    app.Services.GetRequiredService<RadioPipeline>();
+    var main = app.Services.GetRequiredService<RadioPipeline>();
     int more = RadioSignal.Radios.RadioPipelines.OpenLocalRadios(app.Services.GetRequiredService<RadioSignal.Radios.RadioRegistry>());
     if (more > 0)
         Console.WriteLine($"[Radios] Opened {more} more local radio(s)");
+    // The first radio found may have been one the user disabled: the main pipeline takes an enabled one instead
+    if (!main.IsHardwareConnected)
+        main.TryConnectHardware();
 }
 
 // What each probe says it is when it connects (phone or Pi, version, whether it updates), kept with its pairing

@@ -186,6 +186,13 @@
                     </button>
                 }
             }
+            else if (Post.IsStarting)
+            {
+                <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" style="height: 26px;" @onclick="Stop"
+                        title="Stop waiting for the radio">
+                    <i class="bi bi-x-lg"></i> Cancel
+                </button>
+            }
             else
             {
                 <button type="button" class="btn btn-sm btn-info py-0 px-2" style="height: 26px;" disabled="@(!CanListenOnRadio || _starting)"
@@ -1402,7 +1409,7 @@
 
         // A radio that can stream the whole band is already connected: start listening without being asked.
         // Otherwise the Start buttons (radio or simulated air) are offered as before.
-        if (!Post.IsRunning && !_starting && CanListenOnRadio)
+        if (!Post.IsRunning && !Post.IsStarting && !_starting && CanListenOnRadio)
         {
             _starting = true;
             StateHasChanged();

@@ -408,13 +408,33 @@ public sealed class ListeningPostService : IDisposable
 
     private async Task StartCoreAsync(bool simulate, CapturePlayback? playback)
     {
+        CancellationToken token;
         lock (_gate)
         {
-            if (IsRunning)
+            // A start still waiting for its radios counts as running: a second one would take a new token, and
+            // stopping would then cancel only that one, leaving the first holding its radios with nothing playing
+            if (IsRunning || IsStarting)
                 return;
+            IsStarting = true;
             _cts = new CancellationTokenSource();
+            token = _cts.Token;
         }
-        var token = _cts.Token;
+        try
+        {
+            await StartRunningAsync(simulate, playback, token);
+        }
+        finally
+        {
+            IsStarting = false;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>True while a start waits for its radios (<see cref="IsRunning"/> once they stream).</summary>
+    public bool IsStarting { get; private set; }
+
+    private async Task StartRunningAsync(bool simulate, CapturePlayback? playback, CancellationToken token)
+    {
         var band = Band;
         var options = band.Options;
         _sequence = 0;

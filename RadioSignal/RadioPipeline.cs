@@ -491,6 +491,14 @@ namespace RadioSignal
                 HardwareStatusMessage = "No HackRF detected (Simulation / Replay Mode active)";
                 return false;
             }
+            // One the user disabled joins the registry, listed and idle, but is not taken: no tool may use it
+            var host = _registry.Add(opened);
+            if (!Usable(host))
+            {
+                HardwareStatusMessage = $"{host.DisplayName} is disabled — Simulation / Replay Mode active";
+                Console.WriteLine($"[RadioPipeline] {host.DisplayName} is disabled: not using it");
+                return false;
+            }
             return ConnectRadio(opened);
         }
 

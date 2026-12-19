@@ -865,6 +865,9 @@
                 Pipelines.Primary.DetachRadio("disabled by the user");
             Scheduler.AskToGiveBack(host.Id, $"{host.DisplayName} was disabled");
             Pipelines.Release(host);
+            // The main pipeline moves to another enabled radio rather than staying without one
+            if (!Pipelines.Primary.IsHardwareConnected)
+                Pipelines.Primary.TryConnectHardware();
         }
         else if (!Pipelines.Primary.IsHardwareConnected && !host.IsRemote)
         {
