@@ -515,8 +515,11 @@ window.listeningPost = (function () {
 
     // ---- Drawing ----
 
+    // The floor is taken from the points some radio hears: on a band split over narrow radios the stretches no radio
+    // covers come as 0, and counting them pinned the floor at the bottom, so every signal drew at full scale (white)
     function noiseFloor(v, points) {
-        const sorted = Uint8Array.from(points).sort();
+        const sorted = Uint8Array.from(points).filter(p => p > 0).sort();
+        if (sorted.length === 0) return v.floor === null ? 0 : v.floor;
         const now = sorted[Math.floor(sorted.length * 0.15)];
         v.floor = v.floor === null ? now : v.floor + (now - v.floor) * 0.1;
         return v.floor;
