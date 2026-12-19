@@ -348,12 +348,25 @@ What it shows:
   FIR (16662 ms with `DOTNET_TieredPGO=0`). Forcing scalar into the real shifted FIR made it **78% slower** (3817 vs
   2142 ms, all cores). The test now times both kernels inlined and fully optimized, as the FIR runs them: scalar
   11828 ms, Vector128 6293 ms.
-- **PGO itself slows the shifted FIR on the Pi:** with `DOTNET_TieredPGO=0` it took 1761 ms against 2145 ms (18%
-  faster). On the Pixel 9 it makes no difference: shifted FIR 76.0–77.9 ms with PGO off against 75.5–76.6 ms on,
-  chunked 100–104 against 99–109 ms, real-tap FIR 36–41 against 41–44 ms (three runs each; raw logs in
+- **PGO slows the probe's channelizer on the Pi by about a quarter.** Turning it off (`DOTNET_TieredPGO=0`),
+  alternating runs with it on, supply ok throughout:
+
+  | Pi 3 B, HackRF One | PGO on | PGO off |
+  |---|---|---|
+  | Live RX 2.4 MSPS + channelizing (200 kHz) | 27.9–29.1% of real time | **21.5–22.3%** |
+  | Live packed band at 2.4 MSPS, 5 stations | 54.3–54.9% | 52.2–52.5% |
+  | Live packed band at 2.4 MSPS, 10 stations | 81.5% (one run 92%) | 80.0–80.6% |
+  | Shifted FIR, 1 s of 20 MSPS, all cores | 2136–2140 ms | 1754–1757 ms |
+  | Streaming channelizer, 256 KB / 2 MB blocks | 2454–2463 / 2307–2312 ms | 2041–2079 / 1936–1940 ms |
+  | Real-tap FIR; shifted-FIR kernel alone | 951–954 ms; 6294 ms | 953 ms; 6293 ms |
+
+  Only the shifted FIR gains, by 16–18%: the kernel timed alone is the same either way, so it's how PGO compiles
+  the FIR's loop around it, not the kernel. The packed band barely changes (its FFTs gain nothing). On the Pixel 9
+  it makes no difference: shifted FIR 76.0–77.9 ms with PGO off against 75.5–76.6 ms on, chunked 100–104 against
+  99–109 ms (three runs each; raw logs in
   [docs/benchmarks/pixel9-2026-12-18-parallel-split.txt](../docs/benchmarks/pixel9-2026-12-18-parallel-split.txt)).
-  So turning PGO off would help only the Pi; for the host build that's `<TieredPGO>false</TieredPGO>` (or
-  `DOTNET_TieredPGO=0` in the service), not yet tried across the Pi's other paths or live.
+  The RTL-SDR wasn't on the Pi for these runs. Not applied yet: for the Pi it would be `DOTNET_TieredPGO=0` in the
+  service unit, or `<TieredPGO>false</TieredPGO>` in the host's project (which would also apply on Windows and x64 Linux).
 - **The Wi-Fi carries a channelized stream easily** (one 200 kHz station is ~9.6 Mbit/s), but not the raw band:
   2.4 MSPS as 8-bit I/Q is 38.4 Mbit/s, right at the link's limit, and a 5-station packed band would need 46 Mbit/s.
 - The Pi is ~20–35× slower than the Pixel 9 core for core, much more than the clock alone (1.2 vs 3.1 GHz) would

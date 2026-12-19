@@ -144,3 +144,122 @@ Result: 4.72 MB/s of 4.80 expected (98.4%), host drops 6
   split: 8 piece(s): one core 558.9 ms, 8 pieces 168.0 ms per million samples
   link: 94.7 Mbit/s (raw band 38 Mbit/s)
   [42.9 °C, cpufreq 1200 MHz, supply ok]
+
+## PGO on (DOTNET_TieredPGO=1) vs off (=0), alternating, ~/bench build 8f9faf8, HackRF only (the RTL-SDR was on the Pixel)
+### bench dsp
+=== PGO=1
+  [39.2 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 126.2 ms, FIR real-tap 950.6 ms, FIR shifted 2135.5 ms
+  chunked FIR, shifted, old per 256 KB   : best  2460 ms, mean  2510 ms
+  chunked FIR, shifted, streaming 256 KB : best  2463 ms, mean  2486 ms
+  chunked FIR, shifted, streaming 2 MB   : best  2307 ms, mean  2317 ms
+  chunked FIR, real, old per 256 KB      : best  1240 ms, mean  1257 ms
+  chunked FIR, real, streaming 256 KB    : best  1230 ms, mean  1241 ms
+  one core, shifted-FIR kernel: scalar 11828 ms, Vector128 6294 ms
+  [41.3 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0
+  [41.3 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 125.6 ms, FIR real-tap 952.9 ms, FIR shifted 1754.2 ms
+  chunked FIR, shifted, old per 256 KB   : best  2034 ms, mean  2089 ms
+  chunked FIR, shifted, streaming 256 KB : best  2079 ms, mean  2092 ms
+  chunked FIR, shifted, streaming 2 MB   : best  1940 ms, mean  1948 ms
+  chunked FIR, real, old per 256 KB      : best  1208 ms, mean  1228 ms
+  chunked FIR, real, streaming 256 KB    : best  1215 ms, mean  1236 ms
+  one core, shifted-FIR kernel: scalar 11819 ms, Vector128 6293 ms
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 125.9 ms, FIR real-tap 953.5 ms, FIR shifted 2140.1 ms
+  chunked FIR, shifted, old per 256 KB   : best  2446 ms, mean  2507 ms
+  chunked FIR, shifted, streaming 256 KB : best  2454 ms, mean  2483 ms
+  chunked FIR, shifted, streaming 2 MB   : best  2312 ms, mean  2314 ms
+  chunked FIR, real, old per 256 KB      : best  1236 ms, mean  1249 ms
+  chunked FIR, real, streaming 256 KB    : best  1235 ms, mean  1248 ms
+  one core, shifted-FIR kernel: scalar 11828 ms, Vector128 6293 ms
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 126.3 ms, FIR real-tap 952.8 ms, FIR shifted 1757.2 ms
+  chunked FIR, shifted, old per 256 KB   : best  2100 ms, mean  2113 ms
+  chunked FIR, shifted, streaming 256 KB : best  2041 ms, mean  2092 ms
+  chunked FIR, shifted, streaming 2 MB   : best  1936 ms, mean  1944 ms
+  chunked FIR, real, old per 256 KB      : best  1219 ms, mean  1236 ms
+  chunked FIR, real, streaming 256 KB    : best  1235 ms, mean  1247 ms
+  one core, shifted-FIR kernel: scalar 11820 ms, Vector128 6294 ms
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+### live
+=== PGO=1 rx hackrf 2.4 channel
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.79 MB/s of 4.80 expected (99.7%)
+  channelizer: 2795 ms for 10.0 s of air time = 27.9% of real time
+  [42.9 °C, cpufreq 800 MHz, supply ok]
+=== PGO=1 rx rtl 3.2 channel
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed rtl 2.4 5
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed hackrf 2.4 10
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.41 MB/s of 4.80 expected (91.8%), host drops 0
+  packer: 9277 ms for 10.1 s of air time = 92.2% of real time
+  split: 8 piece(s): one core 558.3 ms, 8 pieces 164.9 ms per million samples
+=== PGO=0 rx hackrf 2.4 channel
+Result: 4.79 MB/s of 4.80 expected (99.7%)
+  channelizer: 2154 ms for 10.0 s of air time = 21.5% of real time
+  [42.9 °C, cpufreq 700 MHz, supply ok]
+=== PGO=0 rx rtl 3.2 channel
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed rtl 2.4 5
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 10
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.77 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8099 ms for 10.0 s of air time = 80.6% of real time
+  split: 8 piece(s): one core 546.9 ms, 8 pieces 155.4 ms per million samples
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 rx hackrf 2.4 channel
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.79 MB/s of 4.80 expected (99.7%)
+  channelizer: 2919 ms for 10.0 s of air time = 29.1% of real time
+=== PGO=1 rx rtl 3.2 channel
+=== PGO=1 packed rtl 2.4 5
+=== PGO=1 packed hackrf 2.4 10
+Result: 4.78 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8185 ms for 10.0 s of air time = 81.5% of real time
+  split: 8 piece(s): one core 556.6 ms, 8 pieces 163.2 ms per million samples
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 rx hackrf 2.4 channel
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.79 MB/s of 4.80 expected (99.8%)
+  channelizer: 2232 ms for 10.0 s of air time = 22.3% of real time
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 rx rtl 3.2 channel
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed rtl 2.4 5
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 10
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.77 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8034 ms for 10.0 s of air time = 80.0% of real time
+  split: 8 piece(s): one core 546.9 ms, 8 pieces 156.6 ms per million samples
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed hackrf 2.4 5
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5504 ms for 10.0 s of air time = 54.9% of real time
+  [44.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 5
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5263 ms for 10.0 s of air time = 52.5% of real time
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed hackrf 2.4 5
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5445 ms for 10.0 s of air time = 54.3% of real time
+  [44.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 5
+  [44.5 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5239 ms for 10.0 s of air time = 52.2% of real time
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+active
