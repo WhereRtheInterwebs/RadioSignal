@@ -321,8 +321,8 @@ Raw logs: [docs/benchmarks/pi3b-2026-12-18.txt](../docs/benchmarks/pi3b-2026-12-
 |---|---|---|---|
 | RX throughput, no DSP | 99.9% at 10 / 20 MSPS (HackRF); 99.7% at 2.4 / 3.2 (RTL) | 99.8% at 2.4, 99.9% at 10, 100% at 20 MSPS, 0 host drops (21 firmware shortfalls at 20) | 99.5% at 2.4, 99.6% at 3.2 MSPS, 0 drops |
 | Live RX + channelizing (200 kHz channel) | 10–11.5% at 2.4 (RTL), 27% at 10, 37% at 20 MSPS | **24%** at 2.4 MSPS (M=8); at 10 and 20 MSPS it can't keep up (98%, 77% / 36% of bytes kept) | **25%** at 2.4, **32%** at 3.2 MSPS |
-| Live packed band, 5 stations | 36–39% at 2.4 (RTL), 60% at 20 MSPS (before the change; after: pending) | **54.5%** at 2.4 MSPS, 99.6% of bytes kept (was 99%, 96% kept, on one core); 10 and 20 MSPS still can't keep up | **56%** at 2.4 MSPS, 99.4% kept (was 99%, 96% kept) |
-| Live packed band, 10 stations | 39–41% at 2.4 (RTL) (before; after: pending) | **80%** at 2.4 MSPS, 99.5% kept | **80%** at 2.4 MSPS, 98.4% kept (was 65% kept) |
+| Live packed band, 5 stations | 27.5–37% at 2.4 (RTL; was 37–39% on one core), 60% at 20 MSPS (before the change) | **54.5%** at 2.4 MSPS, 99.6% of bytes kept (was 99%, 96% kept, on one core); 10 and 20 MSPS still can't keep up | **56%** at 2.4 MSPS, 99.4% kept (was 99%, 96% kept) |
+| Live packed band, 10 stations | 35.6–41% at 2.4 (RTL; was 39–41%) | **80%** at 2.4 MSPS, 99.5% kept | **80%** at 2.4 MSPS, 98.4% kept (was 65% kept) |
 | *Packed benchmark* at 2.4 MSPS, per 1 s of signal | conversion 2 ms, bank 17 / 33 / 112 ms (0 / 5 / 25 ch) | conversion 18 ms, bank 167 / 270 / 671 ms spread over 8 pieces (one core: 505 / 875 / 2380 ms), encode 140 / 636 ms (5 / 25 ch) | (same CPU) |
 | *DSP benchmark*, 1 s of 20 MSPS | convert 6.7 ms, shifted FIR 81 ms (all cores), kernel 178 ms (one core) | convert 126 ms, shifted FIR 2136 ms, kernel: scalar 11828 ms, Vector128 6293 ms | (same CPU) |
 | Copy, one thread | 37 GB/s (span), 20 GB/s (`Array.Copy`) | 1.3 GB/s by every method | |
