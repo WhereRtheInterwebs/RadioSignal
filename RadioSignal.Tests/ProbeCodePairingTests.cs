@@ -113,7 +113,7 @@ public class ProbeCodePairingTests
         var (deviceId, name) = PairWithCode(registry, code, probe.Responder.Port, code.Code);
 
         Assert.Equal(("pc-1", "Attic PC"), (deviceId, name));
-        Assert.True(probe.Used);
+        WaitUntil(() => probe.Used == true); // the probe notes it after it answers
         var stored = Assert.IsType<PairedDesktop>(probe.Stored);
         var device = registry.Find("pc-1")!;
         Assert.Equal(device.LanKey, stored.LanKey);

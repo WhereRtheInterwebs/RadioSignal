@@ -102,6 +102,9 @@ namespace RadioSignal.Remote
         /// <summary>What the probe is, for the desktop (<see cref="ProbeSession.About"/>).</summary>
         public Func<ProbeAbout?>? About { get; init; }
 
+        /// <summary>Where software updates the desktop sends over the uplink go; null on a probe that can't update.</summary>
+        public IProbeUpdateTarget? UpdateTarget { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -252,7 +255,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About };
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About, UpdateTarget = UpdateTarget };
                 bool suspended;
                 lock (_gate)
                 {

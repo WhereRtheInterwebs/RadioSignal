@@ -196,13 +196,13 @@ internal sealed class ProbeHostService : BackgroundService
             ProbeServer? server = null;
             if (identity != null)
             {
-                // Only the first radio's link takes updates and stages full-rate recordings: they are the probe's, not a radio's
+                // Only the first radio's link stages full-rate recordings (the probe's, not a radio's); any link takes an update
                 server = new ProbeServer(radio, ProbeProtocol.DefaultPort + index, log: m => Log($"[lan{tag}] {m}"))
                 {
                     Outbox = index == 0 ? _outbox : null,
                     Identity = identity,
                     Revoked = () => ForgetRevoked(desktop),
-                    UpdateTarget = index == 0 ? _updater : null,
+                    UpdateTarget = _updater,
                     RadioIndex = index,
                     RadioCount = count,
                     About = About,
@@ -213,6 +213,7 @@ internal sealed class ProbeHostService : BackgroundService
             {
                 Revoked = () => ForgetRevoked(desktop),
                 DeviceToken = desktop.DeviceToken,
+                UpdateTarget = _updater,
                 CertificateValidation = desktop.CertificateValidator,
                 Outbox = index == 0 ? _outbox : null,
                 LanEndpoint = lanEndpoint,

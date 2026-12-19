@@ -34,16 +34,18 @@ public sealed class ProbeUpdateService
 
     private readonly ProbeDeviceRegistry _registry;
     private readonly ProbeLanDialer _dialer;
+    private readonly RadioSignal.RadioPipeline _pipeline;
     private readonly ILogger<ProbeUpdateService> _logger;
     private readonly ProbeUpdateKey _key;
     private readonly ConcurrentDictionary<string, ProbeUpdateStatus> _status = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _running = new();
 
-    public ProbeUpdateService(ProbeDeviceRegistry registry, ProbeLanDialer dialer, ProbeUpdateKey key, IConfiguration configuration, IWebHostEnvironment environment,
+    public ProbeUpdateService(ProbeDeviceRegistry registry, ProbeLanDialer dialer, RadioSignal.RadioPipeline pipeline, ProbeUpdateKey key, IConfiguration configuration, IWebHostEnvironment environment,
         ILogger<ProbeUpdateService> logger)
     {
         _registry = registry;
         _dialer = dialer;
+        _pipeline = pipeline;
         _logger = logger;
         Folder = configuration["Probe:UpdateFolder"] is { Length: > 0 } folder ? folder : DefaultFolder(environment.ContentRootPath);
         _key = key;
@@ -124,6 +126,14 @@ public sealed class ProbeUpdateService
         return cached.Bundle is { } bundle && ProbeVersion.IsNewer(bundle.Version, about.Version) ? bundle : null;
     }
 
+    /// <summary>
+    /// An update can get to <paramref name="device"/>: over a link it has now that takes updates (LAN or not, whoever
+    /// dialed), or by dialing it on the LAN.
+    /// </summary>
+    public bool CanReach(ProbeDevice device) =>
+        _pipeline.UpdateLinkOf(device.DeviceId) != null ||
+        (device.LanKey != null && !string.IsNullOrEmpty(device.LanAddress) && device.Mode != ProbeLinkMode.Wan);
+
     /// <summary>Asks the probe what it runs and, when the build here is newer, sends it (<see cref="CheckAsync"/>, then <see cref="UpdateAsync"/>).</summary>
     public async Task UpdateNowAsync(string deviceId)
     {
@@ -171,7 +181,6 @@ public sealed class ProbeUpdateService
         try
         {
             Set(deviceId, new ProbeUpdateStatus(ProbeUpdatePhase.Sending, $"Signing {bundle.Version}…", before, bundle, 0, bundle.Size));
-            var (host, port, serverId, lanKeyFor) = Target(deviceId);
             string staged = await Task.Run(() =>
             {
                 string sha;
@@ -180,13 +189,18 @@ public sealed class ProbeUpdateService
                 var offer = _key.Signer.Sign(bundle.Version, bundle.Runtime, bundle.Size, sha);
                 using var stream = File.OpenRead(bundle.Path);
                 var lastShown = DateTime.MinValue;
-                return ProbeUpdateClient.Push(host, port, serverId, lanKeyFor, deviceId, offer, stream, sent =>
+                void Progress(long sent)
                 {
                     if ((DateTime.UtcNow - lastShown).TotalMilliseconds < 250 && sent < bundle.Size)
                         return;
                     lastShown = DateTime.UtcNow;
                     Set(deviceId, new ProbeUpdateStatus(ProbeUpdatePhase.Sending, $"Sending {bundle.Version}…", before, bundle, sent, bundle.Size));
-                }, cts.Token, _registry.ServerName);
+                }
+                // Over the probe's own link when it has one (however it runs), else a LAN dial
+                if (_pipeline.UpdateLinkOf(deviceId) is { } link)
+                    return ProbeUpdateClient.Push(link, offer, stream, Progress, cts.Token);
+                var (host, port, serverId, lanKeyFor) = Target(deviceId);
+                return ProbeUpdateClient.Push(host, port, serverId, lanKeyFor, deviceId, offer, stream, Progress, cts.Token, _registry.ServerName);
             }, cts.Token);
             _logger.LogInformation("Probe {Device}: {Message}", deviceId, staged);
 
@@ -230,9 +244,9 @@ public sealed class ProbeUpdateService
             {
                 last = await Task.Run(() => Query(deviceId), token);
             }
-            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or ProbeLanException or TimeoutException)
+            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or ProbeLanException or TimeoutException or InvalidOperationException)
             {
-                continue; // stopped, unpacking, or starting
+                continue; // stopped, unpacking, or starting (a probe that dials in has no link until it's back)
             }
             if (last.LastResult is { } result && result != previous && !last.Busy)
             {
@@ -251,6 +265,8 @@ public sealed class ProbeUpdateService
 
     private ProbeUpdateInfo Query(string deviceId)
     {
+        if (_pipeline.UpdateLinkOf(deviceId) is { } link)
+            return ProbeUpdateClient.QueryInfo(link, TimeSpan.FromSeconds(6));
         var (host, port, serverId, lanKeyFor) = Target(deviceId);
         return ProbeUpdateClient.QueryInfo(host, port, serverId, lanKeyFor, deviceId, TimeSpan.FromSeconds(6), _registry.ServerName);
     }
@@ -258,10 +274,8 @@ public sealed class ProbeUpdateService
     private (string Host, int Port, string ServerId, Func<string, string?> LanKeyFor) Target(string deviceId)
     {
         var device = _registry.Find(deviceId) ?? throw new InvalidOperationException("That probe isn't paired any more.");
-        if (device.LanKey == null)
-            throw new InvalidOperationException($"{device.Name} was paired before LAN links: pair it again to update it.");
-        if (string.IsNullOrEmpty(device.LanAddress))
-            throw new InvalidOperationException($"{device.Name}'s LAN address isn't known: set it in the LAN address column.");
+        if (device.LanKey == null || string.IsNullOrEmpty(device.LanAddress) || device.Mode == ProbeLinkMode.Wan)
+            throw new InvalidOperationException($"{device.Name} isn't connected: connect it, then update it.");
         var (host, port) = ProbeAddress.LanEndpoint(device.LanAddress);
         return (host, port, _registry.ServerId, id => _registry.Find(id)?.LanKey);
     }

@@ -137,6 +137,14 @@ namespace RadioSignal.Remote
         /// <summary>What the probe is (platform, version, what it can do), sent at the end of the hello; null sends none.</summary>
         public Func<ProbeAbout?>? About { get; init; }
 
+        /// <summary>
+        /// Where updates the desktop sends over this link go (<see cref="ProbeMessageType.UpdateQuery"/>); null on a probe
+        /// that can't update (the messages are ignored).
+        /// </summary>
+        public IProbeUpdateTarget? UpdateTarget { get; init; }
+
+        private ProbeUpdateHandler? _update;
+
         /// <summary>How often the phone's battery level goes to the desktop.</summary>
         private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
 
@@ -212,6 +220,19 @@ namespace RadioSignal.Remote
                             if (body.Length >= 1)
                                 _tx?.AcceptIdle(body[0] != 0);
                             break;
+                        case ProbeMessageType.UpdateQuery or ProbeMessageType.UpdateBegin or ProbeMessageType.UpdateData or ProbeMessageType.UpdateCommit
+                            when UpdateTarget != null:
+                            _update ??= new ProbeUpdateHandler(UpdateTarget, _log, who, (t, b) => Connection.Send(t, null, b));
+                            try
+                            {
+                                _update.Handle(type, body); // out of order: it drops the bundle and says so; the link stays
+                            }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                // The disk filled (a write failed): the link stays up for the radio (a lost link fails the next read)
+                                _update.Abandon(ex.Message);
+                            }
+                            break;
                     }
                 }
             }
@@ -226,6 +247,7 @@ namespace RadioSignal.Remote
             finally
             {
                 Close();
+                _update?.Abandon("the link closed");
                 if (HandshakeDone)
                     _log($"{who} disconnected");
             }

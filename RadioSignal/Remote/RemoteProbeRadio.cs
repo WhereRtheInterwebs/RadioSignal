@@ -49,6 +49,12 @@ namespace RadioSignal.Remote
         private (double OffsetHz, double BandwidthHz, int Decimation)? _channelSent;
         private volatile Exception? _failure;
         private volatile bool _disposed;
+
+        /// <summary>The probe's answers about an update over this link (<see cref="ProbeUpdateClient"/>), for the one update at a time.</summary>
+        private readonly System.Threading.Channels.Channel<(ProbeMessageType Type, byte[] Body)> _updateInbox =
+            System.Threading.Channels.Channel.CreateUnbounded<(ProbeMessageType, byte[])>(new() { SingleReader = true });
+
+        private readonly SemaphoreSlim _updateGate = new(1, 1);
         private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private RemoteProbeRadio(ProbeConnection connection, string remoteName, string remoteDescription, bool sweep, bool transmit)
@@ -169,6 +175,64 @@ namespace RadioSignal.Remote
 
         /// <summary>What the probe said it is in its hello (platform, version, what it can do); null for a probe too old to say.</summary>
         public ProbeAbout? About { get; private init; }
+
+        /// <summary>
+        /// The probe takes software updates over this link (it said so in its hello), and the link is up: however it
+        /// runs, so a probe behind NAT that dials in updates as well as one the desktop dials.
+        /// </summary>
+        public bool CanUpdateOverLink => About is { CanUpdate: true } && _failure == null && !_disposed;
+
+        /// <summary>Lends this link to one update conversation at a time (<see cref="ProbeUpdateClient"/>).</summary>
+        internal T UseUpdateChannel<T>(Func<IProbeUpdateChannel, T> use)
+        {
+            if (!CanUpdateOverLink)
+                throw new IOException(About is { CanUpdate: true } ? "The probe's link is closed." : "This probe doesn't take updates over its link.");
+            if (!_updateGate.Wait(TimeSpan.FromSeconds(10)))
+                throw new IOException("Another update is talking to this probe.");
+            try
+            {
+                // Answers to a conversation that was given up on
+                while (_updateInbox.Reader.TryRead(out _)) { }
+                return use(new LinkUpdateChannel(this));
+            }
+            finally
+            {
+                _updateGate.Release();
+            }
+        }
+
+        private sealed class LinkUpdateChannel(RemoteProbeRadio owner) : IProbeUpdateChannel
+        {
+            public void Send(ProbeMessageType type, ReadOnlySpan<byte> body)
+            {
+                try
+                {
+                    owner._connection.Send(type, null, body);
+                }
+                catch (Exception ex) when (ex is ObjectDisposedException or SocketException or WebSocketException)
+                {
+                    throw new IOException($"The probe link was lost: {ex.Message}", ex);
+                }
+            }
+
+            public (ProbeMessageType Type, byte[] Body) Receive(TimeSpan limit, CancellationToken cancellationToken)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(limit);
+                try
+                {
+                    return owner._updateInbox.Reader.ReadAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new IOException($"The probe didn't answer within {limit.TotalSeconds:0} s.");
+                }
+                catch (System.Threading.Channels.ChannelClosedException ex)
+                {
+                    throw new IOException($"The probe link was lost: {ex.InnerException?.Message ?? ex.Message}", ex);
+                }
+            }
+        }
 
         /// <summary>
         /// False while no radio is plugged in behind this link: it only shows the probe online (battery, updates), and
@@ -1077,6 +1141,9 @@ namespace RadioSignal.Remote
                         case ProbeMessageType.RadioChanged:
                             AcceptRadioChanged(body);
                             break;
+                        case ProbeMessageType.UpdateInfo or ProbeMessageType.UpdateReply:
+                            _updateInbox.Writer.TryWrite((type, body));
+                            break;
                         case ProbeMessageType.RecordingEnded:
                         {
                             var span = (ReadOnlySpan<byte>)body;
@@ -1103,6 +1170,7 @@ namespace RadioSignal.Remote
             }
             finally
             {
+                _updateInbox.Writer.TryComplete(_failure ?? new ObjectDisposedException(nameof(RemoteProbeRadio)));
                 _closed.TrySetResult();
             }
         }

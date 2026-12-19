@@ -302,12 +302,37 @@ public class ProbeUplinkTests
 
         // The phone redials and is refused, saying why; its radio isn't on the desktop for any tool
         await WaitFor(() => uplink.StatusMessage.Contains("disconnected this probe"), "the phone to be refused");
-        Assert.Empty(desktop.Pipeline.Registry.Hosts.Where(h => h.IsRemote));
+        Assert.DoesNotContain(desktop.Pipeline.Registry.Hosts, h => h.IsRemote);
         Assert.False(desktop.Links.IsConnected("phone-1"));
 
         // Connect: its next try gets in
         desktop.Registry.SetHeld("phone-1", false);
         await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the phone to connect again", timeoutMs: 40_000);
+    }
+
+    [Fact]
+    public async Task AProbeThatDialsIn_IsUpdatedOverItsOwnLink()
+    {
+        // Behind NAT: the desktop can't dial it, so the update rides the link the probe opened
+        await using var desktop = await Desktop.StartAsync();
+        desktop.Pipeline.AutoUseProbe = false;
+        var paired = await desktop.PairAsync("pi-1");
+        var target = new ProbeUpdateTests.MemoryTarget();
+        var about = new ProbeAbout(ProbeAbout.Linux, "1.0.0", "linux-arm64", CanUpdate: true);
+        using var uplink = new ProbeUplink(new ToneRadio(), desktop.Endpoint, _ => { })
+        {
+            DeviceToken = paired.DeviceToken,
+            About = () => about,
+            UpdateTarget = target,
+        };
+        uplink.Start();
+        await WaitFor(() => desktop.Pipeline.UpdateLinkOf("pi-1") != null, "the probe to dial in");
+
+        using var signer = ProbeUpdateSigner.CreateEphemeral();
+        var (offer, bundle) = ProbeUpdateTests.SignedBundle(signer);
+        string staged = await Task.Run(() => ProbeUpdateClient.Push(desktop.Pipeline.UpdateLinkOf("pi-1")!, offer, new MemoryStream(bundle)));
+        Assert.Equal("staged", staged);
+        Assert.Equal(bundle, target.Staged);
     }
 
     [Fact]

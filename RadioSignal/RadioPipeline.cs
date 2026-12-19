@@ -307,6 +307,14 @@ namespace RadioSignal
             _registry.Hosts.Select(h => h.Device).OfType<Remote.RemoteProbeRadio>().Where(p => p.DeviceId == deviceId)
                 .OrderBy(p => p.RadioIndex).ToList();
 
+        /// <summary>
+        /// A live link of probe <paramref name="deviceId"/> that takes software updates (its first radio's first, with or
+        /// without a radio behind it), or null.
+        /// </summary>
+        public Remote.RemoteProbeRadio? UpdateLinkOf(string deviceId) =>
+            ProbeRadiosOf(deviceId).Concat(_probesWithoutRadio.Values.Where(p => p.DeviceId == deviceId))
+                .Where(p => p.CanUpdateOverLink).OrderBy(p => p.RadioIndex).FirstOrDefault();
+
         /// <summary>The live probe link of a paired phone, in use or waiting as <see cref="AvailableProbe"/>; null when it has none.</summary>
         public Remote.RemoteProbeRadio? ProbeLinkOf(string deviceId)
         {

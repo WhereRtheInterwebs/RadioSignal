@@ -349,7 +349,7 @@
                                         }
                                         @* Update only where the probe can install one: a probe that said it can't (a phone, Windows) has no button;
                                            one too old to say keeps it, and the check says why not *@
-                                        @if (device.About is not { CanUpdate: false } && device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan)
+                                        @if (device.About is not { CanUpdate: false } && Updates.CanReach(device))
                                         {
                                             bool updating = Updates.StatusOf(device.DeviceId) is { Working: true };
                                             if (Updates.AvailableFor(device) is { } newer)
@@ -420,7 +420,7 @@
                 </p>
                 <p class="pr-help">
                     <strong>Update</strong> sends a Linux probe (a Raspberry Pi from the probe image, or one set up with
-                    <code>install-pi.sh</code>) the newest probe build over the LAN, signed by this desktop: build it with
+                    <code>install-pi.sh</code>) the newest probe build over its link, wherever it connects from (or by dialing it on the LAN), signed by this desktop: build it with
                     <code>.\RadioSignalProbe.Host\image\build-probe-update.ps1</code> (it lands in <span class="pr-mono">@Updates.Folder</span>).
                     The probe keeps its pairing, Wi-Fi and settings, and goes back to its previous version if the new one doesn't start.
                 </p>

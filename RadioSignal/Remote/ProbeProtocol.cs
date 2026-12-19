@@ -319,6 +319,14 @@ namespace RadioSignal.Remote
         /// on the old radio has ended. Older desktops ignore it.
         /// </summary>
         RadioChanged = 32,
+
+        /// <summary>
+        /// Client → server, on a probe link: asks what the probe runs, for an update over the link itself (empty body).
+        /// A probe that takes updates answers <see cref="UpdateInfo"/>, then takes <see cref="UpdateBegin"/>,
+        /// <see cref="UpdateData"/> and <see cref="UpdateCommit"/> on the same link, as on an update link. Probes that
+        /// don't say <see cref="ProbeAbout.CanUpdate"/> in their hello ignore it.
+        /// </summary>
+        UpdateQuery = 33,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>
