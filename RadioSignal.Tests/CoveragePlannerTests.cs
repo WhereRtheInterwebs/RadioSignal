@@ -98,4 +98,59 @@ public class CoveragePlannerTests
         Assert.Equal(band.OccupiedWidthKHz, copy.OccupiedWidthKHz);
         Assert.Equal(band.DetectIntervalSeconds, copy.DetectIntervalSeconds);
     }
+
+    [Fact]
+    public void ASegmentMoved_TakesTheChannelsFromWhereItWasDropped_TunedBetweenTwo()
+    {
+        var fm = ListeningPostBand.FmBroadcast.Options;
+        var moved = CoveragePlanner.PlaceAt(fm, "rtlsdr:1", "RTL", 2.4, 0.85, 100.03, System.Array.Empty<double>());
+
+        Assert.NotNull(moved);
+        Assert.Equal(100.0, moved!.Covers.LowMHz, 6);
+        Assert.Equal(10, moved.Options.ChannelsMHz!.Count);
+        Assert.Equal(102.0, moved.Covers.HighMHz, 6);
+        Assert.DoesNotContain(moved.Options.ChannelsMHz!, c => System.Math.Abs(c - moved.Options.CenterFrequencyMHz) < 0.05);
+        Assert.Equal(2.4, moved.Options.SampleRateMHz);
+    }
+
+    [Fact]
+    public void ASegmentDroppedAtTheTop_StaysInsideTheBand_AsWide()
+    {
+        var fm = ListeningPostBand.FmBroadcast.Options;
+        var moved = CoveragePlanner.PlaceAt(fm, "rtlsdr:1", "RTL", 2.4, 0.85, 107.5, System.Array.Empty<double>())!;
+
+        Assert.Equal(108.0, moved.Covers.HighMHz, 6);
+        Assert.Equal(10, moved.Options.ChannelsMHz!.Count);
+    }
+
+    [Fact]
+    public void ASegmentMovedOntoAnother_LeavesItItsChannels()
+    {
+        var fm = ListeningPostBand.FmBroadcast.Options;
+        var plan = CoveragePlanner.Plan(fm, new[] { Rtl("rtlsdr:1"), Rtl("rtlsdr:2") });
+        var first = plan.Segments[0];
+        // The second radio dropped half over the first
+        var moved = CoveragePlanner.PlaceAt(fm, "rtlsdr:2", "rtlsdr:2", 2.4, 0.85, first.Covers.LowMHz + 1, first.Options.ChannelsMHz!)!;
+
+        Assert.DoesNotContain(moved.Options.ChannelsMHz!, c => first.Options.ChannelsMHz!.Contains(c));
+        Assert.True(moved.Covers.LowMHz >= first.Covers.HighMHz - 1e-9);
+        // Dropped wholly on it: nowhere to go
+        Assert.Null(CoveragePlanner.PlaceAt(fm, "rtlsdr:2", "rtlsdr:2", 2.4, 0.85, first.Covers.LowMHz, first.Options.ChannelsMHz!));
+    }
+
+    [Fact]
+    public void Gaps_AreTheChannelsNoSegmentHas_OnEitherSide()
+    {
+        var fm = ListeningPostBand.FmBroadcast.Options;
+        var plan = CoveragePlanner.Plan(fm, new[] { Rtl("rtlsdr:1") });
+        Assert.Equal(plan.Gaps, CoveragePlanner.Gaps(fm, plan.Segments.Select(s => s.Options)));
+
+        var moved = CoveragePlanner.PlaceAt(fm, "rtlsdr:1", "RTL", 2.4, 0.85, 100.0, System.Array.Empty<double>())!;
+        var gaps = CoveragePlanner.Gaps(fm, new[] { moved.Options });
+        Assert.Equal(2, gaps.Count);
+        Assert.Equal(88.0, gaps[0].LowMHz, 6);
+        Assert.Equal(100.0, gaps[0].HighMHz, 6);
+        Assert.Equal(102.0, gaps[1].LowMHz, 6);
+        Assert.Equal(108.0, gaps[1].HighMHz, 6);
+    }
 }

@@ -70,7 +70,7 @@
                     </div>
 
                     <div class="dso-col-cell">
-                        <span class="dso-cell-label" title="HackRF Hardware Sample Rate">Sample Rate</span>
+                        <span class="dso-cell-label" title="@(Limits.IsRtlSdr ? $"RTL-SDR Hardware Sample Rate (up to {MaxSampleRateMSPS:0.#} MSPS, {RadioSignal.Hardware.RtlSdrDevice.StableMaxSampleRateMHz:0.#} stable)" : "HackRF Hardware Sample Rate")">Sample Rate</span>
                         <div class="dso-input-box">
                             <InputNumber @bind-Value="SampRateInput" @bind-Value:after="OnRfParamChanged" min="@MinSampleRateMSPS" max="@MaxSampleRateMSPS" step="0.5" class="dso-bare-input" />
                             <span class="dso-unit-tag">MSPS</span>
@@ -78,17 +78,17 @@
                     </div>
 
                     <div class="dso-col-cell">
-                        <span class="dso-cell-label" title="Low-Noise Amplifier Gain (0 to 40 dB, 8 dB steps)">LNA Gain</span>
+                        <span class="dso-cell-label" title="@(Limits.IsRtlSdr ? "Tuner gain: LNA + VGA, snapped to the nearest step of the RTL-SDR tuner's gain table (0 to 49.6 dB)" : "Low-Noise Amplifier Gain (0 to 40 dB, 8 dB steps)")">LNA Gain</span>
                         <div class="dso-input-box">
-                            <InputNumber @bind-Value="LnaGainInput" @bind-Value:after="OnRfParamChanged" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="8" class="dso-bare-input" />
+                            <InputNumber @bind-Value="LnaGainInput" @bind-Value:after="OnRfParamChanged" min="@MinLnaGainDb" max="@MaxLnaGainDb" step="@Limits.LnaGainStepDb" class="dso-bare-input" />
                             <span class="dso-unit-tag">dB</span>
                         </div>
                     </div>
 
                     <div class="dso-col-cell">
-                        <span class="dso-cell-label" title="Variable Gain Amplifier Baseband Gain (0 to 62 dB, 2 dB steps)">VGA Gain</span>
+                        <span class="dso-cell-label" title="@(Limits.IsRtlSdr ? "Added to LNA gain; the RTL-SDR has one tuner gain (0 to 49.6 dB in total)" : "Variable Gain Amplifier Baseband Gain (0 to 62 dB, 2 dB steps)")">VGA Gain</span>
                         <div class="dso-input-box">
-                            <InputNumber @bind-Value="VgaGainInput" @bind-Value:after="OnRfParamChanged" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="2" class="dso-bare-input" />
+                            <InputNumber @bind-Value="VgaGainInput" @bind-Value:after="OnRfParamChanged" min="@MinVgaGainDb" max="@MaxVgaGainDb" step="@Limits.VgaGainStepDb" class="dso-bare-input" />
                             <span class="dso-unit-tag">dB</span>
                         </div>
                     </div>
@@ -976,17 +976,20 @@
     private double MaxNyquistKHz => (ActiveSampleRate * 1000.0) / 2.0;
     private double MinNyquistKHz => -MaxNyquistKHz;
 
-    private double MinCenterFreqMHz => 1.0;
-    private double MaxCenterFreqMHz => 6000.0;
-    private double MinSampleRateMSPS => 0.01;
-    private double MaxSampleRateMSPS => 20.0;
+    // The radio in use sets these (a HackRF's with no radio, for simulation and replay)
+    private RfInputLimits Limits => RfInputLimits.For(radio);
+
+    private double MinCenterFreqMHz => Limits.MinCenterFreqMHz;
+    private double MaxCenterFreqMHz => Limits.MaxCenterFreqMHz;
+    private double MinSampleRateMSPS => Limits.MinSampleRateMSPS;
+    private double MaxSampleRateMSPS => Limits.MaxSampleRateMSPS;
 
     private double MinLnaGainDb => 0.0;
-    private double MaxLnaGainDb => 40.0;
+    private double MaxLnaGainDb => Limits.MaxLnaGainDb;
     private double MinVgaGainDb => 0.0;
-    private double MaxVgaGainDb => 62.0;
+    private double MaxVgaGainDb => Limits.MaxVgaGainDb;
     private double MinTxPowerDb => 0.0;
-    private double MaxTxPowerDb => 47.0;
+    private double MaxTxPowerDb => Limits.MaxTxPowerDb;
 
     private double MinSimNoise => 0.0;
     private double MaxSimNoise => 50.0;

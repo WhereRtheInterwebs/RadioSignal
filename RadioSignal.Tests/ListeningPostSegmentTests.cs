@@ -145,4 +145,61 @@ public class ListeningPostSegmentTests
             post.Dispose();
         }
     }
+
+    [Fact]
+    public async Task ASegmentMoved_RetunesItsRadioLive_AndTheOthersKeepRunning()
+    {
+        using var registry = new RadioRegistry();
+        using var scheduler = new RadioScheduler(registry);
+        var radios = Enumerable.Range(1, 2).Select(i => new NoiseRtl($"rtl{i}")).ToList();
+        foreach (var radio in radios)
+            registry.Add(radio);
+        var primary = new RadioPipeline(98.0, registry, scheduler, () => null);
+        using var pipelines = new RadioPipelines(primary);
+        var post = new ListeningPostService(pipelines, recoverRecordings: false);
+        try
+        {
+            int frames = 0;
+            post.FrameReady += _ => Interlocked.Increment(ref frames);
+            await post.StartAsync(simulate: false);
+            var before = post.Coverage!;
+            Assert.Equal(2, before.Count);
+            var leases = scheduler.Leases.ToList();
+            var tunedBefore = radios.Select(r => r.TunedMHz).ToList();
+
+            // The second radio dragged up to 100 MHz
+            Assert.True(post.MoveSegment(1, 100.0));
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (post.Coverage![1].Covers == before[1].Covers && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+
+            var after = post.Coverage!;
+            Assert.Equal(100.0, after[1].Covers.LowMHz, 6);
+            Assert.Equal(before[0].Covers, after[0].Covers);
+            // Retuned on the same leases: nothing was stopped or reopened
+            Assert.Equal(leases, scheduler.Leases.ToList());
+            Assert.Equal(1, radios.Select((r, i) => r.TunedMHz != tunedBefore[i]).Count(changed => changed));
+            Assert.Contains(radios, r => Math.Abs(r.TunedMHz - 101.0) < 0.15);
+            // The gap is now on both sides of it
+            Assert.Equal(2, post.CoverageGaps.Count);
+
+            // Frames keep coming after the move
+            int at = Volatile.Read(ref frames);
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while (Volatile.Read(ref frames) < at + 5 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            Assert.True(frames >= at + 5, $"{frames - at} frames after the move");
+
+            // Already there, onto the other radio, or out of range: refused
+            Assert.False(post.MoveSegment(1, 100.0));
+            Assert.False(post.MoveSegment(1, before[0].Covers.LowMHz));
+            Assert.False(post.MoveSegment(5, 95.0));
+        }
+        finally
+        {
+            await post.StopAsync();
+            post.Dispose();
+        }
+        Assert.Empty(scheduler.Leases);
+    }
 }
