@@ -46,7 +46,7 @@
         </div>
 
         <div class="lp-status">
-            @if (Post.IsRunning)
+            @if (Hub.All.Any(s => s.IsRunning))
             {
                 <span class="lp-dot on"></span>
                 <span class="lp-source" title="@(Post.Playback is { } source ? $"Playing the recorded capture {source.Path}, at the pace it was received. The radio is not used." : Post.IsSimulated ? "Synthetic stations, no radio" : Post.RadioCorrection != null ? $"Tuned {Post.AppliedTuningPpm:+0.0;-0.0} ppm to make up for the radio's own frequency error (its correction in the Radio Manager)" : "The radio's frequency error is not measured yet: listen to FM broadcast for a few seconds and it is measured on the stations there")">@Post.SourceLabel</span>
@@ -84,7 +84,7 @@
                 <span class="lp-dot"></span>
                 <span>Stopped</span>
             }
-            @if (!string.IsNullOrEmpty(Post.Status))
+            @if (!Multi && !string.IsNullOrEmpty(Post.Status))
             {
                 <span class="lp-sep">·</span>
                 <span class="lp-note">@Post.Status</span>
@@ -130,7 +130,7 @@
                     }
                 </select>
             </label>
-            @if (Post.IsRunning)
+            @if (Hub.All.Any(s => s.IsRunning))
             {
                 <div class="lp-btn-group" role="group">
                 <button type="button" class="lp-record-all lp-listen-all @(_listenAll ? "on" : "")" aria-pressed="@(_listenAll ? "true" : "false")"
@@ -148,37 +148,12 @@
                     }
                 </button>
                 </div>
-                @if (Post.Playback != null)
-                {
-                    <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="BackToLive" disabled="@_starting"
-                            title="@(CanListenOnRadio ? $"Close the capture and listen to {Post.RadioDisplayName} again" : "Close the capture (no radio is connected to go back to)")">
-                        <i class="bi bi-broadcast"></i> Back to live
-                    </button>
-                }
-                else
-                {
-                    <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" style="height: 26px;" @onclick="Stop">
-                        <i class="bi bi-stop-fill"></i> Stop
-                    </button>
-                }
             }
-            else if (Post.IsStarting)
+            @if (Post.Playback != null)
             {
-                <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" style="height: 26px;" @onclick="Stop"
-                        title="Stop waiting for the radio">
-                    <i class="bi bi-x-lg"></i> Cancel
-                </button>
-            }
-            else
-            {
-                <button type="button" class="btn btn-sm btn-info py-0 px-2" style="height: 26px;" disabled="@(!CanListenOnRadio || _starting)"
-                        title="@(!Post.Radio.IsHardwareConnected ? "No radio connected" : Post.Radio.IsProbeConnected ? Post.Radio.CanPackBand ? $"Tune the probe's radio to the {Post.Band.Name} band. The phone packs the band: only the stations found cross the network." : "This probe app can't pack a band: update it on the phone" : $"Tune the radio to the {Post.Band.Name} band and listen to all of it")"
-                        @onclick="() => Start(simulate: false)">
-                    <i class="bi bi-broadcast"></i> Listen on @Post.RadioDisplayName
-                </button>
-                <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" disabled="@_starting"
-                        title="@(Post.Band.IsBroadcast ? "Ten synthetic stations, each holding one note. Uses no radio." : $"Eight synthetic {Post.Band.Mode} channels, each holding one note. Uses no radio.")" @onclick="() => Start(simulate: true)">
-                    <i class="bi bi-cpu"></i> Simulated air
+                <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="BackToLive" disabled="@_starting"
+                        title="@(CanListenOnRadio ? $"Close the capture and listen to {Post.RadioDisplayName} again" : "Close the capture (no radio is connected to go back to)")">
+                    <i class="bi bi-broadcast"></i> Back to live
                 </button>
             }
         </div>
@@ -256,7 +231,7 @@
     @foreach (var session in Hub.All)
     {
         bool own = session == Post;
-        <div class="lp-band-col" style="order: @OrderOf(session); --lp-band-span: @session.Band.Options.SampleRateMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)" @key="session">
+        <div class="lp-band-col" style="order: @OrderOf(session); --lp-band-span: @session.View.WidthMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)" @key="session">
         @{
             var radios = session.Radios;
             var placed = radios.Where(r => r.Covers != null && r.Role is ListeningPostService.BandRadioRole.Whole or ListeningPostService.BandRadioRole.Part).ToList();
@@ -267,12 +242,9 @@
             {
                 <span class="lp-band-label-name">@session.Band.Name</span>
                 <span class="lp-band-label-dim">@session.Band.Range · @session.Band.Mode</span>
-                @if (!own)
+                @if (!string.IsNullOrEmpty(session.Status) && session.Status != ListeningPostService.NoRadioStatus)
                 {
-                    @if (!string.IsNullOrEmpty(session.Status))
-                    {
-                        <span class="lp-band-label-status @(session.IsPaused ? "paused" : null)" title="@session.Status">@session.Status</span>
-                    }
+                    <span class="lp-band-label-status @(session.IsPaused ? "paused" : null)" title="@session.Status">@session.Status</span>
                 }
             }
             @if (session.Playback == null)
@@ -324,21 +296,6 @@
             @if (Multi)
             {
                 <span class="lp-band-label-actions">
-                    @if (!own)
-                    {
-                        @if (session.IsRunning || session.IsStarting)
-                        {
-                            <button type="button" class="btn btn-sm btn-outline-danger py-0" @onclick="() => session.StopAsync()" title="Stop listening to this band (it stays open, with its radios)">
-                                <i class="bi bi-stop-fill"></i>
-                            </button>
-                        }
-                        else
-                        {
-                            <button type="button" class="btn btn-sm btn-outline-info py-0" @onclick="() => session.StartAsync(simulate: false)" title="Listen to this band again">
-                                <i class="bi bi-broadcast"></i>
-                            </button>
-                        }
-                    }
                     <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => CloseBandAsync(session)" disabled="@_switchingBand"
                             title="Close this band and give its radios back">
                         <i class="bi bi-x-lg"></i>
@@ -350,14 +307,14 @@
         {
             <!-- Which radio hears which stretch of the band, and what no radio hears. Drag a stretch along the band to
                  retune its radio, or onto another band to move the radio there, tuned where it lands. -->
-            var o = session.Band.Options;
-            double low = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
-            string Pct(double mhz) => (Math.Clamp((mhz - low) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            string Width(double from, double to) => (Math.Clamp((to - from) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            var view = session.View;
+            double low = view.LowMHz;
+            string Pct(double mhz) => (Math.Clamp((mhz - low) / view.WidthMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string Width(double from, double to) => (Math.Clamp((to - from) / view.WidthMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             bool onRadios = session.IsRunning && !session.IsSimulated;
             <div class="lp-coverage" data-band="@BandId(session)"
                  data-low-mhz="@low.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)"
-                 data-span-mhz="@o.SampleRateMHz.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)">
+                 data-span-mhz="@view.WidthMHz.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)">
                 @foreach (var r in placed)
                 {
                     var radio = r;
@@ -382,7 +339,7 @@
                 }
                 else if (placed.Count == 0)
                 {
-                    <span class="lp-coverage-empty">@(session.IsRunning && session.IsSimulated ? "Simulated air: no radio" : session.IsStarting ? "Waiting for a radio…" : "Not listening: a radio is taken when it starts")</span>
+                    <span class="lp-coverage-empty">@(session.IsRunning && session.IsSimulated ? "Simulated air: no radio" : session.IsStarting ? "Waiting for a radio…" : session.RadioIds.Count == 0 ? ListeningPostService.NoRadioStatus : "Not listening")</span>
                 }
             @if (_gainsFor is { } gf && gf.Session == session && radios.FirstOrDefault(r => r.Id == gf.RadioId) is { } gainRadio)
             {
@@ -416,8 +373,8 @@
                             <i class="bi @(gain.Amp ? "bi-lightning-charge-fill" : "bi-lightning")"></i>AMP
                         </button>
                     }
-                    <button type="button" class="lp-radio-giveback" disabled="@(radios.Count <= 1)"
-                            title="@(radios.Count <= 1 ? "A band keeps at least one radio: drag it to another band once this one has another, or close the band" : $"Give {gainRadio.Name} back: the band's other radios carry on where they are")"
+                    <button type="button" class="lp-radio-giveback"
+                            title="@(radios.Count <= 1 ? $"Give {gainRadio.Name} back: the band stays open with no radio, ready for one dragged here" : $"Give {gainRadio.Name} back: the band's other radios carry on where they are")"
                             @onclick="() => RemoveRadioAsync(session, gainRadio.Id)">
                         Give back
                     </button>
@@ -1487,7 +1444,7 @@
         try
         {
             _self = DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("listeningPost.init", _root, band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, _self, band.ChannelWidthMHz);
+            await JS.InvokeVoidAsync("listeningPost.init", _root, RadioSignalUI.Services.ListeningPostHub.ViewOf(band.Options).CenterMHz, RadioSignalUI.Services.ListeningPostHub.ViewOf(band.Options).WidthMHz, _self, band.ChannelWidthMHz);
             _sentBand = band;
             _jsReady = true;
             await SyncBandsAsync();
@@ -1646,7 +1603,7 @@
             return;
         _sentBand = band;
         _card = null;
-        try { await JS.InvokeVoidAsync("listeningPost.setBand", band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, band.ChannelWidthMHz); }
+        try { await JS.InvokeVoidAsync("listeningPost.setBand", RadioSignalUI.Services.ListeningPostHub.ViewOf(band.Options).CenterMHz, RadioSignalUI.Services.ListeningPostHub.ViewOf(band.Options).WidthMHz, band.ChannelWidthMHz); }
         catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
     }
 
@@ -1720,7 +1677,7 @@
             Action changed = OnChanged;
             _extraBands[session] = (frame, changed);
             var band = session.Band;
-            try { await JS.InvokeVoidAsync("listeningPost.addBand", id, band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz, band.ChannelWidthMHz); }
+            try { await JS.InvokeVoidAsync("listeningPost.addBand", id, RadioSignalUI.Services.ListeningPostHub.ViewOf(band.Options).CenterMHz, RadioSignalUI.Services.ListeningPostHub.ViewOf(band.Options).WidthMHz, band.ChannelWidthMHz); }
             catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
             session.FrameReady += frame;
             session.Changed += changed;

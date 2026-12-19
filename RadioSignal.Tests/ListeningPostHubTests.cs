@@ -41,6 +41,24 @@ public class ListeningPostHubTests
     }
 
     [Fact]
+    public void ABandsDisplay_SpansItsChannels_NotTheRadiosWholeSampleRate()
+    {
+        // Marine & weather samples 10 MHz around 159.29, but its channels run 156.000 to 162.550: the display (and
+        // the coverage row) spans those with a little margin, so the first and last channels sit near its edges
+        var view = ListeningPostHub.ViewOf(ListeningPostBand.MarineWeather.Options);
+        var span = ListeningPostHub.SpanOf(ListeningPostBand.MarineWeather);
+        Assert.True(view.Contains(span));
+        Assert.InRange(span.LowMHz - view.LowMHz, 0.02, 0.2);
+        Assert.InRange(view.HighMHz - span.HighMHz, 0.02, 0.2);
+        // Never beyond what the radio samples
+        foreach (var band in ListeningPostBand.All)
+        {
+            var sampled = FrequencyRange.Around(band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz);
+            Assert.True(sampled.Contains(ListeningPostHub.ViewOf(band.Options)), band.Name);
+        }
+    }
+
+    [Fact]
     public async Task AnAddedBand_RunsInASessionOfItsOwn_AndGoesWhenRemoved()
     {
         var (hub, pipelines, registry, scheduler) = Make();

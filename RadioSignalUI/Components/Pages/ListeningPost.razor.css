@@ -2069,6 +2069,8 @@ button.lp-stereo.mono:hover {
     align-items: center;
     gap: 0.5rem;
     min-width: 0;
+    /* Its text never widens the band: a long status is cut short, not the page pushed wider */
+    contain: inline-size;
     min-height: 24px;
     padding: 0 0.2rem 0.2rem;
     white-space: nowrap;

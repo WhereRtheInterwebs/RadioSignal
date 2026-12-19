@@ -298,6 +298,8 @@ public sealed class ListeningPostService : IDisposable
             _radioIds = kept.Select(h => h.Id).ToList();
             if (kept.Count > 0)
                 return kept;
+            if (_noRadio)
+                return new List<RadioHost>();
 
             var candidates = registry.Hosts.Where(h => WhyNotFor(h, band) == null).ToList();
             var free = candidates.Where(h => BandWith(h.Id) == null).ToList();
@@ -319,18 +321,44 @@ public sealed class ListeningPostService : IDisposable
     }
 
     /// <summary>
-    /// Gives the band these radios. While it listens, it starts again on them when that changes which radios listen
-    /// (a spare added or taken away changes nothing); recordings carry on across it.
+    /// Gives the band these radios. While it listens, radios join and leave live and the others carry on where they
+    /// are tuned. Given none, the band stays open but stops listening until it is given one; a band with none that
+    /// is given one starts listening on it (where it was dropped, with <paramref name="place"/>).
     /// </summary>
     public async Task SetRadiosAsync(IReadOnlyList<string> radioIds, (string RadioId, double LowMHz)? place = null)
     {
         ArgumentNullException.ThrowIfNull(radioIds);
         var ids = radioIds.Distinct().ToList();
         lock (RadioGate)
+        {
             _radioIds = ids;
+            _noRadio = ids.Count == 0;
+        }
         Changed?.Invoke();
-        if (!(IsRunning || IsStarting) || _simulated || Playback != null)
+        if (Playback != null)
             return;
+        if (ids.Count == 0)
+        {
+            // Its last radio taken: the band stays open, listening to nothing, until a radio is given it
+            if (IsRunning || IsStarting)
+                await StopCoreAsync(keepRecordings: false);
+            Status = NoRadioStatus;
+            Changed?.Invoke();
+            return;
+        }
+        if (!(IsRunning || IsStarting) || _simulated)
+        {
+            // A band with no radio (or on simulated air) given one: it listens on it, from where it was dropped
+            _startPlace = place;
+            if (_simulated)
+                await StopCoreAsync(keepRecordings: false);
+            _ = Task.Run(async () =>
+            {
+                try { await StartAsync(simulate: false); }
+                catch (Exception ex) { Console.WriteLine($"[ListeningPost] {Band.Name} could not start: {ex.Message}"); }
+            });
+            return;
+        }
         // Running on segments: radios join and leave live, the others carry on where they are
         if (IsRunning && _packedLease == null && _segmentsDone is { Task.IsCompleted: false })
         {
@@ -341,6 +369,15 @@ public sealed class ListeningPostService : IDisposable
         if (IsStarting || _wholeRadioId is { } whole && !ids.Contains(whole))
             await RestartAsync();
     }
+
+    /// <summary>What a band whose last radio was taken says: how to give it one.</summary>
+    public const string NoRadioStatus = "No radio: drag one here from another band, or add one with + Radio.";
+
+    /// <summary>True when the band was left with no radio on purpose: it then takes none by itself when it starts.</summary>
+    private bool _noRadio;
+
+    /// <summary>Where the radio that starts the band was dropped on it, for the start to tune it there.</summary>
+    private (string RadioId, double LowMHz)? _startPlace;
 
     /// <summary>
     /// Moves radio <paramref name="radioId"/>'s stretch of the band so its lower edge is near <paramref name="lowMHz"/>,
@@ -713,6 +750,14 @@ public sealed class ListeningPostService : IDisposable
                     Changed?.Invoke();
                     return;
                 }
+                if (radios.Count == 0 && _noRadio)
+                {
+                    Status = NoRadioStatus;
+                    Changed?.Invoke();
+                    return;
+                }
+                var startPlace = _startPlace;
+                _startPlace = null;
                 // One of the band's radios takes it whole (the one that had it before, if it still does); the others stand by
                 var whole = radios.FirstOrDefault(h => h.Id == _lastWholeRadioId && TakesWhole(h, options))
                     ?? radios.FirstOrDefault(h => TakesWhole(h, options));
@@ -730,6 +775,12 @@ public sealed class ListeningPostService : IDisposable
                     var plan = CoveragePlanner.Plan(options, radios.Where(h => !h.IsRemote)
                         .Select(h => new CoverageRadio(h.Id, h.DisplayName, BandwidthTest.TestRateMHz(h), h.Capabilities.UsableBandwidthFraction))
                         .ToList());
+                    // One radio dropped on the band: tuned where it was dropped
+                    if (startPlace is { } at && plan.Segments is [{ } single] && single.RadioId == at.RadioId
+                        && radios.FirstOrDefault(h => h.Id == at.RadioId) is { } dropped
+                        && CoveragePlanner.PlaceAt(options, dropped.Id, dropped.DisplayName, BandwidthTest.TestRateMHz(dropped),
+                            dropped.Capabilities.UsableBandwidthFraction, at.LowMHz, Array.Empty<double>()) is { } placed)
+                        plan = new CoveragePlan(new[] { placed }, CoveragePlanner.Gaps(options, new[] { placed.Options }));
                     await StartSegmentsAsync(options, plan, token);
                     return;
                 }
@@ -1813,19 +1864,36 @@ public sealed class ListeningPostService : IDisposable
         _frameStations = 0;
     }
 
+    /// <summary>What the band's display spans (<see cref="ListeningPostHub.ViewOf(ListeningPostOptions)"/>).</summary>
+    public FrequencyRange View => ListeningPostHub.ViewOf(Band.Options);
+
+    /// <summary>One engine's spectrum over the band's display (<see cref="View"/>): the peak of the bins under each point.</summary>
     private void PackSpectrum(ListeningPostEngine engine)
     {
         var db = engine.SpectrumDb;
         if (_spectrumBytes.Length != SpectrumPoints)
             _spectrumBytes = new byte[SpectrumPoints];
-        int group = Math.Max(1, db.Length / SpectrumPoints);
+        var view = View;
+        double step = view.WidthMHz / SpectrumPoints;
         for (int p = 0; p < SpectrumPoints; p++)
         {
-            float peak = float.NegativeInfinity;
-            for (int k = p * group, end = Math.Min(db.Length, k + group); k < end; k++)
-                peak = MathF.Max(peak, db[k]);
-            _spectrumBytes[p] = (byte)Math.Clamp((peak + SpectrumByteOffsetDb) * SpectrumByteScale, 0f, 255f);
+            double from = view.LowMHz + p * step;
+            float peak = PeakOf(engine, db, from, from + step);
+            _spectrumBytes[p] = float.IsNegativeInfinity(peak) ? (byte)0 : (byte)Math.Clamp((peak + SpectrumByteOffsetDb) * SpectrumByteScale, 0f, 255f);
         }
+    }
+
+    /// <summary>The highest of <paramref name="engine"/>'s bins between two frequencies (at least the one nearest).</summary>
+    private static float PeakOf(ListeningPostEngine engine, float[] db, double fromMHz, double toMHz)
+    {
+        var o = engine.Options;
+        double low = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
+        int k0 = (int)Math.Floor((fromMHz - low) / o.SampleRateMHz * db.Length);
+        int k1 = (int)Math.Ceiling((toMHz - low) / o.SampleRateMHz * db.Length);
+        float peak = float.NegativeInfinity;
+        for (int k = Math.Max(0, k0); k < Math.Min(db.Length, Math.Max(k1, k0 + 1)); k++)
+            peak = MathF.Max(peak, db[k]);
+        return peak;
     }
 
     private void OnAudio(ListeningPostEngine.Station station, ReadOnlySpan<float> audio, ReadOnlySpan<float> right)
@@ -1939,8 +2007,9 @@ public sealed class ListeningPostService : IDisposable
         }
         if (_spectrumBytes.Length != SpectrumPoints)
             _spectrumBytes = new byte[SpectrumPoints];
-        double low = band.CenterFrequencyMHz - band.SampleRateMHz / 2;
-        double step = band.SampleRateMHz / SpectrumPoints;
+        var view = View;
+        double low = view.LowMHz;
+        double step = view.WidthMHz / SpectrumPoints;
         for (int p = 0; p < SpectrumPoints; p++)
         {
             double from = low + p * step, to = from + step, mid = from + step / 2;
@@ -1956,17 +2025,7 @@ public sealed class ListeningPostService : IDisposable
                     owner = s;
                 }
             }
-            float peak = float.NegativeInfinity;
-            if (owner != null)
-            {
-                var o = owner.Engine.Options;
-                var db = owner.Engine.SpectrumDb;
-                double segLow = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
-                int k0 = (int)Math.Floor((from - segLow) / o.SampleRateMHz * db.Length);
-                int k1 = (int)Math.Ceiling((to - segLow) / o.SampleRateMHz * db.Length);
-                for (int k = Math.Max(0, k0); k < Math.Min(db.Length, Math.Max(k1, k0 + 1)); k++)
-                    peak = MathF.Max(peak, db[k]);
-            }
+            float peak = owner != null ? PeakOf(owner.Engine, owner.Engine.SpectrumDb, from, to) : float.NegativeInfinity;
             _spectrumBytes[p] = float.IsNegativeInfinity(peak) ? (byte)0 : (byte)Math.Clamp((peak + SpectrumByteOffsetDb) * SpectrumByteScale, 0f, 255f);
         }
     }

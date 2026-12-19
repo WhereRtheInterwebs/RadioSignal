@@ -286,7 +286,7 @@ public class ListeningPostSegmentTests
     }
 
     [Fact]
-    public async Task WithEveryRadioInABand_ANewBandSaysSo_AndWaitsForNone()
+    public async Task WithEveryRadioInABand_ANewBandSaysSo_AndABandsOnlyRadioMovesTo_ItAndBack_WhereDropped()
     {
         var (hub, pipelines, registry, scheduler, _, _) = MakeHub(1);
         try
@@ -297,10 +297,23 @@ public class ListeningPostSegmentTests
             Assert.False(ten.IsRunning);
             Assert.False(ten.IsStarting);
             Assert.Empty(ten.RadioIds);
-            // The only radio can't be taken from FM: nothing would be left to take its place
+            // FM's only radio moves to 10 m: FM stays open with none, 10 m listens on it
             var option = Assert.Single(hub.RadioOptions(ten));
-            Assert.NotNull(option.WhyNot);
-            Assert.Contains("only radio", await hub.AddRadioAsync(ten, option.Host.Id));
+            Assert.Null(option.WhyNot);
+            Assert.Null(await hub.AddRadioAsync(ten, option.Host.Id));
+            await Until(() => ten.IsRunning, "10 m listens on FM's radio");
+            Assert.Empty(hub.Primary.RadioIds);
+            Assert.False(hub.Primary.IsRunning);
+            Assert.Equal(ListeningPostService.NoRadioStatus, hub.Primary.Status);
+            Assert.Equal(2, hub.All.Count);
+
+            // Dropped back on FM at 100 MHz: FM listens again, tuned there; 10 m is left with none
+            Assert.Null(await hub.AddRadioAsync(hub.Primary, option.Host.Id, 100.0));
+            await Until(() => hub.Primary.IsRunning && hub.Primary.Coverage?.Count == 1, "FM listens again");
+            Assert.Equal(100.0, hub.Primary.Coverage![0].Covers.LowMHz, 1);
+            Assert.False(ten.IsRunning);
+            Assert.Empty(ten.RadioIds);
+            Assert.Single(scheduler.Leases);
         }
         finally
         {
@@ -309,7 +322,7 @@ public class ListeningPostSegmentTests
     }
 
     [Fact]
-    public async Task RadiosAreAdded_Removed_AndMovedBetweenBands_ABandNeverLosingItsLast()
+    public async Task RadiosAreAdded_Removed_AndMovedBetweenBands_ABandLeftWithNoneStaysOpen()
     {
         var (hub, pipelines, registry, scheduler, _, ids) = MakeHub(3);
         try
@@ -332,14 +345,19 @@ public class ListeningPostSegmentTests
             Assert.Equal(100.0, fm.Coverage![1].Covers.LowMHz, 1);
             Assert.True(fm.IsRunning);
 
-            // 10 m's only radio can't go: no radio is free to take its place
-            Assert.Contains("only radio", await hub.AddRadioAsync(fm, tenRadio));
-            Assert.Equal(new[] { tenRadio }, ten.RadioIds);
+            // 10 m's only radio given back: the band stays open with none, listening to nothing
+            Assert.Null(await hub.RemoveRadioAsync(ten, tenRadio));
+            await Until(() => !ten.IsRunning && !ten.IsStarting && scheduler.Leases.Count == 2, "10 m lets its radio go");
+            Assert.Empty(ten.RadioIds);
+            Assert.Equal(ListeningPostService.NoRadioStatus, ten.Status);
+            Assert.Contains(ten, hub.All);
+            Assert.Contains(firstLease, scheduler.Leases);
 
-            // Its last radio can't be taken from a band
-            Assert.NotNull(await hub.RemoveRadioAsync(ten, tenRadio));
+            // Given it again, 10 m listens on it
+            Assert.Null(await hub.AddRadioAsync(ten, tenRadio));
+            await Until(() => ten.IsRunning && ten.Coverage?.Count == 1, "10 m listens again");
 
-            // One given back to FM is free again, and then 10 m's can move: 10 m takes the free one in its place
+            // One given back to FM is free again; 10 m's only radio moves to FM, leaving 10 m with none
             Assert.Null(await hub.RemoveRadioAsync(fm, free));
             await Until(() => fm.Coverage?.Count == 1, "FM on one radio again");
             Assert.Contains(firstLease, scheduler.Leases); // the radio left behind carried on, where it was
@@ -347,9 +365,8 @@ public class ListeningPostSegmentTests
             Assert.True(fm.IsRunning);
             Assert.Null(await hub.AddRadioAsync(fm, tenRadio));
             Assert.Contains(tenRadio, fm.RadioIds);
-            Assert.Equal(new[] { free }, ten.RadioIds);
-            await Until(() => ten.IsRunning && ten.Coverage?.Count == 1 && fm.Coverage?.Count == 2, "both bands listen on their radios as they now are");
-            Assert.Equal(3, scheduler.Leases.Count);
+            Assert.Empty(ten.RadioIds);
+            await Until(() => !ten.IsRunning && fm.Coverage?.Count == 2 && scheduler.Leases.Count == 2, "FM on both radios, 10 m on none");
             Assert.Contains(firstLease, scheduler.Leases);
         }
         finally

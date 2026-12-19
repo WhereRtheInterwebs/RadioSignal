@@ -113,6 +113,20 @@ public sealed class ListeningPostHub : IDisposable
             : new FrequencyRange(channels[0] - half, channels[^1] + half);
     }
 
+    /// <summary>
+    /// What a band's display shows: its channels and a little either side, within what the radio samples. The
+    /// spectrum, the waterfall and the coverage row all span exactly this, so a radio covering the whole band fills
+    /// the display and the band's first and last channels sit at its edges, not inside the radio's unused margin.
+    /// </summary>
+    public static FrequencyRange ViewOf(ListeningPostOptions options)
+    {
+        var sampled = FrequencyRange.Around(options.CenterFrequencyMHz, options.SampleRateMHz);
+        var span = SpanOf(options);
+        double margin = Math.Max(options.ChannelSpacingKHz / 1000.0, span.WidthMHz * 0.015);
+        double low = Math.Max(sampled.LowMHz, span.LowMHz - margin), high = Math.Min(sampled.HighMHz, span.HighMHz + margin);
+        return high > low ? new FrequencyRange(low, high) : sampled;
+    }
+
     /// <summary>Why <paramref name="band"/> can't be added (already open, or overlapping one that is), or null when it can.</summary>
     public string? WhyNot(ListeningPostBand band)
     {
@@ -213,7 +227,7 @@ public sealed class ListeningPostHub : IDisposable
 
     /// <summary>
     /// The radios that could be added to <paramref name="session"/>'s band: the free ones, then those in other bands.
-    /// Each says why it can't be, when it can't (out of range, disabled, the only radio of a band that can have no other).
+    /// Each says why it can't be, when it can't (out of range, disabled).
     /// </summary>
     public IReadOnlyList<RadioOption> RadioOptions(ListeningPostService session)
     {
@@ -222,26 +236,15 @@ public sealed class ListeningPostHub : IDisposable
         {
             var from = BandWith(host.Id);
             string? why = ListeningPostService.WhyNotFor(host, session.Band);
-            if (why == null && from != null && from.RadioIds.Count == 1 && ReplacementFor(from, host.Id) == null)
-                why = $"it is {from.Band.Name}'s only radio, and no other radio is free to take its place";
             list.Add(new RadioOption(host, from, why));
         }
         return list.OrderBy(o => o.From == null ? 0 : 1).ThenBy(o => o.WhyNot == null ? 0 : 1).ThenBy(o => o.Host.DisplayName).ToList();
     }
 
-    /// <summary>A free radio that can listen to <paramref name="session"/>'s band, other than <paramref name="except"/>.</summary>
-    private RadioHost? ReplacementFor(ListeningPostService session, string except) =>
-        _pipelines.Registry.Hosts
-            .Where(h => h.Id != except && BandWith(h.Id) == null && ListeningPostService.WhyNotFor(h, session.Band) == null)
-            .OrderBy(h => h.IsRemote ? 1 : 0)
-            .ThenByDescending(h => h.Capabilities.MaxSampleRateMHz)
-            .FirstOrDefault();
-
     /// <summary>
     /// Gives <paramref name="session"/>'s band radio <paramref name="radioId"/>: a free one, or one moved from another
-    /// band. A band never loses its only radio: one moved from a band that has no other is replaced there by a free
-    /// one, and refused when there is none. Both bands start again on their radios as they now are, recordings
-    /// carrying on. Null when done, else why not.
+    /// band. Both bands carry on, their other radios where they are; a band whose only radio moves stays open with
+    /// none, so one radio can be moved quickly from band to band. Null when done, else why not.
     /// <paramref name="atMHz"/>: where its stretch starts, when it was dropped on the band there.
     /// </summary>
     public async Task<string?> AddRadioAsync(ListeningPostService session, string radioId, double? atMHz = null)
@@ -257,12 +260,6 @@ public sealed class ListeningPostHub : IDisposable
         if (from != null)
         {
             var rest = from.RadioIds.Where(id => id != radioId).ToList();
-            if (rest.Count == 0)
-            {
-                if (ReplacementFor(from, radioId) is not { } replacement)
-                    return $"{host.DisplayName} is {from.Band.Name}'s only radio and no other radio is free to take its place: add one to {from.Band.Name} first, or close it.";
-                rest.Add(replacement.Id);
-            }
             // The radio is let go before the other band asks for it
             await from.SetRadiosAsync(rest);
         }
@@ -270,14 +267,12 @@ public sealed class ListeningPostHub : IDisposable
         return null;
     }
 
-    /// <summary>Takes radio <paramref name="radioId"/> from <paramref name="session"/>'s band. Refused for its only radio.</summary>
+    /// <summary>Takes radio <paramref name="radioId"/> from <paramref name="session"/>'s band; given its only radio, the band stays open with none.</summary>
     public async Task<string?> RemoveRadioAsync(ListeningPostService session, string radioId)
     {
         var rest = session.RadioIds.Where(id => id != radioId).ToList();
         if (rest.Count == session.RadioIds.Count)
             return null;
-        if (rest.Count == 0)
-            return "A band keeps at least one radio: move another radio here first, or close the band.";
         await session.SetRadiosAsync(rest);
         return null;
     }
