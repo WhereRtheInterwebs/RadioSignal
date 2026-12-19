@@ -310,9 +310,16 @@ namespace RadioSignal.Hardware
                 if (!double.IsFinite(value) || value <= 0 || value > MaxCarrierFrequencyMHz)
                     throw new ArgumentOutOfRangeException(nameof(value), value, $"Carrier frequency must be between 0 and {MaxCarrierFrequencyMHz} MHz.");
                 lock (_gate)
+                {
                     Check(LibHackrf.hackrf_set_freq(Handle, (ulong)Math.Round(value * 1_000_000.0)), "hackrf_set_freq");
+                    _tunedMHz = value;
+                }
             }
         }
+
+        private double _tunedMHz = double.NaN;
+
+        public double? TunedFrequencyMHz { get { double f = System.Threading.Volatile.Read(ref _tunedMHz); return double.IsNaN(f) ? null : f; } }
 
         /// <summary>Also resets the baseband filter to its default (&lt;= 0.75 Fs), so set the filter afterwards.</summary>
         public double SampleFrequencyMHz

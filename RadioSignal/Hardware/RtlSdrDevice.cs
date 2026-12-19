@@ -345,9 +345,16 @@ namespace RadioSignal.Hardware
                 if (!double.IsFinite(value) || !DefaultCapabilities.Receive.Contains(value))
                     throw new ArgumentOutOfRangeException(nameof(value), value, $"An RTL-SDR tunes {DefaultCapabilities.Receive}.");
                 lock (_gate)
+                {
                     Check(LibRtlSdr.rtlsdr_set_center_freq(Handle, (uint)Math.Round(value * 1_000_000.0)), "rtlsdr_set_center_freq");
+                    _tunedMHz = value;
+                }
             }
         }
+
+        private double _tunedMHz = double.NaN;
+
+        public double? TunedFrequencyMHz { get { double f = System.Threading.Volatile.Read(ref _tunedMHz); return double.IsNaN(f) ? null : f; } }
 
         /// <summary>True for a rate the RTL2832 accepts: 225–300 kSPS or 0.9–3.2 MSPS (above 2.4 drops samples).</summary>
         public static bool IsValidSampleRate(double mhz) =>

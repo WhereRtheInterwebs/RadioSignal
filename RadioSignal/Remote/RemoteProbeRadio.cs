@@ -502,7 +502,18 @@ namespace RadioSignal.Remote
 
         public bool SupportsTransmit { get; private set; }
 
-        public double CarrierFrequencyMHz { set => Call(ProbeOp.SetCarrierMHz, value); }
+        public double CarrierFrequencyMHz
+        {
+            set
+            {
+                Call(ProbeOp.SetCarrierMHz, value);
+                Volatile.Write(ref _tunedMHz, value);
+            }
+        }
+
+        private double _tunedMHz = double.NaN;
+
+        public double? TunedFrequencyMHz { get { double f = Volatile.Read(ref _tunedMHz); return double.IsNaN(f) ? null : f; } }
 
         public double SampleFrequencyMHz
         {

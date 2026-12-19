@@ -376,15 +376,18 @@
         {
             <table class="rm-table">
                 <thead>
-                    <tr><th>Tool</th><th>Priority</th><th>Radio</th><th>State</th></tr>
+                    <tr><th>Tool</th><th>Priority</th><th>Radio</th><th>Frequency</th><th>Rate</th><th>State</th></tr>
                 </thead>
                 <tbody>
                     @foreach (var lease in leases.OrderByDescending(l => l.Request.Priority))
                     {
+                        var device = lease.Host.Device;
                         <tr>
                             <td>@lease.Request.Owner</td>
                             <td>@PriorityName(lease.Request.Priority)</td>
                             <td>@lease.Host.DisplayName</td>
+                            <td class="rm-nowrap" title="Where the radio is tuned now (the frequency asked for, before its ppm correction)">@TuningText(lease.Host)</td>
+                            <td class="rm-nowrap" title="The radio's sample rate now">@(device.SampleFrequencyMHz > 0 ? device.SampleFrequencyMHz.ToString("0.###") + " MSPS" : "—")</td>
                             <td>
                                 @if (lease.PreemptReason is { } reason)
                                 {
@@ -403,6 +406,8 @@
                             <td>@request.Owner</td>
                             <td>@PriorityName(request.Priority)</td>
                             <td class="rm-dim">@(request.RadioId ?? "any that fits")</td>
+                            <td class="rm-dim">—</td>
+                            <td class="rm-dim">—</td>
                             <td><span class="rm-status rm-waiting">Waiting</span></td>
                         </tr>
                     }
@@ -893,6 +898,15 @@
         CorrectionSource.Loopback => "Measured by calibration",
         _ => "Typed in",
     };
+
+    /// <summary>The frequency the radio is tuned to, with its ppm correction taken back out (what the tool asked for).</summary>
+    private static string TuningText(RadioHost host)
+    {
+        if (host.Device.TunedFrequencyMHz is not { } tuned)
+            return "—";
+        double ppm = host.Profile.Correction is { Ppm: var p } && double.IsFinite(p) ? p : 0;
+        return (tuned / (1 + ppm * 1e-6)).ToString("0.000###") + " MHz";
+    }
 
     private static string PriorityName(RadioPriority priority) => priority switch
     {
