@@ -99,7 +99,37 @@ public sealed class ListeningPostService : IDisposable
         /// <summary>Where the user moved it to, waiting for its thread to retune; and what ends the engine's run for that.</summary>
         public CoverageSegment? PendingMove;
         public CancellationTokenSource? MoveWake;
+
+        /// <summary>True when its radio takes the whole band (the band's own options): it is not moved along it.</summary>
+        public bool IsWhole { get; init; }
+
+        public string RadioId => Plan.RadioId;
+
+        /// <summary>Ends this segment alone (linked to the band's run).</summary>
+        public CancellationTokenSource Cts { get; set; } = new();
+
+        /// <summary>Its thread, and whether it has ended.</summary>
+        public Task? Runner { get; set; }
+        public volatile bool Done;
+
+        /// <summary>Taken off the band on purpose (its radio given back or moved), not ended by its stream.</summary>
+        public volatile bool Removed;
     }
+
+    /// <summary>The segment whose engine drives the page's frames, while the band runs on segments.</summary>
+    private Segment? _lead;
+
+    /// <summary>The run's end while the band runs on segments: when it is stopped, or its last segment's stream ends.</summary>
+    private TaskCompletionSource? _segmentsDone;
+
+    /// <summary>The band's run while it runs on segments, for segments added to it.</summary>
+    private CancellationToken _segmentToken;
+
+    /// <summary>One change to the band's segments at a time.</summary>
+    private readonly SemaphoreSlim _reconcile = new(1, 1);
+
+    /// <summary>Segments being opened: the run doesn't end while one is coming.</summary>
+    private int _segmentsComing;
 
     // The segments while a band is split over several radios; empty when one radio (or simulation, or a capture) has it
     private IReadOnlyList<Segment> _segments = Array.Empty<Segment>();
@@ -177,7 +207,11 @@ public sealed class ListeningPostService : IDisposable
     }
 
     /// <summary>A radio of the band, for the page's radio bar.</summary>
-    public sealed record BandRadio(string Id, string Name, RadioKind Kind, BandRadioRole Role, FrequencyRange? Covers, bool Paused);
+    public sealed record BandRadio(string Id, string Name, RadioKind Kind, BandRadioRole Role, FrequencyRange? Covers, bool Paused, double UsableMHz);
+
+    /// <summary>How much of a band a radio hears at once, in MHz: its clean span at the rate it is used at.</summary>
+    public static double UsableMHz(RadioHost? host) =>
+        host == null ? 0 : BandwidthTest.TestRateMHz(host) * host.Capabilities.UsableBandwidthFraction;
 
     /// <summary>The band's radios and what each is doing.</summary>
     public IReadOnlyList<BandRadio> Radios
@@ -193,11 +227,12 @@ public sealed class ListeningPostService : IDisposable
                 string name = host?.DisplayName ?? "Radio not connected";
                 var kind = host?.HardwareKind ?? RadioKind.Other;
                 if (running && segments.FirstOrDefault(s => s.Plan.RadioId == id) is { } segment)
-                    list.Add(new BandRadio(id, name, kind, BandRadioRole.Part, segment.Plan.Covers, segment.Lease == null));
+                    list.Add(new BandRadio(id, name, kind, segment.IsWhole ? BandRadioRole.Whole : BandRadioRole.Part, segment.Plan.Covers, segment.Lease == null,
+                        UsableMHz(host)));
                 else if (running && _wholeRadioId == id)
-                    list.Add(new BandRadio(id, name, kind, BandRadioRole.Whole, null, IsPaused));
+                    list.Add(new BandRadio(id, name, kind, BandRadioRole.Whole, ListeningPostHub.SpanOf(Band.Options), IsPaused, UsableMHz(host)));
                 else
-                    list.Add(new BandRadio(id, name, kind, IsStarting ? BandRadioRole.Waiting : running ? BandRadioRole.Spare : BandRadioRole.Idle, null, false));
+                    list.Add(new BandRadio(id, name, kind, IsStarting ? BandRadioRole.Waiting : running ? BandRadioRole.Spare : BandRadioRole.Idle, null, false, UsableMHz(host)));
             }
             return list;
         }
@@ -287,19 +322,35 @@ public sealed class ListeningPostService : IDisposable
     /// Gives the band these radios. While it listens, it starts again on them when that changes which radios listen
     /// (a spare added or taken away changes nothing); recordings carry on across it.
     /// </summary>
-    public async Task SetRadiosAsync(IReadOnlyList<string> radioIds)
+    public async Task SetRadiosAsync(IReadOnlyList<string> radioIds, (string RadioId, double LowMHz)? place = null)
     {
         ArgumentNullException.ThrowIfNull(radioIds);
         var ids = radioIds.Distinct().ToList();
         lock (RadioGate)
             _radioIds = ids;
-        bool live = (IsRunning || IsStarting) && !_simulated && Playback == null;
-        bool changes = _wholeRadioId is { } whole
-            ? !ids.Contains(whole)
-            : !_segments.Select(s => s.Plan.RadioId).ToHashSet().SetEquals(ids);
         Changed?.Invoke();
-        if (live && changes)
+        if (!(IsRunning || IsStarting) || _simulated || Playback != null)
+            return;
+        // Running on segments: radios join and leave live, the others carry on where they are
+        if (IsRunning && _packedLease == null && _segmentsDone is { Task.IsCompleted: false })
+        {
+            await ReconcileAsync(place);
+            return;
+        }
+        // A probe packing the band, or a start still waiting: started again on the radios as they now are
+        if (IsStarting || _wholeRadioId is { } whole && !ids.Contains(whole))
             await RestartAsync();
+    }
+
+    /// <summary>
+    /// Moves radio <paramref name="radioId"/>'s stretch of the band so its lower edge is near <paramref name="lowMHz"/>,
+    /// retuning it live (see <see cref="MoveSegment"/>). False when it isn't listening to a stretch here.
+    /// </summary>
+    public bool MoveRadio(string radioId, double lowMHz)
+    {
+        var segments = _segments.ToList();
+        int index = segments.FindIndex(s => s.RadioId == radioId);
+        return index >= 0 && MoveSegment(index, lowMHz);
     }
 
     /// <summary>
@@ -645,6 +696,8 @@ public sealed class ListeningPostService : IDisposable
         var gain = ListeningPostGain.Default;
         _listening = null;
         _wholeRadioId = null;
+        SetLead(null);
+        _segmentsDone = null;
         _segments = Array.Empty<Segment>();
         CoverageGaps = Array.Empty<FrequencyRange>();
         if (!simulate && playback == null)
@@ -663,9 +716,17 @@ public sealed class ListeningPostService : IDisposable
                 // One of the band's radios takes it whole (the one that had it before, if it still does); the others stand by
                 var whole = radios.FirstOrDefault(h => h.Id == _lastWholeRadioId && TakesWhole(h, options))
                     ?? radios.FirstOrDefault(h => TakesWhole(h, options));
+                // Every radio here runs as a segment of its own, the one that takes the band whole too, so radios can
+                // come and go while the others carry on (ReconcileAsync). Only a probe, which packs the band, runs alone.
+                if (whole is { IsRemote: false })
+                {
+                    _lastWholeRadioId = whole.Id;
+                    await StartSegmentsAsync(options, WholePlan(whole, options), token);
+                    return;
+                }
                 if (whole == null && radios.Count > 0)
                 {
-                    // None is wide enough: the band is split over them, each its own segment
+                    // None is wide enough: the band is split over them
                     var plan = CoveragePlanner.Plan(options, radios.Where(h => !h.IsRemote)
                         .Select(h => new CoverageRadio(h.Id, h.DisplayName, BandwidthTest.TestRateMHz(h), h.Capabilities.UsableBandwidthFraction))
                         .ToList());
@@ -932,31 +993,12 @@ public sealed class ListeningPostService : IDisposable
     private async Task StartSegmentsAsync(ListeningPostOptions options, CoveragePlan plan, CancellationToken token)
     {
         var started = new List<Segment>();
-        var gaps = plan.Gaps.ToList();
         try
         {
             foreach (var part in plan.Segments)
             {
-                var host = _pipelines.Registry.Find(part.RadioId);
-                var pipeline = host != null ? _pipelines.For(host) : null;
-                var gain = GainOf(part.RadioId);
-                var lease = pipeline == null ? null : await pipeline.OpenRawRxAsync(part.Options.CenterFrequencyMHz, part.Options.SampleRateMHz,
-                    part.Options.FilterBandwidthMHz, enableAmp: gain.Amp, cancellationToken: token, lnaGainDb: gain.LnaDb, vgaGainDb: gain.VgaDb);
-                if (pipeline == null || lease == null)
-                {
-                    gaps.Add(part.Covers);
-                    continue;
-                }
-                started.Add(new Segment
-                {
-                    Pipeline = pipeline,
-                    Engine = new ListeningPostEngine(part.Options),
-                    Plan = part,
-                    RadioName = host!.DisplayName,
-                    UsableFraction = host.Capabilities.UsableBandwidthFraction,
-                    Lease = lease,
-                    AppliedPpm = pipeline.CorrectionPpm,
-                });
+                if (await OpenSegmentAsync(part, ReferenceEquals(part.Options, options), token) is { } segment)
+                    started.Add(segment);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or RadioRequestRejectedException)
@@ -974,31 +1016,259 @@ public sealed class ListeningPostService : IDisposable
             return;
         }
 
-        var lead = started[0];
-        foreach (var s in started)
-            HookSegmentEngine(s, s.Engine, lead: s == lead);
-        Engine = lead.Engine;
-        AppliedTuningPpm = lead.AppliedPpm;
-        Console.WriteLine($"[ListeningPost] {Band.Name} split over {started.Count} radios: " +
-            string.Join(", ", started.Select(s => $"{s.RadioName} {s.Plan.Covers}")) + (gaps.Count > 0 ? $"; not covered: {string.Join(", ", gaps)}" : ""));
-
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_gate)
         {
-            _listening = lead.Pipeline;
+            _segmentsDone = done;
+            _segmentToken = token;
             _segments = started;
-            CoverageGaps = gaps.OrderBy(g => g.LowMHz).ToList();
             _lease = null;
             _packedLease = null;
             _simulated = false;
             _linkBytes = 0;
             _linkClock.Restart();
             LinkMbps = 0;
-            SourceLabel = string.Join(" + ", started.Select(s => s.RadioName));
             Status = "";
-            _worker = Task.WhenAll(started.Select(s => Task.Factory.StartNew(() => RunSegment(s, token),
-                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+            _worker = done.Task;
         }
+        foreach (var s in started)
+            HookSegmentEngine(s, s.Engine, lead: false);
+        SetLead(started[0]);
+        SegmentsChanged();
+        Console.WriteLine($"[ListeningPost] {Band.Name} on {started.Count} radio(s): " +
+            string.Join(", ", started.Select(s => $"{s.RadioName} {s.Plan.Covers}")) + (CoverageGaps.Count > 0 ? $"; not covered: {string.Join(", ", CoverageGaps)}" : ""));
+        foreach (var s in started)
+            Launch(s, token);
         Changed?.Invoke();
+    }
+
+    /// <summary>The plan for a radio that takes the whole band: one segment, on the band's own options.</summary>
+    private static CoveragePlan WholePlan(RadioHost host, ListeningPostOptions options) =>
+        new(new[] { new CoverageSegment(host.Id, host.DisplayName, ListeningPostHub.SpanOf(options), options) }, Array.Empty<FrequencyRange>());
+
+    /// <summary>Opens <paramref name="part"/>'s radio at its gains: the segment, not yet running, or null when the radio can't be had.</summary>
+    private async Task<Segment?> OpenSegmentAsync(CoverageSegment part, bool whole, CancellationToken token)
+    {
+        var host = _pipelines.Registry.Find(part.RadioId);
+        var pipeline = host != null ? _pipelines.For(host) : null;
+        if (pipeline == null)
+            return null;
+        if (whole)
+            SeedCorrectionFromOldFile(pipeline);
+        var gain = GainOf(part.RadioId);
+        var lease = await pipeline.OpenRawRxAsync(part.Options.CenterFrequencyMHz, part.Options.SampleRateMHz,
+            part.Options.FilterBandwidthMHz, enableAmp: gain.Amp, cancellationToken: token, lnaGainDb: gain.LnaDb, vgaGainDb: gain.VgaDb);
+        if (lease == null)
+            return null;
+        return new Segment
+        {
+            Pipeline = pipeline,
+            Engine = new ListeningPostEngine(part.Options),
+            Plan = part,
+            RadioName = host!.DisplayName,
+            UsableFraction = host.Capabilities.UsableBandwidthFraction,
+            Lease = lease,
+            AppliedPpm = pipeline.CorrectionPpm,
+            IsWhole = whole,
+        };
+    }
+
+    /// <summary>Starts a segment's thread, ended by the band's run or by the segment's own removal.</summary>
+    private void Launch(Segment segment, CancellationToken bandToken)
+    {
+        segment.Cts = CancellationTokenSource.CreateLinkedTokenSource(bandToken);
+        var token = segment.Cts.Token;
+        segment.Runner = Task.Factory.StartNew(() =>
+        {
+            try { RunSegment(segment, token); }
+            catch (Exception ex) { Console.WriteLine($"[ListeningPost] {segment.RadioName}: {ex.Message}"); }
+            finally { OnSegmentEnded(segment, bandToken); }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// A segment's thread ended. Stopping keeps the segments (their stations stay listed) and ends the run once all are
+    /// done. A stream that ended by itself takes its segment off the band; the run ends with the last one.
+    /// </summary>
+    private void OnSegmentEnded(Segment segment, CancellationToken bandToken)
+    {
+        segment.Done = true;
+        TaskCompletionSource? done;
+        lock (_gate)
+        {
+            done = _segmentsDone;
+            if (!bandToken.IsCancellationRequested && !segment.Removed)
+            {
+                segment.Removed = true;
+                _segments = _segments.Where(s => s != segment).ToList();
+            }
+        }
+        if (!bandToken.IsCancellationRequested && segment == _lead)
+            SetLead(_segments.FirstOrDefault());
+        if (!bandToken.IsCancellationRequested)
+            SegmentsChanged();
+        bool over = bandToken.IsCancellationRequested
+            ? _segments.All(s => s.Done)
+            : _segments.Count == 0 && Volatile.Read(ref _segmentsComing) == 0;
+        if (over)
+            done?.TrySetResult();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Makes <paramref name="segment"/>'s engine drive the page's frames (none when null).</summary>
+    private void SetLead(Segment? segment)
+    {
+        lock (_gate)
+        {
+            if (_lead is { } old)
+            {
+                old.Engine.SpectrumUpdated -= PackCompositeSpectrum;
+                old.Engine.BlockProcessed -= FinishFrame;
+            }
+            _lead = segment;
+            if (segment != null)
+            {
+                segment.Engine.SpectrumUpdated += PackCompositeSpectrum;
+                segment.Engine.BlockProcessed += FinishFrame;
+                Engine = segment.Engine;
+                _listening = segment.Pipeline;
+                AppliedTuningPpm = segment.AppliedPpm;
+            }
+        }
+    }
+
+    /// <summary>The gaps and the source label after the band's segments changed.</summary>
+    private void SegmentsChanged()
+    {
+        var segments = _segments;
+        CoverageGaps = segments.Count == 0 ? new[] { ListeningPostHub.SpanOf(Band.Options) }
+            : CoveragePlanner.Gaps(Band.Options, segments.Select(s => s.Plan.Options));
+        SourceLabel = segments.Count == 0 ? "no radio" : string.Join(" + ", segments.Select(s => s.RadioName));
+    }
+
+    /// <summary>
+    /// Brings the band's segments in line with its radios while it runs, without stopping it: a segment for each
+    /// radio added (its radio tuned where <paramref name="place"/> says, else to the first stretch no radio has),
+    /// the segments of radios given back closed, and every other radio left exactly where it is. A radio that takes
+    /// the whole band has it alone, the others standing by. A radio for which no channel is left stands by.
+    /// </summary>
+    private async Task ReconcileAsync((string RadioId, double LowMHz)? place)
+    {
+        await _reconcile.WaitAsync();
+        Interlocked.Increment(ref _segmentsComing);
+        try
+        {
+            var token = _segmentToken;
+            if (token.IsCancellationRequested || _segmentsDone is not { Task.IsCompleted: false })
+                return;
+            var band = Band;
+            var options = band.Options;
+            var hosts = RadioIds.Select(_pipelines.Registry.Find).OfType<RadioHost>()
+                .Where(h => !h.IsRemote && WhyNotFor(h, band) == null).ToList();
+            var current = _segments;
+            var currentWhole = current.FirstOrDefault(s => s.IsWhole);
+            var whole = hosts.FirstOrDefault(h => h.Id == currentWhole?.RadioId)
+                ?? hosts.FirstOrDefault(h => TakesWhole(h, options));
+
+            var remove = new List<Segment>();
+            var add = new List<(CoverageSegment Part, bool Whole)>();
+            if (whole != null)
+            {
+                // The wide radio has the band alone
+                remove.AddRange(current.Where(s => !(s.IsWhole && s.RadioId == whole.Id)));
+                if (currentWhole?.RadioId != whole.Id)
+                    add.Add((WholePlan(whole, options).Segments[0], true));
+                _lastWholeRadioId = whole.Id;
+            }
+            else
+            {
+                var keep = current.Where(s => !s.IsWhole && hosts.Any(h => h.Id == s.RadioId)).ToList();
+                remove.AddRange(current.Except(keep));
+                var taken = keep.SelectMany(s => ListeningPostEngine.ChannelList(s.Plan.Options)).ToList();
+                // The radio placed by the user first, then the others into what is left, the widest first
+                var adding = hosts.Where(h => keep.All(s => s.RadioId != h.Id))
+                    .OrderBy(h => h.Id == place?.RadioId ? 0 : 1)
+                    .ThenByDescending(h => BandwidthTest.TestRateMHz(h) * h.Capabilities.UsableBandwidthFraction);
+                foreach (var host in adding)
+                {
+                    double? low = host.Id == place?.RadioId ? place.Value.LowMHz
+                        : CoveragePlanner.Gaps(options, keep.Select(s => s.Plan.Options).Concat(add.Select(a => a.Part.Options)))
+                            .Select(g => (double?)g.LowMHz).FirstOrDefault();
+                    if (low == null)
+                        continue; // the band is covered: it stands by
+                    var part = CoveragePlanner.PlaceAt(options, host.Id, host.DisplayName, BandwidthTest.TestRateMHz(host),
+                        host.Capabilities.UsableBandwidthFraction, low.Value, taken);
+                    if (part == null)
+                        continue;
+                    add.Add((part, false));
+                    taken.AddRange(ListeningPostEngine.ChannelList(part.Options));
+                }
+            }
+
+            // Radios let go first, so another band waiting for one gets it at once
+            foreach (var segment in remove)
+                await RemoveSegmentAsync(segment);
+            foreach (var (part, isWhole) in add)
+            {
+                Segment? segment;
+                try { segment = await OpenSegmentAsync(part, isWhole, token); }
+                catch (Exception ex) when (ex is OperationCanceledException or RadioRequestRejectedException)
+                {
+                    if (ex is RadioRequestRejectedException)
+                        Status = ex.Message;
+                    continue;
+                }
+                if (segment == null)
+                    continue;
+                if (token.IsCancellationRequested)
+                {
+                    segment.Lease?.Dispose();
+                    break;
+                }
+                HookSegmentEngine(segment, segment.Engine, lead: false);
+                lock (_gate)
+                    _segments = _segments.Append(segment).ToList();
+                if (_lead == null || _lead.Removed)
+                    SetLead(segment);
+                Launch(segment, token);
+                Console.WriteLine($"[ListeningPost] {band.Name}: {segment.RadioName} joins on {part.Covers}");
+            }
+            SegmentsChanged();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _segmentsComing);
+            _reconcile.Release();
+            // Every radio was taken away and none came: the run is over
+            if (_segments.Count == 0 && !_segmentToken.IsCancellationRequested)
+                _segmentsDone?.TrySetResult();
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>Takes a segment off the running band: its thread stops, its radio is let go, its stations' recordings end.</summary>
+    private async Task RemoveSegmentAsync(Segment segment)
+    {
+        lock (_gate)
+        {
+            segment.Removed = true;
+            _segments = _segments.Where(s => s != segment).ToList();
+        }
+        if (segment == _lead)
+            SetLead(_segments.FirstOrDefault());
+        try { segment.Cts.Cancel(); } catch (ObjectDisposedException) { }
+        segment.Lease?.Dispose();
+        if (segment.Runner is { } runner)
+        {
+            try { await runner.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+        }
+        foreach (var station in segment.Engine.Stations)
+        {
+            int khz = KHz(station);
+            if (!_segments.Any(s => s.Engine.Stations.Any(o => KHz(o) == khz)))
+                StopRecording(khz);
+        }
+        Console.WriteLine($"[ListeningPost] {Band.Name}: {segment.RadioName} leaves");
     }
 
     /// <summary>One segment's radio, block by block, pausing and resuming on its own as <see cref="RunRadio"/> does.</summary>
@@ -1054,7 +1324,7 @@ public sealed class ListeningPostService : IDisposable
             return;
         }
         var old = segment.Engine;
-        bool lead = ReferenceEquals(Engine, old);
+        bool lead = segment == _lead;
         if (lead)
         {
             old.SpectrumUpdated -= PackCompositeSpectrum;
@@ -1116,7 +1386,7 @@ public sealed class ListeningPostService : IDisposable
             if ((uint)index >= (uint)segments.Count || !double.IsFinite(lowMHz))
                 return false;
             var segment = segments[index];
-            if (segment.Lease == null)
+            if (segment.Lease == null || segment.IsWhole)
                 return false;
             var o = segment.Plan.Options;
             var taken = segments.Where(s => s != segment).SelectMany(s => ListeningPostEngine.ChannelList(s.Plan.Options));
@@ -1662,6 +1932,11 @@ public sealed class ListeningPostService : IDisposable
         var band = Band.Options;
         if (segments.Count == 0)
             return;
+        if (segments is [{ IsWhole: true } only])
+        {
+            PackSpectrum(only.Engine);
+            return;
+        }
         if (_spectrumBytes.Length != SpectrumPoints)
             _spectrumBytes = new byte[SpectrumPoints];
         double low = band.CenterFrequencyMHz - band.SampleRateMHz / 2;

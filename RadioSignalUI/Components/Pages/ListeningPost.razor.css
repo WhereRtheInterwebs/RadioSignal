@@ -1748,7 +1748,7 @@ button.lp-stereo.mono:hover {
 }
 
 /* A radio's stretch can be dragged along the band to retune that radio */
-.lp-coverage-part[data-segment] {
+.lp-coverage-part[data-radio] {
     cursor: grab;
     touch-action: none;
     user-select: none;
@@ -1790,72 +1790,118 @@ button.lp-stereo.mono:hover {
     color: #64748b;
 }
 
-/* Each band's radios: a chip per radio with its gains, dragged onto another band's bar to move it there */
-.lp-radios {
-    flex: 0 0 auto;
+/* Each band's radios: their stretches on the coverage row, and those hearing none of it now (standing by, waiting,
+   the band stopped) as pills in the band's label row, with + Radio. A cog opens a radio's gains. */
+.lp-coverage-part[data-radio] {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 0.3rem;
+    gap: 0.2rem;
+    padding-right: 0;
+}
+
+.lp-coverage-name {
+    flex: 1 1 auto;
     min-width: 0;
-    min-height: 26px;
-    padding: 0.15rem 0.2rem 0.25rem;
-    border: 1px dashed transparent;
-    border-radius: 5px;
-    font-size: 0.7rem;
-    color: #94a3b8;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.lp-radios-drop {
-    border-color: #38bdf8;
-    background: rgba(56, 189, 248, 0.07);
+/* A radio that has the whole band: retuned nowhere along it, only moved to another band */
+.lp-coverage-whole {
+    background: rgba(56, 189, 248, 0.1);
 }
 
-.lp-radios-none {
+.lp-cov-cog {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    font-size: 0.68rem;
+    opacity: 0.7;
+    cursor: pointer;
+}
+
+.lp-cov-cog:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.lp-coverage-empty {
+    position: absolute;
+    inset: 0;
+    line-height: 18px;
+    padding: 0 0.3rem;
+    border: 1px dashed #334155;
+    border-radius: 3px;
     color: #64748b;
     font-style: italic;
 }
 
-.lp-radio-chip {
+.lp-radio-pill {
+    flex: 0 1 auto;
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    min-width: 0;
-    height: 24px;
-    padding: 0 0.2rem 0 0.1rem;
-    border: 1px solid #334155;
-    border-radius: 4px;
-    background: #0f172a;
-    white-space: nowrap;
+    gap: 0.3rem;
+    height: 20px;
+    padding: 0 0.1rem 0 0.35rem;
+    border: 1px dashed #475569;
+    border-radius: 3px;
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
 }
 
-.lp-radio-whole,
-.lp-radio-part {
-    border-color: #0369a1;
-}
-
-.lp-radio-spare,
-.lp-radio-idle {
-    opacity: 0.75;
-}
-
-.lp-radio-waiting,
-.lp-radio-paused {
-    border-style: dashed;
+.lp-radio-pill.lp-radio-waiting {
     border-color: #a16207;
 }
 
-.lp-radio-grip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    min-width: 0;
-    cursor: grab;
-    user-select: none;
+.lp-band-label > .lp-radio-add {
+    position: relative;
+    flex-shrink: 0;
+    overflow: visible;
 }
 
-.lp-radio-grip > .bi {
-    color: #475569;
+.lp-band-label > .lp-radios-error {
+    color: #fbbf24;
+}
+
+/* A radio's gains, opened by its cog: under its stretch, over the band's spectrum */
+.lp-gains {
+    position: absolute;
+    top: 100%;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-top: 2px;
+    padding: 0.3rem 0.4rem;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0f172a;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    font-size: 0.7rem;
+    white-space: nowrap;
+}
+
+.lp-radio-giveback {
+    height: 18px;
+    padding: 0 0.4rem;
+    border: 1px solid #7f1d1d;
+    border-radius: 3px;
+    background: transparent;
+    color: #fca5a5;
+    font-size: 0.68rem;
+}
+
+.lp-radio-giveback:disabled {
+    opacity: 0.35;
 }
 
 .lp-radio-name {
@@ -1866,16 +1912,6 @@ button.lp-stereo.mono:hover {
 }
 
 .lp-radio-role {
-    color: #7dd3fc;
-}
-
-.lp-radio-waiting .lp-radio-role,
-.lp-radio-paused .lp-radio-role {
-    color: #fbbf24;
-}
-
-.lp-radio-spare .lp-radio-role,
-.lp-radio-idle .lp-radio-role {
     color: #64748b;
 }
 

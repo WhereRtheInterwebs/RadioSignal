@@ -257,19 +257,72 @@
     {
         bool own = session == Post;
         <div class="lp-band-col" style="order: @OrderOf(session); --lp-band-span: @session.Band.Options.SampleRateMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)" @key="session">
-        @if (Multi)
-        {
-            <div class="lp-band-label">
+        @{
+            var radios = session.Radios;
+            var placed = radios.Where(r => r.Covers != null && r.Role is ListeningPostService.BandRadioRole.Whole or ListeningPostService.BandRadioRole.Part).ToList();
+            var standing = radios.Except(placed).ToList();
+        }
+        <div class="lp-band-label">
+            @if (Multi)
+            {
                 <span class="lp-band-label-name">@session.Band.Name</span>
                 <span class="lp-band-label-dim">@session.Band.Range · @session.Band.Mode</span>
                 @if (!own)
                 {
-                    <span class="lp-band-label-source" title="Where it comes from">@(session.IsRunning ? session.SourceLabel : "stopped")</span>
                     @if (!string.IsNullOrEmpty(session.Status))
                     {
                         <span class="lp-band-label-status @(session.IsPaused ? "paused" : null)" title="@session.Status">@session.Status</span>
                     }
                 }
+            }
+            @if (session.Playback == null)
+            {
+                <!-- Radios of the band that hear none of it now (standing by, waiting, or the band stopped): drag one onto a band to use it there -->
+                @foreach (var r in standing)
+                {
+                    var radio = r;
+                    <span class="lp-radio-pill lp-radio-@radio.Role.ToString().ToLowerInvariant()" data-radio="@radio.Id"
+                          data-usable-mhz="@radio.UsableMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)"
+                          title="@RadioTitle(session, radio)">
+                        <span class="lp-radio-name">@radio.Name</span>
+                        <span class="lp-radio-role">@RoleLabel(radio)</span>
+                        <button type="button" class="lp-cov-cog" title="@($"{radio.Name}: gains, or give it back")" @onclick="() => ToggleGains(session, radio.Id)"><i class="bi bi-gear"></i></button>
+                    </span>
+                }
+                <span class="lp-radio-add">
+                    <button type="button" class="lp-radio-add-btn" aria-haspopup="menu" aria-expanded="@(_radioMenuFor == session ? "true" : "false")"
+                            title="Give this band another radio: a free one, or one taken from another band. Or drag a radio's stretch here from another band."
+                            @onclick="() => _radioMenuFor = _radioMenuFor == session ? null : session">
+                        <i class="bi bi-plus-lg"></i> Radio
+                    </button>
+                    @if (_radioMenuFor == session)
+                    {
+                        var options = Hub.RadioOptions(session);
+                        <div class="lp-radio-menu" role="menu">
+                            @if (options.Count == 0)
+                            {
+                                <div class="lp-radio-menu-note">No other radio is connected.</div>
+                            }
+                            @foreach (var option in options)
+                            {
+                                var opt = option;
+                                <button type="button" role="menuitem" disabled="@(opt.WhyNot != null)"
+                                        title="@(opt.WhyNot is { } why ? $"{opt.Host.DisplayName} can't be added: {why}" : opt.From != null ? $"Move {opt.Host.DisplayName} from {opt.From.Band.Name} to {session.Band.Name}" : $"Add {opt.Host.DisplayName} to {session.Band.Name}")"
+                                        @onclick="() => AddRadioAsync(session, opt.Host.Id)">
+                                    <span class="lp-radio-name">@opt.Host.DisplayName</span>
+                                    <span class="lp-radio-menu-from">@(opt.WhyNot != null ? "can't" : opt.From != null ? $"from {opt.From.Band.Name}" : "free")</span>
+                                </button>
+                            }
+                        </div>
+                    }
+                </span>
+                @if (_radioErrors.TryGetValue(session, out string? radioError))
+                {
+                    <span class="lp-radios-error" title="@radioError">@radioError</span>
+                }
+            }
+            @if (Multi)
+            {
                 <span class="lp-band-label-actions">
                     @if (!own)
                     {
@@ -291,35 +344,86 @@
                         <i class="bi bi-x-lg"></i>
                     </button>
                 </span>
-            </div>
-        }
+            }
+        </div>
         @if (session.Playback == null)
         {
-            @RadioBar(session)
-        }
-        @if (session.Coverage is { Count: > 0 } coverage)
-        {
-            <!-- The band split over radios: which radio has which stretch, and what no radio covers -->
+            <!-- Which radio hears which stretch of the band, and what no radio hears. Drag a stretch along the band to
+                 retune its radio, or onto another band to move the radio there, tuned where it lands. -->
             var o = session.Band.Options;
             double low = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
             string Pct(double mhz) => (Math.Clamp((mhz - low) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             string Width(double from, double to) => (Math.Clamp((to - from) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            bool onRadios = session.IsRunning && !session.IsSimulated;
             <div class="lp-coverage" data-band="@BandId(session)"
                  data-low-mhz="@low.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)"
-                 data-span-mhz="@o.SampleRateMHz.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)"
-                 title="Too wide for any single radio here: each radio listens to its own stretch, with a spectrum and stations of its own. Drag a radio's stretch to move it.">
-                @for (int i = 0; i < coverage.Count; i++)
+                 data-span-mhz="@o.SampleRateMHz.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)">
+                @foreach (var r in placed)
                 {
-                    var part = coverage[i];
-                    <div class="lp-coverage-part @(part.Paused ? "lp-coverage-paused" : null)" data-segment="@i"
-                         style="left: @Pct(part.Covers.LowMHz)%; width: @Width(part.Covers.LowMHz, part.Covers.HighMHz)%;"
-                         title="@($"{part.RadioName}: {part.Covers}{(part.Paused ? ", paused" : ". Drag to retune it")}")">@part.RadioName</div>
+                    var radio = r;
+                    var covers = radio.Covers!.Value;
+                    bool whole = radio.Role == ListeningPostService.BandRadioRole.Whole;
+                    <div class="lp-coverage-part @(radio.Paused ? "lp-coverage-paused" : null) @(whole ? "lp-coverage-whole" : null)" data-radio="@radio.Id"
+                         data-whole="@(whole ? "1" : null)"
+                         data-usable-mhz="@radio.UsableMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)"
+                         style="left: @Pct(covers.LowMHz)%; width: @Width(covers.LowMHz, covers.HighMHz)%;"
+                         title="@($"{radio.Name}: {(whole ? "all of the band" : covers.ToString())}{(radio.Paused ? ", paused: something more urgent has it" : whole ? ". Drag it onto another band to move it there" : ". Drag to retune it, or onto another band to move it there")}")">
+                        <span class="lp-coverage-name">@radio.Name</span>
+                        <button type="button" class="lp-cov-cog" title="@($"{radio.Name}: gains, or give it back")" @onclick="() => ToggleGains(session, radio.Id)"><i class="bi bi-gear"></i></button>
+                    </div>
                 }
-                @foreach (var gap in session.CoverageGaps)
+                @if (onRadios)
                 {
-                    <div class="lp-coverage-gap" style="left: @Pct(gap.LowMHz)%; width: @Width(gap.LowMHz, gap.HighMHz)%;"
-                         title="@($"No radio for {gap}: add a radio, or a wider one, in the Radio Manager")">not covered</div>
+                    @foreach (var gap in session.CoverageGaps)
+                    {
+                        <div class="lp-coverage-gap" style="left: @Pct(gap.LowMHz)%; width: @Width(gap.LowMHz, gap.HighMHz)%;"
+                             title="@($"No radio for {gap}: drag a radio here from another band, or add one with + Radio")">not covered</div>
+                    }
                 }
+                else if (placed.Count == 0)
+                {
+                    <span class="lp-coverage-empty">@(session.IsRunning && session.IsSimulated ? "Simulated air: no radio" : session.IsStarting ? "Waiting for a radio…" : "Not listening: a radio is taken when it starts")</span>
+                }
+            @if (_gainsFor is { } gf && gf.Session == session && radios.FirstOrDefault(r => r.Id == gf.RadioId) is { } gainRadio)
+            {
+                var gain = session.GainOf(gainRadio.Id);
+                string left = gainRadio.Covers is { } gc ? Pct(gc.LowMHz) : "0";
+                <div class="lp-gains" style="left: min(@(left)%, calc(100% - 300px));">
+                    <span class="lp-radio-name">@gainRadio.Name</span>
+                    @if (gainRadio.Kind == RadioSignal.Radios.RadioKind.RtlSdr)
+                    {
+                        <label class="lp-radio-gain" title="Tuner gain: the RTL-SDR's one gain, 0 to 49.6 dB, snapped to the nearest step of its table. Raise it for weak stations; too high overloads on strong ones.">
+                            <span>Gain</span>
+                            <input type="number" min="0" max="49.6" step="1" class="font-monospace" value="@gain.LnaDb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)"
+                                   aria-label="@($"{gainRadio.Name} gain in dB")" @onchange="e => SetRadioGain(session, gainRadio.Id, e, (g, v) => g with { LnaDb = v })" />
+                            <span>dB</span>
+                        </label>
+                    }
+                    else
+                    {
+                        <label class="lp-radio-gain" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones. Steps of 8 dB, 0 to 40.">
+                            <span>LNA</span>
+                            <input type="number" min="0" max="40" step="8" class="font-monospace" value="@gain.LnaDb.ToString("0", System.Globalization.CultureInfo.InvariantCulture)"
+                                   aria-label="@($"{gainRadio.Name} LNA gain in dB")" @onchange="e => SetRadioGain(session, gainRadio.Id, e, (g, v) => g with { LnaDb = v })" />
+                        </label>
+                        <label class="lp-radio-gain" title="VGA gain: the baseband amplifier before the converter. Steps of 2 dB, 0 to 62.">
+                            <span>VGA</span>
+                            <input type="number" min="0" max="62" step="2" class="font-monospace" value="@gain.VgaDb.ToString("0", System.Globalization.CultureInfo.InvariantCulture)"
+                                   aria-label="@($"{gainRadio.Name} VGA gain in dB")" @onchange="e => SetRadioGain(session, gainRadio.Id, e, (g, v) => g with { VgaDb = v })" />
+                        </label>
+                        <button type="button" class="lp-radio-amp @(gain.Amp ? "on" : null)" aria-pressed="@(gain.Amp ? "true" : "false")"
+                                title="RF amplifier (+14 dB). Applies at once while listening." @onclick="() => session.SetGain(gainRadio.Id, gain with { Amp = !gain.Amp })">
+                            <i class="bi @(gain.Amp ? "bi-lightning-charge-fill" : "bi-lightning")"></i>AMP
+                        </button>
+                    }
+                    <button type="button" class="lp-radio-giveback" disabled="@(radios.Count <= 1)"
+                            title="@(radios.Count <= 1 ? "A band keeps at least one radio: drag it to another band once this one has another, or close the band" : $"Give {gainRadio.Name} back: the band's other radios carry on where they are")"
+                            @onclick="() => RemoveRadioAsync(session, gainRadio.Id)">
+                        Give back
+                    </button>
+                    <button type="button" class="lp-radio-remove" title="Close" @onclick="() => _gainsFor = null"><i class="bi bi-x"></i></button>
+                </div>
+            }
             </div>
         }
 
@@ -869,105 +973,45 @@
 
     /// <summary>The noise remover's settings: on or off, the engine, and the strength.</summary>
     // ---- Each band's radios ----
-    // A bar over each band: a chip per radio (its name, what it covers, its gains), dragged onto another band's bar to
-    // move it there, + Radio to add one (free, or taken from another band), × to give one back. A band keeps one.
+    // The coverage row over each band shows which radio hears which stretch; a radio's cog opens its gains. A stretch
+    // dragged along its band retunes its radio; dragged onto another band, the radio moves there, tuned where it lands
+    // (listeningPost.js calls DropRadio). + Radio adds one (free, or taken from another band). A band keeps one.
 
-    /// <summary>The radio being dragged, and the band it is dragged from.</summary>
-    private (ListeningPostService From, string RadioId)? _dragRadio;
+    /// <summary>The radio whose gains are open, and its band.</summary>
+    private (ListeningPostService Session, string RadioId)? _gainsFor;
 
     /// <summary>The band whose + Radio menu is open.</summary>
     private ListeningPostService? _radioMenuFor;
 
-    /// <summary>Why the last change to a band's radios was refused, shown on its bar until the next.</summary>
+    /// <summary>Why the last change to a band's radios was refused, shown on its row until the next.</summary>
     private readonly Dictionary<ListeningPostService, string> _radioErrors = new();
 
-    private RenderFragment RadioBar(ListeningPostService session) => __builder =>
+    private void ToggleGains(ListeningPostService session, string radioId) =>
+        _gainsFor = _gainsFor is { } open && open.Session == session && open.RadioId == radioId ? null : (session, radioId);
+
+    /// <summary>
+    /// listeningPost.js: a radio was dropped on band <paramref name="bandId"/>'s coverage row, its stretch starting
+    /// at <paramref name="lowMHz"/>. On its own band it is retuned there; on another it moves there, tuned there, and
+    /// both bands' other radios carry on. False when it can't (the page puts it back).
+    /// </summary>
+    [JSInvokable]
+    public async Task<bool> DropRadio(string radioId, string bandId, double lowMHz)
     {
-        var radios = session.Radios;
-        bool dropTarget = _dragRadio is { } drag && drag.From != session;
-        <div class="lp-radios @(dropTarget ? "lp-radios-drop" : null)"
-             @ondragover="() => { }" @ondragover:preventDefault="@dropTarget"
-             @ondrop="() => DropRadioAsync(session)">
-            @if (radios.Count == 0)
-            {
-                <span class="lp-radios-none" title="The band takes a free radio when it starts listening">@(session.IsRunning && session.IsSimulated ? "Simulated air, no radio" : "No radio yet")</span>
-            }
-            @foreach (var r in radios)
-            {
-                var radio = r;
-                var gain = session.GainOf(radio.Id);
-                <div class="lp-radio-chip lp-radio-@radio.Role.ToString().ToLowerInvariant() @(radio.Paused ? "lp-radio-paused" : null)">
-                    <span class="lp-radio-grip" draggable="true" title="@RadioTitle(session, radio)"
-                          @ondragstart="() => _dragRadio = (session, radio.Id)" @ondragend="() => _dragRadio = null">
-                        <i class="bi bi-grip-vertical"></i>
-                        <span class="lp-radio-name">@radio.Name</span>
-                        <span class="lp-radio-role">@RoleLabel(radio)</span>
-                    </span>
-                    @if (radio.Kind == RadioSignal.Radios.RadioKind.RtlSdr)
-                    {
-                        <label class="lp-radio-gain" title="Tuner gain: the RTL-SDR's one gain, 0 to 49.6 dB, snapped to the nearest step of its table. Raise it for weak stations; too high overloads on strong ones.">
-                            <span>Gain</span>
-                            <input type="number" min="0" max="49.6" step="1" class="font-monospace" value="@gain.LnaDb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)"
-                                   aria-label="@($"{radio.Name} gain in dB")" @onchange="e => SetRadioGain(session, radio.Id, e, (g, v) => g with { LnaDb = v })" />
-                        </label>
-                    }
-                    else
-                    {
-                        <label class="lp-radio-gain" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones. Steps of 8 dB, 0 to 40.">
-                            <span>LNA</span>
-                            <input type="number" min="0" max="40" step="8" class="font-monospace" value="@gain.LnaDb.ToString("0", System.Globalization.CultureInfo.InvariantCulture)"
-                                   aria-label="@($"{radio.Name} LNA gain in dB")" @onchange="e => SetRadioGain(session, radio.Id, e, (g, v) => g with { LnaDb = v })" />
-                        </label>
-                        <label class="lp-radio-gain" title="VGA gain: the baseband amplifier before the converter. Steps of 2 dB, 0 to 62.">
-                            <span>VGA</span>
-                            <input type="number" min="0" max="62" step="2" class="font-monospace" value="@gain.VgaDb.ToString("0", System.Globalization.CultureInfo.InvariantCulture)"
-                                   aria-label="@($"{radio.Name} VGA gain in dB")" @onchange="e => SetRadioGain(session, radio.Id, e, (g, v) => g with { VgaDb = v })" />
-                        </label>
-                        <button type="button" class="lp-radio-amp @(gain.Amp ? "on" : null)" aria-pressed="@(gain.Amp ? "true" : "false")"
-                                title="RF amplifier (+14 dB). Applies at once while listening." @onclick="() => session.SetGain(radio.Id, gain with { Amp = !gain.Amp })">
-                            <i class="bi @(gain.Amp ? "bi-lightning-charge-fill" : "bi-lightning")"></i>AMP
-                        </button>
-                    }
-                    <button type="button" class="lp-radio-remove" disabled="@(radios.Count <= 1)"
-                            title="@(radios.Count <= 1 ? "A band keeps at least one radio: drag it to another band once this one has another, or close the band" : $"Give {radio.Name} back: the band carries on with its other radios")"
-                            @onclick="() => RemoveRadioAsync(session, radio.Id)">
-                        <i class="bi bi-x"></i>
-                    </button>
-                </div>
-            }
-            <div class="lp-radio-add">
-                <button type="button" class="lp-radio-add-btn" aria-haspopup="menu" aria-expanded="@(_radioMenuFor == session ? "true" : "false")"
-                        title="Give this band another radio: a free one, or one taken from another band"
-                        @onclick="() => _radioMenuFor = _radioMenuFor == session ? null : session">
-                    <i class="bi bi-plus-lg"></i> Radio
-                </button>
-                @if (_radioMenuFor == session)
-                {
-                    var options = Hub.RadioOptions(session);
-                    <div class="lp-radio-menu" role="menu">
-                        @if (options.Count == 0)
-                        {
-                            <div class="lp-radio-menu-note">No other radio is connected.</div>
-                        }
-                        @foreach (var option in options)
-                        {
-                            var o = option;
-                            <button type="button" role="menuitem" disabled="@(o.WhyNot != null)"
-                                    title="@(o.WhyNot is { } why ? $"{o.Host.DisplayName} can't be added: {why}" : o.From != null ? $"Move {o.Host.DisplayName} from {o.From.Band.Name} to {session.Band.Name}" : $"Add {o.Host.DisplayName} to {session.Band.Name}")"
-                                    @onclick="() => AddRadioAsync(session, o.Host.Id)">
-                                <span class="lp-radio-name">@o.Host.DisplayName</span>
-                                <span class="lp-radio-menu-from">@(o.WhyNot != null ? "can't" : o.From != null ? $"from {o.From.Band.Name}" : "free")</span>
-                            </button>
-                        }
-                    </div>
-                }
-            </div>
-            @if (_radioErrors.TryGetValue(session, out string? error))
-            {
-                <span class="lp-radios-error" title="@error">@error</span>
-            }
-        </div>
-    };
+        var to = SessionFor(bandId);
+        if (to == null || !double.IsFinite(lowMHz))
+            return false;
+        if (to.HasRadio(radioId))
+            return to.MoveRadio(radioId, lowMHz);
+        string? error = await Hub.AddRadioAsync(to, radioId, lowMHz);
+        ShowRadioError(to, error);
+        _gainsFor = null;
+        await InvokeAsync(StateHasChanged);
+        return error == null;
+    }
+
+    /// <summary>The band listeningPost.js calls <paramref name="bandId"/>.</summary>
+    private ListeningPostService? SessionFor(string bandId) =>
+        bandId == "main" ? Post : Hub.All.FirstOrDefault(s => _bandIds.TryGetValue(s, out var id) && id == bandId);
 
     private static string RoleLabel(ListeningPostService.BandRadio radio) => radio.Role switch
     {
@@ -1007,17 +1051,6 @@
 
     private async Task RemoveRadioAsync(ListeningPostService session, string radioId) =>
         ShowRadioError(session, await Hub.RemoveRadioAsync(session, radioId));
-
-    /// <summary>A radio dragged from another band was dropped on <paramref name="session"/>'s bar: it moves there.</summary>
-    private async Task DropRadioAsync(ListeningPostService session)
-    {
-        if (_dragRadio is not { } drag)
-            return;
-        _dragRadio = null;
-        if (drag.From == session)
-            return;
-        ShowRadioError(session, await Hub.AddRadioAsync(session, drag.RadioId));
-    }
 
     private void ShowRadioError(ListeningPostService session, string? error)
     {
@@ -1373,17 +1406,6 @@
         if (!_bandIds.TryGetValue(session, out string? id))
             _bandIds[session] = id = "b" + (++_lastBandId).ToString(System.Globalization.CultureInfo.InvariantCulture);
         return id;
-    }
-
-    /// <summary>
-    /// listeningPost.js: one radio's stretch of a split band was dragged so its lower edge is at
-    /// <paramref name="lowMHz"/>. Its radio is retuned live; false when it can't go there (the page puts it back).
-    /// </summary>
-    [JSInvokable]
-    public bool MoveSegment(string bandId, int index, double lowMHz)
-    {
-        var session = bandId == "main" ? Post : Hub.All.FirstOrDefault(s => _bandIds.TryGetValue(s, out var id) && id == bandId);
-        return session != null && session.MoveSegment(index, lowMHz);
     }
 
     private readonly Dictionary<ListeningPostService, string> _bandIds = new();

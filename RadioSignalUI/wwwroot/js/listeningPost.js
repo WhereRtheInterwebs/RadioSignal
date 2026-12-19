@@ -306,52 +306,79 @@ window.listeningPost = (function () {
     }
 
     /**
-     * Drags one radio's stretch (.lp-coverage-part) along its band's ruler (.lp-coverage). It slides under the pointer
-     * with the frequencies it would cover; on release the page retunes that radio (MoveSegment), snapped to channels.
-     * The stretch stays where it was dropped until the page draws it at its new place (which replaces its style),
-     * or slides back when the radio can't go there.
+     * Drags a radio: its stretch on a band's coverage row (.lp-coverage-part), or a radio standing by (.lp-radio-pill).
+     * A ghost follows the pointer; over a band (anywhere on its column) it sits on that band's row, as wide as the
+     * radio hears, reading the frequencies it would cover. On release the page is told where (DropRadio): along its
+     * own band the radio is retuned there; on another band it moves there, tuned there. The cog and other buttons
+     * inside are left to click.
      */
     function onCoverageDown(e) {
-        const part = e.target.closest && e.target.closest('.lp-coverage-part[data-segment]');
-        if (!part || e.button !== 0 || part.classList.contains('lp-coverage-paused')) return;
-        const ruler = part.parentElement;
-        const bandId = ruler.dataset.band;
-        const lowMHz = parseFloat(ruler.dataset.lowMhz), spanMHz = parseFloat(ruler.dataset.spanMhz);
-        if (!bandId || !(spanMHz > 0)) return;
+        if (e.button !== 0 || !e.target.closest || e.target.closest('button, input, select')) return;
+        const part = e.target.closest('.lp-coverage-part[data-radio], .lp-radio-pill[data-radio]');
+        if (!part || part.classList.contains('lp-coverage-paused')) return;
+        const radioId = part.dataset.radio;
+        const usableMHz = parseFloat(part.dataset.usableMhz) || 0;
+        const homeRuler = part.classList.contains('lp-coverage-part') ? part.parentElement : null;
+        const nameEl = part.querySelector('.lp-coverage-name, .lp-radio-name');
+        const name = nameEl ? nameEl.textContent : '';
         e.preventDefault();
-        const rulerRect = ruler.getBoundingClientRect(), partRect = part.getBoundingClientRect();
-        const startX = e.clientX, startLeft = partRect.left - rulerRect.left;
-        const maxLeft = Math.max(0, rulerRect.width - partRect.width);
-        const widthMHz = partRect.width / rulerRect.width * spanMHz;
-        let left = startLeft, moved = false;
-        const fromMHz = () => lowMHz + left / rulerRect.width * spanMHz;
-        const putBack = () => { part.style.transform = ''; };
+        const startX = e.clientX, startY = e.clientY;
+        const partRect = part.getBoundingClientRect();
+        const grabFraction = partRect.width > 0 ? (e.clientX - partRect.left) / partRect.width : 0;
+        let ghost = null, target = null, lowMHz = NaN, moved = false;
         try { part.setPointerCapture(e.pointerId); } catch (err) { }
 
+        // The band under the pointer: its whole column counts, not just the thin row
+        const rulerAt = (x, y) => {
+            for (const col of root.querySelectorAll('.lp-band-col')) {
+                const r = col.getBoundingClientRect();
+                if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return col.querySelector('.lp-coverage[data-band]');
+            }
+            return null;
+        };
+        const widthOn = (ruler, span, rr) => {
+            if (ruler === homeRuler) return partRect.width / rr.width * span; // along its own band: as wide as it is
+            return Math.min(usableMHz > 0 ? usableMHz : span, span);
+        };
         const onMove = (m) => {
-            const dx = m.clientX - startX;
-            if (!moved && Math.abs(dx) < 3) return;
+            if (!moved && Math.hypot(m.clientX - startX, m.clientY - startY) < 4) return;
             moved = true;
-            left = Math.max(0, Math.min(maxLeft, startLeft + dx));
-            part.style.transform = 'translateX(' + (left - startLeft) + 'px)';
-            part.classList.add('lp-coverage-dragging');
-            const from = fromMHz();
-            part.dataset.dragLabel = from.toFixed(3) + '–' + (from + widthMHz).toFixed(3) + ' MHz';
+            if (!ghost) {
+                ghost = document.createElement('div');
+                Object.assign(ghost.style, {
+                    position: 'fixed', zIndex: 1000, pointerEvents: 'none', boxSizing: 'border-box', overflow: 'visible',
+                    whiteSpace: 'nowrap', font: '600 0.68rem system-ui, sans-serif', lineHeight: '18px', padding: '0 0.3rem',
+                    color: '#e0f2fe', background: 'rgba(56, 189, 248, 0.35)', border: '1px solid #38bdf8', borderRadius: '3px',
+                });
+                document.body.appendChild(ghost);
+                part.style.opacity = '0.35';
+            }
+            target = rulerAt(m.clientX, m.clientY);
+            if (target) {
+                const rr = target.getBoundingClientRect();
+                const low0 = parseFloat(target.dataset.lowMhz), span = parseFloat(target.dataset.spanMhz);
+                const widthMHz = widthOn(target, span, rr);
+                const w = Math.max(20, widthMHz / span * rr.width);
+                const left = Math.max(0, Math.min(rr.width - w, m.clientX - rr.left - grabFraction * w));
+                lowMHz = low0 + left / rr.width * span;
+                Object.assign(ghost.style, { left: (rr.left + left) + 'px', top: rr.top + 'px', width: w + 'px', height: rr.height + 'px' });
+                ghost.textContent = name + '  ' + lowMHz.toFixed(3) + '–' + (lowMHz + widthMHz).toFixed(3) + ' MHz';
+            } else {
+                lowMHz = NaN;
+                Object.assign(ghost.style, { left: (m.clientX - grabFraction * partRect.width) + 'px', top: (m.clientY - 9) + 'px', width: partRect.width + 'px', height: '18px' });
+                ghost.textContent = name;
+            }
         };
         const onUp = () => {
             part.removeEventListener('pointermove', onMove);
             part.removeEventListener('pointerup', onUp);
             part.removeEventListener('pointercancel', onUp);
-            part.classList.remove('lp-coverage-dragging');
-            delete part.dataset.dragLabel;
-            if (!moved || !dotnet) { putBack(); return; }
-            Promise.resolve(dotnet.invokeMethodAsync('MoveSegment', bandId, parseInt(part.dataset.segment, 10), fromMHz()))
-                .then(ok => {
-                    if (!ok) putBack();
-                    // The page redraws it at its new place well before this; if it never does, it goes back
-                    else setTimeout(putBack, 3000);
-                })
-                .catch(putBack);
+            const done = () => { if (ghost) ghost.remove(); part.style.opacity = ''; };
+            if (!moved || !target || !(lowMHz > 0) || !dotnet) { done(); return; }
+            // The ghost stays where it was dropped until the page has the radio there (or says it can't)
+            Promise.resolve(dotnet.invokeMethodAsync('DropRadio', radioId, target.dataset.band, lowMHz))
+                .then(() => setTimeout(done, 400))
+                .catch(done);
         };
         part.addEventListener('pointermove', onMove);
         part.addEventListener('pointerup', onUp);

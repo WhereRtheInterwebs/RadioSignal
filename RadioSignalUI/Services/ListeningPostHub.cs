@@ -101,12 +101,15 @@ public sealed class ListeningPostHub : IDisposable
     public event Action? Changed;
 
     /// <summary>The frequencies a band's channels take up.</summary>
-    public static FrequencyRange SpanOf(ListeningPostBand band)
+    public static FrequencyRange SpanOf(ListeningPostBand band) => SpanOf(band.Options);
+
+    /// <summary>The frequencies the channels of a band (or a band's segment) take up.</summary>
+    public static FrequencyRange SpanOf(ListeningPostOptions options)
     {
-        var channels = ListeningPostEngine.ChannelList(band.Options);
-        double half = band.Options.ChannelBandwidthKHz / 2000.0;
+        var channels = ListeningPostEngine.ChannelList(options);
+        double half = options.ChannelBandwidthKHz / 2000.0;
         return channels.Count == 0
-            ? FrequencyRange.Around(band.Options.CenterFrequencyMHz, band.Options.SampleRateMHz)
+            ? FrequencyRange.Around(options.CenterFrequencyMHz, options.SampleRateMHz)
             : new FrequencyRange(channels[0] - half, channels[^1] + half);
     }
 
@@ -239,8 +242,9 @@ public sealed class ListeningPostHub : IDisposable
     /// band. A band never loses its only radio: one moved from a band that has no other is replaced there by a free
     /// one, and refused when there is none. Both bands start again on their radios as they now are, recordings
     /// carrying on. Null when done, else why not.
+    /// <paramref name="atMHz"/>: where its stretch starts, when it was dropped on the band there.
     /// </summary>
-    public async Task<string?> AddRadioAsync(ListeningPostService session, string radioId)
+    public async Task<string?> AddRadioAsync(ListeningPostService session, string radioId, double? atMHz = null)
     {
         var host = _pipelines.Registry.Find(radioId);
         if (host == null)
@@ -262,7 +266,7 @@ public sealed class ListeningPostHub : IDisposable
             // The radio is let go before the other band asks for it
             await from.SetRadiosAsync(rest);
         }
-        await session.SetRadiosAsync(session.RadioIds.Append(radioId).ToList());
+        await session.SetRadiosAsync(session.RadioIds.Append(radioId).ToList(), atMHz is double at ? (radioId, at) : null);
         return null;
     }
 
