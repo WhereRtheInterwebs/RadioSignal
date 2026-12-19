@@ -1,0 +1,323 @@
+radiosignal-probe 1.0.0+5ce0f345d8588178c2ca69f8935cb2f87743e03c bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [38.6 °C, cpufreq 1200 MHz, supply ok]
+
+DSP benchmark: 1 s of 20 MSPS, 200 kHz channel, M=16, best of 6
+  all cores: convert 126.1 ms, FIR real-tap 957.4 ms, FIR shifted 2128.4 ms
+  chunked FIR, shifted, old per 256 KB   : best  2442 ms, mean  2522 ms
+  chunked FIR, shifted, streaming 256 KB : best  2452 ms, mean  2476 ms
+  chunked FIR, shifted, streaming 2 MB   : best  2304 ms, mean  2309 ms
+  chunked FIR, real, old per 256 KB      : best  1208 ms, mean  1262 ms
+  chunked FIR, real, streaming 256 KB    : best  1233 ms, mean  1249 ms
+  one core, shifted-FIR kernel: scalar 5930 ms, Vector128 6330 ms
+  (each figure is the time to process 1 s of signal; under 1000 ms keeps up)
+
+  [39.7 °C, cpufreq 1200 MHz, supply ok]
+Packed band benchmark: 19 blocks of 1024K samples (~1 s of 20 MSPS), 4096-point bank, best of 3
+  convert (DC removed): 134 ms
+   0 channels: bank  4860 ms
+   5 channels: bank  5475 ms, encode 151 ms
+  25 channels: bank  6777 ms, encode 672 ms
+  (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+
+  [40.8 °C, cpufreq 1200 MHz, supply ok]
+Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+  convert (DC removed): 27 ms
+   0 channels: bank   494 ms
+   5 channels: bank   879 ms, encode 206 ms
+  25 channels: bank  2415 ms, encode 1028 ms
+  (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+FFT benchmark: share of a core for 20 MSPS at overlap 2, one core and 4 at once, best of 3
+  radix-2 4096     one core 476 %, all cores 498 % per core
+  radix-2 16384    one core 610 %, all cores 1,132 % per core
+  split FM 4096    one core   607 % of real time (summed over cores: transforms 475 %, extraction 118 %)
+  split FM 4096    8 pieces   193 % of real time (summed over cores: transforms 833 %, extraction 223 %)
+  split air 16384  one core   690 % of real time (summed over cores: transforms 642 %, extraction 33 %)
+  split air 16384  8 pieces   296 % of real time (summed over cores: transforms 1,726 %, extraction 80 %)
+  [47.2 °C, cpufreq 1200 MHz, supply ok]
+Copy speeds, 160 MB in 1 MB blocks, one thread:
+  Array.Copy                  133 ms  (1.3 GB/s)
+  Span<ComplexF>.CopyTo       132 ms  (1.3 GB/s)
+  bytes Span.CopyTo           133 ms  (1.3 GB/s)
+  Buffer.MemoryCopy           133 ms  (1.3 GB/s)
+
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+Opened HackRF f77c60dc299f6dc3, firmware 2026.01.3 (USB API 0x0110, libhackrf 2024.02.1)
+
+HackRF One: RX 2.4 MSPS at 915 MHz for 10 s...
+   1.0 s     4.7 MB/s  ring   0%  dropped 0
+   2.0 s     4.8 MB/s  ring   0%  dropped 0
+   3.0 s     4.8 MB/s  ring   0%  dropped 0
+   4.0 s     4.8 MB/s  ring   0%  dropped 0
+   5.0 s     4.8 MB/s  ring   0%  dropped 0
+   6.0 s     4.8 MB/s  ring   0%  dropped 0
+   7.0 s     4.8 MB/s  ring   0%  dropped 0
+   8.0 s     4.8 MB/s  ring   0%  dropped 0
+   9.0 s     4.8 MB/s  ring   0%  dropped 0
+  10.0 s     4.8 MB/s  ring   0%  dropped 0
+Result: 4.79 MB/s of 4.80 expected (99.8%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: 0
+
+  [40.8 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 10 MSPS at 915 MHz for 10 s...
+   1.0 s    19.8 MB/s  ring   0%  dropped 0
+   2.0 s    19.9 MB/s  ring   0%  dropped 0
+   3.0 s    19.9 MB/s  ring   0%  dropped 0
+   4.0 s    19.9 MB/s  ring   0%  dropped 0
+   5.0 s    20.0 MB/s  ring   0%  dropped 0
+   6.0 s    20.0 MB/s  ring   0%  dropped 0
+   7.0 s    20.0 MB/s  ring   0%  dropped 0
+   8.0 s    20.0 MB/s  ring   0%  dropped 0
+   9.0 s    20.0 MB/s  ring   0%  dropped 0
+  10.0 s    20.0 MB/s  ring   0%  dropped 0
+Result: 19.98 MB/s of 20.00 expected (99.9%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: 0
+
+  [39.7 °C, cpufreq 700 MHz, supply ok]
+HackRF One: RX 20 MSPS at 915 MHz for 10 s...
+   1.0 s    39.9 MB/s  ring   0%  dropped 0
+   2.0 s    39.9 MB/s  ring   0%  dropped 0
+   3.0 s    40.0 MB/s  ring   0%  dropped 0
+   4.0 s    40.0 MB/s  ring   0%  dropped 0
+   5.0 s    40.0 MB/s  ring   0%  dropped 0
+   6.0 s    40.0 MB/s  ring   0%  dropped 0
+   7.0 s    40.0 MB/s  ring   0%  dropped 0
+   8.0 s    40.0 MB/s  ring   0%  dropped 0
+   9.0 s    40.0 MB/s  ring   0%  dropped 0
+  10.0 s    40.0 MB/s  ring   0%  dropped 0
+Result: 39.98 MB/s of 40.00 expected (100.0%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: 21
+
+  [39.7 °C, cpufreq 800 MHz, supply ok]
+HackRF One: RX 2.4 MSPS at 915 MHz for 10 s, streaming channelizer (M=8, 256 KB reads)...
+   1.0 s     4.7 MB/s  ring   0%  dropped 0
+   2.0 s     4.8 MB/s  ring   0%  dropped 0
+   3.0 s     4.8 MB/s  ring   0%  dropped 0
+   4.0 s     4.8 MB/s  ring   0%  dropped 0
+   5.0 s     4.8 MB/s  ring   0%  dropped 0
+   6.0 s     4.8 MB/s  ring   0%  dropped 0
+   7.0 s     4.8 MB/s  ring   0%  dropped 0
+   8.1 s     4.8 MB/s  ring   0%  dropped 0
+   9.0 s     4.8 MB/s  ring   0%  dropped 0
+  10.0 s     4.8 MB/s  ring   0%  dropped 0
+Result: 4.79 MB/s of 4.80 expected (99.8%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: 0
+  channelizer: 2437 ms for 10.0 s of air time = 24.3% of real time
+
+  [40.8 °C, cpufreq 800 MHz, supply ok]
+HackRF One: RX 10 MSPS at 915 MHz for 10 s, streaming channelizer (M=16, 1024 KB reads)...
+   1.0 s    14.0 MB/s  ring  36%  dropped 0
+   2.0 s    14.9 MB/s  ring  61%  dropped 0
+   3.0 s    15.2 MB/s  ring  84%  dropped 0
+   4.0 s    15.1 MB/s  ring 100%  dropped 10
+   5.0 s    15.2 MB/s  ring 100%  dropped 27
+   6.0 s    15.3 MB/s  ring 100%  dropped 43
+   7.0 s    15.4 MB/s  ring 100%  dropped 59
+   8.0 s    15.4 MB/s  ring 100%  dropped 76
+   9.0 s    15.5 MB/s  ring 100%  dropped 91
+  10.0 s    15.5 MB/s  ring 100%  dropped 108
+Result: 15.47 MB/s of 20.00 expected (77.4%)
+  host drops: 108 transfers (28.3 MB)
+  firmware shortfalls: 0
+  channelizer: 9811 ms for 10.0 s of air time = 97.8% of real time
+
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 20 MSPS at 915 MHz for 10 s, streaming channelizer (M=16, 2048 KB reads)...
+   1.1 s    13.4 MB/s  ring 100%  dropped 47
+   2.1 s    14.0 MB/s  ring 100%  dropped 143
+   3.1 s    14.2 MB/s  ring 100%  dropped 239
+   4.1 s    14.3 MB/s  ring 100%  dropped 335
+   5.1 s    14.4 MB/s  ring 100%  dropped 432
+   6.1 s    14.5 MB/s  ring 100%  dropped 529
+   7.1 s    14.5 MB/s  ring 100%  dropped 626
+   8.1 s    14.5 MB/s  ring 100%  dropped 723
+   9.1 s    14.5 MB/s  ring 100%  dropped 819
+  10.1 s    14.5 MB/s  ring 100%  dropped 915
+Result: 14.53 MB/s of 40.00 expected (36.3%)
+  host drops: 916 transfers (240.1 MB)
+  firmware shortfalls: 522
+  channelizer: 9884 ms for 10.1 s of air time = 97.9% of real time
+
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+   1.0 s     4.3 MB/s  ring   2%  dropped 0
+   2.0 s     4.5 MB/s  ring   3%  dropped 0
+   3.0 s     4.5 MB/s  ring   5%  dropped 0
+   4.0 s     4.5 MB/s  ring   5%  dropped 0
+   5.0 s     4.6 MB/s  ring   6%  dropped 0
+   6.0 s     4.6 MB/s  ring   8%  dropped 0
+   7.0 s     4.6 MB/s  ring   8%  dropped 0
+   8.0 s     4.6 MB/s  ring   9%  dropped 0
+   9.0 s     4.6 MB/s  ring   9%  dropped 0
+  10.1 s     4.6 MB/s  ring  11%  dropped 0
+Result: 4.61 MB/s of 4.80 expected (96.1%), host drops 0
+  packer: 9949 ms for 10.1 s of air time = 98.9% of real time
+  link: 46.3 Mbit/s (raw band 38 Mbit/s)
+
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 10 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 2048-point bank, 1024 KB reads...
+   1.0 s     6.2 MB/s  ring  83%  dropped 0
+   2.1 s     6.5 MB/s  ring 100%  dropped 43
+   3.0 s     6.6 MB/s  ring 100%  dropped 89
+   4.1 s     6.7 MB/s  ring 100%  dropped 144
+   5.0 s     6.7 MB/s  ring 100%  dropped 191
+   6.1 s     6.7 MB/s  ring 100%  dropped 245
+   7.0 s     6.7 MB/s  ring 100%  dropped 292
+   8.1 s     6.7 MB/s  ring 100%  dropped 346
+   9.0 s     6.7 MB/s  ring 100%  dropped 393
+  10.1 s     6.7 MB/s  ring 100%  dropped 448
+Result: 6.73 MB/s of 20.00 expected (33.6%), host drops 448
+  packer: 10010 ms for 10.1 s of air time = 98.8% of real time
+  link: 16.9 Mbit/s (raw band 160 Mbit/s)
+
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 20 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 4096-point bank, 2048 KB reads...
+   1.3 s     6.5 MB/s  ring 100%  dropped 101
+   2.2 s     6.7 MB/s  ring 100%  dropped 215
+   3.1 s     6.8 MB/s  ring 100%  dropped 329
+   4.0 s     6.8 MB/s  ring 100%  dropped 442
+   5.2 s     6.8 MB/s  ring 100%  dropped 600
+   6.2 s     6.8 MB/s  ring 100%  dropped 714
+   7.1 s     6.8 MB/s  ring 100%  dropped 828
+   8.3 s     6.8 MB/s  ring 100%  dropped 981
+   9.2 s     6.9 MB/s  ring 100%  dropped 1095
+  10.1 s     6.9 MB/s  ring 100%  dropped 1209
+Result: 6.86 MB/s of 40.00 expected (17.2%), host drops 1209
+  packer: 9961 ms for 10.1 s of air time = 98.8% of real time
+  link: 8.7 Mbit/s (raw band 320 Mbit/s)
+
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 20 MSPS at 98 MHz for 10 s, packed band: 25 channels of 200 kHz, 4096-point bank, 2048 KB reads...
+   1.4 s     4.7 MB/s  ring 100%  dropped 117
+   2.2 s     4.8 MB/s  ring 100%  dropped 228
+   3.0 s     4.9 MB/s  ring 100%  dropped 338
+   4.3 s     4.9 MB/s  ring 100%  dropped 504
+   5.1 s     4.9 MB/s  ring 100%  dropped 618
+   6.3 s     5.0 MB/s  ring 100%  dropped 784
+   7.2 s     5.0 MB/s  ring 100%  dropped 896
+   8.0 s     5.0 MB/s  ring 100%  dropped 1006
+   9.3 s     5.0 MB/s  ring 100%  dropped 1172
+  10.1 s     5.0 MB/s  ring 100%  dropped 1283
+Result: 4.99 MB/s of 40.00 expected (12.5%), host drops 1283
+  packer: 9989 ms for 10.1 s of air time = 99.0% of real time
+  link: 31.3 Mbit/s (raw band 320 Mbit/s)
+
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+Found Rafael Micro R820T tuner
+[R82XX] PLL not locked!
+Opened RTL-SDR 32343758 (Generic RTL2832U OEM, tuner R820T, USB index 0)
+
+RTL-SDR: RX 2.4 MSPS at 915 MHz for 10 s...
+[R82XX] PLL not locked!
+[R82XX] PLL not locked!
+Allocating 16 zero-copy buffers
+   1.0 s     4.6 MB/s  ring   0%  dropped 0
+   2.0 s     4.7 MB/s  ring   0%  dropped 0
+   3.0 s     4.7 MB/s  ring   0%  dropped 0
+   4.0 s     4.7 MB/s  ring   0%  dropped 0
+   5.0 s     4.8 MB/s  ring   0%  dropped 0
+   6.0 s     4.8 MB/s  ring   0%  dropped 0
+   7.0 s     4.8 MB/s  ring   0%  dropped 0
+   8.0 s     4.8 MB/s  ring   0%  dropped 0
+   9.0 s     4.8 MB/s  ring   0%  dropped 0
+  10.0 s     4.8 MB/s  ring   0%  dropped 0
+Result: 4.78 MB/s of 4.80 expected (99.5%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: n/a (not a HackRF)
+
+  [39.7 °C, cpufreq 700 MHz, supply ok]
+RTL-SDR: RX 3.2 MSPS at 915 MHz for 10 s...
+Allocating 16 zero-copy buffers
+   1.0 s     6.1 MB/s  ring   0%  dropped 0
+   2.0 s     6.3 MB/s  ring   0%  dropped 0
+   3.0 s     6.3 MB/s  ring   0%  dropped 0
+   4.0 s     6.3 MB/s  ring   0%  dropped 0
+   5.0 s     6.3 MB/s  ring   0%  dropped 0
+   6.0 s     6.4 MB/s  ring   0%  dropped 0
+   7.0 s     6.4 MB/s  ring   0%  dropped 0
+   8.0 s     6.4 MB/s  ring   0%  dropped 0
+   9.0 s     6.4 MB/s  ring   0%  dropped 0
+  10.0 s     6.4 MB/s  ring   0%  dropped 0
+Result: 6.37 MB/s of 6.40 expected (99.6%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: n/a (not a HackRF)
+
+  [39.2 °C, cpufreq 700 MHz, supply ok]
+RTL-SDR: RX 2.4 MSPS at 915 MHz for 10 s, streaming channelizer (M=8, 256 KB reads)...
+Allocating 16 zero-copy buffers
+   1.0 s     4.6 MB/s  ring   2%  dropped 0
+   2.0 s     4.7 MB/s  ring   2%  dropped 0
+   3.0 s     4.7 MB/s  ring   2%  dropped 0
+   4.0 s     4.7 MB/s  ring   0%  dropped 0
+   5.0 s     4.8 MB/s  ring   0%  dropped 0
+   6.0 s     4.8 MB/s  ring   0%  dropped 0
+   7.0 s     4.8 MB/s  ring   0%  dropped 0
+   8.0 s     4.8 MB/s  ring   0%  dropped 0
+   9.0 s     4.8 MB/s  ring   2%  dropped 0
+  10.0 s     4.8 MB/s  ring   2%  dropped 0
+Result: 4.77 MB/s of 4.80 expected (99.5%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: n/a (not a HackRF)
+  channelizer: 2502 ms for 10.0 s of air time = 24.9% of real time
+
+  [40.8 °C, cpufreq 800 MHz, supply ok]
+RTL-SDR: RX 3.2 MSPS at 915 MHz for 10 s, streaming channelizer (M=8, 320 KB reads)...
+Allocating 16 zero-copy buffers
+   1.0 s     6.1 MB/s  ring   2%  dropped 0
+   2.0 s     6.2 MB/s  ring   2%  dropped 0
+   3.0 s     6.3 MB/s  ring   2%  dropped 0
+   4.0 s     6.3 MB/s  ring   2%  dropped 0
+   5.0 s     6.3 MB/s  ring   2%  dropped 0
+   6.0 s     6.3 MB/s  ring   2%  dropped 0
+   7.0 s     6.3 MB/s  ring   2%  dropped 0
+   8.0 s     6.4 MB/s  ring   2%  dropped 0
+   9.0 s     6.4 MB/s  ring   2%  dropped 0
+  10.0 s     6.4 MB/s  ring   2%  dropped 0
+Result: 6.36 MB/s of 6.40 expected (99.4%)
+  host drops: 0 transfers (0.0 MB)
+  firmware shortfalls: n/a (not a HackRF)
+  channelizer: 3174 ms for 10.0 s of air time = 31.6% of real time
+
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Allocating 16 zero-copy buffers
+   1.0 s     4.1 MB/s  ring  13%  dropped 0
+   2.0 s     4.4 MB/s  ring  16%  dropped 0
+   3.0 s     4.5 MB/s  ring  19%  dropped 0
+   4.1 s     4.5 MB/s  ring  23%  dropped 0
+   5.0 s     4.6 MB/s  ring  25%  dropped 0
+   6.0 s     4.6 MB/s  ring  30%  dropped 0
+   7.0 s     4.6 MB/s  ring  31%  dropped 0
+   8.0 s     4.6 MB/s  ring  33%  dropped 0
+   9.0 s     4.6 MB/s  ring  34%  dropped 0
+  10.0 s     4.6 MB/s  ring  38%  dropped 0
+Result: 4.63 MB/s of 4.80 expected (96.4%), host drops 0
+  packer: 9893 ms for 10.0 s of air time = 98.7% of real time
+  link: 46.4 Mbit/s (raw band 38 Mbit/s)
+
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Allocating 16 zero-copy buffers
+   1.0 s     2.8 MB/s  ring  44%  dropped 0
+   2.0 s     3.0 MB/s  ring  83%  dropped 0
+   3.0 s     3.0 MB/s  ring 100%  dropped 14
+   4.0 s     3.1 MB/s  ring 100%  dropped 39
+   5.0 s     3.1 MB/s  ring 100%  dropped 64
+   6.0 s     3.1 MB/s  ring 100%  dropped 89
+   7.0 s     3.1 MB/s  ring 100%  dropped 115
+   8.0 s     3.1 MB/s  ring 100%  dropped 140
+   9.0 s     3.1 MB/s  ring 100%  dropped 165
+  10.0 s     3.1 MB/s  ring 100%  dropped 190
+Result: 3.12 MB/s of 4.80 expected (64.9%), host drops 190
+  packer: 9888 ms for 10.0 s of air time = 98.8% of real time
+  link: 62.5 Mbit/s (raw band 38 Mbit/s)
+
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+BENCH-DONE

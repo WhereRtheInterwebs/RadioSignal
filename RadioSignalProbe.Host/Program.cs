@@ -6,7 +6,7 @@ using RadioSignal.Hardware;
 using RadioSignal.Remote;
 using RadioSignalProbe.Host;
 
-// radiosignal-probe [run] | pair <link> | pair <address> <code> | unpair | status | setup-code [new|off]
+// radiosignal-probe [run] | pair <link> | pair <address> <code> | unpair | status | setup-code [new|off] | bench [test]
 //   [--data DIR] [--name NAME] [--serial S] [--ignore-trust] [--no-bluetooth] [--hci ADAPTER]
 
 string? data = null, name = null, serial = null;
@@ -57,6 +57,7 @@ try
         "status" => Status(options),
         "setup-code" when words.Count == 1 || (words.Count == 2 && words[1] is "new" or "off") => SetupCode(options, words.Count == 2 ? words[1] : null),
         "version" => PrintVersion(),
+        "bench" => BenchCommand.Run(words, options.Serial),
         // The root update helper (linux/radiosignal-probe-update.sh) checks a staged update with the installed binary
         "verify-update" when words.Count == 3 => ProbeUpdater.VerifyStaged(words[1], words[2]),
         _ => Usage(2),
@@ -325,7 +326,7 @@ static int PrintVersion()
 
 static int Usage(int code)
 {
-    Console.WriteLine("""
+    Console.WriteLine($"""
         RadioSignal remote probe: streams a HackRF or RTL-SDR to the paired RadioSignal desktop.
 
           radiosignal-probe [run]                  Run the probe (in a terminal, as a Windows service, or under systemd)
@@ -339,6 +340,7 @@ static int Usage(int code)
           radiosignal-probe setup-code [new|off]   The Bluetooth setup code (Linux), off by default: with one, the
                                                    desktop needs it to set up this probe over Bluetooth
           radiosignal-probe version                This build's version and runtime
+        {BenchCommand.Help}
           radiosignal-probe verify-update <dir> <image key>
                                                    (Used by the root update helper) check a staged update's signature
 
