@@ -400,9 +400,9 @@
 
 /* A probe board's supply: under-voltage now, or earlier since it started */
 .pr-supply {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
+    display: block;
+    min-width: 15rem;
+    max-width: 22rem;
     margin-top: 0.2rem;
     font-size: 0.8rem;
     color: #fbbf24;

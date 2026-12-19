@@ -28,8 +28,15 @@ public sealed class ProbePowerWatch : IDisposable
         _timer = new Timer(_ => Poll(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
-    /// <summary>Raised (on a pool thread) when under-voltage starts on a probe: its device id and name.</summary>
+    /// <summary>
+    /// Raised (on a pool thread) when under-voltage starts on a probe: its device id and name. At most once per probe
+    /// every <see cref="NoticeEvery"/>: a supply that dips every half minute (a HackRF on a Pi 3's own USB) would
+    /// otherwise pop it up again each time. The Probes page still shows each start.
+    /// </summary>
     public event Action<string, string>? UnderVoltageStarted;
+
+    public static readonly TimeSpan NoticeEvery = TimeSpan.FromMinutes(10);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _noticed = new();
 
     /// <summary>Raised when what a probe shows may have changed.</summary>
     public event Action? Changed;
@@ -77,7 +84,11 @@ public sealed class ProbePowerWatch : IDisposable
                 if (link?.DeviceStatus is { } status && _tracker.Update(device.DeviceId, status, now))
                 {
                     Console.WriteLine($"[Probe] {device.Name}: {Advice}");
-                    try { UnderVoltageStarted?.Invoke(device.DeviceId, device.Name); } catch { }
+                    if (!_noticed.TryGetValue(device.DeviceId, out var noticed) || now - noticed >= NoticeEvery)
+                    {
+                        _noticed[device.DeviceId] = now;
+                        try { UnderVoltageStarted?.Invoke(device.DeviceId, device.Name); } catch { }
+                    }
                 }
                 shown[i] = _tracker.StateOf(device.DeviceId, now).Warning;
                 changed |= !changed && shown[i] != _shown[i];
