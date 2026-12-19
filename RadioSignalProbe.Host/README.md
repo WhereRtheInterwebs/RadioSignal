@@ -349,7 +349,11 @@ What it shows:
   2142 ms, all cores). The test now times both kernels inlined and fully optimized, as the FIR runs them: scalar
   11828 ms, Vector128 6293 ms.
 - **PGO itself slows the shifted FIR on the Pi:** with `DOTNET_TieredPGO=0` it took 1761 ms against 2145 ms (18%
-  faster). Not acted on yet: it would need measuring on the Pixel and across the other DSP paths.
+  faster). On the Pixel 9 it makes no difference: shifted FIR 76.0–77.9 ms with PGO off against 75.5–76.6 ms on,
+  chunked 100–104 against 99–109 ms, real-tap FIR 36–41 against 41–44 ms (three runs each; raw logs in
+  [docs/benchmarks/pixel9-2026-12-18-parallel-split.txt](../docs/benchmarks/pixel9-2026-12-18-parallel-split.txt)).
+  So turning PGO off would help only the Pi; for the host build that's `<TieredPGO>false</TieredPGO>` (or
+  `DOTNET_TieredPGO=0` in the service), not yet tried across the Pi's other paths or live.
 - **The Wi-Fi carries a channelized stream easily** (one 200 kHz station is ~9.6 Mbit/s), but not the raw band:
   2.4 MSPS as 8-bit I/Q is 38.4 Mbit/s, right at the link's limit, and a 5-station packed band would need 46 Mbit/s.
 - The Pi is ~20–35× slower than the Pixel 9 core for core, much more than the clock alone (1.2 vs 3.1 GHz) would

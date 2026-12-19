@@ -138,3 +138,53 @@ I RSProbe : Result: 4.77 MB/s of 4.80 expected (99.4%), host drops 0
 I RSProbe :   packer: 4110 ms for 10.1 s of air time = 40.9% of real time
 I RSProbe :   split: 1 piece(s): one core 62.6 ms, 16 pieces 51.0 ms per million samples
 I RSProbe :   link: 95.6 Mbit/s (raw band 38 Mbit/s)
+
+## PGO: same build (c64639e), DSP benchmark x3 and live channelizing (RTL 2.4 MSPS), PGO on
+I RSProbe :   all cores: convert 7.9 ms, FIR real-tap 41.2 ms, FIR shifted 75.5 ms
+I RSProbe :   chunked FIR, shifted, old per 256 KB   : best   123 ms, mean   136 ms
+I RSProbe :   chunked FIR, shifted, streaming 256 KB : best   120 ms, mean   130 ms
+I RSProbe :   chunked FIR, shifted, streaming 2 MB   : best   102 ms, mean   115 ms
+I RSProbe :   chunked FIR, real, old per 256 KB      : best    81 ms, mean    83 ms
+I RSProbe :   chunked FIR, real, streaming 256 KB    : best    80 ms, mean    87 ms
+I RSProbe :   one core, shifted-FIR kernel: scalar 491 ms, Vector128 176 ms
+I RSProbe :   all cores: convert 11.1 ms, FIR real-tap 44.0 ms, FIR shifted 76.6 ms
+I RSProbe :   chunked FIR, shifted, old per 256 KB   : best   114 ms, mean   124 ms
+I RSProbe :   chunked FIR, shifted, streaming 256 KB : best   115 ms, mean   135 ms
+I RSProbe :   chunked FIR, shifted, streaming 2 MB   : best   109 ms, mean   117 ms
+I RSProbe :   chunked FIR, real, old per 256 KB      : best    75 ms, mean    96 ms
+I RSProbe :   chunked FIR, real, streaming 256 KB    : best    80 ms, mean    96 ms
+I RSProbe :   one core, shifted-FIR kernel: scalar 490 ms, Vector128 206 ms
+I RSProbe :   all cores: convert 7.7 ms, FIR real-tap 43.1 ms, FIR shifted 75.5 ms
+I RSProbe :   chunked FIR, shifted, old per 256 KB   : best   120 ms, mean   132 ms
+I RSProbe :   chunked FIR, shifted, streaming 256 KB : best   116 ms, mean   133 ms
+I RSProbe :   chunked FIR, shifted, streaming 2 MB   : best    99 ms, mean   113 ms
+I RSProbe :   chunked FIR, real, old per 256 KB      : best    81 ms, mean    97 ms
+I RSProbe :   chunked FIR, real, streaming 256 KB    : best    73 ms, mean    94 ms
+I RSProbe :   one core, shifted-FIR kernel: scalar 491 ms, Vector128 175 ms
+I RSProbe :   channelizer: 1077 ms for 10.0 s of air time = 10.8% of real time
+I RSProbe :   channelizer: 1026 ms for 10.0 s of air time = 10.2% of real time
+## PGO off (DOTNET_TieredPGO=0 through a temporary AndroidEnvironment file, confirmed in the app's env log; live tests failed: reinstall dropped the radio's USB permission)
+I RSProbe :   all cores: convert 7.9 ms, FIR real-tap 40.8 ms, FIR shifted 77.7 ms
+I RSProbe :   chunked FIR, shifted, old per 256 KB   : best   114 ms, mean   119 ms
+I RSProbe :   chunked FIR, shifted, streaming 256 KB : best   107 ms, mean   117 ms
+I RSProbe :   chunked FIR, shifted, streaming 2 MB   : best   102 ms, mean   105 ms
+I RSProbe :   chunked FIR, real, old per 256 KB      : best    67 ms, mean    69 ms
+I RSProbe :   chunked FIR, real, streaming 256 KB    : best    63 ms, mean    69 ms
+I RSProbe :   one core, shifted-FIR kernel: scalar 472 ms, Vector128 190 ms
+I RSProbe :   all cores: convert 8.7 ms, FIR real-tap 36.2 ms, FIR shifted 76.0 ms
+I RSProbe :   chunked FIR, shifted, old per 256 KB   : best   105 ms, mean   111 ms
+I RSProbe :   chunked FIR, shifted, streaming 256 KB : best   111 ms, mean   117 ms
+I RSProbe :   chunked FIR, shifted, streaming 2 MB   : best   104 ms, mean   107 ms
+I RSProbe :   chunked FIR, real, old per 256 KB      : best    58 ms, mean    62 ms
+I RSProbe :   chunked FIR, real, streaming 256 KB    : best    63 ms, mean    65 ms
+I RSProbe :   one core, shifted-FIR kernel: scalar 473 ms, Vector128 173 ms
+I RSProbe :   all cores: convert 13.6 ms, FIR real-tap 39.7 ms, FIR shifted 77.9 ms
+I RSProbe :   chunked FIR, shifted, old per 256 KB   : best   113 ms, mean   121 ms
+I RSProbe :   chunked FIR, shifted, streaming 256 KB : best   111 ms, mean   118 ms
+I RSProbe :   chunked FIR, shifted, streaming 2 MB   : best   100 ms, mean   104 ms
+I RSProbe :   chunked FIR, real, old per 256 KB      : best    61 ms, mean    64 ms
+I RSProbe :   chunked FIR, real, streaming 256 KB    : best    59 ms, mean    63 ms
+I RSProbe :   one core, shifted-FIR kernel: scalar 473 ms, Vector128 174 ms
+I RSProbe :    0 channels: bank   107 ms (16 piece(s); one core 179, 16 pieces 101)
+I RSProbe :    5 channels: bank   143 ms (16 piece(s); one core 202, 16 pieces 123), encode 22 ms
+I RSProbe :   25 channels: bank   147 ms (16 piece(s); one core 293, 16 pieces 134), encode 58 ms
