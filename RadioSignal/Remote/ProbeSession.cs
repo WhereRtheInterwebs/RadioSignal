@@ -145,6 +145,30 @@ namespace RadioSignal.Remote
 
         private ProbeUpdateHandler? _update;
 
+        /// <summary>
+        /// Answers setup frames the desktop sends over this link (<see cref="ProbeMessageType.SetupRequest"/>): the probe's
+        /// <see cref="ProbeSetupServer.HandleAsync"/>. Null on a probe whose Wi-Fi can't be set (the frames are ignored).
+        /// </summary>
+        public Func<byte[], CancellationToken, Task<byte[]>>? Setup { get; init; }
+
+        private async Task AnswerSetupAsync(byte[] frame)
+        {
+            try
+            {
+                byte[] reply = await Setup!(frame, CancellationToken.None).ConfigureAwait(false);
+                if (!_closed)
+                    Connection.Send(ProbeMessageType.SetupReply, null, reply);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException)
+            {
+                // The link went while the probe worked on it (a Wi-Fi change can take it down)
+            }
+            catch (Exception ex)
+            {
+                _log($"Setup over the link: {ex.Message}");
+            }
+        }
+
         /// <summary>How often the phone's battery level goes to the desktop.</summary>
         private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
 
@@ -219,6 +243,10 @@ namespace RadioSignal.Remote
                         case ProbeMessageType.TxIdle:
                             if (body.Length >= 1)
                                 _tx?.AcceptIdle(body[0] != 0);
+                            break;
+                        case ProbeMessageType.SetupRequest when Setup != null:
+                            // Off the read loop: a Wi-Fi scan takes up to 15 s
+                            _ = AnswerSetupAsync(body);
                             break;
                         case ProbeMessageType.UpdateQuery or ProbeMessageType.UpdateBegin or ProbeMessageType.UpdateData or ProbeMessageType.UpdateCommit
                             when UpdateTarget != null:

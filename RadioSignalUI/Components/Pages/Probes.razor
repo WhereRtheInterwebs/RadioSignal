@@ -347,6 +347,13 @@
                                                 @(_rowDialing == device.DeviceId ? "…" : "Connect")
                                             </button>
                                         }
+                                        @if (device.About is { CanConfigureWifi: true })
+                                        {
+                                            bool overLink = Radio.SetupLinkOf(device.DeviceId) != null;
+                                            <button type="button" class="btn btn-sm @(_wifiFor == device.DeviceId ? "btn-info" : "btn-outline-info") py-0"
+                                                    title="@(overLink ? $"Change {device.Name}'s Wi-Fi networks, over its link" : $"{device.Name} isn't connected: change its Wi-Fi over Bluetooth, near it")"
+                                                    @onclick="() => OpenWifi(device)"><i class="bi bi-wifi"></i> Wi-Fi</button>
+                                        }
                                         @* Update only where the probe can install one: a probe that said it can't (a phone, Windows) has no button;
                                            one too old to say keeps it, and the check says why not *@
                                         @if (device.About is not { CanUpdate: false } && Updates.CanReach(device))
@@ -405,6 +412,12 @@
                                         </div>
                                     </td>
                                 </tr>
+                            }
+                            @if (_wifiFor == device.DeviceId)
+                            {
+                                <tr class="pr-row-wifi"><td colspan="5">
+                                    <ProbeBluetoothSetup @key="device.DeviceId" LinkDevice="@device.DeviceId" Address="@_address" OnClose="() => _wifiFor = null" />
+                                </td></tr>
                             }
                             @if (_rowMessage is { } note && note.DeviceId == device.DeviceId)
                             {
@@ -602,6 +615,29 @@
     private string? _lanError;
     private string? _rowDialing;
     private ProbeDialResult? _rowMessage;
+
+    /// <summary>The probe whose Wi-Fi card is open under its row (over its link).</summary>
+    private string? _wifiFor;
+
+    /// <summary>Wi-Fi: over the probe's link while it's connected, else it says to use Bluetooth near it.</summary>
+    private void OpenWifi(ProbeDevice device)
+    {
+        _rowMessage = null;
+        if (_wifiFor == device.DeviceId)
+        {
+            _wifiFor = null;
+            return;
+        }
+        if (Radio.SetupLinkOf(device.DeviceId) != null)
+        {
+            _wifiFor = device.DeviceId;
+            return;
+        }
+        _wifiFor = null;
+        _rowMessage = new ProbeDialResult(false,
+            $"{device.Name} isn't connected, so its Wi-Fi is changed over Bluetooth: on a PC or phone near it, open this page and choose Find a probe. It opens straight to its Wi-Fi.",
+            DeviceId: device.DeviceId);
+    }
 
     protected override void OnAfterRender(bool firstRender)
     {

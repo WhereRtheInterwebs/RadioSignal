@@ -51,6 +51,9 @@ namespace RadioSignal.Remote
         /// <summary>Installs software updates the paired desktop sends over the LAN (null: this probe can't update itself).</summary>
         public IProbeUpdateTarget? UpdateTarget { get; init; }
 
+        /// <summary>Answers setup frames the desktop sends over a link (Wi-Fi); null on a probe whose Wi-Fi can't be set.</summary>
+        public Func<byte[], CancellationToken, System.Threading.Tasks.Task<byte[]>>? Setup { get; init; }
+
         /// <summary>Which of the probe's radios this listener serves (0 = the first, on the default port).</summary>
         public int RadioIndex { get; init; }
 
@@ -189,7 +192,7 @@ namespace RadioSignal.Remote
 
         private void StartSession(ProbeConnection connection)
         {
-            var session = new ProbeSession(_radio, connection, _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About, UpdateTarget = UpdateTarget };
+            var session = new ProbeSession(_radio, connection, _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About, UpdateTarget = UpdateTarget, Setup = Setup };
             ProbeSession? previous;
             lock (_sessionGate)
             {

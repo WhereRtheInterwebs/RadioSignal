@@ -15,10 +15,10 @@ namespace RadioSignal.Tests;
 public class ProbeSetupTests
 {
     private const string Code = "12345678";
-    private const string ServerId = "desktop-1";
-    private const string LanKey = "lan-key-abcdefghijklmnopqrstuvwxyz";
+    internal const string ServerId = "desktop-1";
+    internal const string LanKey = "lan-key-abcdefghijklmnopqrstuvwxyz";
 
-    private sealed class FakeProbe : IProbeSetupHandler
+    internal sealed class FakeProbe : IProbeSetupHandler
     {
         public bool Paired;
         public string? Code = ProbeSetupTests.Code;

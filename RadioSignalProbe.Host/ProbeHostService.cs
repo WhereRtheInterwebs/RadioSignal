@@ -31,6 +31,8 @@ internal sealed class ProbeHostService : BackgroundService
     private readonly ILogger _logger;
     private readonly ProbeHostStore _store;
     private readonly ProbeUpdater _updater;
+    /// <summary>Setup over a probe link (Wi-Fi from the Probes page), apart from Bluetooth's; null where Wi-Fi can't be set.</summary>
+    private readonly ProbeSetupServer? _linkSetup;
     private ProbeOutbox? _outbox;
     private ProbeLanResponder? _responder;
     private ProbeUplink[] _uplinks = Array.Empty<ProbeUplink>();
@@ -48,6 +50,8 @@ internal sealed class ProbeHostService : BackgroundService
         _logger = logger;
         _store = new ProbeHostStore(options.DataDirectory);
         _updater = new ProbeUpdater(_store.Directory, () => _store.Load(), Log);
+        if (OperatingSystem.IsLinux())
+            _linkSetup = new ProbeSetupServer(new ProbeSetupHandler(options, _store, state, new NetworkManagerWifi(Log), new WifiCountry(_store.Directory, Log), Log), log: Log);
         _state.Poke += () =>
         {
             _nextInviteDial = DateTime.MinValue;
@@ -60,8 +64,10 @@ internal sealed class ProbeHostService : BackgroundService
     /// <summary>What this probe is, sent in each link's hello: the desktop shows Update and Wi-Fi only where they work.</summary>
     private ProbeAbout About() => new(ProbeAbout.CurrentPlatform, ProbeUpdater.Version, ProbeUpdater.Runtime, BoardModel.Value,
         CanUpdate: _updater.Info().CanUpdate,
-        // Wi-Fi is set up through the Bluetooth setup service (NetworkManager), which runs on Linux
-        CanConfigureWifi: OperatingSystem.IsLinux() && _options.Bluetooth);
+        // Wi-Fi is set through NetworkManager, on Linux: over a link (the Probes page), or Bluetooth
+        CanConfigureWifi: _linkSetup != null);
+
+    private Func<byte[], CancellationToken, Task<byte[]>>? LinkSetup => _linkSetup == null ? null : _linkSetup.HandleAsync;
 
     /// <summary>The board, from the device tree ("Raspberry Pi 3 Model B Rev 1.2"); empty where there's none (a PC).</summary>
     private static readonly Lazy<string> BoardModel = new(() =>
@@ -203,6 +209,7 @@ internal sealed class ProbeHostService : BackgroundService
                     Identity = identity,
                     Revoked = () => ForgetRevoked(desktop),
                     UpdateTarget = _updater,
+                    Setup = LinkSetup,
                     RadioIndex = index,
                     RadioCount = count,
                     About = About,
@@ -214,6 +221,7 @@ internal sealed class ProbeHostService : BackgroundService
                 Revoked = () => ForgetRevoked(desktop),
                 DeviceToken = desktop.DeviceToken,
                 UpdateTarget = _updater,
+                Setup = LinkSetup,
                 CertificateValidation = desktop.CertificateValidator,
                 Outbox = index == 0 ? _outbox : null,
                 LanEndpoint = lanEndpoint,

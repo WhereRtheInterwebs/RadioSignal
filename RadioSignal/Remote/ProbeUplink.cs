@@ -105,6 +105,9 @@ namespace RadioSignal.Remote
         /// <summary>Where software updates the desktop sends over the uplink go; null on a probe that can't update.</summary>
         public IProbeUpdateTarget? UpdateTarget { get; init; }
 
+        /// <summary>Answers setup frames the desktop sends over a link (Wi-Fi); null on a probe whose Wi-Fi can't be set.</summary>
+        public Func<byte[], CancellationToken, System.Threading.Tasks.Task<byte[]>>? Setup { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -255,7 +258,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About, UpdateTarget = UpdateTarget };
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About, UpdateTarget = UpdateTarget, Setup = Setup };
                 bool suspended;
                 lock (_gate)
                 {

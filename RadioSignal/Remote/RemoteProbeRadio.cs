@@ -55,6 +55,9 @@ namespace RadioSignal.Remote
             System.Threading.Channels.Channel.CreateUnbounded<(ProbeMessageType, byte[])>(new() { SingleReader = true });
 
         private readonly SemaphoreSlim _updateGate = new(1, 1);
+
+        private readonly SemaphoreSlim _setupGate = new(1, 1);
+        private volatile TaskCompletionSource<byte[]>? _setupReply;
         private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private RemoteProbeRadio(ProbeConnection connection, string remoteName, string remoteDescription, bool sweep, bool transmit)
@@ -181,6 +184,51 @@ namespace RadioSignal.Remote
         /// runs, so a probe behind NAT that dials in updates as well as one the desktop dials.
         /// </summary>
         public bool CanUpdateOverLink => About is { CanUpdate: true } && _failure == null && !_disposed;
+
+        /// <summary>The probe's Wi-Fi can be set over this link (it said so in its hello), and the link is up.</summary>
+        public bool CanSetUpOverLink => About is { CanConfigureWifi: true } && _failure == null && !_disposed;
+
+        /// <summary>
+        /// Sends one setup frame over this link and returns the probe's answer: the exchange a
+        /// <see cref="ProbeSetupClient"/> runs on, as Bluetooth setup does. One at a time. Throws
+        /// <see cref="ProbeSetupException"/> when the link fails or the probe doesn't answer in time.
+        /// </summary>
+        public async Task<byte[]> SetupExchangeAsync(byte[] frame, CancellationToken cancellationToken)
+        {
+            if (!CanSetUpOverLink)
+                throw new ProbeSetupException(About is { CanConfigureWifi: true } ? "The probe's link is closed." : "This probe's Wi-Fi can't be set over its link.");
+            await _setupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var reply = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _setupReply = reply;
+                try
+                {
+                    _connection.Send(ProbeMessageType.SetupRequest, null, frame);
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException or WebSocketException)
+                {
+                    throw new ProbeSetupException($"The probe link was lost: {ex.Message}");
+                }
+                if (_failure != null || _disposed)
+                    reply.TrySetException(new IOException("The probe link closed."));
+                // A Wi-Fi scan takes up to 15 s on the probe
+                return await reply.Task.WaitAsync(TimeSpan.FromSeconds(40), cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw new ProbeSetupException("The probe didn't answer over its link.");
+            }
+            catch (IOException ex)
+            {
+                throw new ProbeSetupException(ex.Message);
+            }
+            finally
+            {
+                _setupReply = null;
+                _setupGate.Release();
+            }
+        }
 
         /// <summary>Lends this link to one update conversation at a time (<see cref="ProbeUpdateClient"/>).</summary>
         internal T UseUpdateChannel<T>(Func<IProbeUpdateChannel, T> use)
@@ -1141,6 +1189,9 @@ namespace RadioSignal.Remote
                         case ProbeMessageType.RadioChanged:
                             AcceptRadioChanged(body);
                             break;
+                        case ProbeMessageType.SetupReply:
+                            _setupReply?.TrySetResult(body);
+                            break;
                         case ProbeMessageType.UpdateInfo or ProbeMessageType.UpdateReply:
                             _updateInbox.Writer.TryWrite((type, body));
                             break;
@@ -1171,6 +1222,7 @@ namespace RadioSignal.Remote
             finally
             {
                 _updateInbox.Writer.TryComplete(_failure ?? new ObjectDisposedException(nameof(RemoteProbeRadio)));
+                _setupReply?.TrySetException(new IOException("The probe link closed."));
                 _closed.TrySetResult();
             }
         }

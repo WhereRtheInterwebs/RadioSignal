@@ -315,6 +315,11 @@ namespace RadioSignal
             ProbeRadiosOf(deviceId).Concat(_probesWithoutRadio.Values.Where(p => p.DeviceId == deviceId))
                 .Where(p => p.CanUpdateOverLink).OrderBy(p => p.RadioIndex).FirstOrDefault();
 
+        /// <summary>A live link of probe <paramref name="deviceId"/> its Wi-Fi can be set over, or null.</summary>
+        public Remote.RemoteProbeRadio? SetupLinkOf(string deviceId) =>
+            ProbeRadiosOf(deviceId).Concat(_probesWithoutRadio.Values.Where(p => p.DeviceId == deviceId))
+                .Where(p => p.CanSetUpOverLink).OrderBy(p => p.RadioIndex).FirstOrDefault();
+
         /// <summary>The live probe link of a paired phone, in use or waiting as <see cref="AvailableProbe"/>; null when it has none.</summary>
         public Remote.RemoteProbeRadio? ProbeLinkOf(string deviceId)
         {

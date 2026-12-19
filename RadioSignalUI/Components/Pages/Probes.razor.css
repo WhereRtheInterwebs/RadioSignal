@@ -446,3 +446,9 @@
     color: #5ec8e8;
     font-weight: 600;
 }
+
+/* A probe's Wi-Fi card, open under its row */
+.pr-table .pr-row-wifi td {
+    padding: 0.25rem 0 0.75rem;
+    border-top: none;
+}

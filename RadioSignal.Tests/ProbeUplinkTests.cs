@@ -336,6 +336,29 @@ public class ProbeUplinkTests
     }
 
     [Fact]
+    public async Task AProbeThatDialsIn_HasItsWiFiChangedOverItsOwnLink()
+    {
+        await using var desktop = await Desktop.StartAsync();
+        desktop.Pipeline.AutoUseProbe = false;
+        var paired = await desktop.PairAsync("pi-1");
+        var probe = new ProbeSetupTests.FakeProbe { Paired = true };
+        var setup = new ProbeSetupServer(probe);
+        using var uplink = new ProbeUplink(new ToneRadio(), desktop.Endpoint, _ => { })
+        {
+            DeviceToken = paired.DeviceToken,
+            About = () => new ProbeAbout(ProbeAbout.Linux, "1.0.0", "linux-arm64", CanConfigureWifi: true),
+            Setup = setup.HandleAsync,
+        };
+        uplink.Start();
+        await WaitFor(() => desktop.Pipeline.SetupLinkOf("pi-1") != null, "the probe to dial in");
+
+        using var client = new ProbeSetupClient(desktop.Pipeline.SetupLinkOf("pi-1")!.SetupExchangeAsync);
+        await client.AuthenticateAsync("probe-1", ProbeSetupTests.LanKey, ProbeSetupTests.ServerId);
+        Assert.True((await client.CallAsync(new ProbeSetupRequest("wifi-add", Ssid: "Barn", Password: "pass-word-1"))).Ok);
+        Assert.Equal("Barn", probe.Requests.Single(r => r.Op == "wifi-add").Ssid);
+    }
+
+    [Fact]
     public async Task ADisabledProbeRadio_StaysConnected_ButNoToolIsGivenIt()
     {
         await using var desktop = await Desktop.StartAsync();

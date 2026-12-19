@@ -327,6 +327,17 @@ namespace RadioSignal.Remote
         /// don't say <see cref="ProbeAbout.CanUpdate"/> in their hello ignore it.
         /// </summary>
         UpdateQuery = 33,
+
+        /// <summary>
+        /// Client → server, on a probe link: one setup frame, exactly as Bluetooth setup carries it (<see cref="ProbeSetupServer"/>:
+        /// the owner exchange with the pairing key, then sealed requests), so a connected probe's Wi-Fi is changed over
+        /// its link. Answered by <see cref="SetupReply"/>; one at a time. Probes that don't say
+        /// <see cref="ProbeAbout.CanConfigureWifi"/> in their hello ignore it.
+        /// </summary>
+        SetupRequest = 34,
+
+        /// <summary>Server → client: the setup server's answer to the last <see cref="SetupRequest"/>.</summary>
+        SetupReply = 35,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>
