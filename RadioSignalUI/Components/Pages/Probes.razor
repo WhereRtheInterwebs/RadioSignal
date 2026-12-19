@@ -438,7 +438,7 @@
                         <span>
                             Probe builds come from this project's
                             <a href="@($"https://github.com/{Releases.Repository}/releases")" target="_blank" rel="noopener">releases on GitHub</a>@(Releases.Latest is { } latest ? $" (newest {latest.Version})" : ""),
-                            checked every few hours@(Releases.CheckedAt is { } at ? $", last at {at.ToLocalTime():t}" : "").
+                            checked when the desktop starts and when this page opens@(Releases.CheckedAt is { } at ? $" (last at {at.ToLocalTime():t})" : "").
                         </span>
                         <button type="button" class="btn btn-sm btn-link py-0 px-1 align-baseline" disabled="@Releases.Checking"
                                 @onclick="() => Releases.CheckNowAsync()">@(Releases.Checking ? "Checking…" : "Check now")</button>
@@ -479,6 +479,7 @@
         Dialer.Changed += OnDialerChanged;
         Updates.Changed += OnDialerChanged;
         Releases.Changed += OnDialerChanged;
+        Releases.CheckIfStale();
         Registry.Changed += OnChanged;
         Links.Changed += OnChanged;
         Radio.HardwareConnected += OnRadioChanged;

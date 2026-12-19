@@ -253,7 +253,7 @@ then: desktop-only changes never need a probe release.
   `.github/workflows/probe-release.yml` publishes one: the linux-arm64 and linux-x64 bundles with their manifests,
   then a ready-to-flash Raspberry Pi image. On a pull request it fails when the probe changed but the version didn't,
   and warns when the shared code it uses changed.
-- **The desktop fetches them.** It reads the repository's releases a little after it starts and every six hours
+- **The desktop fetches them.** It reads the repository's releases a little after it starts and when the Probes page opens (at most hourly; Check now any time)
   (`Probe:ReleaseRepo`, default `WhereRtheInterwebs/RadioSignal`; `Probe:CheckReleases=false` turns it off), and
   downloads a runtime's bundle, checked against its manifest's SHA-256, only when a paired probe on that runtime runs
   an older version. It keeps them in `%LOCALAPPDATA%\RadioSignal\probe-releases` and offers whichever is newer, the

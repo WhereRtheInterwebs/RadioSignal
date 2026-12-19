@@ -4,7 +4,7 @@ namespace RadioSignalUI.Services;
 
 /// <summary>
 /// Keeps the probe builds paired probes need, from this project's GitHub releases: looks for a new release a little
-/// after start and every few hours, and downloads a runtime's bundle only when a paired probe on that runtime runs an
+/// after start and when the Probes page opens (at most hourly), and downloads a runtime's bundle only when a paired probe on that runtime runs an
 /// older version. <see cref="ProbeUpdateService"/> offers the newest of these and any local build.
 /// Settings: Probe:ReleaseRepo ("owner/name", empty turns it off), Probe:CheckReleases (false turns it off),
 /// Probe:ReleaseFolder, Probe:ReleaseApi.
@@ -14,7 +14,8 @@ public sealed class ProbeReleaseService : BackgroundService
     public const string DefaultRepository = "WhereRtheInterwebs/RadioSignal";
 
     private static readonly TimeSpan FirstCheck = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan Every = TimeSpan.FromHours(6);
+    /// <summary>A Probes page opening checks again only after this long (Check now always does).</summary>
+    private static readonly TimeSpan Stale = TimeSpan.FromHours(1);
 
     /// <summary>Between checks a probe connecting doesn't start (GitHub allows 60 unsigned API calls an hour).</summary>
     private static readonly TimeSpan Quiet = TimeSpan.FromMinutes(10);
@@ -133,6 +134,13 @@ public sealed class ProbeReleaseService : BackgroundService
         }
     }
 
+    /// <summary>The Probes page opened: checks again when the last check is over an hour old. Doesn't wait for it.</summary>
+    public void CheckIfStale()
+    {
+        if (_client != null && !Checking && DateTime.UtcNow - _lastStarted > Stale)
+            _ = CheckNowAsync();
+    }
+
     /// <summary>Runtimes of paired probes that can update and run older than <paramref name="release"/>.</summary>
     private IEnumerable<string> RuntimesNeeding(ProbeRelease release) =>
         _registry.Devices.Select(d => d.About)
@@ -153,12 +161,10 @@ public sealed class ProbeReleaseService : BackgroundService
             return;
         try
         {
+            // Once, soon after start; then when the Probes page opens (no schedule: nothing waits on a new build)
             await Task.Delay(FirstCheck, stoppingToken);
-            while (!stoppingToken.IsCancellationRequested)
-            {
+            if (DateTime.UtcNow - _lastStarted > Stale)
                 await CheckNowAsync(stoppingToken);
-                await Task.Delay(Every, stoppingToken);
-            }
         }
         catch (OperationCanceledException)
         {
