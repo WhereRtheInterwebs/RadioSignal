@@ -571,14 +571,14 @@
     // The gain boxes take typed values: kept within the range and rounded to the step the radio has
     private int LnaGain
     {
-        get => (int)Post.Radio.LNAGainDb;
-        set => Post.Radio.LNAGainDb = Math.Clamp((int)Math.Round(value / 8.0) * 8, 0, 40);
+        get => (int)Post.LNAGainDb;
+        set => Post.LNAGainDb = Math.Clamp((int)Math.Round(value / 8.0) * 8, 0, 40);
     }
 
     private int VgaGain
     {
-        get => (int)Post.Radio.VGAGainDb;
-        set => Post.Radio.VGAGainDb = Math.Clamp((int)Math.Round(value / 2.0) * 2, 0, 62);
+        get => (int)Post.VGAGainDb;
+        set => Post.VGAGainDb = Math.Clamp((int)Math.Round(value / 2.0) * 2, 0, 62);
     }
 
     private bool _libraryOpen;

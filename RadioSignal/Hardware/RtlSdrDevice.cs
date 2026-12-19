@@ -375,7 +375,7 @@ namespace RadioSignal.Hardware
                 {
                     ThrowIfDisposed();
                     if (IsOpen)
-                        Check(LibRtlSdr.rtlsdr_set_center_freq(_handle, hz), "rtlsdr_set_center_freq");
+                        TuneTo(hz);
                     _centerHz = hz;
                     _tunedMHz = value;
                 }
@@ -383,6 +383,25 @@ namespace RadioSignal.Hardware
         }
 
         private double _tunedMHz = double.NaN;
+
+        // True from opening the dongle until its first tune. The rtl-sdr-blog librtlsdr opens it in direct sampling
+        // (it starts at 0 Hz) and leaves that on the first tune above 24 MHz by initialising the tuner again, which
+        // puts the tuner back on automatic gain at its own bandwidth. Gain and bandwidth set before then are lost
+        // (and _appliedGainTenthsDb would still claim them): measured on an R820T, 34% of samples clipped.
+        private bool _tunerFresh = true;
+
+        /// <summary>Under _gate, open: tunes, and after the first tune gives the tuner back its manual gain and bandwidth.</summary>
+        private void TuneTo(uint hz)
+        {
+            Check(LibRtlSdr.rtlsdr_set_center_freq(_handle, hz), "rtlsdr_set_center_freq");
+            if (!_tunerFresh)
+                return;
+            _tunerFresh = false;
+            Check(LibRtlSdr.rtlsdr_set_tuner_gain_mode(_handle, 1), "rtlsdr_set_tuner_gain_mode");
+            _appliedGainTenthsDb = int.MinValue;
+            ApplyGain();
+            ApplyBandwidth();
+        }
 
         public double? TunedFrequencyMHz { get { double f = System.Threading.Volatile.Read(ref _tunedMHz); return double.IsNaN(f) ? null : f; } }
 
@@ -631,16 +650,18 @@ namespace RadioSignal.Hardware
             }
             _handle = handle;
             _appliedGainTenthsDb = int.MinValue;
+            _tunerFresh = true;
             try
             {
                 SetBiasTeeQuietly(false);
                 Check(LibRtlSdr.rtlsdr_set_agc_mode(_handle, 0), "rtlsdr_set_agc_mode");
                 Check(LibRtlSdr.rtlsdr_set_tuner_gain_mode(_handle, 1), "rtlsdr_set_tuner_gain_mode");
-                ApplyGain();
                 Check(LibRtlSdr.rtlsdr_set_sample_rate(_handle, (uint)Math.Round(_sampleRateMHz * 1_000_000.0)), "rtlsdr_set_sample_rate");
                 ApplyCorrection();
+                // Tuning first: the first tune initialises the tuner again (see _tunerFresh), then gain and bandwidth
                 if (_centerHz is uint hz)
-                    Check(LibRtlSdr.rtlsdr_set_center_freq(_handle, hz), "rtlsdr_set_center_freq");
+                    TuneTo(hz);
+                ApplyGain();
                 ApplyBandwidth();
             }
             catch

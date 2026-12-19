@@ -72,7 +72,9 @@ public sealed class ListeningPostService : IDisposable
     private RadioPipeline? _listening;
 
     /// <summary>The pipeline of the radio the Listening Post uses now, or the main one while it isn't listening.</summary>
-    public RadioPipeline Radio => _listening ?? _radio;
+    // A radio's own pipeline is disposed when the radio is released (made the main radio, disabled, unplugged), so
+    // one left here without its radio falls back to the main pipeline: else the page would say no radio is connected.
+    public RadioPipeline Radio => _listening is { IsHardwareConnected: true } listening ? listening : _radio;
 
     /// <summary>
     /// One radio's share of a band split over several (<see cref="CoveragePlanner"/>): its pipeline, lease and engine,
@@ -129,10 +131,37 @@ public sealed class ListeningPostService : IDisposable
         {
             _amp = value;
             if (IsRunning)
-                Radio.AMPEnable = value;
+                foreach (var pipeline in Pipelines())
+                    pipeline.AMPEnable = value;
         }
     }
     private bool _amp;
+
+    /// <summary>LNA gain: the radio's, and while the band is split, set on every radio that has a part of it.</summary>
+    public double LNAGainDb
+    {
+        get => Radio.LNAGainDb;
+        set
+        {
+            foreach (var pipeline in Pipelines())
+                pipeline.LNAGainDb = value;
+        }
+    }
+
+    /// <summary>VGA gain: as <see cref="LNAGainDb"/>.</summary>
+    public double VGAGainDb
+    {
+        get => Radio.VGAGainDb;
+        set
+        {
+            foreach (var pipeline in Pipelines())
+                pipeline.VGAGainDb = value;
+        }
+    }
+
+    /// <summary>The radio in use, and every radio with a part of the band while it is split.</summary>
+    private IEnumerable<RadioPipeline> Pipelines() => _segments.Select(s => s.Pipeline).Prepend(Radio).Distinct();
+
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<AudioClient, byte> _audioClients = new();
     private CancellationTokenSource? _cts;
@@ -925,6 +954,8 @@ public sealed class ListeningPostService : IDisposable
             try { await worker.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
             StopAllRecordings();
         }
+        // Idle again: the page shows the main radio, and the next start chooses afresh
+        _listening = null;
         // A capture being played is closed, and the band listened to before it comes back
         var playback = Playback;
         if (playback != null)
