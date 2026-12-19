@@ -1,0 +1,265 @@
+# Raspberry Pi 3 B, 2026-12-18, after the packed band picks its own parallelism (BandPacker.PickParallelism). Sections before FINAL are the first version (alternating calls).
+# Same board, supply and radios as pi3b-2026-12-18.txt. Build: this branch (version string still says 029865e).
+
+## bench packedbench 2.4
+Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+  convert (DC removed): 18 ms
+   0 channels: bank   191 ms (8 piece(s); one core 500, 8 pieces 186)
+   5 channels: bank   265 ms (8 piece(s); one core 875, 8 pieces 270), encode 139 ms
+  25 channels: bank   683 ms (8 piece(s); one core 2373, 8 pieces 718), encode 601 ms
+  (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+
+## bench dsp (kernel comparison now inlined and fully optimized, as in the FIR)
+radiosignal-probe 1.0.0+029865e42ec9e78c376ac985adf08ff0f5a8af9f bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [42.4 °C, cpufreq 1200 MHz, supply ok]
+DSP benchmark: 1 s of 20 MSPS, 200 kHz channel, M=16, best of 6
+  all cores: convert 125.8 ms, FIR real-tap 951.2 ms, FIR shifted 2135.5 ms
+  chunked FIR, shifted, old per 256 KB   : best  2462 ms, mean  2497 ms
+  chunked FIR, shifted, streaming 256 KB : best  2475 ms, mean  2490 ms
+  chunked FIR, shifted, streaming 2 MB   : best  2303 ms, mean  2316 ms
+  chunked FIR, real, old per 256 KB      : best  1234 ms, mean  1268 ms
+  chunked FIR, real, streaming 256 KB    : best  1232 ms, mean  1238 ms
+  one core, shifted-FIR kernel: scalar 11828 ms, Vector128 6293 ms
+  (each figure is the time to process 1 s of signal; under 1000 ms keeps up)
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+
+## The real shifted FIR with each kernel forced (temporary RADIOSIGNAL_COMPLEX_TAPS switch, not committed), bench dsp, two runs each
+scalar:    all cores FIR shifted 3816.8 / 3817.2 ms; chunked streaming 2 MB best 3996 / 3993 ms
+Vector128: all cores FIR shifted 2142.2 / 2152.5 ms; chunked streaming 2 MB best 2319 / 2315 ms
+
+## The old kernel comparison (delegate on tiered code) with PGO on and off
+default:                one core, shifted-FIR kernel: scalar 5930 ms, Vector128 6331 ms; all cores FIR shifted 2144.9 ms
+DOTNET_TieredPGO=0:     one core, shifted-FIR kernel: scalar 16662 ms, Vector128 6329 ms; all cores FIR shifted 1760.9 ms
+DOTNET_TieredCompilation=0: scalar 16661 ms, Vector128 6328 ms; all cores FIR shifted 1762.0 ms
+
+## bench packed (live RX), 1 s progress lines left out
+radiosignal-probe 1.0.0+029865e42ec9e78c376ac985adf08ff0f5a8af9f bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+Opened HackRF f77c60dc299f6dc3, firmware 2026.01.3 (USB API 0x0110, libhackrf 2024.02.1)
+HackRF One: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5415 ms for 10.0 s of air time = 54.0% of real time
+  split: 8 piece(s): one core 380.0 ms, 8 pieces 111.8 ms per million samples
+  link: 48.0 Mbit/s (raw band 38 Mbit/s)
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+radiosignal-probe 1.0.0+029865e42ec9e78c376ac985adf08ff0f5a8af9f bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Found Rafael Micro R820T tuner
+[R82XX] PLL not locked!
+Opened RTL-SDR 32343758 (Generic RTL2832U OEM, tuner R820T, USB index 0)
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+[R82XX] PLL not locked!
+[R82XX] PLL not locked!
+Allocating 16 zero-copy buffers
+Result: 4.77 MB/s of 4.80 expected (99.3%), host drops 0
+  packer: 5655 ms for 10.0 s of air time = 56.5% of real time
+  split: 8 piece(s): one core 588.9 ms, 8 pieces 164.3 ms per million samples
+  link: 47.8 Mbit/s (raw band 38 Mbit/s)
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+radiosignal-probe 1.0.0+029865e42ec9e78c376ac985adf08ff0f5a8af9f bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Found Rafael Micro R820T tuner
+Opened RTL-SDR 32343758 (Generic RTL2832U OEM, tuner R820T, USB index 0)
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+[R82XX] PLL not locked!
+[R82XX] PLL not locked!
+Allocating 16 zero-copy buffers
+Result: 4.58 MB/s of 4.80 expected (95.4%), host drops 27
+  packer: 8105 ms for 10.0 s of air time = 80.9% of real time
+  split: 8 piece(s): one core 557.1 ms, 8 pieces 169.5 ms per million samples
+  link: 91.8 Mbit/s (raw band 38 Mbit/s)
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+radiosignal-probe 1.0.0+029865e42ec9e78c376ac985adf08ff0f5a8af9f bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+Opened HackRF f77c60dc299f6dc3, firmware 2026.01.3 (USB API 0x0110, libhackrf 2024.02.1)
+HackRF One: RX 10 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 2048-point bank, 1024 KB reads...
+Result: 15.51 MB/s of 20.00 expected (77.6%), host drops 106
+  packer: 9769 ms for 10.0 s of air time = 97.6% of real time
+  split: 8 piece(s): one core 265.9 ms, 8 pieces 84.7 ms per million samples
+  link: 39.0 Mbit/s (raw band 160 Mbit/s)
+  [48.9 °C, cpufreq 1200 MHz, supply ok]
+radiosignal-probe 1.0.0+029865e42ec9e78c376ac985adf08ff0f5a8af9f bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [48.3 °C, cpufreq 1200 MHz, supply ok]
+Opened HackRF f77c60dc299f6dc3, firmware 2026.01.3 (USB API 0x0110, libhackrf 2024.02.1)
+HackRF One: RX 20 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 4096-point bank, 2048 KB reads...
+Result: 15.05 MB/s of 40.00 expected (37.6%), host drops 884
+  packer: 9793 ms for 10.0 s of air time = 97.6% of real time
+  split: 8 piece(s): one core 268.1 ms, 8 pieces 95.5 ms per million samples
+  link: 19.1 Mbit/s (raw band 320 Mbit/s)
+  [49.4 °C, cpufreq 1200 MHz, supply ok]
+
+## FINAL version (8f9faf8: a run of each way, spread kept at <= 80% of one core)
+### bench packedbench 2.4
+inactive
+radiosignal-probe 1.0.0+8f9faf8ea4d214f35c692ab7aaa20639cbb947d6 bench on Raspberry Pi 3 Model B Rev 1.2
+  Debian GNU/Linux 13 (trixie), Arm64, 4 cores, .NET 10.0.16, Vector128 accelerated
+  libhackrf 2024.02.1, librtlsdr present
+  [39.2 °C, cpufreq 1200 MHz, supply ok]
+Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+  convert (DC removed): 18 ms
+   0 channels: bank   167 ms (8 piece(s); one core 505, 8 pieces 180)
+   5 channels: bank   270 ms (8 piece(s); one core 875, 8 pieces 285), encode 140 ms
+  25 channels: bank   671 ms (8 piece(s); one core 2380, 8 pieces 649), encode 636 ms
+  (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+### bench packed (live RX), 2.4 MSPS
+  [39.7 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5471 ms for 10.0 s of air time = 54.5% of real time
+  split: 8 piece(s): one core 483.3 ms, 8 pieces 117.3 ms per million samples
+  link: 48.0 Mbit/s (raw band 38 Mbit/s)
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+HackRF One: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.77 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8042 ms for 10.0 s of air time = 80.0% of real time
+  split: 8 piece(s): one core 556.2 ms, 8 pieces 165.1 ms per million samples
+  link: 95.7 Mbit/s (raw band 38 Mbit/s)
+  [42.4 °C, cpufreq 1200 MHz, supply ok]
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.77 MB/s of 4.80 expected (99.4%), host drops 0
+  packer: 5615 ms for 10.0 s of air time = 56.1% of real time
+  split: 8 piece(s): one core 387.6 ms, 8 pieces 195.5 ms per million samples
+  link: 47.9 Mbit/s (raw band 38 Mbit/s)
+  [42.4 °C, cpufreq 1200 MHz, supply ok]
+  [42.4 °C, cpufreq 1200 MHz, supply ok]
+RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+Result: 4.72 MB/s of 4.80 expected (98.4%), host drops 6
+  packer: 8023 ms for 10.0 s of air time = 79.9% of real time
+  split: 8 piece(s): one core 558.9 ms, 8 pieces 168.0 ms per million samples
+  link: 94.7 Mbit/s (raw band 38 Mbit/s)
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+
+## PGO on (DOTNET_TieredPGO=1) vs off (=0), alternating, ~/bench build 8f9faf8, HackRF only (the RTL-SDR was on the Pixel)
+### bench dsp
+=== PGO=1
+  [39.2 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 126.2 ms, FIR real-tap 950.6 ms, FIR shifted 2135.5 ms
+  chunked FIR, shifted, old per 256 KB   : best  2460 ms, mean  2510 ms
+  chunked FIR, shifted, streaming 256 KB : best  2463 ms, mean  2486 ms
+  chunked FIR, shifted, streaming 2 MB   : best  2307 ms, mean  2317 ms
+  chunked FIR, real, old per 256 KB      : best  1240 ms, mean  1257 ms
+  chunked FIR, real, streaming 256 KB    : best  1230 ms, mean  1241 ms
+  one core, shifted-FIR kernel: scalar 11828 ms, Vector128 6294 ms
+  [41.3 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0
+  [41.3 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 125.6 ms, FIR real-tap 952.9 ms, FIR shifted 1754.2 ms
+  chunked FIR, shifted, old per 256 KB   : best  2034 ms, mean  2089 ms
+  chunked FIR, shifted, streaming 256 KB : best  2079 ms, mean  2092 ms
+  chunked FIR, shifted, streaming 2 MB   : best  1940 ms, mean  1948 ms
+  chunked FIR, real, old per 256 KB      : best  1208 ms, mean  1228 ms
+  chunked FIR, real, streaming 256 KB    : best  1215 ms, mean  1236 ms
+  one core, shifted-FIR kernel: scalar 11819 ms, Vector128 6293 ms
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 125.9 ms, FIR real-tap 953.5 ms, FIR shifted 2140.1 ms
+  chunked FIR, shifted, old per 256 KB   : best  2446 ms, mean  2507 ms
+  chunked FIR, shifted, streaming 256 KB : best  2454 ms, mean  2483 ms
+  chunked FIR, shifted, streaming 2 MB   : best  2312 ms, mean  2314 ms
+  chunked FIR, real, old per 256 KB      : best  1236 ms, mean  1249 ms
+  chunked FIR, real, streaming 256 KB    : best  1235 ms, mean  1248 ms
+  one core, shifted-FIR kernel: scalar 11828 ms, Vector128 6293 ms
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+  all cores: convert 126.3 ms, FIR real-tap 952.8 ms, FIR shifted 1757.2 ms
+  chunked FIR, shifted, old per 256 KB   : best  2100 ms, mean  2113 ms
+  chunked FIR, shifted, streaming 256 KB : best  2041 ms, mean  2092 ms
+  chunked FIR, shifted, streaming 2 MB   : best  1936 ms, mean  1944 ms
+  chunked FIR, real, old per 256 KB      : best  1219 ms, mean  1236 ms
+  chunked FIR, real, streaming 256 KB    : best  1235 ms, mean  1247 ms
+  one core, shifted-FIR kernel: scalar 11820 ms, Vector128 6294 ms
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+### live
+=== PGO=1 rx hackrf 2.4 channel
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.79 MB/s of 4.80 expected (99.7%)
+  channelizer: 2795 ms for 10.0 s of air time = 27.9% of real time
+  [42.9 °C, cpufreq 800 MHz, supply ok]
+=== PGO=1 rx rtl 3.2 channel
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed rtl 2.4 5
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed hackrf 2.4 10
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.41 MB/s of 4.80 expected (91.8%), host drops 0
+  packer: 9277 ms for 10.1 s of air time = 92.2% of real time
+  split: 8 piece(s): one core 558.3 ms, 8 pieces 164.9 ms per million samples
+=== PGO=0 rx hackrf 2.4 channel
+Result: 4.79 MB/s of 4.80 expected (99.7%)
+  channelizer: 2154 ms for 10.0 s of air time = 21.5% of real time
+  [42.9 °C, cpufreq 700 MHz, supply ok]
+=== PGO=0 rx rtl 3.2 channel
+  [42.9 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed rtl 2.4 5
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 10
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.77 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8099 ms for 10.0 s of air time = 80.6% of real time
+  split: 8 piece(s): one core 546.9 ms, 8 pieces 155.4 ms per million samples
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 rx hackrf 2.4 channel
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.79 MB/s of 4.80 expected (99.7%)
+  channelizer: 2919 ms for 10.0 s of air time = 29.1% of real time
+=== PGO=1 rx rtl 3.2 channel
+=== PGO=1 packed rtl 2.4 5
+=== PGO=1 packed hackrf 2.4 10
+Result: 4.78 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8185 ms for 10.0 s of air time = 81.5% of real time
+  split: 8 piece(s): one core 556.6 ms, 8 pieces 163.2 ms per million samples
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 rx hackrf 2.4 channel
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.79 MB/s of 4.80 expected (99.8%)
+  channelizer: 2232 ms for 10.0 s of air time = 22.3% of real time
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 rx rtl 3.2 channel
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed rtl 2.4 5
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 10
+  [43.5 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.77 MB/s of 4.80 expected (99.5%), host drops 0
+  packer: 8034 ms for 10.0 s of air time = 80.0% of real time
+  split: 8 piece(s): one core 546.9 ms, 8 pieces 156.6 ms per million samples
+  [46.2 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed hackrf 2.4 5
+  [41.9 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5504 ms for 10.0 s of air time = 54.9% of real time
+  [44.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 5
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5263 ms for 10.0 s of air time = 52.5% of real time
+  [44.0 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=1 packed hackrf 2.4 5
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5445 ms for 10.0 s of air time = 54.3% of real time
+  [44.5 °C, cpufreq 1200 MHz, supply ok]
+=== PGO=0 packed hackrf 2.4 5
+  [44.5 °C, cpufreq 1200 MHz, supply ok]
+Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+  packer: 5239 ms for 10.0 s of air time = 52.2% of real time
+  [45.1 °C, cpufreq 1200 MHz, supply ok]
+active

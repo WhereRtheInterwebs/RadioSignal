@@ -170,7 +170,10 @@ jobs:
           tar -xzf probe-update/radiosignal-probe-linux-arm64.tar.gz -C publish/probe-linux-arm64
 
       - name: Build the Raspberry Pi image
-        run: sudo bash RadioSignalProbe.Host/image/build-pi-image.sh --probe publish/probe-linux-arm64 --out publish/pi-image
+        run: |
+          sudo bash RadioSignalProbe.Host/image/build-pi-image.sh --probe publish/probe-linux-arm64 --out publish/pi-image
+          # The build runs as root; hand the output back so the next step can rename it.
+          sudo chown -R "$(id -u):$(id -g)" publish/pi-image
 
       - name: Attach it to probe-v${{ needs.plan.outputs.version }}
         env:

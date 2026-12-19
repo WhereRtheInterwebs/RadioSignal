@@ -1747,6 +1747,36 @@ button.lp-stereo.mono:hover {
     color: #7dd3fc;
 }
 
+/* A radio's stretch can be dragged along the band to retune that radio */
+.lp-coverage-part[data-segment] {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.lp-coverage-part.lp-coverage-dragging {
+    cursor: grabbing;
+    overflow: visible;
+    z-index: 2;
+    color: transparent;
+    background: rgba(56, 189, 248, 0.35);
+    border-color: #38bdf8;
+}
+
+/* While dragged it reads the frequencies it would cover (set by listeningPost.js) */
+.lp-coverage-part.lp-coverage-dragging::after {
+    content: attr(data-drag-label);
+    position: absolute;
+    left: 0.3rem;
+    top: 0;
+    color: #e0f2fe;
+    white-space: nowrap;
+}
+
+.lp-coverage-part.lp-coverage-paused {
+    cursor: default;
+}
+
 .lp-coverage-paused {
     border-style: dashed;
     border-color: #a16207;

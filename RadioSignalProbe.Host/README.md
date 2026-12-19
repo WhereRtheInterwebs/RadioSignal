@@ -345,9 +345,10 @@ Raw logs: [docs/benchmarks/pi3b-2026-12-18.txt](../docs/benchmarks/pi3b-2026-12-
 |---|---|---|---|
 | RX throughput, no DSP | 99.9% at 10 / 20 MSPS (HackRF); 99.7% at 2.4 / 3.2 (RTL) | 99.8% at 2.4, 99.9% at 10, 100% at 20 MSPS, 0 host drops (21 firmware shortfalls at 20) | 99.5% at 2.4, 99.6% at 3.2 MSPS, 0 drops |
 | Live RX + channelizing (200 kHz channel) | 10–11.5% at 2.4 (RTL), 27% at 10, 37% at 20 MSPS | **24%** at 2.4 MSPS (M=8); at 10 and 20 MSPS it can't keep up (98%, 77% / 36% of bytes kept) | **25%** at 2.4, **32%** at 3.2 MSPS |
-| Live packed band, 5 stations | 36–37% at 2.4 (RTL), 60% at 20 MSPS | can't keep up: 99% at 2.4 MSPS (96% of bytes kept), worse above | 99% at 2.4 MSPS (96% kept); 10 stations: 65% kept |
-| *Packed benchmark* at 2.4 MSPS, per 1 s of signal | conversion 2 ms, bank 17 / 33 / 112 ms (0 / 5 / 25 ch) | conversion 27 ms, bank 494 / 879 / 2415 ms, encode 206 / 1028 ms (5 / 25 ch) | (same CPU) |
-| *DSP benchmark*, 1 s of 20 MSPS | convert 6.7 ms, shifted FIR 81 ms (all cores), kernel 178 ms (one core) | convert 126 ms, shifted FIR 2128 ms, kernel: scalar 5930 ms, Vector128 6330 ms | (same CPU) |
+| Live packed band, 5 stations | 27.5–37% at 2.4 (RTL; was 37–39% on one core), 60% at 20 MSPS (before the change) | **54.5%** at 2.4 MSPS, 99.6% of bytes kept (was 99%, 96% kept, on one core); 10 and 20 MSPS still can't keep up | **56%** at 2.4 MSPS, 99.4% kept (was 99%, 96% kept) |
+| Live packed band, 10 stations | 35.6–41% at 2.4 (RTL; was 39–41%) | **80%** at 2.4 MSPS, 99.5% kept | **80%** at 2.4 MSPS, 98.4% kept (was 65% kept) |
+| *Packed benchmark* at 2.4 MSPS, per 1 s of signal | conversion 2 ms, bank 17 / 33 / 112 ms (0 / 5 / 25 ch) | conversion 18 ms, bank 167 / 270 / 671 ms spread over 8 pieces (one core: 505 / 875 / 2380 ms), encode 140 / 636 ms (5 / 25 ch) | (same CPU) |
+| *DSP benchmark*, 1 s of 20 MSPS | convert 6.7 ms, shifted FIR 81 ms (all cores), kernel 178 ms (one core) | convert 126 ms, shifted FIR 2136 ms, kernel: scalar 11828 ms, Vector128 6293 ms | (same CPU) |
 | Copy, one thread | 37 GB/s (span), 20 GB/s (`Array.Copy`) | 1.3 GB/s by every method | |
 | Wi-Fi to the desktop (2.4 GHz ch 1, −50 dBm, 130 Mbit/s link rate) | — | 37–41 Mbit/s, three 10 s TCP runs from the Pi | |
 
@@ -358,13 +359,40 @@ What it shows:
 - **The probe's job, one channelized stream, fits at 2.4–3.2 MSPS with room to spare**, on either radio:
   a quarter to a third of all four cores. The cost is close to linear in the sample rate (~10% per MSPS), so 10 MSPS
   doesn't fit. Keep a Pi 3 at the RTL-SDR's rates, even with a HackRF.
-- **The Listening Post's packed band doesn't fit a Pi 3**, not even 5 stations at 2.4 MSPS. The bank runs on one
-  core (that was faster on the Pixel), and one A53 core can't do it in real time. On the Pi, spreading it helps: the
-  *FFT sizes* split at 4096 points takes 607% of real time on one core and 193% spread over 8 pieces, against the
-  Pixel, where spreading was slower. Splitting the bank over cores on slow many-core boards could bring a few
-  stations within reach.
-- **Vector128 (NEON) is slower than scalar on the A53** for the shifted-FIR kernel (6330 vs 5930 ms), unlike the
-  Pixel's cores. `SimdKernels` picks Vector128 whenever it's accelerated, so the Pi loses ~7% there.
+- **The Listening Post's packed band fits a Pi 3 at 2.4 MSPS: 5 stations easily, 10 just.** At first it didn't
+  (99% of real time for 5 stations, bytes lost): the bank ran on one core, which was faster on the Pixel, and one
+  A53 core can't do it in real time. On the Pi spreading is ~3× faster (the *FFT sizes* split at 4096 points: 607% of
+  real time on one core, 193% over 8 pieces). Now the packer picks per machine (`BandPacker.PickParallelism`: it
+  times a run of blocks each way and keeps spreading only at ≤ 80% of one core's time); the Pi picks 8 pieces every
+  time. The live test still encodes on the same thread; the probe itself encodes on a second one, so it has more room.
+  Raw logs: [docs/benchmarks/pi3b-2026-12-18-parallel-split.txt](../docs/benchmarks/pi3b-2026-12-18-parallel-split.txt).
+- **Vector128 (NEON) is the right shifted-FIR kernel on the A53 too.** The first run's kernel test said scalar was
+  ~7% faster (5930 vs 6330 ms), but that was the test, not the core: it called the kernel through a delegate on
+  tiered code, where profile-guided optimization specialized the lone scalar loop ~3× beyond what it does inside the
+  FIR (16662 ms with `DOTNET_TieredPGO=0`). Forcing scalar into the real shifted FIR made it **78% slower** (3817 vs
+  2142 ms, all cores). The test now times both kernels inlined and fully optimized, as the FIR runs them: scalar
+  11828 ms, Vector128 6293 ms.
+- **PGO slows the probe's channelizer on the Pi by about a quarter.** Turning it off (`DOTNET_TieredPGO=0`),
+  alternating runs with it on, supply ok throughout:
+
+  | Pi 3 B, HackRF One | PGO on | PGO off |
+  |---|---|---|
+  | Live RX 2.4 MSPS + channelizing (200 kHz) | 27.9–29.1% of real time | **21.5–22.3%** |
+  | Live packed band at 2.4 MSPS, 5 stations | 54.3–54.9% | 52.2–52.5% |
+  | Live packed band at 2.4 MSPS, 10 stations | 81.5% (one run 92%) | 80.0–80.6% |
+  | Shifted FIR, 1 s of 20 MSPS, all cores | 2136–2140 ms | 1754–1757 ms |
+  | Streaming channelizer, 256 KB / 2 MB blocks | 2454–2463 / 2307–2312 ms | 2041–2079 / 1936–1940 ms |
+  | Real-tap FIR; shifted-FIR kernel alone | 951–954 ms; 6294 ms | 953 ms; 6293 ms |
+
+  Only the shifted FIR gains, by 16–18%: the kernel timed alone is the same either way, so it's how PGO compiles
+  the FIR's loop around it, not the kernel. The packed band barely changes (its FFTs gain nothing). On the Pixel 9
+  it makes no difference: shifted FIR 76.0–77.9 ms with PGO off against 75.5–76.6 ms on, chunked 100–104 against
+  99–109 ms (three runs each; raw logs in
+  [docs/benchmarks/pixel9-2026-12-18-parallel-split.txt](../docs/benchmarks/pixel9-2026-12-18-parallel-split.txt)).
+  The RTL-SDR wasn't on the Pi for these runs. So the service unit (`radiosignal-probe.service`) now sets
+  `DOTNET_TieredPGO=0`; boards get it with their next install or LAN update, which copy the unit. It applies to every
+  Linux install that uses the unit (x64 too, unmeasured there), not to Windows or to `bench` run by hand (prefix
+  `DOTNET_TieredPGO=0` to match the service).
 - **The Wi-Fi carries a channelized stream easily** (one 200 kHz station is ~9.6 Mbit/s), but not the raw band:
   2.4 MSPS as 8-bit I/Q is 38.4 Mbit/s, right at the link's limit, and a 5-station packed band would need 46 Mbit/s.
 - The Pi is ~20–35× slower than the Pixel 9 core for core, much more than the clock alone (1.2 vs 3.1 GHz) would

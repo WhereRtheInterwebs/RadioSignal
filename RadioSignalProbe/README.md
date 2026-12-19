@@ -235,7 +235,29 @@ gives a streaming thread, not the work itself.
 
 Spreading the bank over the cores was tried and was slower on the Pixel. Each 4096-point transform takes about
 21 µs, too little to hand to another core. With 25 channels, spreading them over the cores took 390–435 ms against
-about 300 ms on one core. So the bank stays on one core.
+about 300 ms on one core. On a Raspberry Pi 3 it is the other way round: spreading is ~3× faster. So the packer now
+picks per machine (`BandPacker.PickParallelism`): it times a run of blocks on one core, then a run spread over
+2 pieces per core, keeps spreading only if it takes at most 80% of one core's time, and times both again when the
+channels change and about once a minute. *Packed benchmark* now prints one core, spread and the pick for each line.
+
+**2026-12-18, Pixel 9 with the RTL-SDR** (raw logs:
+[docs/benchmarks/pixel9-2026-12-18-parallel-split.txt](../docs/benchmarks/pixel9-2026-12-18-parallel-split.txt)).
+Before the change, live packed band at 2.4 MSPS: 37–39% of real time with 5 stations, 39–41% with 10; *Packed
+benchmark* bank 18 / 32 / 101 ms (0 / 5 / 25 ch) at 2.4 MSPS, 178–181 / 204–205 / 305–306 ms at 20 MSPS. A first
+version that timed the two ways call by call often picked spreading on the Pixel when one core was ~2× faster
+(0 channels at 2.4 MSPS: 34 ms against 18), because a one-core call right after a spread one ran slow. Runs of each
+way fixed most of it. The final version:
+
+| Pixel 9, RTL-SDR | One core (before) | Picked per machine (now) |
+|---|---|---|
+| Live packed band at 2.4 MSPS, 5 stations | 37–39% of real time | 27.5–37% (spread twice, one core once) |
+| Live packed band at 2.4 MSPS, 10 stations | 39–41% | 35.6–41% (spread twice, one core once) |
+| *Packed benchmark* bank, 2.4 MSPS, 0 / 5 / 25 ch | 18 / 32 / 101 ms | 20–35 / 33–34 / 74–101 ms |
+| *Packed benchmark* bank, 20 MSPS, 0 / 5 / 25 ch | 178–181 / 204–205 / 305–306 ms | 98–189 / 103–105 / 133–137 ms |
+
+So the Pixel is no slower, and at 20 MSPS it is often faster: spread over 16 pieces the bank sometimes takes half
+as long as on one core, sometimes longer (94–262 ms between runs, the phone's clocks), and the pick follows. One
+of 12 benchmark picks went the wrong way (0 channels at 2.4 MSPS: 35 ms against 15).
 
 ### RTL-SDR beside the HackRF
 

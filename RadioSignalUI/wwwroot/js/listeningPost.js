@@ -203,6 +203,10 @@ window.listeningPost = (function () {
         splitter.addEventListener('pointerdown', onDown);
         cleanup.push(() => splitter.removeEventListener('pointerdown', onDown));
 
+        // A band split over radios: dragging one radio's stretch on the ruler above the band retunes that radio
+        root.addEventListener('pointerdown', onCoverageDown);
+        cleanup.push(() => root.removeEventListener('pointerdown', onCoverageDown));
+
         // The mute buttons flashing under the master mute all flash in step: a button that starts flashing later
         // (a station unmuted while the master is muted) is lined up with the document timeline, as the others are
         let syncQueued = false;
@@ -299,6 +303,59 @@ window.listeningPost = (function () {
         let left = x + CARD_GAP + CARD_WIDTH <= rect.width ? x + CARD_GAP : x - CARD_GAP - CARD_WIDTH;
         left = Math.max(4, Math.min(rect.width - CARD_WIDTH - 4, left));
         callPage('ShowCard', khz, left, pinned);
+    }
+
+    /**
+     * Drags one radio's stretch (.lp-coverage-part) along its band's ruler (.lp-coverage). It slides under the pointer
+     * with the frequencies it would cover; on release the page retunes that radio (MoveSegment), snapped to channels.
+     * The stretch stays where it was dropped until the page draws it at its new place (which replaces its style),
+     * or slides back when the radio can't go there.
+     */
+    function onCoverageDown(e) {
+        const part = e.target.closest && e.target.closest('.lp-coverage-part[data-segment]');
+        if (!part || e.button !== 0 || part.classList.contains('lp-coverage-paused')) return;
+        const ruler = part.parentElement;
+        const bandId = ruler.dataset.band;
+        const lowMHz = parseFloat(ruler.dataset.lowMhz), spanMHz = parseFloat(ruler.dataset.spanMhz);
+        if (!bandId || !(spanMHz > 0)) return;
+        e.preventDefault();
+        const rulerRect = ruler.getBoundingClientRect(), partRect = part.getBoundingClientRect();
+        const startX = e.clientX, startLeft = partRect.left - rulerRect.left;
+        const maxLeft = Math.max(0, rulerRect.width - partRect.width);
+        const widthMHz = partRect.width / rulerRect.width * spanMHz;
+        let left = startLeft, moved = false;
+        const fromMHz = () => lowMHz + left / rulerRect.width * spanMHz;
+        const putBack = () => { part.style.transform = ''; };
+        try { part.setPointerCapture(e.pointerId); } catch (err) { }
+
+        const onMove = (m) => {
+            const dx = m.clientX - startX;
+            if (!moved && Math.abs(dx) < 3) return;
+            moved = true;
+            left = Math.max(0, Math.min(maxLeft, startLeft + dx));
+            part.style.transform = 'translateX(' + (left - startLeft) + 'px)';
+            part.classList.add('lp-coverage-dragging');
+            const from = fromMHz();
+            part.dataset.dragLabel = from.toFixed(3) + '–' + (from + widthMHz).toFixed(3) + ' MHz';
+        };
+        const onUp = () => {
+            part.removeEventListener('pointermove', onMove);
+            part.removeEventListener('pointerup', onUp);
+            part.removeEventListener('pointercancel', onUp);
+            part.classList.remove('lp-coverage-dragging');
+            delete part.dataset.dragLabel;
+            if (!moved || !dotnet) { putBack(); return; }
+            Promise.resolve(dotnet.invokeMethodAsync('MoveSegment', bandId, parseInt(part.dataset.segment, 10), fromMHz()))
+                .then(ok => {
+                    if (!ok) putBack();
+                    // The page redraws it at its new place well before this; if it never does, it goes back
+                    else setTimeout(putBack, 3000);
+                })
+                .catch(putBack);
+        };
+        part.addEventListener('pointermove', onMove);
+        part.addEventListener('pointerup', onUp);
+        part.addEventListener('pointercancel', onUp);
     }
 
     // The page may be gone (a lost connection): the card just stays as it is
@@ -458,8 +515,11 @@ window.listeningPost = (function () {
 
     // ---- Drawing ----
 
+    // The floor is taken from the points some radio hears: on a band split over narrow radios the stretches no radio
+    // covers come as 0, and counting them pinned the floor at the bottom, so every signal drew at full scale (white)
     function noiseFloor(v, points) {
-        const sorted = Uint8Array.from(points).sort();
+        const sorted = Uint8Array.from(points).filter(p => p > 0).sort();
+        if (sorted.length === 0) return v.floor === null ? 0 : v.floor;
         const now = sorted[Math.floor(sorted.length * 0.15)];
         v.floor = v.floor === null ? now : v.floor + (now - v.floor) * 0.1;
         return v.floor;

@@ -93,6 +93,8 @@ namespace RadioSignal.Remote
 
         public double CarrierFrequencyMHz { set => Current.CarrierFrequencyMHz = value; }
 
+        public double? TunedFrequencyMHz => Current.TunedFrequencyMHz;
+
         public double SampleFrequencyMHz
         {
             get => Current.SampleFrequencyMHz;

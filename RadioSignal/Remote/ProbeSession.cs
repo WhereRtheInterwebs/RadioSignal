@@ -70,6 +70,9 @@ namespace RadioSignal.Remote
         /// <summary>The packer's transform and extraction ticks, for the profile (the stations stage reads the pump's packer).</summary>
         private volatile Func<(long Forward, long Extract)> _packerTicks = () => (0, 0);
 
+        /// <summary>How the packed band's split is spread (<see cref="BandPacker.ParallelismReport"/>), for the profile log.</summary>
+        private volatile Func<string> _packerSplit = () => "";
+
         /// <summary>Packed band: wall time between <see cref="ProbeMessageType.PumpStatus"/> reports.</summary>
         private const double PumpStatusSeconds = 1.0;
 
@@ -865,7 +868,8 @@ namespace RadioSignal.Remote
         }
 
         /// <summary>
-        /// Pieces each block's band split is spread over (<see cref="FftChannelBank.Parallelism"/>): more than the
+        /// Pieces each block's band split may be spread over (<see cref="BandPacker.PickParallelism"/> times it against one
+        /// core on this machine and keeps the faster): more than the
         /// cores, so fast and slow cores (a phone has both) each take as many as they can.
         /// </summary>
         private static int SplitParallelism => Math.Max(1, Environment.ProcessorCount * 2);
@@ -933,8 +937,10 @@ namespace RadioSignal.Remote
                     bool changed = false;
                     if (packer == null || Math.Abs(packer.InputSampleRateHz - rateHz) > 1e-3)
                     {
-                        var created = packer = new BandPacker(rateHz, fftSize) { Parallelism = SplitParallelism };
+                        var created = packer = new BandPacker(rateHz, fftSize);
+                        created.PickParallelism(SplitParallelism);
                         _packerTicks = () => created.Ticks;
+                        _packerSplit = () => created.ParallelismReport;
                         applied = null;
                         samplesSincePower = 0;
                     }
@@ -1070,7 +1076,7 @@ namespace RadioSignal.Remote
                 free.Add(job);
                 if (profile.Air >= ProfileSeconds)
                 {
-                    _log(profile.Report(audioJobs, _packerTicks()));
+                    _log(profile.Report(audioJobs, _packerTicks()) + $"; split {_packerSplit()}");
                     profile = new PumpProfile { StartTicks = _packerTicks() };
                 }
 
