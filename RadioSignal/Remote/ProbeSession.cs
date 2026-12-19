@@ -193,6 +193,8 @@ namespace RadioSignal.Remote
             {
                 if (_deviceStatus() is not { } status)
                     return;
+                if (_radio is ProbeRadioSlot { IsRadioPoweredDown: true } || _radio is RtlSdrDevice { IsPoweredDown: true })
+                    status = status with { Power = status.Power | ProbePowerFlags.RadioPoweredDown };
                 var now = DateTime.UtcNow;
                 if (status == _statusSent && now - _statusSentAt < DeviceStatusInterval)
                     return;
@@ -494,6 +496,13 @@ namespace RadioSignal.Remote
                     });
                     break;
                 }
+                case ProbeOp.SetPowerDownWhenIdle:
+                    if (_radio is ProbeRadioSlot powerSlot)
+                        powerSlot.PowerDownWhenIdle = c != 0;
+                    else if (_radio is RtlSdrDevice powerRtl)
+                        powerRtl.PowerDownWhenIdle = c != 0;
+                    _log($"Auto power-down {(c != 0 ? "enabled" : "disabled")} by the desktop");
+                    break;
                 default:
                     throw new NotSupportedException($"Unknown probe request {op}.");
             }

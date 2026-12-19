@@ -25,6 +25,31 @@ namespace RadioSignal.Remote
         /// <summary>False while no radio is plugged in.</summary>
         public bool HasRadio => Current is not ProbeNoRadio;
 
+        private int _powerDownWish = -1; // -1: the desktop hasn't said; else 0/1
+
+        /// <summary>
+        /// The desktop's auto power-down setting for this link's radio (<see cref="ProbeOp.SetPowerDownWhenIdle"/>), or
+        /// null until it says. Applied to the RTL-SDR in the slot now and to any plugged in later; other radios ignore it.
+        /// </summary>
+        public bool? PowerDownWhenIdle
+        {
+            get => Volatile.Read(ref _powerDownWish) switch { 0 => false, 1 => true, _ => null };
+            set
+            {
+                Volatile.Write(ref _powerDownWish, value switch { false => 0, true => 1, null => -1 });
+                ApplyPowerDown(Current);
+            }
+        }
+
+        /// <summary>True while the slot's RTL-SDR is powered down to save power.</summary>
+        public bool IsRadioPoweredDown => Current is RtlSdrDevice { IsPoweredDown: true };
+
+        private void ApplyPowerDown(IRadioDevice radio)
+        {
+            if (radio is RtlSdrDevice rtl && PowerDownWhenIdle is bool on)
+                rtl.PowerDownWhenIdle = on;
+        }
+
         /// <summary>
         /// Raised (synchronously, inside <see cref="Swap"/>) after the radio changed: sessions stop what ran on the old
         /// one before <see cref="Swap"/> returns, so the caller can close it safely afterwards.
@@ -39,6 +64,7 @@ namespace RadioSignal.Remote
         public IRadioDevice Swap(IRadioDevice radio, ManualResetEventSlim? swapped = null)
         {
             ArgumentNullException.ThrowIfNull(radio);
+            ApplyPowerDown(radio);
             var old = Interlocked.Exchange(ref _current, radio);
             swapped?.Set();
             if (ReferenceEquals(old, radio))

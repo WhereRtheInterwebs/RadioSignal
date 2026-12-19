@@ -37,6 +37,16 @@ public class ProbePowerTests
     }
 
     [Fact]
+    public void RadioPoweredDownFlag_RoundTrips_AndIsNotUnderVoltage()
+    {
+        var read = ProbeProtocol.ReadDeviceStatus(Encode(new ProbeDeviceStatus(-1, false, ProbePowerFlags.RadioPoweredDown), T0), T0);
+        Assert.True(read!.Value.RadioPoweredDown);
+        Assert.False(read.Value.UnderVoltageNow);
+        Assert.False(read.Value.UnderVoltageSinceStart);
+        Assert.Null(read.Value.FirstUnderVoltage);
+    }
+
+    [Fact]
     public void DeviceStatusWithoutEventsHasNoFirstTime()
     {
         var read = ProbeProtocol.ReadDeviceStatus(Encode(new ProbeDeviceStatus(80, true), T0), T0);

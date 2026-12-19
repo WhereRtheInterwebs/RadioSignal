@@ -303,6 +303,39 @@ public class ProbeRadioCapabilitiesTests
         await Task.WhenAll(servingA, servingB).WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task DesktopSetsAutoPowerDownOnTheProbesRtlSdr_AndHearsItIsPoweredDown()
+    {
+        var rtl = RtlSdrDevice.CreateDetachedForTests("LP-1"); // no native device: reads as powered down
+        var slot = new ProbeRadioSlot(rtl);
+        using var server = new ProbeServer(slot, port: 0, log: _ => { }) { DeviceStatus = () => new ProbeDeviceStatus(-1, false) };
+        server.Start();
+        var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        try
+        {
+            Assert.Equal(RadioKind.RtlSdr, remote.RemoteRadioKind);
+            Assert.True(remote.TellPowerDownWhenIdle(true));
+            Assert.True(rtl.PowerDownWhenIdle);
+            Assert.True(remote.TellPowerDownWhenIdle(false));
+            Assert.False(rtl.PowerDownWhenIdle);
+            Assert.False(slot.PowerDownWhenIdle);
+
+            // The setting outlives the dongle: one plugged in later takes it on
+            var replacement = RtlSdrDevice.CreateDetachedForTests("LP-2");
+            replacement.PowerDownWhenIdle = true; // the probe's default
+            slot.Swap(replacement);
+            Assert.False(replacement.PowerDownWhenIdle);
+
+            await WaitUntil(() => remote.IsRadioPoweredDown);
+        }
+        finally
+        {
+            remote.Dispose();
+            slot.Current.Dispose();
+            rtl.Dispose();
+        }
+    }
+
     private static async Task WaitUntil(Func<bool> condition)
     {
         var until = DateTime.UtcNow + TimeSpan.FromSeconds(5);

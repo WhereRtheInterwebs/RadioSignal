@@ -121,13 +121,40 @@ public class RtlSdrDriverTests
         Assert.Throws<ArgumentOutOfRangeException>(() => radio.CarrierFrequencyMHz = 2400);
         Assert.Throws<ArgumentOutOfRangeException>(() => radio.SampleFrequencyMHz = 0.5);
         Assert.Throws<ArgumentOutOfRangeException>(() => radio.SampleFrequencyMHz = 8);
-        // In range but no native device: it fails like a closed radio
+        // In range with no native device: remembered, as for a dongle powered down while idle
+        radio.CarrierFrequencyMHz = 433.92;
+        radio.SampleFrequencyMHz = 2.0;
+        Assert.Equal(2.0, radio.SampleFrequencyMHz);
+        // Once disposed it fails like a closed radio
+        device.Dispose();
         Assert.Throws<ObjectDisposedException>(() => radio.CarrierFrequencyMHz = 433.92);
 
         Assert.True(RtlSdrDevice.IsValidSampleRate(0.25));
         Assert.True(RtlSdrDevice.IsValidSampleRate(2.4));
         Assert.True(RtlSdrDevice.IsValidSampleRate(3.2));
         Assert.False(RtlSdrDevice.IsValidSampleRate(0.6));
+    }
+
+    [Fact]
+    public void PowerDown_IsOffByDefault_AndTuningWhileDownIsOnlyRemembered()
+    {
+        using var device = RtlSdrDevice.CreateDetachedForTests();
+        Assert.False(device.PowerDownWhenIdle);
+        Assert.Equal(RtlSdrDevice.DefaultPowerDownDelay, device.PowerDownDelay);
+        Assert.True(device.IsPoweredDown); // no native device: as if powered down
+
+        device.PowerDownWhenIdle = true;
+        device.PowerDownDelay = TimeSpan.FromMilliseconds(1);
+        device.LNAGainDb = 30;
+        device.FrequencyCorrectionPpm = 3;
+        device.FilterBandwidthMHz = 1.5;
+        Assert.True(device.PowerDownWhenIdle);
+        Assert.False(device.IsStreaming);
+        Assert.True(double.IsNaN(device.AppliedGainDb)); // nothing reached a dongle
+
+        device.Dispose();
+        Assert.False(device.IsPoweredDown);
+        Assert.Throws<ObjectDisposedException>(() => device.StartRx(false));
     }
 
     private static unsafe void Accept(RtlSdrRxStream stream, byte[] data)

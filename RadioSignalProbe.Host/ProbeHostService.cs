@@ -520,6 +520,7 @@ internal sealed class ProbeHostService : BackgroundService
                 while (RtlSdrDevice.OpenFirst(identity => !Matches(identity) || opened.Contains(identity)) is { } rtl)
                 {
                     Log($"RTL-SDR: {rtl.Description}");
+                    rtl.PowerDownWhenIdle = true; // an open dongle runs warm, and the board's supply is tight
                     radios.Add(rtl);
                     if (!opened.Add(rtl.Identity))
                         break; // two dongles that look the same: OpenFirst would hand this one back again

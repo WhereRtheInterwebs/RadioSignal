@@ -76,6 +76,13 @@ namespace RadioSignal.Radios
 
         public FrequencyCorrection? Correction { get; init; }
 
+        /// <summary>
+        /// Power the radio down when no tool has streamed from it for a while (<see cref="Hardware.RtlSdrDevice.DefaultPowerDownDelay"/>),
+        /// and up again for the next stream. Only RTL-SDRs on this computer act on it: an open dongle runs warm even
+        /// when idle, and a closed one can be taken by another program.
+        /// </summary>
+        public bool PowerDownWhenIdle { get; init; } = true;
+
         public IReadOnlyList<AntennaProfile> Antennas { get; init; } = Array.Empty<AntennaProfile>();
 
         /// <summary>

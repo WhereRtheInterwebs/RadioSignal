@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using RadioSignal.Radios;
 
 namespace RadioSignal.Hardware
@@ -13,6 +14,13 @@ namespace RadioSignal.Hardware
     /// There is no RF amplifier to switch, so <see cref="AMPEnable"/> is a no-op and the amplifier-off contract of
     /// <see cref="IRadioDevice"/> holds trivially. The bias tee (antenna-port power, where the build and dongle have
     /// one) is turned off on open and on close, as the HackRF's antenna power is.
+    /// </para>
+    /// <para>
+    /// Powering down: with <see cref="PowerDownWhenIdle"/> on, the dongle is closed once it has had no stream for
+    /// <see cref="PowerDownDelay"/>, which powers its tuner down (an open dongle runs warm even when nothing streams).
+    /// The object stays, with its identity and settings; tuning while it is down is only remembered, and the next
+    /// <see cref="StartRx(bool, int)"/> opens the dongle again (by identity, or by the same file descriptor) and applies
+    /// them. While it is down another program can take the dongle, and then that start fails.
     /// </para>
     /// <para>
     /// Gain: the tuner has one discrete gain table, so <see cref="LNAGainDb"/> + <see cref="VGAGainDb"/> is mapped onto
@@ -40,9 +48,21 @@ namespace RadioSignal.Hardware
             CanSweep = false,
         };
 
+        /// <summary>How long a dongle with <see cref="PowerDownWhenIdle"/> stays powered after its last stream ends.</summary>
+        public static readonly TimeSpan DefaultPowerDownDelay = TimeSpan.FromSeconds(30);
+
         private readonly object _gate = new();
         private IntPtr _handle;
+        private bool _disposed;
+        private readonly int _fileDescriptor = -1;
         private RtlSdrRxStream? _rx;
+        private System.Threading.Timer? _powerDownTimer;
+        private bool _powerDownWhenIdle;
+        private TimeSpan _powerDownDelay = DefaultPowerDownDelay;
+        // What the dongle was told, so that powering it up again restores it
+        private uint? _centerHz;
+        private uint? _bandwidthHz;
+        private int? _correctionPpm;
         private double _sampleRateMHz;
         private double _lnaGainDb = 16;
         private double _vgaGainDb = 16;
@@ -50,9 +70,10 @@ namespace RadioSignal.Hardware
         private bool _bandwidthUnsupported;
         private readonly int[] _gainTable;
 
-        private RtlSdrDevice(IntPtr handle, uint index, string identity, string usbSerial, string deviceName)
+        private RtlSdrDevice(IntPtr handle, uint index, string identity, string usbSerial, string deviceName, int fileDescriptor = -1)
         {
             _handle = handle;
+            _fileDescriptor = fileDescriptor;
             Index = index;
             Identity = identity;
             UsbSerial = usbSerial;
@@ -70,8 +91,8 @@ namespace RadioSignal.Hardware
         internal static RtlSdrDevice CreateDetachedForTests(string identity = "00000001") =>
             new(IntPtr.Zero, 0, identity, identity, "test");
 
-        /// <summary>USB index this device was opened at (changes when dongles are replugged).</summary>
-        public uint Index { get; }
+        /// <summary>USB index this device was opened at (changes when dongles are replugged, and may when it powers up again).</summary>
+        public uint Index { get; private set; }
 
         /// <summary>The serial string from the dongle's EEPROM (often "00000001" on cheap dongles).</summary>
         public string UsbSerial { get; }
@@ -217,7 +238,7 @@ namespace RadioSignal.Hardware
                 throw new RtlSdrException("rtlsdr_open_by_fd", result);
             string serial = serialNumber ?? "";
             var device = new RtlSdrDevice(handle, 0, serial.Length > 0 ? serial : "rtl#0", serial,
-                string.IsNullOrWhiteSpace(deviceName) ? "RTL2832U" : deviceName);
+                string.IsNullOrWhiteSpace(deviceName) ? "RTL2832U" : deviceName, fileDescriptor);
             try
             {
                 device.EnterSafeState();
@@ -327,6 +348,11 @@ namespace RadioSignal.Hardware
 
         private IntPtr Handle => _handle != IntPtr.Zero ? _handle : throw new ObjectDisposedException(nameof(RtlSdrDevice));
 
+        /// <summary>True while the dongle is open; false while it is powered down (or disposed). Tuning then only remembers.</summary>
+        private bool IsOpen => _handle != IntPtr.Zero;
+
+        private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
         private static void Check(int result, string call)
         {
             if (result != LibRtlSdr.Success)
@@ -344,8 +370,14 @@ namespace RadioSignal.Hardware
             {
                 if (!double.IsFinite(value) || !DefaultCapabilities.Receive.Contains(value))
                     throw new ArgumentOutOfRangeException(nameof(value), value, $"An RTL-SDR tunes {DefaultCapabilities.Receive}.");
+                uint hz = (uint)Math.Round(value * 1_000_000.0);
                 lock (_gate)
-                    Check(LibRtlSdr.rtlsdr_set_center_freq(Handle, (uint)Math.Round(value * 1_000_000.0)), "rtlsdr_set_center_freq");
+                {
+                    ThrowIfDisposed();
+                    if (IsOpen)
+                        Check(LibRtlSdr.rtlsdr_set_center_freq(_handle, hz), "rtlsdr_set_center_freq");
+                    _centerHz = hz;
+                }
             }
         }
 
@@ -362,7 +394,9 @@ namespace RadioSignal.Hardware
                     throw new ArgumentOutOfRangeException(nameof(value), value, "An RTL-SDR samples at 0.225–0.3 or 0.9–3.2 MSPS.");
                 lock (_gate)
                 {
-                    Check(LibRtlSdr.rtlsdr_set_sample_rate(Handle, (uint)Math.Round(value * 1_000_000.0)), "rtlsdr_set_sample_rate");
+                    ThrowIfDisposed();
+                    if (IsOpen)
+                        Check(LibRtlSdr.rtlsdr_set_sample_rate(_handle, (uint)Math.Round(value * 1_000_000.0)), "rtlsdr_set_sample_rate");
                     _sampleRateMHz = value;
                 }
             }
@@ -378,17 +412,25 @@ namespace RadioSignal.Hardware
                 uint hz = (uint)Math.Clamp(Math.Round(value * 1_000_000.0), 0, uint.MaxValue);
                 lock (_gate)
                 {
-                    if (_bandwidthUnsupported)
-                        return;
-                    try
-                    {
-                        Check(LibRtlSdr.rtlsdr_set_tuner_bandwidth(Handle, hz), "rtlsdr_set_tuner_bandwidth");
-                    }
-                    catch (EntryPointNotFoundException)
-                    {
-                        _bandwidthUnsupported = true;
-                    }
+                    ThrowIfDisposed();
+                    _bandwidthHz = hz;
+                    if (IsOpen)
+                        ApplyBandwidth();
                 }
+            }
+        }
+
+        private void ApplyBandwidth()
+        {
+            if (_bandwidthUnsupported || _bandwidthHz is not uint hz)
+                return;
+            try
+            {
+                Check(LibRtlSdr.rtlsdr_set_tuner_bandwidth(Handle, hz), "rtlsdr_set_tuner_bandwidth");
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _bandwidthUnsupported = true;
             }
         }
 
@@ -423,6 +465,8 @@ namespace RadioSignal.Hardware
 
         private void ApplyGain()
         {
+            if (!IsOpen)
+                return; // remembered in _lnaGainDb/_vgaGainDb; applied when the dongle powers up
             int? tenths = NearestGainTenthsDb(_gainTable, _lnaGainDb + _vgaGainDb);
             if (tenths is not int g || g == _appliedGainTenthsDb)
                 return;
@@ -469,12 +513,22 @@ namespace RadioSignal.Hardware
             {
                 lock (_gate)
                 {
-                    int result = LibRtlSdr.rtlsdr_set_freq_correction(Handle, value);
-                    // librtlsdr returns -2 when the value is already set
-                    if (result != LibRtlSdr.Success && result != -2)
-                        throw new RtlSdrException("rtlsdr_set_freq_correction", result);
+                    ThrowIfDisposed();
+                    _correctionPpm = value;
+                    if (IsOpen)
+                        ApplyCorrection();
                 }
             }
+        }
+
+        private void ApplyCorrection()
+        {
+            if (_correctionPpm is not int ppm)
+                return;
+            int result = LibRtlSdr.rtlsdr_set_freq_correction(Handle, ppm);
+            // librtlsdr returns -2 when the value is already set
+            if (result != LibRtlSdr.Success && result != -2)
+                throw new RtlSdrException("rtlsdr_set_freq_correction", result);
         }
 
         public bool IsStreaming
@@ -487,21 +541,182 @@ namespace RadioSignal.Hardware
         }
         #endregion
 
+        #region Powering down while idle
+        /// <summary>
+        /// Close the dongle (powering its tuner down) once it has gone <see cref="PowerDownDelay"/> without a stream,
+        /// and open it again when the next stream starts. Off by default.
+        /// </summary>
+        public bool PowerDownWhenIdle
+        {
+            get { lock (_gate) return _powerDownWhenIdle; }
+            set
+            {
+                lock (_gate)
+                {
+                    if (_powerDownWhenIdle == value || _disposed)
+                        return;
+                    _powerDownWhenIdle = value;
+                    ArmPowerDown();
+                }
+            }
+        }
+
+        /// <summary>How long the dongle stays powered after its last stream (<see cref="DefaultPowerDownDelay"/>).</summary>
+        public TimeSpan PowerDownDelay
+        {
+            get { lock (_gate) return _powerDownDelay; }
+            set
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+                lock (_gate)
+                {
+                    _powerDownDelay = value;
+                    ArmPowerDown();
+                }
+            }
+        }
+
+        /// <summary>True while the dongle is closed to save power; the next stream opens it again.</summary>
+        public bool IsPoweredDown
+        {
+            get { lock (_gate) return !_disposed && _handle == IntPtr.Zero; }
+        }
+
+        /// <summary>Raised (on a timer or stream-starting thread) when the dongle powers down, and when it powers up again.</summary>
+        public event Action<RtlSdrDevice>? PowerChanged;
+
+        /// <summary>Under _gate: (re)starts the countdown when idle and asked to, else stops it.</summary>
+        private void ArmPowerDown()
+        {
+            if (_disposed || !_powerDownWhenIdle || _rx != null || _handle == IntPtr.Zero)
+            {
+                _powerDownTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                return;
+            }
+            _powerDownTimer ??= new System.Threading.Timer(_ => PowerDownIfIdle(), null, Timeout.Infinite, Timeout.Infinite);
+            _powerDownTimer.Change(_powerDownDelay, Timeout.InfiniteTimeSpan);
+        }
+
+        private void PowerDownIfIdle()
+        {
+            lock (_gate)
+            {
+                if (_disposed || !_powerDownWhenIdle || _rx != null || _handle == IntPtr.Zero)
+                    return;
+                CloseNative();
+                Console.WriteLine($"[RTL-SDR] {this}: no stream for {_powerDownDelay.TotalSeconds:0} s, powered down until the next one.");
+            }
+            RaisePowerChanged();
+        }
+
+        /// <summary>Under _gate: opens a powered-down dongle again and gives it back its settings.</summary>
+        private void PowerUp()
+        {
+            IntPtr handle;
+            if (_fileDescriptor >= 0)
+            {
+                int result = LibRtlSdr.rtlsdr_open_by_fd(&handle, _fileDescriptor);
+                if (result != LibRtlSdr.Success || handle == IntPtr.Zero)
+                    throw new RtlSdrException("rtlsdr_open_by_fd", result);
+            }
+            else
+            {
+                handle = OpenByIdentity(Identity, out uint index);
+                Index = index;
+            }
+            _handle = handle;
+            _appliedGainTenthsDb = int.MinValue;
+            try
+            {
+                SetBiasTeeQuietly(false);
+                Check(LibRtlSdr.rtlsdr_set_agc_mode(_handle, 0), "rtlsdr_set_agc_mode");
+                Check(LibRtlSdr.rtlsdr_set_tuner_gain_mode(_handle, 1), "rtlsdr_set_tuner_gain_mode");
+                ApplyGain();
+                Check(LibRtlSdr.rtlsdr_set_sample_rate(_handle, (uint)Math.Round(_sampleRateMHz * 1_000_000.0)), "rtlsdr_set_sample_rate");
+                ApplyCorrection();
+                if (_centerHz is uint hz)
+                    Check(LibRtlSdr.rtlsdr_set_center_freq(_handle, hz), "rtlsdr_set_center_freq");
+                ApplyBandwidth();
+            }
+            catch
+            {
+                CloseNative();
+                throw;
+            }
+            Console.WriteLine($"[RTL-SDR] {this}: powered up for a stream.");
+        }
+
+        /// <summary>Opens the plugged-in dongle with this identity, or explains why it can't.</summary>
+        private static IntPtr OpenByIdentity(string identity, out uint index)
+        {
+            uint count = LibRtlSdr.rtlsdr_get_device_count();
+            var serials = new string[count];
+            for (uint i = 0; i < count; i++)
+                serials[i] = ReadUsbSerial(i);
+            int found = Array.IndexOf(AssignIdentities(serials), identity);
+            if (found < 0)
+                throw new System.IO.IOException($"RTL-SDR {identity} was powered down while idle and isn't plugged in any more.");
+            index = (uint)found;
+            IntPtr handle;
+            int result = LibRtlSdr.rtlsdr_open(&handle, index);
+            if (result != LibRtlSdr.Success || handle == IntPtr.Zero)
+                throw new System.IO.IOException($"RTL-SDR {identity} was powered down while idle and can't be opened again ({result}): another program may have it.");
+            return handle;
+        }
+
+        /// <summary>Under _gate: bias tee off, then closes the native device; the object stays usable unless disposed.</summary>
+        private void CloseNative()
+        {
+            if (_handle == IntPtr.Zero)
+                return;
+            SetBiasTeeQuietly(false);
+            int result = LibRtlSdr.rtlsdr_close(_handle);
+            _handle = IntPtr.Zero;
+            _appliedGainTenthsDb = int.MinValue;
+            if (result != LibRtlSdr.Success)
+                Console.WriteLine($"[RTL-SDR] rtlsdr_close: {result}");
+        }
+
+        private void RaisePowerChanged()
+        {
+            try { PowerChanged?.Invoke(this); }
+            catch (Exception ex) { Console.WriteLine($"[RTL-SDR] {ex.Message}"); }
+        }
+        #endregion
+
         #region Streams
         IRadioRxStream IRadioDevice.StartRx(bool enableAmp) => StartRx(enableAmp);
 
         /// <summary>Starts receiving at the current tuning. There is no amplifier, so <paramref name="enableAmp"/> is ignored.</summary>
         public RtlSdrRxStream StartRx(bool enableAmp, int ringBytes = RtlSdrRxStream.DefaultRingBytes)
         {
-            lock (_gate)
+            bool poweredUp = false;
+            try
             {
-                if (_rx != null)
-                    throw new InvalidOperationException("The RTL-SDR is already streaming; stop the current stream first.");
-                Check(LibRtlSdr.rtlsdr_reset_buffer(Handle), "rtlsdr_reset_buffer");
-                var stream = new RtlSdrRxStream(this, ringBytes);
-                _rx = stream;
-                stream.Start(_handle);
-                return stream;
+                lock (_gate)
+                {
+                    ThrowIfDisposed();
+                    if (_rx != null)
+                        throw new InvalidOperationException("The RTL-SDR is already streaming; stop the current stream first.");
+                    if (_handle == IntPtr.Zero)
+                    {
+                        PowerUp();
+                        poweredUp = true;
+                    }
+                    _powerDownTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                    Check(LibRtlSdr.rtlsdr_reset_buffer(Handle), "rtlsdr_reset_buffer");
+                    var stream = new RtlSdrRxStream(this, ringBytes);
+                    _rx = stream;
+                    stream.Start(_handle);
+                    return stream;
+                }
+            }
+            finally
+            {
+                lock (_gate)
+                    ArmPowerDown(); // a start that failed leaves it idle, to power down again
+                if (poweredUp)
+                    RaisePowerChanged();
             }
         }
 
@@ -529,6 +744,7 @@ namespace RadioSignal.Hardware
             {
                 if (_rx == stream)
                     _rx = null;
+                ArmPowerDown();
             }
         }
         #endregion
@@ -538,6 +754,11 @@ namespace RadioSignal.Hardware
             RtlSdrRxStream? rx;
             lock (_gate)
             {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                _powerDownTimer?.Dispose();
+                _powerDownTimer = null;
                 if (_handle == IntPtr.Zero)
                     return;
                 rx = _rx;
@@ -555,12 +776,8 @@ namespace RadioSignal.Hardware
                     Console.WriteLine("[RTL-SDR] async read did not stop; leaving the device open.");
                     return;
                 }
-                SetBiasTeeQuietly(false);
-                int result = LibRtlSdr.rtlsdr_close(_handle);
-                _handle = IntPtr.Zero;
+                CloseNative();
                 _rx = null;
-                if (result != LibRtlSdr.Success)
-                    Console.WriteLine($"[RTL-SDR] rtlsdr_close: {result}");
             }
         }
 

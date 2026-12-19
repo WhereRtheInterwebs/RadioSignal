@@ -938,6 +938,7 @@ public partial class MainActivity : Activity
                     connection.ClaimInterface(device.GetInterface(0), true);
                 string product = device.ProductName ?? "RTL2832U";
                 var rtl = RtlSdrDevice.OpenFromFileDescriptor(fd, device.SerialNumber ?? "", product);
+                rtl.PowerDownWhenIdle = true; // saves the phone's battery between streams; reopens from the same fd
                 ProbeRuntime.SetDevice(connection, rtl, $"{product} · {serial} · tuner {rtl.TunerName}", device.DeviceName);
                 Log($"Opened via fd {fd} in {sw.ElapsedMilliseconds} ms");
                 Log($"  {device.ManufacturerName} {device.ProductName} serial {device.SerialNumber}");

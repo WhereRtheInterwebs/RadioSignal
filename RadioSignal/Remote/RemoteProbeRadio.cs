@@ -1024,6 +1024,26 @@ namespace RadioSignal.Remote
             }
         }
 
+        /// <summary>
+        /// Gives the probe this radio's auto power-down setting (an RTL-SDR there is powered down after a while without
+        /// a stream). False when it couldn't be told (link down, or an older probe, which keeps powering down).
+        /// </summary>
+        public bool TellPowerDownWhenIdle(bool on)
+        {
+            try
+            {
+                Call(ProbeOp.SetPowerDownWhenIdle, c: on ? 1 : 0, timeout: TimeSpan.FromSeconds(5));
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or InvalidOperationException or ObjectDisposedException or ArgumentException or TimeoutException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>True while the probe reports its RTL-SDR powered down while idle.</summary>
+        public bool IsRadioPoweredDown => DeviceStatus is { RadioPoweredDown: true };
+
         private string Call(ProbeOp op, double a = 0, double b = 0, int c = 0, string? text = null, TimeSpan? timeout = null)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);

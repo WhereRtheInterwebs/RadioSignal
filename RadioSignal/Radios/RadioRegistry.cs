@@ -26,7 +26,29 @@ namespace RadioSignal.Radios
         public RadioRegistry(RadioProfileStore? profiles = null)
         {
             Profiles = profiles ?? new RadioProfileStore(null);
-            Profiles.Changed += _ => RaiseChanged();
+            Profiles.Changed += profile =>
+            {
+                if (Find(profile.Id) is { } host)
+                    ApplyPowerSetting(host);
+                RaiseChanged();
+            };
+        }
+
+        /// <summary>
+        /// Gives an RTL-SDR its profile's auto power-down setting: one on this computer directly, one on a probe over
+        /// the link (in the background: it waits for the probe's answer). Other radios ignore it.
+        /// </summary>
+        private static void ApplyPowerSetting(RadioHost host)
+        {
+            bool on = host.Profile.PowerDownWhenIdle;
+            if (host.Device is RtlSdrDevice rtl)
+                rtl.PowerDownWhenIdle = on;
+            else if (host.Device is RadioSignal.Remote.RemoteProbeRadio probe && host.HardwareKind == RadioKind.RtlSdr)
+                _ = System.Threading.Tasks.Task.Run(() =>
+                {
+                    if (!probe.TellPowerDownWhenIdle(on))
+                        Console.WriteLine($"[Radios] {host}: couldn't give the probe its auto power-down setting (older probe, or link down)");
+                });
         }
 
         public RadioProfileStore Profiles { get; }
@@ -98,6 +120,9 @@ namespace RadioSignal.Radios
                 host = new RadioHost(this, id, device, persistent);
                 _hosts.Add(host);
             }
+            ApplyPowerSetting(host);
+            if (device is RtlSdrDevice rtl)
+                rtl.PowerChanged += _ => RaiseChanged(); // the Radio Manager shows a powered-down radio
             Console.WriteLine($"[Radios] Added {host}");
             RaiseChanged();
             return host;
@@ -159,6 +184,7 @@ namespace RadioSignal.Radios
             if (host is { Persistent: false })
             {
                 _transient[profile.Id] = profile;
+                ApplyPowerSetting(host);
                 RaiseChanged();
                 return;
             }

@@ -414,6 +414,7 @@ namespace RadioSignal.Remote
     {
         public bool UnderVoltageNow => (Power & ProbePowerFlags.UnderVoltageNow) != 0;
         public bool UnderVoltageSinceStart => (Power & ProbePowerFlags.UnderVoltageSinceStart) != 0;
+        public bool RadioPoweredDown => (Power & ProbePowerFlags.RadioPoweredDown) != 0;
     }
 
     /// <summary>The supply flags of a <see cref="ProbeMessageType.DeviceStatus"/>.</summary>
@@ -425,6 +426,8 @@ namespace RadioSignal.Remote
         UnderVoltageNow = 1,
         /// <summary>It was at some point since the probe started.</summary>
         UnderVoltageSinceStart = 2,
+        /// <summary>This link's radio (an RTL-SDR) is powered down while idle; the next stream powers it up.</summary>
+        RadioPoweredDown = 4,
     }
 
     internal enum ProbeOp : byte
@@ -499,6 +502,11 @@ namespace RadioSignal.Remote
         /// goes back to waiting for one. Older probes answer Unsupported and learn on their next link (401).
         /// </summary>
         Revoked = 22,
+        /// <summary>
+        /// The desktop's auto power-down setting for this link's radio: c = 0 keep it powered / 1 power an RTL-SDR down
+        /// after a while without a stream (the probe's default). Other radios ignore it. Older probes answer Unsupported.
+        /// </summary>
+        SetPowerDownWhenIdle = 23,
     }
 
     internal static class ProbeOpFlags
