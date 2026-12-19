@@ -11,8 +11,11 @@
    Web Bluetooth only relays bytes; ProbeSetupClient runs the setup-code exchange and seals every request here.
    With LinkDevice set, the same card changes a connected probe's Wi-Fi over its probe link instead (no Bluetooth). *@
 
-<section class="bs-card">
-    @if (LinkDevice != null)
+<section class="bs-card @(Embedded ? "bs-embedded" : "")">
+    @if (Embedded)
+    {
+    }
+    else if (LinkDevice != null)
     {
         <h5><i class="bi bi-wifi"></i> Wi-Fi of @(Registry.Find(LinkDevice)?.Name ?? "the probe")</h5>
     }
@@ -42,9 +45,8 @@
     else if (_client == null)
     {
         <p class="bs-help">
-            For a probe with no screen, such as a Raspberry Pi: give it Wi-Fi and pair it with this desktop, from any device
-            near it that runs this page in Chrome or Edge. If you gave the probe a setup code, the page asks for it.
-            A probe already paired here opens straight away: change its Wi-Fi networks, or unpair it.
+            Near the Pi, open this page in Chrome or Edge on a PC or phone with Bluetooth, and find it: this card gives it
+            Wi-Fi and pairs it. It asks for the setup code if the Pi has one. A Pi already paired here opens to its Wi-Fi.
         </p>
         <button type="button" class="btn btn-sm btn-info" @ref="_findButton" disabled="@(_supported != true || _connecting)">
             <i class="bi bi-search"></i> @(_connecting ? $"Connecting to {_deviceName}…" : "Find a probe")
@@ -217,6 +219,9 @@
 
     /// <summary>Set: change this paired, connected probe's Wi-Fi over its probe link (no Bluetooth, no Find button).</summary>
     [Parameter] public string? LinkDevice { get; set; }
+
+    /// <summary>Inside another card (Add a probe): no frame or heading of its own.</summary>
+    [Parameter] public bool Embedded { get; set; }
 
     /// <summary>The card closed (link mode): the page takes it away.</summary>
     [Parameter] public EventCallback OnClose { get; set; }
