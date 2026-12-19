@@ -350,6 +350,7 @@
         LnaGain = radio.LNAGainDb;
         VgaGain = radio.VGAGainDb;
         TxPower = radio.TXVGAGainDb;
+        SyncToRadioLimits();
         RefreshSavedCapturesList();
 
         radio.HardwareDisconnected += HandleHardwareDisconnected;
@@ -402,8 +403,24 @@
     {
         _ = InvokeAsync(() =>
         {
+            SyncToRadioLimits();
             StateHasChanged();
         });
+    }
+
+    /// <summary>
+    /// Picks up the gains the pipeline gave the radio just connected (an RTL-SDR starts at 0 dB) and brings the
+    /// tuning and gains inside what it allows, so the inputs show what the radio is really using.
+    /// </summary>
+    private void SyncToRadioLimits()
+    {
+        if (_isStreaming || _isReplaying) return;
+        var limits = RfInputLimits.For(radio);
+        Freq = Math.Clamp(Freq, limits.MinCenterFreqMHz, limits.MaxCenterFreqMHz);
+        SampRate = Math.Clamp(SampRate, limits.MinSampleRateMSPS, limits.MaxSampleRateMSPS);
+        LnaGain = Math.Clamp(radio.LNAGainDb, limits.MinLnaGainDb, limits.MaxLnaGainDb);
+        VgaGain = Math.Clamp(radio.VGAGainDb, limits.MinVgaGainDb, limits.MaxVgaGainDb);
+        TxPower = Math.Clamp(TxPower, limits.MinTxPowerDb, limits.MaxTxPowerDb);
     }
 
     // Any page (Telecommand, Packet Analyzer) may transmit to a .cs8 file; surface it in the capture library
@@ -759,10 +776,12 @@
         _isStreaming = true;
         _cts = new CancellationTokenSource();
 
-        if (SampRate < 2.0)
+        var limits = RfInputLimits.For(radio);
+        if (SampRate < limits.MinLiveSampleRateMSPS || SampRate > limits.MaxSampleRateMSPS)
         {
-            SampRate = 8.0;
+            SampRate = limits.DefaultLiveSampleRateMSPS;
         }
+        Freq = Math.Clamp(Freq, limits.MinCenterFreqMHz, limits.MaxCenterFreqMHz);
 
         await radio.SetFrequencyAsync(Freq);
         await radio.SetSampleRateAsync(SampRate);

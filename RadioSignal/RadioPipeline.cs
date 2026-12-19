@@ -296,6 +296,25 @@ namespace RadioSignal
         /// <summary>True when the radio in use is a remote probe.</summary>
         public bool IsProbeConnected => device is Remote.RemoteProbeRadio;
 
+        /// <summary>
+        /// The radio hardware in use: the device's kind, or for a remote probe the radio plugged into it.
+        /// <see cref="RadioSignal.Radios.RadioKind.Other"/> when none is connected.
+        /// </summary>
+        public RadioSignal.Radios.RadioKind HardwareKind => KindOf(device);
+
+        /// <summary>What the radio in use can do (tuning range, sample rates), or null when none is connected.</summary>
+        public RadioSignal.Radios.RadioCapabilities? Capabilities => device?.Capabilities;
+
+        private static RadioSignal.Radios.RadioKind KindOf(IRadioDevice? radio) => radio switch
+        {
+            Remote.RemoteProbeRadio probe => probe.RemoteRadioKind,
+            null => RadioSignal.Radios.RadioKind.Other,
+            _ => radio.Kind,
+        };
+
+        // The hardware kind of the last radio attached, so an RTL-SDR's default gain applies only on a change of kind
+        private RadioSignal.Radios.RadioKind _lastAttachedKind = RadioSignal.Radios.RadioKind.Other;
+
         /// <summary>The paired phone whose probe is the radio in use, or null.</summary>
         public string? ProbeDeviceInUse => (device as Remote.RemoteProbeRadio)?.DeviceId;
 
@@ -765,6 +784,14 @@ namespace RadioSignal
             {
                 _AMPEnable = false;
                 Console.WriteLine($"[RadioPipeline] Opened {radio.Description}");
+                var kind = KindOf(radio);
+                if (kind == RadioSignal.Radios.RadioKind.RtlSdr && _lastAttachedKind != RadioSignal.Radios.RadioKind.RtlSdr)
+                {
+                    // An RTL-SDR's tuner gain is LNA + VGA in one table: start it at 0 dB, not the HackRF's 40 dB LNA
+                    _LNAGainDb = 0;
+                    _VGAGainDb = 0;
+                }
+                _lastAttachedKind = kind;
                 CenterFrequencyMHz = _centerFrequencyMHz;
                 TXVGAGainDb = _TXVGAGainDb;
                 LNAGainDb = _LNAGainDb;
