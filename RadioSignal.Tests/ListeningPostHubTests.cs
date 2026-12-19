@@ -48,8 +48,8 @@ public class ListeningPostHubTests
         var view = ListeningPostHub.ViewOf(ListeningPostBand.MarineWeather.Options);
         var span = ListeningPostHub.SpanOf(ListeningPostBand.MarineWeather);
         Assert.True(view.Contains(span));
-        Assert.InRange(span.LowMHz - view.LowMHz, 0.02, 0.2);
-        Assert.InRange(view.HighMHz - span.HighMHz, 0.02, 0.2);
+        Assert.InRange(span.LowMHz - view.LowMHz, 0.15, 0.4);
+        Assert.InRange(view.HighMHz - span.HighMHz, 0.15, 0.4);
         // Never beyond what the radio samples
         foreach (var band in ListeningPostBand.All)
         {

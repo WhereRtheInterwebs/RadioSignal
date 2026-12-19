@@ -369,20 +369,38 @@ window.listeningPost = (function () {
                 ghost.textContent = name;
             }
         };
-        const onUp = () => {
-            part.removeEventListener('pointermove', onMove);
-            part.removeEventListener('pointerup', onUp);
-            part.removeEventListener('pointercancel', onUp);
-            const done = () => { if (ghost) ghost.remove(); part.style.opacity = ''; };
-            if (!moved || !target || !(lowMHz > 0) || !dotnet) { done(); return; }
-            // The ghost stays where it was dropped until the page has the radio there (or says it can't)
-            Promise.resolve(dotnet.invokeMethodAsync('DropRadio', radioId, target.dataset.band, lowMHz))
-                .then(() => setTimeout(done, 400))
-                .catch(done);
+        // Listened for on the window, not the stretch: the page redraws the band as the drop lands, and a stretch
+        // taken out of it mid-drag would never hear the release (the ghost was left floating)
+        let ended = false;
+        const onUp = (u) => {
+            if (ended) return;
+            ended = true;
+            window.removeEventListener('pointermove', onMove, true);
+            window.removeEventListener('pointerup', onUp, true);
+            window.removeEventListener('pointercancel', onCancel, true);
+            window.removeEventListener('keydown', onKey, true);
+            let removed = false;
+            const done = () => {
+                if (removed) return;
+                removed = true;
+                if (ghost) ghost.remove();
+                part.style.opacity = '';
+            };
+            if (u && u.type === 'pointerup' && moved) onMove(u); // where it was let go, exactly
+            if (!u || !moved || !target || !(lowMHz > 0) || !dotnet) { done(); return; }
+            // The ghost stays where it was dropped until the page has the radio there (or says it can't), at most 4 s
+            setTimeout(done, 4000);
+            try {
+                Promise.resolve(dotnet.invokeMethodAsync('DropRadio', radioId, target.dataset.band, lowMHz))
+                    .then(() => setTimeout(done, 400), done);
+            } catch (err) { done(); }
         };
-        part.addEventListener('pointermove', onMove);
-        part.addEventListener('pointerup', onUp);
-        part.addEventListener('pointercancel', onUp);
+        const onCancel = () => onUp(null);
+        const onKey = (k) => { if (k.key === 'Escape') onUp(null); };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+        window.addEventListener('pointercancel', onCancel, true);
+        window.addEventListener('keydown', onKey, true);
     }
 
     // The page may be gone (a lost connection): the card just stays as it is

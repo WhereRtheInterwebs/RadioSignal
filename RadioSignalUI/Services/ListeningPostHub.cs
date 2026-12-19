@@ -122,7 +122,7 @@ public sealed class ListeningPostHub : IDisposable
     {
         var sampled = FrequencyRange.Around(options.CenterFrequencyMHz, options.SampleRateMHz);
         var span = SpanOf(options);
-        double margin = Math.Max(options.ChannelSpacingKHz / 1000.0, span.WidthMHz * 0.015);
+        double margin = Math.Max(2 * options.ChannelSpacingKHz / 1000.0, span.WidthMHz * 0.04);
         double low = Math.Max(sampled.LowMHz, span.LowMHz - margin), high = Math.Min(sampled.HighMHz, span.HighMHz + margin);
         return high > low ? new FrequencyRange(low, high) : sampled;
     }
