@@ -81,13 +81,22 @@ public sealed class ListeningPostService : IDisposable
     private sealed class Segment
     {
         public required RadioPipeline Pipeline { get; init; }
-        public required ListeningPostEngine Engine { get; init; }
-        public required CoverageSegment Plan { get; init; }
+
+        /// <summary>Its engine and plan: both replaced, on the segment's own thread, when it is moved (<see cref="MoveSegment"/>).</summary>
+        public required ListeningPostEngine Engine { get; set; }
+        public required CoverageSegment Plan { get; set; }
         public required string RadioName { get; init; }
+
+        /// <summary>How much of the radio's sample rate is clean, for placing it again when it is moved.</summary>
+        public double UsableFraction { get; init; } = 0.8;
         public RadioPipeline.RawRxLease? Lease { get; set; }
 
         /// <summary>The correction the radio was tuned with for this run, in ppm.</summary>
         public double AppliedPpm { get; set; }
+
+        /// <summary>Where the user moved it to, waiting for its thread to retune; and what ends the engine's run for that.</summary>
+        public CoverageSegment? PendingMove;
+        public CancellationTokenSource? MoveWake;
     }
 
     // The segments while a band is split over several radios; empty when one radio (or simulation, or a capture) has it
@@ -713,6 +722,7 @@ public sealed class ListeningPostService : IDisposable
                     Engine = new ListeningPostEngine(part.Options),
                     Plan = part,
                     RadioName = host!.DisplayName,
+                    UsableFraction = host.Capabilities.UsableBandwidthFraction,
                     Lease = lease,
                     AppliedPpm = pipeline.CorrectionPpm,
                 });
@@ -733,24 +743,9 @@ public sealed class ListeningPostService : IDisposable
             return;
         }
 
-        foreach (var s in started)
-        {
-            s.Engine.StationFound += station =>
-            {
-                if (RecordAll)
-                    StartRecording(KHz(station));
-                Changed?.Invoke();
-            };
-            s.Engine.AudioReady += OnAudio;
-            if (Band.IsBroadcast)
-            {
-                var segment = s;
-                LearnTuningFrom(s.Engine, s.Pipeline, () => segment.AppliedPpm);
-            }
-        }
         var lead = started[0];
-        lead.Engine.SpectrumUpdated += PackCompositeSpectrum;
-        lead.Engine.BlockProcessed += FinishFrame;
+        foreach (var s in started)
+            HookSegmentEngine(s, s.Engine, lead: s == lead);
         Engine = lead.Engine;
         AppliedTuningPpm = lead.AppliedPpm;
         Console.WriteLine($"[ListeningPost] {Band.Name} split over {started.Count} radios: " +
@@ -779,18 +774,127 @@ public sealed class ListeningPostService : IDisposable
     private void RunSegment(Segment segment, CancellationToken token)
     {
         try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
-        var o = segment.Engine.Options;
         while (segment.Lease is { } current)
         {
-            bool paused = RunLeased(current, segment.RadioName, token,
-                t => segment.Engine.Run(current.Stream, t, BlockSamplesFor(o)), segment.Pipeline);
+            bool paused = RunLeased(current, segment.RadioName, token, t => RunMovable(segment, current, t), segment.Pipeline);
             segment.Lease = null;
             Changed?.Invoke();
             if (!paused)
                 break;
+            // Resumes where it was last moved to
+            var o = segment.Engine.Options;
             segment.Lease = Resume(current.PreemptReason, ct => segment.Pipeline.OpenRawRxAsync(o.CenterFrequencyMHz, o.SampleRateMHz,
                 o.FilterBandwidthMHz, enableAmp: Amp, cancellationToken: ct), token);
             segment.AppliedPpm = segment.Pipeline.CorrectionPpm;
+        }
+    }
+
+    /// <summary>
+    /// The segment's engine on its stream until <paramref name="token"/> ends it. A move (<see cref="MoveSegment"/>)
+    /// ends just the engine's run: the radio is retuned live, a new engine takes the new channels, and the same stream
+    /// carries on, so the other radios never stop.
+    /// </summary>
+    private void RunMovable(Segment segment, RadioPipeline.RawRxLease lease, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(token);
+            Volatile.Write(ref segment.MoveWake, wake);
+            // A move asked for just before the wake was there to cancel
+            if (Volatile.Read(ref segment.PendingMove) != null)
+                wake.Cancel();
+            var engine = segment.Engine;
+            engine.Run(lease.Stream, wake.Token, BlockSamplesFor(engine.Options));
+            Volatile.Write(ref segment.MoveWake, null);
+            if (token.IsCancellationRequested || Interlocked.Exchange(ref segment.PendingMove, null) is not { } move)
+                return;
+            ApplyMove(segment, lease, move);
+        }
+    }
+
+    /// <summary>Retunes the segment's radio for <paramref name="move"/> and gives it a new engine for its channels.</summary>
+    private void ApplyMove(Segment segment, RadioPipeline.RawRxLease lease, CoverageSegment move)
+    {
+        if (!lease.Retune(move.Options.CenterFrequencyMHz, move.Options.FilterBandwidthMHz))
+        {
+            Status = $"{segment.RadioName} could not be retuned there.";
+            Changed?.Invoke();
+            return;
+        }
+        var old = segment.Engine;
+        bool lead = ReferenceEquals(Engine, old);
+        if (lead)
+        {
+            old.SpectrumUpdated -= PackCompositeSpectrum;
+            old.BlockProcessed -= FinishFrame;
+        }
+        var engine = new ListeningPostEngine(move.Options);
+        HookSegmentEngine(segment, engine, lead);
+        lock (_gate)
+        {
+            segment.Engine = engine;
+            segment.Plan = move;
+            if (lead)
+                Engine = engine;
+            CoverageGaps = CoveragePlanner.Gaps(Band.Options, _segments.Select(s => s.Plan.Options));
+        }
+        // The stations it no longer hears: their recordings end
+        var kept = new HashSet<int>(engine.Stations.Select(KHz));
+        foreach (var station in old.Stations)
+        {
+            int khz = KHz(station);
+            if (!kept.Contains(khz) && !_segments.Any(s => s != segment && s.Engine.Stations.Any(o => KHz(o) == khz)))
+                StopRecording(khz);
+        }
+        Status = "";
+        Console.WriteLine($"[ListeningPost] {segment.RadioName} moved to {move.Covers}");
+        Changed?.Invoke();
+    }
+
+    /// <summary>Hooks a segment's engine up as the first engines are: found stations, audio, tuning, and (the lead) the frames.</summary>
+    private void HookSegmentEngine(Segment segment, ListeningPostEngine engine, bool lead)
+    {
+        engine.StationFound += station =>
+        {
+            if (RecordAll)
+                StartRecording(KHz(station));
+            Changed?.Invoke();
+        };
+        engine.AudioReady += OnAudio;
+        if (Band.IsBroadcast)
+            LearnTuningFrom(engine, segment.Pipeline, () => segment.AppliedPpm);
+        if (lead)
+        {
+            engine.SpectrumUpdated += PackCompositeSpectrum;
+            engine.BlockProcessed += FinishFrame;
+        }
+    }
+
+    /// <summary>
+    /// Moves segment <paramref name="index"/> of the split band (as <see cref="Coverage"/> lists them) so its lower
+    /// edge is near <paramref name="lowMHz"/>: the channels from there that fit its radio, less those another radio
+    /// has. Its radio is retuned live; the other radios carry on. False when it can't be moved there (paused, or no
+    /// channel left for it) or it is already there.
+    /// </summary>
+    public bool MoveSegment(int index, double lowMHz)
+    {
+        lock (_gate)
+        {
+            var segments = _segments;
+            if ((uint)index >= (uint)segments.Count || !double.IsFinite(lowMHz))
+                return false;
+            var segment = segments[index];
+            if (segment.Lease == null)
+                return false;
+            var o = segment.Plan.Options;
+            var taken = segments.Where(s => s != segment).SelectMany(s => ListeningPostEngine.ChannelList(s.Plan.Options));
+            var move = CoveragePlanner.PlaceAt(Band.Options, segment.Plan.RadioId, segment.RadioName, o.SampleRateMHz,
+                segment.UsableFraction, lowMHz, taken);
+            if (move == null || move.Covers == segment.Plan.Covers)
+                return false;
+            Volatile.Write(ref segment.PendingMove, move);
+            try { Volatile.Read(ref segment.MoveWake)?.Cancel(); } catch (ObjectDisposedException) { }
+            return true;
         }
     }
 

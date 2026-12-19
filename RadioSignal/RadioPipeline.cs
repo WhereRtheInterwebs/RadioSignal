@@ -1739,6 +1739,27 @@ namespace RadioSignal
                 }
             }
 
+            /// <summary>
+            /// Retunes the running stream to <paramref name="centerFrequencyMHz"/> (corrected for the radio's frequency
+            /// error, as when it was opened) with a filter of <paramref name="filterBandwidthMHz"/>, live: the stream
+            /// keeps running at its sample rate. The pipeline's own tuning comes back when the lease ends. Returns
+            /// false if the radio refused (it is left where it was).
+            /// </summary>
+            public bool Retune(double centerFrequencyMHz, double filterBandwidthMHz)
+            {
+                try
+                {
+                    _device.FilterBandwidthMHz = filterBandwidthMHz;
+                    _device.CarrierFrequencyMHz = _pipeline.Corrected(_device, centerFrequencyMHz);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Lease retune refused: {ex.Message}");
+                    return false;
+                }
+            }
+
             private protected override void DisposeStream() => Stream.Dispose();
         }
 
