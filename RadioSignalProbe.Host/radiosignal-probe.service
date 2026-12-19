@@ -22,6 +22,9 @@ SupplementaryGroups=bluetooth netdev
 StateDirectory=radiosignal-probe
 StateDirectoryMode=0700
 Environment=DOTNET_gcServer=0
+# No profile-guided optimization: on a Pi 3 it compiles the channelizer's FIR loop slower, and live channelizing at
+# 2.4 MSPS took 28-29% of real time with it against 21.5-22% without (README, "Benchmarks: Raspberry Pi 3 B")
+Environment=DOTNET_TieredPGO=0
 # Environment=RADIOSIGNAL_PROBE_NAME=Attic probe
 # Environment=RADIOSIGNAL_PROBE_SERIAL=a06063c8
 Restart=always

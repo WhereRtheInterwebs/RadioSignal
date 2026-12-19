@@ -365,8 +365,10 @@ What it shows:
   it makes no difference: shifted FIR 76.0–77.9 ms with PGO off against 75.5–76.6 ms on, chunked 100–104 against
   99–109 ms (three runs each; raw logs in
   [docs/benchmarks/pixel9-2026-12-18-parallel-split.txt](../docs/benchmarks/pixel9-2026-12-18-parallel-split.txt)).
-  The RTL-SDR wasn't on the Pi for these runs. Not applied yet: for the Pi it would be `DOTNET_TieredPGO=0` in the
-  service unit, or `<TieredPGO>false</TieredPGO>` in the host's project (which would also apply on Windows and x64 Linux).
+  The RTL-SDR wasn't on the Pi for these runs. So the service unit (`radiosignal-probe.service`) now sets
+  `DOTNET_TieredPGO=0`; boards get it with their next install or LAN update, which copy the unit. It applies to every
+  Linux install that uses the unit (x64 too, unmeasured there), not to Windows or to `bench` run by hand (prefix
+  `DOTNET_TieredPGO=0` to match the service).
 - **The Wi-Fi carries a channelized stream easily** (one 200 kHz station is ~9.6 Mbit/s), but not the raw band:
   2.4 MSPS as 8-bit I/Q is 38.4 Mbit/s, right at the link's limit, and a 5-station packed band would need 46 Mbit/s.
 - The Pi is ~20–35× slower than the Pixel 9 core for core, much more than the clock alone (1.2 vs 3.1 GHz) would
