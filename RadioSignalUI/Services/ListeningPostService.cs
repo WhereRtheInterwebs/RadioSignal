@@ -123,44 +123,241 @@ public sealed class ListeningPostService : IDisposable
         }
     }
 
-    /// <summary>RF front-end amplifier (about +14 dB). Applied when listening starts and live while it runs.</summary>
-    public bool Amp
-    {
-        get => _amp;
-        set
-        {
-            _amp = value;
-            if (IsRunning)
-                foreach (var pipeline in Pipelines())
-                    pipeline.AMPEnable = value;
-        }
-    }
-    private bool _amp;
+    // ---- The band's radios ----
+    // A band listens on the radios given to it, and only those: one taken when it starts with none, more added by the
+    // user (ListeningPostHub moves them between bands). One that takes the whole band listens alone and the others
+    // stand by; else the band is split over all of them. A radio belongs to one band at a time.
 
-    /// <summary>LNA gain: the radio's, and while the band is split, set on every radio that has a part of it.</summary>
-    public double LNAGainDb
+    /// <summary>Guards every band's radio list, so two bands starting at once never take the same radio.</summary>
+    private static readonly object RadioGate = new();
+
+    private List<string> _radioIds = new();
+
+    /// <summary>The radio listening to the whole band in the run in progress; null while split, simulated or stopped.</summary>
+    private string? _wholeRadioId;
+
+    /// <summary>The radio that last took the whole band: the one picked again while it still can.</summary>
+    private string? _lastWholeRadioId;
+
+    /// <summary>The radios given to this band, by id, in the order given.</summary>
+    public IReadOnlyList<string> RadioIds
     {
-        get => Radio.LNAGainDb;
-        set
-        {
-            foreach (var pipeline in Pipelines())
-                pipeline.LNAGainDb = value;
-        }
+        get { lock (RadioGate) return _radioIds.ToList(); }
     }
 
-    /// <summary>VGA gain: as <see cref="LNAGainDb"/>.</summary>
-    public double VGAGainDb
+    /// <summary>True when <paramref name="radioId"/> is one of this band's radios.</summary>
+    public bool HasRadio(string radioId)
     {
-        get => Radio.VGAGainDb;
-        set
+        lock (RadioGate) return _radioIds.Contains(radioId);
+    }
+
+    /// <summary>The other bands open beside this one, whose radios it never takes (set by <see cref="ListeningPostHub"/>).</summary>
+    internal Func<IEnumerable<ListeningPostService>>? Peers { get; set; }
+
+    /// <summary>Each radio's gains, shared by every band (set by <see cref="ListeningPostHub"/>).</summary>
+    public ListeningPostRadioGains Gains { get; internal set; } = new();
+
+    /// <summary>Which band has radio <paramref name="radioId"/> other than this one, or null.</summary>
+    public ListeningPostService? BandWith(string radioId) =>
+        Peers?.Invoke().FirstOrDefault(p => p != this && p.HasRadio(radioId));
+
+    /// <summary>What a radio of the band is doing.</summary>
+    public enum BandRadioRole
+    {
+        /// <summary>The band isn't listening.</summary>
+        Idle,
+        /// <summary>Waiting for the scheduler to hand it over.</summary>
+        Waiting,
+        /// <summary>Listening to the whole band.</summary>
+        Whole,
+        /// <summary>Listening to its own stretch of a split band.</summary>
+        Part,
+        /// <summary>Given to the band but not listening: another radio has the whole band, or no channel is left for it.</summary>
+        Spare,
+    }
+
+    /// <summary>A radio of the band, for the page's radio bar.</summary>
+    public sealed record BandRadio(string Id, string Name, RadioKind Kind, BandRadioRole Role, FrequencyRange? Covers, bool Paused);
+
+    /// <summary>The band's radios and what each is doing.</summary>
+    public IReadOnlyList<BandRadio> Radios
+    {
+        get
         {
-            foreach (var pipeline in Pipelines())
-                pipeline.VGAGainDb = value;
+            var segments = _segments;
+            bool running = IsRunning && !_simulated && Playback == null;
+            var list = new List<BandRadio>();
+            foreach (string id in RadioIds)
+            {
+                var host = _pipelines.Registry.Find(id);
+                string name = host?.DisplayName ?? "Radio not connected";
+                var kind = host?.HardwareKind ?? RadioKind.Other;
+                if (running && segments.FirstOrDefault(s => s.Plan.RadioId == id) is { } segment)
+                    list.Add(new BandRadio(id, name, kind, BandRadioRole.Part, segment.Plan.Covers, segment.Lease == null));
+                else if (running && _wholeRadioId == id)
+                    list.Add(new BandRadio(id, name, kind, BandRadioRole.Whole, null, IsPaused));
+                else
+                    list.Add(new BandRadio(id, name, kind, IsStarting ? BandRadioRole.Waiting : running ? BandRadioRole.Spare : BandRadioRole.Idle, null, false));
+            }
+            return list;
         }
     }
 
-    /// <summary>The radio in use, and every radio with a part of the band while it is split.</summary>
-    private IEnumerable<RadioPipeline> Pipelines() => _segments.Select(s => s.Pipeline).Prepend(Radio).Distinct();
+    /// <summary>The request a radio must fit to listen to some of the band: its channels' span, in the background.</summary>
+    private static RadioRequest ServeRequest(ListeningPostOptions options)
+    {
+        var channels = ListeningPostEngine.ChannelList(options);
+        double half = options.ChannelBandwidthKHz / 2000.0;
+        return new RadioRequest
+        {
+            Owner = "Listening Post",
+            Priority = RadioPriority.Background,
+            Preemptible = true,
+            Span = channels.Count > 0 ? new FrequencyRange(channels[0] - half, channels[^1] + half) : null,
+        };
+    }
+
+    /// <summary>The request a radio must fit to take the whole band alone. A probe only when it can pack the band.</summary>
+    private static RadioRequest WholeRequest(ListeningPostOptions options) => new()
+    {
+        Owner = "Listening Post",
+        Priority = RadioPriority.Background,
+        Preemptible = true,
+        Span = FrequencyRange.Around(options.CenterFrequencyMHz, options.FilterBandwidthMHz),
+        MinSampleRateMHz = options.SampleRateMHz,
+        Match = h => !h.IsRemote || h.Capabilities.CanPackBand,
+    };
+
+    private static bool TakesWhole(RadioHost host, ListeningPostOptions options) =>
+        RadioScheduler.CanServe(host, WholeRequest(options), out _);
+
+    /// <summary>
+    /// Why <paramref name="host"/> can't listen to <paramref name="band"/>, or null when it can: alone when it is
+    /// wide enough, else on a stretch of it (a radio on this computer: a probe's link can't carry a stretch).
+    /// </summary>
+    public static string? WhyNotFor(RadioHost host, ListeningPostBand band)
+    {
+        if (TakesWhole(host, band.Options))
+            return null;
+        if (host.IsRemote)
+            return host.Capabilities.CanPackBand ? $"it can't take all of {band.Name}" : "this probe app can't pack a band: update it on the phone";
+        return RadioScheduler.CanServe(host, ServeRequest(band.Options), out string why) ? null : why;
+    }
+
+    /// <summary>
+    /// The radios to start on: those given that can still listen to the band (the others are let go), or one taken
+    /// now when none is: one that takes the whole band, by the scheduler, else the widest free one here. Null when
+    /// every radio that could is in another band; empty when there is none at all (simulated air then).
+    /// </summary>
+    private List<RadioHost>? ResolveRadios(ListeningPostBand band)
+    {
+        var registry = _pipelines.Registry;
+        lock (RadioGate)
+        {
+            var kept = _radioIds.Select(registry.Find).OfType<RadioHost>().Where(h => WhyNotFor(h, band) == null).ToList();
+            if (kept.Count != _radioIds.Count)
+            {
+                var dropped = _radioIds.Except(kept.Select(h => h.Id)).ToList();
+                Console.WriteLine($"[ListeningPost] {band.Name} lets go of {string.Join(", ", dropped)}: gone or can't listen there");
+            }
+            _radioIds = kept.Select(h => h.Id).ToList();
+            if (kept.Count > 0)
+                return kept;
+
+            var candidates = registry.Hosts.Where(h => WhyNotFor(h, band) == null).ToList();
+            var free = candidates.Where(h => BandWith(h.Id) == null).ToList();
+            if (free.Count == 0)
+                return candidates.Count > 0 ? null : new List<RadioHost>();
+            string? main = _radio.RadioIdInUse;
+            var pick = _pipelines.Scheduler.Place(WholeRequest(band.Options) with { Match = h => free.Contains(h) && (!h.IsRemote || h.Capabilities.CanPackBand) },
+                           h => h.Id == main ? 1 : 0)
+                ?? free.Where(h => !h.IsRemote)
+                    .OrderBy(h => _pipelines.Scheduler.LeaseOn(h.Id) == null ? 0 : 1)
+                    .ThenByDescending(h => BandwidthTest.TestRateMHz(h) * h.Capabilities.UsableBandwidthFraction)
+                    .FirstOrDefault();
+            if (pick == null)
+                return new List<RadioHost>();
+            _radioIds.Add(pick.Id);
+            Console.WriteLine($"[ListeningPost] {band.Name} takes {pick.DisplayName}");
+            return new List<RadioHost> { pick };
+        }
+    }
+
+    /// <summary>
+    /// Gives the band these radios. While it listens, it starts again on them when that changes which radios listen
+    /// (a spare added or taken away changes nothing); recordings carry on across it.
+    /// </summary>
+    public async Task SetRadiosAsync(IReadOnlyList<string> radioIds)
+    {
+        ArgumentNullException.ThrowIfNull(radioIds);
+        var ids = radioIds.Distinct().ToList();
+        lock (RadioGate)
+            _radioIds = ids;
+        bool live = (IsRunning || IsStarting) && !_simulated && Playback == null;
+        bool changes = _wholeRadioId is { } whole
+            ? !ids.Contains(whole)
+            : !_segments.Select(s => s.Plan.RadioId).ToHashSet().SetEquals(ids);
+        Changed?.Invoke();
+        if (live && changes)
+            await RestartAsync();
+    }
+
+    /// <summary>
+    /// Stops and starts listening again (on the radios as they now are), keeping recordings going. The start isn't
+    /// awaited: it may wait for a radio. Recordings of stations no radio hears afterwards end.
+    /// </summary>
+    private async Task RestartAsync()
+    {
+        await StopCoreAsync(keepRecordings: true);
+        _ = Task.Run(async () =>
+        {
+            try { await StartAsync(simulate: false); }
+            catch (Exception ex) { Console.WriteLine($"[ListeningPost] {Band.Name} could not start again: {ex.Message}"); }
+            var segments = _segments;
+            foreach (int khz in _recordings.Keys.ToList())
+            {
+                double mhz = khz / 1000.0;
+                bool heard = IsRunning && (segments.Count == 0 || segments.Any(s => s.Plan.Covers.Contains(mhz)));
+                if (!heard)
+                    StopRecording(khz);
+            }
+        });
+    }
+
+    /// <summary>Radio <paramref name="radioId"/>'s gains while it listens here.</summary>
+    public ListeningPostGain GainOf(string radioId) =>
+        Gains.Get(radioId, _pipelines.Registry.Find(radioId)?.HardwareKind ?? RadioKind.HackRf);
+
+    /// <summary>Sets radio <paramref name="radioId"/>'s gains, live on its stream when it is listening here.</summary>
+    public void SetGain(string radioId, ListeningPostGain gain)
+    {
+        var kind = _pipelines.Registry.Find(radioId)?.HardwareKind ?? RadioKind.HackRf;
+        gain = gain.For(kind);
+        Gains.Set(radioId, gain);
+        lock (_gate)
+        {
+            foreach (var segment in _segments.Where(s => s.Plan.RadioId == radioId))
+                segment.Lease?.SetGains(gain.LnaDb, gain.VgaDb, gain.Amp);
+            if (_wholeRadioId == radioId)
+            {
+                _lease?.SetGains(gain.LnaDb, gain.VgaDb, gain.Amp);
+                if (_packedLease != null && _listening != null)
+                    ApplyGains(_listening, gain);
+            }
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// A probe that packs the band takes its gains from its pipeline (its own, used by nothing else meanwhile): the
+    /// packed stream has no gains of its own.
+    /// </summary>
+    private static void ApplyGains(RadioPipeline pipeline, ListeningPostGain gain)
+    {
+        pipeline.LNAGainDb = gain.LnaDb;
+        pipeline.VGAGainDb = gain.VgaDb;
+        pipeline.AMPEnable = gain.Amp;
+    }
 
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<AudioClient, byte> _audioClients = new();
@@ -444,9 +641,10 @@ public sealed class ListeningPostService : IDisposable
         RadioPipeline.PackedRxLease? packedLease = null;
         // The true centre: the pipeline tunes the radio for its own frequency error (its profile's correction)
         double tuneMHz = options.CenterFrequencyMHz;
-        bool amp = Amp;
         var pipeline = _radio;
+        var gain = ListeningPostGain.Default;
         _listening = null;
+        _wholeRadioId = null;
         _segments = Array.Empty<Segment>();
         CoverageGaps = Array.Empty<FrequencyRange>();
         if (!simulate && playback == null)
@@ -455,28 +653,50 @@ public sealed class ListeningPostService : IDisposable
             Changed?.Invoke();
             try
             {
-                // No radio here is wide enough for the band: split it over the narrow ones, each its own segment
-                if (PlaceRadio(tuneMHz, options.FilterBandwidthMHz, options.SampleRateMHz) == null
-                    && PlanSegments(options) is { Segments.Count: > 0 } plan)
+                var radios = ResolveRadios(band);
+                if (radios == null)
                 {
-                    await StartSegmentsAsync(options, plan, amp, token);
+                    Status = "Every radio that can listen here is on another band: add one with + Radio.";
+                    Changed?.Invoke();
                     return;
                 }
-                // The baseband filter just clears the band's edge channels (±9.9 MHz for FM broadcast)
-                pipeline = ChooseRadio(tuneMHz, options.FilterBandwidthMHz, options.SampleRateMHz);
+                // One of the band's radios takes it whole (the one that had it before, if it still does); the others stand by
+                var whole = radios.FirstOrDefault(h => h.Id == _lastWholeRadioId && TakesWhole(h, options))
+                    ?? radios.FirstOrDefault(h => TakesWhole(h, options));
+                if (whole == null && radios.Count > 0)
+                {
+                    // None is wide enough: the band is split over them, each its own segment
+                    var plan = CoveragePlanner.Plan(options, radios.Where(h => !h.IsRemote)
+                        .Select(h => new CoverageRadio(h.Id, h.DisplayName, BandwidthTest.TestRateMHz(h), h.Capabilities.UsableBandwidthFraction))
+                        .ToList());
+                    await StartSegmentsAsync(options, plan, token);
+                    return;
+                }
+                if (whole != null)
+                {
+                    pipeline = _pipelines.For(whole) ?? _radio;
+                    _wholeRadioId = _lastWholeRadioId = whole.Id;
+                    gain = GainOf(whole.Id);
+                    if (pipeline != _radio)
+                        Console.WriteLine($"[ListeningPost] {band.Name} on {whole.DisplayName}, leaving {(_radio.RadioName ?? "the main radio")} to the other tools");
+                }
+                // No radio at all: the main pipeline finds none and simulated air plays
                 _listening = pipeline;
                 SeedCorrectionFromOldFile(pipeline);
                 AppliedTuningPpm = pipeline.CorrectionPpm;
                 // A remote probe can't send the band, so it packs it: only the stations found cross the network
+                // (the baseband filter just clears the band's edge channels, ±9.9 MHz for FM broadcast)
                 if (pipeline.CanPackBand)
                 {
                     packedLease = await pipeline.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
-                        options.FftSize, enableAmp: amp, cancellationToken: token);
+                        options.FftSize, enableAmp: gain.Amp, cancellationToken: token);
+                    if (packedLease != null)
+                        ApplyGains(pipeline, gain);
                 }
                 else
                 {
                     lease = await pipeline.OpenRawRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
-                        enableAmp: amp, cancellationToken: token);
+                        enableAmp: gain.Amp, cancellationToken: token, lnaGainDb: gain.LnaDb, vgaGainDb: gain.VgaDb);
                 }
             }
             catch (OperationCanceledException)
@@ -512,12 +732,15 @@ public sealed class ListeningPostService : IDisposable
         if ((lease != null || packedLease != null) && band.IsBroadcast)
             LearnTuningFrom(engine, pipeline);
         Engine = engine;
+        string? wholeId = _wholeRadioId;
 
         lock (_gate)
         {
             _lease = lease;
             _packedLease = packedLease;
             _simulated = lease == null && packedLease == null && playback == null;
+            if (_simulated || playback != null)
+                _wholeRadioId = null;
             _linkBytes = 0;
             _linkClock.Restart();
             LinkMbps = 0;
@@ -529,11 +752,23 @@ public sealed class ListeningPostService : IDisposable
                     if (playback != null)
                         RunCapture(engine, playback, token);
                     else if (packedLease != null)
-                        RunPacked(engine, packedLease, token, ct => pipeline.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz,
-                            options.FilterBandwidthMHz, options.FftSize, enableAmp: amp, cancellationToken: ct));
+                        RunPacked(engine, packedLease, token, async ct =>
+                        {
+                            // Resumed at the radio's gains as they are now
+                            var g = wholeId != null ? GainOf(wholeId) : gain;
+                            var reopened = await pipeline.OpenPackedRxAsync(tuneMHz, options.SampleRateMHz,
+                                options.FilterBandwidthMHz, options.FftSize, enableAmp: g.Amp, cancellationToken: ct);
+                            if (reopened != null)
+                                ApplyGains(pipeline, g);
+                            return reopened;
+                        });
                     else if (lease != null)
-                        RunRadio(engine, lease, token, ct => pipeline.OpenRawRxAsync(tuneMHz, options.SampleRateMHz,
-                            options.FilterBandwidthMHz, enableAmp: amp, cancellationToken: ct));
+                        RunRadio(engine, lease, token, ct =>
+                        {
+                            var g = wholeId != null ? GainOf(wholeId) : gain;
+                            return pipeline.OpenRawRxAsync(tuneMHz, options.SampleRateMHz, options.FilterBandwidthMHz,
+                                enableAmp: g.Amp, cancellationToken: ct, lnaGainDb: g.LnaDb, vgaGainDb: g.VgaDb);
+                        });
                     else
                         RunSimulated(engine, token);
                 },
@@ -689,66 +924,12 @@ public sealed class ListeningPostService : IDisposable
     }
 
     /// <summary>
-    /// The radio to listen on, by the scheduler: one wide enough for the band and allowed on it, and a free one before
-    /// interrupting anyone. A radio here before a remote probe (unless the user pinned the probe to the band), and one
-    /// that the Oscilloscope and transmissions don't use before the one they do, so listening is not paused by them.
-    /// A probe only when it can pack the band, since its link can't carry the band itself. Falls back to the main
-    /// pipeline when nothing fits (it then simulates, as before).
-    /// </summary>
-    private RadioPipeline ChooseRadio(double tuneMHz, double bandwidthMHz, double sampleRateMHz)
-    {
-        var host = PlaceRadio(tuneMHz, bandwidthMHz, sampleRateMHz);
-        var chosen = host != null ? _pipelines.For(host) : null;
-        if (chosen != null && chosen != _radio)
-            Console.WriteLine($"[ListeningPost] Listening on {host!.DisplayName}, leaving {(_radio.RadioName ?? "the main radio")} to the other tools");
-        return chosen ?? _radio;
-    }
-
-    /// <summary>The one radio that would take the whole band (see <see cref="ChooseRadio"/>), or null when none is wide enough.</summary>
-    private RadioHost? PlaceRadio(double tuneMHz, double bandwidthMHz, double sampleRateMHz)
-    {
-        string? main = _radio.RadioIdInUse;
-        var request = new RadioRequest
-        {
-            Owner = "Listening Post",
-            Priority = RadioPriority.Background,
-            Preemptible = true,
-            Span = FrequencyRange.Around(tuneMHz, bandwidthMHz),
-            MinSampleRateMHz = sampleRateMHz,
-            Match = h => !h.IsRemote || h.Capabilities.CanPackBand,
-        };
-        return _pipelines.Scheduler.Place(request, h => h.Id == main ? 1 : 0);
-    }
-
-    /// <summary>
-    /// How the band would be split over the narrow radios here that may listen across it (radios on this computer:
-    /// a probe packs a band instead). Each is planned at the rate it does reliably (an RTL-SDR 2.4 MSPS).
-    /// </summary>
-    private CoveragePlan PlanSegments(ListeningPostOptions options)
-    {
-        var channels = ListeningPostEngine.ChannelList(options);
-        double half = options.ChannelBandwidthKHz / 2000.0;
-        var request = new RadioRequest
-        {
-            Owner = "Listening Post",
-            Priority = RadioPriority.Background,
-            Preemptible = true,
-            Span = channels.Count > 0 ? new FrequencyRange(channels[0] - half, channels[^1] + half) : null,
-        };
-        var radios = _pipelines.Registry.Hosts
-            .Where(h => !h.IsRemote && RadioScheduler.CanServe(h, request, out _))
-            .Select(h => new CoverageRadio(h.Id, h.DisplayName, BandwidthTest.TestRateMHz(h), h.Capabilities.UsableBandwidthFraction))
-            .ToList();
-        return CoveragePlanner.Plan(options, radios);
-    }
-
-    /// <summary>
     /// Listens to the band split over several radios (<paramref name="plan"/>): each segment opens its radio through
     /// its own pipeline and runs its own engine on exactly its channels. The first segment drives the frames the page
     /// gets, and the spectrum is taken from each segment where its channels are. A segment whose radio can't be had
     /// adds to the gaps. Each pauses and resumes on its own when something more urgent takes its radio.
     /// </summary>
-    private async Task StartSegmentsAsync(ListeningPostOptions options, CoveragePlan plan, bool amp, CancellationToken token)
+    private async Task StartSegmentsAsync(ListeningPostOptions options, CoveragePlan plan, CancellationToken token)
     {
         var started = new List<Segment>();
         var gaps = plan.Gaps.ToList();
@@ -758,8 +939,9 @@ public sealed class ListeningPostService : IDisposable
             {
                 var host = _pipelines.Registry.Find(part.RadioId);
                 var pipeline = host != null ? _pipelines.For(host) : null;
+                var gain = GainOf(part.RadioId);
                 var lease = pipeline == null ? null : await pipeline.OpenRawRxAsync(part.Options.CenterFrequencyMHz, part.Options.SampleRateMHz,
-                    part.Options.FilterBandwidthMHz, enableAmp: amp, cancellationToken: token);
+                    part.Options.FilterBandwidthMHz, enableAmp: gain.Amp, cancellationToken: token, lnaGainDb: gain.LnaDb, vgaGainDb: gain.VgaDb);
                 if (pipeline == null || lease == null)
                 {
                     gaps.Add(part.Covers);
@@ -832,8 +1014,9 @@ public sealed class ListeningPostService : IDisposable
                 break;
             // Resumes where it was last moved to
             var o = segment.Engine.Options;
+            var gain = GainOf(segment.Plan.RadioId);
             segment.Lease = Resume(current.PreemptReason, ct => segment.Pipeline.OpenRawRxAsync(o.CenterFrequencyMHz, o.SampleRateMHz,
-                o.FilterBandwidthMHz, enableAmp: Amp, cancellationToken: ct), token);
+                o.FilterBandwidthMHz, enableAmp: gain.Amp, cancellationToken: ct, lnaGainDb: gain.LnaDb, vgaGainDb: gain.VgaDb), token);
             segment.AppliedPpm = segment.Pipeline.CorrectionPpm;
         }
     }
@@ -954,7 +1137,10 @@ public sealed class ListeningPostService : IDisposable
     /// <summary>What the user calls the radio the Listening Post uses (or would use next).</summary>
     public string RadioDisplayName => RadioLabel(Radio);
 
-    public async Task StopAsync()
+    public Task StopAsync() => StopCoreAsync(keepRecordings: false);
+
+    /// <summary>Stops listening; <paramref name="keepRecordings"/> leaves recordings open for a start that follows at once.</summary>
+    private async Task StopCoreAsync(bool keepRecordings)
     {
         Task? worker;
         lock (_gate)
@@ -972,10 +1158,12 @@ public sealed class ListeningPostService : IDisposable
         if (worker != null)
         {
             try { await worker.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
-            StopAllRecordings();
+            if (!keepRecordings)
+                StopAllRecordings();
         }
-        // Idle again: the page shows the main radio, and the next start chooses afresh
+        // Idle again: the page shows the main radio
         _listening = null;
+        _wholeRadioId = null;
         // A capture being played is closed, and the band listened to before it comes back
         var playback = Playback;
         if (playback != null)

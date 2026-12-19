@@ -130,30 +130,6 @@
                     }
                 </select>
             </label>
-            @if (Post.Playback == null)
-            {
-            <div class="lp-control-group" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones. Steps of 8 dB, 0 to 40.">
-                <label><i class="bi bi-reception-4 me-1"></i>LNA:</label>
-                <div class="lp-input-box">
-                    <input type="number" min="0" max="40" step="8" class="lp-bare-input font-monospace" aria-label="LNA gain in dB" @bind="LnaGain" />
-                    <span class="lp-unit-tag font-monospace">dB</span>
-                </div>
-            </div>
-            <div class="lp-control-group" title="VGA gain: baseband amplifier before the converter. Steps of 2 dB, 0 to 62.">
-                <label><i class="bi bi-reception-4 me-1"></i>VGA:</label>
-                <div class="lp-input-box">
-                    <input type="number" min="0" max="62" step="2" class="lp-bare-input font-monospace" aria-label="VGA gain in dB" @bind="VgaGain" />
-                    <span class="lp-unit-tag font-monospace">dB</span>
-                </div>
-            </div>
-            <button type="button" class="lp-amp btn btn-sm @(Post.Amp ? "btn-warning" : "btn-outline-secondary")"
-                    style="font-size: 0.78rem; padding: 0.2rem 0.55rem; font-weight: 600;"
-                    aria-pressed="@(Post.Amp ? "true" : "false")"
-                    title="RF amplifier (+14 dB). Applies at once while listening." @onclick="() => Post.Amp = !Post.Amp">
-                <i class="bi @(Post.Amp ? "bi-lightning-charge-fill" : "bi-lightning") me-1"></i>
-                AMP (+14 dB)
-            </button>
-            }
             @if (Post.IsRunning)
             {
                 <div class="lp-btn-group" role="group">
@@ -281,41 +257,45 @@
     {
         bool own = session == Post;
         <div class="lp-band-col" style="order: @OrderOf(session); --lp-band-span: @session.Band.Options.SampleRateMHz.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)" @key="session">
-        @if (!own)
+        @if (Multi)
         {
             <div class="lp-band-label">
                 <span class="lp-band-label-name">@session.Band.Name</span>
                 <span class="lp-band-label-dim">@session.Band.Range · @session.Band.Mode</span>
-                <span class="lp-band-label-source" title="Where it comes from">@(session.IsRunning ? session.SourceLabel : "stopped")</span>
-                @if (!string.IsNullOrEmpty(session.Status))
+                @if (!own)
                 {
-                    <span class="lp-band-label-status @(session.IsPaused ? "paused" : null)" title="@session.Status">@session.Status</span>
+                    <span class="lp-band-label-source" title="Where it comes from">@(session.IsRunning ? session.SourceLabel : "stopped")</span>
+                    @if (!string.IsNullOrEmpty(session.Status))
+                    {
+                        <span class="lp-band-label-status @(session.IsPaused ? "paused" : null)" title="@session.Status">@session.Status</span>
+                    }
                 }
                 <span class="lp-band-label-actions">
-                    @if (session.IsRunning)
+                    @if (!own)
                     {
-                        <button type="button" class="btn btn-sm btn-outline-danger py-0" @onclick="() => session.StopAsync()" title="Stop listening to this band (it stays open)">
-                            <i class="bi bi-stop-fill"></i>
-                        </button>
+                        @if (session.IsRunning || session.IsStarting)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-danger py-0" @onclick="() => session.StopAsync()" title="Stop listening to this band (it stays open, with its radios)">
+                                <i class="bi bi-stop-fill"></i>
+                            </button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-info py-0" @onclick="() => session.StartAsync(simulate: false)" title="Listen to this band again">
+                                <i class="bi bi-broadcast"></i>
+                            </button>
+                        }
                     }
-                    else
-                    {
-                        <button type="button" class="btn btn-sm btn-outline-info py-0" @onclick="() => session.StartAsync(simulate: false)" title="Listen to this band again">
-                            <i class="bi bi-broadcast"></i>
-                        </button>
-                    }
-                    <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => CloseBandAsync(session)" title="Close this band and give its radio back">
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => CloseBandAsync(session)" disabled="@_switchingBand"
+                            title="Close this band and give its radios back">
                         <i class="bi bi-x-lg"></i>
                     </button>
                 </span>
             </div>
         }
-        else if (Multi)
+        @if (session.Playback == null)
         {
-            <div class="lp-band-label">
-                <span class="lp-band-label-name">@session.Band.Name</span>
-                <span class="lp-band-label-dim">@session.Band.Range · @session.Band.Mode</span>
-            </div>
+            @RadioBar(session)
         }
         @if (session.Coverage is { Count: > 0 } coverage)
         {
@@ -575,19 +555,6 @@
 }
 
 @code {
-    // The gain boxes take typed values: kept within the range and rounded to the step the radio has
-    private int LnaGain
-    {
-        get => (int)Post.LNAGainDb;
-        set => Post.LNAGainDb = Math.Clamp((int)Math.Round(value / 8.0) * 8, 0, 40);
-    }
-
-    private int VgaGain
-    {
-        get => (int)Post.VGAGainDb;
-        set => Post.VGAGainDb = Math.Clamp((int)Math.Round(value / 2.0) * 2, 0, 62);
-    }
-
     private bool _libraryOpen;
 
     /// <summary>
@@ -901,6 +868,164 @@
     };
 
     /// <summary>The noise remover's settings: on or off, the engine, and the strength.</summary>
+    // ---- Each band's radios ----
+    // A bar over each band: a chip per radio (its name, what it covers, its gains), dragged onto another band's bar to
+    // move it there, + Radio to add one (free, or taken from another band), × to give one back. A band keeps one.
+
+    /// <summary>The radio being dragged, and the band it is dragged from.</summary>
+    private (ListeningPostService From, string RadioId)? _dragRadio;
+
+    /// <summary>The band whose + Radio menu is open.</summary>
+    private ListeningPostService? _radioMenuFor;
+
+    /// <summary>Why the last change to a band's radios was refused, shown on its bar until the next.</summary>
+    private readonly Dictionary<ListeningPostService, string> _radioErrors = new();
+
+    private RenderFragment RadioBar(ListeningPostService session) => __builder =>
+    {
+        var radios = session.Radios;
+        bool dropTarget = _dragRadio is { } drag && drag.From != session;
+        <div class="lp-radios @(dropTarget ? "lp-radios-drop" : null)"
+             @ondragover="() => { }" @ondragover:preventDefault="@dropTarget"
+             @ondrop="() => DropRadioAsync(session)">
+            @if (radios.Count == 0)
+            {
+                <span class="lp-radios-none" title="The band takes a free radio when it starts listening">@(session.IsRunning && session.IsSimulated ? "Simulated air, no radio" : "No radio yet")</span>
+            }
+            @foreach (var r in radios)
+            {
+                var radio = r;
+                var gain = session.GainOf(radio.Id);
+                <div class="lp-radio-chip lp-radio-@radio.Role.ToString().ToLowerInvariant() @(radio.Paused ? "lp-radio-paused" : null)">
+                    <span class="lp-radio-grip" draggable="true" title="@RadioTitle(session, radio)"
+                          @ondragstart="() => _dragRadio = (session, radio.Id)" @ondragend="() => _dragRadio = null">
+                        <i class="bi bi-grip-vertical"></i>
+                        <span class="lp-radio-name">@radio.Name</span>
+                        <span class="lp-radio-role">@RoleLabel(radio)</span>
+                    </span>
+                    @if (radio.Kind == RadioSignal.Radios.RadioKind.RtlSdr)
+                    {
+                        <label class="lp-radio-gain" title="Tuner gain: the RTL-SDR's one gain, 0 to 49.6 dB, snapped to the nearest step of its table. Raise it for weak stations; too high overloads on strong ones.">
+                            <span>Gain</span>
+                            <input type="number" min="0" max="49.6" step="1" class="font-monospace" value="@gain.LnaDb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)"
+                                   aria-label="@($"{radio.Name} gain in dB")" @onchange="e => SetRadioGain(session, radio.Id, e, (g, v) => g with { LnaDb = v })" />
+                        </label>
+                    }
+                    else
+                    {
+                        <label class="lp-radio-gain" title="LNA gain: the first amplifier after the antenna. Raise it for weak stations; too high overloads on strong ones. Steps of 8 dB, 0 to 40.">
+                            <span>LNA</span>
+                            <input type="number" min="0" max="40" step="8" class="font-monospace" value="@gain.LnaDb.ToString("0", System.Globalization.CultureInfo.InvariantCulture)"
+                                   aria-label="@($"{radio.Name} LNA gain in dB")" @onchange="e => SetRadioGain(session, radio.Id, e, (g, v) => g with { LnaDb = v })" />
+                        </label>
+                        <label class="lp-radio-gain" title="VGA gain: the baseband amplifier before the converter. Steps of 2 dB, 0 to 62.">
+                            <span>VGA</span>
+                            <input type="number" min="0" max="62" step="2" class="font-monospace" value="@gain.VgaDb.ToString("0", System.Globalization.CultureInfo.InvariantCulture)"
+                                   aria-label="@($"{radio.Name} VGA gain in dB")" @onchange="e => SetRadioGain(session, radio.Id, e, (g, v) => g with { VgaDb = v })" />
+                        </label>
+                        <button type="button" class="lp-radio-amp @(gain.Amp ? "on" : null)" aria-pressed="@(gain.Amp ? "true" : "false")"
+                                title="RF amplifier (+14 dB). Applies at once while listening." @onclick="() => session.SetGain(radio.Id, gain with { Amp = !gain.Amp })">
+                            <i class="bi @(gain.Amp ? "bi-lightning-charge-fill" : "bi-lightning")"></i>AMP
+                        </button>
+                    }
+                    <button type="button" class="lp-radio-remove" disabled="@(radios.Count <= 1)"
+                            title="@(radios.Count <= 1 ? "A band keeps at least one radio: drag it to another band once this one has another, or close the band" : $"Give {radio.Name} back: the band carries on with its other radios")"
+                            @onclick="() => RemoveRadioAsync(session, radio.Id)">
+                        <i class="bi bi-x"></i>
+                    </button>
+                </div>
+            }
+            <div class="lp-radio-add">
+                <button type="button" class="lp-radio-add-btn" aria-haspopup="menu" aria-expanded="@(_radioMenuFor == session ? "true" : "false")"
+                        title="Give this band another radio: a free one, or one taken from another band"
+                        @onclick="() => _radioMenuFor = _radioMenuFor == session ? null : session">
+                    <i class="bi bi-plus-lg"></i> Radio
+                </button>
+                @if (_radioMenuFor == session)
+                {
+                    var options = Hub.RadioOptions(session);
+                    <div class="lp-radio-menu" role="menu">
+                        @if (options.Count == 0)
+                        {
+                            <div class="lp-radio-menu-note">No other radio is connected.</div>
+                        }
+                        @foreach (var option in options)
+                        {
+                            var o = option;
+                            <button type="button" role="menuitem" disabled="@(o.WhyNot != null)"
+                                    title="@(o.WhyNot is { } why ? $"{o.Host.DisplayName} can't be added: {why}" : o.From != null ? $"Move {o.Host.DisplayName} from {o.From.Band.Name} to {session.Band.Name}" : $"Add {o.Host.DisplayName} to {session.Band.Name}")"
+                                    @onclick="() => AddRadioAsync(session, o.Host.Id)">
+                                <span class="lp-radio-name">@o.Host.DisplayName</span>
+                                <span class="lp-radio-menu-from">@(o.WhyNot != null ? "can't" : o.From != null ? $"from {o.From.Band.Name}" : "free")</span>
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+            @if (_radioErrors.TryGetValue(session, out string? error))
+            {
+                <span class="lp-radios-error" title="@error">@error</span>
+            }
+        </div>
+    };
+
+    private static string RoleLabel(ListeningPostService.BandRadio radio) => radio.Role switch
+    {
+        ListeningPostService.BandRadioRole.Whole => radio.Paused ? "paused" : "whole band",
+        ListeningPostService.BandRadioRole.Part => radio.Paused ? "paused" : radio.Covers is { } c ? $"{c.LowMHz:0.###}–{c.HighMHz:0.###}" : "part",
+        ListeningPostService.BandRadioRole.Spare => "standing by",
+        ListeningPostService.BandRadioRole.Waiting => "waiting…",
+        _ => "",
+    };
+
+    private static string RadioTitle(ListeningPostService session, ListeningPostService.BandRadio radio)
+    {
+        string what = radio.Role switch
+        {
+            ListeningPostService.BandRadioRole.Whole => $"listening to all of {session.Band.Name}",
+            ListeningPostService.BandRadioRole.Part => $"listening to {radio.Covers} of {session.Band.Name}",
+            ListeningPostService.BandRadioRole.Spare => "standing by: another radio of this band takes all of it, or no channel is left for it",
+            ListeningPostService.BandRadioRole.Waiting => "waiting for the radio to be free",
+            _ => "used when the band listens",
+        };
+        return $"{radio.Name}: {what}{(radio.Paused ? " (paused: something more urgent has it)" : "")}. Drag it onto another band to move it there.";
+    }
+
+    private void SetRadioGain(ListeningPostService session, string radioId, ChangeEventArgs e, Func<ListeningPostGain, double, ListeningPostGain> change)
+    {
+        if (!double.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double value)
+            || !double.IsFinite(value))
+            return;
+        session.SetGain(radioId, change(session.GainOf(radioId), value));
+    }
+
+    private async Task AddRadioAsync(ListeningPostService session, string radioId)
+    {
+        _radioMenuFor = null;
+        ShowRadioError(session, await Hub.AddRadioAsync(session, radioId));
+    }
+
+    private async Task RemoveRadioAsync(ListeningPostService session, string radioId) =>
+        ShowRadioError(session, await Hub.RemoveRadioAsync(session, radioId));
+
+    /// <summary>A radio dragged from another band was dropped on <paramref name="session"/>'s bar: it moves there.</summary>
+    private async Task DropRadioAsync(ListeningPostService session)
+    {
+        if (_dragRadio is not { } drag)
+            return;
+        _dragRadio = null;
+        if (drag.From == session)
+            return;
+        ShowRadioError(session, await Hub.AddRadioAsync(session, drag.RadioId));
+    }
+
+    private void ShowRadioError(ListeningPostService session, string? error)
+    {
+        _radioErrors.Clear();
+        if (error != null)
+            _radioErrors[session] = error;
+    }
+
     private RenderFragment NoisePanel(int khz, bool inCard) => __builder =>
     {
         var setting = SessionOf(khz).GetNoise(khz);
@@ -1225,14 +1350,19 @@
     /// </summary>
     private ListeningPostService SessionOf(int khz)
     {
-        double mhz = khz / 1000.0;
         foreach (var session in Hub.Extra)
         {
-            var o = session.Band.Options;
-            if (Math.Abs(mhz - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2)
+            if (Covers(session, khz))
                 return session;
         }
         return Post;
+    }
+
+    /// <summary>True when <paramref name="khz"/> lies in <paramref name="session"/>'s band.</summary>
+    private static bool Covers(ListeningPostService session, int khz)
+    {
+        var o = session.Band.Options;
+        return Math.Abs(khz / 1000.0 - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2;
     }
 
     /// <summary>What listeningPost.js calls a band's display: "main" for this page's own, a number for each added.</summary>
@@ -1552,9 +1682,11 @@
             _extraBands.Remove(session);
             string id = BandId(session);
             _bandIds.Remove(session);
-            // Its stations are gone from the page: stop playing them
+            // Its stations are gone from the page: stop playing them (unless a band still open has them: the page's own
+            // band takes over the next one when it is closed)
             var o = session.Band.Options;
-            foreach (int khz in _listening.Where(k => Math.Abs(k / 1000.0 - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2).ToList())
+            foreach (int khz in _listening.Where(k => Math.Abs(k / 1000.0 - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2
+                         && !Hub.All.Any(s => Covers(s, k))).ToList())
                 await SetListen(khz, false);
             try { await JS.InvokeVoidAsync("listeningPost.removeBand", id); }
             catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
@@ -1603,25 +1735,24 @@
 
             if (!wanted.Contains(Post.Band))
             {
-                // This page's own band moves to a wanted one not yet open; failing that, to one open below it, which closes
+                // This page's own band moves to a wanted one not yet open, keeping the radios that can listen there;
+                // failing that it is closed, and the page's own session takes over one of the others
                 var band = wanted.Where(b => Hub.Extra.All(s => s.Band != b)).OrderBy(b => b.Options.CenterFrequencyMHz).FirstOrDefault();
                 if (band == null)
-                {
-                    var moved = Hub.Extra.OrderBy(s => s.Band.Options.CenterFrequencyMHz).First(s => wanted.Contains(s.Band));
-                    band = moved.Band;
-                    await CloseBandAsync(moved);
-                }
-                if (Hub.Extra.Count == 0)
-                    await ClearListening();
+                    await CloseBandAsync(Post);
                 else
                 {
-                    var o = Post.Band.Options;
-                    foreach (int khz in _listening.Where(k => Math.Abs(k / 1000.0 - o.CenterFrequencyMHz) <= o.SampleRateMHz / 2).ToList())
-                        await SetListen(khz, false);
-                    _solo = null;
-                    _beforeSolo = null;
+                    if (Hub.Extra.Count == 0)
+                        await ClearListening();
+                    else
+                    {
+                        foreach (int khz in _listening.Where(k => Covers(Post, k)).ToList())
+                            await SetListen(khz, false);
+                        _solo = null;
+                        _beforeSolo = null;
+                    }
+                    await Post.SetBandAsync(band);
                 }
-                await Post.SetBandAsync(band);
             }
 
             foreach (var band in wanted.Where(b => Hub.All.All(s => s.Band != b)))

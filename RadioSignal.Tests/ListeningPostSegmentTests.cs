@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,7 +39,8 @@ public class ListeningPostSegmentTests
         public double CarrierFrequencyMHz { set => TunedMHz = value; }
         public double SampleFrequencyMHz { get; set; } = 2.4;
         public double FilterBandwidthMHz { set { } }
-        public double LNAGainDb { set { } }
+        public double LnaSet { get; private set; } = -1;
+        public double LNAGainDb { set => LnaSet = value; }
         public double VGAGainDb { set { } }
         public double TXVGAGainDb { set { } }
         public bool AMPEnable { set { } }
@@ -93,6 +95,8 @@ public class ListeningPostSegmentTests
             };
             Assert.Equal(ListeningPostBand.FmBroadcast.Id, post.Band.Id);
 
+            // All three given to the band (it takes only one by itself)
+            await post.SetRadiosAsync(registry.Hosts.Select(h => h.Id).ToList());
             await post.StartAsync(simulate: false);
 
             var coverage = post.Coverage;
@@ -161,6 +165,7 @@ public class ListeningPostSegmentTests
         {
             int frames = 0;
             post.FrameReady += _ => Interlocked.Increment(ref frames);
+            await post.SetRadiosAsync(registry.Hosts.Select(h => h.Id).ToList());
             await post.StartAsync(simulate: false);
             var before = post.Coverage!;
             Assert.Equal(2, before.Count);
@@ -201,5 +206,194 @@ public class ListeningPostSegmentTests
             post.Dispose();
         }
         Assert.Empty(scheduler.Leases);
+    }
+
+    // ---- Bands and their radios (ListeningPostHub) ----
+
+    private static async Task Until(Func<bool> condition, string what, double seconds = 10)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (!condition() && DateTime.UtcNow < deadline)
+            await Task.Delay(30);
+        Assert.True(condition(), what);
+    }
+
+    /// <summary>A hub over <paramref name="count"/> noise RTLs, the first of which is the main pipeline's radio.</summary>
+    private static (ListeningPostHub Hub, RadioPipelines Pipelines, RadioRegistry Registry, RadioScheduler Scheduler, List<NoiseRtl> Radios, List<string> Ids) MakeHub(int count)
+    {
+        var registry = new RadioRegistry();
+        var scheduler = new RadioScheduler(registry);
+        var radios = Enumerable.Range(1, count).Select(i => new NoiseRtl($"rtl{i}")).ToList();
+        foreach (var radio in radios)
+            registry.Add(radio);
+        var pipelines = new RadioPipelines(new RadioPipeline(98.0, registry, scheduler, () => null));
+        var hub = new ListeningPostHub(new ListeningPostService(pipelines, recoverRecordings: false), pipelines);
+        return (hub, pipelines, registry, scheduler, radios, registry.Hosts.Select(h => h.Id).ToList());
+    }
+
+    private static async Task CloseAll(ListeningPostHub hub, RadioPipelines pipelines, RadioScheduler scheduler, RadioRegistry registry)
+    {
+        foreach (var session in hub.All)
+            await session.StopAsync();
+        hub.Dispose();
+        hub.Primary.Dispose();
+        pipelines.Dispose();
+        scheduler.Dispose();
+        registry.Dispose();
+    }
+
+    [Fact]
+    public async Task ABand_TakesOneRadio_LeavingTheOthersFree()
+    {
+        var (hub, pipelines, registry, scheduler, _, _) = MakeHub(2);
+        try
+        {
+            await hub.Primary.StartAsync(simulate: false);
+            Assert.Single(hub.Primary.RadioIds);
+            Assert.Single(hub.Primary.Coverage!);
+            Assert.NotEmpty(hub.Primary.CoverageGaps); // one RTL can't hear all of FM
+            Assert.Single(scheduler.Leases);
+        }
+        finally
+        {
+            await CloseAll(hub, pipelines, scheduler, registry);
+        }
+    }
+
+    [Fact]
+    public async Task ASecondBand_TakesAFreeRadio_InsteadOfWaitingForTheFirstBandsOnes()
+    {
+        var (hub, pipelines, registry, scheduler, _, _) = MakeHub(2);
+        try
+        {
+            await hub.Primary.StartAsync(simulate: false);
+            var ten = await hub.AddAsync(ListeningPostBand.TenMetersFm);
+            await Until(() => ten.IsRunning, "the second band listens");
+
+            Assert.False(ten.IsSimulated);
+            Assert.Single(ten.RadioIds);
+            Assert.DoesNotContain(ten.RadioIds[0], hub.Primary.RadioIds);
+            Assert.Equal(ListeningPostService.BandRadioRole.Whole, Assert.Single(ten.Radios).Role);
+            Assert.Equal(2, scheduler.Leases.Count);
+        }
+        finally
+        {
+            await CloseAll(hub, pipelines, scheduler, registry);
+        }
+    }
+
+    [Fact]
+    public async Task WithEveryRadioInABand_ANewBandSaysSo_AndWaitsForNone()
+    {
+        var (hub, pipelines, registry, scheduler, _, _) = MakeHub(1);
+        try
+        {
+            await hub.Primary.StartAsync(simulate: false);
+            var ten = await hub.AddAsync(ListeningPostBand.TenMetersFm);
+            await Until(() => ten.Status.Contains("another band"), "it says every radio is on another band");
+            Assert.False(ten.IsRunning);
+            Assert.False(ten.IsStarting);
+            Assert.Empty(ten.RadioIds);
+            // The only radio can't be taken from FM: nothing would be left to take its place
+            var option = Assert.Single(hub.RadioOptions(ten));
+            Assert.NotNull(option.WhyNot);
+            Assert.Contains("only radio", await hub.AddRadioAsync(ten, option.Host.Id));
+        }
+        finally
+        {
+            await CloseAll(hub, pipelines, scheduler, registry);
+        }
+    }
+
+    [Fact]
+    public async Task RadiosAreAdded_Removed_AndMovedBetweenBands_ABandNeverLosingItsLast()
+    {
+        var (hub, pipelines, registry, scheduler, _, ids) = MakeHub(3);
+        try
+        {
+            var fm = hub.Primary;
+            await fm.StartAsync(simulate: false);
+            var ten = await hub.AddAsync(ListeningPostBand.TenMetersFm);
+            await Until(() => ten.IsRunning, "10 m listens");
+            string tenRadio = ten.RadioIds[0];
+            string free = ids.Except(fm.RadioIds).Except(ten.RadioIds).Single();
+
+            // The free radio added to FM: the band is split over both
+            Assert.Null(await hub.AddRadioAsync(fm, free));
+            await Until(() => fm.Coverage?.Count == 2, "FM split over two radios");
+            Assert.Equal(3, scheduler.Leases.Count);
+
+            // 10 m's only radio can't go: no radio is free to take its place
+            Assert.Contains("only radio", await hub.AddRadioAsync(fm, tenRadio));
+            Assert.Equal(new[] { tenRadio }, ten.RadioIds);
+
+            // Its last radio can't be taken from a band
+            Assert.NotNull(await hub.RemoveRadioAsync(ten, tenRadio));
+
+            // One given back to FM is free again, and then 10 m's can move: 10 m takes the free one in its place
+            Assert.Null(await hub.RemoveRadioAsync(fm, free));
+            await Until(() => fm.Coverage?.Count == 1, "FM on one radio again");
+            Assert.Null(await hub.AddRadioAsync(fm, tenRadio));
+            Assert.Contains(tenRadio, fm.RadioIds);
+            Assert.Equal(new[] { free }, ten.RadioIds);
+            await Until(() => ten.IsRunning && fm.Coverage?.Count == 2, "both bands listen on their radios as they now are");
+            Assert.Equal(3, scheduler.Leases.Count);
+        }
+        finally
+        {
+            await CloseAll(hub, pipelines, scheduler, registry);
+        }
+    }
+
+    [Fact]
+    public async Task ClosingThePagesOwnBand_HandsItTheNextBand_WithItsRadios()
+    {
+        var (hub, pipelines, registry, scheduler, _, _) = MakeHub(2);
+        try
+        {
+            await hub.Primary.StartAsync(simulate: false);
+            var ten = await hub.AddAsync(ListeningPostBand.TenMetersFm);
+            await Until(() => ten.IsRunning, "10 m listens");
+            var tenRadios = ten.RadioIds;
+
+            await hub.RemoveAsync(hub.Primary);
+            Assert.Empty(hub.Extra);
+            Assert.Equal(ListeningPostBand.TenMetersFm.Id, hub.Primary.Band.Id);
+            Assert.Equal(tenRadios, hub.Primary.RadioIds);
+            await Until(() => hub.Primary.IsRunning, "the page's own session listens to 10 m");
+            Assert.False(hub.Primary.IsSimulated);
+            Assert.Single(scheduler.Leases);
+
+            // The last band stays
+            await hub.RemoveAsync(hub.Primary);
+            Assert.Equal(ListeningPostBand.TenMetersFm.Id, hub.Primary.Band.Id);
+        }
+        finally
+        {
+            await CloseAll(hub, pipelines, scheduler, registry);
+        }
+    }
+
+    [Fact]
+    public async Task ARadiosGain_IsItsOwn_AndReachesItsStreamLive()
+    {
+        var (hub, pipelines, registry, scheduler, radios, _) = MakeHub(1);
+        try
+        {
+            var post = hub.Primary;
+            await post.SetBandAsync(ListeningPostBand.TenMetersFm);
+            await post.StartAsync(simulate: false);
+            string id = Assert.Single(post.RadioIds);
+
+            post.SetGain(id, new ListeningPostGain(33.3, 0, true));
+            var gain = post.GainOf(id);
+            Assert.Equal(33.3, gain.LnaDb, 3);
+            Assert.False(gain.Amp); // an RTL-SDR has no amplifier
+            Assert.Equal(33.3, radios[0].LnaSet, 3);
+        }
+        finally
+        {
+            await CloseAll(hub, pipelines, scheduler, registry);
+        }
     }
 }

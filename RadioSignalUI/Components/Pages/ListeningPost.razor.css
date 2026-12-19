@@ -1790,6 +1790,222 @@ button.lp-stereo.mono:hover {
     color: #64748b;
 }
 
+/* Each band's radios: a chip per radio with its gains, dragged onto another band's bar to move it there */
+.lp-radios {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 0;
+    min-height: 26px;
+    padding: 0.15rem 0.2rem 0.25rem;
+    border: 1px dashed transparent;
+    border-radius: 5px;
+    font-size: 0.7rem;
+    color: #94a3b8;
+}
+
+.lp-radios-drop {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.07);
+}
+
+.lp-radios-none {
+    color: #64748b;
+    font-style: italic;
+}
+
+.lp-radio-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+    height: 24px;
+    padding: 0 0.2rem 0 0.1rem;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    background: #0f172a;
+    white-space: nowrap;
+}
+
+.lp-radio-whole,
+.lp-radio-part {
+    border-color: #0369a1;
+}
+
+.lp-radio-spare,
+.lp-radio-idle {
+    opacity: 0.75;
+}
+
+.lp-radio-waiting,
+.lp-radio-paused {
+    border-style: dashed;
+    border-color: #a16207;
+}
+
+.lp-radio-grip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-width: 0;
+    cursor: grab;
+    user-select: none;
+}
+
+.lp-radio-grip > .bi {
+    color: #475569;
+}
+
+.lp-radio-name {
+    color: #e2e8f0;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lp-radio-role {
+    color: #7dd3fc;
+}
+
+.lp-radio-waiting .lp-radio-role,
+.lp-radio-paused .lp-radio-role {
+    color: #fbbf24;
+}
+
+.lp-radio-spare .lp-radio-role,
+.lp-radio-idle .lp-radio-role {
+    color: #64748b;
+}
+
+.lp-radio-gain {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    margin: 0;
+    color: #64748b;
+}
+
+.lp-radio-gain input {
+    width: 3.2em;
+    height: 18px;
+    padding: 0 0.15rem;
+    border: 1px solid #334155;
+    border-radius: 3px;
+    background: #020617;
+    color: #e2e8f0;
+    font-size: 0.7rem;
+}
+
+.lp-radio-gain input:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
+
+.lp-radio-amp,
+.lp-radio-remove,
+.lp-radio-add-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    height: 18px;
+    padding: 0 0.3rem;
+    border: 1px solid #334155;
+    border-radius: 3px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.68rem;
+    line-height: 1;
+}
+
+.lp-radio-amp.on {
+    border-color: #ca8a04;
+    background: rgba(234, 179, 8, 0.18);
+    color: #fde047;
+}
+
+.lp-radio-remove {
+    border-color: transparent;
+    padding: 0 0.1rem;
+}
+
+.lp-radio-remove:not(:disabled):hover {
+    color: #f87171;
+}
+
+.lp-radio-remove:disabled {
+    opacity: 0.3;
+}
+
+.lp-radio-add {
+    position: relative;
+}
+
+.lp-radio-add-btn {
+    height: 22px;
+    border-style: dashed;
+}
+
+.lp-radio-add-btn:hover,
+.lp-radio-amp:hover {
+    color: #e2e8f0;
+    border-color: #64748b;
+}
+
+.lp-radio-menu {
+    position: absolute;
+    top: calc(100% + 3px);
+    left: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    min-width: 220px;
+    padding: 0.25rem;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0f172a;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.lp-radio-menu > button {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.8rem;
+    padding: 0.3rem 0.45rem;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    text-align: left;
+    font-size: 0.74rem;
+}
+
+.lp-radio-menu > button:not(:disabled):hover {
+    background: #1e293b;
+}
+
+.lp-radio-menu > button:disabled {
+    opacity: 0.45;
+}
+
+.lp-radio-menu-from,
+.lp-radio-menu-note {
+    color: #64748b;
+}
+
+.lp-radio-menu-note {
+    padding: 0.3rem 0.45rem;
+    font-size: 0.74rem;
+}
+
+.lp-radios-error {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #fbbf24;
+}
+
 /* Every band open, side by side in frequency order: this page's own band (its height set by the splitter) and the
    bands added below it, which stretch to the same height */
 .lp-bands {

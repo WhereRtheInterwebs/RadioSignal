@@ -4,10 +4,19 @@ using RadioSignal.Radios;
 namespace RadioSignalUI.Services;
 
 /// <summary>
-/// Several bands at once: the Listening Post's own session (<see cref="Primary"/>, the band at the top of the page)
-/// plus a session of its own for every band added below it. Each has its own radio or radios (handed out by the
-/// scheduler), engine, stations and recordings. One browser audio connection plays them all, so frequencies must not
-/// repeat: a band that overlaps one already open can't be added.
+/// Several bands at once, each a session of its own with its own radios, engine, stations and recordings. One browser
+/// audio connection plays them all, so frequencies must not repeat: a band that overlaps one already open can't be
+/// added. Any band can be closed while another stays open.
+/// <para>
+/// <see cref="Primary"/> is the session the page and the Audio Library are built on (the Listening Post's own, made
+/// with the app). It always holds one of the open bands: closing its band has it take over another band, radios and
+/// all, so the page always has one.
+/// </para>
+/// <para>
+/// Radios: each band listens on the radios given to it (<see cref="ListeningPostService.RadioIds"/>), and a radio is
+/// in one band at a time. A band with none takes a free one when it starts. <see cref="AddRadioAsync"/> gives a band
+/// another radio, free or moved from another band; <see cref="RemoveRadioAsync"/> gives one back.
+/// </para>
 /// </summary>
 public sealed class ListeningPostHub : IDisposable
 {
@@ -15,12 +24,21 @@ public sealed class ListeningPostHub : IDisposable
     private readonly RadioPipelines _pipelines;
     private readonly List<ListeningPostService> _extra = new();
     private readonly HashSet<ListeningPostService.AudioClient> _clients = new();
+    private readonly ListeningPostRadioGains _gains = new();
 
     public ListeningPostHub(ListeningPostService primary, RadioPipelines pipelines)
     {
         Primary = primary;
         _pipelines = pipelines;
+        Join(primary);
         Primary.Changed += OnSessionChanged;
+    }
+
+    /// <summary>Lets a band see the others' radios and share the radios' gains.</summary>
+    private void Join(ListeningPostService session)
+    {
+        session.Peers = () => All;
+        session.Gains = _gains;
     }
 
     /// <summary>
@@ -67,15 +85,16 @@ public sealed class ListeningPostHub : IDisposable
             ? (null, "It is still being recorded: stop the recording first")
             : Primary.RenameRecording(fileName, newName);
 
-    /// <summary>The Listening Post's own band, at the top of the page.</summary>
+    /// <summary>The session the page is built on: always one of the open bands.</summary>
     public ListeningPostService Primary { get; }
 
-    /// <summary>The bands added below it, in the order added.</summary>
+    /// <summary>The other bands open, in the order added.</summary>
     public IReadOnlyList<ListeningPostService> Extra
     {
         get { lock (_gate) return _extra.ToList(); }
     }
 
+    /// <summary>Every band open: <see cref="Primary"/>'s first.</summary>
     public IReadOnlyList<ListeningPostService> All => new[] { Primary }.Concat(Extra).ToList();
 
     /// <summary>Raised when a band is added or removed.</summary>
@@ -105,13 +124,17 @@ public sealed class ListeningPostHub : IDisposable
         return null;
     }
 
-    /// <summary>Opens <paramref name="band"/> below the others and starts listening to it (on radio, or on simulated air with <paramref name="simulate"/>).</summary>
+    /// <summary>
+    /// Opens <paramref name="band"/> beside the others and starts listening to it (on radio, or on simulated air with
+    /// <paramref name="simulate"/>). It takes one free radio; more are added with <see cref="AddRadioAsync"/>.
+    /// </summary>
     public async Task<ListeningPostService> AddAsync(ListeningPostBand band, bool simulate = false)
     {
         ArgumentNullException.ThrowIfNull(band);
         if (WhyNot(band) is { } why)
             throw new InvalidOperationException(why);
         var session = new ListeningPostService(_pipelines, recoverRecordings: false);
+        Join(session);
         await session.SetBandAsync(band);
         session.Changed += OnSessionChanged;
         lock (_gate)
@@ -121,7 +144,7 @@ public sealed class ListeningPostHub : IDisposable
                 session.AttachAudioClient(client);
         }
         Changed?.Invoke();
-        // Not awaited: with every radio busy the band waits its turn in the scheduler, showing so in its panel
+        // Not awaited: its radio may be busy with something more urgent, and it waits its turn showing so
         _ = Task.Run(async () =>
         {
             try { await session.StartAsync(simulate); }
@@ -130,8 +153,39 @@ public sealed class ListeningPostHub : IDisposable
         return session;
     }
 
-    /// <summary>Stops and closes a band added below the others, giving back its radios.</summary>
+    /// <summary>
+    /// Stops and closes a band, giving back its radios. The last band open can't be closed. Closing
+    /// <see cref="Primary"/>'s band has it take over the next band open (its radios, and listening if it was), and that
+    /// band's own session closes: its stations are found again within seconds.
+    /// </summary>
     public async Task RemoveAsync(ListeningPostService session)
+    {
+        if (session == Primary)
+        {
+            var next = Extra.FirstOrDefault();
+            if (next == null)
+                return;
+            bool wasRunning = next.IsRunning || next.IsStarting, wasSimulated = next.IsSimulated;
+            var radios = next.RadioIds;
+            await Primary.StopAsync();
+            // The band moves over before its own session closes, so the page never sees it gone (and keeps playing what
+            // was listened to there); stopped, the primary only takes note of the band and its radios
+            await Primary.SetBandAsync(next.Band);
+            await Primary.SetRadiosAsync(radios);
+            await RemoveExtraAsync(next);
+            Changed?.Invoke();
+            if (wasRunning)
+                _ = Task.Run(async () =>
+                {
+                    try { await Primary.StartAsync(wasSimulated); }
+                    catch (Exception ex) { Console.WriteLine($"[ListeningPost] {Primary.Band.Name} could not start: {ex.Message}"); }
+                });
+            return;
+        }
+        await RemoveExtraAsync(session);
+    }
+
+    private async Task RemoveExtraAsync(ListeningPostService session)
     {
         lock (_gate)
         {
@@ -145,6 +199,86 @@ public sealed class ListeningPostHub : IDisposable
         session.Dispose();
         SessionChanged?.Invoke();
     }
+
+    // ---- Radios ----
+
+    /// <summary>The band that has radio <paramref name="radioId"/>, or null when it is free.</summary>
+    public ListeningPostService? BandWith(string radioId) => All.FirstOrDefault(s => s.HasRadio(radioId));
+
+    /// <summary>A radio <paramref name="session"/> could be given, and where it is now (null: free).</summary>
+    public sealed record RadioOption(RadioHost Host, ListeningPostService? From, string? WhyNot);
+
+    /// <summary>
+    /// The radios that could be added to <paramref name="session"/>'s band: the free ones, then those in other bands.
+    /// Each says why it can't be, when it can't (out of range, disabled, the only radio of a band that can have no other).
+    /// </summary>
+    public IReadOnlyList<RadioOption> RadioOptions(ListeningPostService session)
+    {
+        var list = new List<RadioOption>();
+        foreach (var host in _pipelines.Registry.Hosts.Where(h => !session.HasRadio(h.Id)))
+        {
+            var from = BandWith(host.Id);
+            string? why = ListeningPostService.WhyNotFor(host, session.Band);
+            if (why == null && from != null && from.RadioIds.Count == 1 && ReplacementFor(from, host.Id) == null)
+                why = $"it is {from.Band.Name}'s only radio, and no other radio is free to take its place";
+            list.Add(new RadioOption(host, from, why));
+        }
+        return list.OrderBy(o => o.From == null ? 0 : 1).ThenBy(o => o.WhyNot == null ? 0 : 1).ThenBy(o => o.Host.DisplayName).ToList();
+    }
+
+    /// <summary>A free radio that can listen to <paramref name="session"/>'s band, other than <paramref name="except"/>.</summary>
+    private RadioHost? ReplacementFor(ListeningPostService session, string except) =>
+        _pipelines.Registry.Hosts
+            .Where(h => h.Id != except && BandWith(h.Id) == null && ListeningPostService.WhyNotFor(h, session.Band) == null)
+            .OrderBy(h => h.IsRemote ? 1 : 0)
+            .ThenByDescending(h => h.Capabilities.MaxSampleRateMHz)
+            .FirstOrDefault();
+
+    /// <summary>
+    /// Gives <paramref name="session"/>'s band radio <paramref name="radioId"/>: a free one, or one moved from another
+    /// band. A band never loses its only radio: one moved from a band that has no other is replaced there by a free
+    /// one, and refused when there is none. Both bands start again on their radios as they now are, recordings
+    /// carrying on. Null when done, else why not.
+    /// </summary>
+    public async Task<string?> AddRadioAsync(ListeningPostService session, string radioId)
+    {
+        var host = _pipelines.Registry.Find(radioId);
+        if (host == null)
+            return "That radio isn't connected any more.";
+        if (session.HasRadio(radioId))
+            return null;
+        if (ListeningPostService.WhyNotFor(host, session.Band) is { } why)
+            return $"{host.DisplayName} can't listen to {session.Band.Name}: {why}.";
+        var from = BandWith(radioId);
+        if (from != null)
+        {
+            var rest = from.RadioIds.Where(id => id != radioId).ToList();
+            if (rest.Count == 0)
+            {
+                if (ReplacementFor(from, radioId) is not { } replacement)
+                    return $"{host.DisplayName} is {from.Band.Name}'s only radio and no other radio is free to take its place: add one to {from.Band.Name} first, or close it.";
+                rest.Add(replacement.Id);
+            }
+            // The radio is let go before the other band asks for it
+            await from.SetRadiosAsync(rest);
+        }
+        await session.SetRadiosAsync(session.RadioIds.Append(radioId).ToList());
+        return null;
+    }
+
+    /// <summary>Takes radio <paramref name="radioId"/> from <paramref name="session"/>'s band. Refused for its only radio.</summary>
+    public async Task<string?> RemoveRadioAsync(ListeningPostService session, string radioId)
+    {
+        var rest = session.RadioIds.Where(id => id != radioId).ToList();
+        if (rest.Count == session.RadioIds.Count)
+            return null;
+        if (rest.Count == 0)
+            return "A band keeps at least one radio: move another radio here first, or close the band.";
+        await session.SetRadiosAsync(rest);
+        return null;
+    }
+
+    // ---- Audio ----
 
     /// <summary>A browser's audio connection, fed by every open band.</summary>
     public ListeningPostService.AudioClient AddAudioClient()
