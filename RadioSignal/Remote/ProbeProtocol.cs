@@ -33,6 +33,35 @@ namespace RadioSignal.Remote
         public const uint Magic = 0x42505352; // "RSPB" little-endian
         public const ushort Version = 1;
 
+        /// <summary>Writes a <see cref="ProbeMessageType.DeviceStatus"/> body.</summary>
+        public static void WriteDeviceStatus(BinaryWriter w, ProbeDeviceStatus status, DateTime nowUtc)
+        {
+            w.Write((sbyte)Math.Clamp(status.BatteryPercent, -1, 100));
+            w.Write((byte)(status.Charging ? 1 : 0));
+            w.Write((byte)status.Power);
+            w.Write((ushort)Math.Clamp(status.UnderVoltageEvents, 0, ushort.MaxValue));
+            double ago = status.FirstUnderVoltage is { } first ? (nowUtc - first).TotalSeconds : 0;
+            w.Write((uint)Math.Clamp(ago, 0, uint.MaxValue));
+        }
+
+        /// <summary>
+        /// Reads a <see cref="ProbeMessageType.DeviceStatus"/> body, the short ones of older probes included (no power
+        /// flags then); null when it's too short to be one.
+        /// </summary>
+        public static ProbeDeviceStatus? ReadDeviceStatus(ReadOnlySpan<byte> body, DateTime nowUtc)
+        {
+            if (body.Length < 2)
+                return null;
+            var status = new ProbeDeviceStatus((sbyte)body[0], body[1] != 0);
+            if (body.Length < 9)
+                return status;
+            var power = (ProbePowerFlags)body[2];
+            int events = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(3));
+            uint ago = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(5));
+            DateTime? first = (power & ProbePowerFlags.UnderVoltageSinceStart) != 0 ? nowUtc - TimeSpan.FromSeconds(ago) : null;
+            return status with { Power = power, UnderVoltageEvents = events, FirstUnderVoltage = first };
+        }
+
         /// <summary>The probe's LAN listener port (<see cref="ProbeServer"/>).</summary>
         public const int DefaultPort = 5317;
 
@@ -233,8 +262,10 @@ namespace RadioSignal.Remote
         LanPairDone = 16,
 
         /// <summary>
-        /// Server → client, after the handshake and then every ~30 s: i8 batteryPercent (−1 unknown), u8 charging.
-        /// Older desktops ignore it; older probes don't send it.
+        /// Server → client, after the handshake, as soon as it changes, and every ~30 s: i8 batteryPercent
+        /// (−1 unknown), u8 charging, then (newer probes) u8 <see cref="ProbePowerFlags"/>, u16 underVoltageEvents,
+        /// u32 secondsSinceFirstUnderVoltage (<see cref="ProbeProtocol.WriteDeviceStatus"/>).
+        /// Older desktops ignore it or read the first two bytes; older probes don't send it, or send only those.
         /// </summary>
         DeviceStatus = 17,
 
@@ -373,9 +404,28 @@ namespace RadioSignal.Remote
         public static string CurrentPlatform => OperatingSystem.IsWindows() ? Windows : OperatingSystem.IsAndroid() ? Android : Linux;
     }
 
-    /// <summary>The phone's own state, as the probe reports it (<see cref="ProbeMessageType.DeviceStatus"/>).</summary>
-    /// <param name="BatteryPercent">0–100, or −1 when the phone can't say.</param>
-    public readonly record struct ProbeDeviceStatus(int BatteryPercent, bool Charging);
+    /// <summary>The probe's own state, as it reports it (<see cref="ProbeMessageType.DeviceStatus"/>).</summary>
+    /// <param name="BatteryPercent">0–100, or −1 when the probe can't say (or has no battery).</param>
+    /// <param name="Power">The board's supply monitor (a Raspberry Pi's); none on probes without one.</param>
+    /// <param name="UnderVoltageEvents">How many times under-voltage started since the probe started.</param>
+    /// <param name="FirstUnderVoltage">When the first of them started (UTC), if any.</param>
+    public readonly record struct ProbeDeviceStatus(int BatteryPercent, bool Charging, ProbePowerFlags Power = ProbePowerFlags.None,
+        int UnderVoltageEvents = 0, DateTime? FirstUnderVoltage = null)
+    {
+        public bool UnderVoltageNow => (Power & ProbePowerFlags.UnderVoltageNow) != 0;
+        public bool UnderVoltageSinceStart => (Power & ProbePowerFlags.UnderVoltageSinceStart) != 0;
+    }
+
+    /// <summary>The supply flags of a <see cref="ProbeMessageType.DeviceStatus"/>.</summary>
+    [Flags]
+    public enum ProbePowerFlags : byte
+    {
+        None = 0,
+        /// <summary>The supply is under-voltage now: a Pi then holds its CPU at half speed.</summary>
+        UnderVoltageNow = 1,
+        /// <summary>It was at some point since the probe started.</summary>
+        UnderVoltageSinceStart = 2,
+    }
 
     internal enum ProbeOp : byte
     {

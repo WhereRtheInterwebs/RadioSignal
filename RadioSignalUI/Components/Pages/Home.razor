@@ -1,6 +1,7 @@
 @page "/"
 @using RadioSignal
 @inject RadioPipeline radio
+@inject RadioSignalUI.Services.ProbePowerWatch Power
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -27,6 +28,12 @@
                 {
                     <span class="hw-indicator hw-online"></span>
                     <span class="hw-text">@radio.RadioName</span>
+                    @if (radio.ProbeDeviceInUse is { } probeId && Power.StateOf(probeId).Warning == RadioSignal.Remote.ProbePowerWarning.Now)
+                    {
+                        <a href="probes" class="hw-undervoltage" title="@RadioSignalUI.Services.ProbePowerWatch.Advice" @onclick:stopPropagation="true">
+                            <i class="bi bi-lightning-charge-fill"></i> Under-voltage
+                        </a>
+                    }
                     @if (radio.IsProbeConnected)
                     {
                         <a href="probes" class="hw-connect-btn" title="Connect or disconnect probes on the Probes page"
@@ -304,6 +311,7 @@
         radio.HardwareConnected += OnRadioChanged;
         radio.HardwareDisconnected += OnRadioChanged;
         radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
+        Power.Changed += OnProbeAvailabilityChanged;
     }
 
     private void OnRadioChanged(string _) => InvokeAsync(StateHasChanged);
@@ -315,6 +323,7 @@
         radio.HardwareConnected -= OnRadioChanged;
         radio.HardwareDisconnected -= OnRadioChanged;
         radio.ProbeAvailabilityChanged -= OnProbeAvailabilityChanged;
+        Power.Changed -= OnProbeAvailabilityChanged;
         try
         {
             await JS.InvokeVoidAsync("radioNetBackground.destroy");
