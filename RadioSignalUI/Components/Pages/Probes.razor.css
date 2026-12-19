@@ -398,6 +398,35 @@
     color: #f87171;
 }
 
+/* A probe board's supply: under-voltage now, or earlier since it started */
+.pr-supply {
+    display: block;
+    min-width: 15rem;
+    max-width: 22rem;
+    margin-top: 0.2rem;
+    font-size: 0.8rem;
+    color: #fbbf24;
+}
+
+.pr-supply-now {
+    padding: 0.3rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.12);
+    color: #fde68a;
+}
+
+.pr-supply-dismiss {
+    margin-left: 0.3rem;
+    padding: 0 0.45rem;
+    border-radius: 4px;
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    background: none;
+    color: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
 .pr-table .pr-status,
 .pr-nowrap {
     white-space: nowrap;
@@ -439,4 +468,96 @@
     width: 12rem;
     height: 0.6rem;
     accent-color: #38bdf8;
+}
+/* A newer probe build than the probe runs: "1.0.0 → 1.1.0" */
+.pr-update-available {
+    margin-left: 0.25rem;
+    color: #5ec8e8;
+    font-weight: 600;
+}
+
+/* A probe's Wi-Fi card, open under its row */
+.pr-table .pr-row-wifi td {
+    padding: 0.25rem 0 0.75rem;
+    border-top: none;
+}
+
+.pr-error-text {
+    color: #f87171;
+    margin-right: 0.35rem;
+}
+
+/* ---- Add a probe: the steps, and the choices at each ---- */
+.pr-steps {
+    display: flex;
+    gap: 0.35rem;
+    list-style: none;
+    padding: 0;
+    margin: 0 0 0.75rem;
+    font-size: 0.74rem;
+    color: #64748b;
+}
+
+.pr-steps li {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.pr-steps li + li::before {
+    content: "›";
+    color: #475569;
+}
+
+.pr-steps .pr-step-now {
+    color: #e2e8f0;
+    font-weight: 600;
+}
+
+.pr-steps .pr-step-done {
+    color: #7dd3fc;
+}
+
+.pr-step-back {
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+    text-decoration: underline dotted;
+    cursor: pointer;
+}
+
+.pr-choices {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+    gap: 0.5rem;
+}
+
+.pr-choice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.15rem;
+    text-align: left;
+    background: #0b1220;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.6rem 0.7rem;
+    color: #e2e8f0;
+}
+
+.pr-choice:hover,
+.pr-choice:focus-visible {
+    border-color: #38bdf8;
+    outline: none;
+}
+
+.pr-choice i {
+    font-size: 1.1rem;
+    color: #7dd3fc;
+}
+
+.pr-choice span {
+    font-size: 0.74rem;
+    color: #94a3b8;
 }

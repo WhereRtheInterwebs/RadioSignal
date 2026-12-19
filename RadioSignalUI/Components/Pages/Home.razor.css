@@ -296,3 +296,18 @@
 a.hw-connect-btn {
     text-decoration: none;
 }
+
+/* The probe in use is under-voltage (a Pi's supply monitor) */
+.hw-undervoltage {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid rgba(245, 158, 11, 0.6);
+    background: rgba(245, 158, 11, 0.15);
+    color: #fbbf24;
+    font-size: 0.75rem;
+    text-decoration: none;
+    white-space: nowrap;
+}

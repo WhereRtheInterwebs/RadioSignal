@@ -40,7 +40,11 @@ builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeDeviceRegistry(
 builder.Services.AddSingleton<ProbeLinks>();
 builder.Services.AddSingleton<ProbeUpdateKey>();
 builder.Services.AddSingleton<ProbeLanDialer>();
+// Under-voltage on a probe board (a Pi's supply monitor): Probes page, radio status and a notice
+builder.Services.AddSingleton<ProbePowerWatch>();
 // Software updates for paired Linux probes, sent over the LAN (Probes page > Update)
+builder.Services.AddSingleton<ProbeReleaseService>();
+builder.Services.AddHostedService(x => x.GetRequiredService<ProbeReleaseService>());
 builder.Services.AddSingleton<ProbeUpdateService>();
 // Full-rate recordings uploaded from a phone's outbox land in Captures
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeOutboxReceiver(RadioSignal.Capture.CaptureManager.DefaultCaptureDirectory));
@@ -75,6 +79,18 @@ if (!string.Equals(builder.Configuration["Radios:OpenAllAtStartup"], "false", St
     if (more > 0)
         Console.WriteLine($"[Radios] Opened {more} more local radio(s)");
 }
+
+// What each probe says it is when it connects (phone or Pi, version, whether it updates), kept with its pairing
+{
+    var probes = app.Services.GetRequiredService<RadioSignal.Remote.ProbeDeviceRegistry>();
+    app.Services.GetRequiredService<RadioPipeline>().ProbeLinkStarted += probe =>
+    {
+        if (probe.DeviceId is { } id && probe.About is { } about && probe.RadioIndex == 0)
+            probes.NoteAbout(id, about);
+    };
+}
+// Watches probes' supplies from the start, not from the first page that asks
+app.Services.GetRequiredService<ProbePowerWatch>();
 
 // Once the app is up, dial every paired phone at its last LAN address, as the Probes page does when it opens.
 // Probe:ScanLanAtStartup=false turns it off.

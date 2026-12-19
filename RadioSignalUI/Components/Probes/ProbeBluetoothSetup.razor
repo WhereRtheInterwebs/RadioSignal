@@ -4,27 +4,48 @@
 @inject ProbeDeviceRegistry Registry
 @inject ProbeLanHttps Lan
 @inject ProbeLanDialer Dialer
+@inject RadioSignal.RadioPipeline Pipeline
 @implements IAsyncDisposable
 
 @* Setting up a headless probe (a Raspberry Pi) over Bluetooth: Wi-Fi, then pairing with this desktop. The browser's
-   Web Bluetooth only relays bytes; ProbeSetupClient runs the setup-code exchange and seals every request here. *@
+   Web Bluetooth only relays bytes; ProbeSetupClient runs the setup-code exchange and seals every request here.
+   With LinkDevice set, the same card changes a connected probe's Wi-Fi over its probe link instead (no Bluetooth). *@
 
-<section class="bs-card">
-    <h5><i class="bi bi-bluetooth"></i> Set up a probe over Bluetooth</h5>
+<section class="bs-card @(Embedded ? "bs-embedded" : "")">
+    @if (Embedded)
+    {
+    }
+    else if (LinkDevice != null)
+    {
+        <h5><i class="bi bi-wifi"></i> Wi-Fi of @(Registry.Find(LinkDevice)?.Name ?? "the probe")</h5>
+    }
+    else
+    {
+        <h5><i class="bi bi-bluetooth"></i> Set up a probe over Bluetooth</h5>
+    }
 
-    @if (_supported == false)
+    @if (LinkDevice != null && _client == null)
+    {
+        @if (_error == null)
+        {
+            <p class="bs-help"><span class="spinner-border spinner-border-sm"></span> Connecting over its link…</p>
+        }
+        else
+        {
+            <button type="button" class="btn btn-sm btn-outline-light py-0" @onclick="Disconnect"><i class="bi bi-x-lg"></i> Close</button>
+        }
+    }
+    else if (_supported == false)
     {
         <p class="bs-help">
-            This browser can't use Bluetooth here. Open this page in Chrome or Edge (on a PC with Bluetooth, or on an Android
-            phone near the probe), over HTTPS or on <code>localhost</code>. The app window can't do it.
+            No Bluetooth in this browser. Use Chrome or Edge, over HTTPS or on <code>localhost</code> (not the app window).
         </p>
     }
     else if (_client == null)
     {
         <p class="bs-help">
-            For a probe with no screen, such as a Raspberry Pi: give it Wi-Fi and pair it with this desktop, from any device
-            near it that runs this page in Chrome or Edge. If you gave the probe a setup code, the page asks for it.
-            A probe already paired here opens straight away: change its Wi-Fi networks, or unpair it.
+            Near the Pi, open this page in Chrome or Edge on a PC or phone with Bluetooth, and find it: this card gives it
+            Wi-Fi and pairs it. It asks for the setup code if the Pi has one. A Pi already paired here opens to its Wi-Fi.
         </p>
         <button type="button" class="btn btn-sm btn-info" @ref="_findButton" disabled="@(_supported != true || _connecting)">
             <i class="bi bi-search"></i> @(_connecting ? $"Connecting to {_deviceName}…" : "Find a probe")
@@ -106,7 +127,7 @@
             }
             else
             {
-                <p class="bs-help">No saved networks@(status.Networks.Count > 0 ? " (it's on a wired network)" : ""). Add one: the probe joins it by itself from now on.</p>
+                <p class="bs-help">No saved networks@(status.Networks.Count > 0 ? " (it's on a wired network)" : "").</p>
             }
             <form class="bs-wifi" @onsubmit="AddWifi">
                 <div class="bs-row">
@@ -138,14 +159,10 @@
             <h6>Pairing</h6>
             @if (status.PairedServerId == Registry.ServerId)
             {
-                <p class="bs-help">
-                    Paired with this desktop. It shows under <strong>Paired devices</strong>, and connects once its HackRF is plugged in.
-                    Its Wi-Fi stays editable here: later, click <strong>Find a probe</strong> near it to come back to this card.
-                </p>
-                @if (_client.IsOwner)
+                <p class="bs-help">Paired with this desktop: it's under <strong>Paired devices</strong>.</p>
+                @if (_client.IsOwner && LinkDevice == null)
                 {
-                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="Unpair">Unpair</button>
-                    <span class="bs-help bs-inline">Forgets this desktop; the probe can then be set up again.</span>
+                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="Unpair" title="It forgets this desktop and can be set up again">Unpair</button>
                 }
             }
             else if (status.PairedWith != null)
@@ -154,10 +171,7 @@
             }
             else
             {
-                <p class="bs-help">
-                    The probe dials this desktop at <span class="bs-mono">@PairAddress</span> (the address under <strong>Pair a phone</strong>).
-                    If it can't reach that, this page connects to it on the LAN instead@(status.LanAddress != null ? $" ({status.LanAddress})" : ", once it has a network").
-                </p>
+                <p class="bs-help">It will call <span class="bs-mono">@PairAddress</span>, or this page calls it on the LAN.</p>
                 <button type="button" class="btn btn-sm btn-info" disabled="@(_busy || _pairing || (NoNetwork && !WifiTyped))" @onclick="Pair"
                         title="@(NoNetwork && !WifiTyped ? "Give the probe a Wi-Fi network first" : null)">
                     @(_pairing ? "Pairing…" : WifiTyped ? $"Add “{_ssid.Trim()}” and pair" : "Pair with this desktop")
@@ -176,7 +190,6 @@
                         title="@(_pairing ? "Wait until it has paired: this page helps it pair over the LAN" : null)">
                     <i class="bi bi-check-lg"></i> Done
                 </button>
-                <span class="bs-help bs-inline">Disconnects from the probe. It keeps its settings.</span>
             </div>
         }
     }
@@ -194,6 +207,15 @@
 @code {
     /// <summary>The desktop address the invite gives the probe (the page's Pair a phone address).</summary>
     [Parameter] public string Address { get; set; } = "";
+
+    /// <summary>Set: change this paired, connected probe's Wi-Fi over its probe link (no Bluetooth, no Find button).</summary>
+    [Parameter] public string? LinkDevice { get; set; }
+
+    /// <summary>Inside another card (Add a probe): no frame or heading of its own.</summary>
+    [Parameter] public bool Embedded { get; set; }
+
+    /// <summary>The card closed (link mode): the page takes it away.</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
 
     private IJSObjectReference? _module;
     private DotNetObjectReference<ProbeBluetoothSetup>? _self;
@@ -245,6 +267,12 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (LinkDevice != null)
+        {
+            if (firstRender)
+                await OpenOverLink();
+            return;
+        }
         if (firstRender)
         {
             try
@@ -330,6 +358,21 @@
         }
     }
 
+    /// <summary>Link mode: opens a session with the probe over its link, with this desktop's pairing key.</summary>
+    private async Task OpenOverLink()
+    {
+        _client = new ProbeSetupClient(Exchange);
+        await Run("Asking the probe who it is…", OpenSession);
+        if (_client is { Authenticated: false })
+        {
+            // Not paired here as far as the probe knows, or no answer: nothing to show but why
+            _error ??= "The probe didn't take this desktop's pairing key: pair it again, or set it up over Bluetooth.";
+            _client.Dispose();
+            _client = null;
+        }
+        StateHasChanged();
+    }
+
     private Task Working(string text)
     {
         _working = text;
@@ -357,6 +400,12 @@
 
     private async Task<byte[]> Exchange(byte[] request, CancellationToken token)
     {
+        if (LinkDevice != null)
+        {
+            var link = Pipeline.SetupLinkOf(LinkDevice)
+                ?? throw new ProbeSetupException($"{Registry.Find(LinkDevice)?.Name ?? "The probe"} isn't connected now: change its Wi-Fi over Bluetooth instead (Find a probe, near it).");
+            return await link.SetupExchangeAsync(request, token);
+        }
         if (_module == null)
             throw new ProbeSetupException("Bluetooth isn't ready.");
         try
@@ -652,6 +701,11 @@
     {
         EndSession();
         _error = _message = null;
+        if (LinkDevice != null)
+        {
+            await OnClose.InvokeAsync();
+            return;
+        }
         if (_module != null)
         {
             try { await _module.InvokeVoidAsync("disconnect"); } catch (JSException) { } catch (JSDisconnectedException) { }

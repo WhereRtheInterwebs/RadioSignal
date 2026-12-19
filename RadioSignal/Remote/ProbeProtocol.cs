@@ -33,6 +33,35 @@ namespace RadioSignal.Remote
         public const uint Magic = 0x42505352; // "RSPB" little-endian
         public const ushort Version = 1;
 
+        /// <summary>Writes a <see cref="ProbeMessageType.DeviceStatus"/> body.</summary>
+        public static void WriteDeviceStatus(BinaryWriter w, ProbeDeviceStatus status, DateTime nowUtc)
+        {
+            w.Write((sbyte)Math.Clamp(status.BatteryPercent, -1, 100));
+            w.Write((byte)(status.Charging ? 1 : 0));
+            w.Write((byte)status.Power);
+            w.Write((ushort)Math.Clamp(status.UnderVoltageEvents, 0, ushort.MaxValue));
+            double ago = status.FirstUnderVoltage is { } first ? (nowUtc - first).TotalSeconds : 0;
+            w.Write((uint)Math.Clamp(ago, 0, uint.MaxValue));
+        }
+
+        /// <summary>
+        /// Reads a <see cref="ProbeMessageType.DeviceStatus"/> body, the short ones of older probes included (no power
+        /// flags then); null when it's too short to be one.
+        /// </summary>
+        public static ProbeDeviceStatus? ReadDeviceStatus(ReadOnlySpan<byte> body, DateTime nowUtc)
+        {
+            if (body.Length < 2)
+                return null;
+            var status = new ProbeDeviceStatus((sbyte)body[0], body[1] != 0);
+            if (body.Length < 9)
+                return status;
+            var power = (ProbePowerFlags)body[2];
+            int events = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(3));
+            uint ago = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(5));
+            DateTime? first = (power & ProbePowerFlags.UnderVoltageSinceStart) != 0 ? nowUtc - TimeSpan.FromSeconds(ago) : null;
+            return status with { Power = power, UnderVoltageEvents = events, FirstUnderVoltage = first };
+        }
+
         /// <summary>The probe's LAN listener port (<see cref="ProbeServer"/>).</summary>
         public const int DefaultPort = 5317;
 
@@ -96,6 +125,52 @@ namespace RadioSignal.Remote
             });
         }
 
+        /// <summary>
+        /// Appends <paramref name="about"/>: u16 length, then string platform, string version, string runtime, string
+        /// model, u8 flags (1 can update, 2 can configure Wi-Fi). The length lets a later probe add fields an older
+        /// desktop skips.
+        /// </summary>
+        internal static void WriteAbout(BinaryWriter w, ProbeAbout about)
+        {
+            using var body = new MemoryStream();
+            using (var b = new BinaryWriter(body, Encoding.UTF8, leaveOpen: true))
+            {
+                WriteString(b, about.Platform);
+                WriteString(b, about.Version);
+                WriteString(b, about.Runtime);
+                WriteString(b, about.Model);
+                b.Write((byte)((about.CanUpdate ? 1 : 0) | (about.CanConfigureWifi ? 2 : 0)));
+            }
+            w.Write((ushort)body.Length);
+            w.Write(body.GetBuffer(), 0, (int)body.Length);
+        }
+
+        /// <summary>Reads <see cref="WriteAbout"/> at the start of <paramref name="span"/>, or null when there's none (an older probe) or it's malformed.</summary>
+        internal static ProbeAbout? ReadAbout(ReadOnlySpan<byte> span)
+        {
+            try
+            {
+                if (span.Length < 2)
+                    return null;
+                int length = BinaryPrimitives.ReadUInt16LittleEndian(span);
+                if (span.Length < 2 + length)
+                    return null;
+                var body = span.Slice(2, length);
+                string platform = ReadString(ref body);
+                string version = ReadString(ref body);
+                string runtime = ReadString(ref body);
+                string model = ReadString(ref body);
+                byte flags = body.Length > 0 ? body[0] : (byte)0;
+                if (platform.Length == 0 || platform.Length > 32 || version.Length > 100)
+                    return null;
+                return new ProbeAbout(platform, version, runtime, model, (flags & 1) != 0, (flags & 2) != 0);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return null;
+            }
+        }
+
         internal static string ReadString(ref ReadOnlySpan<byte> span)
         {
             int length = BinaryPrimitives.ReadUInt16LittleEndian(span);
@@ -125,7 +200,7 @@ namespace RadioSignal.Remote
         /// u8 supportsProbeSweep, u8 supportsAdsb, u8 supportsPackedAudio (demodulates packed channels and sends Opus,
         /// <see cref="ProbeOp.SetPackedAudioControls"/>), then the probe's radio (<see cref="ProbeProtocol.WriteRadioCapabilities"/>;
         /// a desktop that finds none takes the radio for a HackRF), then u8 radioIndex, u8 radioCount (0: no radio is plugged in
-        /// behind this link, which only shows the probe online; then u8 links, how many the probe has). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
+        /// behind this link, which only shows the probe online; then u8 links, how many the probe has), then (newer probes) what the probe is (<see cref="ProbeProtocol.WriteAbout"/>). Readers ignore what they don't know. <c>supportsTransmit</c> stays 0, so desktops from
         /// before transmit over the link keep falling back to loopback; <c>supportsLinkTransmit</c> is the real flag
         /// (<see cref="ProbeOp.StartTx"/>). Likewise the legacy <c>supportsSweep</c> (the raw firmware sweep, which the
         /// link can't carry) stays 0; <c>supportsProbeSweep</c> is the real flag (<see cref="ProbeOp.StartSweep"/>).
@@ -187,8 +262,10 @@ namespace RadioSignal.Remote
         LanPairDone = 16,
 
         /// <summary>
-        /// Server → client, after the handshake and then every ~30 s: i8 batteryPercent (−1 unknown), u8 charging.
-        /// Older desktops ignore it; older probes don't send it.
+        /// Server → client, after the handshake, as soon as it changes, and every ~30 s: i8 batteryPercent
+        /// (−1 unknown), u8 charging, then (newer probes) u8 <see cref="ProbePowerFlags"/>, u16 underVoltageEvents,
+        /// u32 secondsSinceFirstUnderVoltage (<see cref="ProbeProtocol.WriteDeviceStatus"/>).
+        /// Older desktops ignore it or read the first two bytes; older probes don't send it, or send only those.
         /// </summary>
         DeviceStatus = 17,
 
@@ -273,6 +350,25 @@ namespace RadioSignal.Remote
         /// on the old radio has ended. Older desktops ignore it.
         /// </summary>
         RadioChanged = 32,
+
+        /// <summary>
+        /// Client → server, on a probe link: asks what the probe runs, for an update over the link itself (empty body).
+        /// A probe that takes updates answers <see cref="UpdateInfo"/>, then takes <see cref="UpdateBegin"/>,
+        /// <see cref="UpdateData"/> and <see cref="UpdateCommit"/> on the same link, as on an update link. Probes that
+        /// don't say <see cref="ProbeAbout.CanUpdate"/> in their hello ignore it.
+        /// </summary>
+        UpdateQuery = 33,
+
+        /// <summary>
+        /// Client → server, on a probe link: one setup frame, exactly as Bluetooth setup carries it (<see cref="ProbeSetupServer"/>:
+        /// the owner exchange with the pairing key, then sealed requests), so a connected probe's Wi-Fi is changed over
+        /// its link. Answered by <see cref="SetupReply"/>; one at a time. Probes that don't say
+        /// <see cref="ProbeAbout.CanConfigureWifi"/> in their hello ignore it.
+        /// </summary>
+        SetupRequest = 34,
+
+        /// <summary>Server → client: the setup server's answer to the last <see cref="SetupRequest"/>.</summary>
+        SetupReply = 35,
     }
 
     /// <summary>Encoding of a <see cref="ProbeMessageType.TxData"/> payload.</summary>
@@ -284,9 +380,52 @@ namespace RadioSignal.Remote
         Deflate = 1,
     }
 
-    /// <summary>The phone's own state, as the probe reports it (<see cref="ProbeMessageType.DeviceStatus"/>).</summary>
-    /// <param name="BatteryPercent">0–100, or −1 when the phone can't say.</param>
-    public readonly record struct ProbeDeviceStatus(int BatteryPercent, bool Charging);
+    /// <summary>
+    /// What a probe is, at the end of its <see cref="ProbeMessageType.ServerHello"/> (<see cref="ProbeProtocol.WriteAbout"/>),
+    /// so the desktop knows a phone from a Raspberry Pi before it asks anything: which version it runs, and what it can
+    /// do beside being a radio. Probes from before it send none.
+    /// </summary>
+    /// <param name="Platform"><see cref="Android"/>, <see cref="Linux"/> or <see cref="Windows"/>.</param>
+    /// <param name="Version">The probe's version (<see cref="ProbeVersion"/>): the app's on a phone, the probe host's elsewhere.</param>
+    /// <param name="Runtime">The .NET runtime identifier an update bundle must be built for ("linux-arm64"); empty on a phone.</param>
+    /// <param name="Model">The hardware, when it can say ("Raspberry Pi 3 Model B Rev 1.2", "Google Pixel 9").</param>
+    /// <param name="CanUpdate">It installs updates its desktop sends (<see cref="ProbeUpdateClient"/>).</param>
+    /// <param name="CanConfigureWifi">Its Wi-Fi networks can be set up from the desktop (<see cref="ProbeSetupRequest"/>).</param>
+    public sealed record ProbeAbout(string Platform, string Version, string Runtime = "", string Model = "", bool CanUpdate = false,
+        bool CanConfigureWifi = false)
+    {
+        public const string Android = "android";
+        public const string Linux = "linux";
+        public const string Windows = "windows";
+
+        public bool IsPhone => Platform == Android;
+
+        /// <summary>The platform this process runs on (not Android: the app says so itself).</summary>
+        public static string CurrentPlatform => OperatingSystem.IsWindows() ? Windows : OperatingSystem.IsAndroid() ? Android : Linux;
+    }
+
+    /// <summary>The probe's own state, as it reports it (<see cref="ProbeMessageType.DeviceStatus"/>).</summary>
+    /// <param name="BatteryPercent">0–100, or −1 when the probe can't say (or has no battery).</param>
+    /// <param name="Power">The board's supply monitor (a Raspberry Pi's); none on probes without one.</param>
+    /// <param name="UnderVoltageEvents">How many times under-voltage started since the probe started.</param>
+    /// <param name="FirstUnderVoltage">When the first of them started (UTC), if any.</param>
+    public readonly record struct ProbeDeviceStatus(int BatteryPercent, bool Charging, ProbePowerFlags Power = ProbePowerFlags.None,
+        int UnderVoltageEvents = 0, DateTime? FirstUnderVoltage = null)
+    {
+        public bool UnderVoltageNow => (Power & ProbePowerFlags.UnderVoltageNow) != 0;
+        public bool UnderVoltageSinceStart => (Power & ProbePowerFlags.UnderVoltageSinceStart) != 0;
+    }
+
+    /// <summary>The supply flags of a <see cref="ProbeMessageType.DeviceStatus"/>.</summary>
+    [Flags]
+    public enum ProbePowerFlags : byte
+    {
+        None = 0,
+        /// <summary>The supply is under-voltage now: a Pi then holds its CPU at half speed.</summary>
+        UnderVoltageNow = 1,
+        /// <summary>It was at some point since the probe started.</summary>
+        UnderVoltageSinceStart = 2,
+    }
 
     internal enum ProbeOp : byte
     {

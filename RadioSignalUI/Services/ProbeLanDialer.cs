@@ -52,10 +52,12 @@ public sealed class ProbeLanDialer
 
     /// <summary>
     /// Dials <paramref name="address"/> ("host" or "host:port"). A paired phone that answers becomes a probe link and
-    /// its LAN address is remembered. With <paramref name="takeOver"/> (the user asked for it) it becomes the radio
-    /// whatever is in use; otherwise the usual rules decide (<see cref="RadioPipeline.AutoUseProbe"/>).
+    /// its LAN address is remembered. Its radios join the radios tools may be given; it becomes the main radio only by
+    /// the usual rules (<see cref="RadioPipeline.AutoUseProbe"/>): Radio Manager's Make main picks one otherwise.
+    /// <paramref name="userAsked"/> (Connect on the Probes page) connects a probe the user disconnected
+    /// (<see cref="ProbeDevice.Held"/>); a scan leaves it disconnected.
     /// </summary>
-    public async Task<ProbeDialResult> DialAsync(string address, bool takeOver = true, TimeSpan? timeout = null)
+    public async Task<ProbeDialResult> DialAsync(string address, bool userAsked = true, TimeSpan? timeout = null)
     {
         string host;
         int port;
@@ -83,7 +85,7 @@ public sealed class ProbeLanDialer
             }
             catch (Exception ex)
             {
-                return (null, new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}"));
+                return (null, new ProbeDialResult(false, ex.Message.StartsWith("No answer", StringComparison.Ordinal) ? ex.Message : $"No probe answered at {host}:{port}: {ex.Message}"));
             }
         });
         if (probe == null)
@@ -95,6 +97,16 @@ public sealed class ProbeLanDialer
             // Revoked in the moment since the handshake
             probe.Dispose();
             return new ProbeDialResult(false, "That phone isn't paired with this desktop any more.", NotPaired: true);
+        }
+        if (device.Held)
+        {
+            if (!userAsked)
+            {
+                probe.Dispose();
+                return new ProbeDialResult(false, $"You disconnected {device.Name}: choose Connect to use it again.", DeviceId: device.DeviceId);
+            }
+            // The user dialed it: connecting again is what they want
+            _registry.SetHeld(device.DeviceId, false);
         }
         if (device.Mode == ProbeLinkMode.Wan)
         {
@@ -112,7 +124,7 @@ public sealed class ProbeLanDialer
             // Parsed above: can't happen
         }
         _registry.Touch(device.DeviceId);
-        Serve(device.DeviceId, probe, takeOver);
+        Serve(device.DeviceId, probe);
         if (!probe.HasRadio)
             return new ProbeDialResult(true, $"Connected to {device.Name} on the LAN. No radio is plugged into it yet: the same link serves one once it is.", DeviceId: device.DeviceId);
 
@@ -143,20 +155,20 @@ public sealed class ProbeLanDialer
                 other.Dispose();
                 continue;
             }
-            Serve(device.DeviceId, other, takeOver: false);
+            Serve(device.DeviceId, other);
             others++;
         }
         return new ProbeDialResult(true, $"Connected to {device.Name} on the LAN{(others > 0 ? $", with {others + 1} radios" : "")}.", DeviceId: device.DeviceId);
     }
 
     /// <summary>Holds a probe link the desktop dialed until it ends.</summary>
-    private void Serve(string deviceId, RemoteProbeRadio probe, bool takeOver)
+    private void Serve(string deviceId, RemoteProbeRadio probe)
     {
         var link = _links.Open(deviceId, CancellationToken.None, onLan: true, "LAN, desktop dialed", probe.RadioIndex);
         _ = Task.Run(async () =>
         {
             using (link)
-                await _radio.ServeProbeAsync(probe, link.Token, takeOver);
+                await _radio.ServeProbeAsync(probe, link.Token);
         });
     }
 
@@ -225,7 +237,7 @@ public sealed class ProbeLanDialer
         }
         catch (Exception ex)
         {
-            return new ProbeDialResult(false, $"No probe answered at {host}:{port}: {ex.Message}");
+            return new ProbeDialResult(false, ex.Message.StartsWith("No answer", StringComparison.Ordinal) ? ex.Message : $"No probe answered at {host}:{port}: {ex.Message}");
         }
     }
 
@@ -241,11 +253,11 @@ public sealed class ProbeLanDialer
         try
         {
             var targets = _registry.Devices
-                .Where(d => d.Mode != ProbeLinkMode.Wan && d.LanKey != null && d.LanAddress != null && !_links.IsOnLan(d.DeviceId))
+                .Where(d => !d.Held && d.Mode != ProbeLinkMode.Wan && d.LanKey != null && d.LanAddress != null && !_links.IsOnLan(d.DeviceId))
                 .ToList();
             await Task.WhenAll(targets.Select(async device =>
             {
-                var result = await DialAsync(device.LanAddress!, takeOver: false, ScanTimeout);
+                var result = await DialAsync(device.LanAddress!, userAsked: false, ScanTimeout);
                 _scanResults[device.DeviceId] = result;
             }));
         }

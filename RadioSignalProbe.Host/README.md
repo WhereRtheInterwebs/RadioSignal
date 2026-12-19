@@ -220,9 +220,10 @@ A paired Linux probe takes new probe software from its desktop over the LAN. It 
    .\RadioSignalProbe.Host\image\build-probe-update.ps1
    ```
 
-   It publishes the probe for linux-arm64 (`-Runtime linux-x64` for a PC), stamps it with the build time and commit
-   (`2026.1214.1530+e553d35`), and writes `publish\probe-update\radiosignal-probe-linux-arm64.tar.gz` with a `.json`
-   manifest. The desktop looks there (set `Probe:UpdateFolder` for another folder).
+   It publishes the probe for linux-arm64 (`-Runtime linux-x64` for a PC), stamps it with the probe's version as a
+   local build (`1.0.0-dev.202612181530+e553d35`, see [Versions](#versions)), and writes
+   `publish\probe-update\radiosignal-probe-linux-arm64.tar.gz` with a `.json` manifest. The desktop looks there (set
+   `Probe:UpdateFolder` for another folder).
 2. On the **Probes** page, click **Update** on the probe's row. The desktop dials the probe on the LAN and shows what it
    runs. Click **Install** and it sends the bundle (about 40 MB: well under a minute on a Pi 3's Wi-Fi).
 3. The probe installs it and restarts. The row follows along, and ends with *Updated: it runs …*, or says why not.
@@ -242,6 +243,29 @@ The update link works without a HackRF plugged in and beside a link that's strea
 restarts, and the page dials it again after). It needs the probe on the LAN: **Update** isn't offered for a probe set to
 *WAN only*. An update replaces the probe and its units only, not Debian packages: a build that needs a new package takes
 `install-pi.sh` or a new image.
+
+### Versions
+
+The probe has a version of its own, apart from the desktop's: `<Version>` in `RadioSignalProbe.Host.csproj`. Bump it
+when the probe changes (this project, or what it uses from `RadioSignal/Remote` and `RadioSignal/Hardware`), and only
+then: desktop-only changes never need a probe release.
+
+- **Releases.** When the default branch has a version with no `probe-v<version>` release yet,
+  `.github/workflows/probe-release.yml` publishes one: the linux-arm64 and linux-x64 bundles with their manifests,
+  then a ready-to-flash Raspberry Pi image. On a pull request it fails when the probe changed but the version didn't,
+  and warns when the shared code it uses changed.
+- **The desktop fetches them.** It reads the repository's releases a little after it starts and when the Probes page opens (at most hourly; Check now any time)
+  (`Probe:ReleaseRepo`, default `WhereRtheInterwebs/RadioSignal`; `Probe:CheckReleases=false` turns it off), and
+  downloads a runtime's bundle, checked against its manifest's SHA-256, only when a paired probe on that runtime runs
+  an older version. It keeps them in `%LOCALAPPDATA%\RadioSignal\probe-releases` and offers whichever is newer, the
+  release or a local build, signed with its own update key as before.
+- **Local builds** (`build-probe-update.ps1`, `build-pi-image.ps1`) are pre-releases of the csproj version, stamped
+  with the UTC build time and commit: `1.0.0-dev.202612181530+e553d35`. They rank below `1.0.0` and above `0.9.x`, so
+  bump the version when you start a probe change and your builds show as updates. `-Release` stamps the version exactly.
+- Builds from before probe versions (`2026.1214.1530+e553d35`) rank below every numbered version.
+
+The Probes page compares them (`RadioSignal.Remote.ProbeVersion`): a newer bundle shows as `1.0.0 → 1.1.0` with an
+**Update** button.
 
 **A board flashed before LAN updates** (the image from before this feature) has no update helper: flash the current
 image once, or run `install-pi.sh` on it. The Probes page says so when you click **Update**.
@@ -400,6 +424,14 @@ kernel logged two short dips at power-on, while the hub and radios came up, and 
 To check a Pi: `bench` marks every line with `UNDER-VOLTAGE` from the board's supply monitor
 (`/sys/class/hwmon/*/in0_lcrit_alarm` of `rpi_volt`, readable without root). By hand: `sudo vcgencmd get_throttled`
 (bit 0: under-voltage now, bit 2: throttled now, bits 16 and 18: since boot) and `sudo dmesg | grep -i voltage`.
+
+The probe watches it too, so it isn't missed again: `run` polls that alarm every 2 s, logs when under-voltage starts
+and ends, and tells the desktop within ~2 s (the DeviceStatus message, with no battery). While it lasts, the desktop's
+Probes page and the home page's radio status say *"Under-voltage: the board slows to half speed. Use a 5.1 V 2.5 A
+supply and put radios on a powered hub."*, and one notice pops up on whatever page is open. Once the alarm has been
+off for 10 s it turns into a quieter *"Had under-voltage since 14:02 (3 times)"* note, which stays until the probe
+restarts or you click **Dismiss** (that desktop forgets the dismissal when it restarts; a new event shows the full
+warning again). Boards without `rpi_volt` (a PC, other boards) report nothing, and older desktops ignore the flags.
 
 ## Security
 

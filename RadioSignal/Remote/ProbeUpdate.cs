@@ -13,7 +13,9 @@ namespace RadioSignal.Remote
     //
     // The desktop dials the probe's LAN port with LanUpdateHello: the same handshake as its probe link, keyed by the LAN
     // key from pairing, so only the paired desktop gets in and everything after it is encrypted. The link never touches
-    // the radio, so it works with no HackRF plugged in, and beside a probe session that's streaming.
+    // the radio, so it works with no HackRF plugged in, and beside a probe session that's streaming. The same messages also run
+    // over a probe link itself, after UpdateQuery (answered by UpdateInfo), so a probe that dials in from behind NAT
+    // updates too: the desktop uses a link when the probe says in its hello that it can update (ProbeAbout.CanUpdate).
     //
     //   probe → desktop   UpdateInfo    JSON ProbeUpdateInfo (what runs, and whether it can update itself)
     //   desktop → probe   UpdateBegin   JSON ProbeUpdateOffer (version, runtime, size, SHA-256, the desktop's signature)
@@ -69,6 +71,122 @@ namespace RadioSignal.Remote
         string Commit();
     }
 
+    /// <summary>
+    /// The probe's side of an update, message by message: on an update link of its own (<see cref="ProbeUpdateSession"/>),
+    /// or on a probe link (<see cref="ProbeSession"/>, after <see cref="ProbeMessageType.UpdateQuery"/>).
+    /// </summary>
+    internal sealed class ProbeUpdateHandler : IDisposable
+    {
+        private readonly IProbeUpdateTarget _target;
+        private readonly Action<string> _log;
+        private readonly string _who;
+        private readonly Action<ProbeMessageType, byte[]> _send;
+        private IProbeUpdateStaging? _staging;
+        private ProbeUpdateOffer? _offer;
+        private long _received;
+
+        public ProbeUpdateHandler(IProbeUpdateTarget target, Action<string> log, string who, Action<ProbeMessageType, byte[]> send)
+        {
+            _target = target;
+            _log = log;
+            _who = who;
+            _send = send;
+        }
+
+        public void SendInfo() =>
+            _send(ProbeMessageType.UpdateInfo, JsonSerializer.SerializeToUtf8Bytes(_target.Info(), ProbeJsonContext.Default.ProbeUpdateInfo));
+
+        /// <summary>
+        /// Handles one update message. Returns false when the desktop broke the order of things (the bundle in progress
+        /// is dropped; an update link closes).
+        /// </summary>
+        public bool Handle(ProbeMessageType type, byte[] body)
+        {
+            switch (type)
+            {
+                case ProbeMessageType.UpdateQuery:
+                    SendInfo();
+                    return true;
+                case ProbeMessageType.UpdateBegin:
+                    Drop();
+                    try
+                    {
+                        _offer = JsonSerializer.Deserialize(body, ProbeJsonContext.Default.ProbeUpdateOffer)
+                            ?? throw new InvalidOperationException("An empty update offer.");
+                        _staging = _target.Begin(_offer);
+                        _received = 0;
+                        _log($"{_who} is sending update {_offer.Version} ({_offer.Size / 1e6:0.0} MB)");
+                        Reply(true, "");
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or JsonException or IOException or UnauthorizedAccessException)
+                    {
+                        _log($"Update refused: {ex.Message}");
+                        Reply(false, ex.Message);
+                    }
+                    return true;
+                case ProbeMessageType.UpdateData:
+                    if (_staging == null)
+                    {
+                        Reply(false, "Bundle data before an accepted offer.");
+                        return false;
+                    }
+                    _received += body.Length;
+                    if (_received > _offer!.Size)
+                    {
+                        Drop();
+                        Reply(false, $"More than the {_offer.Size} bytes offered.");
+                        return false;
+                    }
+                    _staging.Write(body);
+                    return true;
+                case ProbeMessageType.UpdateCommit:
+                    if (_staging == null)
+                    {
+                        Reply(false, "Nothing to commit.");
+                        return false;
+                    }
+                    try
+                    {
+                        string message = _staging.Commit();
+                        _staging = null;
+                        _log($"Update {_offer!.Version} staged: the installer takes it from here");
+                        Reply(true, message);
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or CryptographicException)
+                    {
+                        _log($"Update {_offer!.Version} refused: {ex.Message}");
+                        Reply(false, ex.Message);
+                    }
+                    finally
+                    {
+                        Drop();
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>The desktop went mid-update: throws away what arrived.</summary>
+        public void Abandon(string why)
+        {
+            if (_staging != null)
+                _log($"Update from {_who} stopped after {_received / 1e6:0.0} MB: {why}");
+            Drop();
+        }
+
+        private void Drop()
+        {
+            _staging?.Dispose();
+            _staging = null;
+        }
+
+        public void Dispose() => Drop();
+
+        private void Reply(bool ok, string message) =>
+            _send(ProbeMessageType.UpdateReply, JsonSerializer.SerializeToUtf8Bytes(new ProbeUpdateReply(ok, message), ProbeJsonContext.Default.ProbeUpdateReply));
+    }
+
     /// <summary>The probe's side of the update link, after the LAN handshake.</summary>
     internal static class ProbeUpdateSession
     {
@@ -77,100 +195,42 @@ namespace RadioSignal.Remote
 
         public static void Serve(IProbeFrameLink link, IProbeUpdateTarget target, Action<string> log)
         {
-            string who = link.RemoteEndPoint;
             using var connection = new ProbeConnection(link);
             using var idle = new Timer(_ => connection.Dispose(), null, IdleTimeout, Timeout.InfiniteTimeSpan);
-            IProbeUpdateStaging? staging = null;
-            ProbeUpdateOffer? offer = null;
-            long received = 0;
+            using var handler = new ProbeUpdateHandler(target, log, link.RemoteEndPoint, (type, body) => connection.Send(type, null, body));
             try
             {
-                connection.Send(ProbeMessageType.UpdateInfo, null, JsonSerializer.SerializeToUtf8Bytes(target.Info(), ProbeJsonContext.Default.ProbeUpdateInfo));
+                handler.SendInfo();
                 while (true)
                 {
                     var (type, body) = connection.Receive();
                     idle.Change(IdleTimeout, Timeout.InfiniteTimeSpan);
-                    switch (type)
-                    {
-                        case ProbeMessageType.UpdateBegin:
-                            staging?.Dispose();
-                            staging = null;
-                            try
-                            {
-                                offer = JsonSerializer.Deserialize(body, ProbeJsonContext.Default.ProbeUpdateOffer)
-                                    ?? throw new InvalidOperationException("An empty update offer.");
-                                staging = target.Begin(offer);
-                                received = 0;
-                                log($"{who} is sending update {offer.Version} ({offer.Size / 1e6:0.0} MB)");
-                                Reply(connection, true, "");
-                            }
-                            catch (Exception ex) when (ex is InvalidOperationException or JsonException or IOException or UnauthorizedAccessException)
-                            {
-                                log($"Update refused: {ex.Message}");
-                                Reply(connection, false, ex.Message);
-                            }
-                            break;
-                        case ProbeMessageType.UpdateData:
-                            if (staging == null)
-                            {
-                                Reply(connection, false, "Bundle data before an accepted offer.");
-                                return;
-                            }
-                            received += body.Length;
-                            if (received > offer!.Size)
-                            {
-                                Reply(connection, false, $"More than the {offer.Size} bytes offered.");
-                                return;
-                            }
-                            staging.Write(body);
-                            break;
-                        case ProbeMessageType.UpdateCommit:
-                            if (staging == null)
-                            {
-                                Reply(connection, false, "Nothing to commit.");
-                                return;
-                            }
-                            try
-                            {
-                                string message = staging.Commit();
-                                staging = null;
-                                log($"Update {offer!.Version} staged: the installer takes it from here");
-                                Reply(connection, true, message);
-                            }
-                            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or CryptographicException)
-                            {
-                                log($"Update {offer!.Version} refused: {ex.Message}");
-                                Reply(connection, false, ex.Message);
-                            }
-                            finally
-                            {
-                                staging?.Dispose();
-                                staging = null;
-                            }
-                            break;
-                        default:
-                            return;
-                    }
+                    if (!handler.Handle(type, body))
+                        return;
                 }
             }
             catch (Exception ex) when (ex is IOException or EndOfStreamException or ObjectDisposedException or SocketException or InvalidDataException)
             {
-                // The desktop went, or the disk filled (a write failed): the partial bundle goes below
-                if (staging != null)
-                    log($"Update from {who} stopped after {received / 1e6:0.0} MB: {ex.Message}");
-            }
-            finally
-            {
-                staging?.Dispose();
+                // The desktop went, or the disk filled (a write failed)
+                handler.Abandon(ex.Message);
             }
         }
-
-        private static void Reply(ProbeConnection connection, bool ok, string message) =>
-            connection.Send(ProbeMessageType.UpdateReply, null,
-                JsonSerializer.SerializeToUtf8Bytes(new ProbeUpdateReply(ok, message), ProbeJsonContext.Default.ProbeUpdateReply));
     }
 
-    /// <summary>The desktop's side of the update link (<see cref="ProbeUpdateSession"/>).</summary>
+    /// <summary>One conversation about an update: an update link of its own, or a probe link lent for it.</summary>
+    internal interface IProbeUpdateChannel
+    {
+        void Send(ProbeMessageType type, ReadOnlySpan<byte> body);
+
+        /// <summary>The probe's next update message. Throws <see cref="IOException"/> when it doesn't come within <paramref name="limit"/>.</summary>
+        (ProbeMessageType Type, byte[] Body) Receive(TimeSpan limit, CancellationToken cancellationToken);
+    }
+
+    /// <summary>
+    /// The desktop's side of an update: over an update link it dials on the LAN (<see cref="ProbeUpdateSession"/>), or
+    /// over the probe's own link, however that link runs (LAN, the probe dialing in from behind NAT, or the public
+    /// address).
+    /// </summary>
     public static class ProbeUpdateClient
     {
         public const int ChunkBytes = 256 * 1024;
@@ -182,6 +242,13 @@ namespace RadioSignal.Remote
             using var connection = Open(host, port, serverId, lanKeyFor, expectedDeviceId, timeout ?? TimeSpan.FromSeconds(6), serverName, out var info);
             return info;
         }
+
+        /// <summary>
+        /// Asks the probe what it runs over its own link (<see cref="RemoteProbeRadio.CanUpdateOverLink"/>). Throws
+        /// <see cref="IOException"/> when it doesn't answer.
+        /// </summary>
+        public static ProbeUpdateInfo QueryInfo(RemoteProbeRadio link, TimeSpan? timeout = null) =>
+            link.UseUpdateChannel(channel => Ask(channel, timeout ?? TimeSpan.FromSeconds(6), CancellationToken.None));
 
         /// <summary>
         /// Sends <paramref name="bundle"/> (as <paramref name="offer"/> describes it, signed) to the probe, which stages it
@@ -196,28 +263,7 @@ namespace RadioSignal.Remote
             using var registration = cancellationToken.Register(connection.Dispose);
             try
             {
-                if (!info.CanUpdate)
-                    throw new IOException(info.Reason ?? "This probe can't install updates.");
-                if (!string.Equals(info.Runtime, offer.Runtime, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException($"The probe runs {info.Runtime}, the bundle is for {offer.Runtime}.");
-                connection.Send(ProbeMessageType.UpdateBegin, null, JsonSerializer.SerializeToUtf8Bytes(offer, ProbeJsonContext.Default.ProbeUpdateOffer));
-                ExpectOk(connection, TimeSpan.FromSeconds(20));
-
-                byte[] buffer = new byte[ChunkBytes];
-                long sent = 0;
-                int read;
-                while ((read = bundle.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    connection.Send(ProbeMessageType.UpdateData, null, buffer.AsSpan(0, read));
-                    sent += read;
-                    progress?.Invoke(sent);
-                }
-                if (sent != offer.Size)
-                    throw new IOException($"The bundle is {sent} bytes, the offer said {offer.Size}.");
-                connection.Send(ProbeMessageType.UpdateCommit, null);
-                // The probe hashes and checks the whole bundle (a few seconds on a Pi 3)
-                return ExpectOk(connection, TimeSpan.FromMinutes(2));
+                return Send(new ConnectionChannel(connection), info, offer, bundle, progress, cancellationToken);
             }
             catch (Exception ex) when (cancellationToken.IsCancellationRequested && ex is IOException or ObjectDisposedException or SocketException)
             {
@@ -231,6 +277,64 @@ namespace RadioSignal.Remote
             {
                 connection.Dispose();
             }
+        }
+
+        /// <summary>
+        /// <see cref="Push(string, int, string, Func{string, string?}, string?, ProbeUpdateOffer, Stream, Action{long}?, CancellationToken, string)"/>
+        /// over the probe's own link, beside whatever it streams. Cancelling leaves the link up; the probe throws away
+        /// what arrived.
+        /// </summary>
+        public static string Push(RemoteProbeRadio link, ProbeUpdateOffer offer, Stream bundle, Action<long>? progress = null,
+            CancellationToken cancellationToken = default) =>
+            link.UseUpdateChannel(channel =>
+            {
+                var info = Ask(channel, TimeSpan.FromSeconds(6), cancellationToken);
+                try
+                {
+                    return Send(channel, info, offer, bundle, progress, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    // A commit of a partial bundle fails its checks, and the probe drops it (the answer is drained next time)
+                    try { channel.Send(ProbeMessageType.UpdateCommit, default); } catch { }
+                    throw;
+                }
+            });
+
+        private static ProbeUpdateInfo Ask(IProbeUpdateChannel channel, TimeSpan limit, CancellationToken cancellationToken)
+        {
+            channel.Send(ProbeMessageType.UpdateQuery, default);
+            var (type, body) = channel.Receive(limit, cancellationToken);
+            if (type != ProbeMessageType.UpdateInfo)
+                throw new IOException("The probe didn't answer what it runs.");
+            return JsonSerializer.Deserialize(body, ProbeJsonContext.Default.ProbeUpdateInfo) ?? throw new IOException("An empty update info.");
+        }
+
+        private static string Send(IProbeUpdateChannel channel, ProbeUpdateInfo info, ProbeUpdateOffer offer, Stream bundle, Action<long>? progress,
+            CancellationToken cancellationToken)
+        {
+            if (!info.CanUpdate)
+                throw new IOException(info.Reason ?? "This probe can't install updates.");
+            if (!string.Equals(info.Runtime, offer.Runtime, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"The probe runs {info.Runtime}, the bundle is for {offer.Runtime}.");
+            channel.Send(ProbeMessageType.UpdateBegin, JsonSerializer.SerializeToUtf8Bytes(offer, ProbeJsonContext.Default.ProbeUpdateOffer));
+            ExpectOk(channel, TimeSpan.FromSeconds(20), cancellationToken);
+
+            byte[] buffer = new byte[ChunkBytes];
+            long sent = 0;
+            int read;
+            while ((read = bundle.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                channel.Send(ProbeMessageType.UpdateData, buffer.AsSpan(0, read));
+                sent += read;
+                progress?.Invoke(sent);
+            }
+            if (sent != offer.Size)
+                throw new IOException($"The bundle is {sent} bytes, the offer said {offer.Size}.");
+            channel.Send(ProbeMessageType.UpdateCommit, default);
+            // The probe hashes and checks the whole bundle (a few seconds on a Pi 3)
+            return ExpectOk(channel, TimeSpan.FromMinutes(2), cancellationToken);
         }
 
         private static ProbeConnection Open(string host, int port, string serverId, Func<string, string?> lanKeyFor, string? expectedDeviceId,
@@ -257,9 +361,9 @@ namespace RadioSignal.Remote
             }
         }
 
-        private static string ExpectOk(ProbeConnection connection, TimeSpan limit)
+        private static string ExpectOk(IProbeUpdateChannel channel, TimeSpan limit, CancellationToken cancellationToken)
         {
-            var (type, body) = ReceiveWithin(connection, limit);
+            var (type, body) = channel.Receive(limit, cancellationToken);
             if (type != ProbeMessageType.UpdateReply)
                 throw new IOException("The probe answered the update with something else.");
             var reply = JsonSerializer.Deserialize(body, ProbeJsonContext.Default.ProbeUpdateReply) ?? throw new IOException("An empty update reply.");
@@ -279,6 +383,14 @@ namespace RadioSignal.Remote
             {
                 throw new IOException($"The probe didn't answer within {limit.TotalSeconds:0} s.", ex);
             }
+        }
+
+        /// <summary>An update link of its own (cancelling disposes it, which ends a wait).</summary>
+        private sealed class ConnectionChannel(ProbeConnection connection) : IProbeUpdateChannel
+        {
+            public void Send(ProbeMessageType type, ReadOnlySpan<byte> body) => connection.Send(type, null, body);
+
+            public (ProbeMessageType Type, byte[] Body) Receive(TimeSpan limit, CancellationToken cancellationToken) => ReceiveWithin(connection, limit);
         }
     }
 

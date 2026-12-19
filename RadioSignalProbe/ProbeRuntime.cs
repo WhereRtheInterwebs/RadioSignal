@@ -296,6 +296,24 @@ internal static class ProbeRuntime
     /// <summary>This phone's name as desktops show it.</summary>
     public static string DeviceName => $"{Android.OS.Build.Manufacturer} {Android.OS.Build.Model}".Trim();
 
+    /// <summary>What this probe is, sent in each link's hello: a phone, so the desktop offers no update or Wi-Fi setup.</summary>
+    private static ProbeAbout About(Context context) => new(ProbeAbout.Android, AppVersion(context), Model: DeviceName);
+
+    /// <summary>The app's version name (ApplicationDisplayVersion), or "?".</summary>
+    private static string AppVersion(Context context)
+    {
+        try
+        {
+#pragma warning disable CA1422 // GetPackageInfo(string, int) is what API 26–32 has
+            return context.PackageManager?.GetPackageInfo(context.PackageName ?? "", 0)?.VersionName ?? "?";
+#pragma warning restore CA1422
+        }
+        catch (Exception)
+        {
+            return "?";
+        }
+    }
+
     /// <summary>
     /// The phone's LAN listener as the desktop should dial it ("ip:port"), on Wi-Fi or Ethernet; null when on neither
     /// (a cellular address is no use to a desktop on the LAN).
@@ -355,6 +373,7 @@ internal static class ProbeRuntime
                 Identity = identity,
                 DeviceStatus = () => BatteryStatus(context),
                 Revoked = () => DesktopRefusedThisPhone(desktop),
+                About = () => About(context),
             };
 
         var uplink = new ProbeUplink(radio, endpoint, m => Log($"[probe] {m}"))
@@ -368,6 +387,7 @@ internal static class ProbeRuntime
             Outbox = Outbox(context),
             LanEndpoint = lanEndpoint,
             PhoneLanAddress = () => Server is { } listening ? PhoneLanAddress(listening.Port) : null,
+            About = () => About(context),
         };
         uplink.StateChanged += () =>
         {

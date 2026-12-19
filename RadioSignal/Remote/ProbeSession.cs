@@ -137,30 +137,79 @@ namespace RadioSignal.Remote
         /// <summary>How many radios the probe serves, each on a link of its own (sent in the hello).</summary>
         public int RadioCount { get; init; } = 1;
 
-        /// <summary>How often the phone's battery level goes to the desktop.</summary>
+        /// <summary>What the probe is (platform, version, what it can do), sent at the end of the hello; null sends none.</summary>
+        public Func<ProbeAbout?>? About { get; init; }
+
+        /// <summary>
+        /// Where updates the desktop sends over this link go (<see cref="ProbeMessageType.UpdateQuery"/>); null on a probe
+        /// that can't update (the messages are ignored).
+        /// </summary>
+        public IProbeUpdateTarget? UpdateTarget { get; init; }
+
+        private ProbeUpdateHandler? _update;
+
+        /// <summary>
+        /// Answers setup frames the desktop sends over this link (<see cref="ProbeMessageType.SetupRequest"/>): the probe's
+        /// <see cref="ProbeSetupServer.HandleAsync"/>. Null on a probe whose Wi-Fi can't be set (the frames are ignored).
+        /// </summary>
+        public Func<byte[], CancellationToken, Task<byte[]>>? Setup { get; init; }
+
+        private async Task AnswerSetupAsync(byte[] frame)
+        {
+            try
+            {
+                byte[] reply = await Setup!(frame, CancellationToken.None).ConfigureAwait(false);
+                if (!_closed)
+                    Connection.Send(ProbeMessageType.SetupReply, null, reply);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException)
+            {
+                // The link went while the probe worked on it (a Wi-Fi change can take it down)
+            }
+            catch (Exception ex)
+            {
+                _log($"Setup over the link: {ex.Message}");
+            }
+        }
+
+        /// <summary>How often the probe's state goes to the desktop when it doesn't change.</summary>
         private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
+
+        /// <summary>How often it is looked at, so a change (under-voltage starting) goes out within this.</summary>
+        internal static TimeSpan DeviceStatusPoll { get; set; } = TimeSpan.FromSeconds(2);
 
         private readonly Func<ProbeDeviceStatus?>? _deviceStatus;
         private Timer? _statusTimer;
+        private ProbeDeviceStatus? _statusSent;
+        private DateTime _statusSentAt;
+        private int _statusSending;
 
-        /// <summary>Sends the phone's battery level (best effort: a failed send is the reader's business).</summary>
+        /// <summary>
+        /// Sends the probe's battery level and supply state when they changed or the interval is up (best effort: a
+        /// failed send is the reader's business).
+        /// </summary>
         private void SendDeviceStatus()
         {
-            if (_closed || _deviceStatus == null)
+            if (_closed || _deviceStatus == null || Interlocked.Exchange(ref _statusSending, 1) != 0)
                 return;
             try
             {
                 if (_deviceStatus() is not { } status)
                     return;
-                Connection.Send(ProbeMessageType.DeviceStatus, w =>
-                {
-                    w.Write((sbyte)Math.Clamp(status.BatteryPercent, -1, 100));
-                    w.Write((byte)(status.Charging ? 1 : 0));
-                });
+                var now = DateTime.UtcNow;
+                if (status == _statusSent && now - _statusSentAt < DeviceStatusInterval)
+                    return;
+                Connection.Send(ProbeMessageType.DeviceStatus, w => ProbeProtocol.WriteDeviceStatus(w, status, now));
+                _statusSent = status;
+                _statusSentAt = now;
             }
             catch
             {
                 // The link is going, or the phone couldn't read its battery
+            }
+            finally
+            {
+                Volatile.Write(ref _statusSending, 0);
             }
         }
 
@@ -195,7 +244,7 @@ namespace RadioSignal.Remote
                         OnRadioChanged();
                 }
                 if (_deviceStatus != null)
-                    _statusTimer = new Timer(_ => SendDeviceStatus(), null, TimeSpan.Zero, DeviceStatusInterval);
+                    _statusTimer = new Timer(_ => SendDeviceStatus(), null, TimeSpan.Zero, DeviceStatusPoll);
                 while (!_closed)
                 {
                     var (type, body) = Connection.Receive();
@@ -212,6 +261,23 @@ namespace RadioSignal.Remote
                             if (body.Length >= 1)
                                 _tx?.AcceptIdle(body[0] != 0);
                             break;
+                        case ProbeMessageType.SetupRequest when Setup != null:
+                            // Off the read loop: a Wi-Fi scan takes up to 15 s
+                            _ = AnswerSetupAsync(body);
+                            break;
+                        case ProbeMessageType.UpdateQuery or ProbeMessageType.UpdateBegin or ProbeMessageType.UpdateData or ProbeMessageType.UpdateCommit
+                            when UpdateTarget != null:
+                            _update ??= new ProbeUpdateHandler(UpdateTarget, _log, who, (t, b) => Connection.Send(t, null, b));
+                            try
+                            {
+                                _update.Handle(type, body); // out of order: it drops the bundle and says so; the link stays
+                            }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                // The disk filled (a write failed): the link stays up for the radio (a lost link fails the next read)
+                                _update.Abandon(ex.Message);
+                            }
+                            break;
                     }
                 }
             }
@@ -226,6 +292,7 @@ namespace RadioSignal.Remote
             finally
             {
                 Close();
+                _update?.Abandon("the link closed");
                 if (HandshakeDone)
                     _log($"{who} disconnected");
             }
@@ -265,6 +332,11 @@ namespace RadioSignal.Remote
                 w.Write((byte)(none ? 0 : Math.Clamp(RadioCount, 1, 255)));
                 if (none)
                     w.Write((byte)Math.Clamp(RadioCount, 1, 255));
+                // What the probe is: after everything older desktops read, so they skip it
+                ProbeAbout? about = null;
+                try { about = About?.Invoke(); } catch (Exception ex) { _log($"About: {ex.Message}"); }
+                if (about != null)
+                    ProbeProtocol.WriteAbout(w, about);
             });
             if (version != ProbeProtocol.Version)
             {

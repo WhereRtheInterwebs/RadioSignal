@@ -35,9 +35,7 @@ if (-not $NoPublish) {
     Write-Host "== Publishing the probe for linux-arm64"
     if (Test-Path $probe) { Remove-Item -Recurse -Force $probe }
     # Stamped like build-probe-update.ps1's bundles, so the Probes page can tell builds apart
-    $commit = (git -C $repo rev-parse --short HEAD).Trim()
-    if (git -C $repo status --porcelain --untracked-files=no) { $commit += "-dirty" }
-    $version = "{0:yyyy.MMdd.HHmm}+{1}" -f (Get-Date).ToUniversalTime(), $commit
+    $version = & (Join-Path $PSScriptRoot "probe-version.ps1")
     dotnet publish (Join-Path $repo "RadioSignalProbe.Host") -c Release -r linux-arm64 --self-contained -o $probe `
         "-p:InformationalVersion=$version" -p:IncludeSourceRevisionInInformationalVersion=false
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }

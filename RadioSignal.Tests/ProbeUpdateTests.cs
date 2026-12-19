@@ -20,7 +20,7 @@ public class ProbeUpdateTests
     private static readonly string Key = ProbeLanSecurity.NewKey();
 
     /// <summary>A probe's update side that keeps what it's sent in memory.</summary>
-    private sealed class MemoryTarget : IProbeUpdateTarget
+    internal sealed class MemoryTarget : IProbeUpdateTarget
     {
         public string Version { get; init; } = "2026.1201.0900+aaaaaaa";
         public string? RefuseWith { get; init; }
@@ -65,7 +65,7 @@ public class ProbeUpdateTests
         }
     }
 
-    private static (ProbeUpdateOffer Offer, byte[] Bundle) SignedBundle(ProbeUpdateSigner signer, int size = 700_000, string version = "2026.1214.1530+bbbbbbb")
+    internal static (ProbeUpdateOffer Offer, byte[] Bundle) SignedBundle(ProbeUpdateSigner signer, int size = 700_000, string version = "2026.1214.1530+bbbbbbb")
     {
         byte[] bundle = new byte[size];
         new Random(5).NextBytes(bundle);
@@ -232,4 +232,107 @@ public class ProbeUpdateTests
     [InlineData("../x", false)]
     public void Versions_AreSafeForTheShellHelper(string version, bool safe) =>
         Assert.Equal(safe, ProbeUpdateSigner.IsSafeVersion(version));
+
+    // ---- Over the probe's own link: however it runs, beside what it streams ----------------------------------------
+
+    private static readonly ProbeAbout UpdatablePi = new(ProbeAbout.Linux, "1.0.0", "linux-arm64", "Raspberry Pi", CanUpdate: true);
+
+    [Fact]
+    public void AnUpdate_GoesOverTheProbeLink_WhileItStreams()
+    {
+        var target = new MemoryTarget();
+        using var server = new ProbeServer(new ToneRadio(), port: 0, log: _ => { }) { About = () => UpdatablePi, UpdateTarget = target };
+        server.Start();
+        using var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        Assert.True(remote.CanUpdateOverLink);
+        using var signer = ProbeUpdateSigner.CreateEphemeral();
+        var (offer, bundle) = SignedBundle(signer, size: 1_500_000);
+
+        using var rx = remote.StartRx(false);
+        var buffer = new byte[16384];
+        rx.Read(buffer);
+
+        var info = ProbeUpdateClient.QueryInfo(remote);
+        Assert.Equal(target.Version, info.Version);
+        long progress = 0;
+        Assert.Equal("staged", ProbeUpdateClient.Push(remote, offer, new MemoryStream(bundle), sent => progress = sent));
+        Assert.Equal(bundle, target.Staged);
+        Assert.Equal(bundle.Length, progress);
+
+        // The stream kept going through it
+        rx.Read(buffer);
+        Assert.True(remote.CanUpdateOverLink);
+    }
+
+    [Fact]
+    public void AnUpdate_GoesOverALinkWithNoRadioBehindIt()
+    {
+        var target = new MemoryTarget();
+        using var server = new ProbeServer(new ProbeNoRadio(), port: 0, log: _ => { }) { About = () => UpdatablePi, UpdateTarget = target };
+        server.Start();
+        using var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        Assert.False(remote.HasRadio);
+        using var signer = ProbeUpdateSigner.CreateEphemeral();
+        var (offer, bundle) = SignedBundle(signer);
+
+        Assert.Equal("staged", ProbeUpdateClient.Push(remote, offer, new MemoryStream(bundle)));
+        Assert.Equal(bundle, target.Staged);
+    }
+
+    [Fact]
+    public void ARefusedUpdate_OverTheLink_SaysWhy_AndTheLinkStays()
+    {
+        var target = new MemoryTarget { RefuseWith = "An update is being installed now." };
+        using var server = new ProbeServer(new ToneRadio(), port: 0, log: _ => { }) { About = () => UpdatablePi, UpdateTarget = target };
+        server.Start();
+        using var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        using var signer = ProbeUpdateSigner.CreateEphemeral();
+        var (offer, bundle) = SignedBundle(signer);
+
+        var refused = Assert.ThrowsAny<IOException>(() => ProbeUpdateClient.Push(remote, offer, new MemoryStream(bundle)));
+        Assert.Contains("being installed", refused.Message);
+        Assert.True(remote.CanUpdateOverLink);
+        Assert.Equal(target.Version, ProbeUpdateClient.QueryInfo(remote).Version);
+    }
+
+    [Fact]
+    public void ACancelledUpdate_OverTheLink_IsThrownAway_AndTheLinkStays()
+    {
+        var target = new MemoryTarget();
+        using var server = new ProbeServer(new ToneRadio(), port: 0, log: _ => { }) { About = () => UpdatablePi, UpdateTarget = target };
+        server.Start();
+        using var remote = RemoteProbeRadio.Connect("127.0.0.1", server.Port);
+        using var signer = ProbeUpdateSigner.CreateEphemeral();
+        var (offer, bundle) = SignedBundle(signer, size: 3_000_000);
+
+        using var cts = new CancellationTokenSource();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            ProbeUpdateClient.Push(remote, offer, new MemoryStream(bundle), sent => { if (sent >= ProbeUpdateClient.ChunkBytes * 2) cts.Cancel(); }, cts.Token));
+
+        // The probe drops what arrived; the next query gets a fresh answer, not the stale one
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (Volatile.Read(ref target.Aborted) == 0 && clock.Elapsed < TimeSpan.FromSeconds(5))
+            Thread.Sleep(20);
+        Assert.Equal(1, target.Aborted);
+        Assert.Null(target.Staged);
+        Assert.Equal(target.Version, ProbeUpdateClient.QueryInfo(remote).Version);
+        Assert.Equal("staged", ProbeUpdateClient.Push(remote, offer, new MemoryStream(bundle)));
+    }
+
+    [Fact]
+    public void AProbeThatDoesntSaySo_IsNotUpdatedOverItsLink()
+    {
+        // An older probe (no about in its hello), or a phone: the desktop dials the LAN, or doesn't update it
+        using var old = new ProbeServer(new ToneRadio(), port: 0, log: _ => { }) { UpdateTarget = new MemoryTarget() };
+        old.Start();
+        using var remote = RemoteProbeRadio.Connect("127.0.0.1", old.Port);
+        Assert.False(remote.CanUpdateOverLink);
+        Assert.ThrowsAny<IOException>(() => ProbeUpdateClient.QueryInfo(remote));
+
+        var phone = new ProbeAbout(ProbeAbout.Android, "0.1");
+        using var phoneServer = new ProbeServer(new ToneRadio(), port: 0, log: _ => { }) { About = () => phone };
+        phoneServer.Start();
+        using var phoneLink = RemoteProbeRadio.Connect("127.0.0.1", phoneServer.Port);
+        Assert.False(phoneLink.CanUpdateOverLink);
+    }
 }

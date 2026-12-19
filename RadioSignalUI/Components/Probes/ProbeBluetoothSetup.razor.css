@@ -209,3 +209,10 @@
     padding-top: 0.6rem;
     border-top: 1px solid #1f2937;
 }
+
+/* Inside Add a probe: no card of its own */
+.bs-card.bs-embedded {
+    background: none;
+    border: none;
+    padding: 0.6rem 0 0;
+}

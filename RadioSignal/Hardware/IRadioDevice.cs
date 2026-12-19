@@ -47,6 +47,12 @@ namespace RadioSignal.Hardware
         /// <summary>RF centre frequency. Also retunes a running RX stream.</summary>
         double CarrierFrequencyMHz { set; }
 
+        /// <summary>
+        /// The RF centre frequency the radio was last tuned to (as set, so with any ppm correction in it), or null
+        /// before the first tuning or when the radio cannot tell.
+        /// </summary>
+        double? TunedFrequencyMHz => null;
+
         /// <summary>Sample rate. Setting it may reset the baseband filter, so set the filter afterwards.</summary>
         double SampleFrequencyMHz { get; set; }
 

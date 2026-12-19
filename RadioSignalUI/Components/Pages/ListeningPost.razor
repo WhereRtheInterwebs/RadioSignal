@@ -317,12 +317,16 @@
             double low = o.CenterFrequencyMHz - o.SampleRateMHz / 2;
             string Pct(double mhz) => (Math.Clamp((mhz - low) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             string Width(double from, double to) => (Math.Clamp((to - from) / o.SampleRateMHz, 0, 1) * 100).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            <div class="lp-coverage" title="Too wide for any single radio here: each radio listens to its own stretch, with a spectrum and stations of its own">
-                @foreach (var part in coverage)
+            <div class="lp-coverage" data-band="@BandId(session)"
+                 data-low-mhz="@low.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)"
+                 data-span-mhz="@o.SampleRateMHz.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)"
+                 title="Too wide for any single radio here: each radio listens to its own stretch, with a spectrum and stations of its own. Drag a radio's stretch to move it.">
+                @for (int i = 0; i < coverage.Count; i++)
                 {
-                    <div class="lp-coverage-part @(part.Paused ? "lp-coverage-paused" : null)"
+                    var part = coverage[i];
+                    <div class="lp-coverage-part @(part.Paused ? "lp-coverage-paused" : null)" data-segment="@i"
                          style="left: @Pct(part.Covers.LowMHz)%; width: @Width(part.Covers.LowMHz, part.Covers.HighMHz)%;"
-                         title="@($"{part.RadioName}: {part.Covers}{(part.Paused ? ", paused" : "")}")">@part.RadioName</div>
+                         title="@($"{part.RadioName}: {part.Covers}{(part.Paused ? ", paused" : ". Drag to retune it")}")">@part.RadioName</div>
                 }
                 @foreach (var gap in session.CoverageGaps)
                 {
@@ -527,7 +531,7 @@
 {
     <RadioSignalUI.Components.ListeningPostPanels.BandPicker Open="@Hub.All.Select(s => s.Band).ToList()"
         Recordings="@Hub.All.ToDictionary(s => s.Band.Id, s => s.RecordingCount)"
-        Radios="@radio.Registry.Hosts.Count(h => !radio.Registry.IsParked(h.Id))"
+        Radios="@radio.Registry.Hosts.Count(h => h.Profile.Enabled)"
         Simulated="@Post.IsSimulated" Apply="ApplyBandsAsync" OnClose="() => _bandPickerOpen = false" />
 }
 
@@ -1232,6 +1236,17 @@
         if (!_bandIds.TryGetValue(session, out string? id))
             _bandIds[session] = id = "b" + (++_lastBandId).ToString(System.Globalization.CultureInfo.InvariantCulture);
         return id;
+    }
+
+    /// <summary>
+    /// listeningPost.js: one radio's stretch of a split band was dragged so its lower edge is at
+    /// <paramref name="lowMHz"/>. Its radio is retuned live; false when it can't go there (the page puts it back).
+    /// </summary>
+    [JSInvokable]
+    public bool MoveSegment(string bandId, int index, double lowMHz)
+    {
+        var session = bandId == "main" ? Post : Hub.All.FirstOrDefault(s => _bandIds.TryGetValue(s, out var id) && id == bandId);
+        return session != null && session.MoveSegment(index, lowMHz);
     }
 
     private readonly Dictionary<ListeningPostService, string> _bandIds = new();

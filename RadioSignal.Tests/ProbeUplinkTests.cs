@@ -105,6 +105,9 @@ public class ProbeUplinkTests
             return uplink;
         }
 
+        /// <summary>The probe links open now (what the Probes page's Disconnect closes).</summary>
+        public ProbeLinks Links => _app.Services.GetRequiredService<ProbeLinks>();
+
         /// <summary>This desktop's probe update key.</summary>
         public ProbeUpdateKey UpdateKey => _app.Services.GetRequiredService<ProbeUpdateKey>();
 
@@ -285,27 +288,91 @@ public class ProbeUplinkTests
     }
 
     [Fact]
-    public async Task AParkedPhone_RedialsButNoToolUsesIt_UntilTheUserChoosesIt()
+    public async Task ADisconnectedPhone_IsRefused_UntilTheUserConnectsIt()
     {
         await using var desktop = await Desktop.StartAsync();
         var radio = new ToneRadio();
         using var uplink = await desktop.StartPairedUplinkAsync(radio, "phone-1");
         await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the first link");
 
-        // What the Probes page's Disconnect does
-        desktop.Pipeline.ParkProbe("phone-1");
-        Assert.False(desktop.Pipeline.IsHardwareConnected);
+        // What the Probes page's Disconnect does: hold it, close its links
+        desktop.Registry.SetHeld("phone-1", true);
+        desktop.Links.Close("phone-1");
+        await WaitFor(() => !desktop.Pipeline.IsProbeConnected && desktop.Pipeline.AvailableProbe == null, "the link to close");
 
-        await WaitFor(() => desktop.Pipeline.AvailableProbe != null, "the phone to redial");
-        Assert.True(desktop.Pipeline.IsProbeParked("phone-1"));
-        Assert.False(desktop.Pipeline.IsHardwareConnected);
-        // The scheduler won't hand it to any tool either
+        // The phone redials and is refused, saying why; its radio isn't on the desktop for any tool
+        await WaitFor(() => uplink.StatusMessage.Contains("disconnected this probe"), "the phone to be refused");
+        Assert.DoesNotContain(desktop.Pipeline.Registry.Hosts, h => h.IsRemote);
+        Assert.False(desktop.Links.IsConnected("phone-1"));
+
+        // Connect: its next try gets in
+        desktop.Registry.SetHeld("phone-1", false);
+        await WaitFor(() => desktop.Pipeline.IsProbeConnected, "the phone to connect again", timeoutMs: 40_000);
+    }
+
+    [Fact]
+    public async Task AProbeThatDialsIn_IsUpdatedOverItsOwnLink()
+    {
+        // Behind NAT: the desktop can't dial it, so the update rides the link the probe opened
+        await using var desktop = await Desktop.StartAsync();
+        desktop.Pipeline.AutoUseProbe = false;
+        var paired = await desktop.PairAsync("pi-1");
+        var target = new ProbeUpdateTests.MemoryTarget();
+        var about = new ProbeAbout(ProbeAbout.Linux, "1.0.0", "linux-arm64", CanUpdate: true);
+        using var uplink = new ProbeUplink(new ToneRadio(), desktop.Endpoint, _ => { })
+        {
+            DeviceToken = paired.DeviceToken,
+            About = () => about,
+            UpdateTarget = target,
+        };
+        uplink.Start();
+        await WaitFor(() => desktop.Pipeline.UpdateLinkOf("pi-1") != null, "the probe to dial in");
+
+        using var signer = ProbeUpdateSigner.CreateEphemeral();
+        var (offer, bundle) = ProbeUpdateTests.SignedBundle(signer);
+        string staged = await Task.Run(() => ProbeUpdateClient.Push(desktop.Pipeline.UpdateLinkOf("pi-1")!, offer, new MemoryStream(bundle)));
+        Assert.Equal("staged", staged);
+        Assert.Equal(bundle, target.Staged);
+    }
+
+    [Fact]
+    public async Task AProbeThatDialsIn_HasItsWiFiChangedOverItsOwnLink()
+    {
+        await using var desktop = await Desktop.StartAsync();
+        desktop.Pipeline.AutoUseProbe = false;
+        var paired = await desktop.PairAsync("pi-1");
+        var probe = new ProbeSetupTests.FakeProbe { Paired = true };
+        var setup = new ProbeSetupServer(probe);
+        using var uplink = new ProbeUplink(new ToneRadio(), desktop.Endpoint, _ => { })
+        {
+            DeviceToken = paired.DeviceToken,
+            About = () => new ProbeAbout(ProbeAbout.Linux, "1.0.0", "linux-arm64", CanConfigureWifi: true),
+            Setup = setup.HandleAsync,
+        };
+        uplink.Start();
+        await WaitFor(() => desktop.Pipeline.SetupLinkOf("pi-1") != null, "the probe to dial in");
+
+        using var client = new ProbeSetupClient(desktop.Pipeline.SetupLinkOf("pi-1")!.SetupExchangeAsync);
+        await client.AuthenticateAsync("probe-1", ProbeSetupTests.LanKey, ProbeSetupTests.ServerId);
+        Assert.True((await client.CallAsync(new ProbeSetupRequest("wifi-add", Ssid: "Barn", Password: "pass-word-1"))).Ok);
+        Assert.Equal("Barn", probe.Requests.Single(r => r.Op == "wifi-add").Ssid);
+    }
+
+    [Fact]
+    public async Task ADisabledProbeRadio_StaysConnected_ButNoToolIsGivenIt()
+    {
+        await using var desktop = await Desktop.StartAsync();
+        desktop.Pipeline.AutoUseProbe = false;
+        using var uplink = await desktop.StartPairedUplinkAsync(new ToneRadio(), "phone-1");
+        await WaitFor(() => desktop.Pipeline.AvailableProbe != null, "the link");
+
+        var host = desktop.Pipeline.Registry.Hosts.Single(h => h.IsRemote);
+        desktop.Pipeline.Registry.UpdateProfile(host.Profile with { Enabled = false });
         var request = new RadioSignal.Radios.RadioRequest { Priority = RadioSignal.Radios.RadioPriority.Background };
         Assert.Null(desktop.Pipeline.Scheduler.Place(request));
 
-        Assert.True(desktop.Pipeline.UseProbe("phone-1"));
-        Assert.False(desktop.Pipeline.IsProbeParked("phone-1"));
-        Assert.Equal("phone-1", desktop.Pipeline.ProbeDeviceInUse);
+        desktop.Pipeline.Registry.UpdateProfile(host.Profile with { Enabled = true });
+        Assert.NotNull(desktop.Pipeline.Scheduler.Place(request));
     }
 
     [Fact]

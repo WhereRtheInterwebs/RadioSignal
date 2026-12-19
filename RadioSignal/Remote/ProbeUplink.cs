@@ -99,6 +99,15 @@ namespace RadioSignal.Remote
         /// <summary>How many radios the probe serves, each on an uplink of its own.</summary>
         public int RadioCount { get; init; } = 1;
 
+        /// <summary>What the probe is, for the desktop (<see cref="ProbeSession.About"/>).</summary>
+        public Func<ProbeAbout?>? About { get; init; }
+
+        /// <summary>Where software updates the desktop sends over the uplink go; null on a probe that can't update.</summary>
+        public IProbeUpdateTarget? UpdateTarget { get; init; }
+
+        /// <summary>Answers setup frames the desktop sends over a link (Wi-Fi); null on a probe whose Wi-Fi can't be set.</summary>
+        public Func<byte[], CancellationToken, System.Threading.Tasks.Task<byte[]>>? Setup { get; init; }
+
         public Uri Endpoint { get; }
 
         /// <summary>
@@ -249,7 +258,7 @@ namespace RadioSignal.Remote
                     continue;
                 }
 
-                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount };
+                var session = new ProbeSession(_radio, new ProbeConnection(socket, endpoint.Authority), _log, Outbox, DeviceStatus) { Revoked = Revoked, RadioIndex = RadioIndex, RadioCount = RadioCount, About = About, UpdateTarget = UpdateTarget, Setup = Setup };
                 bool suspended;
                 lock (_gate)
                 {
@@ -358,6 +367,7 @@ namespace RadioSignal.Remote
         {
             ProbePairingClient.LanOnlyValue => "the desktop takes this phone on the LAN only (its Probes page says so)",
             ProbePairingClient.WanOnlyValue => "the desktop takes this phone through its public address only (its Probes page says so)",
+            ProbePairingClient.HeldValue => "the desktop disconnected this probe: choose Connect on its Probes page",
             _ => $"the desktop refused ({refusal})",
         };
 

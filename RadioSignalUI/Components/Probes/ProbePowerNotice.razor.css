@@ -1,0 +1,39 @@
+.ppn {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 2000;
+    max-width: 26rem;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: 10px;
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    background: rgba(40, 28, 6, 0.96);
+    color: #fde68a;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    font-size: 0.9rem;
+}
+
+.ppn-icon {
+    color: #f59e0b;
+    font-size: 1.2rem;
+}
+
+.ppn-text {
+    flex: 1;
+}
+
+.ppn-link {
+    color: #fbbf24;
+    white-space: nowrap;
+}
+
+.ppn-close {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    padding: 0 0.2rem;
+}

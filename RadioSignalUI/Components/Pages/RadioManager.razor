@@ -58,7 +58,7 @@
             <p class="rm-help">
                 Tools don't pick a radio themselves: the scheduler gives each one the best radio that fits, by what you set
                 here. A radio pinned to a band is used for that band first. A hard pin keeps it to that band. A radio you
-                set aside or disable isn't given to any tool.
+                disable isn't given to any tool.
             </p>
             <table class="rm-table rm-radios">
                 <thead>
@@ -158,21 +158,11 @@
                                 }
                             </td>
                             <td class="rm-actions">
-                                @if (host.IsParked)
+                                @if (Pipelines.Primary.RadioIdInUse != host.Id && profile.Enabled)
                                 {
-                                    <button type="button" class="btn btn-sm btn-info py-0" title="Let the scheduler give this radio to tools again" @onclick="() => Use(host)">Use</button>
-                                }
-                                else
-                                {
-                                    @if (Pipelines.Primary.RadioIdInUse != host.Id && profile.Enabled)
-                                    {
-                                        <button type="button" class="btn btn-sm btn-outline-info py-0"
-                                                title="Make this the radio the Oscilloscope, sweeps and transmissions use"
-                                                @onclick="() => MakeMain(host)">Make main</button>
-                                    }
-                                    <button type="button" class="btn btn-sm btn-outline-warning py-0"
-                                            title="Keep every tool off this radio for now (it stays open). A session using it ends when it can."
-                                            @onclick="() => SetAside(host)">Set aside</button>
+                                    <button type="button" class="btn btn-sm btn-outline-info py-0"
+                                            title="Make this the radio the Oscilloscope, sweeps and transmissions use"
+                                            @onclick="() => MakeMain(host)">Make main</button>
                                 }
                             </td>
                         </tr>
@@ -312,8 +302,8 @@
     }
 
     @{
-        var references = Hosts.Where(h => !h.IsRemote && h.Capabilities.CanTransmit && !h.IsParked && h.Profile.Enabled).ToList();
-        var targets = Hosts.Where(h => !h.IsRemote && !h.IsParked && h.Profile.Enabled).ToList();
+        var references = Hosts.Where(h => !h.IsRemote && h.Capabilities.CanTransmit && h.Profile.Enabled).ToList();
+        var targets = Hosts.Where(h => !h.IsRemote && h.Profile.Enabled).ToList();
     }
     @if (references.Count > 0 && targets.Count > 1)
     {
@@ -386,15 +376,18 @@
         {
             <table class="rm-table">
                 <thead>
-                    <tr><th>Tool</th><th>Priority</th><th>Radio</th><th>State</th></tr>
+                    <tr><th>Tool</th><th>Priority</th><th>Radio</th><th>Frequency</th><th>Rate</th><th>State</th></tr>
                 </thead>
                 <tbody>
                     @foreach (var lease in leases.OrderByDescending(l => l.Request.Priority))
                     {
+                        var device = lease.Host.Device;
                         <tr>
                             <td>@lease.Request.Owner</td>
                             <td>@PriorityName(lease.Request.Priority)</td>
                             <td>@lease.Host.DisplayName</td>
+                            <td class="rm-nowrap" title="Where the radio is tuned now (the frequency asked for, before its ppm correction)">@TuningText(lease.Host)</td>
+                            <td class="rm-nowrap" title="The radio's sample rate now">@(device.SampleFrequencyMHz > 0 ? device.SampleFrequencyMHz.ToString("0.###") + " MSPS" : "—")</td>
                             <td>
                                 @if (lease.PreemptReason is { } reason)
                                 {
@@ -413,6 +406,8 @@
                             <td>@request.Owner</td>
                             <td>@PriorityName(request.Priority)</td>
                             <td class="rm-dim">@(request.RadioId ?? "any that fits")</td>
+                            <td class="rm-dim">—</td>
+                            <td class="rm-dim">—</td>
                             <td><span class="rm-status rm-waiting">Waiting</span></td>
                         </tr>
                     }
@@ -583,7 +578,7 @@
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(BandwidthSeconds + 60));
-            _bandwidth = await BandwidthTest.RunAsync(Scheduler, Hosts.Where(h => !h.IsRemote && !h.IsParked && h.Profile.Enabled).ToList(),
+            _bandwidth = await BandwidthTest.RunAsync(Scheduler, Hosts.Where(h => !h.IsRemote && h.Profile.Enabled).ToList(),
                 TimeSpan.FromSeconds(BandwidthSeconds), cts.Token);
             _bandwidthAt = DateTime.UtcNow;
         }
@@ -665,8 +660,6 @@
 
     private (string Text, string Css, string Why) StatusOf(RadioHost host)
     {
-        if (host.IsParked)
-            return ("Set aside", "rm-waiting", "You set it aside: no tool is given it until you choose Use");
         if (!host.Profile.Enabled)
             return ("Disabled", "rm-off", "Disabled in its settings: no tool is given it");
         if (Scheduler.LeaseOn(host.Id) is { } lease)
@@ -689,32 +682,6 @@
         string missing = string.Join(" or ", _missingDrivers.Select(d => d.Radio));
         Show(found == 0 && missing.Length > 0 ? $"No new radio found (can't look for {missing}: a library is missing)."
             : found == 0 ? "No new radio found." :$"Found {found} new radio{(found == 1 ? "" : "s")}.", error: false);
-    }
-
-    private void Use(RadioHost host)
-    {
-        Registry.Unpark(host.Id);
-        if (!Pipelines.Primary.IsHardwareConnected && !host.IsRemote)
-            Pipelines.Primary.TryConnectHardware();
-        Show($"{host.DisplayName} can be given to tools again.", error: false);
-    }
-
-    private void SetAside(RadioHost host)
-    {
-        if (host.Device is RadioSignal.Remote.RemoteProbeRadio { DeviceId: { } deviceId })
-        {
-            // A probe's link closes and the phone redials into the same set-aside state
-            Pipelines.Primary.ParkProbe(deviceId, "set aside by the user");
-        }
-        else
-        {
-            Registry.Park(host.Id);
-            if (Pipelines.Primary.RadioIdInUse == host.Id)
-                Pipelines.Primary.DetachRadio("set aside by the user");
-            Scheduler.AskToGiveBack(host.Id, $"{host.DisplayName} was set aside");
-            Pipelines.Release(host);
-        }
-        Show($"{host.DisplayName} is set aside.", error: false);
     }
 
     private void MakeMain(RadioHost host)
@@ -931,6 +898,15 @@
         CorrectionSource.Loopback => "Measured by calibration",
         _ => "Typed in",
     };
+
+    /// <summary>The frequency the radio is tuned to, with its ppm correction taken back out (what the tool asked for).</summary>
+    private static string TuningText(RadioHost host)
+    {
+        if (host.Device.TunedFrequencyMHz is not { } tuned)
+            return "—";
+        double ppm = host.Profile.Correction is { Ppm: var p } && double.IsFinite(p) ? p : 0;
+        return (tuned / (1 + ppm * 1e-6)).ToString("0.000###") + " MHz";
+    }
 
     private static string PriorityName(RadioPriority priority) => priority switch
     {

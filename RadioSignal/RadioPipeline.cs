@@ -296,6 +296,25 @@ namespace RadioSignal
         /// <summary>True when the radio in use is a remote probe.</summary>
         public bool IsProbeConnected => device is Remote.RemoteProbeRadio;
 
+        /// <summary>
+        /// The radio hardware in use: the device's kind, or for a remote probe the radio plugged into it.
+        /// <see cref="RadioSignal.Radios.RadioKind.Other"/> when none is connected.
+        /// </summary>
+        public RadioSignal.Radios.RadioKind HardwareKind => KindOf(device);
+
+        /// <summary>What the radio in use can do (tuning range, sample rates), or null when none is connected.</summary>
+        public RadioSignal.Radios.RadioCapabilities? Capabilities => device?.Capabilities;
+
+        private static RadioSignal.Radios.RadioKind KindOf(IRadioDevice? radio) => radio switch
+        {
+            Remote.RemoteProbeRadio probe => probe.RemoteRadioKind,
+            null => RadioSignal.Radios.RadioKind.Other,
+            _ => radio.Kind,
+        };
+
+        // The hardware kind of the last radio attached, so an RTL-SDR's default gain applies only on a change of kind
+        private RadioSignal.Radios.RadioKind _lastAttachedKind = RadioSignal.Radios.RadioKind.Other;
+
         /// <summary>The paired phone whose probe is the radio in use, or null.</summary>
         public string? ProbeDeviceInUse => (device as Remote.RemoteProbeRadio)?.DeviceId;
 
@@ -306,6 +325,19 @@ namespace RadioSignal
         public IReadOnlyList<Remote.RemoteProbeRadio> ProbeRadiosOf(string deviceId) =>
             _registry.Hosts.Select(h => h.Device).OfType<Remote.RemoteProbeRadio>().Where(p => p.DeviceId == deviceId)
                 .OrderBy(p => p.RadioIndex).ToList();
+
+        /// <summary>
+        /// A live link of probe <paramref name="deviceId"/> that takes software updates (its first radio's first, with or
+        /// without a radio behind it), or null.
+        /// </summary>
+        public Remote.RemoteProbeRadio? UpdateLinkOf(string deviceId) =>
+            ProbeRadiosOf(deviceId).Concat(_probesWithoutRadio.Values.Where(p => p.DeviceId == deviceId))
+                .Where(p => p.CanUpdateOverLink).OrderBy(p => p.RadioIndex).FirstOrDefault();
+
+        /// <summary>A live link of probe <paramref name="deviceId"/> its Wi-Fi can be set over, or null.</summary>
+        public Remote.RemoteProbeRadio? SetupLinkOf(string deviceId) =>
+            ProbeRadiosOf(deviceId).Concat(_probesWithoutRadio.Values.Where(p => p.DeviceId == deviceId))
+                .Where(p => p.CanSetUpOverLink).OrderBy(p => p.RadioIndex).FirstOrDefault();
 
         /// <summary>The live probe link of a paired phone, in use or waiting as <see cref="AvailableProbe"/>; null when it has none.</summary>
         public Remote.RemoteProbeRadio? ProbeLinkOf(string deviceId)
@@ -483,6 +515,9 @@ namespace RadioSignal
         /// <summary>Raised when <see cref="AvailableProbe"/> changes.</summary>
         public event Action? ProbeAvailabilityChanged;
 
+        /// <summary>Raised when a probe link is through its handshake, whichever side dialed, before it's served (its <see cref="Remote.RemoteProbeRadio.About"/> is known).</summary>
+        public event Action<Remote.RemoteProbeRadio>? ProbeLinkStarted;
+
         /// <summary>
         /// Serves one probe link a phone opened to this desktop (<see cref="Remote.ProbeUplink"/>) and returns when it
         /// ends: completes the handshake, then makes the probe the radio (see <see cref="AutoUseProbe"/>) or holds it as
@@ -519,6 +554,8 @@ namespace RadioSignal
         public async Task ServeProbeAsync(Remote.RemoteProbeRadio probe, CancellationToken cancellationToken = default, bool takeOver = false)
         {
             ArgumentNullException.ThrowIfNull(probe);
+            try { ProbeLinkStarted?.Invoke(probe); }
+            catch (Exception ex) { Console.WriteLine($"[RadioPipeline] ProbeLinkStarted: {ex.Message}"); }
 
             // The probe's radio can be unplugged, or one plugged in, while the link stays up: the link then moves between
             // the registry (a radio for the tools) and the radio-less links (the probe online, nothing to use)
@@ -597,13 +634,11 @@ namespace RadioSignal
             {
                 try { displaced.Device.Dispose(); } catch { }
             }
-            if (takeOver)
-                _registry.Unpark(host.Id);
             ProbeAvailabilityChanged?.Invoke();
             // Several phones can be connected at once, each a radio of its own: a phone only becomes this pipeline's
             // radio when asked, when it is the same phone redialing, or when there is no radio at all. One the user
-            // disconnected (parked) waits until they choose it again.
-            if (takeOver || (!host.IsParked && (replacesRadioInUse || (AutoUseProbe && device == null))))
+            // disabled (Radio Manager) is never taken on its own.
+            if (takeOver || (host.Profile.Enabled && (replacesRadioInUse || (AutoUseProbe && device == null))))
                 UseProbe(probe);
         }
 
@@ -674,20 +709,15 @@ namespace RadioSignal
             if (probe == null)
                 return false;
             AutoUseProbe = true;
-            if (_registry.FindByDevice(probe) is { } host)
-                _registry.Unpark(host.Id);
             return UseProbe(probe);
         }
 
         /// <summary>
         /// Makes the waiting probe of phone <paramref name="deviceId"/> the pipeline's radio, replacing the current one,
-        /// takes it out of <see cref="ParkProbe"/> and turns <see cref="AutoUseProbe"/> back on. False when that phone
-        /// has no waiting probe or connecting failed.
+        /// and turns <see cref="AutoUseProbe"/> back on. False when that phone has no waiting probe or connecting failed.
         /// </summary>
         public bool UseProbe(string deviceId)
         {
-            foreach (string id in ProbeRadioIds(deviceId))
-                _registry.Unpark(id);
             // A probe with several radios: its first one, unless only another is waiting
             var probe = AvailableProbes.Where(p => p.DeviceId == deviceId).OrderBy(p => p.RadioIndex).FirstOrDefault();
             if (probe == null)
@@ -695,50 +725,6 @@ namespace RadioSignal
             AutoUseProbe = true;
             return UseProbe(probe);
         }
-
-        /// <summary>
-        /// Stops every tool from using phone <paramref name="deviceId"/>'s probe until <see cref="UseProbe(string)"/>.
-        /// When this pipeline or a tool's own pipeline is using it, its link is closed. When the phone redials, it waits,
-        /// connected but unused.
-        /// </summary>
-        public void ParkProbe(string deviceId, string reason = "disconnected by the user")
-        {
-            // Every radio of the probe (a HackRF and an RTL-SDR on one board are a radio each here)
-            foreach (string id in ProbeRadioIds(deviceId))
-            {
-                _registry.Park(id);
-                if (device is Remote.RemoteProbeRadio inUse && inUse.DeviceId == deviceId && _registry.FindByDevice(inUse)?.Id == id)
-                    DisconnectHardware(reason);
-                else if (_registry.Find(id) is { IsIdle: false } busy)
-                    _registry.Remove(busy.Device); // a tool's own pipeline has it: closing the link ends that session
-            }
-            ProbeAvailabilityChanged?.Invoke();
-        }
-
-        /// <summary>
-        /// The registry ids of phone <paramref name="deviceId"/>'s radios: its first radio's (whether connected or not)
-        /// and those of any other radio it has connected or that was set aside.
-        /// </summary>
-        private IReadOnlyList<string> ProbeRadioIds(string deviceId)
-        {
-            string first = RadioRegistry.IdFor(RadioKind.Probe, deviceId);
-            var ids = new List<string> { first };
-            foreach (var host in _registry.Hosts)
-            {
-                if (host.Device is Remote.RemoteProbeRadio probe && probe.DeviceId == deviceId && !ids.Contains(host.Id))
-                    ids.Add(host.Id);
-            }
-            for (int radio = 2; radio <= 16; radio++)
-            {
-                string other = $"{first}#{radio}";
-                if (!ids.Contains(other) && _registry.IsParked(other))
-                    ids.Add(other);
-            }
-            return ids;
-        }
-
-        /// <summary>True when the user disconnected phone <paramref name="deviceId"/>'s probe (<see cref="ParkProbe"/>).</summary>
-        public bool IsProbeParked(string deviceId) => _registry.IsParked(RadioRegistry.IdFor(RadioKind.Probe, deviceId));
 
         private bool UseProbe(Remote.RemoteProbeRadio probe)
         {
@@ -798,6 +784,14 @@ namespace RadioSignal
             {
                 _AMPEnable = false;
                 Console.WriteLine($"[RadioPipeline] Opened {radio.Description}");
+                var kind = KindOf(radio);
+                if (kind == RadioSignal.Radios.RadioKind.RtlSdr && _lastAttachedKind != RadioSignal.Radios.RadioKind.RtlSdr)
+                {
+                    // An RTL-SDR's tuner gain is LNA + VGA in one table: start it at 0 dB, not the HackRF's 40 dB LNA
+                    _LNAGainDb = 0;
+                    _VGAGainDb = 0;
+                }
+                _lastAttachedKind = kind;
                 CenterFrequencyMHz = _centerFrequencyMHz;
                 TXVGAGainDb = _TXVGAGainDb;
                 LNAGainDb = _LNAGainDb;
@@ -866,7 +860,7 @@ namespace RadioSignal
         }
 
         /// <summary>A radio the user hasn't set aside or disabled.</summary>
-        private static bool Usable(RadioHost host) => !host.IsParked && host.Profile.Enabled;
+        private static bool Usable(RadioHost host) => host.Profile.Enabled;
 
         /// <summary>
         /// Stops using the radio without closing it: it stays open in the registry, idle, for the scheduler to hand to
@@ -1033,7 +1027,7 @@ namespace RadioSignal
                 try
                 {
                     if (device == null && AutoUseProbe && probe.HasRadio && !probe.Closed.IsCompleted &&
-                        _registry.FindByDevice(probe) is { IsParked: false, IsIdle: true })
+                        _registry.FindByDevice(probe) is { IsIdle: true, Profile.Enabled: true })
                         UseProbe(probe);
                 }
                 catch (ObjectDisposedException)
@@ -1768,6 +1762,27 @@ namespace RadioSignal
                 catch (Exception ex)
                 {
                     Console.WriteLine($"[RadioPipeline] Lease gain change refused: {ex.Message}");
+                    return false;
+                }
+            }
+
+            /// <summary>
+            /// Retunes the running stream to <paramref name="centerFrequencyMHz"/> (corrected for the radio's frequency
+            /// error, as when it was opened) with a filter of <paramref name="filterBandwidthMHz"/>, live: the stream
+            /// keeps running at its sample rate. The pipeline's own tuning comes back when the lease ends. Returns
+            /// false if the radio refused (it is left where it was).
+            /// </summary>
+            public bool Retune(double centerFrequencyMHz, double filterBandwidthMHz)
+            {
+                try
+                {
+                    _device.FilterBandwidthMHz = filterBandwidthMHz;
+                    _device.CarrierFrequencyMHz = _pipeline.Corrected(_device, centerFrequencyMHz);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[RadioPipeline] Lease retune refused: {ex.Message}");
                     return false;
                 }
             }

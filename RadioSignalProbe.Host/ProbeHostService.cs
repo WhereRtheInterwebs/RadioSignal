@@ -31,6 +31,9 @@ internal sealed class ProbeHostService : BackgroundService
     private readonly ILogger _logger;
     private readonly ProbeHostStore _store;
     private readonly ProbeUpdater _updater;
+    /// <summary>Setup over a probe link (Wi-Fi from the Probes page), apart from Bluetooth's; null where Wi-Fi can't be set.</summary>
+    private readonly ProbeSetupServer? _linkSetup;
+    private readonly ProbeSupplyMonitor _supply;
     private ProbeOutbox? _outbox;
     private ProbeLanResponder? _responder;
     private ProbeUplink[] _uplinks = Array.Empty<ProbeUplink>();
@@ -48,6 +51,10 @@ internal sealed class ProbeHostService : BackgroundService
         _logger = logger;
         _store = new ProbeHostStore(options.DataDirectory);
         _updater = new ProbeUpdater(_store.Directory, () => _store.Load(), Log);
+        if (OperatingSystem.IsLinux())
+            _linkSetup = new ProbeSetupServer(new ProbeSetupHandler(options, _store, state, new NetworkManagerWifi(Log), new WifiCountry(_store.Directory, Log), Log), log: Log);
+        // A Pi's supply monitor: under-voltage halves its speed without a word, so the desktop is told
+        _supply = new ProbeSupplyMonitor(log: line => _logger.LogWarning("{Line}", line));
         _state.Poke += () =>
         {
             _nextInviteDial = DateTime.MinValue;
@@ -56,6 +63,29 @@ internal sealed class ProbeHostService : BackgroundService
     }
 
     private void Log(string line) => _logger.LogInformation("{Line}", line);
+
+    /// <summary>What this probe is, sent in each link's hello: the desktop shows Update and Wi-Fi only where they work.</summary>
+    private ProbeAbout About() => new(ProbeAbout.CurrentPlatform, ProbeUpdater.Version, ProbeUpdater.Runtime, BoardModel.Value,
+        CanUpdate: _updater.Info().CanUpdate,
+        // Wi-Fi is set through NetworkManager, on Linux: over a link (the Probes page), or Bluetooth
+        CanConfigureWifi: _linkSetup != null);
+
+    private Func<byte[], CancellationToken, Task<byte[]>>? LinkSetup => _linkSetup == null ? null : _linkSetup.HandleAsync;
+
+    /// <summary>The board, from the device tree ("Raspberry Pi 3 Model B Rev 1.2"); empty where there's none (a PC).</summary>
+    private static readonly Lazy<string> BoardModel = new(() =>
+    {
+        try
+        {
+            const string path = "/proc/device-tree/model";
+            if (OperatingSystem.IsLinux() && File.Exists(path))
+                return File.ReadAllText(path).Trim('\0', '\n', ' ');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return "";
+    });
 
     /// <summary>Logs why the probe waits, once per reason (the loop polls every few seconds).</summary>
     private void Waiting(string reason)
@@ -73,6 +103,9 @@ internal sealed class ProbeHostService : BackgroundService
         _outbox = new ProbeOutbox(_store.OutboxDirectory, m => Log($"[outbox] {m}"));
         Log($"Version {ProbeUpdater.Version} ({ProbeUpdater.Runtime})");
         _updater.MarkRunning(); // an update in progress waits for this before it calls the new version good
+        _supply.Start();
+        if (_supply.HasSensor)
+            Log(_supply.Status is { UnderVoltageNow: true } ? "Watching the supply: under-voltage now" : "Watching the supply for under-voltage");
         _ = UploadOutboxAsync(stoppingToken);
         if (_options.Interactive)
             StartCodeReader();
@@ -175,28 +208,35 @@ internal sealed class ProbeHostService : BackgroundService
             ProbeServer? server = null;
             if (identity != null)
             {
-                // Only the first radio's link takes updates and stages full-rate recordings: they are the probe's, not a radio's
+                // Only the first radio's link stages full-rate recordings (the probe's, not a radio's); any link takes an update
                 server = new ProbeServer(radio, ProbeProtocol.DefaultPort + index, log: m => Log($"[lan{tag}] {m}"))
                 {
                     Outbox = index == 0 ? _outbox : null,
                     Identity = identity,
+                    DeviceStatus = () => _supply.Status,
                     Revoked = () => ForgetRevoked(desktop),
-                    UpdateTarget = index == 0 ? _updater : null,
+                    UpdateTarget = _updater,
+                    Setup = LinkSetup,
                     RadioIndex = index,
                     RadioCount = count,
+                    About = About,
                 };
             }
 
             var uplink = new ProbeUplink(radio, endpoint, m => Log($"[probe{tag}] {m}"))
             {
+                DeviceStatus = () => _supply.Status,
                 Revoked = () => ForgetRevoked(desktop),
                 DeviceToken = desktop.DeviceToken,
+                UpdateTarget = _updater,
+                Setup = LinkSetup,
                 CertificateValidation = desktop.CertificateValidator,
                 Outbox = index == 0 ? _outbox : null,
                 LanEndpoint = lanEndpoint,
                 PhoneLanAddress = () => _servers.ElementAtOrDefault(radioIndex) is { } listening ? LanAddress.For(listening.Port) : null,
                 RadioIndex = index,
                 RadioCount = count,
+                About = About,
             };
             uplink.StateChanged += () =>
             {

@@ -1,0 +1,186 @@
+name: Probe release
+
+# The probe (RadioSignalProbe.Host) has a version of its own, <Version> in RadioSignalProbe.Host.csproj, bumped only
+# when the probe changes. When the default branch has a version with no release yet, this publishes one, named
+# probe-v<version>: update bundles for linux-arm64 and linux-x64 (the desktop's Probes page sends them to paired probes),
+# then a ready-to-flash Raspberry Pi image. Desktop-only changes never make a probe release.
+#
+# On pull requests it checks that the version was bumped when the probe changed.
+
+on:
+  push:
+    paths:
+      - 'RadioSignalProbe.Host/RadioSignalProbe.Host.csproj'
+      - '.github/workflows/probe-release.yml'
+  pull_request:
+    paths:
+      - 'RadioSignalProbe.Host/**'
+      - 'RadioSignal/Remote/**'
+      - 'RadioSignal/Hardware/**'
+      - '.github/workflows/probe-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---- Pull requests: a probe change needs a version bump ----------------------------------------------------------
+  version-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the probe version was bumped
+        shell: pwsh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $csproj = 'RadioSignalProbe.Host/RadioSignalProbe.Host.csproj'
+          function Get-Version([string]$xml) {
+            ([xml]$xml).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          }
+          $head = Get-Version (Get-Content -Raw $csproj)
+          $baseXml = git show "${env:BASE}:$csproj" 2>$null
+          $base = if ($LASTEXITCODE -eq 0) { Get-Version ($baseXml -join "`n") } else { $null }
+          $bumped = -not $base -or ([version]$head -gt [version]$base)
+
+          # HEAD is the PR merged into its base, so this is what the PR changes
+          $changed = git diff --name-only $env:BASE HEAD
+          # What goes into the probe bundle: the project, its systemd units and helpers (not its docs or image scripts)
+          $probe = $changed | Where-Object { $_ -like 'RadioSignalProbe.Host/*' -and $_ -notlike '*.md' -and $_ -notlike 'RadioSignalProbe.Host/image/*' }
+          # The shared code the probe compiles in: often desktop-only changes, so only a reminder
+          $shared = $changed | Where-Object { $_ -like 'RadioSignal/Remote/*' -or $_ -like 'RadioSignal/Hardware/*' }
+
+          Write-Host "Probe version: $base -> $head"
+          if ($probe -and -not $bumped) {
+            Write-Host "::error file=$csproj::The probe changed ($($probe -join ', ')) but its <Version> is still $head. Bump it so probes get the change."
+            exit 1
+          }
+          if ($shared -and -not $bumped) {
+            Write-Host "::warning file=$csproj::Code the probe uses changed ($($shared -join ', ')). If it changes what the probe does, bump <Version> (now $head)."
+          }
+
+  # ---- The default branch: release a version that has no release yet ------------------------------------------------
+  plan:
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: version
+        name: Read the probe version
+        shell: pwsh
+        run: |
+          $version = & ./RadioSignalProbe.Host/image/probe-version.ps1 -Release
+          $exists = git ls-remote --tags origin "refs/tags/probe-v$version"
+          $release = if ($exists) { 'false' } else { 'true' }
+          Write-Host ($exists ? "probe-v$version is already released" : "Releasing probe-v$version")
+          "version=$version" | Out-File $env:GITHUB_OUTPUT -Append
+          "release=$release" | Out-File $env:GITHUB_OUTPUT -Append
+
+  bundles:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build the update bundles
+        shell: pwsh
+        run: |
+          foreach ($runtime in 'linux-arm64', 'linux-x64') {
+            ./RadioSignalProbe.Host/image/build-probe-update.ps1 -Runtime $runtime -Release
+          }
+          $version = '${{ needs.plan.outputs.version }}'
+          foreach ($manifest in Get-ChildItem publish/probe-update/*.json) {
+            $m = Get-Content -Raw $manifest | ConvertFrom-Json
+            if ($m.version -ne $version) { throw "$($manifest.Name) says $($m.version), expected $version" }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-update
+          path: publish/probe-update/
+          if-no-files-found: error
+
+  release:
+    needs: [plan, bundles]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # creating the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-update
+          path: probe-update
+
+      - name: Publish probe-v${{ needs.plan.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cd probe-update
+          sha256sum *.tar.gz > SHA256SUMS
+          {
+            echo "RadioSignal probe $VERSION, built from ${GITHUB_SHA} by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+            echo
+            echo "- \`radiosignal-probe-linux-arm64.tar.gz\`: Raspberry Pi OS 64-bit (Pi 3, 4, 5)"
+            echo "- \`radiosignal-probe-linux-x64.tar.gz\`: x64 Linux"
+            echo "- \`*.json\`: the manifests the desktop reads"
+            echo "- The Raspberry Pi image follows when it's built."
+            echo
+            echo "The desktop's Probes page offers this to paired probes."
+          } > notes.md
+          gh release create "probe-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Probe $VERSION" --notes-file notes.md --latest=false \
+            *.tar.gz *.json SHA256SUMS
+
+  # The image takes longest and can fail on its own (a base image download, say): the bundles are out by then.
+  # A native arm64 runner chroots into the arm64 image without qemu.
+  image:
+    needs: [plan, release]
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write   # attaching the image to the release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-update
+          path: probe-update
+
+      - name: Unpack the linux-arm64 probe
+        run: |
+          mkdir -p publish/probe-linux-arm64
+          tar -xzf probe-update/radiosignal-probe-linux-arm64.tar.gz -C publish/probe-linux-arm64
+
+      - name: Build the Raspberry Pi image
+        run: sudo bash RadioSignalProbe.Host/image/build-pi-image.sh --probe publish/probe-linux-arm64 --out publish/pi-image
+
+      - name: Attach it to probe-v${{ needs.plan.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cd publish/pi-image
+          for f in radiosignal-probe-*-arm64-lite.img.xz; do
+            mv "$f" "radiosignal-probe-$VERSION-arm64-lite.img.xz"
+          done
+          sha256sum "radiosignal-probe-$VERSION-arm64-lite.img.xz" > "radiosignal-probe-$VERSION-arm64-lite.img.xz.sha256"
+          gh release upload "probe-v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            "radiosignal-probe-$VERSION-arm64-lite.img.xz" "radiosignal-probe-$VERSION-arm64-lite.img.xz.sha256"

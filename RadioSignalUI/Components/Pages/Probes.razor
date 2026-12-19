@@ -10,6 +10,8 @@
 @inject ProbeLanHttps Lan
 @inject ProbeLanDialer Dialer
 @inject ProbeUpdateService Updates
+@inject ProbeReleaseService Releases
+@inject ProbePowerWatch Power
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -38,105 +40,170 @@
 
     <div class="pr-columns">
         <div class="pr-stack">
-        <section class="pr-card">
-            <h5><i class="bi bi-qr-code"></i> Pair a phone</h5>
+        <section class="pr-card pr-walk">
+            <h5>
+                <i class="bi bi-plus-circle"></i> Add a probe
+                @if (_kind != null && Registry.ActiveCode == null)
+                {
+                    <button type="button" class="btn btn-sm btn-link py-0 pr-h5-action" @onclick="StartOver">Start over</button>
+                }
+            </h5>
+
             @if (Registry.ActiveCode is { ViaBluetooth: true } bluetooth)
             {
                 @* Bluetooth setup handed the invite to the probe itself: no code to scan or type *@
                 <p class="pr-help pr-waiting-note">
                     <span class="spinner-border spinner-border-sm"></span>
-                    A probe is pairing over Bluetooth (see <strong>Set up a probe over Bluetooth</strong>). It reaches this
-                    desktop at <span class="pr-mono">@bluetooth.Address</span>, or this page reaches it on the LAN, within @Remaining(bluetooth).
+                    A probe is pairing over Bluetooth. It reaches this desktop at <span class="pr-mono">@bluetooth.Address</span>,
+                    or this page reaches it on the LAN, within @Remaining(bluetooth).
                 </p>
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelPairing">Cancel</button>
             }
             else if (Registry.ActiveCode is { } active)
             {
+                <ol class="pr-steps">
+                    <li class="pr-step-done">@KindName(_kind ?? ProbeKind.Phone)</li>
+                    <li class="pr-step-done">@(_where == ProbeWhere.Away ? "Somewhere else" : "On this network")</li>
+                    <li class="pr-step-now">Pair</li>
+                </ol>
                 <div class="pr-invite">
-                    <img class="pr-qr" src="@QrFor(active)" alt="Pairing QR code" />
+                    @if (_kind != ProbeKind.Pc)
+                    {
+                        <img class="pr-qr" src="@QrFor(active)" alt="Pairing QR code" />
+                    }
                     <div class="pr-invite-text">
-                        <p>In the probe app, tap <strong>Scan QR to pair</strong> and point the phone at this code.</p>
-                        <p class="pr-or">Or enter by hand:</p>
+                        @if (_kind == ProbeKind.Pc)
+                        {
+                            _ = QrFor(active); // makes the invite the command carries
+                            <p>On the PC, run this (it pairs and remembers this desktop):</p>
+                            <button type="button" class="btn btn-sm btn-info pr-command" title="@PairCommand" @onclick="CopyPairCommand">
+                                <i class="bi @(_copied ? "bi-check2" : "bi-clipboard")"></i> @(_copied ? "Copied" : "Copy pairing command")
+                            </button>
+                            @if (_showCommand)
+                            {
+                                <textarea class="pr-input pr-mono pr-command-text" readonly rows="4" onfocus="this.select()">@PairCommand</textarea>
+                            }
+                            <p class="pr-or">Or type in the code when it asks:</p>
+                        }
+                        else
+                        {
+                            <p>In the probe app, tap <strong>Scan QR to pair</strong> and point the phone at this code.</p>
+                            <p class="pr-or">Or enter by hand:</p>
+                        }
                         <dl>
                             <dt>Address</dt>
                             <dd class="pr-mono">@active.Address</dd>
                             <dt>Code</dt>
                             <dd class="pr-code">@active.Code[..3] @active.Code[3..]</dd>
-                            @if (Lan.KeyPin is { } pin)
-                            {
-                                <dt>Key</dt>
-                                <dd class="pr-mono" title="SHA-256 of this desktop's certificate key (in the QR code; typing the code by hand doesn't carry it)">@pin[..12]…</dd>
-                            }
                         </dl>
-                        <p class="pr-or">Windows or Linux probe:</p>
-                        <button type="button" class="btn btn-sm btn-outline-secondary pr-command" title="@PairCommand" @onclick="CopyPairCommand">
-                            <i class="bi @(_copied ? "bi-check2" : "bi-clipboard")"></i> @(_copied ? "Copied" : "Copy pairing command")
-                        </button>
-                        @if (_showCommand)
-                        {
-                            <textarea class="pr-input pr-mono pr-command-text" readonly rows="4" onfocus="this.select()">@PairCommand</textarea>
-                        }
-                        <p class="pr-expiry">Works once, for @Remaining(active). Five wrong tries end it.</p>
+                        <p class="pr-expiry">Works once, for @Remaining(active).</p>
                         <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelPairing">Cancel</button>
                     </div>
+                </div>
+                @if (_where != ProbeWhere.Away)
+                {
+                    @* The desktop dials it: pairs over the LAN even when it can't reach this desktop's address *@
+                    <form class="pr-dial" @onsubmit="ConnectProbe">
+                        <label class="pr-label" for="pr-dial-address">Can't reach this desktop? Give its IP and this desktop calls it instead</label>
+                        <div class="pr-row">
+                            <input id="pr-dial-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="its IP, e.g. 192.168.1.40"
+                                   disabled="@(_dialing || _pairTarget != null)" />
+                            <button type="submit" class="btn btn-sm btn-outline-info" disabled="@(_dialing || _pairTarget != null || string.IsNullOrWhiteSpace(_dialAddress))">
+                                @(_dialing ? "Calling…" : "Call it")
+                            </button>
+                        </div>
+                    </form>
+                    @if (_pairTarget != null)
+                    {
+                        <p class="pr-help pr-waiting-note"><span class="spinner-border spinner-border-sm"></span>
+                            Calling @_pairTarget until the code is @(_kind == ProbeKind.Pc ? "typed in" : "scanned"): it pairs over the LAN.</p>
+                    }
+                }
+            }
+            else if (_kind == null)
+            {
+                <ol class="pr-steps">
+                    <li class="pr-step-now">What is it?</li>
+                    <li>Where is it?</li>
+                    <li>Pair</li>
+                </ol>
+                <div class="pr-choices">
+                    <button type="button" class="pr-choice" @onclick="() => Choose(ProbeKind.Phone)">
+                        <i class="bi bi-phone"></i><strong>Phone</strong><span>Android, with the probe app</span>
+                    </button>
+                    <button type="button" class="pr-choice" @onclick="() => Choose(ProbeKind.Pi)">
+                        <i class="bi bi-cpu"></i><strong>Raspberry Pi</strong><span>No screen: set up over Bluetooth</span>
+                    </button>
+                    <button type="button" class="pr-choice" @onclick="() => Choose(ProbeKind.Pc)">
+                        <i class="bi bi-pc-display"></i><strong>PC</strong><span>Windows or Linux, running radiosignal-probe</span>
+                    </button>
+                </div>
+            }
+            else if (_where == null)
+            {
+                <ol class="pr-steps">
+                    <li class="pr-step-done"><button type="button" class="pr-step-back" @onclick="() => _kind = null">@KindName(_kind.Value)</button></li>
+                    <li class="pr-step-now">Where is it?</li>
+                    <li>Pair</li>
+                </ol>
+                <div class="pr-choices">
+                    <button type="button" class="pr-choice" @onclick="() => ChooseWhere(ProbeWhere.Lan)">
+                        <i class="bi bi-house"></i><strong>On this network</strong><span>Same Wi-Fi or LAN as this desktop</span>
+                    </button>
+                    <button type="button" class="pr-choice" @onclick="() => ChooseWhere(ProbeWhere.Away)">
+                        <i class="bi bi-globe"></i><strong>Somewhere else</strong><span>It calls this desktop at a public address (works behind NAT)</span>
+                    </button>
                 </div>
             }
             else
             {
-                <p class="pr-help">
-                    The phone will reach this desktop at the address below, for pairing and for the probe link.
-                    Use the address you open this page with from the phone's network: the public hostname when the
-                    phone is away from home, or the LAN address.
-                </p>
-                <label class="pr-label" for="pr-address">Desktop address</label>
+                <ol class="pr-steps">
+                    <li class="pr-step-done"><button type="button" class="pr-step-back" @onclick="() => { _kind = null; _where = null; }">@KindName(_kind.Value)</button></li>
+                    <li class="pr-step-done"><button type="button" class="pr-step-back" @onclick="() => _where = null">@(_where == ProbeWhere.Away ? "Somewhere else" : "On this network")</button></li>
+                    <li class="pr-step-now">Pair</li>
+                </ol>
+                <label class="pr-label" for="pr-address">It reaches this desktop at</label>
                 <div class="pr-row">
-                    <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" @onblur="RememberAddress" placeholder="https://radio.example.com" />
-                    <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
+                    <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" @onblur="RememberAddress"
+                           placeholder="@(_where == ProbeWhere.Away ? "https://radio.example.com" : "https://192.168.1.10:7443")" />
+                    @if (_kind != ProbeKind.Pi)
+                    {
+                        <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
+                    }
                 </div>
-                @if (Lan.Enabled)
+                @if (_where == ProbeWhere.Lan && Lan.Enabled)
                 {
                     <div class="pr-suggest">
-                        <span>On the LAN:</span>
-                        @foreach (string suggestion in Lan.SuggestedAddresses())
+                        @foreach (string suggestion in LanChoices())
                         {
                             <button type="button" class="pr-chip" @onclick="() => _address = suggestion">@suggestion</button>
                         }
                     </div>
+                }
+                else if (_where == ProbeWhere.Lan)
+                {
                     <p class="pr-help pr-note">
-                        Whichever address you pick, the QR code also carries this desktop's own certificate key, so the
-                        phone can reach it directly on the LAN as well as through a proxy with a public certificate.
+                        This desktop has no LAN HTTPS address: set <code>Probe:LanHttpsUrl</code> (e.g. <code>https://*:7443</code>).
                     </p>
                 }
                 else
                 {
-                    <p class="pr-help pr-note">
-                        For phones on the LAN over HTTPS, set <code>Probe:LanHttpsUrl</code> (e.g. <code>https://*:7443</code>):
-                        the desktop then serves its own certificate there, and the QR code pins its key.
-                    </p>
+                    <p class="pr-help pr-note">The address you open this page with from outside: your public hostname, or a VPN address.</p>
                 }
                 @if (_addressError != null)
                 {
                     <p class="pr-error">@_addressError</p>
                 }
-                @if (_justPaired != null)
+                @if (_kind == ProbeKind.Pi)
                 {
-                    <p class="pr-success"><i class="bi bi-check-circle"></i> Paired @_justPaired.</p>
+                    <ProbeBluetoothSetup Address="@_address" Embedded="true" />
                 }
             }
-        </section>
 
-        <section class="pr-card">
-            <h5><i class="bi bi-broadcast"></i> Connect on the LAN</h5>
-            <form class="pr-dial" @onsubmit="ConnectProbe">
-                <label class="pr-label" for="pr-dial-address">Connect to a phone on the LAN</label>
-                <div class="pr-row">
-                    <input id="pr-dial-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="phone IP[:port]"
-                           disabled="@_dialing" />
-                    <button type="submit" class="btn btn-sm btn-info" disabled="@(_dialing || string.IsNullOrWhiteSpace(_dialAddress))">
-                        @(_dialing ? "Connecting…" : "Connect")
-                    </button>
-                </div>
-            </form>
+            @if (_justPaired != null && Registry.ActiveCode == null)
+            {
+                <p class="pr-success"><i class="bi bi-check-circle"></i> Paired @_justPaired.</p>
+            }
             @if (_dialError != null)
             {
                 <p class="pr-error">@_dialError</p>
@@ -145,19 +212,7 @@
             {
                 <p class="pr-success"><i class="bi bi-check-circle"></i> @_dialSuccess</p>
             }
-            @if (_pairTarget != null && Registry.ActiveCode != null)
-            {
-                <p class="pr-help pr-waiting-note"><span class="spinner-border spinner-border-sm"></span> Waiting for the probe at @_pairTarget to scan the code (phone) or have it typed in (Windows / Linux): it pairs over the LAN, no VPN needed.</p>
-            }
-            <p class="pr-help pr-note">
-                Dials the probe app on a phone at this address (port @ProbeProtocol.DefaultPort unless you give one) and makes it
-                the radio. The link is encrypted, and only a phone paired with this desktop answers. For one that isn't, the
-                pairing code shows above, and once the phone scans it they pair right over the LAN. Paired devices are also
-                looked for at their last LAN address whenever this page opens.
-            </p>
         </section>
-
-        <ProbeBluetoothSetup Address="@_address" />
         </div>
 
         <section class="pr-card">
@@ -173,7 +228,7 @@
             </h5>
             @if (Registry.Devices.Count == 0)
             {
-                <p class="pr-help">No devices yet. Pair a phone or a probe to use its HackRF as this desktop's radio.</p>
+                <p class="pr-help">None yet: start with <strong>Add a probe</strong>.</p>
             }
             else
             {
@@ -189,20 +244,43 @@
                             bool canDial = device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan && !Links.IsOnLan(device.DeviceId);
                             bool inUse = Radio.ProbeDeviceInUse == device.DeviceId;
                             string? usedBy = UsedBy(device.DeviceId);
-                            bool parked = Radio.IsProbeParked(device.DeviceId);
-                            bool waitingToUse = !inUse && usedBy == null && Radio.AvailableProbes.Any(p => p.DeviceId == device.DeviceId);
                             <tr>
                                 <td title="Paired @When(device.PairedAt)">
-                                    @device.Name
+                                    @if (_renaming == device.DeviceId)
+                                    {
+                                        <form class="pr-inline-edit" @onsubmit="() => SaveName(device.DeviceId)">
+                                            <input class="pr-input pr-input-sm" @bind="_nameDraft" @bind:event="oninput" maxlength="@ProbeDeviceRegistry.MaxNameLength"
+                                                   aria-label="Name" @onkeydown="OnRenameKey" />
+                                            <button type="submit" class="btn btn-sm btn-info py-0">Save</button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" @onclick="() => _renaming = null">Cancel</button>
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        <span class="pr-name">@device.Name</span>
+                                        <button type="button" class="pr-icon-btn" title="Rename (on this desktop)" @onclick="() => StartRename(device)"><i class="bi bi-pencil"></i></button>
+                                    }
+                                    @if (device.About is { } about)
+                                    {
+                                        <div class="pr-dim" title="@(about.Runtime.Length > 0 ? $"{about.Version} ({about.Runtime})" : about.Version)">
+                                            <i class="bi @(about.IsPhone ? "bi-phone" : "bi-cpu")"></i>
+                                            @(about.Model.Length > 0 ? about.Model : PlatformName(about.Platform)) · @ProbeVersion.Short(about.Version)
+                                            @if (Updates.AvailableFor(device) is { } newer)
+                                            {
+                                                <span class="pr-update-available">→ @ProbeVersion.Short(newer.Version)</span>
+                                            }
+                                        </div>
+                                    }
                                     <div class="pr-dim">Last connected @(device.LastSeen is { } seen ? When(seen) : "never")</div>
                                 </td>
                                 <td>
                                     @if (path != null && Radio.ProbeRadiosOf(device.DeviceId).Count == 0 && Radio.ProbeWithoutRadio(device.DeviceId) is { } radioless)
                                     {
-                                        <span class="pr-status pr-waiting" title="The probe is connected, but no HackRF or RTL-SDR is plugged into it. Plug one in: the probe serves it over the same link.">
+                                        <span class="pr-status pr-waiting" title="Connected, with no radio plugged in">
                                             Connected, no radio plugged in
                                         </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
+                                        @SupplyNote(device.DeviceId)
                                         @if (radioless.DeviceStatus is { BatteryPercent: >= 0 } battery)
                                         {
                                             <div class="pr-dim pr-live">
@@ -216,10 +294,11 @@
                                     else if (path != null)
                                     {
                                         <span class="pr-status @(inUse || usedBy != null ? "pr-online" : "pr-waiting")"
-                                              title="@(inUse ? "This desktop's main radio: the Oscilloscope and transmissions use it" : usedBy != null ? $"{usedBy} uses it on a pipeline of its own, beside the main radio" : parked ? "You disconnected it: no tool uses it until you choose Use" : "Connected: any tool may be given it")">
-                                            @(inUse ? "In use (main radio)" : usedBy != null ? $"In use by {usedBy}" : parked ? "Connected, set aside" : "Connected, not in use")
+                                              title="@(inUse ? "This desktop's main radio: the Oscilloscope and transmissions use it (Radio Manager chooses it)" : usedBy != null ? $"{usedBy} uses it on a pipeline of its own, beside the main radio" : "Connected: Radio Manager may give its radios to any tool")">
+                                            @(inUse ? "Main radio" : usedBy != null ? $"In use by {usedBy}" : "Connected")
                                         </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
+                                        @SupplyNote(device.DeviceId)
                                         @if (Radio.ProbeRadiosOf(device.DeviceId) is { Count: > 1 } radios)
                                         {
                                             <div class="pr-dim" title="The radios on this probe: each is a radio of its own, so tools can use them at the same time">
@@ -238,12 +317,20 @@
                                                 }
                                                 @if (probe.IsStreaming)
                                                 {
-                                                    <span title="What the link carries from the phone now (the filtered channel, or the packed band, plus spectra), and the band the phone's HackRF samples">
+                                                    <span title="What the link carries now, and the band the radio samples">
                                                         <i class="bi bi-activity"></i> @DataRate(probe.ReceiveBytesPerSecond) · @probe.SampleFrequencyMHz.ToString("0.##") MSPS band
                                                     </span>
                                                 }
                                             </div>
                                         }
+                                    }
+                                    else if (device.Held)
+                                    {
+                                        <span class="pr-status" title="You disconnected it: this desktop refuses its links and doesn't dial it until you choose Connect">Disconnected</span>
+                                    }
+                                    else if (_waitingFor.Contains(device.DeviceId))
+                                    {
+                                        <span class="pr-status pr-waiting" title="It dials this desktop itself, and tries again within half a minute">Waiting for it to call in…</span>
                                     }
                                     else if (Dialer.Scanning && canDial)
                                     {
@@ -282,7 +369,7 @@
                                     else
                                     {
                                         <span class="pr-mono">@(device.LanAddress ?? "unknown")</span>
-                                        <button type="button" class="pr-icon-btn" title="Change the address the desktop dials. The pairing stays."
+                                        <button type="button" class="pr-icon-btn" title="Change the address this desktop dials (it updates itself when the probe connects)"
                                                 @onclick="() => EditLanAddress(device)"><i class="bi bi-pencil"></i></button>
                                     }
                                 </td>
@@ -303,32 +390,48 @@
                                     }
                                     else
                                     {
-                                        @if (inUse || usedBy != null)
+                                        @if (path != null)
                                         {
                                             <button type="button" class="btn btn-sm btn-outline-warning py-0"
-                                                    title="@($"Stop using {device.Name}{(usedBy != null ? $" (ends the {usedBy} session on it)" : " (Sim / Replay mode)")}. If it reconnects, it waits here until you choose Use.")"
-                                                    @onclick="() => DisconnectProbe(device.DeviceId)">Disconnect</button>
+                                                    title="@($"Close {device.Name}'s link{(usedBy != null ? $" (ends the {usedBy} session on it)" : inUse ? " (the main radio falls back)" : "")}. Its radios leave Radio Manager, and it stays disconnected until you choose Connect.")"
+                                                    @onclick="() => DisconnectDevice(device.DeviceId)">Disconnect</button>
                                         }
-                                        else if (waitingToUse)
-                                        {
-                                            <button type="button" class="btn btn-sm btn-info py-0"
-                                                    title="@(Radio.IsHardwareConnected ? $"Use {device.Name} instead of {Radio.RadioName}" : $"Make {device.Name} this desktop's radio")"
-                                                    @onclick="() => UseProbe(device.DeviceId)">Use</button>
-                                        }
-                                        @if (canDial)
+                                        else if (device.Held || canDial)
                                         {
                                             <button type="button" class="btn btn-sm btn-outline-info py-0" disabled="@(_rowDialing == device.DeviceId)"
-                                                    title="Dial @device.Name at @device.LanAddress and make it the radio" @onclick="() => DialDevice(device)">
+                                                    title="@(canDial ? $"Dial {device.Name} at {device.LanAddress}" : $"Let {device.Name} connect again: it calls this desktop itself")"
+                                                    @onclick="() => ConnectDevice(device)">
                                                 @(_rowDialing == device.DeviceId ? "…" : "Connect")
                                             </button>
                                         }
-                                        @if (device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan)
+                                        @if (device.About is { CanConfigureWifi: true })
                                         {
-                                            <button type="button" class="btn btn-sm btn-outline-secondary py-0" disabled="@(Updates.StatusOf(device.DeviceId) is { Working: true })"
-                                                    title="See which version @device.Name runs, and send it the newest probe build (Linux probes, over the LAN)"
-                                                    @onclick="() => Updates.CheckAsync(device.DeviceId)">Update</button>
+                                            bool overLink = Radio.SetupLinkOf(device.DeviceId) != null;
+                                            <button type="button" class="btn btn-sm @(_wifiFor == device.DeviceId ? "btn-info" : "btn-outline-info") py-0"
+                                                    title="@(overLink ? $"Change {device.Name}'s Wi-Fi networks, over its link" : $"{device.Name} isn't connected: change its Wi-Fi over Bluetooth, near it")"
+                                                    @onclick="() => OpenWifi(device)"><i class="bi bi-wifi"></i> Wi-Fi</button>
                                         }
-                                        <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Stop accepting this phone. It can pair again later."
+                                        @* Update only where the probe can install one: a probe that said it can't (a phone, Windows) has no button;
+                                           one too old to say keeps it, and the check says why not *@
+                                        @if (device.About is not { CanUpdate: false } && Updates.CanReach(device))
+                                        {
+                                            bool updating = Updates.StatusOf(device.DeviceId) is { Working: true };
+                                            if (Updates.AvailableFor(device) is { } newer)
+                                            {
+                                                <button type="button" class="btn btn-sm btn-info py-0" disabled="@updating"
+                                                        title="@($"Install {ProbeVersion.Short(newer.Version)} on {device.Name} (it runs {ProbeVersion.Short(device.About!.Version)}). Its pairing, Wi-Fi and settings stay.")"
+                                                        @onclick="() => Updates.UpdateNowAsync(device.DeviceId)">
+                                                    <i class="bi bi-arrow-up-circle"></i> Update
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="btn btn-sm btn-outline-secondary py-0" disabled="@updating"
+                                                        title="See which version @device.Name runs, and whether there's a newer probe build"
+                                                        @onclick="() => Updates.CheckAsync(device.DeviceId)">Check version</button>
+                                            }
+                                        }
+                                        <button type="button" class="btn btn-sm btn-outline-danger py-0" title="Forget it: it has to pair again"
                                                 @onclick="() => _confirmRevoke = device.DeviceId">Revoke</button>
                                     }
                                 </td>
@@ -352,10 +455,10 @@
                                             }
                                             @if (update is { Phase: ProbeUpdatePhase.Ready, Bundle: { } bundle })
                                             {
-                                                <button type="button" class="btn btn-sm btn-info py-0"
+                                                <button type="button" class="btn btn-sm @(update.UpdateAvailable ? "btn-info" : "btn-outline-secondary") py-0"
                                                         title="@($"Signed by this desktop's key {Updates.SignerFingerprint}. The probe installs it, restarts, and goes back to its current version if the new one doesn't start. Its pairing, Wi-Fi and settings stay.")"
                                                         @onclick="() => Updates.UpdateAsync(device.DeviceId)">
-                                                    @(bundle.Version == update.Info?.Version ? "Send it again" : $"Install {bundle.Version}")
+                                                    @(update.UpdateAvailable ? "Update" : bundle.Version == update.Info?.Version ? "Send it again" : $"Install {ProbeVersion.Short(bundle.Version)} anyway")
                                                 </button>
                                                 <span class="pr-dim">@($"{bundle.Size / 1e6:0.0} MB{(bundle.BuiltAt is { } built ? $", built {When(built)}" : "")}")</span>
                                             }
@@ -367,6 +470,12 @@
                                     </td>
                                 </tr>
                             }
+                            @if (_wifiFor == device.DeviceId)
+                            {
+                                <tr class="pr-row-wifi"><td colspan="5">
+                                    <ProbeBluetoothSetup @key="device.DeviceId" LinkDevice="@device.DeviceId" Address="@_address" OnClose="() => _wifiFor = null" />
+                                </td></tr>
+                            }
                             @if (_rowMessage is { } note && note.DeviceId == device.DeviceId)
                             {
                                 <tr class="pr-row-note"><td colspan="5" class="@(note.Connected ? "pr-success" : "pr-error")">@note.Message</td></tr>
@@ -375,15 +484,27 @@
                     </tbody>
                 </table>
                 <p class="pr-help">
-                    A phone's LAN address updates itself when the phone connects or answers; change it here if the phone
-                    moved and hasn't connected since. Revoking closes the phone's link at once, and the phone stops
-                    redialing until it pairs again.
-                </p>
-                <p class="pr-help">
-                    <strong>Update</strong> sends a Linux probe (a Raspberry Pi from the probe image, or one set up with
-                    <code>install-pi.sh</code>) the newest probe build over the LAN, signed by this desktop: build it with
-                    <code>.\RadioSignalProbe.Host\image\build-probe-update.ps1</code> (it lands in <span class="pr-mono">@Updates.Folder</span>).
-                    The probe keeps its pairing, Wi-Fi and settings, and goes back to its previous version if the new one doesn't start.
+                    @if (Releases.Enabled)
+                    {
+                        <span>
+                            Probe builds come from this project's
+                            <a href="@($"https://github.com/{Releases.Repository}/releases")" target="_blank" rel="noopener">releases on GitHub</a>@(Releases.Latest is { } latest ? $" (newest {latest.Version})" : ""),
+                            checked when the desktop starts and when this page opens@(Releases.CheckedAt is { } at ? $" (last at {at.ToLocalTime():t})" : "").
+                        </span>
+                        <button type="button" class="btn btn-sm btn-link py-0 px-1 align-baseline" disabled="@Releases.Checking"
+                                @onclick="() => Releases.CheckNowAsync()">@(Releases.Checking ? "Checking…" : "Check now")</button>
+                        @if (Releases.Error != null)
+                        {
+                            <span class="pr-error-text">@Releases.Error</span>
+                        }
+                    }
+                    else
+                    {
+                        <span>Looking for probe builds on GitHub is off (<code>Probe:CheckReleases</code>).</span>
+                    }
+                    <span title="@($"For development: a build in {Updates.Folder} is offered when it's newer than the released one.")">
+                        A build made here with <code>build-probe-update.ps1</code> is used when it's newer.
+                    </span>
                 </p>
             }
         </section>
@@ -408,8 +529,11 @@
         _dialAddress = Registry.DialAddress ?? "";
         Dialer.Changed += OnDialerChanged;
         Updates.Changed += OnDialerChanged;
+        Releases.Changed += OnDialerChanged;
+        Releases.CheckIfStale();
         Registry.Changed += OnChanged;
         Links.Changed += OnChanged;
+        Power.Changed += OnPowerChanged;
         Radio.HardwareConnected += OnRadioChanged;
         Radio.HardwareDisconnected += OnRadioChanged;
         Radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
@@ -423,6 +547,96 @@
                 InvokeAsync(StateHasChanged);
         }, null, 1000, 1000);
         _pairTimer = new Timer(_ => InvokeAsync(PairTick), null, 2000, 2000);
+    }
+
+    // ---- Add a probe: what it is, where it is (which way the link can be dialed), then pair ---------------------------
+
+    private enum ProbeKind { Phone, Pi, Pc }
+
+    /// <summary>On this network: this desktop can reach it. Away: only it can reach this desktop (NAT, firewall).</summary>
+    private enum ProbeWhere { Lan, Away }
+
+    private ProbeKind? _kind;
+    private ProbeWhere? _where;
+
+    private static string KindName(ProbeKind kind) => kind switch
+    {
+        ProbeKind.Phone => "Phone",
+        ProbeKind.Pi => "Raspberry Pi",
+        _ => "PC",
+    };
+
+    private void Choose(ProbeKind kind)
+    {
+        _kind = kind;
+        _where = null;
+        ClearNotes();
+    }
+
+    /// <summary>Picks where it is, and the address the invite gives it to match: a LAN one, or the public one.</summary>
+    private void ChooseWhere(ProbeWhere where)
+    {
+        _where = where;
+        ClearNotes();
+        string page = Navigation.BaseUri.TrimEnd('/');
+        if (where == ProbeWhere.Lan)
+        {
+            _address = LanChoices().FirstOrDefault()
+                ?? (Registry.PairingAddress is { } kept && IsLanAddress(kept) ? kept : IsLanAddress(page) ? page : _address);
+        }
+        else
+        {
+            _address = Registry.PairingAddress is { } kept && !IsLanAddress(kept) ? kept : !IsLanAddress(page) ? page : "";
+        }
+    }
+
+    /// <summary>
+    /// This desktop's LAN addresses, likeliest first: the one this page was opened on, then home-network ranges
+    /// (192.168, 10), then the rest; link-local (169.254, no DHCP) last.
+    /// </summary>
+    private IEnumerable<string> LanChoices()
+    {
+        string pageHost = new Uri(Navigation.BaseUri).Host;
+        return Lan.SuggestedAddresses().OrderBy(a =>
+        {
+            string host = new Uri(a).Host;
+            return host == pageHost ? 0 : host.StartsWith("192.168.") ? 1 : host.StartsWith("10.") ? 2 : host.StartsWith("169.254.") ? 9 : 5;
+        });
+    }
+
+    private void StartOver()
+    {
+        _kind = null;
+        _where = null;
+        _pairTarget = null;
+        ClearNotes();
+    }
+
+    private void ClearNotes()
+    {
+        _addressError = _dialError = _dialSuccess = null;
+        _justPaired = null;
+    }
+
+    /// <summary>A private, loopback or link-local host: only reachable from this network.</summary>
+    private static bool IsLanAddress(string address)
+    {
+        try
+        {
+            string host = ProbeAddress.BaseUri(address).Host.Trim('[', ']');
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!System.Net.IPAddress.TryParse(host, out var ip))
+                return false;
+            if (System.Net.IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal)
+                return true;
+            byte[] b = ip.GetAddressBytes();
+            return b.Length == 4 && (b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254));
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     private bool AddressIsValid
@@ -498,7 +712,12 @@
         }
     }
 
-    private void CancelPairing() => Registry.CancelPairing();
+    private void CancelPairing()
+    {
+        Registry.CancelPairing();
+        _pairTarget = null;
+        ClearNotes();
+    }
 
     /// <summary>Keeps a valid address once it's typed, so the next visit (or a restart) starts with it.</summary>
     private void RememberAddress()
@@ -564,6 +783,32 @@
     private string? _rowDialing;
     private ProbeDialResult? _rowMessage;
 
+    /// <summary>The probe whose Wi-Fi card is open under its row (over its link).</summary>
+    private string? _wifiFor;
+
+    /// <summary>Wi-Fi: over the probe's link while it's connected, else it says to use Bluetooth near it.</summary>
+    private void OpenWifi(ProbeDevice device)
+    {
+        _rowMessage = null;
+        if (_wifiFor == device.DeviceId)
+        {
+            _wifiFor = null;
+            return;
+        }
+        if (Radio.SetupLinkOf(device.DeviceId) != null)
+        {
+            _wifiFor = device.DeviceId;
+            return;
+        }
+        _wifiFor = null;
+        // Over Bluetooth, from Add a probe: a probe paired here opens straight to its Wi-Fi
+        _kind = ProbeKind.Pi;
+        _where ??= ProbeWhere.Lan;
+        _rowMessage = new ProbeDialResult(false,
+            $"Not connected: change its Wi-Fi over Bluetooth, near it (Find a probe, under Add a probe).",
+            DeviceId: device.DeviceId);
+    }
+
     protected override void OnAfterRender(bool firstRender)
     {
         // The desktop looks for its phones on the LAN only while someone has this page open
@@ -593,6 +838,68 @@
         finally
         {
             _rowDialing = null;
+        }
+    }
+
+    /// <summary>Probes let connect again that dial this desktop themselves: "waiting for it to call in" until they do.</summary>
+    private readonly HashSet<string> _waitingFor = new();
+
+    /// <summary>Connect: lets a disconnected probe connect again, and dials it when it can be reached on the LAN.</summary>
+    private async Task ConnectDevice(ProbeDevice device)
+    {
+        _rowMessage = null;
+        bool canDial = device.LanKey != null && device.LanAddress != null && device.Mode != ProbeLinkMode.Wan;
+        Registry.SetHeld(device.DeviceId, false);
+        if (canDial)
+        {
+            await DialDevice(device);
+            if (_rowMessage is { Connected: true })
+                return;
+        }
+        // It dials in itself (behind NAT, or the LAN dial failed): its next try gets in, within its backoff (≤ 30 s)
+        _waitingFor.Add(device.DeviceId);
+        string id = device.DeviceId;
+        _ = Task.Delay(TimeSpan.FromSeconds(60)).ContinueWith(_ => InvokeAsync(() =>
+        {
+            _waitingFor.Remove(id);
+            StateHasChanged();
+        }));
+    }
+
+    /// <summary>Disconnect: closes every link of the probe (its radios leave the desktop) and keeps it out until Connect.</summary>
+    private void DisconnectDevice(string deviceId)
+    {
+        _rowMessage = null;
+        _waitingFor.Remove(deviceId);
+        Registry.SetHeld(deviceId, true);
+        Links.Close(deviceId);
+    }
+
+    private string? _renaming;
+    private string _nameDraft = "";
+
+    private void StartRename(ProbeDevice device)
+    {
+        _renaming = device.DeviceId;
+        _nameDraft = device.Name;
+    }
+
+    private void OnRenameKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _renaming = null;
+    }
+
+    private void SaveName(string deviceId)
+    {
+        try
+        {
+            Registry.Rename(deviceId, _nameDraft);
+            _renaming = null;
+        }
+        catch (FormatException)
+        {
+            // Blank: keep the field open
         }
     }
 
@@ -632,12 +939,6 @@
         _ => "bi-cloud-arrow-down",
     };
 
-    private void DisconnectProbe(string deviceId)
-    {
-        // Set aside: when the phone redials, no tool uses it until "Use"
-        Radio.ParkProbe(deviceId);
-    }
-
     /// <summary>The tool using a phone's probe on its own pipeline (not the main one), or null.</summary>
     private string? UsedBy(string deviceId)
     {
@@ -645,13 +946,6 @@
         if (Radio.ProbeDeviceInUse == deviceId || Radio.Registry.Find(id) is not { IsIdle: false })
             return null;
         return Radio.Scheduler.LeaseOn(id)?.Request.Owner ?? "another tool";
-    }
-
-    private void UseProbe(string deviceId)
-    {
-        _dialError = null;
-        if (!Radio.UseProbe(deviceId))
-            _dialError = Radio.HardwareStatusMessage;
     }
 
     private void OnProbeAvailabilityChanged() => InvokeAsync(StateHasChanged);
@@ -686,6 +980,7 @@
             }
         }
         // The phone the last dial was about connected (after pairing, or once its probe started)
+        _waitingFor.RemoveWhere(Links.IsConnected);
         if (_awaitingDevice is { } waiting && Links.PathOf(waiting) is { } path)
         {
             _dialError = null;
@@ -782,6 +1077,34 @@
         return $"{(int)left.TotalMinutes}:{left.Seconds:00}";
     }
 
+    private static string PlatformName(string platform) => platform switch
+    {
+        ProbeAbout.Android => "Android phone",
+        ProbeAbout.Windows => "Windows",
+        _ => "Linux",
+    };
+
+    private void OnPowerChanged() => InvokeAsync(StateHasChanged);
+
+    /// <summary>The probe board's supply: the warning while it's under-voltage, then a note until dismissed.</summary>
+    private RenderFragment SupplyNote(string deviceId) => __builder =>
+    {
+        var state = Power.StateOf(deviceId);
+        if (state.Warning == ProbePowerWarning.Now)
+        {
+            <div class="pr-supply pr-supply-now" role="alert" title="The board's supply monitor reports under-voltage: the firmware holds the CPU at half speed while cpufreq still reports full speed">
+                <i class="bi bi-lightning-charge-fill"></i> @ProbePowerWatch.Advice
+            </div>
+        }
+        else if (state.Warning == ProbePowerWarning.Earlier && Power.NoteOf(deviceId) is { } note)
+        {
+            <div class="pr-supply" title="The supply was under-voltage since the probe started. It stays noted until the probe restarts or you dismiss it.">
+                <i class="bi bi-lightning-charge"></i> @note
+                <button type="button" class="pr-supply-dismiss" @onclick="() => Power.Dismiss(deviceId)" title="Hide this note until the next under-voltage">Dismiss</button>
+            </div>
+        }
+    };
+
     private static string BatteryIcon(ProbeDeviceStatus battery) => battery switch
     {
         { Charging: true } => "bi-battery-charging",
@@ -804,6 +1127,7 @@
 
     public void Dispose()
     {
+        Power.Changed -= OnPowerChanged;
         _tick?.Dispose();
         _pairTimer?.Dispose();
         Registry.Changed -= OnChanged;
@@ -815,5 +1139,6 @@
         Radio.Scheduler.Changed -= OnProbeAvailabilityChanged;
         Dialer.Changed -= OnDialerChanged;
         Updates.Changed -= OnDialerChanged;
+        Releases.Changed -= OnDialerChanged;
     }
 }
