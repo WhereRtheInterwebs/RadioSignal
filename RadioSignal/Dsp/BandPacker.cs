@@ -175,12 +175,62 @@ namespace RadioSignal.Dsp
             Power = new BandPowerAccumulator(_bank);
         }
 
-        /// <summary>How many pieces each block is split into on the thread pool (<see cref="FftChannelBank.Parallelism"/>).</summary>
+        /// <summary>
+        /// How many pieces each block is split into on the thread pool (<see cref="FftChannelBank.Parallelism"/>).
+        /// Setting it fixes it, and stops <see cref="PickParallelism"/> choosing.
+        /// </summary>
         public int Parallelism
         {
             get => _bank.Parallelism;
-            set => _bank.Parallelism = value;
+            set
+            {
+                _maxPieces = 0;
+                _bank.Parallelism = value;
+            }
         }
+
+        // PickParallelism: the pieces to try against one core (0 = fixed), the calls timed so far in this round of
+        // tuning (-1 = settled), calls since the last round, and the best time per input sample of each
+        private int _maxPieces;
+        private int _tuneCall = -1;
+        private int _settledCalls;
+        private double _bestSerial, _bestSpread;
+
+        /// <summary>Process calls timed each way in a round of tuning, after one to warm up: one core first, then spread.</summary>
+        private const int TuneRounds = 4;
+
+        /// <summary>
+        /// Spreading is kept only when it takes at most this share of one core's time. On a Pixel 9 the two are close
+        /// and the measurement swings, so near-ties stay on one core and leave the cores to the stations; on a Pi 3
+        /// spreading takes about a third.
+        /// </summary>
+        private const double SpreadMustTake = 0.8;
+
+        /// <summary>Process calls between rounds of tuning (about a minute of ~50 ms blocks): the phone's cores and clocks change.</summary>
+        private const int RetuneCalls = 1200;
+
+        /// <summary>
+        /// Lets the packer choose, on this machine, between splitting each block on the calling thread and spreading
+        /// it over <paramref name="maxPieces"/> pieces on the thread pool. It times its first <see cref="Process"/>
+        /// calls both ways (a run of each), keeps the faster (one core unless spreading saves a fifth), and tries again
+        /// when the channels change and every minute or so. On a Pixel 9 one core was as fast as spreading (each
+        /// transform is too quick to be worth handing over); on a Raspberry Pi 3's slow cores spreading was ~3x faster.
+        /// </summary>
+        public void PickParallelism(int maxPieces)
+        {
+            _maxPieces = Math.Max(0, maxPieces);
+            _bank.Parallelism = 1;
+            _tuneCall = _maxPieces > 1 ? 0 : -1;
+        }
+
+        /// <summary>The last choice of <see cref="PickParallelism"/>: the best ms per million input samples on one core and spread, null before the first.</summary>
+        public (double Serial, double Spread)? LastTuning { get; private set; }
+
+        /// <summary>A line for the log: the pieces chosen and why.</summary>
+        public string ParallelismReport =>
+            _maxPieces <= 1 ? $"{_bank.Parallelism} piece(s), fixed"
+            : LastTuning is not { } t ? $"choosing between 1 and {_maxPieces} pieces"
+            : $"{_bank.Parallelism} piece(s): one core {t.Serial:0.0} ms, {_maxPieces} pieces {t.Spread:0.0} ms per million samples";
 
         /// <summary>Time in the bank's forward transforms and in the channels' extraction, summed over threads (Stopwatch ticks).</summary>
         public (long Forward, long Extract) Ticks => (_bank.ForwardTicks, _bank.ExtractTicks);
@@ -237,6 +287,7 @@ namespace RadioSignal.Dsp
         /// </summary>
         public int SetChannels(IReadOnlyList<PackedChannelRequest> wanted)
         {
+            int before = _channels.Count;
             var byId = new Dictionary<int, PackedChannelRequest>();
             foreach (var request in wanted)
             {
@@ -273,10 +324,56 @@ namespace RadioSignal.Dsp
                 }
             }
             _channels.Sort((a, b) => a.Request.Id.CompareTo(b.Request.Id));
+            // More or fewer channels cost more or less extraction, so spreading may now pay or not: time it again
+            if (_maxPieces > 1 && _tuneCall < 0 && _channels.Count != before)
+                _tuneCall = 0;
             return refused + Math.Max(0, wanted.Count - MaxChannels);
         }
 
         /// <summary>Splits the next samples of the band; afterwards each channel's <see cref="OutputAt"/> holds its share.</summary>
-        public void Process(ReadOnlySpan<ComplexF> input) => _bank.Process(input);
+        public void Process(ReadOnlySpan<ComplexF> input)
+        {
+            if (_maxPieces <= 1)
+            {
+                _bank.Process(input);
+                return;
+            }
+            if (_tuneCall < 0)
+            {
+                _bank.Process(input);
+                if (++_settledCalls >= RetuneCalls)
+                    _tuneCall = 0;
+                return;
+            }
+
+            int call = _tuneCall++;
+            if (call == 0)
+                _bestSerial = _bestSpread = double.MaxValue;
+            // One way in a row, then the other: alternating call by call made one core look up to twice as slow on a
+            // Pixel 9 just after a spread call (the pool's threads still spinning, or the thread moved to a slow core)
+            bool spread = call > TuneRounds;
+            _bank.Parallelism = spread ? _maxPieces : 1;
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            _bank.Process(input);
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            // The first call each way warms up (JIT, the pieces' scratch, the switch); the best of the rest stands for each
+            if (call != 0 && call != TuneRounds + 1 && input.Length > 0)
+            {
+                double perMillion = ms * 1e6 / input.Length;
+                if (spread)
+                    _bestSpread = Math.Min(_bestSpread, perMillion);
+                else
+                    _bestSerial = Math.Min(_bestSerial, perMillion);
+            }
+            if (_tuneCall >= 2 + 2 * TuneRounds)
+            {
+                bool spreadWins = _bestSpread < _bestSerial * SpreadMustTake;
+                _bank.Parallelism = spreadWins ? _maxPieces : 1;
+                if (_bestSerial < double.MaxValue && _bestSpread < double.MaxValue)
+                    LastTuning = (_bestSerial, _bestSpread);
+                _tuneCall = -1;
+                _settledCalls = 0;
+            }
+        }
     }
 }

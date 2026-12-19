@@ -1,0 +1,78 @@
+# Pixel 9, 2026-12-18, RTL-SDR attached. OLD = 029865e build, NEW1 = first PickParallelism (alternating calls, 0.9 threshold; picked badly)
+## OLD packedbench
+I RSProbe : Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+I RSProbe :   convert (DC removed): 3 ms
+I RSProbe :    0 channels: bank    18 ms
+I RSProbe :    5 channels: bank    32 ms, encode 14 ms
+I RSProbe :   25 channels: bank   101 ms, encode 89 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 
+I RSProbe : Packed band benchmark: 19 blocks of 1024K samples (~1 s of 20 MSPS), 4096-point bank, best of 3
+I RSProbe :   convert (DC removed): 6 ms
+I RSProbe :    0 channels: bank   181 ms
+I RSProbe :    5 channels: bank   205 ms, encode 14 ms
+I RSProbe :   25 channels: bank   306 ms, encode 93 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 
+I RSProbe : [lan] SEVEN (192.168.5.2:49972) dialed this phone on the LAN: start the probe to connect
+I RSProbe : Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+I RSProbe :   convert (DC removed): 2 ms
+I RSProbe :    0 channels: bank    18 ms
+I RSProbe :    5 channels: bank    32 ms, encode 19 ms
+I RSProbe :   25 channels: bank   101 ms, encode 86 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 
+I RSProbe : [lan] SEVEN (192.168.5.2:54256) dialed this phone on the LAN: start the probe to connect
+I RSProbe : Packed band benchmark: 19 blocks of 1024K samples (~1 s of 20 MSPS), 4096-point bank, best of 3
+I RSProbe :   convert (DC removed): 12 ms
+I RSProbe :    0 channels: bank   178 ms
+I RSProbe :    5 channels: bank   204 ms, encode 16 ms
+I RSProbe :   25 channels: bank   305 ms, encode 84 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 
+## OLD live packed (RTL 2.4 MSPS)
+I RSProbe : RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+I RSProbe : Result: 4.78 MB/s of 4.80 expected (99.5%), host drops 0
+I RSProbe :   packer: 3726 ms for 10.0 s of air time = 37.1% of real time
+I RSProbe : RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+I RSProbe : Result: 4.78 MB/s of 4.80 expected (99.5%), host drops 0
+I RSProbe :   packer: 3864 ms for 10.0 s of air time = 38.5% of real time
+I RSProbe : RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+I RSProbe : Result: 4.78 MB/s of 4.80 expected (99.6%), host drops 0
+I RSProbe :   packer: 4136 ms for 10.0 s of air time = 41.2% of real time
+I RSProbe : RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 5 channels of 200 kHz, 1024-point bank, 256 KB reads...
+I RSProbe : Result: 4.77 MB/s of 4.80 expected (99.4%), host drops 0
+I RSProbe :   packer: 3877 ms for 10.1 s of air time = 38.6% of real time
+I RSProbe : RTL-SDR: RX 2.4 MSPS at 98 MHz for 10 s, packed band: 10 channels of 200 kHz, 1024-point bank, 256 KB reads...
+I RSProbe : Result: 4.78 MB/s of 4.80 expected (99.7%), host drops 0
+I RSProbe :   packer: 3938 ms for 10.0 s of air time = 39.3% of real time
+## NEW1 packedbench
+I RSProbe : Radio Signal Probe 0.1 on Google Pixel 9
+I RSProbe : Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+I RSProbe :   convert (DC removed): 2 ms
+I RSProbe :    0 channels: bank    34 ms (16 piece(s); one core 18, 16 pieces 35)
+I RSProbe :    5 channels: bank    51 ms (16 piece(s); one core 33, 16 pieces 52), encode 16 ms
+I RSProbe :   25 channels: bank    53 ms (16 piece(s); one core 108, 16 pieces 63), encode 86 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 
+I RSProbe : Packed band benchmark: 19 blocks of 1024K samples (~1 s of 20 MSPS), 4096-point bank, best of 3
+I RSProbe :   convert (DC removed): 11 ms
+I RSProbe :    0 channels: bank   256 ms (16 piece(s); one core 200, 16 pieces 262)
+I RSProbe :    5 channels: bank   262 ms (16 piece(s); one core 203, 16 pieces 259), encode 32 ms
+I RSProbe :   25 channels: bank   259 ms (16 piece(s); one core 308, 16 pieces 271), encode 80 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 
+I RSProbe : Packed band benchmark: 18 blocks of 128K samples (~1 s of 2.4 MSPS), 1024-point bank, best of 3
+I RSProbe :   convert (DC removed): 4 ms
+I RSProbe :    0 channels: bank    33 ms (16 piece(s); one core 18, 16 pieces 35)
+I RSProbe :    5 channels: bank    50 ms (16 piece(s); one core 33, 16 pieces 62), encode 24 ms
+I RSProbe :   25 channels: bank   102 ms (16 piece(s); one core 101, 16 pieces 58), encode 102 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 
+I RSProbe : Packed band benchmark: 19 blocks of 1024K samples (~1 s of 20 MSPS), 4096-point bank, best of 3
+I RSProbe :   convert (DC removed): 11 ms
+I RSProbe :    0 channels: bank   193 ms (1 piece(s); one core 182, 16 pieces 149)
+I RSProbe :    5 channels: bank   209 ms (1 piece(s); one core 201, 16 pieces 187), encode 16 ms
+I RSProbe :   25 channels: bank   135 ms (16 piece(s); one core 298, 16 pieces 170), encode 79 ms
+I RSProbe :   (each figure is the time for 1 s of signal; under 1000 ms keeps up)
+I RSProbe : 

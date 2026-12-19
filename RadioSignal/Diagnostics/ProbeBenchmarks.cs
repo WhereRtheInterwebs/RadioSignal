@@ -118,6 +118,7 @@ public sealed class ProbeBenchmarks(Action<string> log)
         device.VGAGainDb = 20;
 
         var packer = new BandPacker(rateHz, fftSize);
+        packer.PickParallelism(SplitPieces); // as the probe does
         int bins = FftChannelBank.DefaultBins(rateHz, fftSize, 2, 200e3);
         double span = rateHz - 400e3;
         packer.SetChannels(Enumerable.Range(0, channels)
@@ -161,6 +162,7 @@ public sealed class ProbeBenchmarks(Action<string> log)
             double mbps = bytes / elapsed / 1e6;
             Log($"Result: {mbps:0.00} MB/s of {rateMHz * 2:0.00} expected ({mbps / (rateMHz * 2) * 100:0.0}%), host drops {rx.DroppedTransfers}");
             Log($"  packer: {dspSeconds * 1000:0} ms for {elapsed:0.0} s of air time = {dspSeconds / elapsed * 100:0.0}% of real time");
+            Log($"  split: {packer.ParallelismReport}");
             Log($"  link: {wireBytes * 8 / elapsed / 1e6:0.0} Mbit/s (raw band {rateMHz * 16:0} Mbit/s)");
         }
         Log("");
@@ -284,21 +286,38 @@ public sealed class ProbeBenchmarks(Action<string> log)
         Log($"  convert (DC removed): {Time(_ => ComplexF.ConvertFromHackRfBytes(raw, iq, removeDc: true)):0} ms");
         foreach (int channels in new[] { 0, 5, 25 })
         {
-            var packer = new BandPacker(rateHz, fftSize);
             int bins = FftChannelBank.DefaultBins(rateHz, fftSize, 2, 200e3);
             double span = rateHz - 400e3;
-            packer.SetChannels(Enumerable.Range(0, channels)
-                .Select(i => new PackedChannelRequest(i, -span / 2 + span * (i + 0.5) / channels, 200e3, bins)).ToList());
-            double ms = Time(_ => packer.Process(iq));
+            BandPacker Make(int fixedPieces)
+            {
+                var made = new BandPacker(rateHz, fftSize);
+                if (fixedPieces > 0)
+                    made.Parallelism = fixedPieces;
+                else
+                    made.PickParallelism(SplitPieces);
+                made.SetChannels(Enumerable.Range(0, channels)
+                    .Select(i => new PackedChannelRequest(i, -span / 2 + span * (i + 0.5) / channels, 200e3, bins)).ToList());
+                return made;
+            }
+            // One core, spread as far as the probe may, and as the probe picks (it times both in its first ~10 blocks)
+            var serial = Make(1);
+            double oneCore = Time(_ => serial.Process(iq));
+            var spreadPacker = Make(SplitPieces);
+            double spread = Time(_ => spreadPacker.Process(iq));
+            var packer = Make(0);
+            double picked = Time(_ => packer.Process(iq));
             byte[] body = Array.Empty<byte>();
             double encode = channels > 0
                 ? Time(_ => RadioSignal.Remote.PackedBlockCodec.Encode(packer, true, 0, 0, 98.0, blockSamples, ref body))
                 : 0;
-            Log($"  {channels,2} channels: bank {ms,5:0} ms{(channels > 0 ? $", encode {encode:0} ms" : "")}");
+            Log($"  {channels,2} channels: bank {picked,5:0} ms ({packer.Parallelism} piece(s); one core {oneCore:0}, {SplitPieces} pieces {spread:0}){(channels > 0 ? $", encode {encode:0} ms" : "")}");
         }
         Log("  (each figure is the time for 1 s of signal; under 1000 ms keeps up)");
         Log("");
     }
+
+    /// <summary>The most pieces the probe spreads its band split over (<see cref="BandPacker.PickParallelism"/>): two per core.</summary>
+    private static int SplitPieces => Math.Max(1, Environment.ProcessorCount * 2);
 
     /// <summary>Bins about 5 kHz wide, as the Listening Post sizes an FM band (CaptureBand): 4096 at 20 MSPS, 1024 at 2.4.</summary>
     private static int PackedFftSize(double rateHz)
@@ -394,27 +413,44 @@ public sealed class ProbeBenchmarks(Action<string> log)
             flat[2 * k] = swapped[2 * k + 1] = (float)rng.NextDouble();
             flat[2 * k + 1] = swapped[2 * k] = (float)rng.NextDouble();
         }
-        double Time(Func<ComplexF> kernel)
+        double scalar = double.MaxValue, vector = double.MaxValue;
+        for (int pass = 0; pass < 3; pass++)
         {
-            double best = double.MaxValue;
-            for (int pass = 0; pass < 3; pass++)
-            {
-                var sw = Stopwatch.StartNew();
-                ComplexF sink = default;
-                for (int i = 0; i < outputs; i++)
-                    sink = kernel();
-                best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
-                GC.KeepAlive(sink);
-            }
-            return best;
+            scalar = Math.Min(scalar, TimeComplexTaps(false, outputs, window, flat, swapped));
+            if (Vector128.IsHardwareAccelerated)
+                vector = Math.Min(vector, TimeComplexTaps(true, outputs, window, flat, swapped));
         }
-        double scalar = Time(() => SimdKernels.DotComplexTapsScalar(window, flat, swapped));
-        string v128 = Vector128.IsHardwareAccelerated
-            ? $"{Time(() => SimdKernels.DotComplexTaps128(window, flat, swapped)):0} ms"
-            : "not accelerated";
+        string v128 = Vector128.IsHardwareAccelerated ? $"{vector:0} ms" : "not accelerated";
         Log($"  one core, shifted-FIR kernel: scalar {scalar:0} ms, Vector128 {v128}");
         Log("  (each figure is the time to process 1 s of signal; under 1000 ms keeps up)");
         Log("");
+    }
+
+    /// <summary>
+    /// Milliseconds for <paramref name="outputs"/> complex-tap dot products on one kernel, inlined into this loop
+    /// and compiled fully optimized at once, as they are inside the FIR. Not through a delegate on tiered code:
+    /// there profile-guided optimization specialized the lone scalar loop ~3x beyond what it does inside the FIR (on a
+    /// Pi 3: scalar 5930 ms against Vector128's 6330, while forcing scalar made the real shifted FIR 78% slower).
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining
+        | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private static double TimeComplexTaps(bool vector128, int outputs, ComplexF[] window, float[] flat, float[] swapped)
+    {
+        var sw = Stopwatch.StartNew();
+        float sink = 0;
+        if (vector128)
+        {
+            for (int i = 0; i < outputs; i++)
+                sink += SimdKernels.DotComplexTaps128(window, flat, swapped).Real;
+        }
+        else
+        {
+            for (int i = 0; i < outputs; i++)
+                sink += SimdKernels.DotComplexTapsScalar(window, flat, swapped).Real;
+        }
+        double ms = sw.Elapsed.TotalMilliseconds;
+        GC.KeepAlive(sink);
+        return ms;
     }
 
     /// <summary>

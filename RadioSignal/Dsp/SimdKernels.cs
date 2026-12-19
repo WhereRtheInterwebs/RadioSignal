@@ -305,6 +305,7 @@ namespace RadioSignal.Dsp
             return DotComplexTapsTail(ref ps, ref ph, i, n, accR, accI);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static ComplexF DotComplexTapsScalar(ReadOnlySpan<ComplexF> samples, ReadOnlySpan<float> taps, ReadOnlySpan<float> tapsSwapped)
         {
             var s = MemoryMarshal.Cast<ComplexF, float>(samples);

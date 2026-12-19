@@ -60,4 +60,47 @@ public class ParallelSplitTests
             Assert.Equal(serial.Power.Power[i], parallel.Power.Power[i], serial.Power.Power[i] * 1e-4f + 1e-12f);
         _log.WriteLine($"Split of 20 MSPS, 15 channels: {(double)serialTicks / parallelTicks:F1}x faster spread over {Environment.ProcessorCount} cores");
     }
+
+    /// <summary>
+    /// A packer that picks its own parallelism switches between one core and spread while it times them, and the
+    /// channels must not notice: the same samples as one core throughout, and a choice made after the first rounds.
+    /// </summary>
+    [Fact]
+    public void PickedParallelism_GivesTheSameChannels_AndSettles()
+    {
+        const double rate = 2.4e6;
+        int bins = FftChannelBank.DefaultBins(rate, 1024, 2, 200e3);
+        var requests = Enumerable.Range(0, 5).Select(i => new PackedChannelRequest(i, -1e6 + i * 0.5e6, 200e3, bins)).ToList();
+        var serial = new BandPacker(rate, 1024);
+        var picking = new BandPacker(rate, 1024);
+        picking.PickParallelism(8);
+        serial.SetChannels(requests);
+        picking.SetChannels(requests);
+        Assert.Null(picking.LastTuning);
+
+        var random = new Random(4);
+        var samples = new ComplexF[120_000];
+        for (int block = 0; block < 14; block++)
+        {
+            int n = samples.Length - 777 * (block % 3);
+            for (int i = 0; i < n; i++)
+                samples[i] = new ComplexF((float)random.NextDouble() - 0.5f, (float)random.NextDouble() - 0.5f);
+            serial.Process(samples.AsSpan(0, n));
+            picking.Process(samples.AsSpan(0, n));
+            for (int c = 0; c < serial.ChannelCount; c++)
+                Assert.True(serial.OutputAt(c).SequenceEqual(picking.OutputAt(c)), $"channel {c} differs in block {block}");
+        }
+        Assert.NotNull(picking.LastTuning);
+        Assert.Contains(picking.Parallelism, new[] { 1, 8 });
+        _log.WriteLine(picking.ParallelismReport);
+
+        // Fewer channels: it times both again
+        serial.SetChannels(requests.Take(2).ToList());
+        picking.SetChannels(requests.Take(2).ToList());
+        Assert.StartsWith(picking.Parallelism + " piece", picking.ParallelismReport);
+        serial.Process(samples);
+        picking.Process(samples);
+        for (int c = 0; c < serial.ChannelCount; c++)
+            Assert.True(serial.OutputAt(c).SequenceEqual(picking.OutputAt(c)), $"channel {c} differs after the change");
+    }
 }
