@@ -41,6 +41,8 @@ builder.Services.AddSingleton<ProbeLinks>();
 builder.Services.AddSingleton<ProbeUpdateKey>();
 builder.Services.AddSingleton<ProbeLanDialer>();
 // Software updates for paired Linux probes, sent over the LAN (Probes page > Update)
+builder.Services.AddSingleton<ProbeReleaseService>();
+builder.Services.AddHostedService(x => x.GetRequiredService<ProbeReleaseService>());
 builder.Services.AddSingleton<ProbeUpdateService>();
 // Full-rate recordings uploaded from a phone's outbox land in Captures
 builder.Services.AddSingleton(_ => new RadioSignal.Remote.ProbeOutboxReceiver(RadioSignal.Capture.CaptureManager.DefaultCaptureDirectory));

@@ -35,17 +35,19 @@ public sealed class ProbeUpdateService
     private readonly ProbeDeviceRegistry _registry;
     private readonly ProbeLanDialer _dialer;
     private readonly RadioSignal.RadioPipeline _pipeline;
+    private readonly ProbeReleaseService _releases;
     private readonly ILogger<ProbeUpdateService> _logger;
     private readonly ProbeUpdateKey _key;
     private readonly ConcurrentDictionary<string, ProbeUpdateStatus> _status = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _running = new();
 
-    public ProbeUpdateService(ProbeDeviceRegistry registry, ProbeLanDialer dialer, RadioSignal.RadioPipeline pipeline, ProbeUpdateKey key, IConfiguration configuration, IWebHostEnvironment environment,
+    public ProbeUpdateService(ProbeDeviceRegistry registry, ProbeLanDialer dialer, RadioSignal.RadioPipeline pipeline, ProbeReleaseService releases, ProbeUpdateKey key, IConfiguration configuration, IWebHostEnvironment environment,
         ILogger<ProbeUpdateService> logger)
     {
         _registry = registry;
         _dialer = dialer;
         _pipeline = pipeline;
+        _releases = releases;
         _logger = logger;
         Folder = configuration["Probe:UpdateFolder"] is { Length: > 0 } folder ? folder : DefaultFolder(environment.ContentRootPath);
         _key = key;
@@ -84,18 +86,30 @@ public sealed class ProbeUpdateService
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RadioSignal", "probe-update");
     }
 
-    /// <summary>The bundle for <paramref name="runtime"/> in <see cref="Folder"/>, or null.</summary>
+    /// <summary>
+    /// The newest bundle for <paramref name="runtime"/>: one built here (<see cref="Folder"/>, by build-probe-update.ps1)
+    /// or one downloaded from the project's releases (<see cref="ProbeReleaseService"/>); null when there's neither.
+    /// </summary>
     public ProbeUpdateBundle? BundleFor(string runtime)
     {
-        string manifest = Path.Combine(Folder, $"radiosignal-probe-{runtime}.json");
+        var local = ReadBundle(Folder, runtime);
+        var released = ReadBundle(_releases.Folder, runtime);
+        if (local == null || released == null)
+            return local ?? released;
+        return ProbeVersion.IsNewer(released.Version, local.Version) ? released : local;
+    }
+
+    private ProbeUpdateBundle? ReadBundle(string folder, string runtime)
+    {
+        string manifest = Path.Combine(folder, $"radiosignal-probe-{runtime}.json");
         try
         {
             if (!File.Exists(manifest))
                 return null;
-            var m = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifest), ManifestJson);
+            var m = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifest).TrimStart('\uFEFF'), ManifestJson);
             if (m == null || string.IsNullOrEmpty(m.File) || !string.Equals(m.Runtime, runtime, StringComparison.OrdinalIgnoreCase))
                 return null;
-            var file = new FileInfo(Path.Combine(Folder, Path.GetFileName(m.File)));
+            var file = new FileInfo(Path.Combine(folder, Path.GetFileName(m.File)));
             return file.Exists && ProbeUpdateSigner.IsSafeVersion(m.Version)
                 ? new ProbeUpdateBundle(m.Version!, m.Runtime!, file.FullName, file.Length, m.BuiltAt)
                 : null;
@@ -151,10 +165,12 @@ public sealed class ProbeUpdateService
         try
         {
             var info = await Task.Run(() => Query(deviceId));
+            if (info.CanUpdate)
+                await _releases.EnsureAsync(info.Runtime, info.Version);
             var bundle = BundleFor(info.Runtime);
             string message = !info.CanUpdate ? info.Reason ?? "This probe can't install updates."
                 : info.Busy ? "The probe is installing an update now."
-                : bundle == null ? $"No {info.Runtime} bundle in {Folder}. Build one: .\\RadioSignalProbe.Host\\image\\build-probe-update.ps1{(info.Runtime != "linux-arm64" ? $" -Runtime {info.Runtime}" : "")}"
+                : bundle == null ? $"{ProbeVersion.Short(info.Version)}: no {info.Runtime} probe build here yet{(_releases.Error != null ? $" ({_releases.Error})" : "")}"
                 : ProbeVersion.Compare(bundle.Version, info.Version) switch
                 {
                     > 0 => $"{ProbeVersion.Short(info.Version)} → {ProbeVersion.Short(bundle.Version)}",

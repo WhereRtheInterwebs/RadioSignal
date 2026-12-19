@@ -452,3 +452,8 @@
     padding: 0.25rem 0 0.75rem;
     border-top: none;
 }
+
+.pr-error-text {
+    color: #f87171;
+    margin-right: 0.35rem;
+}
