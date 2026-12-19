@@ -271,6 +271,10 @@ What it shows:
 - **The link is sized by stations, not by the band.** Each 200 kHz station goes out as ~300 kHz of samples
   (~9.6 Mbit/s, the same at either radio's rate), so 5 stations already need more than the raw 2.4 MSPS band (38 Mbit/s as 8-bit I/Q).
 
+The same tests on a Raspberry Pi 3 B, with both radios, are in the
+[probe host's README](../RadioSignalProbe.Host/README.md#benchmarks-raspberry-pi-3-b). The test code is shared
+(`RadioSignal/Diagnostics/ProbeBenchmarks.cs`), and the Pi runs it with `radiosignal-probe bench`.
+
 The RTL-SDR has its own buttons in the Developer card (*RTL 2.4 MSPS*, *RTL 3.2 MSPS*, *RTL 2.4 + channel*,
 *RTL 2.4 + packed 5*). All the RX tests now use whichever radio is connected. Over adb, with the probe stopped:
 
