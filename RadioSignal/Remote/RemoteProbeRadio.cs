@@ -965,7 +965,10 @@ namespace RadioSignal.Remote
         private long _rateMarkTicks = Stopwatch.GetTimestamp();
         private double _receiveBytesPerSecond;
 
-        /// <summary>The phone's battery as it last reported it; null until it does (older probe apps never do).</summary>
+        /// <summary>
+        /// The probe's battery and supply state as it last reported them; null until it does (older probe apps never
+        /// do, nor older board probes).
+        /// </summary>
         public ProbeDeviceStatus? DeviceStatus => _deviceStatus as ProbeDeviceStatus?;
 
         /// <summary>Raised (on the link's reader thread) when the phone reports its battery.</summary>
@@ -1012,8 +1015,8 @@ namespace RadioSignal.Remote
                     CountReceived(body.Length + ProbeProtocol.HeaderBytes);
                     switch (type)
                     {
-                        case ProbeMessageType.DeviceStatus when body.Length >= 2:
-                            _deviceStatus = new ProbeDeviceStatus((sbyte)body[0], body[1] != 0);
+                        case ProbeMessageType.DeviceStatus when ProbeProtocol.ReadDeviceStatus(body, DateTime.UtcNow) is { } deviceStatus:
+                            _deviceStatus = deviceStatus;
                             try { DeviceStatusChanged?.Invoke(); } catch { }
                             break;
                         case ProbeMessageType.Response:

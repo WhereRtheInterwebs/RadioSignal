@@ -31,6 +31,7 @@ internal sealed class ProbeHostService : BackgroundService
     private readonly ILogger _logger;
     private readonly ProbeHostStore _store;
     private readonly ProbeUpdater _updater;
+    private readonly ProbeSupplyMonitor _supply;
     private ProbeOutbox? _outbox;
     private ProbeLanResponder? _responder;
     private ProbeUplink[] _uplinks = Array.Empty<ProbeUplink>();
@@ -48,6 +49,8 @@ internal sealed class ProbeHostService : BackgroundService
         _logger = logger;
         _store = new ProbeHostStore(options.DataDirectory);
         _updater = new ProbeUpdater(_store.Directory, () => _store.Load(), Log);
+        // A Pi's supply monitor: under-voltage halves its speed without a word, so the desktop is told
+        _supply = new ProbeSupplyMonitor(log: line => _logger.LogWarning("{Line}", line));
         _state.Poke += () =>
         {
             _nextInviteDial = DateTime.MinValue;
@@ -73,6 +76,9 @@ internal sealed class ProbeHostService : BackgroundService
         _outbox = new ProbeOutbox(_store.OutboxDirectory, m => Log($"[outbox] {m}"));
         Log($"Version {ProbeUpdater.Version} ({ProbeUpdater.Runtime})");
         _updater.MarkRunning(); // an update in progress waits for this before it calls the new version good
+        _supply.Start();
+        if (_supply.HasSensor)
+            Log(_supply.Status is { UnderVoltageNow: true } ? "Watching the supply: under-voltage now" : "Watching the supply for under-voltage");
         _ = UploadOutboxAsync(stoppingToken);
         if (_options.Interactive)
             StartCodeReader();
@@ -180,6 +186,7 @@ internal sealed class ProbeHostService : BackgroundService
                 {
                     Outbox = index == 0 ? _outbox : null,
                     Identity = identity,
+                    DeviceStatus = () => _supply.Status,
                     Revoked = () => ForgetRevoked(desktop),
                     UpdateTarget = index == 0 ? _updater : null,
                     RadioIndex = index,
@@ -189,6 +196,7 @@ internal sealed class ProbeHostService : BackgroundService
 
             var uplink = new ProbeUplink(radio, endpoint, m => Log($"[probe{tag}] {m}"))
             {
+                DeviceStatus = () => _supply.Status,
                 Revoked = () => ForgetRevoked(desktop),
                 DeviceToken = desktop.DeviceToken,
                 CertificateValidation = desktop.CertificateValidator,

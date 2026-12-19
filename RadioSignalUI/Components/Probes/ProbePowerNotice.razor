@@ -1,0 +1,33 @@
+@using RadioSignalUI.Services
+@inject ProbePowerWatch Power
+@implements IDisposable
+
+@* One notice on every page when a probe's supply goes under-voltage; the Probes page keeps the details *@
+@if (_notice is { } notice)
+{
+    <div class="ppn" role="alert">
+        <i class="bi bi-lightning-charge-fill ppn-icon"></i>
+        <div class="ppn-text">
+            <strong>@notice.Name</strong>
+            <div>@ProbePowerWatch.Advice</div>
+        </div>
+        <a href="probes" class="ppn-link" @onclick="Close">Probes</a>
+        <button type="button" class="ppn-close" @onclick="Close" aria-label="Close" title="Close this notice">&#10005;</button>
+    </div>
+}
+
+@code {
+    private (string DeviceId, string Name)? _notice;
+
+    protected override void OnInitialized() => Power.UnderVoltageStarted += OnStarted;
+
+    private void OnStarted(string deviceId, string name) => InvokeAsync(() =>
+    {
+        _notice = (deviceId, name);
+        StateHasChanged();
+    });
+
+    private void Close() => _notice = null;
+
+    public void Dispose() => Power.UnderVoltageStarted -= OnStarted;
+}

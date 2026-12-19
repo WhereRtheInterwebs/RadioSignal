@@ -373,6 +373,14 @@ To check a Pi: `bench` marks every line with `UNDER-VOLTAGE` from the board's su
 (`/sys/class/hwmon/*/in0_lcrit_alarm` of `rpi_volt`, readable without root). By hand: `sudo vcgencmd get_throttled`
 (bit 0: under-voltage now, bit 2: throttled now, bits 16 and 18: since boot) and `sudo dmesg | grep -i voltage`.
 
+The probe watches it too, so it isn't missed again: `run` polls that alarm every 2 s, logs when under-voltage starts
+and ends, and tells the desktop within ~2 s (the DeviceStatus message, with no battery). While it lasts, the desktop's
+Probes page and the home page's radio status say *"Under-voltage: the board slows to half speed. Use a 5.1 V 2.5 A
+supply and put radios on a powered hub."*, and one notice pops up on whatever page is open. Once the alarm has been
+off for 10 s it turns into a quieter *"Had under-voltage since 14:02 (3 times)"* note, which stays until the probe
+restarts or you click **Dismiss** (that desktop forgets the dismissal when it restarts; a new event shows the full
+warning again). Boards without `rpi_volt` (a PC, other boards) report nothing, and older desktops ignore the flags.
+
 ## Security
 
 The pairing file holds the device token.

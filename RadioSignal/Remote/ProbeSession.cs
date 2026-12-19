@@ -134,30 +134,44 @@ namespace RadioSignal.Remote
         /// <summary>How many radios the probe serves, each on a link of its own (sent in the hello).</summary>
         public int RadioCount { get; init; } = 1;
 
-        /// <summary>How often the phone's battery level goes to the desktop.</summary>
+        /// <summary>How often the probe's state goes to the desktop when it doesn't change.</summary>
         private static readonly TimeSpan DeviceStatusInterval = TimeSpan.FromSeconds(30);
+
+        /// <summary>How often it is looked at, so a change (under-voltage starting) goes out within this.</summary>
+        internal static TimeSpan DeviceStatusPoll { get; set; } = TimeSpan.FromSeconds(2);
 
         private readonly Func<ProbeDeviceStatus?>? _deviceStatus;
         private Timer? _statusTimer;
+        private ProbeDeviceStatus? _statusSent;
+        private DateTime _statusSentAt;
+        private int _statusSending;
 
-        /// <summary>Sends the phone's battery level (best effort: a failed send is the reader's business).</summary>
+        /// <summary>
+        /// Sends the probe's battery level and supply state when they changed or the interval is up (best effort: a
+        /// failed send is the reader's business).
+        /// </summary>
         private void SendDeviceStatus()
         {
-            if (_closed || _deviceStatus == null)
+            if (_closed || _deviceStatus == null || Interlocked.Exchange(ref _statusSending, 1) != 0)
                 return;
             try
             {
                 if (_deviceStatus() is not { } status)
                     return;
-                Connection.Send(ProbeMessageType.DeviceStatus, w =>
-                {
-                    w.Write((sbyte)Math.Clamp(status.BatteryPercent, -1, 100));
-                    w.Write((byte)(status.Charging ? 1 : 0));
-                });
+                var now = DateTime.UtcNow;
+                if (status == _statusSent && now - _statusSentAt < DeviceStatusInterval)
+                    return;
+                Connection.Send(ProbeMessageType.DeviceStatus, w => ProbeProtocol.WriteDeviceStatus(w, status, now));
+                _statusSent = status;
+                _statusSentAt = now;
             }
             catch
             {
                 // The link is going, or the phone couldn't read its battery
+            }
+            finally
+            {
+                Volatile.Write(ref _statusSending, 0);
             }
         }
 
@@ -192,7 +206,7 @@ namespace RadioSignal.Remote
                         OnRadioChanged();
                 }
                 if (_deviceStatus != null)
-                    _statusTimer = new Timer(_ => SendDeviceStatus(), null, TimeSpan.Zero, DeviceStatusInterval);
+                    _statusTimer = new Timer(_ => SendDeviceStatus(), null, TimeSpan.Zero, DeviceStatusPoll);
                 while (!_closed)
                 {
                     var (type, body) = Connection.Receive();

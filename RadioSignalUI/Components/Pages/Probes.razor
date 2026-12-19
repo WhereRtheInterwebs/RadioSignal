@@ -10,6 +10,7 @@
 @inject ProbeLanHttps Lan
 @inject ProbeLanDialer Dialer
 @inject ProbeUpdateService Updates
+@inject ProbePowerWatch Power
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -203,6 +204,7 @@
                                             Connected, no radio plugged in
                                         </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
+                                        @SupplyNote(device.DeviceId)
                                         @if (radioless.DeviceStatus is { BatteryPercent: >= 0 } battery)
                                         {
                                             <div class="pr-dim pr-live">
@@ -220,6 +222,7 @@
                                             @(inUse ? "In use (main radio)" : usedBy != null ? $"In use by {usedBy}" : parked ? "Connected, set aside" : "Connected, not in use")
                                         </span>
                                         <div class="pr-dim" title="How the link runs">@path</div>
+                                        @SupplyNote(device.DeviceId)
                                         @if (Radio.ProbeRadiosOf(device.DeviceId) is { Count: > 1 } radios)
                                         {
                                             <div class="pr-dim" title="The radios on this probe: each is a radio of its own, so tools can use them at the same time">
@@ -410,6 +413,7 @@
         Updates.Changed += OnDialerChanged;
         Registry.Changed += OnChanged;
         Links.Changed += OnChanged;
+        Power.Changed += OnPowerChanged;
         Radio.HardwareConnected += OnRadioChanged;
         Radio.HardwareDisconnected += OnRadioChanged;
         Radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
@@ -782,6 +786,27 @@
         return $"{(int)left.TotalMinutes}:{left.Seconds:00}";
     }
 
+    private void OnPowerChanged() => InvokeAsync(StateHasChanged);
+
+    /// <summary>The probe board's supply: the warning while it's under-voltage, then a note until dismissed.</summary>
+    private RenderFragment SupplyNote(string deviceId) => __builder =>
+    {
+        var state = Power.StateOf(deviceId);
+        if (state.Warning == ProbePowerWarning.Now)
+        {
+            <div class="pr-supply pr-supply-now" role="alert" title="The board's supply monitor reports under-voltage: the firmware holds the CPU at half speed while cpufreq still reports full speed">
+                <i class="bi bi-lightning-charge-fill"></i> @ProbePowerWatch.Advice
+            </div>
+        }
+        else if (state.Warning == ProbePowerWarning.Earlier && Power.NoteOf(deviceId) is { } note)
+        {
+            <div class="pr-supply" title="The supply was under-voltage since the probe started. It stays noted until the probe restarts or you dismiss it.">
+                <i class="bi bi-lightning-charge"></i> @note
+                <button type="button" class="pr-supply-dismiss" @onclick="() => Power.Dismiss(deviceId)" title="Hide this note until the next under-voltage">Dismiss</button>
+            </div>
+        }
+    };
+
     private static string BatteryIcon(ProbeDeviceStatus battery) => battery switch
     {
         { Charging: true } => "bi-battery-charging",
@@ -804,6 +829,7 @@
 
     public void Dispose()
     {
+        Power.Changed -= OnPowerChanged;
         _tick?.Dispose();
         _pairTimer?.Dispose();
         Registry.Changed -= OnChanged;
