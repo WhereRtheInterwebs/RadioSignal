@@ -26,6 +26,8 @@
     let baseTitle = document.title;
     let ref = null, refEstimated = true;
     const planes = new Map();   // key -> { a, marker, trail, points, at }
+    let full = false, fullEl = null;    // the full screen map, and its button
+    let bodyEl = null, splitterEl = null, splitter = null, sideWidth = null, mapSize = null;
     let selected = null, follow = false, fitted = false, centered = false;
     let sort = { by: 'dist', desc: false };
     let prefs = { labels: true, trails: 'all', coverage: true, rings: true, alerts: true, units: 'nm', bearing: 0 };
@@ -813,7 +815,7 @@
         const all = rowsSorted();
         const rows = filter ? all.filter(r => matches(r.a)) : all;
         const withPos = all.filter(r => r.a.flags & F.HasPosition).length;
-        if (countEl) countEl.textContent = filter ? `${rows.length} of ${all.length} match` : `${all.length} aircraft · ${withPos} on the map`;
+        if (countEl) countEl.textContent = filter ? `${rows.length} of ${all.length} match` : `${all.length} · ${withPos} on the map`;
         let html = '<table class="sw-table"><thead><tr>';
         for (const [k, label] of cols())
             html += `<th data-sort="${k}" class="${sort.by === k ? (sort.desc ? 'desc' : 'asc') : ''}">${label}</th>`;
@@ -922,7 +924,86 @@
 
     function onKey(e) {
         if (e.key === 'Escape' && ctxEl) { closeCtx(); return; }
-        if (e.key === 'Escape' && selected != null) select(selected, false);
+        if (e.key === 'Escape' && selected != null) { select(selected, false); return; }
+        if (e.key === 'Escape' && full) setFull(false);
+    }
+
+    // ---- the page around the map: full screen, the drag bar, phone width ----------------------------------------
+
+    /**
+     * The map over the whole window (body.sw-full in SkyWatch.razor.css), and the window over the whole screen where
+     * the browser allows it (an iPhone doesn't). Asked for straight from the click: browsers refuse it any later.
+     */
+    function setFull(on) {
+        if (on === full) return;
+        full = on;
+        document.body.classList.toggle('sw-full', on);
+        if (fullEl) {
+            fullEl.firstChild.className = `bi ${on ? 'bi-fullscreen-exit' : 'bi-fullscreen'}`;
+            fullEl.title = on ? 'Exit full screen (Esc)' : 'Full screen map';
+            fullEl.setAttribute('aria-label', fullEl.title);
+            fullEl.setAttribute('aria-pressed', String(on));
+        }
+        if (on) {
+            try {
+                // Left again before the browser got there: undo it
+                document.documentElement.requestFullscreen?.()?.then(() => { if (!full) leaveFullscreen(); }, () => { });
+            } catch { }
+        } else leaveFullscreen();
+    }
+
+    function leaveFullscreen() {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+    }
+
+    // Esc in the browser's own full screen never reaches onKey
+    function onFullscreenChange() { if (!document.fullscreenElement) setFull(false); }
+
+    function addFullControl() {
+        const Full = L.Control.extend({
+            options: { position: 'topleft' },
+            onAdd() {
+                const bar = L.DomUtil.create('div', 'leaflet-bar');
+                const a = L.DomUtil.create('a', '', bar);
+                a.href = '#';
+                a.role = 'button';
+                a.title = 'Full screen map';
+                a.setAttribute('aria-label', a.title);
+                a.setAttribute('aria-pressed', 'false');
+                a.innerHTML = '<i class="bi bi-fullscreen"></i>';
+                L.DomEvent.disableClickPropagation(bar);
+                L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); setFull(!full); });
+                fullEl = a;
+                return bar;
+            },
+        });
+        new Full().addTo(map);
+    }
+
+    const SIDE_VAR = '--sw-side-width', SIDE_DEFAULT = 360, SIDE_MIN = 280, SIDE_MAX = 720;
+    const phoneQuery = matchMedia('(max-width: 900px)');   // as in SkyWatch.razor.css
+
+    function loadLayout() {
+        try { return JSON.parse(localStorage.getItem('skyWatch.layout') || '{}') || {}; } catch { return {}; }
+    }
+    function storeLayout(changes) {
+        try { localStorage.setItem('skyWatch.layout', JSON.stringify({ ...loadLayout(), ...changes })); } catch { }
+    }
+
+    function onPhoneChange() { if (dotNet) dotNet.invokeMethodAsync('PhoneLayoutChanged', phoneQuery.matches).catch(() => { }); }
+
+    function onSplitterKey(e) {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const w = parseInt(bodyEl.style.getPropertyValue(SIDE_VAR), 10) || SIDE_DEFAULT;
+        bodyEl.style.setProperty(SIDE_VAR, `${Math.max(SIDE_MIN, Math.min(SIDE_MAX, w + (e.key === 'ArrowLeft' ? 20 : -20)))}px`);
+    }
+
+    /** The map's box changed, whatever moved it: Leaflet only notices the window. Also keeps a dragged width. */
+    function onMapResized() {
+        if (map) map.invalidateSize();
+        const w = bodyEl && parseInt(bodyEl.style.getPropertyValue(SIDE_VAR), 10);
+        if (w && w !== sideWidth) { sideWidth = w; storeLayout({ width: w }); }
     }
 
     function restyleAll() {
@@ -959,6 +1040,7 @@
             refMarker.addTo(map);
             map.setView([39.5, -98.35], 4);
             setupRotation(mapEl);
+            addFullControl();
             if (prefs.bearing) { const b = prefs.bearing; prefs.bearing = 0; setBearing(b, false); }
             if (ref0 && ref0.length === 2) setReference(ref0[0], ref0[1], est0);
             map.on('contextmenu', openCtx);
@@ -966,8 +1048,30 @@
             list.addEventListener('click', onListClick);
             detail.addEventListener('click', onDetailClick);
             document.addEventListener('keydown', onKey);
+            document.addEventListener('fullscreenchange', onFullscreenChange);
             raf = requestAnimationFrame(loop);
             return prefs;
+        },
+
+        /** Hooks up the drag bar and the phone width; returns which cards this browser had open (LayoutPrefs). */
+        initLayout(body, bar) {
+            const saved = loadLayout();
+            bodyEl = body; splitterEl = bar;
+            sideWidth = saved.width || null;
+            if (sideWidth) body.style.setProperty(SIDE_VAR, `${sideWidth}px`);
+            splitter = window.packetAnalyzer.initRightSplitter(bar, body, SIDE_DEFAULT, SIDE_MIN, SIDE_MAX, SIDE_VAR);
+            bar.addEventListener('keydown', onSplitterKey);
+            phoneQuery.addEventListener('change', onPhoneChange);
+            mapSize = new ResizeObserver(onMapResized);
+            mapSize.observe(map.getContainer());
+            return {
+                phone: phoneQuery.matches, aircraft: saved.aircraft ?? true, receivers: saved.receivers ?? true,
+                collapsed: saved.collapsed ?? false, phoneCard: saved.phoneCard ?? 'aircraft',
+            };
+        },
+
+        saveLayout(p) {
+            storeLayout({ aircraft: p.aircraft, receivers: p.receivers, collapsed: p.collapsed, phoneCard: p.phoneCard });
         },
 
         /** One packed frame from SkyWatchFramePacker. */
@@ -1044,6 +1148,13 @@
         dispose() {
             cancelAnimationFrame(raf);
             document.removeEventListener('keydown', onKey);
+            setFull(false);
+            document.removeEventListener('fullscreenchange', onFullscreenChange);
+            phoneQuery.removeEventListener('change', onPhoneChange);
+            if (splitterEl) splitterEl.removeEventListener('keydown', onSplitterKey);
+            if (splitter) splitter.dispose();
+            if (mapSize) mapSize.disconnect();
+            bodyEl = splitterEl = splitter = sideWidth = mapSize = fullEl = null;
             if (listEl) listEl.removeEventListener('click', onListClick);
             if (detailEl) detailEl.removeEventListener('click', onDetailClick);
             closeCtx();

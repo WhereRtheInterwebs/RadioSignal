@@ -93,7 +93,7 @@
         </div>
     </header>
 
-    <div class="sw-body">
+    <div class="sw-body @(SideCollapsed ? "side-collapsed" : "")" @ref="_bodyEl">
         <div class="sw-map-wrap">
             <div class="sw-map fd-map" @ref="_mapEl"></div>
             <div class="sw-detail" @ref="_detailEl" hidden></div>
@@ -105,132 +105,167 @@
             }
         </div>
 
-        <aside class="sw-side">
+        <!-- Drag bar between the map and the cards (hidden on a phone, and while the cards are collapsed) -->
+        <div class="side-splitter sw-splitter" @ref="_splitterEl" role="separator" aria-orientation="vertical" aria-label="Width of the aircraft and receiver cards" tabindex="0"
+             title="Drag to resize the cards (arrow keys work too, double-click to reset)">
+            <div class="side-splitter-handle"></div>
+        </div>
+
+        <!-- The cards stay in the page while collapsed: skyWatch.js draws the aircraft list into them -->
+        <aside class="sw-side @(AircraftOpen || ReceiversOpen || _settingsOpen ? "" : "all-shut")" id="sw-side">
             @if (_settingsOpen)
             {
                 <SkyWatchSettings OnClose="() => _settingsOpen = false" />
             }
-            <div class="sw-side-head">
-                <div class="sw-search">
-                    <i class="bi bi-search"></i>
-                    <input type="search" value="@_search" @oninput="OnSearchInput" placeholder="Callsign, registration, hex, type, owner"
-                           aria-label="Search aircraft" title="Filters the list, and looks the text up in your aircraft registries" />
-                    @if (_search.Length > 0)
-                    {
-                        <button type="button" class="sw-search-clear" title="Clear" @onclick="ClearSearch">✕</button>
-                    }
+            <section class="sw-card sw-card-aircraft @(AircraftOpen ? "" : "shut")">
+                <div class="sw-card-head">
+                    <button type="button" class="sw-card-toggle" aria-expanded="@(AircraftOpen ? "true" : "false")" aria-controls="sw-aircraft-body" @onclick="ToggleAircraft">
+                        <i class="bi @(AircraftOpen ? "bi-chevron-down" : "bi-chevron-right")"></i>
+                        <span class="sw-card-title">Aircraft</span>
+                        <span class="sw-count" @ref="_countEl">0</span>
+                    </button>
+                    <button type="button" class="sw-side-collapse" title="Collapse both cards to the right" aria-label="Collapse both cards to the right" @onclick="ToggleSide">▶</button>
                 </div>
-                <span class="sw-count" @ref="_countEl">0 aircraft</span>
-            </div>
-            @if (_search.Trim().Length >= 2 && _registryHits.Count > 0)
-            {
-                var hits = _registryHits.Where(r => !_liveHits.Contains(r.Address)).Take(RegistryHitsShown).ToList();
-                @if (hits.Count > 0)
-                {
-                    <div class="sw-hits">
-                        <div class="sw-hits-title">Not heard now · in your registries</div>
-                        @foreach (var r in hits)
-                        {
-                            <div class="sw-hit" title="@($"{r.Hex}{(r.Place != null ? " · " + r.Place : "")}{(r.Sources.Count > 0 ? " · " + string.Join(" + ", r.Sources) : r.RegistrationComputed ? " · registration from the address" : "")}")">
-                                <span class="sw-hit-reg">@(r.Registration ?? r.Hex)</span>
-                                <span class="sw-hit-text">@HitText(r)</span>
-                            </div>
-                        }
-                    </div>
-                }
-            }
-            <div class="sw-list" @ref="_listEl"></div>
-            <div class="sw-reception">
-                <div class="sw-rx-title">Receivers</div>
-                @if (!Adsb.IsRunning)
-                {
-                    <div class="sw-note">Not receiving.</div>
-                }
-                @foreach (var r in Adsb.Receivers)
-                {
-                    <div class="sw-receiver @(r.Paused ? "paused" : "")">
-                        <div class="sw-rcv-head">
-                            <span class="sw-band @(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "uat" : "")" title="@(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 MHz UAT: US light aircraft below 18,000 ft, and ground rebroadcasts" : "1090 MHz: ADS-B extended squitter and Mode S replies")">@r.Band</span>
-                            <span class="sw-rcv-name">@r.Radio</span>
-                            <span class="sw-rcv-rate">@r.SampleRateMHz.ToString("0.###") MSPS</span>
-                        </div>
-                        <div class="sw-rcv-stats">
-                            <span title="Messages that passed their checks, per second (copies another radio also heard included)"><b>@r.MessagesPerSecond.ToString("F0")</b>/s</span>
-                            @if (r.UniquePercent is { } u)
+                <div class="sw-card-body" id="sw-aircraft-body">
+                    <div class="sw-side-head">
+                        <div class="sw-search">
+                            <i class="bi bi-search"></i>
+                            <input type="search" value="@_search" @oninput="OnSearchInput" placeholder="Callsign, registration, hex, type, owner"
+                                   aria-label="Search aircraft" title="Filters the list, and looks the text up in your aircraft registries" />
+                            @if (_search.Length > 0)
                             {
-                                <span title="Messages only this radio heard: what it adds over the others"><b>@u.ToString("F0")%</b> own</span>
+                                <button type="button" class="sw-search-clear" title="Clear" @onclick="ClearSearch">✕</button>
                             }
-                            <span title="The farthest aircraft this radio delivered a position for, from Home">@(r.MaxRangeNm is { } nm ? $"{(Statute ? nm * 1.150779 : nm):F0} {DistUnit}" : $"— {DistUnit}")</span>
-                            <span title="Noise between messages, relative to full scale">@Db(r.NoiseFloorDb)</span>
-                            <span class="@(r.ClippedPercent > 0.5 ? "sw-warn" : "")" title="Samples at the converter's limit. Above about 0.5% the gain is too high for the strongest aircraft.">clip @r.ClippedPercent.ToString("F2")%</span>
-                            <span title="Messages whose errors the parity or Reed–Solomon code repaired">fix @r.CorrectedPercent.ToString("F0")%</span>
                         </div>
-                        @if (r.Paused || r.Status.Length > 0)
+                    </div>
+                    @if (_search.Trim().Length >= 2 && _registryHits.Count > 0)
+                    {
+                        var hits = _registryHits.Where(r => !_liveHits.Contains(r.Address)).Take(RegistryHitsShown).ToList();
+                        @if (hits.Count > 0)
                         {
-                            <div class="sw-warn sw-rcv-status">@r.Status</div>
-                        }
-                        @if (r.CanRecord)
-                        {
-                            var rid = r.Id;
-                            <div class="sw-rcv-record">
-                                @if (r.RecordingSeconds is { } done)
+                            <div class="sw-hits">
+                                <div class="sw-hits-title">Not heard now · in your registries</div>
+                                @foreach (var r in hits)
                                 {
-                                    <span class="sw-rec-dot"></span>
-                                    <span>Recording @done.ToString("F1") / @r.RecordingTarget.ToString("F0") s</span>
-                                }
-                                else
-                                {
-                                    <button type="button" class="sw-rec-btn" @onclick="() => Adsb.StartRecording(rid, 5)"
-                                            title="Save 5 seconds of this radio's raw IQ to the Capture Vault, to look at the bursts in the Oscilloscope or Packet Analyzer">
-                                        <i class="bi bi-record-circle"></i> Record 5 s
-                                    </button>
-                                }
-                                @if (r.LastCapture is { } saved)
-                                {
-                                    <a class="sw-rec-saved" href="capture-vault" title="@($"Saved as {saved}. Open the Capture Vault")">@saved</a>
-                                }
-                            </div>
-                        }
-                        @if (r.Ladder.Count > 0)
-                        {
-                            var rid = r.Id;
-                            <div class="sw-rcv-gain">
-                                <select value="@GainValue(r)" @onchange="e => OnGainChanged(rid, e)" aria-label="@($"Gain for {r.Radio}")"
-                                        title="Auto lets the gain finder choose by decode rate; a fixed setting stays until changed">
-                                    <option value="auto">Auto gain</option>
-                                    @for (int i = 0; i < r.Ladder.Count; i++)
-                                    {
-                                        <option value="@i">@r.Ladder[i]</option>
-                                    }
-                                </select>
-                                @if (r.Trials.Count > 0)
-                                {
-                                    var best = Math.Max(1, r.Trials.Max(t => t.MessagesPerSecond));
-                                    <div class="sw-trials" title="What each gain setting decoded in the last sweep">
-                                        @foreach (var t in r.Trials)
-                                        {
-                                            bool held = r.Gain == t.Setting;
-                                            <div class="sw-trial @(held ? "held" : "")" title="@($"{t.Setting}: {t.MessagesPerSecond:F0} msg/s, {t.ClippedFraction * 100:F2}% clipped")">
-                                                <span class="sw-trial-bar" style="height:@(Math.Max(4, 100 * t.MessagesPerSecond / best).ToString("F0", System.Globalization.CultureInfo.InvariantCulture))%"></span>
-                                            </div>
-                                        }
+                                    <div class="sw-hit" title="@($"{r.Hex}{(r.Place != null ? " · " + r.Place : "")}{(r.Sources.Count > 0 ? " · " + string.Join(" + ", r.Sources) : r.RegistrationComputed ? " · registration from the address" : "")}")">
+                                        <span class="sw-hit-reg">@(r.Registration ?? r.Hex)</span>
+                                        <span class="sw-hit-text">@HitText(r)</span>
                                     </div>
                                 }
                             </div>
-                            @if (r.AutoGain && r.GainStatus.Length > 0)
-                            {
-                                <div class="sw-note sw-rcv-status">@r.GainStatus</div>
-                            }
                         }
-                    </div>
-                }
-            </div>
+                    }
+                    <div class="sw-list" @ref="_listEl"></div>
+                </div>
+            </section>
+            <section class="sw-card sw-card-receivers @(ReceiversOpen ? "" : "shut")">
+                <div class="sw-card-head">
+                    <button type="button" class="sw-card-toggle" aria-expanded="@(ReceiversOpen ? "true" : "false")" aria-controls="sw-receivers-body" @onclick="ToggleReceivers">
+                        <i class="bi @(ReceiversOpen ? "bi-chevron-down" : "bi-chevron-right")"></i>
+                        <span class="sw-card-title">Receivers</span>
+                        <span class="sw-count">@ReceiversSummary</span>
+                    </button>
+                </div>
+                <div class="sw-card-body sw-reception" id="sw-receivers-body">
+                        @if (!Adsb.IsRunning)
+                        {
+                            <div class="sw-note">Not receiving.</div>
+                        }
+                        @foreach (var r in Adsb.Receivers)
+                        {
+                            <div class="sw-receiver @(r.Paused ? "paused" : "")">
+                                <div class="sw-rcv-head">
+                                    <span class="sw-band @(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "uat" : "")" title="@(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 MHz UAT: US light aircraft below 18,000 ft, and ground rebroadcasts" : "1090 MHz: ADS-B extended squitter and Mode S replies")">@r.Band</span>
+                                    <span class="sw-rcv-name">@r.Radio</span>
+                                    <span class="sw-rcv-rate">@r.SampleRateMHz.ToString("0.###") MSPS</span>
+                                </div>
+                                <div class="sw-rcv-stats">
+                                    <span title="Messages that passed their checks, per second (copies another radio also heard included)"><b>@r.MessagesPerSecond.ToString("F0")</b>/s</span>
+                                    @if (r.UniquePercent is { } u)
+                                    {
+                                        <span title="Messages only this radio heard: what it adds over the others"><b>@u.ToString("F0")%</b> own</span>
+                                    }
+                                    <span title="The farthest aircraft this radio delivered a position for, from Home">@(r.MaxRangeNm is { } nm ? $"{(Statute ? nm * 1.150779 : nm):F0} {DistUnit}" : $"— {DistUnit}")</span>
+                                    <span title="Noise between messages, relative to full scale">@Db(r.NoiseFloorDb)</span>
+                                    <span class="@(r.ClippedPercent > 0.5 ? "sw-warn" : "")" title="Samples at the converter's limit. Above about 0.5% the gain is too high for the strongest aircraft.">clip @r.ClippedPercent.ToString("F2")%</span>
+                                    <span title="Messages whose errors the parity or Reed–Solomon code repaired">fix @r.CorrectedPercent.ToString("F0")%</span>
+                                </div>
+                                @if (r.Paused || r.Status.Length > 0)
+                                {
+                                    <div class="sw-warn sw-rcv-status">@r.Status</div>
+                                }
+                                @if (r.CanRecord)
+                                {
+                                    var rid = r.Id;
+                                    <div class="sw-rcv-record">
+                                        @if (r.RecordingSeconds is { } done)
+                                        {
+                                            <span class="sw-rec-dot"></span>
+                                            <span>Recording @done.ToString("F1") / @r.RecordingTarget.ToString("F0") s</span>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="sw-rec-btn" @onclick="() => Adsb.StartRecording(rid, 5)"
+                                                    title="Save 5 seconds of this radio's raw IQ to the Capture Vault, to look at the bursts in the Oscilloscope or Packet Analyzer">
+                                                <i class="bi bi-record-circle"></i> Record 5 s
+                                            </button>
+                                        }
+                                        @if (r.LastCapture is { } saved)
+                                        {
+                                            <a class="sw-rec-saved" href="capture-vault" title="@($"Saved as {saved}. Open the Capture Vault")">@saved</a>
+                                        }
+                                    </div>
+                                }
+                                @if (r.Ladder.Count > 0)
+                                {
+                                    var rid = r.Id;
+                                    <div class="sw-rcv-gain">
+                                        <select value="@GainValue(r)" @onchange="e => OnGainChanged(rid, e)" aria-label="@($"Gain for {r.Radio}")"
+                                                title="Auto lets the gain finder choose by decode rate; a fixed setting stays until changed">
+                                            <option value="auto">Auto gain</option>
+                                            @for (int i = 0; i < r.Ladder.Count; i++)
+                                            {
+                                                <option value="@i">@r.Ladder[i]</option>
+                                            }
+                                        </select>
+                                        @if (r.Trials.Count > 0)
+                                        {
+                                            var best = Math.Max(1, r.Trials.Max(t => t.MessagesPerSecond));
+                                            <div class="sw-trials" title="What each gain setting decoded in the last sweep">
+                                                @foreach (var t in r.Trials)
+                                                {
+                                                    bool held = r.Gain == t.Setting;
+                                                    <div class="sw-trial @(held ? "held" : "")" title="@($"{t.Setting}: {t.MessagesPerSecond:F0} msg/s, {t.ClippedFraction * 100:F2}% clipped")">
+                                                        <span class="sw-trial-bar" style="height:@(Math.Max(4, 100 * t.MessagesPerSecond / best).ToString("F0", System.Globalization.CultureInfo.InvariantCulture))%"></span>
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                    @if (r.AutoGain && r.GainStatus.Length > 0)
+                                    {
+                                        <div class="sw-note sw-rcv-status">@r.GainStatus</div>
+                                    }
+                                }
+                            </div>
+                        }
+                </div>
+            </section>
         </aside>
+
+        @if (SideCollapsed)
+        {
+            <button type="button" class="side-rail side-rail-right sw-rail" title="Show the aircraft and receiver cards" aria-label="Show the aircraft and receiver cards" @onclick="ToggleSide">
+                <span class="side-rail-btn">◀</span>
+                <span class="side-rail-label"><i class="bi bi-airplane"></i>Aircraft · @Rx.Aircraft</span>
+                <span class="side-rail-label"><i class="bi bi-broadcast"></i>Receivers · @Adsb.Receivers.Count</span>
+            </button>
+        }
     </div>
 </div>
 
 @code {
-    private ElementReference _mapEl, _listEl, _detailEl, _countEl;
+    private ElementReference _mapEl, _listEl, _detailEl, _countEl, _bodyEl, _splitterEl;
     private DotNetObjectReference<SkyWatch>? _self;
     private readonly CancellationTokenSource _cts = new();
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
@@ -247,6 +282,66 @@
         public bool Alerts { get; set; } = true;
         /// <summary>"nm" (NM, kt) or "mi" (statute miles, mph).</summary>
         public string Units { get; set; } = "nm";
+    }
+
+    // ---- the cards beside (or, on a phone, under) the map -------------------------------------------------------
+
+    /// <summary>Which cards are open, kept in the browser. A phone has its own: one card at a time, or none.</summary>
+    private sealed class LayoutPrefs
+    {
+        /// <summary>The page is phone-width now, as skyWatch.js sees it.</summary>
+        public bool Phone { get; set; }
+        public bool Aircraft { get; set; } = true;
+        public bool Receivers { get; set; } = true;
+        /// <summary>Both cards are folded into the rail along the right edge.</summary>
+        public bool Collapsed { get; set; }
+        /// <summary>"aircraft", "receivers" or "" (both closed).</summary>
+        public string PhoneCard { get; set; } = "aircraft";
+    }
+
+    private LayoutPrefs _layout = new();
+
+    private bool AircraftOpen => _layout.Phone ? _layout.PhoneCard == "aircraft" : _layout.Aircraft;
+    private bool ReceiversOpen => _layout.Phone ? _layout.PhoneCard == "receivers" : _layout.Receivers;
+
+    /// <summary>The settings panel covers the cards, so opening it brings them out of the rail until it closes.</summary>
+    private bool SideCollapsed => !_layout.Phone && _layout.Collapsed && !_settingsOpen;
+
+    private string ReceiversSummary => Adsb.IsRunning ? $"{Adsb.Receivers.Count} · {Rx.MessagesPerSecond:F0} msg/s" : "Not receiving";
+
+    private Task ToggleAircraft()
+    {
+        if (_layout.Phone) _layout.PhoneCard = AircraftOpen ? "" : "aircraft";
+        else _layout.Aircraft = !_layout.Aircraft;
+        return SaveLayoutAsync();
+    }
+
+    private Task ToggleReceivers()
+    {
+        if (_layout.Phone) _layout.PhoneCard = ReceiversOpen ? "" : "receivers";
+        else _layout.Receivers = !_layout.Receivers;
+        return SaveLayoutAsync();
+    }
+
+    private Task ToggleSide()
+    {
+        _layout.Collapsed = !_layout.Collapsed;
+        return SaveLayoutAsync();
+    }
+
+    private async Task SaveLayoutAsync()
+    {
+        if (!_jsReady) return;
+        try { await JS.InvokeVoidAsync("skyWatch.saveLayout", _layout); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    /// <summary>skyWatch.js, when the window crosses the phone width (900px, as in SkyWatch.razor.css).</summary>
+    [JSInvokable]
+    public void PhoneLayoutChanged(bool phone)
+    {
+        _layout.Phone = phone;
+        StateHasChanged();
     }
 
     private bool Statute => _prefs.Units == "mi";
@@ -279,6 +374,7 @@
             var home = Info.Settings.Home;
             double[]? at = home is { } h ? new[] { h.Latitude, h.Longitude } : null;
             _prefs = await JS.InvokeAsync<MapPrefs>("skyWatch.init", _mapEl, _listEl, _detailEl, _countEl, at, home == null, _self) ?? new();
+            _layout = await JS.InvokeAsync<LayoutPrefs>("skyWatch.initLayout", _bodyEl, _splitterEl) ?? new();
             _jsReady = true;
             _registryVersion = Registry.Version;
             _onlineSettings = Aircraft.Settings;
