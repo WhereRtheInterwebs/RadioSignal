@@ -604,11 +604,11 @@
       },
       {
         "name": "Temperature",
-        "description": "12-bit signed temperature ((raw - 500) * 0.1 °C)",
+        "description": "12-bit signed temperature (raw * 0.1 °C)",
         "bitOffset": 12,
         "bitLength": 12,
         "fieldType": "SignedIntTwosComplement",
-        "preOffset": -500.0,
+        "preOffset": 0.0,
         "scale": 0.1,
         "postOffset": 0.0,
         "decimalPlaces": 1,

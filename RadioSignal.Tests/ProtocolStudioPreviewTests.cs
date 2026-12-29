@@ -544,7 +544,7 @@ public class ProtocolStudioPreviewTests
     [InlineData("FSK_CAME", "2-FSK CAME", true)]
     [InlineData("AcuRite 606TX", "AcuRite 606TX (22.4°C)", true)]
     [InlineData("AcuRite 606TX", "Unmatched (AcuRite 606TX)", true)]
-    [InlineData("AcuRite 606TX", "Unmatched (AcuRite 606TX (-38.1°C))", true)]
+    [InlineData("AcuRite 606TX", "Unmatched (AcuRite 606TX (11.9°C))", true)]
     [InlineData("AcuRite 606TX", "Nice FLO (12b/24b)", false)]
     [InlineData("Princeton", "CAME (12b) [OOK]", false)]
     [InlineData("EV1527", "AcuRite 606TX", false)]

@@ -41,9 +41,9 @@ namespace RadioSignal.Tests
             Assert.Equal("0x3E (62)", sensorId.FormattedValue);
             Assert.Equal("OK", battery.FormattedValue);
             Assert.StartsWith("A", channel.FormattedValue);
-            Assert.Equal(-38.1, temp.NumericValue, 1);
-            Assert.Contains("-38.1 °C", temp.FormattedValue);
-            Assert.Contains("-36.6 °F", temp.FormattedValue);
+            Assert.Equal(11.9, temp.NumericValue, 1);
+            Assert.Contains("11.9 °C", temp.FormattedValue);
+            Assert.Contains("53.4 °F", temp.FormattedValue);
         }
 
         [Fact]
@@ -137,7 +137,7 @@ namespace RadioSignal.Tests
                         AlternatingTimingsUs = Timings.GenerateAcurite606RawTimings(0x3E80771DUL).ToArray(),
                         ExpectedFields = new Dictionary<string, string>
                         {
-                            ["Temperature"] = "-38.1",
+                            ["Temperature"] = "11.9",
                             ["Battery"] = "OK"
                         }
                     }
@@ -390,7 +390,7 @@ namespace RadioSignal.Tests
             var acuriteCold = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
             Assert.NotNull(acuriteCold);
 
-            var acuriteWarm = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D443UL);
+            var acuriteWarm = svc.AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80E0FEUL);
             Assert.NotNull(acuriteWarm);
 
             // Default state: all panes hidden and no signals active

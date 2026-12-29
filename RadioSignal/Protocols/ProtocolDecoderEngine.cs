@@ -3726,11 +3726,11 @@ namespace RadioSignal.Protocols
                         new()
                         {
                             Name = "Temperature",
-                            Description = "12-bit signed temperature ((raw - 500) * 0.1 °C)",
+                            Description = "12-bit signed temperature (raw * 0.1 °C)",
                             BitOffset = 12,
                             BitLength = 12,
                             FieldType = PacketFieldType.SignedIntTwosComplement,
-                            PreOffset = -500.0,
+                            PreOffset = 0.0,
                             Scale = 0.1,
                             PostOffset = 0.0,
                             DecimalPlaces = 1,

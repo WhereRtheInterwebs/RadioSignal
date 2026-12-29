@@ -267,7 +267,7 @@ namespace RadioSignal
             bool includeWakeup = true)
         {
             channel = Math.Clamp(channel, 0, 3);
-            int tempRaw = (int)Math.Round(tempC * 10.0 + 500.0);
+            int tempRaw = (int)Math.Round(tempC * 10.0);
             tempRaw = Math.Clamp(tempRaw, -2048, 2047) & 0x0FFF;
 
             byte b1 = (byte)(((batteryOk ? 1 : 0) << 7) | ((channel & 0x03) << 4) | ((tempRaw >> 8) & 0x0F));

@@ -26,7 +26,7 @@ public class Acurite606Tests
         // AcuRite 606TX LFSR-8 test vector:
         // Byte 0: 0x3E (Sensor ID 62)
         // Byte 1: 0x80 (Battery OK, Ch A, Temp MSB 0)
-        // Byte 2: 0x77 (Temp LSB 119 -> raw 119 -> -38.1°C)
+        // Byte 2: 0x77 (Temp LSB 119 -> raw 119 -> 11.9°C)
         // Expected Byte 3 Checksum: 0x1D
         byte[] payload = new byte[] { 0x3E, 0x80, 0x77 };
         byte crc = ProtocolDecoderEngine.ComputeLfsr8(payload, 0x98, 0xF1);
@@ -39,7 +39,7 @@ public class Acurite606Tests
     public void TestGenerateAcurite606Timings_EncodesCorrectPayload()
     {
         // 1. Single frame without wakeup pulse
-        int[] singleTimings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true, repeats: 1, includeWakeup: false).ToArray();
+        int[] singleTimings = Timings.GenerateAcurite606Timings(0x3E, 0, 11.9, batteryOk: true, repeats: 1, includeWakeup: false).ToArray();
         // 1 merged lead-in/sync space + 32 bits (64 pulses) + 1 trailer mark + 1 trailing sync = 67 timings
         // (the timings alternate OFF/ON from index 0, so every mark must sit at an odd index)
         Assert.Equal(67, singleTimings.Length);
@@ -52,7 +52,7 @@ public class Acurite606Tests
         Assert.Equal(3850, singleTimings[6]); // Bit 2 LOW space ('1')
 
         // 2. Full transmission with AGC wakeup pulse and 5 repeats (default)
-        int[] burstTimings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true).ToArray();
+        int[] burstTimings = Timings.GenerateAcurite606Timings(0x3E, 0, 11.9, batteryOk: true).ToArray();
         _output.WriteLine($"Generated burst timings count: {burstTimings.Length}");
 
         // 1 lead-in (1000) + 3 wakeup (800, 200, 800) + 1 sync (8850) + 5 * (64 + 1 + 1) = 335 timings
@@ -68,7 +68,7 @@ public class Acurite606Tests
     public void TestDecodeSyntheticAcurite606Burst()
     {
         // Full burst with AGC wakeup pulse and 5 repeats
-        int[] timings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true).ToArray();
+        int[] timings = Timings.GenerateAcurite606Timings(0x3E, 0, 11.9, batteryOk: true).ToArray();
 
         var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
@@ -99,7 +99,7 @@ public class Acurite606Tests
         string fields = DissectedFields(pkt);
         Assert.Contains("Sensor ID=0x3E", fields);
         Assert.Contains("Channel=A", fields);
-        Assert.Contains("Temperature=-38.1 °C", fields);
+        Assert.Contains("Temperature=11.9 °C", fields);
         Assert.Contains("Battery=OK", fields);
         Assert.True(pkt.Symbols.Length >= 33);
     }
@@ -145,7 +145,7 @@ public class Acurite606Tests
         string fields = DissectedFields(pkt);
         Assert.Contains("Sensor ID=0x3E", fields);
         Assert.Contains("Channel=A", fields);
-        Assert.Contains("Temperature=-38.1 °C", fields);
+        Assert.Contains("Temperature=11.9 °C", fields);
         Assert.Contains("Battery=OK", fields);
 
         // Verify decoded symbol annotations (Sync, Bits, Stop)
@@ -210,7 +210,20 @@ public class Acurite606Tests
         Assert.Equal(32, pkt.BitCount);
         string fields = DissectedFields(pkt);
         Assert.Contains("Sensor ID=0x3E", fields);
-        Assert.Contains("Temperature=-26.8 °C", fields);
+        Assert.Contains("Temperature=23.2 °C", fields);
+    }
+
+    [Theory]
+    [InlineData(23.2, 0x0E8)]
+    [InlineData(0.0, 0x000)]
+    [InlineData(-5.3, 0xFCB)] // below zero is two's complement
+    public void Temperature_IsTenthsOfADegree_BothWays(double tempC, int raw)
+    {
+        var timings = Timings.GenerateAcurite606Timings(0x3E, 0, tempC, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
+        var pkt = Assert.Single(new ProtocolDecoderEngine().Analyze(ProtocolRepository.ConvertTimingsToPulseSymbols(timings)).DecodedPackets,
+            p => p.ProtocolName == "AcuRite 606TX");
+        Assert.Equal((ulong)raw, (pkt.RawValue >> 8) & 0xFFF);
+        Assert.Contains(FormattableString.Invariant($"Temperature={tempC:F1} °C"), DissectedFields(pkt));
     }
 
     [Fact]

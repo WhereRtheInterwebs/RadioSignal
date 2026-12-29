@@ -542,7 +542,7 @@ namespace RadioSignal.Protocols
                     new()
                     {
                         Id = "acurite-3e80771d",
-                        Name = "AcuRite 606TX Sensor 0x3E (-38.1°C, Ch A, Batt OK)",
+                        Name = "AcuRite 606TX Sensor 0x3E (11.9°C, Ch A, Batt OK)",
                         ExpectedHex = "0x3E80771D",
                         ExpectedBinary = "00111110100000000111011100011101",
                         AlternatingTimingsUs = Timings.GenerateAcurite606RawTimings(0x3E80771DUL).ToArray(),
@@ -551,7 +551,7 @@ namespace RadioSignal.Protocols
                             ["Sensor ID"] = "0x3E",
                             ["Battery"] = "OK",
                             ["Channel"] = "A",
-                            ["Temperature"] = "-38.1"
+                            ["Temperature"] = "11.9"
                         }
                     }
                 };

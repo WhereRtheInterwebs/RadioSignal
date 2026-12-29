@@ -430,15 +430,15 @@ public class PacketAnalyzerService
         }
 
         // 2. Reference & Custom Protocol Presets
-        var acuriteCold = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
+        var acuriteCold = Timings.GenerateAcurite606Timings(0x3E, 0, 11.9, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
         var acuriteWarm = Timings.GenerateAcurite606Timings(0x3E, 0, 22.4, batteryOk: true, repeats: 2, includeWakeup: false).ToArray();
         var acuriteLowBatt = Timings.GenerateAcurite606Timings(0x3E, 1, 18.5, batteryOk: false, repeats: 2, includeWakeup: false).ToArray();
 
         AvailableSignals.Add(new DragTransferPayload
         {
             ItemType = DragItemType.LibrarySignal,
-            Title = "AcuRite 606TX (-38.1°C, Ch A, Batt OK)",
-            SourceFileName = "AcuRite 606TX (-38.1°C)",
+            Title = "AcuRite 606TX (11.9°C, Ch A, Batt OK)",
+            SourceFileName = "AcuRite 606TX (11.9°C)",
             ProtocolName = "AcuRite 606TX",
             PayloadCode = 0x3E80771DUL,
             TimingsUs = acuriteCold,
@@ -454,7 +454,7 @@ public class PacketAnalyzerService
             Title = "AcuRite 606TX (22.4°C, Ch A, Batt OK)",
             SourceFileName = "AcuRite 606TX (22.4°C)",
             ProtocolName = "AcuRite 606TX",
-            PayloadCode = 0x3E82D443UL,
+            PayloadCode = 0x3E80E0FEUL,
             TimingsUs = acuriteWarm,
             IsFsk = false,
             FileFormat = "proto",
@@ -468,7 +468,7 @@ public class PacketAnalyzerService
             Title = "AcuRite 606TX (18.5°C, Ch B, Batt LOW)",
             SourceFileName = "AcuRite 606TX (18.5°C LowBatt)",
             ProtocolName = "AcuRite 606TX",
-            PayloadCode = 0x3E12ADCAUL,
+            PayloadCode = 0x3E10B9ABUL,
             TimingsUs = acuriteLowBatt,
             IsFsk = false,
             FileFormat = "proto",
@@ -700,8 +700,8 @@ public class PacketAnalyzerService
     public async Task<string> LaunchBitHunterDemoAsync()
     {
         var cold = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80771DUL);
-        var warm = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E82D443UL);
-        var lowBatt = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E12ADCAUL);
+        var warm = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E80E0FEUL);
+        var lowBatt = AvailableSignals.FirstOrDefault(s => s.PayloadCode == 0x3E10B9ABUL);
 
         int added = 0;
         if (cold != null && !IsSignalActiveInBitHunter(cold)) { await AddSignalToBitHunterAsync(cold); added++; }
