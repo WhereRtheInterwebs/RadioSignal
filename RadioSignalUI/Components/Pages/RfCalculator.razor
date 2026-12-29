@@ -317,7 +317,7 @@
                             <text class="rc-bd-axis" x="@F(BdLeft - 5)" y="10" text-anchor="end">dBm</text>
                             <line class="rc-bd-sens" x1="@F(BdLeft)" y1="@F(b.SensY)" x2="@F(BudgetW - BdRight)" y2="@F(b.SensY)" />
                             <text class="rc-bd-axis sens" x="@F(b.Steps[1].X)" y="@F(b.SensY - 4)">RX sensitivity @RfFormat.Db(_sensitivity, "dBm")</text>
-                            <path class="rc-bd-margin @b.MarginStatus" d="M@F(b.MarginX) @F(b.RxY) h5 V@F(b.SensY) h-5" />
+                            <path class="rc-bd-margin @b.MarginStatus" d="M@(F(b.MarginX)) @F(b.RxY) h5 V@(F(b.SensY)) h-5" />
                             <text class="rc-bd-mlabel @b.MarginStatus" x="@F(b.MarginX + 9)" y="@F((b.RxY + b.SensY) / 2 - 2)">margin</text>
                             <text class="rc-bd-mlabel @b.MarginStatus strong" x="@F(b.MarginX + 9)" y="@F((b.RxY + b.SensY) / 2 + 10)">@Signed(margin)</text>
                         </svg>
@@ -442,6 +442,258 @@
             </details>
         </div>
     }
+
+    <!-- Floor plan: signal through walls -->
+    <details class="rc-card rc-tool rc-fp" open>
+        <summary><i class="bi bi-house"></i> Floor plan: signal through walls</summary>
+        <p class="rc-help">
+            Upload a floor plan, set its scale, draw the walls in their materials and place transmitters. The heatmap shows how much
+            signal arrives at each spot: free-space loss over the straight line from the transmitter, plus the loss of every wall it
+            crosses, worked out for that wall's layers at that frequency and at the angle it is crossed (ITU-R P.2040).
+        </p>
+        <div class="rc-fp-bar">
+            <div class="rc-fp-group">
+                <label class="btn btn-sm btn-outline-info rc-fp-btn" title="An image of the plan: PNG, JPEG, a screenshot or a photo">
+                    <i class="bi bi-image"></i> Upload plan
+                    <input id="rcPlanImage" type="file" accept="image/*" hidden />
+                </label>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="NewBlankPlan" title="Start again on a blank 20 × 15 m sheet: removes the image, walls and transmitters">
+                    <i class="bi bi-file-earmark"></i> Blank
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="@(() => PlanCall("rfFloorPlan.exportProject"))" title="Download the plan, walls and transmitters as a file">
+                    <i class="bi bi-download"></i>
+                </button>
+                <label class="btn btn-sm btn-outline-secondary rc-fp-btn" title="Open a plan file downloaded from here">
+                    <i class="bi bi-folder2-open"></i>
+                    <input id="rcPlanProject" type="file" accept=".json,application/json" hidden />
+                </label>
+            </div>
+            <div id="rcPlanTools" class="rc-segs" role="group" aria-label="Tool">
+                @foreach (var (key, name, icon, help) in PlanTools)
+                {
+                    <button type="button" class="rc-seg @(_fpTool == key ? "on" : "")" data-plan-tool="@key" title="@help" @onclick="() => SetPlanTool(key)">
+                        <i class="bi @icon"></i> @name
+                    </button>
+                }
+            </div>
+            <label class="rc-field rc-inline" title="New walls are drawn in this; with a wall selected, it changes that wall">
+                <span>Material</span>
+                <select id="rcPlanMaterial" class="rc-input" value="@_fpWallType" @onchange="e => SetWallType(e.Value?.ToString())">
+                    @foreach (var w in WallMaterials.WallTypes)
+                    {
+                        <option value="@w.Key">@w.Name</option>
+                    }
+                </select>
+            </label>
+            <div class="rc-fp-group">
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" disabled="@(_fpInfo?.CanUndo != true)" @onclick="@(() => PlanCall("rfFloorPlan.undo"))" title="Undo the last wall change (Ctrl+Z)">
+                    <i class="bi bi-arrow-counterclockwise"></i>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" disabled="@(_fpInfo is not { WallCount: > 0 })" @onclick="@(() => PlanCall("rfFloorPlan.clearWalls"))" title="Remove every wall">
+                    <i class="bi bi-trash3"></i> Walls
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="@(() => PlanCall("rfFloorPlan.fitView"))" title="Fit the plan in view">
+                    <i class="bi bi-arrows-fullscreen"></i>
+                </button>
+            </div>
+        </div>
+
+        @if (_fpScalePx is not null)
+        {
+            <div class="rc-fp-prompt">
+                <i class="bi bi-rulers"></i>
+                <span>That line is</span>
+                <input class="rc-input rc-fp-num" type="number" step="any" min="0" value="@(_fpScaleLength is double sl ? Inp(sl) : "")" autofocus
+                       @oninput="e => SetNumber(e.Value?.ToString(), v => _fpScaleLength = v)"
+                       @onkeydown="@(async e => { if (e.Key == "Enter") await ApplyScale(); })" />
+                <span>@(_imperial ? "ft" : "m") long</span>
+                <button type="button" class="btn btn-sm btn-info rc-fp-btn" disabled="@(_fpScaleLength is not > 0)" @onclick="ApplyScale">Set scale</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="CancelScale">Cancel</button>
+            </div>
+        }
+        else if (_fpInfo is { HasImage: true, MetresPerPixel: null })
+        {
+            <div class="rc-fp-prompt warn">
+                <i class="bi bi-rulers"></i>
+                <span><b>Set the scale first:</b> with the Scale tool, drag a line along a wall or a dimension whose length you know.</span>
+            </div>
+        }
+        @if (_fpError is not null)
+        {
+            <p class="rc-error">@_fpError</p>
+        }
+
+        <div class="rc-fp-cols">
+            <canvas id="@PlanCanvasId" class="rc-fp-canvas @("tool-" + _fpTool)" tabindex="0"></canvas>
+            <div class="rc-fp-side">
+                <h3 class="rc-subhead">Transmitters</h3>
+                @if (_fpTx.Count == 0)
+                {
+                    <p class="rc-help">Choose <b>Transmitter</b> and click the plan to place one.</p>
+                }
+                @foreach (var t in _fpTx)
+                {
+                    <div class="rc-fp-tx" @key="t.Id">
+                        <div class="rc-fp-tx-head">
+                            <i class="sw" style="background:@t.Color"></i>
+                            <input class="rc-input rc-fp-name" value="@t.Name" @onchange="e => t.Name = e.Value?.ToString() ?? t.Name" aria-label="Name" />
+                            <button type="button" class="btn btn-sm btn-link rc-fp-remove" title="Remove" @onclick="() => RemoveTransmitter(t)"><i class="bi bi-x-lg"></i></button>
+                        </div>
+                        <div class="rc-row">
+                            <label class="rc-field rc-fp-freq"><span>Frequency</span>
+                                <input class="rc-input" value="@t.FreqText" @oninput="e => SetTransmitterFrequency(t, e.Value?.ToString())" placeholder="2.4 GHz" /></label>
+                            <label class="rc-field rc-fp-small"><span>dBm</span>
+                                <input class="rc-input" type="number" step="any" value="@Inp(t.PowerDbm)" @oninput="e => SetNumber(e.Value?.ToString(), v => t.PowerDbm = v)" /></label>
+                            <label class="rc-field rc-fp-small" title="Antenna gain"><span>dBi</span>
+                                <input class="rc-input" type="number" step="any" value="@Inp(t.GainDbi)" @oninput="e => SetNumber(e.Value?.ToString(), v => t.GainDbi = v)" /></label>
+                        </div>
+                        @if (t.Hz is null)
+                        {
+                            <p class="rc-error">Type a frequency between 100 kHz and 100 GHz.</p>
+                        }
+                    </div>
+                }
+
+                <h3 class="rc-subhead">Receiver</h3>
+                <label class="rc-field" title="What the receiving antenna usually amounts to; sets RX gain">
+                    <span>Antenna</span>
+                    <select class="rc-input" value="@(RxPresetName() ?? "")" @onchange="e => SetRxPreset(e.Value?.ToString())">
+                        @if (RxPresetName() is null)
+                        {
+                            <option value="">Custom</option>
+                        }
+                        @foreach (var (name, gain, help) in RxPresets)
+                        {
+                            <option value="@name" title="@help">@name (@RfFormat.Sig(gain) dBi)</option>
+                        }
+                    </select>
+                </label>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow" title="Antenna gain of the receiver"><span>RX gain (dBi)</span>
+                        <input class="rc-input" type="number" step="any" value="@Inp(_fpRxGain)" @oninput="e => SetNumber(e.Value?.ToString(), v => _fpRxGain = v)" /></label>
+                    <label class="rc-field rc-narrow" title="The weakest signal the receiver can decode: grey on the plan is below it"><span>Sensitivity (dBm)</span>
+                        <input class="rc-input" type="number" step="any" value="@Inp(_fpSensitivity)" @oninput="e => SetNumber(e.Value?.ToString(), v => _fpSensitivity = v)" /></label>
+                </div>
+
+                <h3 class="rc-subhead">Readings</h3>
+                @if (_fpReadings.Count == 0)
+                {
+                    <p class="rc-help">
+                        Measured the signal with a phone? Choose <b>Reading</b>, click where you stood and type what it showed (dBm).
+                        A few readings, some near the transmitter and some behind walls, fit the model to your building.
+                    </p>
+                }
+                else
+                {
+                    <div class="rc-fp-readings">
+                        <div class="rc-fp-rhead"><span>#</span><span>Read (dBm)</span><span>From</span><span>Model</span><span></span></div>
+                        @foreach (var r in _fpReadings)
+                        {
+                            var model = ReadingModel(r);
+                            var diff = r.Dbm is double m && model is double p ? m - p : (double?)null;
+                            <div class="rc-fp-reading" @key="r.Id">
+                                <span class="rc-fp-rnum">@r.Id</span>
+                                <input id="rcReading@(r.Id)" class="rc-input" type="number" step="any" value="@(r.Dbm is double d ? Inp(d) : "")" placeholder="−67"
+                                       @oninput="e => SetReadingDbm(r, e.Value?.ToString())" aria-label="Reading @r.Id in dBm" />
+                                <select class="rc-input" @onchange="e => SetReadingTx(r, e.Value?.ToString())" aria-label="Transmitter for reading @r.Id">
+                                    <option value="" selected="@(r.TxId is null)">Strongest</option>
+                                    @foreach (var t in _fpTx)
+                                    {
+                                        <option value="@t.Id" selected="@(r.TxId == t.Id)">@t.Name</option>
+                                    }
+                                </select>
+                                <span class="rc-mono @(diff is double dd ? (Math.Abs(dd) <= 3 ? "good" : Math.Abs(dd) <= 8 ? "fair" : "poor") : "")"
+                                      title="@(diff is double df ? $"The reading is {Math.Abs(df):0.0} dB {(df < 0 ? "weaker" : "stronger")} than the model" : "")">
+                                    @(model is double mv ? RfFormat.Sig(Math.Round(mv, 1)) : "–")
+                                </span>
+                                <button type="button" class="btn btn-sm btn-link rc-fp-remove" title="Remove" @onclick="() => RemoveReading(r)"><i class="bi bi-x-lg"></i></button>
+                            </div>
+                        }
+                    </div>
+                    @if (_fpFit is { } fit)
+                    {
+                        <div class="rc-fp-fit">
+                            <div class="rc-fp-fit-head">
+                                <span>Fitted from @fit.Samples reading@(fit.Samples == 1 ? "" : "s")</span>
+                                <label class="rc-check" title="Use the fit on the heatmap and in the model column">
+                                    <input type="checkbox" @bind="_fpUseCal" /> Apply
+                                </label>
+                            </div>
+                            <div class="rc-results rc-fp-info">
+                                <div title="Everything at the receiver the model leaves out: its antenna, a hand round it, how it reports the level">
+                                    <span>Receiver</span><b>@Signed(fit.OffsetDb)</b>
+                                </div>
+                                @foreach (var (key, extra) in fit.ExtraLossDb.OrderByDescending(kv => kv.Value))
+                                {
+                                    <div title="Each @WallTypeName(key).ToLowerInvariant() takes out this much more than the model works out (less, if negative)">
+                                        <span>@WallTypeName(key)</span><b>@(extra >= 0 ? $"{extra:0.0} dB more each" : $"{-extra:0.0} dB less each")</b>
+                                    </div>
+                                }
+                                <div title="Root-mean-square difference between the readings and the model, before and after the fit">
+                                    <span>Error (rms)</span><b>@fit.RmsBeforeDb.ToString("0.0") → @fit.RmsAfterDb.ToString("0.0") dB</b>
+                                </div>
+                            </div>
+                            @if (!fit.OffsetSeparated)
+                            {
+                                <p class="rc-help">Add a reading with no wall between it and the transmitter: it tells the receiver's own loss apart from the walls'.</p>
+                            }
+                        </div>
+                    }
+                    <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn rc-fp-start" @onclick="ClearReadings" title="Remove every reading"><i class="bi bi-trash3"></i> Readings</button>
+                }
+                <label class="rc-field">
+                    <span>Heatmap opacity</span>
+                    <input type="range" min="0.15" max="1" step="0.05" @bind="_fpOpacity" @bind:event="oninput" />
+                </label>
+                <div class="rc-results rc-fp-info">
+                    <div><span>Plan size</span><b>@PlanSize()</b></div>
+                    <div><span>Walls</span><b>@(_fpInfo?.WallCount ?? 0)</b></div>
+                </div>
+            </div>
+        </div>
+
+        @{
+            var tableHz = PlanTableHz;
+            var extrapolated = ExtrapolatedMaterials().ToList();
+        }
+        <details class="rc-fp-walls">
+            <summary>Wall losses at @RfFormat.Frequency(tableHz)</summary>
+            <table class="rc-table">
+                <thead>
+                    <tr>
+                        <th>Wall</th>
+                        <th>Thickness</th>
+                        <th title="Crossing at right angles">Straight</th>
+                        <th title="Crossing at 45° from straight">45°</th>
+                        <th title="Crossing at 70° from straight: a long slant through the wall">70°</th>
+                        <th>Built as</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var w in WallMaterials.WallTypes)
+                    {
+                        <tr class="@(w.Key == _fpWallType ? "on" : "")">
+                            <td><i class="sw" style="background:@w.Color"></i>@w.Name</td>
+                            <td class="rc-mono">@(w.ThicknessMeters > 0 ? L(w.ThicknessMeters) : "foil")</td>
+                            <td class="rc-mono rc-strong">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, 0))</td>
+                            <td class="rc-mono">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, Math.PI / 4))</td>
+                            <td class="rc-mono">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, 70 * Math.PI / 180))</td>
+                            <td class="rc-sub">@w.Note</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+        <p class="rc-help rc-note">
+            The model follows straight lines only: it leaves out reflections and signal bending round corners and through doorways, so deep
+            inside a building it reads low, and real results are typically within 5–10 dB. Layered walls and glazing can show resonances where
+            reflections between their faces cancel. Antennas are taken as vertical, and furniture, people and steel rebar add further loss.
+            @if (extrapolated.Count > 0)
+            {
+                <span><b>Below 1 GHz:</b> the ITU measured @string.Join(", ", extrapolated) only from 1 GHz, so their figures here are extrapolated.</span>
+            }
+        </p>
+    </details>
 </div>
 
 @code {
@@ -810,6 +1062,7 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        await FloorPlanAfterRender();
         var options = SceneOptions();
         var json = JsonSerializer.Serialize(options);
         if (_sceneReady && json == _lastScene)
@@ -839,6 +1092,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        await DisposeFloorPlan();
         if (!_sceneReady)
             return;
         try { await JS.InvokeVoidAsync("rfWave3d.dispose", "rcWaveCanvas"); }

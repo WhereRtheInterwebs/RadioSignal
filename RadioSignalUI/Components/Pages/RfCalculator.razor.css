@@ -72,7 +72,7 @@
 }
 
 .rc-card h5,
-.rc-tool summary {
+.rc-tool > summary {
     margin: 0 0 0.7rem;
     font-size: 0.95rem;
     font-weight: 600;
@@ -83,31 +83,31 @@
 }
 
 .rc-card h5 i,
-.rc-tool summary i {
+.rc-tool > summary i {
     color: #38bdf8;
 }
 
-.rc-tool summary {
+.rc-tool > summary {
     cursor: pointer;
     list-style: none;
 }
 
-.rc-tool summary::-webkit-details-marker {
+.rc-tool > summary::-webkit-details-marker {
     display: none;
 }
 
-.rc-tool summary::after {
+.rc-tool > summary::after {
     content: "▸";
     margin-left: auto;
     color: #64748b;
     transition: transform 0.15s;
 }
 
-.rc-tool[open] summary::after {
+.rc-tool[open] > summary::after {
     transform: rotate(90deg);
 }
 
-.rc-tool:not([open]) summary {
+.rc-tool:not([open]) > summary {
     margin-bottom: 0;
 }
 
@@ -677,4 +677,244 @@
     font-size: 0.8rem;
     font-weight: 600;
     color: #cbd5e1;
+}
+
+/* Floor plan: signal through walls */
+.rc-fp-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin-bottom: 0.55rem;
+}
+
+.rc-fp-group {
+    display: inline-flex;
+    gap: 0.3rem;
+}
+
+.rc-fp-btn {
+    height: 28px;
+    padding: 0 0.55rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.76rem;
+    margin: 0;
+}
+
+.rc-fp-prompt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    border-radius: 6px;
+    padding: 0.35rem 0.6rem;
+    margin-bottom: 0.55rem;
+    color: #fde68a;
+}
+
+.rc-fp-num {
+    width: 7rem;
+}
+
+.rc-fp-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(250px, 300px);
+    gap: 0.75rem;
+    align-items: start;
+}
+
+@media (max-width: 900px) {
+    .rc-fp-cols {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.rc-fp-canvas {
+    display: block;
+    width: 100%;
+    height: clamp(420px, 72vh, 860px);
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    touch-action: none;
+    outline: none;
+    cursor: default;
+}
+
+.rc-fp-canvas:focus-visible {
+    border-color: #38bdf8;
+}
+
+.rc-fp-canvas.tool-wall,
+.rc-fp-canvas.tool-scale,
+.rc-fp-canvas.tool-tx {
+    cursor: crosshair;
+}
+
+.rc-fp-canvas.tool-erase {
+    cursor: not-allowed;
+}
+
+.rc-fp-side {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    min-width: 0;
+}
+
+.rc-fp-side .rc-subhead {
+    margin-top: 0.2rem;
+    margin-bottom: 0;
+}
+
+.rc-fp-side .rc-row {
+    margin-bottom: 0;
+}
+
+.rc-fp-tx {
+    background: #0b1220;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 0.4rem 0.5rem 0.45rem;
+}
+
+.rc-fp-tx-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.3rem;
+}
+
+.rc-fp-name {
+    flex: 1 1 auto;
+    font-family: inherit;
+    font-weight: 600;
+    padding: 0.15rem 0.4rem;
+}
+
+.rc-fp-remove {
+    color: #94a3b8;
+    padding: 0 0.25rem;
+}
+
+.rc-fp-remove:hover {
+    color: #fca5a5;
+}
+
+.rc-field.rc-fp-small {
+    flex: 0 1 4.6rem;
+}
+
+.rc-fp .sw {
+    display: inline-block;
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    margin-right: 0.4rem;
+    vertical-align: -1px;
+    box-shadow: 0 0 0 1.5px #0b1220, 0 0 0 2.5px #475569;
+}
+
+.rc-fp-walls td .sw {
+    border-radius: 2px;
+}
+
+.rc-fp-info {
+    grid-template-columns: 1fr 1fr;
+}
+
+.rc-fp-walls {
+    margin-top: 0.65rem;
+}
+
+.rc-fp-walls summary {
+    cursor: pointer;
+    color: #cbd5e1;
+    font-weight: 600;
+    margin-bottom: 0.4rem;
+}
+
+.rc-fp-walls tr.on td {
+    background: rgba(56, 189, 248, 0.08);
+}
+
+.rc-fp-tx .rc-row {
+    flex-wrap: nowrap;
+}
+
+.rc-field.rc-fp-freq {
+    flex: 1 1 70px;
+}
+
+.rc-field.rc-fp-small {
+    flex: 0 1 4rem;
+}
+
+.rc-fp-readings {
+    display: grid;
+    gap: 0.25rem;
+    margin-bottom: 0.5rem;
+}
+
+.rc-fp-rhead,
+.rc-fp-reading {
+    display: grid;
+    grid-template-columns: 1.4rem 4.6rem minmax(0, 1fr) 3.4rem 1.6rem;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.rc-fp-rhead {
+    color: #94a3b8;
+    font-size: 0.72rem;
+}
+
+.rc-fp-reading .rc-input {
+    min-width: 0;
+    padding: 0.15rem 0.3rem;
+}
+
+.rc-fp-rnum {
+    color: #94a3b8;
+    font-size: 0.8rem;
+    text-align: right;
+}
+
+.rc-fp-reading .good { color: #86efac; }
+.rc-fp-reading .fair { color: #fcd34d; }
+.rc-fp-reading .poor { color: #fca5a5; }
+
+.rc-fp-fit {
+    background: #0b1220;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 0.4rem 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.rc-fp-fit-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: #cbd5e1;
+    font-size: 0.8rem;
+    font-weight: 600;
+    margin-bottom: 0.3rem;
+}
+
+.rc-fp-fit .rc-fp-info {
+    grid-template-columns: 1fr;
+}
+
+/* In the side column a field is only as tall as it is, not a 160px flex basis */
+.rc-fp-side > .rc-field {
+    flex: none;
+}
+
+.rc-fp-start {
+    align-self: flex-start;
 }
