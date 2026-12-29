@@ -719,19 +719,38 @@
         display: none;
     }
 
+    /* Collapsed, the card is just its header: same box, same title, the arrow where it was */
     .pw-workbench ::deep .pw-rail {
         flex-direction: row;
+        justify-content: space-between;
         width: 100%;
-        padding: 0.2rem 0.5rem;
+        padding: 0.75rem;
+        background: #141b27;
+        border-color: #334155;
+        border-radius: 8px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
     }
 
     .pw-workbench ::deep .pw-rail .side-rail-btn {
+        order: 1;
+        width: 24px;
+        min-width: 24px;
+        height: 24px;
         transform: rotate(-90deg);
     }
 
     .pw-workbench ::deep .pw-rail .side-rail-label {
         writing-mode: horizontal-tb;
         margin: 0;
+        gap: 0.45rem;
+        color: #f8fafc;
+        font-size: 0.95rem;
+        line-height: 1.2;
+        letter-spacing: normal;
+    }
+
+    .pw-workbench ::deep .pw-rail .side-rail-label i {
+        color: #38bdf8;
     }
 
     .pw-workbench ::deep .pw-panel-head .dso-pane-chevron-btn {
