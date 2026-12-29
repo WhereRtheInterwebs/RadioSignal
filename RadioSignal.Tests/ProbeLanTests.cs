@@ -393,7 +393,8 @@ public class ProbeLanTests
         var serving = desktop.Pipeline.ServeProbeAsync(lan);
 
         await WaitFor(() => uplink.State == ProbeUplinkState.Paused, "the uplink to step aside");
-        await WaitFor(() => desktop.Pipeline.IsProbeConnected && phone.ClientEndPoint != null, "the LAN link to be the radio");
+        // This link, not just any probe: the uplink's is still the radio until the desktop sees it closed
+        await WaitFor(() => ReferenceEquals(desktop.Pipeline.CurrentDevice, lan) && phone.ClientEndPoint != null, "the LAN link to be the radio");
         ProbeUplinkTests.TuneForTheTone(desktop.Pipeline);
         var frames = await RemoteProbeTests.TakeFrames(desktop.Pipeline, 3);
         Assert.Equal(3, frames.Count);

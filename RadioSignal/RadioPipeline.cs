@@ -657,7 +657,15 @@ namespace RadioSignal
             // ends it otherwise)
             bool left = _registry.Detach(probe);
             if (ReferenceEquals(device, probe))
-                DisconnectHardware(reason);
+            {
+                // Only this one: the same phone's newer link may be taking over right now
+                DisconnectHardware(reason, probe);
+                // A newer link that arrived since the detach above found no older link to replace and a radio still in
+                // use, so it was left waiting: it takes over here
+                if (probe.DeviceId != null && _registry.Hosts.FirstOrDefault(h => h.Device is Remote.RemoteProbeRadio newer
+                        && newer.DeviceId == probe.DeviceId && newer.RadioIndex == probe.RadioIndex) is { Profile.Enabled: true } host)
+                    Attach(host, removeIfRefused: false);
+            }
             if (left)
                 ProbeAvailabilityChanged?.Invoke();
         }
