@@ -651,6 +651,10 @@
                     <span>Heatmap opacity</span>
                     <input type="range" min="0.15" max="1" step="0.05" @bind="_fpOpacity" @bind:event="oninput" />
                 </label>
+                <label class="rc-field" title="Show the signal outside the plan as well. Transmitters and readings can be placed out there too. Only the walls you have drawn count: it knows nothing of the ground, trees or other buildings.">
+                    <span>Heatmap past the plan's edges: @MarginText()</span>
+                    <input type="range" min="0" max="1" step="0.05" @bind="_fpMargin" @bind:event="oninput" />
+                </label>
                 <div class="rc-results rc-fp-info">
                     <div><span>Plan size</span><b>@PlanSize()</b></div>
                     <div><span>Walls</span><b>@(_fpInfo?.WallCount ?? 0)</b></div>

@@ -41,6 +41,7 @@ window.rfFloorPlan = (function () {
 
     const MAX_IMAGE_PX = 4096;
     const FULL_CELLS = 60000, DRAG_CELLS = 7000;         // heatmap resolution: still and while dragging
+    const MAX_MARGIN_CELLS = 3;                          // up to this many times the cells when it reaches past the plan
     const SNAP_PX = 10, ANGLE_SNAP_DEG = 6;
     const C = 299792458;
     // Weak to strong: red at the sensitivity, yellow halfway, green from SPAN_DB above it. The scale is fixed, so a
@@ -101,7 +102,7 @@ window.rfFloorPlan = (function () {
         s.resize();
         notifyPlan(s);
         return {
-            transmitters: saved.transmitters || [], readings: saved.readings || [], receiver: saved.receiver || null,
+            transmitters: saved.transmitters || [], readings: saved.readings || [], receiver: saved.receiver || null, margin: saved.margin || 0,
             file: s.file, dirty: s.dirty,
         };
     }
@@ -110,7 +111,20 @@ window.rfFloorPlan = (function () {
         const s = plans.get(canvasId);
         if (!s) return;
         const before = JSON.stringify(heatInputs(s));
+        const margin = marginPx(s);
         s.opts = opts || {};
+        if (marginPx(s) !== margin) {
+            fit(s); // the new edge would be out of view, or the plan needlessly small
+            // Coarse while the slider moves, sharp once it rests
+            s.heat.coarse = true;
+            clearTimeout(s.sharpTimer);
+            s.sharpTimer = setTimeout(() => {
+                if (s.drag) return; // letting go sharpens it
+                s.heat.coarse = false;
+                s.heat.dirty = true;
+                draw(s);
+            }, 250);
+        }
         if (s.opts.tool !== 'wall') s.draft = null;
         if (s.opts.tool !== 'scale' && !s.opts.scalePending) s.scaleLine = null;
         if (JSON.stringify(heatInputs(s)) !== before) s.heat.dirty = true;
@@ -197,7 +211,7 @@ window.rfFloorPlan = (function () {
         s.file = file;
         s.baseline = contentOf(data);
         s.dirty = false;
-        s.dotnet?.invokeMethodAsync('OnProjectImported', data.transmitters || [], data.readings || [], data.receiver || null).catch(warn);
+        s.dotnet?.invokeMethodAsync('OnProjectImported', data.transmitters || [], data.readings || [], data.receiver || null, data.margin || 0).catch(warn);
         changed(s, false);
         return true;
     }
@@ -218,7 +232,7 @@ window.rfFloorPlan = (function () {
 
     // Everything a file keeps; the image is held as it is, not copied into the text
     function contentOf(d) {
-        return { image: d.image || null, text: JSON.stringify([d.w, d.h, d.mpp, d.walls, d.transmitters, d.readings, d.receiver]) };
+        return { image: d.image || null, text: JSON.stringify([d.w, d.h, d.mpp, d.walls, d.transmitters, d.readings, d.receiver, d.margin || 0]) };
     }
 
     function hasContent(d) {
@@ -236,9 +250,10 @@ window.rfFloorPlan = (function () {
         };
     }
 
-    // The starter house isn't the user's work until they change it, and trying the page at another frequency isn't that
+    // The starter house isn't the user's work until they change it, and trying the page at another
+    // frequency, or looking further out, isn't that
     function starterContent(d) {
-        return contentOf({ ...d, transmitters: d.transmitters.map(t => ({ ...t, hz: 0 })) });
+        return contentOf({ ...d, margin: 0, transmitters: d.transmitters.map(t => ({ ...t, hz: 0 })) });
     }
 
     // With no file, a baseline means the sheet started as the starter house
@@ -287,6 +302,7 @@ window.rfFloorPlan = (function () {
         s.unbindPointer?.();
         cancelAnimationFrame(s.raf);
         clearTimeout(s.saveTimer);
+        clearTimeout(s.sharpTimer);
         if (s.saveTimer) writeSaved(workingCopy(s));
         plans.delete(canvasId);
     }
@@ -301,6 +317,7 @@ window.rfFloorPlan = (function () {
             // txId is the transmitter the user picked for the reading, or null for the strongest there
             readings: (s.opts.readings || []).map(r => ({ id: r.id, x: r.x, y: r.y, dbm: r.dbm, txId: r.choice ?? null })),
             receiver: { gainDbi: s.opts.rxGainDbi, sensitivityDbm: s.opts.sensitivityDbm },
+            margin: s.opts.margin || 0,
         };
     }
 
@@ -321,6 +338,7 @@ window.rfFloorPlan = (function () {
         plan.walls = (data.walls || []).filter(w => [w.x1, w.y1, w.x2, w.y2].every(Number.isFinite))
             .map(w => ({ id: s.nextWallId++, x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, type: w.type }));
         s.plan = plan;
+        s.opts = { ...s.opts, margin: data.margin || 0 }; // Blazor is told too; here already so the plan fits the view at once
         s.selected = null;
         s.undo = [];
         fit(s);
@@ -432,7 +450,7 @@ window.rfFloorPlan = (function () {
                 }
                 // The starter house goes, its transmitter included, when the user's own plan comes
                 if (!s.file && s.baseline && !isDirty(s))
-                    s.dotnet?.invokeMethodAsync('OnProjectImported', [], [], null).catch(warn);
+                    s.dotnet?.invokeMethodAsync('OnProjectImported', [], [], null, null).catch(warn);
                 pushUndo(s);
                 s.plan = { image: src, img, w: img.naturalWidth, h: img.naturalHeight, mpp: null, walls: [] };
                 s.selected = null;
@@ -452,7 +470,7 @@ window.rfFloorPlan = (function () {
                 if (!data || data.version !== 1) throw new Error('not a floor plan');
                 await adopt(s, data);
                 detach(s);
-                s.dotnet?.invokeMethodAsync('OnProjectImported', data.transmitters || [], data.readings || [], data.receiver || null).catch(warn);
+                s.dotnet?.invokeMethodAsync('OnProjectImported', data.transmitters || [], data.readings || [], data.receiver || null, data.margin || 0).catch(warn);
                 changed(s, false);
             } catch {
                 s.dotnet?.invokeMethodAsync('OnPlanError', 'That file is not a floor plan saved from here.').catch(warn);
@@ -498,10 +516,29 @@ window.rfFloorPlan = (function () {
     }
 
     // ---------- view ----------
+    // How far the heatmap reaches past each edge of the plan: opts.margin is a share of the plan's longer side
+    function marginPx(s) { return Math.max(0, s.opts.margin || 0) * Math.max(s.plan.w, s.plan.h); }
+
+    // The plan and the margin round it, in plan pixels: what the heatmap covers and where things can be placed
+    function area(s) {
+        const m = marginPx(s);
+        return { x: -m, y: -m, w: s.plan.w + 2 * m, h: s.plan.h + 2 * m };
+    }
+
+    function inArea(s, x, y) {
+        const a = area(s);
+        return x >= a.x && y >= a.y && x <= a.x + a.w && y <= a.y + a.h;
+    }
+
+    function clampToArea(s, [x, y]) {
+        const a = area(s);
+        return [Math.max(a.x, Math.min(a.x + a.w, x)), Math.max(a.y, Math.min(a.y + a.h, y))];
+    }
+
     function fit(s) {
         if (s.w < 2) return;
         const pad = 24;
-        const k = Math.min((s.w - pad * 2) / s.plan.w, (s.h - pad * 2) / s.plan.h);
+        const k = Math.min((s.w - pad * 2) / area(s).w, (s.h - pad * 2) / area(s).h);
         s.view.scale = k > 0 ? k : 1;
         s.view.ox = (s.w - s.plan.w * s.view.scale) / 2;
         s.view.oy = (s.h - s.plan.h * s.view.scale) / 2;
@@ -732,13 +769,13 @@ window.rfFloorPlan = (function () {
                 draw(s);
             } else if (tool === 'tx') {
                 const [x, y] = toPlan(s, sx, sy);
-                if (x >= 0 && y >= 0 && x <= s.plan.w && y <= s.plan.h)
+                if (inArea(s, x, y))
                     s.dotnet?.invokeMethodAsync('OnTransmitterPlaced', x, y).catch(warn);
             } else if (tool === 'reading') {
                 const [x, y] = toPlan(s, sx, sy);
                 const hit = hitReading(s, sx, sy);
                 if (hit) s.drag = { kind: 'reading', reading: hit, sx, sy, moved: false };
-                else if (x >= 0 && y >= 0 && x <= s.plan.w && y <= s.plan.h)
+                else if (inArea(s, x, y))
                     s.dotnet?.invokeMethodAsync('OnReadingPlaced', x, y).catch(warn);
             } else if (tool === 'erase') {
                 const tx = hitTransmitter(s, sx, sy);
@@ -774,18 +811,14 @@ window.rfFloorPlan = (function () {
             } else if (d?.kind === 'tx') {
                 if (Math.hypot(sx - d.sx, sy - d.sy) > 3) d.moved = true;
                 if (d.moved) {
-                    const [x, y] = toPlan(s, sx, sy);
-                    d.tx.x = Math.max(0, Math.min(s.plan.w, x));
-                    d.tx.y = Math.max(0, Math.min(s.plan.h, y));
+                    [d.tx.x, d.tx.y] = clampToArea(s, toPlan(s, sx, sy));
                     s.heat.dirty = true;
                     s.heat.coarse = true;
                 }
             } else if (d?.kind === 'reading') {
                 if (Math.hypot(sx - d.sx, sy - d.sy) > 3) d.moved = true;
                 if (d.moved) {
-                    const [x, y] = toPlan(s, sx, sy);
-                    d.reading.x = Math.max(0, Math.min(s.plan.w, x));
-                    d.reading.y = Math.max(0, Math.min(s.plan.h, y));
+                    [d.reading.x, d.reading.y] = clampToArea(s, toPlan(s, sx, sy));
                 }
             } else if (d?.kind === 'ends') {
                 if (Math.hypot(sx - d.sx, sy - d.sy) > 3) d.moved = true;
@@ -907,7 +940,7 @@ window.rfFloorPlan = (function () {
     function heatInputs(s) {
         const o = s.opts;
         return {
-            rx: o.rxGainDbi, sens: o.sensitivityDbm, op: o.opacity, cal: o.calibration || null,
+            rx: o.rxGainDbi, sens: o.sensitivityDbm, op: o.opacity, margin: o.margin || 0, cal: o.calibration || null,
             tx: (o.transmitters || []).map(t => [t.id, t.x, t.y, t.powerDbm, t.gainDbi, t.hz]),
         };
     }
@@ -984,9 +1017,11 @@ window.rfFloorPlan = (function () {
         const hc = s.heat.canvas;
         s.heat.dirty = false;
         if (!mpp || !list.length) { s.heat.ready = false; return; }
-        const cells = s.heat.coarse ? DRAG_CELLS : FULL_CELLS;
-        const cell = Math.max(0.5, Math.sqrt(s.plan.w * s.plan.h / cells));
-        const nx = Math.ceil(s.plan.w / cell), ny = Math.ceil(s.plan.h / cell);
+        const a = area(s);
+        const share = a.w * a.h / (s.plan.w * s.plan.h);
+        const cells = (s.heat.coarse ? DRAG_CELLS : FULL_CELLS) * Math.min(MAX_MARGIN_CELLS, share);
+        const cell = Math.max(0.5, Math.sqrt(a.w * a.h / cells));
+        const nx = Math.ceil(a.w / cell), ny = Math.ceil(a.h / cell);
         hc.width = nx; hc.height = ny;
         const ctx = hc.getContext('2d');
         const img = ctx.createImageData(nx, ny);
@@ -995,9 +1030,9 @@ window.rfFloorPlan = (function () {
         const alpha = Math.round(255 * Math.max(0.1, Math.min(1, o.opacity ?? 0.65)));
         const levels = new Float32Array(nx * ny);
         for (let j = 0; j < ny; j++) {
-            const py = (j + 0.5) * cell;
+            const py = a.y + (j + 0.5) * cell;
             for (let i = 0; i < nx; i++) {
-                const px = (i + 0.5) * cell;
+                const px = a.x + (i + 0.5) * cell;
                 let best = -Infinity;
                 for (const t of list) {
                     const r = received(t, pathLoss(s, t, px, py, walls, null, cal), rx, cal);
@@ -1050,18 +1085,26 @@ window.rfFloorPlan = (function () {
 
         const [x0, y0] = toScreen(s, 0, 0);
         const pw = s.plan.w * s.view.scale, ph = s.plan.h * s.view.scale;
+        const a = area(s);
+        const [ax0, ay0] = toScreen(s, a.x, a.y);
+        const aw = a.w * s.view.scale, ah = a.h * s.view.scale;
+        ctx.fillStyle = s.plan.img ? edgeColour(s.plan) : '#111827';
+        ctx.fillRect(ax0, ay0, aw, ah);
         if (s.plan.img) {
             ctx.imageSmoothingEnabled = true;
             ctx.drawImage(s.plan.img, x0, y0, pw, ph);
         } else {
-            ctx.fillStyle = '#111827';
-            ctx.fillRect(x0, y0, pw, ph);
-            drawGrid(s, x0, y0, pw, ph);
+            drawGrid(s, ax0, ay0, aw, ah);
         }
 
         if (s.heat.ready && s.plan.mpp) {
             ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(s.heat.canvas, x0, y0, pw, ph);
+            ctx.drawImage(s.heat.canvas, ax0, ay0, aw, ah);
+        }
+        if (a.x < 0) { // where the plan itself ends
+            ctx.strokeStyle = 'rgba(248, 250, 252, 0.35)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x0, y0, pw, ph);
         }
 
         drawWalls(s);
@@ -1072,6 +1115,29 @@ window.rfFloorPlan = (function () {
         drawScaleBar(s);
         drawLegend(s);
         drawHover(s);
+    }
+
+    // The image's average colour round its edges, for the margin: the heatmap is see-through, so over a background
+    // unlike the image's the same level would look like a different one
+    function edgeColour(plan) {
+        if (plan.edge) return plan.edge;
+        const n = 32;
+        const c = document.createElement('canvas');
+        c.width = c.height = n;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(0, 0, n, n);
+        ctx.drawImage(plan.img, 0, 0, n, n);
+        const d = ctx.getImageData(0, 0, n, n).data;
+        const sum = [0, 0, 0];
+        let count = 0;
+        for (let i = 0; i < n * n; i++) {
+            const x = i % n, y = (i - x) / n;
+            if (x && y && x < n - 1 && y < n - 1) continue;
+            for (let k = 0; k < 3; k++) sum[k] += d[i * 4 + k];
+            count++;
+        }
+        return plan.edge = `rgb(${sum.map(v => Math.round(v / count)).join(',')})`;
     }
 
     function niceLength(m, imperial) {
@@ -1310,7 +1376,7 @@ window.rfFloorPlan = (function () {
         const list = (s.opts.transmitters || []).filter(t => t.loss && t.hz > 0);
         if (!list.length) return;
         const [px, py] = toPlan(s, s.cursor[0], s.cursor[1]);
-        if (px < 0 || py < 0 || px > s.plan.w || py > s.plan.h) return;
+        if (!inArea(s, px, py)) return;
         const walls = prepareWalls(s);
         const rx = s.opts.rxGainDbi || 0, cal = s.opts.calibration;
         // Over a reading, the transmitter it was taken from; elsewhere the strongest

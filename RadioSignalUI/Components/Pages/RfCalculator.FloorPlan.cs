@@ -71,7 +71,7 @@ public partial class RfCalculator
     public sealed record SavedReceiver(double? GainDbi, double? SensitivityDbm);
 
     /// <summary>The working copy the browser kept: <paramref name="File"/> is the saved plan it goes with, if any.</summary>
-    public sealed record SavedPlan(List<SavedTransmitter>? Transmitters, List<SavedReading>? Readings, SavedReceiver? Receiver, string? File, bool Dirty);
+    public sealed record SavedPlan(List<SavedTransmitter>? Transmitters, List<SavedReading>? Readings, SavedReceiver? Receiver, double? Margin, string? File, bool Dirty);
 
     public sealed record PlanInfo(bool HasImage, double? MetresPerPixel, double WidthPx, double HeightPx, int WallCount, bool CanUndo, string? File, bool Dirty);
 
@@ -81,6 +81,8 @@ public partial class RfCalculator
     private double _fpRxGain = 2.15;
     private double _fpSensitivity = -90;
     private double _fpOpacity = 0.65;
+    /// <summary>How far the heatmap reaches past each edge of the plan, as a share of the plan's longer side.</summary>
+    private double _fpMargin;
     private PlanInfo? _fpInfo;
     private double? _fpScalePx;
     private double? _fpScaleLength;
@@ -122,6 +124,7 @@ public partial class RfCalculator
         rxGainDbi = _fpRxGain,
         sensitivityDbm = _fpSensitivity,
         opacity = _fpOpacity,
+        margin = _fpMargin,
         scalePending = _fpScalePx is not null,
         imageInputId = "rcPlanImage",
         projectInputId = "rcPlanProject",
@@ -162,7 +165,7 @@ public partial class RfCalculator
                 _fpLastOptions = json;
                 _fpFiles = FloorPlanLibrary.ListNames();
                 if (saved is not null)
-                    Adopt(saved.Transmitters, saved.Readings, saved.Receiver, keepFrequency: QueryMHz is not null); // a link to a frequency wins
+                    Adopt(saved.Transmitters, saved.Readings, saved.Receiver, saved.Margin, keepFrequency: QueryMHz is not null); // a link to a frequency wins
                 await OpenLinkedPlan(saved);
                 StateHasChanged();
                 return;
@@ -180,7 +183,7 @@ public partial class RfCalculator
         catch (InvalidOperationException) { _fpReady = false; } // prerendering
     }
 
-    private void Adopt(List<SavedTransmitter>? transmitters, List<SavedReading>? readings, SavedReceiver? receiver, bool keepFrequency = false)
+    private void Adopt(List<SavedTransmitter>? transmitters, List<SavedReading>? readings, SavedReceiver? receiver, double? margin, bool keepFrequency = false)
     {
         // The plan brings its frequency to the page. Plans from when each transmitter had its own go by the first.
         if (!keepFrequency && transmitters?.FirstOrDefault(t => t.Hz is >= 1e5 and <= 100e9) is { } first && first.Hz != _hz)
@@ -190,6 +193,8 @@ public partial class RfCalculator
             _fpRxGain = gain;
         if (receiver?.SensitivityDbm is double sensitivity && double.IsFinite(sensitivity))
             _fpSensitivity = sensitivity;
+        if (margin is double share && double.IsFinite(share))
+            _fpMargin = Math.Clamp(share, 0, 1);
         _fpTx.Clear();
         foreach (var t in (transmitters ?? []).Take(MaxTransmitters))
             _fpTx.Add(FromSaved(t));
@@ -295,9 +300,9 @@ public partial class RfCalculator
     }
 
     [JSInvokable]
-    public void OnProjectImported(List<SavedTransmitter> transmitters, List<SavedReading>? readings, SavedReceiver? receiver)
+    public void OnProjectImported(List<SavedTransmitter> transmitters, List<SavedReading>? readings, SavedReceiver? receiver, double? margin)
     {
-        Adopt(transmitters, readings, receiver);
+        Adopt(transmitters, readings, receiver, margin);
         _fpScalePx = null;
         StateHasChanged();
     }
@@ -493,6 +498,10 @@ public partial class RfCalculator
             return "not set";
         return $"{L(info.WidthPx * mpp)} × {L(info.HeightPx * mpp)}";
     }
+
+    private string MarginText() => _fpMargin <= 0 ? "none"
+        : _fpInfo is { MetresPerPixel: double mpp } info ? $"{L(_fpMargin * Math.Max(info.WidthPx, info.HeightPx) * mpp)} each way"
+        : $"{_fpMargin * 100:0}% each way";
 
     /// <summary>Materials the page's frequency is outside the ITU measurements for.</summary>
     private IEnumerable<string> ExtrapolatedMaterials() => PlanHz is double hz
