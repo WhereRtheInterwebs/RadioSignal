@@ -1,0 +1,121 @@
+@using System.Globalization
+@using System.Text
+@using System.Text.Json
+@using RadioSignalUI.Services.PacketWatch
+@inject IJSRuntime JS
+@implements IDisposable
+
+<section class="pw-card pw-timeline" aria-label="Timeline">
+    <div class="pw-log-head">
+        <h5 class="pw-log-title"><i class="bi bi-bar-chart-steps"></i> Timeline</h5>
+        <span class="pw-note pw-tl-key"><span class="pw-tl-gap"></span> Not listening</span>
+        @ChildContent
+    </div>
+    @if (Timeline.Rows.Count == 0)
+    {
+        <p class="pw-help">Nothing in this time.</p>
+    }
+    <div class="pw-tl-body" @ref="_body" hidden="@(Timeline.Rows.Count == 0)">
+        <div class="pw-tl-plot">
+            <div class="pw-tl-over">
+                @foreach (var (place, _) in _ticks)
+                {
+                    <span class="pw-tl-line" style="left:@Percent(place)"></span>
+                }
+                @if (Picked is { } picked)
+                {
+                    double from = Math.Clamp(Timeline.Place(picked.FromUtc), 0, PacketTimeline.Slots), to = Math.Clamp(Timeline.Place(picked.ToUtc), 0, PacketTimeline.Slots);
+                    <span class="pw-tl-picked" style="left:@Percent(from);width:@Percent(to - from)"></span>
+                }
+                <span class="pw-tl-drag"></span>
+            </div>
+            @foreach (var row in Timeline.Rows)
+            {
+                <div class="pw-tl-row" @key="@(row.DeviceId ?? row.Name)">
+                    <span class="pw-tl-name" title="@row.Name">@row.Name</span>
+                    <div class="pw-tl-track" data-marks="@Marks(row)" data-gaps="@Gaps(row)">
+                        @foreach (var gap in row.Gaps)
+                        {
+                            <span class="pw-tl-gap" style="left:@Percent(gap.From);width:@Percent(gap.To - gap.From)"></span>
+                        }
+                        <svg viewBox="0 0 @PacketTimeline.Slots 100" preserveAspectRatio="none" role="img" aria-label="@($"{row.Name}: {Packets(row.Marks.Sum(m => m.Count))}")">
+                            <path class="@(row.DeviceId == null ? "pw-tl-unknown" : null)" d="@Shape(row)" />
+                        </svg>
+                    </div>
+                </div>
+            }
+        </div>
+        <div class="pw-tl-axis">
+            @foreach (var (place, label) in _ticks.Where(t => t.Place is > 4 and < PacketTimeline.Slots - 4))
+            {
+                <span style="left:@Percent(place)">@label</span>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public PacketTimeline Timeline { get; set; } = null!;
+
+    /// <summary>The part of the time the log is narrowed to.</summary>
+    [Parameter] public (DateTime FromUtc, DateTime ToUtc)? Picked { get; set; }
+
+    [Parameter] public EventCallback<(DateTime FromUtc, DateTime ToUtc)?> OnPick { get; set; }
+
+    /// <summary>What chooses the time and the device, in the card's head.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private IReadOnlyList<(double Place, string Label)> _ticks = Array.Empty<(double, string)>();
+    private ElementReference _body;
+    private DotNetObjectReference<TimelineCard>? _self;
+
+    protected override void OnParametersSet() => _ticks = Timeline.Ticks().ToArray();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        _self = DotNetObjectReference.Create(this);
+        try { await JS.InvokeVoidAsync("packetWatch.timeline", _body, _self, PacketTimeline.Slots); }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>Slots were clicked or dragged over: from the first up to, not including, the last. Called by packetWatch.js.</summary>
+    [JSInvokable]
+    public Task Pick(int from, int to) => OnPick.InvokeAsync(to > from ? (Timeline.At(from), Timeline.At(to)) : null);
+
+    private static string Percent(double slots) => FormattableString.Invariant($"{100 * slots / PacketTimeline.Slots:0.###}%");
+
+    private static string Packets(int count) => count == 1 ? "1 packet" : $"{count} packets";
+
+    /// <summary>A bar for each slot, higher the closer to the row's busiest. One path, because there may be thousands.</summary>
+    private static string Shape(TimelineRow row)
+    {
+        var path = new StringBuilder();
+        double most = row.Marks.Count == 0 ? 1 : row.Marks.Max(m => m.Count);
+        foreach (var mark in row.Marks)
+        {
+            double height = 35 + 65 * mark.Count / most;
+            path.Append(CultureInfo.InvariantCulture, $"M{mark.Slot + 0.15:0.##} 100v-{height:0.#}h0.7v{height:0.#}z");
+        }
+        return path.ToString();
+    }
+
+    private string Marks(TimelineRow row) => JsonSerializer.Serialize(row.Marks.Select(m => new object[]
+    {
+        m.Slot,
+        m.Count == 1 ? Time(m.LastUtc, "HH:mm:ss") : $"{Time(Timeline.At(m.Slot), Clock)}–{Timeline.At(m.Slot + 1).ToLocalTime().ToString(Clock)} · {Packets(m.Count)}",
+    }));
+
+    private static string Gaps(TimelineRow row) => JsonSerializer.Serialize(row.Gaps.Select(g => new object[] { Math.Round(g.From, 2), Math.Round(g.To, 2), g.Reason }));
+
+    private string Clock => Timeline.Slot < TimeSpan.FromMinutes(1) ? "HH:mm:ss" : "HH:mm";
+
+    private static string Time(DateTime utc, string clock)
+    {
+        var local = utc.ToLocalTime();
+        return local.ToString(local.Date == DateTime.Today ? clock : "MMM d " + clock);
+    }
+
+    public void Dispose() => _self?.Dispose();
+}

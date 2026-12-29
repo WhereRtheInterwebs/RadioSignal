@@ -12,6 +12,12 @@ namespace RadioSignal.Radios
     /// </summary>
     public enum RadioPriority
     {
+        /// <summary>
+        /// Unattended watching that only wants a radio nothing else needs: Packet Watch. It may hold one for days, so it
+        /// gives way to everything, <see cref="Background"/> listening included.
+        /// </summary>
+        Monitor = -1,
+
         /// <summary>Listening that can wait: the Listening Post. Pauses for anything else and resumes after.</summary>
         Background = 0,
 
@@ -404,7 +410,7 @@ namespace RadioSignal.Radios
                     var request = waiter.Request;
                     var fitting = hosts.Where(h => Fits(h, request, out _)).ToList();
                     var idle = fitting.Where(h => State(h).Lease == null && !reserved.Contains(h.Id)).ToList();
-                    if (request.Priority == RadioPriority.Background)
+                    if (request.Priority <= RadioPriority.Background)
                     {
                         var held = idle.Where(h => State(h).BackgroundHoldUntilUtc > now).ToList();
                         foreach (var h in held)

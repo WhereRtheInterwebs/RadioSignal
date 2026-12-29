@@ -1,0 +1,131 @@
+@using RadioSignal.PacketWatch
+@using RadioSignal.Protocols
+
+<div class="pw-form">
+    <div class="pw-row">
+        <label class="pw-field">
+            <span>Listen on</span>
+            <select class="form-select form-select-sm" value="@(_band ? "band" : "single")" @onchange='e => _band = (string?)e.Value == "band"'>
+                <option value="single">One frequency</option>
+                <option value="band">A band</option>
+            </select>
+        </label>
+        <label class="pw-field pw-narrow">
+            <span>@(_band ? "From (MHz)" : "Frequency (MHz)")</span>
+            <input class="form-control form-control-sm" type="number" step="any" @bind="_low" />
+        </label>
+        @if (_band)
+        {
+            <label class="pw-field pw-narrow">
+                <span>To (MHz)</span>
+                <input class="form-control form-control-sm" type="number" step="any" @bind="_high" />
+            </label>
+        }
+        <label class="pw-field">
+            <span>Name (optional)</span>
+            <input class="form-control form-control-sm" @bind="_name" placeholder="Weather station" />
+        </label>
+    </div>
+    <div class="pw-presets">
+        @foreach (var (label, low, high) in Presets)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => { _low = low; _high = high; _band = high > low; }">@label</button>
+        }
+    </div>
+
+    <div>
+        <div class="pw-label">Protocols to accept</div>
+        <div class="pw-note">Choosing only the ones you expect avoids misread packets. None chosen accepts all.</div>
+        <input class="form-control form-control-sm mb-1" placeholder="Find a protocol" @bind="_find" @bind:event="oninput" aria-label="Find a protocol" />
+        <div class="pw-picklist">
+            @foreach (string protocol in _protocols.Where(p => _find.Length == 0 || p.Contains(_find, StringComparison.OrdinalIgnoreCase)))
+            {
+                <label><input type="checkbox" checked="@_chosen.Contains(protocol)" @onchange="e => Choose(protocol, e.Value is true)" /> @protocol</label>
+            }
+        </div>
+    </div>
+
+    <details>
+        <summary>Channel width and gain</summary>
+        <div class="pw-row">
+            <label class="pw-field pw-narrow" title="Cheap transmitters are often tens of kHz off, so this is far wider than their signal">
+                <span>Channel (kHz)</span>
+                <input class="form-control form-control-sm" type="number" step="any" @bind="_width" />
+            </label>
+            <label class="pw-check"><input type="checkbox" @bind="_ownGain" /> Set the gain for this watch</label>
+        </div>
+        @if (_ownGain)
+        {
+            <div class="pw-row">
+                <label class="pw-field pw-narrow"><span>LNA (dB)</span><input class="form-control form-control-sm" type="number" min="0" max="50" @bind="_lna" /></label>
+                <label class="pw-field pw-narrow"><span>VGA (dB)</span><input class="form-control form-control-sm" type="number" min="0" max="62" @bind="_vga" /></label>
+                <label class="pw-check"><input type="checkbox" @bind="_amp" /> RF amplifier</label>
+            </div>
+            <div class="pw-note">Without it: 24 and 20 dB on a HackRF, 32 dB on an RTL-SDR. An RTL-SDR uses the sum of both. When watches share a radio, the first one with a gain of its own decides.</div>
+        }
+    </details>
+
+    @if (_error != null)
+    {
+        <div class="pw-error" role="alert">@_error</div>
+    }
+    <div class="pw-buttons">
+        <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAsync">Save watch</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnCancel">Cancel</button>
+    </div>
+</div>
+
+@code {
+    private static readonly (string Label, double Low, double High)[] Presets =
+    {
+        ("433.92", 433.92, 433.92), ("315", 315, 315), ("868.35", 868.35, 868.35), ("915", 915, 915), ("Whole 433 MHz band", 433.05, 434.79),
+    };
+
+    [Parameter, EditorRequired] public WatchSpec Watch { get; set; } = null!;
+    [Parameter] public EventCallback<WatchSpec> OnSave { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private WatchSpec? _shown;
+    private bool _band, _ownGain, _amp;
+    private double _low, _high, _width, _lna, _vga;
+    private string _name = "", _find = "";
+    private string? _error;
+    private List<string> _protocols = new();
+    private HashSet<string> _chosen = new();
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_shown, Watch))
+            return;
+        _shown = Watch;
+        (_band, _low, _high, _width, _name) = (Watch.IsBand, Watch.LowMHz, Watch.HighMHz, Watch.ChannelWidthKHz, Watch.Name);
+        _ownGain = Watch.Gain != null;
+        (_lna, _vga, _amp) = (Watch.Gain ?? WatchGain.DefaultFor(RadioSignal.Radios.RadioKind.HackRf));
+        _chosen = Watch.Protocols.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // One that was deleted since stays listed, so it can be unchosen
+        _protocols = ProtocolDecoderEngine.KnownSignatures.Select(s => s.Name).Union(Watch.Protocols, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(_chosen.Contains).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private void Choose(string protocol, bool on)
+    {
+        if (on) _chosen.Add(protocol);
+        else _chosen.Remove(protocol);
+    }
+
+    private async Task SaveAsync()
+    {
+        var watch = Watch with
+        {
+            Name = _name.Trim(),
+            LowMHz = _low,
+            HighMHz = _band ? _high : _low,
+            ChannelWidthKHz = _width,
+            Protocols = _protocols.Where(_chosen.Contains).ToArray(),
+            Gain = _ownGain ? new WatchGain(Math.Clamp(_lna, 0, 50), Math.Clamp(_vga, 0, 62), _amp) : null,
+        };
+        _error = watch.Validate();
+        if (_error == null)
+            await OnSave.InvokeAsync(watch);
+    }
+}

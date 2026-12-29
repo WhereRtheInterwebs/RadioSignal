@@ -2,6 +2,7 @@
 @using RadioSignal
 @using RadioSignal.Radios
 @using RadioSignal.Hardware
+@inject RadioSignalUI.Services.PacketWatch.PacketWatchService PacketWatch
 @inject RadioPipelines Pipelines
 @implements IDisposable
 
@@ -179,7 +180,7 @@
                                 {
                                     <button type="button" class="btn btn-sm btn-outline-info py-0"
                                             title="Make this the radio the Oscilloscope, sweeps and transmissions use"
-                                            @onclick="() => MakeMain(host)">Make main</button>
+                                            @onclick="() => MakeMainAsync(host)">Make main</button>
                                 }
                             </td>
                         </tr>
@@ -477,6 +478,7 @@
                 <span><i class="rm-swatch rm-span-interactive"></i>Real-time</span>
                 <span><i class="rm-swatch rm-span-transmit"></i>Transmit</span>
                 <span><i class="rm-swatch rm-span-background"></i>Background</span>
+                <span title="Unattended watching (Packet Watch), which gives way to everything"><i class="rm-swatch rm-span-monitor"></i>Monitor</span>
                 <span><i class="rm-swatch rm-span-asked"></i>Asked to give it back</span>
             </div>
         }
@@ -717,9 +719,12 @@
             : found == 0 ? "No new radio found." :$"Found {found} new radio{(found == 1 ? "" : "s")}.", error: false);
     }
 
-    private void MakeMain(RadioHost host)
+    private async Task MakeMainAsync(RadioHost host)
     {
         var main = Pipelines.Primary;
+        // Packet Watch keeps a radio for as long as nothing else asks for it, which this doesn't do through the scheduler
+        if (Scheduler.LeaseOn(host.Id)?.Request.Owner == RadioSignalUI.Services.PacketWatch.PacketWatchService.Owner)
+            await PacketWatch.GiveBackAsync(host);
         if (!Pipelines.Release(host))
         {
             Show($"{host.DisplayName} is busy with {Scheduler.LeaseOn(host.Id)?.Request.Owner ?? "a tool"}. Try again when it's done.", error: true);
@@ -948,6 +953,7 @@
     {
         RadioPriority.Interactive => "Real-time",
         RadioPriority.Transmit => "Transmit",
+        RadioPriority.Monitor => "Monitor",
         _ => "Background",
     };
 

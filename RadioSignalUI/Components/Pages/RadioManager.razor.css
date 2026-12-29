@@ -362,6 +362,10 @@
     background: #4ade80;
 }
 
+.rm-span-monitor {
+    background: #a78bfa;
+}
+
 .rm-span-asked {
     outline: 2px dashed #fbbf24;
     outline-offset: -2px;

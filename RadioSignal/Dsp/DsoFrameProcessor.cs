@@ -217,6 +217,20 @@ namespace RadioSignal.Dsp
             set => _decoder.DraftSignatureOverride = value;
         }
 
+        /// <inheritdoc cref="ProtocolDecoderEngine.RegisteredProtocolsOnly"/>
+        public bool RegisteredProtocolsOnly
+        {
+            get => _decoder.RegisteredProtocolsOnly;
+            set => _decoder.RegisteredProtocolsOnly = value;
+        }
+
+        /// <inheritdoc cref="ProtocolDecoderEngine.AcceptedProtocols"/>
+        public IReadOnlySet<string>? AcceptedProtocols
+        {
+            get => _decoder.AcceptedProtocols;
+            set => _decoder.AcceptedProtocols = value;
+        }
+
         // The FIR tap cache, FFT peak-hold state and decoder are per-instance, so frames are processed one at a time.
         // Work that must run concurrently (the live RX reader vs. offline/DVR processing) uses separate instances.
         private readonly object _gate = new();

@@ -1,0 +1,740 @@
+/* Packet Watch: same look as the Radio Manager. ::deep reaches the editors, which are components of their own */
+.pw-workbench {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    height: calc(100dvh - 1rem);
+    box-sizing: border-box;
+    padding-bottom: 0.5rem;
+    color: #e2e8f0;
+    font-size: 0.82rem;
+}
+
+.pw-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.6rem 1rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.pw-brand, .pw-status, .pw-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.pw-home {
+    height: 26px;
+    font-size: 0.76rem;
+}
+
+.pw-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.08rem;
+}
+
+.pw-brand-icon, .pw-workbench ::deep .pw-card h5 i {
+    color: #38bdf8;
+}
+
+.pw-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #64748b;
+}
+
+.pw-dot.on {
+    background: #4ade80;
+}
+
+.pw-dot.paused {
+    background: #fbbf24;
+}
+
+/* The page is as high as the window: the log takes what is left, and long cards scroll inside */
+.pw-body {
+    display: flex;
+    gap: 0.65rem;
+    flex: 1;
+    min-height: 0;
+}
+
+.pw-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.pw-workbench ::deep .pw-card {
+    background: #141b27;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    min-width: 0;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.pw-workbench ::deep .pw-card h5 {
+    margin: 0 0 0.6rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.pw-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0.65rem;
+    flex: 0 1 auto;
+    max-height: 40%;
+    min-height: 0;
+}
+
+.pw-columns > .pw-card {
+    overflow-y: auto;
+}
+
+.pw-log {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.pw-help {
+    color: #94a3b8;
+    margin: 0 0 0.6rem;
+    line-height: 1.45;
+    max-width: 75ch;
+}
+
+.pw-warning {
+    padding: 0.4rem 0.85rem;
+    border-radius: 6px;
+    border: 1px solid #92400e;
+    background: #1c1408;
+    color: #fbbf24;
+}
+
+.pw-devices {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+    gap: 0.6rem;
+}
+
+.pw-device {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    text-align: left;
+    color: inherit;
+    background: #0b1220;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.65rem 0.8rem;
+}
+
+.pw-device:hover, .pw-device:focus-visible {
+    border-color: #38bdf8;
+}
+
+.pw-device.pw-overdue {
+    border-color: #b45309;
+}
+
+.pw-device-name {
+    font-weight: 600;
+    color: #f8fafc;
+}
+
+.pw-device-name i {
+    color: #38bdf8;
+}
+
+.pw-values {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1.1rem;
+}
+
+.pw-value {
+    display: flex;
+    flex-direction: column;
+}
+
+.pw-number {
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: #f8fafc;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.pw-sender {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.55rem 0;
+    border-top: 1px solid #1f2937;
+}
+
+.pw-ignore {
+    width: auto;
+}
+
+.pw-tag {
+    display: inline-block;
+    margin-left: 0.35rem;
+    font-size: 0.7rem;
+    font-weight: 500;
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+    background: #334155;
+    color: #e2e8f0;
+}
+
+.pw-tag-warn {
+    background: #78350f;
+    color: #fde68a;
+}
+
+.pw-tag-new {
+    background: #075985;
+    color: #e0f2fe;
+}
+
+.pw-workbench ::deep .pw-log-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0.6rem;
+}
+
+.pw-workbench ::deep .pw-log-head h5.pw-log-title {
+    margin: 0;
+    flex: 1;
+}
+
+.pw-workbench ::deep .pw-log-head select {
+    width: auto;
+    max-width: 14rem;
+}
+
+.pw-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+
+/* The timeline: names at the left, and everything to do with time in the column beside them */
+.pw-workbench ::deep .pw-timeline {
+    --pw-tl-name: 9rem;
+    flex: none;
+}
+
+.pw-workbench ::deep .pw-tl-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.pw-workbench ::deep .pw-tl-key .pw-tl-gap {
+    position: static;
+    width: 18px;
+    height: 10px;
+}
+
+.pw-workbench ::deep .pw-tl-body {
+    max-height: 11.8rem;
+    overflow-y: auto;
+    padding-right: 0.35rem;
+}
+
+.pw-workbench ::deep .pw-tl-plot {
+    position: relative;
+}
+
+.pw-workbench ::deep .pw-tl-over {
+    position: absolute;
+    inset: 0 0 0 var(--pw-tl-name);
+    pointer-events: none;
+}
+
+.pw-workbench ::deep .pw-tl-over > span {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+}
+
+.pw-workbench ::deep .pw-tl-line {
+    width: 1px;
+    background: #253146;
+}
+
+.pw-workbench ::deep .pw-tl-picked, .pw-workbench ::deep .pw-tl-drag {
+    background: rgba(56, 189, 248, 0.14);
+    border: solid #38bdf8;
+    border-width: 0 1px;
+    min-width: 3px;
+}
+
+.pw-workbench ::deep .pw-tl-drag {
+    display: none;
+}
+
+.pw-workbench ::deep .pw-tl-row {
+    display: grid;
+    grid-template-columns: var(--pw-tl-name) minmax(0, 1fr);
+    align-items: center;
+}
+
+.pw-workbench ::deep .pw-tl-name {
+    padding-right: 0.6rem;
+    color: #cbd5e1;
+    font-size: 0.76rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pw-workbench ::deep .pw-tl-track {
+    position: relative;
+    height: 1.45rem;
+    border-bottom: 1px solid #334155;
+    cursor: crosshair;
+    touch-action: pan-y;
+    user-select: none;
+}
+
+.pw-workbench ::deep .pw-tl-track svg {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    height: 80%;
+}
+
+.pw-workbench ::deep .pw-tl-track path {
+    fill: #38bdf8;
+}
+
+.pw-workbench ::deep .pw-tl-track path.pw-tl-unknown {
+    fill: #94a3b8;
+}
+
+.pw-workbench ::deep .pw-tl-gap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: repeating-linear-gradient(135deg, rgba(251, 191, 36, 0.28) 0 2px, rgba(251, 191, 36, 0.07) 2px 6px);
+}
+
+.pw-workbench ::deep .pw-tl-axis {
+    position: sticky;
+    bottom: 0;
+    height: 1.15rem;
+    margin-left: var(--pw-tl-name);
+    background: #141b27;
+    color: #94a3b8;
+    font-size: 0.72rem;
+}
+
+.pw-workbench ::deep .pw-tl-axis span {
+    position: absolute;
+    top: 0.15rem;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+
+/* The column names stay while the rows scroll */
+.pw-scroll th {
+    position: sticky;
+    top: 0;
+    background: #141b27;
+}
+
+.pw-gap td {
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.06);
+}
+
+.pw-workbench ::deep .pw-nowrap {
+    white-space: nowrap;
+}
+
+.pw-workbench ::deep .pw-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.pw-workbench ::deep .pw-table th {
+    text-align: left;
+    color: #94a3b8;
+    font-weight: 500;
+    border-bottom: 1px solid #334155;
+    padding: 0.3rem 0.45rem;
+    white-space: nowrap;
+}
+
+.pw-workbench ::deep .pw-table td {
+    border-bottom: 1px solid #1f2937;
+    padding: 0.35rem 0.45rem;
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
+}
+
+.pw-workbench ::deep .pw-note {
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.pw-workbench ::deep .pw-error, .pw-workbench ::deep .pw-bad {
+    color: #f87171;
+}
+
+.pw-workbench ::deep .pw-ok {
+    color: #4ade80;
+}
+
+.pw-workbench ::deep .pw-mono {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.pw-workbench ::deep .pw-secret {
+    -webkit-text-security: disc;
+}
+
+.pw-workbench ::deep .pw-grow {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.pw-workbench ::deep .pw-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.pw-workbench ::deep .pw-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+}
+
+.pw-workbench ::deep .pw-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.6rem;
+}
+
+.pw-workbench ::deep .pw-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    flex: 1 1 10rem;
+    min-width: 0;
+}
+
+/* Straight in the form, which is a column, the 10rem would be a height */
+.pw-workbench ::deep .pw-form > .pw-field {
+    flex: none;
+}
+
+.pw-workbench ::deep .pw-field.pw-narrow {
+    flex: 0 1 7.5rem;
+}
+
+.pw-workbench ::deep .pw-field > span, .pw-workbench ::deep .pw-label {
+    color: #cbd5e1;
+    font-weight: 500;
+}
+
+.pw-workbench ::deep .pw-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0;
+}
+
+.pw-workbench ::deep .pw-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.pw-workbench ::deep .pw-picklist {
+    max-height: 11rem;
+    overflow-y: auto;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.4rem 0.6rem;
+}
+
+.pw-workbench ::deep .pw-picklist label {
+    display: block;
+}
+
+.pw-workbench ::deep .pw-layout {
+    display: flex;
+    gap: 0.5rem;
+    padding: 0.35rem 0;
+}
+
+.pw-workbench ::deep .pw-layout .pw-note {
+    display: block;
+}
+
+.pw-workbench ::deep .pw-disabled {
+    opacity: 0.55;
+}
+
+.pw-workbench ::deep .pw-hook {
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.5rem 0.6rem;
+    margin-top: 0.4rem;
+}
+
+.pw-workbench ::deep .pw-hook-line {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+/* The bar to drag a watch by */
+.pw-workbench ::deep .pw-grab {
+    flex: none;
+    align-self: stretch;
+    margin: -0.5rem 0 -0.5rem -0.6rem;
+    padding: 0 0.2rem;
+    border: 0;
+    border-right: 1px solid #334155;
+    border-radius: 5px 0 0 5px;
+    background: #1e293b;
+    color: #94a3b8;
+    cursor: grab;
+    touch-action: none;
+}
+
+.pw-workbench ::deep .pw-grab:hover, .pw-workbench ::deep .pw-grab:focus-visible {
+    background: #27354a;
+    color: #38bdf8;
+}
+
+.pw-workbench ::deep .pw-sorting {
+    transition: transform 0.15s ease;
+}
+
+.pw-workbench ::deep .pw-dragged {
+    position: relative;
+    z-index: 2;
+    background: #141b27;
+    border-color: #38bdf8;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+
+.pw-workbench ::deep .pw-dragged .pw-grab {
+    cursor: grabbing;
+}
+
+.pw-workbench ::deep .pw-hook-line .pw-grow .pw-note {
+    display: block;
+}
+
+.pw-workbench ::deep .pw-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1060;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 3vh 0.75rem;
+    overflow-y: auto;
+    background: rgba(2, 6, 23, 0.7);
+}
+
+.pw-workbench ::deep .pw-dialog {
+    width: min(46rem, 100%);
+    background: #111827;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 1rem 1.1rem;
+}
+
+.pw-workbench ::deep .pw-dialog-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.8rem;
+}
+
+.pw-workbench ::deep .pw-dialog-head h5 {
+    margin: 0;
+    font-size: 1rem;
+    color: #f8fafc;
+}
+
+/* Settings: a card like the Packet Analyzer's side panes. Collapsed, it is the shared .side-rail */
+.pw-workbench ::deep .pw-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 min(30rem, 40%);
+    padding: 0.75rem;
+}
+
+.pw-workbench ::deep .pw-panel[hidden] {
+    display: none;
+}
+
+.pw-workbench ::deep .pw-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 0.45rem;
+    margin-bottom: 0.55rem;
+    border-bottom: 1px solid #1e293b;
+}
+
+.pw-workbench ::deep .pw-panel-head h5 {
+    margin: 0;
+}
+
+.pw-workbench ::deep .pw-panel-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 0.35rem;
+}
+
+.pw-workbench ::deep .pw-panel section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-bottom: 1rem;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid #1f2937;
+}
+
+.pw-workbench ::deep .pw-panel section:last-child {
+    padding-bottom: 0;
+    margin-bottom: 0;
+    border-bottom: 0;
+}
+
+.pw-workbench ::deep .pw-panel h6 {
+    margin: 0;
+    color: #f8fafc;
+}
+
+.pw-workbench ::deep .pw-rail {
+    flex: none;
+    height: auto;
+}
+
+.pw-workbench ::deep :is(.form-control, .form-select) {
+    background-color: #0b1220;
+    border-color: #475569;
+    color: #e2e8f0;
+    color-scheme: dark;
+}
+
+.pw-workbench ::deep .form-select {
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%2394a3b8' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M2 5l6 6 6-6'/%3e%3c/svg%3e");
+}
+
+.pw-workbench ::deep .form-control:disabled {
+    opacity: 0.6;
+}
+
+.pw-workbench ::deep .form-control::placeholder {
+    color: #64748b;
+}
+
+.pw-workbench ::deep .btn-outline-secondary {
+    color: #cbd5e1;
+    border-color: #475569;
+}
+
+/* On a phone the log scrolls sideways instead of breaking every word */
+.pw-scroll .pw-table {
+    min-width: 38rem;
+}
+
+/* Too narrow or too low for cards side by side: the page scrolls again, and the log is a window's height */
+@media (max-width: 900px), (max-height: 680px) {
+    .pw-workbench {
+        height: auto;
+        min-height: calc(100dvh - 1rem);
+    }
+
+    .pw-body {
+        flex-direction: column-reverse;
+        justify-content: flex-end;
+    }
+
+    .pw-main {
+        flex: none;
+    }
+
+    .pw-columns {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: none;
+        max-height: none;
+    }
+
+    .pw-log {
+        flex: none;
+        max-height: calc(100dvh - 2rem);
+    }
+
+    .pw-workbench ::deep .pw-panel {
+        flex: none;
+    }
+
+    .pw-workbench ::deep .pw-timeline {
+        --pw-tl-name: 6.5rem;
+    }
+
+    /* No room for them all */
+    .pw-workbench ::deep .pw-tl-axis span:nth-child(even) {
+        display: none;
+    }
+
+    .pw-workbench ::deep .pw-rail {
+        flex-direction: row;
+        width: 100%;
+        padding: 0.2rem 0.5rem;
+    }
+
+    .pw-workbench ::deep .pw-rail .side-rail-btn {
+        transform: rotate(-90deg);
+    }
+
+    .pw-workbench ::deep .pw-rail .side-rail-label {
+        writing-mode: horizontal-tb;
+        margin: 0;
+    }
+
+    .pw-workbench ::deep .pw-panel-head .dso-pane-chevron-btn {
+        transform: rotate(-90deg);
+    }
+}

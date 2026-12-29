@@ -1,0 +1,495 @@
+@page "/packet-watch"
+@using RadioSignal.PacketWatch
+@using RadioSignalUI.Components.PacketWatch
+@using RadioSignalUI.Services.PacketWatch
+@inject PacketWatchService Watch
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageFavicon Href="favicons/ear.svg" />
+<PageTitle>@(Watch.NewSenders > 0 ? $"({Watch.NewSenders}) " : "")Packet Watch — RadioSignal</PageTitle>
+
+<div class="pw-workbench">
+    <header class="pw-topbar">
+        <div class="pw-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2 pw-home" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i><span>Tools</span>
+            </a>
+            <span class="pw-brand-icon"><i class="bi bi-ear"></i></span>
+            <h4>Packet Watch</h4>
+        </div>
+        <div class="pw-status" role="status">
+            <span class="pw-dot @(Watch.IsListening ? "on" : Watch.IsRunning ? "paused" : null)"></span>
+            <span>@Watch.Status</span>
+            @if (Watch.IsSimulated)
+            {
+                <span class="pw-tag">Simulated</span>
+            }
+        </div>
+        <div class="pw-actions">
+            @if (Watch.IsRunning)
+            {
+                <button class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="StopAsync"><i class="bi bi-stop-fill"></i> Stop</button>
+            }
+            else
+            {
+                <button class="btn btn-sm btn-success" disabled="@_busy" @onclick="StartAsync" title="Goes on with no page open, and after the app restarts"><i class="bi bi-play-fill"></i> Start</button>
+            }
+        </div>
+    </header>
+
+    @if (Watch.SettingsError is { } problem)
+    {
+        <div class="pw-error pw-card" role="alert">@problem</div>
+    }
+    @foreach (string warning in Warnings())
+    {
+        <div class="pw-warning">@warning</div>
+    }
+
+    <div class="pw-body">
+    <div class="pw-main">
+    <div class="pw-columns">
+        <section class="pw-card">
+            <h5><i class="bi bi-cpu"></i> Devices</h5>
+            @if (_devices.Count == 0)
+            {
+                @if (Watch.Settings.Watches.Count == 0)
+                {
+                    <p class="pw-help">Packet Watch decodes and logs packets on a frequency you choose, using a radio nothing else needs. Tell it what to listen for first.</p>
+                    <button class="btn btn-sm btn-primary" @onclick="AddWatchAsync">Add a watch</button>
+                }
+                else
+                {
+                    <p class="pw-help">No devices yet. Whatever it hears that it doesn't know appears in the inbox, where you can name it.</p>
+                }
+            }
+            <div class="pw-devices">
+                @foreach (var device in _devices)
+                {
+                    <button type="button" class="pw-device @(device.Overdue ? "pw-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)" title="Edit, webhooks and MQTT">
+                        <span class="pw-device-name">
+                            <i class="bi @(device.Device.Kind == WatchDeviceKind.Remote ? "bi-controller" : "bi-thermometer-half")"></i> @device.Device.Name
+                            @if (device.Overdue)
+                            {
+                                <span class="pw-tag pw-tag-warn">Overdue</span>
+                            }
+                            @if (device.LayoutMissing)
+                            {
+                                <span class="pw-tag pw-tag-warn" title="The protocol or layout was renamed or deleted. The device matches nothing until you choose another">Layout missing</span>
+                            }
+                        </span>
+                        <span class="pw-values">
+                            @foreach (var field in Kept(device))
+                            {
+                                <span class="pw-value">
+                                    <span class="pw-number">@field.Text</span>
+                                    <span class="pw-note">@field.Name</span>
+                                </span>
+                            }
+                        </span>
+                        <span class="pw-note">
+                            @(device.Latest == null ? "Not heard yet" : $"Heard {Ago(device.Latest.Utc)}")@(device.Interval is { } every && device.Device.Kind == WatchDeviceKind.Sensor ? $" · every {Span(every)}" : "")@(device.Device.PublishMqtt ? " · MQTT" : "")@(device.Device.Webhooks.Count(h => h.Enabled) is > 0 and var hooks ? $" · {hooks} webhook{(hooks == 1 ? "" : "s")}" : "")
+                        </span>
+                    </button>
+                }
+            </div>
+        </section>
+
+        <section class="pw-card">
+            <h5>
+                <i class="bi bi-inbox"></i> Inbox
+                @if (_inbox.Count > 0)
+                {
+                    <span class="pw-tag">@_inbox.Count</span>
+                }
+            </h5>
+            @if (_inbox.Count == 0)
+            {
+                <p class="pw-help">Senders it doesn't know appear here.</p>
+            }
+            @if (_inboxError != null)
+            {
+                <div class="pw-error" role="alert">@_inboxError</div>
+            }
+            @foreach (var sender in _inbox)
+            {
+                <div class="pw-sender" @key="sender.Key">
+                    <div class="pw-hook-line">
+                        <span class="pw-grow">
+                            <strong>@sender.Protocol</strong>
+                            @if (_unseen.Contains(sender.Key))
+                            {
+                                <span class="pw-tag pw-tag-new">New</span>
+                            }
+                            <span class="pw-note" title="@(sender.Identity.Count > 0 ? "Grouped by these fields: a guess until you name it" : "Grouped by its exact bits: no field looks like an address")">
+                                @(sender.Identity.Count > 0 ? string.Join(", ", sender.Identity.Select(i => $"{i.Key} {i.Value}")) : SignalGeneratorHelper.BinaryToHex(sender.Bits))
+                            </span>
+                        </span>
+                        <span class="pw-note">@sender.Events × · @Ago(sender.LastUtc)</span>
+                    </div>
+                    <div class="pw-note">@Summary(sender) · @sender.FrequencyMHz.ToString("0.000") MHz · @sender.SnrDb.ToString("0") dB</div>
+                    <div class="pw-buttons">
+                        <button class="btn btn-sm btn-primary" @onclick="() => Name(sender)">Name it</button>
+                        @foreach (var known in Watch.MayBe(sender))
+                        {
+                            <button class="btn btn-sm btn-outline-info" title="It has the same layout and has not been heard since this one appeared. Some sensors pick a new ID when their battery is changed" @onclick="() => _inboxError = Watch.Rebind(sender, known.Id)">This is @known.Name</button>
+                        }
+                        @if (Watch.HasSignal(sender.Key))
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" title="Copies its signal to your captures and opens it" @onclick="() => OpenSignal(sender)">Open in Packet Analyzer</button>
+                        }
+                        <select class="form-select form-select-sm pw-ignore" aria-label="Ignore" value="" @onchange="e => Ignore(sender, e)">
+                            <option value="">Ignore…</option>
+                            <option value="@IgnoreScope.Sender">This sender</option>
+                            <option value="@IgnoreScope.Packet">Only this exact packet</option>
+                            <option value="@IgnoreScope.Protocol">All unknown @sender.Protocol</option>
+                        </select>
+                    </div>
+                </div>
+            }
+        </section>
+    </div>
+
+    <TimelineCard Timeline="_timeline" Picked="_picked" OnPick="Pick">
+        <select class="form-select form-select-sm" aria-label="Device" @bind="_logDevice" @bind:after="Load">
+            <option value="">Everything</option>
+            @foreach (var device in _devices)
+            {
+                <option value="@device.Device.Id">@device.Device.Name</option>
+            }
+        </select>
+        <select class="form-select form-select-sm" aria-label="Time" @bind="_logHours" @bind:after="ChooseTime">
+            <option value="1">Last hour</option>
+            <option value="24">Last 24 hours</option>
+            <option value="168">Last 7 days</option>
+            <option value="2160">Last 90 days</option>
+        </select>
+    </TimelineCard>
+
+    <section class="pw-card pw-log">
+        <div class="pw-log-head">
+            <h5 class="pw-log-title"><i class="bi bi-list-ul"></i> Log</h5>
+            @if (_picked is { } picked)
+            {
+                <button type="button" class="btn btn-sm btn-outline-info" title="Show the whole time again" @onclick="() => Pick(null)">@Time(picked.FromUtc) – @Time(picked.ToUtc) <i class="bi bi-x-lg"></i></button>
+            }
+            <a class="btn btn-sm btn-outline-secondary" href="@CsvUrl" download title="The named devices' packets in this time, as a spreadsheet"><i class="bi bi-download"></i> CSV</a>
+        </div>
+        @if (_log.Count == 0)
+        {
+            <p class="pw-help">Nothing in this time.</p>
+        }
+        else
+        {
+            <div class="pw-scroll">
+                <table class="pw-table">
+                    <thead><tr><th>Time</th><th>Device</th><th>Values</th><th>Copies</th><th>Signal</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in _log)
+                        {
+                            @if (row.Gap is { } gap)
+                            {
+                                <tr class="pw-gap" @key="(gap.WatchId, gap.FromUtc)">
+                                    <td>@Time(gap.FromUtc)</td>
+                                    <td colspan="4">@WatchName(gap.WatchId) not listening @(gap.ToUtc is { } to ? $"for {Span(to - gap.FromUtc)}" : "since then"): @gap.Reason</td>
+                                </tr>
+                            }
+                            else if (row.Event is { } e)
+                            {
+                                <tr @key="e.Id">
+                                    <td class="pw-nowrap" title="@e.Utc.ToString("u")">@Time(e.Utc)</td>
+                                    <td>@(e.DeviceId is { } id ? DeviceName(id) : "Unknown") <span class="pw-note">@(e.DeviceId == null ? e.Protocol : "")</span></td>
+                                    <td>
+                                        @string.Join(" · ", e.Values.Select(v => $"{v.Name} {v.Text}"))
+                                        @if (e.Note.Length > 0)
+                                        {
+                                            <span class="pw-tag pw-tag-warn" title="Not passed on to webhooks or MQTT">@e.Note</span>
+                                        }
+                                    </td>
+                                    <td title="@($"{e.DurationMs:0} ms")">@e.Copies</td>
+                                    <td class="pw-nowrap" title="@($"{e.SignalDbfs:0} dBFS on {e.Radio}")">@e.SnrDb.ToString("0") dB</td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (_logFull)
+            {
+                <div class="pw-note">The latest @LogRows packets. The CSV has them all.</div>
+            }
+        }
+    </section>
+    </div>
+    <SettingsPanel @ref="_panel" Collapsed="!_settings" OnToggleCollapse="() => ShowSettingsAsync(!_settings)" OnImported="d => Open(d, null, isNew: true)" />
+    </div>
+
+    @if (_editing is { } editing)
+    {
+        <DeviceEditor @key="editing.Device.Id" Device="editing.Device" Bits="@editing.Bits" IsNew="editing.IsNew" OnClose="() => { _editing = null; Load(); }" />
+    }
+</div>
+
+@code {
+    private const int LogRows = 200;
+    private const string SettingsKey = "packetWatch.settings";
+
+    private sealed record LogRow(DateTime Utc, LoggedEvent? Event, CoveragePeriod? Gap);
+
+    private IReadOnlyList<DeviceState> _devices = Array.Empty<DeviceState>();
+    private IReadOnlyList<InboxSender> _inbox = Array.Empty<InboxSender>();
+    private readonly HashSet<string> _unseen = new();
+    private List<LogRow> _log = new();
+    private bool _logFull, _settings, _busy;
+    private SettingsPanel? _panel;
+    private string _logDevice = "";
+    private int _logHours = 24;
+    private PacketTimeline _timeline = null!;
+    private (string Rows, int Hours, DateTime Utc) _drawn;
+    private (DateTime FromUtc, DateTime ToUtc)? _picked;
+    private string? _inboxError;
+    private (WatchDevice Device, string? Bits, bool IsNew)? _editing;
+    private int _changed = 1;
+    private readonly CancellationTokenSource _closed = new();
+
+    protected override void OnInitialized()
+    {
+        Load();
+        if (!RendererInfo.IsInteractive)
+            return;
+        Watch.Changed += OnChanged;
+        _ = RefreshAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        try
+        {
+            if (await JS.InvokeAsync<string?>("localStorage.getItem", SettingsKey) == "open")
+            {
+                _settings = true;
+                StateHasChanged();
+            }
+        }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>Opens or collapses the settings card, which this browser remembers.</summary>
+    private async Task ShowSettingsAsync(bool open)
+    {
+        _settings = open;
+        try { await JS.InvokeVoidAsync("localStorage.setItem", SettingsKey, open ? "open" : "collapsed"); }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+    }
+
+    private Task AddWatchAsync()
+    {
+        _panel?.AddWatch();
+        return ShowSettingsAsync(true);
+    }
+
+    private void OnChanged() => Interlocked.Exchange(ref _changed, 1);
+
+    /// <summary>Follows the service twice a second at most, and the "ago" times now and then.</summary>
+    private async Task RefreshAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            for (int tick = 1; await timer.WaitForNextTickAsync(_closed.Token); tick++)
+            {
+                bool changed = Interlocked.Exchange(ref _changed, 0) == 1;
+                if (!changed && tick % 10 != 0)
+                    continue;
+                await InvokeAsync(() =>
+                {
+                    if (changed)
+                        Load();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void Load()
+    {
+        _devices = Watch.Devices;
+        // By when they appeared, not when last heard: a row must not move away under the mouse
+        _inbox = Watch.Inbox.OrderByDescending(s => s.FirstUtc).ToArray();
+        foreach (var sender in _inbox.Where(s => !s.Seen))
+            _unseen.Add(sender.Key);
+        // Looking at the page is looking at the inbox; the marks stay until it is closed
+        if (RendererInfo.IsInteractive)
+            Watch.MarkInboxSeen();
+
+        var now = DateTime.UtcNow;
+        DrawTimeline(now);
+        var from = _picked?.FromUtc ?? PacketTimeline.Window(_logHours, now).FromUtc;
+        var to = _picked?.ToUtc;
+        var events = Watch.Log.Events(_logDevice.Length > 0 ? _logDevice : null, from, to, LogRows);
+        _logFull = events.Count == LogRows;
+        var gapsFrom = _logFull ? events[^1].Utc : from;
+        _log = events.Select(e => new LogRow(e.Utc, e, null))
+            .Concat(Gaps(gapsFrom, to < now ? to.Value : now).Select(g => new LogRow(g.FromUtc, null, g)))
+            .OrderByDescending(r => r.Utc).ToList();
+    }
+
+    /// <summary>
+    /// Counts the packets for the timeline. Over many days that is a lot to read and a new packet hardly shows, so
+    /// it is not done for every one.
+    /// </summary>
+    private void DrawTimeline(DateTime now)
+    {
+        string rows = _logDevice + string.Join("\n", _devices.Select(d => d.Device.Id + d.Device.Name));
+        if (_drawn.Rows == rows && _drawn.Hours == _logHours && _logHours > 24 && now - _drawn.Utc < TimeSpan.FromSeconds(30))
+            return;
+        _drawn = (rows, _logHours, now);
+        string? first = Watch.Settings.Watches.FirstOrDefault(w => w.Enabled)?.Id;
+        _timeline = PacketTimeline.Build(Watch.Log,
+            _devices.Where(d => _logDevice.Length == 0 || d.Device.Id == _logDevice).Select(d => (d.Device.Id, d.Device.Name, d.Logged?.WatchId ?? first)).ToArray(),
+            _logDevice.Length == 0, _logHours, now);
+    }
+
+    private void Pick((DateTime FromUtc, DateTime ToUtc)? time)
+    {
+        _picked = time;
+        Load();
+    }
+
+    private void ChooseTime()
+    {
+        _picked = null;
+        Load();
+    }
+
+    /// <summary>Times without listening worth a line, with the ones that follow each other joined.</summary>
+    private IEnumerable<CoveragePeriod> Gaps(DateTime from, DateTime to)
+    {
+        var watched = Watch.Settings.Watches.Select(w => w.Id).ToHashSet();
+        string? only = _logDevice.Length > 0 ? _devices.FirstOrDefault(d => d.Device.Id == _logDevice)?.Logged?.WatchId : null;
+        foreach (var watch in Watch.Log.Coverage(from, to, only, gapsOnly: true).Where(g => watched.Contains(g.WatchId)).GroupBy(g => g.WatchId))
+        {
+            var joined = new List<CoveragePeriod>();
+            foreach (var gap in watch.Reverse())
+            {
+                if (joined.Count > 0 && joined[^1].ToUtc is { } end && gap.FromUtc - end < TimeSpan.FromSeconds(1))
+                    joined[^1] = joined[^1] with { ToUtc = gap.ToUtc, Reason = Longer(joined[^1], gap) };
+                else
+                    joined.Add(gap);
+            }
+            foreach (var gap in joined.Where(g => (g.ToUtc ?? to) - g.FromUtc >= TimeSpan.FromSeconds(5)))
+                yield return gap;
+        }
+    }
+
+    private static string Longer(CoveragePeriod a, CoveragePeriod b) =>
+        (a.ToUtc ?? DateTime.UtcNow) - a.FromUtc >= (b.ToUtc ?? DateTime.UtcNow) - b.FromUtc ? a.Reason : b.Reason;
+
+    private IEnumerable<string> Warnings()
+    {
+        foreach (var segment in Watch.Segments)
+        {
+            if (Watch.IsRunning && !segment.Listening && Watch.IsListening)
+                yield return $"{string.Join(", ", segment.Segment.WatchIds.Select(WatchName))}: {segment.Status}";
+            if (segment.ClippedFraction > 0.001)
+                yield return $"The signal is too strong for {segment.Radio}: {segment.ClippedFraction:P1} of the samples are clipped. Lower the gain in the watch's settings.";
+            if (segment.Channels.Any(c => c.IsDeaf))
+                yield return $"The gain is too low for {segment.Radio} to hear much. Raise it in the watch's settings.";
+            if (segment.Channels.Any(c => c.IsBusy))
+                yield return $"Busy: something sends all the time on {string.Join(", ", segment.Channels.Where(c => c.IsBusy).Select(c => $"{c.Channel.CenterMHz:0.00}").Distinct())} MHz, so packets there may be missed.";
+            if (segment.BurstsDropped > 0)
+                yield return $"This computer is too slow to decode everything: {segment.BurstsDropped} signals were skipped.";
+        }
+    }
+
+    private async Task StartAsync()
+    {
+        if (Watch.Settings.Watches.Count == 0)
+        {
+            await AddWatchAsync();
+            return;
+        }
+        _busy = true;
+        try { await Watch.StartAsync(); }
+        finally { _busy = false; }
+    }
+
+    private async Task StopAsync()
+    {
+        _busy = true;
+        try { await Watch.StopAsync(); }
+        finally { _busy = false; }
+    }
+
+    private void Open(WatchDevice device, string? bits, bool isNew) => _editing = (device, bits, isNew);
+
+    private void Edit(DeviceState device) => Open(device.Device, device.Logged?.Bits, isNew: false);
+
+    private void Name(InboxSender sender)
+    {
+        var fields = PacketMatcher.Read(sender.Protocol, sender.Layout, sender.Bits)?.Fields ?? Array.Empty<FieldReading>();
+        Open(new WatchDevice
+        {
+            Protocol = sender.Protocol,
+            Layout = sender.Layout,
+            Identity = sender.Identity,
+            Keep = fields.Select(f => f.Name).Where(n => !sender.Identity.ContainsKey(n)).Distinct().ToArray(),
+            Kind = fields.Any(f => f.Name.Contains("temp", StringComparison.OrdinalIgnoreCase) || f.Name.Contains("humid", StringComparison.OrdinalIgnoreCase) || f.Unit.Length > 0)
+                ? WatchDeviceKind.Sensor : WatchDeviceKind.Remote,
+        }, sender.Bits, isNew: true);
+    }
+
+    private void Ignore(InboxSender sender, ChangeEventArgs e)
+    {
+        if (Enum.TryParse<IgnoreScope>(e.Value?.ToString(), out var scope))
+            Watch.Ignore(sender, scope);
+        Load();
+    }
+
+    private void OpenSignal(InboxSender sender)
+    {
+        if (Watch.OpenSignal(sender) is { } file)
+            Navigation.NavigateTo($"packet-analyzer?file={Uri.EscapeDataString(file)}");
+        else
+            _inboxError = "The signal is no longer there.";
+    }
+
+    private string CsvUrl => $"api/packet-watch/log.csv?device={Uri.EscapeDataString(_logDevice)}&from={_picked?.FromUtc ?? DateTime.UtcNow.AddHours(-_logHours):yyyy-MM-ddTHH:mm:ssZ}"
+        + (_picked is { } picked ? $"&to={picked.ToUtc:yyyy-MM-ddTHH:mm:ssZ}" : "");
+
+    private static IEnumerable<FieldReading> Kept(DeviceState device) =>
+        device.Latest?.Fields.Where(f => device.Device.Keep.Contains(f.Name)) ?? Array.Empty<FieldReading>();
+
+    private static string Summary(InboxSender sender) => PacketMatcher.Read(sender.Protocol, sender.Layout, sender.Bits) is { } reading
+        ? string.Join(" · ", reading.Fields.Where(f => !sender.Identity.ContainsKey(f.Name)).Take(4).Select(f => $"{f.Name} {f.Text}")) : sender.Bits;
+
+    private string DeviceName(string id) => _devices.FirstOrDefault(d => d.Device.Id == id)?.Device.Name ?? "Removed device";
+
+    private string WatchName(string id) => Watch.Settings.Watches.FirstOrDefault(w => w.Id == id) is { } watch
+        ? watch.Name.Length > 0 ? watch.Name : watch.ToString() : "A removed watch";
+
+    private static string Time(DateTime utc)
+    {
+        var local = utc.ToLocalTime();
+        return local.Date == DateTime.Today ? local.ToString("HH:mm:ss") : local.ToString("MMM d HH:mm:ss");
+    }
+
+    private static string Ago(DateTime utc) => DateTime.UtcNow - utc is { TotalSeconds: >= 5 } ago ? $"{Span(ago)} ago" : "just now";
+
+    private static string Span(TimeSpan span) => span.TotalSeconds < 90 ? $"{span.TotalSeconds:0} s"
+        : span.TotalMinutes < 90 ? $"{span.TotalMinutes:0} min" : span.TotalHours < 48 ? $"{span.TotalHours:0} h" : $"{span.TotalDays:0} days";
+
+    public void Dispose()
+    {
+        Watch.Changed -= OnChanged;
+        _closed.Cancel();
+    }
+}

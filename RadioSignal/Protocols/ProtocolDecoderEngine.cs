@@ -1023,9 +1023,23 @@ namespace RadioSignal.Protocols
         /// </summary>
         public ProtocolSignature? DraftSignatureOverride { get; set; }
 
+        /// <summary>
+        /// Decode registered protocols only: the generic Manchester, NRZ and PWM decoders, which guess at an unknown
+        /// signal, are skipped. For unattended decoding (Packet Watch), where a guess would be logged as a reading.
+        /// </summary>
+        public bool RegisteredProtocolsOnly { get; set; }
+
+        /// <summary>
+        /// The registered protocols to try, by name, or null for all. Applied before decoding rather than to its results,
+        /// because of protocols that read the same bits only one is reported, and it might be one not asked for.
+        /// </summary>
+        public IReadOnlySet<string>? AcceptedProtocols { get; set; }
+
         private IReadOnlyList<ProtocolSignature> GetActiveSignatures()
         {
             var known = KnownSignatures;
+            if (AcceptedProtocols is { } accepted)
+                known = known.Where(s => accepted.Contains(s.Name)).ToArray();
             var draft = DraftSignatureOverride;
             if (draft == null)
                 return known;
@@ -1171,7 +1185,7 @@ namespace RadioSignal.Protocols
             }
 
             // 3. Try Manchester (Bi-Phase) Decoding if no Known PWM signature matched
-            if (discoveredPackets.Count == 0 && tShort >= 80 && tLong >= tShort * 1.55 && tLong <= tShort * 2.55)
+            if (!RegisteredProtocolsOnly && discoveredPackets.Count == 0 && tShort >= 80 && tLong >= tShort * 1.55 && tLong <= tShort * 2.55)
             {
                 var manchesterPackets = TryManchesterDecode(pulses, tShort, tLong, tSync, clusterCv, isFsk, fskDeviationKHz);
                 foreach (var mp in manchesterPackets)
@@ -1182,7 +1196,7 @@ namespace RadioSignal.Protocols
             }
 
             // 4. Try NRZ / Preamble + Sync-Word Packet Decoding (especially common in 2-FSK / GFSK)
-            if (discoveredPackets.Count == 0)
+            if (!RegisteredProtocolsOnly && discoveredPackets.Count == 0)
             {
                 var nrzPackets = TryFskNrzDecode(pulses, tSync, isFsk, fskDeviationKHz);
                 foreach (var np in nrzPackets)
@@ -1193,7 +1207,7 @@ namespace RadioSignal.Protocols
             }
 
             // 5. Run Universal Blind PWM Decoder if no known signature, Manchester, or NRZ packet matched AND pulses form tight clusters
-            if (discoveredPackets.Count == 0 &&
+            if (!RegisteredProtocolsOnly && discoveredPackets.Count == 0 &&
                 tShort >= 120 &&
                 tLong >= tShort * 1.6 &&
                 tLong <= tShort * 4.5 &&

@@ -1477,10 +1477,11 @@ namespace RadioSignal
         /// What the Listening Post asks the scheduler for: background listening across the band, which pauses for
         /// anything more urgent.
         /// </summary>
-        private static RadioRequest ListeningRequest(double centerFrequencyMHz, double bandwidthMHz, string owner = "Listening Post") => new()
+        private static RadioRequest ListeningRequest(double centerFrequencyMHz, double bandwidthMHz, string owner = "Listening Post",
+            RadioPriority priority = RadioPriority.Background) => new()
         {
             Owner = owner,
-            Priority = RadioPriority.Background,
+            Priority = priority,
             Preemptible = true,
             Span = FrequencyRange.Around(centerFrequencyMHz, bandwidthMHz),
         };
@@ -1499,13 +1500,16 @@ namespace RadioSignal
         /// <paramref name="lnaGainDb"/> and <paramref name="vgaGainDb"/> start the stream at the consumer's own gains
         /// instead of this pipeline's, and <see cref="RawRxLease.SetGains"/> changes them live. That way a consumer
         /// that tunes its own gain (the ADS-B gain finder) never moves the gains the Oscilloscope uses.
+        /// <paramref name="priority"/> is how readily the radio is given up: unattended watching asks at
+        /// <see cref="RadioPriority.Monitor"/>.
         /// </para>
         /// </summary>
         public async Task<RawRxLease?> OpenRawRxAsync(double centerFrequencyMHz, double sampleRateMHz, double filterBandwidthMHz,
             bool enableAmp = false, CancellationToken cancellationToken = default,
-            string owner = "Listening Post", double? lnaGainDb = null, double? vgaGainDb = null)
+            string owner = "Listening Post", double? lnaGainDb = null, double? vgaGainDb = null,
+            RadioPriority priority = RadioPriority.Background)
         {
-            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz, owner), cancellationToken);
+            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz, owner, priority), cancellationToken);
             RawRxLease? lease = null;
             try
             {
@@ -1549,9 +1553,11 @@ namespace RadioSignal
         /// radio cannot pack (<see cref="CanPackBand"/>). Dispose the lease to stop.
         /// </summary>
         public async Task<PackedRxLease?> OpenPackedRxAsync(double centerFrequencyMHz, double sampleRateMHz, double filterBandwidthMHz,
-            int fftSize, bool enableAmp = false, CancellationToken cancellationToken = default)
+            int fftSize, bool enableAmp = false, CancellationToken cancellationToken = default,
+            string owner = "Listening Post", double? lnaGainDb = null, double? vgaGainDb = null,
+            RadioPriority priority = RadioPriority.Background)
         {
-            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz), cancellationToken);
+            var hold = await HoldRadioAsync(ListeningRequest(centerFrequencyMHz, filterBandwidthMHz, owner, priority), cancellationToken);
             PackedRxLease? lease = null;
             try
             {
@@ -1564,8 +1570,8 @@ namespace RadioSignal
                     hw.SampleFrequencyMHz = sampleRateMHz;
                     hw.FilterBandwidthMHz = filterBandwidthMHz; // after the sample rate, which may reset it
                     hw.CarrierFrequencyMHz = Corrected(hw, centerFrequencyMHz);
-                    hw.LNAGainDb = _LNAGainDb;
-                    hw.VGAGainDb = _VGAGainDb;
+                    hw.LNAGainDb = lnaGainDb ?? _LNAGainDb;
+                    hw.VGAGainDb = vgaGainDb ?? _VGAGainDb;
                     var stream = packing.StartPackedRx(fftSize, enableAmp);
                     _AMPEnable = enableAmp;
                     lease = new PackedRxLease(this, stream, hold);

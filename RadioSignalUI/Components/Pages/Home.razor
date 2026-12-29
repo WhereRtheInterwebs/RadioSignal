@@ -1,5 +1,6 @@
 @page "/"
 @using RadioSignal
+@inject RadioSignalUI.Services.PacketWatch.PacketWatchService PacketWatch
 @inject RadioPipeline radio
 @inject RadioSignalUI.Services.ProbePowerWatch Power
 @inject NavigationManager Navigation
@@ -167,6 +168,27 @@
 
                 <p class="card-desc">
                     Live map of the aircraft around you from their 1090 MHz ADS-B and Mode S transponders. Picks its own gain, and maps the coverage your antenna actually gets.
+                </p>
+            </a>
+
+            <a href="packet-watch" class="tool-card-glass" title="Open Packet Watch">
+                <div class="card-header-row">
+                    <div class="tool-icon-box">
+                        <i class="bi bi-ear fs-4"></i>
+                    </div>
+                    <span class="card-route-tag">/packet-watch</span>
+                </div>
+
+                <div class="card-title-row">
+                    <h2 class="card-title">Packet Watch</h2>
+                    @if (PacketWatch.NewSenders is > 0 and var unknown)
+                    {
+                        <span class="badge text-bg-info" title="Senders it doesn't know yet, waiting in its inbox">@unknown new</span>
+                    }
+                </div>
+
+                <p class="card-desc">
+                    Listens unattended for weather stations, remotes and other digital packets on whatever radio is spare. Logs their readings and passes them on by webhook or MQTT.
                 </p>
             </a>
 

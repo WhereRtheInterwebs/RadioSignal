@@ -1,0 +1,165 @@
+@using System.Globalization
+@using System.Text.Json
+@using RadioSignalUI.Services.PacketWatch
+
+<div class="pw-form" data-fill-options="@FillOptions()">
+    <div class="pw-row">
+        <label class="pw-field"><span>Name (optional)</span><input class="form-control form-control-sm" @bind="_name" /></label>
+        <label class="pw-field">
+            <span>When</span>
+            <select class="form-select form-select-sm" @bind="_trigger">
+                <option value="@WebhookTrigger.EveryEvent">Every packet</option>
+                <option value="@WebhookTrigger.FieldEquals">A field is…</option>
+                <option value="@WebhookTrigger.FieldChanged">A field changed</option>
+                <option value="@WebhookTrigger.CrossesAbove">A number rises above…</option>
+                <option value="@WebhookTrigger.CrossesBelow">A number falls below…</option>
+                <option value="@WebhookTrigger.Overdue">It is overdue</option>
+                <option value="@WebhookTrigger.HeardAgain">It is heard again</option>
+            </select>
+        </label>
+    </div>
+    @if (_trigger is not (WebhookTrigger.EveryEvent or WebhookTrigger.Overdue or WebhookTrigger.HeardAgain))
+    {
+        <div class="pw-row">
+            <label class="pw-field">
+                <span>Field</span>
+                <select class="form-select form-select-sm" @bind="_field">
+                    <option value="">Choose…</option>
+                    @foreach (var field in Fields.Where(f => _trigger is not (WebhookTrigger.CrossesAbove or WebhookTrigger.CrossesBelow) || f.Number != null))
+                    {
+                        <option value="@field.Name">@field.Name</option>
+                    }
+                </select>
+            </label>
+            @if (_trigger == WebhookTrigger.FieldEquals)
+            {
+                <label class="pw-field">
+                    <span>Is</span>
+                    <input class="form-control form-control-sm" @bind="_value" list="@($"values-{Hook.Id}")" />
+                    <datalist id="@($"values-{Hook.Id}")">
+                        @foreach (string label in Fields.FirstOrDefault(f => f.Name == _field)?.Definition.EnumMap?.Values.AsEnumerable() ?? Array.Empty<string>())
+                        {
+                            <option value="@label"></option>
+                        }
+                    </datalist>
+                </label>
+            }
+            else if (_trigger != WebhookTrigger.FieldChanged)
+            {
+                <label class="pw-field pw-narrow"><span>Threshold</span><input class="form-control form-control-sm" type="number" step="any" @bind="_threshold" /></label>
+                <label class="pw-field pw-narrow" title="How far it must come back before crossing counts again"><span>Margin</span><input class="form-control form-control-sm" type="number" step="any" min="0" @bind="_margin" /></label>
+            }
+        </div>
+    }
+    <div class="pw-row">
+        <label class="pw-field pw-narrow">
+            <span>Method</span>
+            <select class="form-select form-select-sm" @bind="_method">
+                @foreach (string method in new[] { "POST", "GET", "PUT", "PATCH", "DELETE" })
+                {
+                    <option>@method</option>
+                }
+            </select>
+        </label>
+        <label class="pw-field pw-grow"><span>URL</span><input class="form-control form-control-sm" @bind="_url" data-fill autocomplete="off" spellcheck="false" placeholder="http://homeassistant.local:8123/api/webhook/…" /></label>
+        <label class="pw-field pw-narrow" title="0 for no limit"><span>At most every (s)</span><input class="form-control form-control-sm" type="number" min="0" @bind="_every" /></label>
+    </div>
+    @if (_method != "GET")
+    {
+        <label class="pw-field"><span>Body</span><textarea class="form-control form-control-sm pw-mono" rows="3" @bind="_body" data-fill spellcheck="false" placeholder="@BodyExample"></textarea></label>
+    }
+    <label class="pw-field">
+        <span>Headers, one on each line <button type="button" class="btn btn-link btn-sm p-0" @onclick="() => _reveal = !_reveal">@(_reveal ? "Hide" : "Show")</button></span>
+        <textarea class="form-control form-control-sm pw-mono @(_reveal ? null : "pw-secret")" rows="2" @bind="_headers" data-fill autocomplete="off" spellcheck="false" placeholder="Authorization: Bearer …"></textarea>
+    </label>
+    <div class="pw-note">
+        Type <code>{{</code> in the URL, body or headers to put in a value from the packet. Add <code>.text</code> to its name for the unit, or <code>.raw</code> for the number as sent. Headers are stored as plain text.
+    </div>
+    @if (_error != null)
+    {
+        <div class="pw-error" role="alert">@_error</div>
+    }
+    <div class="pw-buttons">
+        <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAsync">Save webhook</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnCancel">Cancel</button>
+    </div>
+</div>
+
+@code {
+    private const string BodyExample = "{\"device\": \"{{device}}\", \"id\": \"{{eventId}}\"}";
+
+    [Parameter, EditorRequired] public Webhook Hook { get; set; } = null!;
+    [Parameter] public IReadOnlyList<FieldReading> Fields { get; set; } = Array.Empty<FieldReading>();
+    [Parameter] public EventCallback<Webhook> OnSave { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private string? _loaded, _error;
+    private string _name = "", _field = "", _value = "", _method = "POST", _url = "", _body = "", _headers = "";
+    private WebhookTrigger _trigger;
+    private double _threshold, _margin;
+    private int _every;
+    private bool _reveal;
+
+    protected override void OnParametersSet()
+    {
+        if (_loaded == Hook.Id)
+            return;
+        _loaded = Hook.Id;
+        (_name, _trigger, _field, _value) = (Hook.Name, Hook.Trigger, Hook.Field, Hook.Value);
+        (_threshold, _margin, _every) = (Hook.Threshold, Hook.Margin, Hook.MinIntervalSeconds);
+        (_method, _url, _body) = (Hook.Method, Hook.Url, Hook.Body);
+        _headers = string.Join("\n", Hook.Headers.Select(h => $"{h.Key}: {h.Value}"));
+        _reveal = Hook.Headers.Count == 0;
+    }
+
+    /// <summary>What packetWatch.js offers after <c>{{</c>, each with what it is now.</summary>
+    private string FillOptions() => JsonSerializer.Serialize(Fields.SelectMany(f => new[]
+        {
+            new { name = f.Name, about = f.Value, more = false },
+            new { name = f.Name + ".text", about = f.Text, more = true },
+            new { name = f.Name + ".raw", about = f.Raw.ToString(CultureInfo.InvariantCulture), more = true },
+        })
+        .Concat(new[]
+        {
+            new { name = "device", about = "The device's name", more = false },
+            new { name = "time", about = "When it was sent (UTC)", more = false },
+            new { name = "eventId", about = "Different for each packet", more = false },
+        }));
+
+    private async Task SaveAsync()
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string line in _headers.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            int colon = line.IndexOf(':');
+            if (colon <= 0)
+            {
+                _error = "Each header needs a name, a colon and a value.";
+                return;
+            }
+            headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+        }
+        var hook = Hook with
+        {
+            Name = _name.Trim(), Trigger = _trigger, Field = _field, Value = _value.Trim(), Threshold = _threshold, Margin = _margin,
+            MinIntervalSeconds = _every, Method = _method, Url = _url.Trim(), Body = _body, Headers = headers,
+        };
+        _error = WebhookSender.Validate(hook, Fields.Select(f => f.Name).ToArray());
+        if (_error == null)
+            await OnSave.InvokeAsync(hook);
+    }
+
+    /// <summary>Only the host: the rest of a URL is often a secret.</summary>
+    public static string HostOf(string url) => Uri.TryCreate(url.Replace("{{", "").Replace("}}", ""), UriKind.Absolute, out var uri) ? uri.Host : "Webhook";
+
+    public static string Describe(Webhook hook) => hook.Trigger switch
+    {
+        WebhookTrigger.EveryEvent => "Every packet",
+        WebhookTrigger.FieldChanged => $"When {hook.Field} changes",
+        WebhookTrigger.FieldEquals => $"When {hook.Field} is {hook.Value}",
+        WebhookTrigger.CrossesAbove => $"When {hook.Field} rises above {hook.Threshold}",
+        WebhookTrigger.CrossesBelow => $"When {hook.Field} falls below {hook.Threshold}",
+        WebhookTrigger.Overdue => "When it is overdue",
+        _ => "When it is heard again",
+    } + $" → {HostOf(hook.Url)}" + (hook.MinIntervalSeconds > 0 ? $", at most every {hook.MinIntervalSeconds} s" : "");
+}

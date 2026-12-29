@@ -1,0 +1,122 @@
+namespace RadioSignalUI.Services.PacketWatch;
+
+/// <summary>How many packets of a device, or of unknown senders of a protocol, were logged in one slot of time.</summary>
+/// <param name="Slot">Counted from the start of the time asked for.</param>
+/// <param name="WatchId">The watch that heard the last of them.</param>
+public sealed record PacketCount(string? DeviceId, string Protocol, string WatchId, int Slot, int Count, DateTime LastUtc);
+
+/// <summary>Packets in one slot of a row.</summary>
+public sealed record TimelineMark(int Slot, int Count, DateTime LastUtc);
+
+/// <summary>A stretch in which a row's watch was not listening, in slots with fractions.</summary>
+public sealed record TimelineGap(double From, double To, string Reason);
+
+/// <summary>One row of the timeline.</summary>
+/// <param name="DeviceId">Null for unknown senders.</param>
+public sealed record TimelineRow(string Name, string? DeviceId, IReadOnlyList<TimelineMark> Marks, IReadOnlyList<TimelineGap> Gaps);
+
+/// <summary>
+/// The log as a picture: a row for each device and each protocol of unknown senders, with when they were heard and when
+/// nothing was listening. Slots start at round times, so marks don't change as time goes on, they only move along.
+/// </summary>
+public sealed record PacketTimeline(DateTime FromUtc, TimeSpan Slot, IReadOnlyList<TimelineRow> Rows)
+{
+    public const int Slots = 240;
+
+    /// <summary>More kinds of unknown senders than this share a row: a noisy band can have dozens.</summary>
+    public const int MaxUnknownRows = 4;
+
+    public DateTime ToUtc => At(Slots);
+
+    public DateTime At(double slot) => FromUtc + slot * Slot;
+
+    /// <summary>Where a time is, in slots.</summary>
+    public double Place(DateTime utc) => (utc - FromUtc) / Slot;
+
+    /// <summary>The time a log of the last <paramref name="hours"/> covers, from a round time to just past now.</summary>
+    public static (DateTime FromUtc, TimeSpan Slot) Window(int hours, DateTime nowUtc)
+    {
+        var slot = TimeSpan.FromHours(hours) / Slots;
+        var end = new DateTime((nowUtc.Ticks / slot.Ticks + 1) * slot.Ticks, DateTimeKind.Utc);
+        return (end - Slots * slot, slot);
+    }
+
+    /// <param name="devices">The devices to show, each in a row even when it was not heard, and the watch that hears it if known.</param>
+    /// <param name="withUnknown">Also show unknown senders.</param>
+    public static PacketTimeline Build(PacketWatchLog log, IReadOnlyList<(string Id, string Name, string? WatchId)> devices, bool withUnknown, int hours, DateTime nowUtc)
+    {
+        var (from, slot) = Window(hours, nowUtc);
+        var timeline = new PacketTimeline(from, slot, Array.Empty<TimelineRow>());
+        var counts = log.Counts(from, slot, Slots, withUnknown || devices.Count != 1 ? null : devices[0].Id);
+        var listening = log.Coverage(from, nowUtc).Reverse().ToLookup(c => c.WatchId);
+
+        TimelineRow Row(string name, string? id, string? watch, IEnumerable<PacketCount> packets) => new(name, id,
+            packets.GroupBy(p => p.Slot).OrderBy(g => g.Key).Select(g => new TimelineMark(g.Key, g.Sum(p => p.Count), g.Max(p => p.LastUtc))).ToArray(),
+            timeline.GapsOf(watch == null ? null : listening[watch], nowUtc));
+
+        var rows = devices.Select(d =>
+        {
+            var packets = counts.Where(c => c.DeviceId == d.Id).ToList();
+            return Row(d.Name, d.Id, packets.MaxBy(p => p.LastUtc)?.WatchId ?? d.WatchId, packets);
+        }).ToList();
+        if (withUnknown)
+        {
+            var unknown = counts.Where(c => c.DeviceId == null).GroupBy(c => c.Protocol).OrderByDescending(g => g.Sum(c => c.Count)).ThenBy(g => g.Key).ToList();
+            int own = unknown.Count <= MaxUnknownRows ? unknown.Count : MaxUnknownRows - 1;
+            rows.AddRange(unknown.Take(own).Select(g => Row($"Unknown {g.Key}", null, g.MaxBy(c => c.LastUtc)!.WatchId, g)));
+            var rest = unknown.Skip(own).SelectMany(g => g).ToList();
+            if (rest.Count > 0)
+                rows.Add(Row($"{unknown.Count - own} other unknown", null, rest.MaxBy(c => c.LastUtc)!.WatchId, rest));
+        }
+        return timeline with { Rows = rows };
+    }
+
+    /// <summary>When a watch did not listen, up to now: also before it was first started, which the log has no entry for.</summary>
+    /// <param name="periods">The watch's coverage, oldest first.</param>
+    private IReadOnlyList<TimelineGap> GapsOf(IEnumerable<CoveragePeriod>? periods, DateTime nowUtc)
+    {
+        if (periods == null)
+            return Array.Empty<TimelineGap>();
+        var gaps = new List<TimelineGap>();
+        double now = Place(nowUtc), done = 0;
+
+        void Add(double from, double to, string reason)
+        {
+            (from, to) = (Math.Max(from, 0), Math.Min(to, now));
+            // Too short to see. A retune, for one
+            if (to - from < 0.1)
+                return;
+            if (gaps.Count > 0 && gaps[^1].To >= from - 0.01 && gaps[^1].Reason == reason)
+                gaps[^1] = gaps[^1] with { To = to };
+            else
+                gaps.Add(new TimelineGap(from, to, reason));
+        }
+
+        foreach (var period in periods)
+        {
+            double from = Place(period.FromUtc), to = period.ToUtc is { } end ? Place(end) : now;
+            Add(done, from, "Not started");
+            if (!period.Listening)
+                Add(Math.Max(from, done), to, period.Reason);
+            done = Math.Max(done, to);
+        }
+        Add(done, now, "Not started");
+        return gaps;
+    }
+
+    /// <summary>Round local times to label, at most about ten.</summary>
+    public IEnumerable<(double Place, string Label)> Ticks()
+    {
+        var span = Slots * Slot;
+        var step = new[] { 10, 60 * 3, 60 * 24, 60 * 24 * 14 }.Select(m => TimeSpan.FromMinutes(m)).First(s => span / s <= 10);
+        var local = FromUtc.ToLocalTime().Date;
+        for (; ; local += step)
+        {
+            double place = Place(DateTime.SpecifyKind(local, DateTimeKind.Local).ToUniversalTime());
+            if (place > Slots)
+                yield break;
+            if (place >= 0)
+                yield return (place, local.TimeOfDay == TimeSpan.Zero ? local.ToString("MMM d") : local.ToString("HH:mm"));
+        }
+    }
+}
