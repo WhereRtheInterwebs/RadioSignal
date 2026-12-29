@@ -13,7 +13,7 @@
     </div>
     @if (Timeline.Rows.Count == 0)
     {
-        <p class="pw-help">Nothing in this time.</p>
+        <p class="pw-help">Nothing in the selected time range.</p>
     }
     <div class="pw-tl-body" @ref="_body" hidden="@(Timeline.Rows.Count == 0)">
         <div class="pw-tl-plot">

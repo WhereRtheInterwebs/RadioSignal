@@ -57,12 +57,12 @@
             {
                 @if (Watch.Settings.Watches.Count == 0)
                 {
-                    <p class="pw-help">Packet Watch decodes and logs packets on a frequency you choose, using a radio nothing else needs. Tell it what to listen for first.</p>
+                    <p class="pw-help">Packet Watch decodes and logs packets on selected frequencies, using an available radio. Add a watch to begin.</p>
                     <button class="btn btn-sm btn-primary" @onclick="AddWatchAsync">Add a watch</button>
                 }
                 else
                 {
-                    <p class="pw-help">No devices yet. Whatever it hears that it doesn't know appears in the inbox, where you can name it.</p>
+                    <p class="pw-help">No devices yet. Unknown devices appear in the Inbox.</p>
                 }
             }
             <div class="pw-devices">
@@ -107,7 +107,7 @@
             </h5>
             @if (_inbox.Count == 0)
             {
-                <p class="pw-help">Senders it doesn't know appear here.</p>
+                <p class="pw-help">Unknown senders appear here.</p>
             }
             @if (_inboxError != null)
             {
@@ -179,7 +179,7 @@
         </div>
         @if (_log.Count == 0)
         {
-            <p class="pw-help">Nothing in this time.</p>
+            <p class="pw-help">Nothing in the selected time range.</p>
         }
         else
         {
