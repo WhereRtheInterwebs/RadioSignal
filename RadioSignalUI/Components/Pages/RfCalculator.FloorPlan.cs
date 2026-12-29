@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
+using RadioSignalUI.Services;
 using RadioSignalUI.Services.RfMath;
 
 namespace RadioSignalUI.Components.Pages;
@@ -59,8 +60,6 @@ public partial class RfCalculator
         public string Name { get; set; } = "";
         public double X { get; set; }
         public double Y { get; set; }
-        public string FreqText { get; set; } = "";
-        public double? Hz { get; set; }
         public double PowerDbm { get; set; } = 20;
         public double GainDbi { get; set; } = 2.15;
         public string Color { get; set; } = TxColors[0];
@@ -69,12 +68,15 @@ public partial class RfCalculator
     /// <summary>A transmitter as the script saves it.</summary>
     public sealed record SavedTransmitter(int Id, string? Name, double X, double Y, double PowerDbm, double GainDbi, double Hz);
 
-    public sealed record SavedPlan(List<SavedTransmitter>? Transmitters, List<SavedReading>? Readings);
+    public sealed record SavedReceiver(double? GainDbi, double? SensitivityDbm);
 
-    public sealed record PlanInfo(bool HasImage, double? MetresPerPixel, double WidthPx, double HeightPx, int WallCount, bool CanUndo);
+    /// <summary>The working copy the browser kept: <paramref name="File"/> is the saved plan it goes with, if any.</summary>
+    public sealed record SavedPlan(List<SavedTransmitter>? Transmitters, List<SavedReading>? Readings, SavedReceiver? Receiver, string? File, bool Dirty);
+
+    public sealed record PlanInfo(bool HasImage, double? MetresPerPixel, double WidthPx, double HeightPx, int WallCount, bool CanUndo, string? File, bool Dirty);
 
     private readonly List<FloorTransmitter> _fpTx = [];
-    private string _fpTool = "wall";
+    private string _fpTool = "select";
     private string _fpWallType = "stud";
     private double _fpRxGain = 2.15;
     private double _fpSensitivity = -90;
@@ -96,8 +98,8 @@ public partial class RfCalculator
 
     private bool PlanScaled => _fpInfo?.MetresPerPixel is > 0;
 
-    /// <summary>The frequency the wall-loss table is shown at: the first transmitter's, else the page's.</summary>
-    private double PlanTableHz => _fpTx.FirstOrDefault(t => t.Hz is not null)?.Hz ?? _hz ?? 915e6;
+    /// <summary>The page's frequency, which every transmitter is on; null where the wall model doesn't reach.</summary>
+    private double? PlanHz => _hz is >= 1e5 and <= 100e9 ? _hz : null;
 
     private Dictionary<string, double[]> LossTables(double hz)
     {
@@ -139,8 +141,8 @@ public partial class RfCalculator
             y = t.Y,
             powerDbm = t.PowerDbm,
             gainDbi = t.GainDbi,
-            hz = t.Hz ?? 0,
-            loss = t.Hz is double hz ? LossTables(hz) : null,
+            hz = PlanHz ?? 0,
+            loss = PlanHz is double hz ? LossTables(hz) : null,
         }),
     };
 
@@ -158,11 +160,11 @@ public partial class RfCalculator
                 _fpReady = true;
                 var saved = await JS.InvokeAsync<SavedPlan?>("rfFloorPlan.init", PlanCanvasId, _fpRef, options);
                 _fpLastOptions = json;
-                if (saved is not null && (saved.Transmitters is { Count: > 0 } || saved.Readings is { Count: > 0 }))
-                {
-                    Adopt(saved.Transmitters, saved.Readings);
-                    StateHasChanged();
-                }
+                _fpFiles = FloorPlanLibrary.ListNames();
+                if (saved is not null)
+                    Adopt(saved.Transmitters, saved.Readings, saved.Receiver, keepFrequency: QueryMHz is not null); // a link to a frequency wins
+                await OpenLinkedPlan(saved);
+                StateHasChanged();
                 return;
             }
             await JS.InvokeVoidAsync("rfFloorPlan.update", PlanCanvasId, options);
@@ -178,8 +180,16 @@ public partial class RfCalculator
         catch (InvalidOperationException) { _fpReady = false; } // prerendering
     }
 
-    private void Adopt(List<SavedTransmitter>? transmitters, List<SavedReading>? readings)
+    private void Adopt(List<SavedTransmitter>? transmitters, List<SavedReading>? readings, SavedReceiver? receiver, bool keepFrequency = false)
     {
+        // The plan brings its frequency to the page. Plans from when each transmitter had its own go by the first.
+        if (!keepFrequency && transmitters?.FirstOrDefault(t => t.Hz is >= 1e5 and <= 100e9) is { } first && first.Hz != _hz)
+            SetFrequency(first.Hz);
+        // Plans kept before the receiver was part of them leave it as it is
+        if (receiver?.GainDbi is double gain && double.IsFinite(gain))
+            _fpRxGain = gain;
+        if (receiver?.SensitivityDbm is double sensitivity && double.IsFinite(sensitivity))
+            _fpSensitivity = sensitivity;
         _fpTx.Clear();
         foreach (var t in (transmitters ?? []).Take(MaxTransmitters))
             _fpTx.Add(FromSaved(t));
@@ -198,8 +208,6 @@ public partial class RfCalculator
         Y = t.Y,
         PowerDbm = double.IsFinite(t.PowerDbm) ? t.PowerDbm : 20,
         GainDbi = double.IsFinite(t.GainDbi) ? t.GainDbi : 0,
-        Hz = t.Hz > 0 ? t.Hz : null,
-        FreqText = t.Hz > 0 ? (t.Hz / 1e6).ToString("0.######", CultureInfo.InvariantCulture) : "",
         Color = ColorFor(t.Id),
     };
 
@@ -228,6 +236,14 @@ public partial class RfCalculator
     }
 
     [JSInvokable]
+    public void OnPlanDirty(bool dirty)
+    {
+        if (_fpInfo is not null)
+            _fpInfo = _fpInfo with { Dirty = dirty };
+        StateHasChanged();
+    }
+
+    [JSInvokable]
     public void OnScaleLine(double pixels)
     {
         _fpScalePx = pixels;
@@ -245,15 +261,12 @@ public partial class RfCalculator
             return;
         }
         var id = NextTransmitterId();
-        var hz = _fpTx.LastOrDefault()?.Hz ?? _hz ?? 915e6;
         _fpTx.Add(new FloorTransmitter
         {
             Id = id,
             Name = $"TX {id}",
             X = x,
             Y = y,
-            Hz = hz,
-            FreqText = (hz / 1e6).ToString("0.######", CultureInfo.InvariantCulture),
             PowerDbm = _fpTx.LastOrDefault()?.PowerDbm ?? 20,
             GainDbi = _fpTx.LastOrDefault()?.GainDbi ?? 2.15,
             Color = ColorFor(id),
@@ -282,9 +295,9 @@ public partial class RfCalculator
     }
 
     [JSInvokable]
-    public void OnProjectImported(List<SavedTransmitter> transmitters, List<SavedReading>? readings)
+    public void OnProjectImported(List<SavedTransmitter> transmitters, List<SavedReading>? readings, SavedReceiver? receiver)
     {
-        Adopt(transmitters, readings);
+        Adopt(transmitters, readings, receiver);
         _fpScalePx = null;
         StateHasChanged();
     }
@@ -444,7 +457,7 @@ public partial class RfCalculator
         await PlanCall("rfFloorPlan.cancelScale");
     }
 
-    private async Task NewBlankPlan()
+    private async Task ClearToBlank()
     {
         _fpTx.Clear();
         _fpReadings.Clear();
@@ -455,12 +468,6 @@ public partial class RfCalculator
     }
 
     private void RemoveTransmitter(FloorTransmitter t) => _fpTx.Remove(t);
-
-    private static void SetTransmitterFrequency(FloorTransmitter t, string? text)
-    {
-        t.FreqText = text ?? "";
-        t.Hz = RfCalc.TryParseFrequency(text, out var hz) && hz >= 1e5 && hz <= 100e9 ? hz : null;
-    }
 
     // A number for an input box, as typed: rounding it would rewrite the box under the cursor while typing
     private static string Inp(double v) => double.IsFinite(v) ? v.ToString("R", CultureInfo.InvariantCulture) : "";
@@ -487,11 +494,10 @@ public partial class RfCalculator
         return $"{L(info.WidthPx * mpp)} × {L(info.HeightPx * mpp)}";
     }
 
-    /// <summary>Materials the transmitters' frequencies are outside the ITU measurements for.</summary>
-    private IEnumerable<string> ExtrapolatedMaterials() =>
-        _fpTx.Where(t => t.Hz is not null)
-            .SelectMany(t => WallMaterials.WallTypes.SelectMany(w => w.Extrapolated(t.Hz!.Value)))
-            .Distinct().Select(m => m.Name.ToLowerInvariant());
+    /// <summary>Materials the page's frequency is outside the ITU measurements for.</summary>
+    private IEnumerable<string> ExtrapolatedMaterials() => PlanHz is double hz
+        ? WallMaterials.WallTypes.SelectMany(w => w.Extrapolated(hz)).Distinct().Select(m => m.Name.ToLowerInvariant())
+        : [];
 
     private async ValueTask DisposeFloorPlan()
     {

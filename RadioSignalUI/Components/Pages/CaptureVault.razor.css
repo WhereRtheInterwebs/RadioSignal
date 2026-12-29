@@ -1209,3 +1209,10 @@
     color: #c084fc;
     border-color: rgba(192, 132, 252, 0.45);
 }
+
+/* Floor plans saved from the RF Calculator */
+.cv-badge-plan {
+    background: rgba(56, 189, 248, 0.22);
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.45);
+}

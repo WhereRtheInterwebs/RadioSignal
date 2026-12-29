@@ -7,10 +7,38 @@
 // Everything is in plan pixels (pixels of the uploaded image); metresPerPixel turns them into metres. Walls, the
 // image and the scale live here and are kept in IndexedDB; the transmitters belong to Blazor, which is told when
 // one is placed, moved or removed, and they are saved with the plan so a reload brings everything back.
+//
+// What is on screen is a working copy. It can also be saved under a name, as a .plan file the server keeps
+// (FloorPlanLibrary); s.file is the one the working copy came from or was last saved to, if any.
 window.rfFloorPlan = (function () {
     const plans = new Map();
 
     const BLANK = { w: 1000, h: 750, mpp: 0.02 };        // a 20 m × 15 m sheet when there is no image
+
+    // What the page starts with when there is no plan of the user's to bring back: a small house, 14 × 9 m, on the
+    // blank sheet (50 px to the metre), with a sensor in the living room. Doors and windows lie along their walls.
+    // The concrete garage and middle wall, the metal garage door and fridge, and the sensor's low power (0 dBm) are there to
+    // give the heatmap its range: a 20 dBm router behind plasterboard and wood is strong everywhere in a house this size.
+    const HOUSE = {
+        walls: [
+            [150, 150, 850, 150, 'exterior-frame'], [850, 150, 850, 400, 'exterior-frame'],     // outside
+            [500, 600, 150, 600, 'exterior-frame'], [150, 600, 150, 150, 'exterior-frame'],
+            [500, 150, 500, 400, 'concrete'], [150, 400, 500, 400, 'stud'],                     // living room over kitchen
+            [500, 320, 850, 320, 'stud'], [680, 150, 680, 320, 'stud'],                         // hall, two bedrooms
+            [500, 400, 850, 400, 'concrete'], [850, 400, 850, 600, 'concrete'],                 // garage
+            [850, 600, 760, 600, 'concrete'], [600, 600, 500, 600, 'concrete'], [500, 600, 500, 400, 'concrete'],
+            [600, 600, 760, 600, 'metal'],                                                      // garage door
+            [270, 412, 310, 412, 'metal'],                                                      // fridge
+            [200, 150, 245, 150, 'door-solid'], [180, 600, 225, 600, 'door-solid'],             // front and back
+            [400, 400, 445, 400, 'door-hollow'], [500, 338, 500, 382, 'door-hollow'],
+            [600, 320, 645, 320, 'door-hollow'], [720, 320, 765, 320, 'door-hollow'], [780, 400, 825, 400, 'door-solid'],
+            [320, 150, 420, 150, 'window-double'], [150, 230, 150, 320, 'window-double'],
+            [320, 600, 420, 600, 'window-double'], [550, 150, 630, 150, 'window-double'],
+            [730, 150, 810, 150, 'window-double'], [850, 200, 850, 270, 'window-double'],
+        ],
+        sensor: { x: 300, y: 260 },
+    };
+
     const MAX_IMAGE_PX = 4096;
     const FULL_CELLS = 60000, DRAG_CELLS = 7000;         // heatmap resolution: still and while dragging
     const SNAP_PX = 10, ANGLE_SNAP_DEG = 6;
@@ -37,6 +65,7 @@ window.rfFloorPlan = (function () {
             dpr: 1, w: 0, h: 0,
             draft: null, scaleLine: null, cursor: null, selected: null, drag: null,
             undo: [], nextWallId: 1,
+            file: null, baseline: null, dirty: false,
             heat: { canvas: document.createElement('canvas'), dirty: true, coarse: false },
         };
         plans.set(canvasId, s);
@@ -56,11 +85,25 @@ window.rfFloorPlan = (function () {
         bindPointer(s);
         bindFiles(s);
 
-        const saved = await loadSaved();
-        if (saved) await adopt(s, saved);
+        let saved = await loadSaved();
+        // Nothing of the user's in it: no plan, an empty sheet, or the starter house as it came
+        if (!saved || (!saved.file && (saved.dirty === false || !hasContent(saved)))) {
+            saved = starterHouse(s);
+            await adopt(s, saved);
+            s.baseline = starterContent(saved);
+        } else {
+            await adopt(s, saved);
+            s.file = saved.file || null;
+            // Kept with edits its file doesn't have: no baseline, so it counts as changed until it is saved
+            if (s.file && !saved.dirty) s.baseline = contentOf(saved);
+            s.dirty = s.file ? !!saved.dirty : hasContent(saved);
+        }
         s.resize();
         notifyPlan(s);
-        return saved ? { transmitters: saved.transmitters || [], readings: saved.readings || [] } : null;
+        return {
+            transmitters: saved.transmitters || [], readings: saved.readings || [], receiver: saved.receiver || null,
+            file: s.file, dirty: s.dirty,
+        };
     }
 
     function update(canvasId, opts) {
@@ -118,6 +161,100 @@ window.rfFloorPlan = (function () {
         changed(s, false);
     }
 
+    // ---------- plans saved by name ----------
+    // The plan as a file, streamed to the server; markSaved follows once it is kept
+    function planFile(canvasId) {
+        const s = plans.get(canvasId);
+        if (!s) return null;
+        const data = snapshot(s);
+        s.saving = contentOf(data);
+        return new Blob([JSON.stringify(data)], { type: 'application/json' });
+    }
+
+    function markSaved(canvasId, file) {
+        const s = plans.get(canvasId);
+        if (!s || !s.saving) return;
+        s.file = file;
+        s.baseline = s.saving;
+        s.saving = null;
+        s.dirty = isDirty(s);
+        save(s);
+        notifyPlan(s);
+    }
+
+    // Puts a saved plan on screen; false when it can't be read, and then nothing changes
+    async function openSaved(canvasId, file) {
+        const s = plans.get(canvasId);
+        if (!s) return false;
+        let data;
+        try {
+            const res = await fetch(`/api/floor-plans/download?file=${encodeURIComponent(file)}`, { cache: 'no-store' });
+            if (!res.ok) return false;
+            data = await res.json();
+            if (data?.version !== 1) return false;
+        } catch { return false; }
+        await adopt(s, data);
+        s.file = file;
+        s.baseline = contentOf(data);
+        s.dirty = false;
+        s.dotnet?.invokeMethodAsync('OnProjectImported', data.transmitters || [], data.readings || [], data.receiver || null).catch(warn);
+        changed(s, false);
+        return true;
+    }
+
+    function hasUnsavedChanges(canvasId) {
+        const s = plans.get(canvasId);
+        return !!s && isDirty(s);
+    }
+
+    // Opened from a link to a plan: the section is a long way down the page. The link has done its job, so it is
+    // taken out of the address, or a reload would go back to that plan after another was opened.
+    function showSection(canvasId) {
+        document.getElementById(canvasId)?.closest('details')?.scrollIntoView();
+        const url = new URL(location.href);
+        url.searchParams.delete('plan');
+        history.replaceState(history.state, '', url);
+    }
+
+    // Everything a file keeps; the image is held as it is, not copied into the text
+    function contentOf(d) {
+        return { image: d.image || null, text: JSON.stringify([d.w, d.h, d.mpp, d.walls, d.transmitters, d.readings, d.receiver]) };
+    }
+
+    function hasContent(d) {
+        return !!(d.image || d.walls?.length || d.transmitters?.length || d.readings?.length);
+    }
+
+    function starterHouse(s) {
+        return {
+            version: 1, image: null, w: BLANK.w, h: BLANK.h, mpp: BLANK.mpp,
+            walls: HOUSE.walls.map(([x1, y1, x2, y2, type]) => ({ x1, y1, x2, y2, type })),
+            // No frequency of its own: it takes the page's
+            transmitters: [{ id: 1, name: 'Sensor', ...HOUSE.sensor, powerDbm: 0, gainDbi: 2.15, hz: 0 }],
+            readings: [],
+            receiver: { gainDbi: s.opts.rxGainDbi, sensitivityDbm: s.opts.sensitivityDbm },
+        };
+    }
+
+    // The starter house isn't the user's work until they change it, and trying the page at another frequency isn't that
+    function starterContent(d) {
+        return contentOf({ ...d, transmitters: d.transmitters.map(t => ({ ...t, hz: 0 })) });
+    }
+
+    // With no file, a baseline means the sheet started as the starter house
+    function isDirty(s) {
+        const now = snapshot(s);
+        if (!s.file && !s.baseline) return hasContent(now);
+        const c = s.file ? contentOf(now) : starterContent(now);
+        return !s.baseline || c.text !== s.baseline.text || c.image !== s.baseline.image;
+    }
+
+    // A different plan is on the sheet: saving it must ask for a name, not write over the last one opened
+    function detach(s) {
+        s.file = null;
+        s.baseline = null;
+    }
+
     // Back to the blank sheet: no image, no walls (the transmitters are Blazor's to clear)
     function clearPlan(canvasId) {
         const s = plans.get(canvasId);
@@ -125,6 +262,8 @@ window.rfFloorPlan = (function () {
         pushUndo(s);
         s.plan = { image: null, img: null, w: BLANK.w, h: BLANK.h, mpp: BLANK.mpp, walls: [] };
         s.selected = null;
+        detach(s);
+        s.dirty = false;
         fit(s);
         changed(s, false);
     }
@@ -135,7 +274,7 @@ window.rfFloorPlan = (function () {
         const blob = new Blob([JSON.stringify(snapshot(s))], { type: 'application/json' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'floor-plan.json';
+        a.download = s.file || 'floor-plan.plan';
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
@@ -148,7 +287,7 @@ window.rfFloorPlan = (function () {
         s.unbindPointer?.();
         cancelAnimationFrame(s.raf);
         clearTimeout(s.saveTimer);
-        if (s.saveTimer) writeSaved(snapshot(s));
+        if (s.saveTimer) writeSaved(workingCopy(s));
         plans.delete(canvasId);
     }
 
@@ -161,8 +300,12 @@ window.rfFloorPlan = (function () {
             transmitters: (s.opts.transmitters || []).map(t => ({ id: t.id, name: t.name, x: t.x, y: t.y, powerDbm: t.powerDbm, gainDbi: t.gainDbi, hz: t.hz })),
             // txId is the transmitter the user picked for the reading, or null for the strongest there
             readings: (s.opts.readings || []).map(r => ({ id: r.id, x: r.x, y: r.y, dbm: r.dbm, txId: r.choice ?? null })),
+            receiver: { gainDbi: s.opts.rxGainDbi, sensitivityDbm: s.opts.sensitivityDbm },
         };
     }
+
+    // What the browser keeps between visits: the plan, and which saved file it goes with
+    function workingCopy(s) { return { ...snapshot(s), file: s.file, dirty: isDirty(s) }; }
 
     async function adopt(s, data) {
         const plan = { image: null, img: null, w: BLANK.w, h: BLANK.h, mpp: BLANK.mpp, walls: [] };
@@ -197,6 +340,7 @@ window.rfFloorPlan = (function () {
         s.dotnet?.invokeMethodAsync('OnPlanChanged', {
             hasImage: !!s.plan.img, metresPerPixel: s.plan.mpp, widthPx: s.plan.w, heightPx: s.plan.h,
             wallCount: s.plan.walls.length, canUndo: s.undo.length > 0,
+            file: s.file, dirty: s.dirty,
         }).catch(warn);
     }
 
@@ -207,7 +351,15 @@ window.rfFloorPlan = (function () {
 
     function save(s) {
         clearTimeout(s.saveTimer);
-        s.saveTimer = setTimeout(() => { s.saveTimer = 0; writeSaved(snapshot(s)); }, 400);
+        s.saveTimer = setTimeout(() => {
+            s.saveTimer = 0;
+            const copy = workingCopy(s);
+            writeSaved(copy);
+            if (copy.dirty !== s.dirty) {
+                s.dirty = copy.dirty;
+                s.dotnet?.invokeMethodAsync('OnPlanDirty', s.dirty).catch(warn);
+            }
+        }, 400);
     }
 
     // ---------- IndexedDB ----------
@@ -278,9 +430,13 @@ window.rfFloorPlan = (function () {
                     src = c.toDataURL('image/png');
                     img = await loadImage(src);
                 }
+                // The starter house goes, its transmitter included, when the user's own plan comes
+                if (!s.file && s.baseline && !isDirty(s))
+                    s.dotnet?.invokeMethodAsync('OnProjectImported', [], [], null).catch(warn);
                 pushUndo(s);
                 s.plan = { image: src, img, w: img.naturalWidth, h: img.naturalHeight, mpp: null, walls: [] };
                 s.selected = null;
+                detach(s);
                 fit(s);
                 changed(s, false);
             } catch {
@@ -295,7 +451,8 @@ window.rfFloorPlan = (function () {
                 const data = JSON.parse(await readFile(file, true));
                 if (!data || data.version !== 1) throw new Error('not a floor plan');
                 await adopt(s, data);
-                s.dotnet?.invokeMethodAsync('OnProjectImported', data.transmitters || [], data.readings || []).catch(warn);
+                detach(s);
+                s.dotnet?.invokeMethodAsync('OnProjectImported', data.transmitters || [], data.readings || [], data.receiver || null).catch(warn);
                 changed(s, false);
             } catch {
                 s.dotnet?.invokeMethodAsync('OnPlanError', 'That file is not a floor plan saved from here.').catch(warn);
@@ -1241,5 +1398,6 @@ window.rfFloorPlan = (function () {
         if (el) { el.focus({ preventScroll: true }); el.select?.(); }
     }
 
-    return { init, update, setScale, cancelScale, fitView, undo, clearWalls, clearPlan, exportProject, setSelectedWallType, focusInput, dispose };
+    return { init, update, setScale, cancelScale, fitView, undo, clearWalls, clearPlan, exportProject, setSelectedWallType, focusInput, dispose,
+        planFile, markSaved, openSaved, hasUnsavedChanges, showSection };
 })();

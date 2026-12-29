@@ -205,6 +205,12 @@ app.MapGet("/api/devices/download", (string? file) =>
     return Results.File(filePath, "application/json; charset=utf-8", fileDownloadName: fileName);
 });
 
+// Floor plans saved from the RF Calculator (.plan), for it to open and the Capture Vault to download
+app.MapGet("/api/floor-plans/download", (string? file) =>
+    FloorPlanLibrary.ResolvePath(file) is { } path
+        ? Results.File(path, "application/json; charset=utf-8", fileDownloadName: Path.GetFileName(path))
+        : Results.NotFound("There is no saved floor plan of that name."));
+
 // Optional "app window" mode: open the UI in a chromeless browser window (Chrome/Edge --app) instead of a tab.
 // Enable with AppWindow=true (env var, appsettings, or --AppWindow=true); AppWindow:Browser picks the executable.
 if (app.Configuration.GetValue<bool>("AppWindow"))

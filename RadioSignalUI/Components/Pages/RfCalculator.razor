@@ -453,11 +453,33 @@
         </p>
         <div class="rc-fp-bar">
             <div class="rc-fp-group">
+                <select class="rc-input rc-fp-file" title="Floor plans saved on this computer" aria-label="Floor plan" @key="_fpFilesKey" value="@(PlanFile ?? "")" @onfocus="RefreshPlanFiles" @onchange="e => PickPlan(e.Value?.ToString())">
+                    @if (PlanFile is null)
+                    {
+                        <option value="">Not saved yet</option>
+                    }
+                    else if (!PlanFileExists(PlanFile))
+                    {
+                        <option value="@PlanFile">@PlanName(PlanFile) (file is gone)</option>
+                    }
+                    @foreach (var file in _fpFiles)
+                    {
+                        <option value="@file">@PlanName(file)</option>
+                    }
+                </select>
+                <button type="button" class="btn btn-sm @(_fpInfo?.Dirty == true ? "btn-info" : "btn-outline-secondary") rc-fp-btn" disabled="@(_fpSaving || _fpInfo?.Dirty != true)" @onclick="SavePlan" title="@(PlanFile is null ? "Save this plan under a name" : _fpInfo?.Dirty == true ? $"Unsaved changes: save them to {PlanName(PlanFile)}" : $"{PlanName(PlanFile)} is saved")">
+                    <i class="bi bi-floppy"></i> @(_fpSaving ? "Saving…" : "Save")
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" disabled="@_fpSaving" @onclick="AskPlanName" title="Save this plan under another name, and carry on in that one">
+                    Save as…
+                </button>
+            </div>
+            <div class="rc-fp-group">
                 <label class="btn btn-sm btn-outline-info rc-fp-btn" title="An image of the plan: PNG, JPEG, a screenshot or a photo">
                     <i class="bi bi-image"></i> Upload plan
                     <input id="rcPlanImage" type="file" accept="image/*" hidden />
                 </label>
-                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="NewBlankPlan" title="Start again on a blank 20 × 15 m sheet: removes the image, walls and transmitters">
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="NewBlankPlan" title="Start again on a blank 20 × 15 m sheet: removes the image, walls and transmitters. Saved plans are not touched.">
                     <i class="bi bi-file-earmark"></i> Blank
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="@(() => PlanCall("rfFloorPlan.exportProject"))" title="Download the plan, walls and transmitters as a file">
@@ -465,7 +487,7 @@
                 </button>
                 <label class="btn btn-sm btn-outline-secondary rc-fp-btn" title="Open a plan file downloaded from here">
                     <i class="bi bi-folder2-open"></i>
-                    <input id="rcPlanProject" type="file" accept=".json,application/json" hidden />
+                    <input id="rcPlanProject" type="file" accept=".plan,.json,application/json" hidden />
                 </label>
             </div>
             <div id="rcPlanTools" class="rc-segs" role="group" aria-label="Tool">
@@ -497,7 +519,36 @@
                 </button>
             </div>
         </div>
-
+        @if (_fpSaveName is not null)
+        {
+            var target = NamedPlanFile();
+            var replaces = target is not null && PlanFileExists(target) && !string.Equals(target, PlanFile, StringComparison.OrdinalIgnoreCase);
+            <div class="rc-fp-prompt @(replaces ? "warn" : "")">
+                <i class="bi bi-floppy"></i>
+                <span>Save as</span>
+                <input class="rc-input rc-fp-planname" @bind="_fpSaveName" @bind:event="oninput" @onkeydown="OnPlanNameKey" placeholder="Name of this plan" aria-label="Name of this plan" autofocus />
+                @if (replaces)
+                {
+                    <span>There is already a plan of that name.</span>
+                }
+                else if (target is null && _fpSaveName.Trim().Length > 0)
+                {
+                    <span>That can't be used as a file name.</span>
+                }
+                <button type="button" class="btn btn-sm btn-info rc-fp-btn" disabled="@(target is null || _fpSaving)" @onclick="SaveNamedPlan">@(replaces ? "Replace it" : "Save")</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="CancelPlanName">Cancel</button>
+            </div>
+        }
+        else if (_fpSwitch is { } to)
+        {
+            <div class="rc-fp-prompt warn">
+                <i class="bi bi-exclamation-triangle"></i>
+                <span>@(PlanFile is null ? "The plan on screen has not been saved." : $"{PlanName(PlanFile)} has unsaved changes.")</span>
+                <button type="button" class="btn btn-sm btn-info rc-fp-btn" disabled="@_fpSaving" @onclick="SavePlan">Save, then @(to.File is null ? "clear" : $"open {PlanName(to.File)}")</button>
+                <button type="button" class="btn btn-sm btn-outline-danger rc-fp-btn" disabled="@_fpSaving" @onclick="() => SwitchPlan(to)">Don't save</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary rc-fp-btn" @onclick="() => _fpSwitch = null">Cancel</button>
+            </div>
+        }
         @if (_fpScalePx is not null)
         {
             <div class="rc-fp-prompt">
@@ -518,6 +569,10 @@
                 <span><b>Set the scale first:</b> with the Scale tool, drag a line along a wall or a dimension whose length you know.</span>
             </div>
         }
+        @if (PlanHz is null)
+        {
+            <p class="rc-error">The floor plan needs a frequency between 100 kHz and 100 GHz.</p>
+        }
         @if (_fpError is not null)
         {
             <p class="rc-error">@_fpError</p>
@@ -526,6 +581,11 @@
         <div class="rc-fp-cols">
             <canvas id="@PlanCanvasId" class="rc-fp-canvas @("tool-" + _fpTool)" tabindex="0"></canvas>
             <div class="rc-fp-side">
+                <label class="rc-field" title="The frequency of the whole page, the same as in the box at the top: every transmitter on the plan is on it">
+                    <span>Frequency (a bare number is MHz)</span>
+                    <input class="rc-input" @bind="FreqText" @bind:event="oninput" placeholder="915, 2.4 GHz, 7100 kHz" />
+                </label>
+
                 <h3 class="rc-subhead">Transmitters</h3>
                 @if (_fpTx.Count == 0)
                 {
@@ -540,17 +600,11 @@
                             <button type="button" class="btn btn-sm btn-link rc-fp-remove" title="Remove" @onclick="() => RemoveTransmitter(t)"><i class="bi bi-x-lg"></i></button>
                         </div>
                         <div class="rc-row">
-                            <label class="rc-field rc-fp-freq"><span>Frequency</span>
-                                <input class="rc-input" value="@t.FreqText" @oninput="e => SetTransmitterFrequency(t, e.Value?.ToString())" placeholder="2.4 GHz" /></label>
-                            <label class="rc-field rc-fp-small"><span>dBm</span>
+                            <label class="rc-field rc-narrow"><span>Power (dBm)</span>
                                 <input class="rc-input" type="number" step="any" value="@Inp(t.PowerDbm)" @oninput="e => SetNumber(e.Value?.ToString(), v => t.PowerDbm = v)" /></label>
-                            <label class="rc-field rc-fp-small" title="Antenna gain"><span>dBi</span>
+                            <label class="rc-field rc-narrow" title="Antenna gain"><span>Gain (dBi)</span>
                                 <input class="rc-input" type="number" step="any" value="@Inp(t.GainDbi)" @oninput="e => SetNumber(e.Value?.ToString(), v => t.GainDbi = v)" /></label>
                         </div>
-                        @if (t.Hz is null)
-                        {
-                            <p class="rc-error">Type a frequency between 100 kHz and 100 GHz.</p>
-                        }
                     </div>
                 }
 
@@ -653,37 +707,39 @@
         </div>
 
         @{
-            var tableHz = PlanTableHz;
             var extrapolated = ExtrapolatedMaterials().ToList();
         }
-        <details class="rc-fp-walls">
-            <summary>Wall losses at @RfFormat.Frequency(tableHz)</summary>
-            <table class="rc-table">
-                <thead>
-                    <tr>
-                        <th>Wall</th>
-                        <th>Thickness</th>
-                        <th title="Crossing at right angles">Straight</th>
-                        <th title="Crossing at 45° from straight">45°</th>
-                        <th title="Crossing at 70° from straight: a long slant through the wall">70°</th>
-                        <th>Built as</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var w in WallMaterials.WallTypes)
-                    {
-                        <tr class="@(w.Key == _fpWallType ? "on" : "")">
-                            <td><i class="sw" style="background:@w.Color"></i>@w.Name</td>
-                            <td class="rc-mono">@(w.ThicknessMeters > 0 ? L(w.ThicknessMeters) : "foil")</td>
-                            <td class="rc-mono rc-strong">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, 0))</td>
-                            <td class="rc-mono">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, Math.PI / 4))</td>
-                            <td class="rc-mono">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, 70 * Math.PI / 180))</td>
-                            <td class="rc-sub">@w.Note</td>
+        @if (PlanHz is double tableHz)
+        {
+            <details class="rc-fp-walls">
+                <summary>Wall losses at @RfFormat.Frequency(tableHz)</summary>
+                <table class="rc-table">
+                    <thead>
+                        <tr>
+                            <th>Wall</th>
+                            <th>Thickness</th>
+                            <th title="Crossing at right angles">Straight</th>
+                            <th title="Crossing at 45° from straight">45°</th>
+                            <th title="Crossing at 70° from straight: a long slant through the wall">70°</th>
+                            <th>Built as</th>
                         </tr>
-                    }
-                </tbody>
-            </table>
-        </details>
+                    </thead>
+                    <tbody>
+                        @foreach (var w in WallMaterials.WallTypes)
+                        {
+                            <tr class="@(w.Key == _fpWallType ? "on" : "")">
+                                <td><i class="sw" style="background:@w.Color"></i>@w.Name</td>
+                                <td class="rc-mono">@(w.ThicknessMeters > 0 ? L(w.ThicknessMeters) : "foil")</td>
+                                <td class="rc-mono rc-strong">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, 0))</td>
+                                <td class="rc-mono">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, Math.PI / 4))</td>
+                                <td class="rc-mono">@RfFormat.Db(WallMaterials.LossDb(w, tableHz, 70 * Math.PI / 180))</td>
+                                <td class="rc-sub">@w.Note</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </details>
+        }
         <p class="rc-help rc-note">
             The model follows straight lines only: it leaves out reflections and signal bending round corners and through doorways, so deep
             inside a building it reads low, and real results are typically within 5–10 dB. Layered walls and glazing can show resonances where

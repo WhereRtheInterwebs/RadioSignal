@@ -47,6 +47,7 @@
                 <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.Sub)" class="@(_typeFilter == TypeFilter.Sub ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.Sub" title="Flipper Zero .sub files">.sub <span>@_all.Count(r => r.IsSub)</span></button>
                 <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.Audio)" class="@(_typeFilter == TypeFilter.Audio ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.Audio" title="Listening Post recordings in the Audio Library">.mp3 <span>@_all.Count(r => r.IsAudio)</span></button>
                 <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.Device)" class="@(_typeFilter == TypeFilter.Device ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.Device" title="Telecommand devices: protocol fields that remote buttons are synthesized from">.device <span>@_all.Count(r => r.IsDevice)</span></button>
+                <button type="button" role="radio" aria-checked="@(_typeFilter == TypeFilter.Plan)" class="@(_typeFilter == TypeFilter.Plan ? "on" : "")" @onclick="() => _typeFilter = TypeFilter.Plan" title="Floor plans saved from the RF Calculator">.plan <span>@_all.Count(r => r.IsPlan)</span></button>
             </div>
 
             <label class="cv-toggle @(_backupsOnly ? "on" : "")" title="Narrow the list to captures that have overwrite backups">
@@ -57,7 +58,7 @@
         </div>
 
         <div class="cv-topbar-stats">
-            <span title="@($"Captures: {CaptureManager.DefaultCaptureDirectory}\nAudio Library: {Post.AudioLibraryDirectory}")">@_all.Count files · @CaptureManager.FormatFileSize(_all.Sum(r => r.SizeBytes))</span>
+            <span title="@($"Captures: {CaptureManager.DefaultCaptureDirectory}\nAudio Library: {Post.AudioLibraryDirectory}\nFloor plans: {FloorPlanLibrary.DefaultDirectory}")">@_all.Count files · @CaptureManager.FormatFileSize(_all.Sum(r => r.SizeBytes))</span>
             <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="Refresh" title="Rescan the capture folder">
                 <i class="bi bi-arrow-clockwise"></i>
             </button>
@@ -263,7 +264,13 @@
                 <div class="cv-action-group">
                     <div class="cv-action-label">Open in new window</div>
                     <div class="cv-open-flex">
-                    @if (sel.IsDevice)
+                    @if (sel.IsPlan)
+                    {
+                        <a class="btn btn-sm btn-outline-info cv-open-btn" href="@PlanUrl(sel)" target="_blank" title="Open this floor plan in the RF Calculator in a new window">
+                            <i class="bi bi-rulers"></i> RF Calculator <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                        </a>
+                    }
+                    else if (sel.IsDevice)
                     {
                         <a class="btn btn-sm btn-outline-info cv-open-btn" href="@DeviceStudioUrl(sel)" target="_blank" title="Open this device in Telecommand Studio in a new window">
                             <i class="bi bi-broadcast-pin"></i> Telecommand Studio <i class="bi bi-box-arrow-up-right cv-ext"></i>
@@ -339,7 +346,21 @@
                     </dl>
                 </div>
 
-                @if (sel.IsDevice)
+                @if (sel.IsPlan)
+                {
+                <div class="cv-section">
+                    <div class="cv-section-title">Floor plan file</div>
+                    <div class="cv-muted">Everything is in this one file: the plan image, its scale, the walls, transmitters, receiver and readings.</div>
+                    <button type="button" class="cv-link-btn" @onclick="() => _showRawJson = !_showRawJson">
+                        <i class="bi @(_showRawJson ? "bi-chevron-down" : "bi-chevron-right")"></i> Raw JSON
+                    </button>
+                    @if (_showRawJson)
+                    {
+                        <pre class="cv-json">@HighlightJson(PlanJson(sel))</pre>
+                    }
+                </div>
+                }
+                else if (sel.IsDevice)
                 {
                 <div class="cv-section">
                     <div class="cv-section-title">Device file</div>
@@ -416,7 +437,7 @@
                 </div>
                 }
 
-                @if (!sel.IsAudio && !sel.IsDevice)
+                @if (!sel.IsAudio && !sel.IsDevice && !sel.IsPlan)
                 {
                 <div class="cv-section">
                     <div class="cv-section-title">Backups</div>
@@ -460,7 +481,7 @@
                 </div>
                 }
 
-                @if (!sel.IsAudio)
+                @if (!sel.IsAudio && !sel.IsPlan)
                 {
                 <div class="cv-section">
                     <div class="cv-section-title">Used by remotes <span class="cv-count">@d.Remotes.Count</span></div>
@@ -596,7 +617,13 @@ else if (_menuOpen && _selected != null)
     <div class="cv-ctx-backdrop" @onclick="CloseContextMenu" @oncontextmenu="CloseContextMenu" @oncontextmenu:preventDefault="true" @onwheel="CloseContextMenu"></div>
     <div class="cv-ctx-menu" role="menu" style="left: @(_menuX.ToString(CultureInfo.InvariantCulture))px; top: @(_menuY.ToString(CultureInfo.InvariantCulture))px;" @oncontextmenu:preventDefault="true">
         <div class="cv-ctx-label">Open in new window</div>
-        @if (ctxRow.IsDevice)
+        @if (ctxRow.IsPlan)
+        {
+            <a class="cv-ctx-item" role="menuitem" href="@PlanUrl(ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open this floor plan in the RF Calculator in a new window">
+                <i class="bi bi-rulers"></i><span>RF Calculator</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+            </a>
+        }
+        else if (ctxRow.IsDevice)
         {
             <a class="cv-ctx-item" role="menuitem" href="@DeviceStudioUrl(ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open this device in Telecommand Studio in a new window">
                 <i class="bi bi-broadcast-pin"></i><span>Telecommand Studio</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
@@ -644,7 +671,7 @@ else if (_menuOpen && _selected != null)
 }
 
 @code {
-    private enum TypeFilter { All, RawIq, Sub, Audio, Device }
+    private enum TypeFilter { All, RawIq, Sub, Audio, Device, Plan }
     private enum SortColumn { Name, Protocol, Code, Modified, Created, Size, Duration, Frequency, Type, Modulation }
 
     private sealed class CaptureRow
@@ -660,7 +687,10 @@ else if (_menuOpen && _selected != null)
         public RemoteDevice? Device { get; init; }
         /// <summary>Why the device can't be synthesized with the current protocol; null when it can.</summary>
         public string? DeviceError { get; init; }
-        public bool IsRawIq => !IsSub && !IsAudio && !IsDevice;
+        /// <summary>A floor plan (.plan) saved from the RF Calculator, in the FloorPlans folder.</summary>
+        public bool IsPlan => Plan != null;
+        public FloorPlanInfo? Plan { get; init; }
+        public bool IsRawIq => !IsSub && !IsAudio && !IsDevice && !IsPlan;
         /// <summary>A recording's demodulation as its sidecar says (FM, AM, NFM...); null for captures.</summary>
         public string? AudioModulation { get; init; }
         public RecordingSidecar? AudioSidecar { get; init; }
@@ -757,6 +787,7 @@ else if (_menuOpen && _selected != null)
         string audioDir = Post.AudioLibraryDirectory;
         _all.AddRange(AudioLibrary.List(audioDir).Select(entry => BuildAudioRow(audioDir, entry)));
         _all.AddRange(DeviceFileManager.ListDevices().Select(device => BuildDeviceRow(device, remotesByCapture)));
+        _all.AddRange(FloorPlanLibrary.List().Select(BuildPlanRow));
         _selected = selectedPath == null ? null : _all.FirstOrDefault(r => SamePath(r.FilePath, selectedPath));
         // Drop selected files that are gone; a single selection follows the focused row (it may have been renamed)
         if (_multi.Count <= 1)
@@ -888,8 +919,21 @@ else if (_menuOpen && _selected != null)
         };
     }
 
+    /// <summary>A floor plan saved from the RF Calculator.</summary>
+    private static CaptureRow BuildPlanRow(FloorPlanInfo plan) => new()
+    {
+        FilePath = plan.FilePath,
+        FileName = plan.FileName,
+        Extension = FloorPlanLibrary.FileExtension,
+        Plan = plan,
+        SizeBytes = plan.SizeBytes,
+        Created = plan.Created,
+        Modified = plan.Modified,
+        FrequencyMHz = plan.CommonHz / 1e6,
+    };
+
     private static string TypeBadgeClass(CaptureRow row) =>
-        row.IsDevice ? "cv-badge-device" : row.IsAudio ? "cv-badge-mp3" : row.IsSub ? "cv-badge-sub" : "cv-badge-cs8";
+        row.IsPlan ? "cv-badge-plan" : row.IsDevice ? "cv-badge-device" : row.IsAudio ? "cv-badge-mp3" : row.IsSub ? "cv-badge-sub" : "cv-badge-cs8";
 
     private static string NameTooltip(CaptureRow row)
     {
@@ -912,6 +956,7 @@ else if (_menuOpen && _selected != null)
             TypeFilter.Sub => rows.Where(r => r.IsSub),
             TypeFilter.Audio => rows.Where(r => r.IsAudio),
             TypeFilter.Device => rows.Where(r => r.IsDevice),
+            TypeFilter.Plan => rows.Where(r => r.IsPlan),
             _ => rows
         };
         if (_backupsOnly)
@@ -1064,11 +1109,12 @@ else if (_menuOpen && _selected != null)
     private static string TypeBreakdown(List<CaptureRow> rows)
     {
         var parts = new List<string>();
-        int raw = rows.Count(r => r.IsRawIq), sub = rows.Count(r => r.IsSub), audio = rows.Count(r => r.IsAudio), devices = rows.Count(r => r.IsDevice);
+        int raw = rows.Count(r => r.IsRawIq), sub = rows.Count(r => r.IsSub), audio = rows.Count(r => r.IsAudio), devices = rows.Count(r => r.IsDevice), plans = rows.Count(r => r.IsPlan);
         if (raw > 0) parts.Add($"{raw} raw I/Q");
         if (sub > 0) parts.Add($"{sub} .sub");
         if (audio > 0) parts.Add($"{audio} recording{(audio == 1 ? "" : "s")}");
         if (devices > 0) parts.Add($"{devices} device{(devices == 1 ? "" : "s")}");
+        if (plans > 0) parts.Add($"{plans} floor plan{(plans == 1 ? "" : "s")}");
         return string.Join(" · ", parts);
     }
 
@@ -1186,6 +1232,12 @@ else if (_menuOpen && _selected != null)
             return;
         }
 
+        if (_selected.Plan is { } plan)
+        {
+            _details = new CaptureDetails { Facts = PlanFacts(plan) };
+            return;
+        }
+
         var sidecars = CaptureManager.GetSidecars(_selected.FilePath);
         _details = new CaptureDetails
         {
@@ -1258,6 +1310,35 @@ else if (_menuOpen && _selected != null)
         };
     }
 
+    private static List<(string, string)> PlanFacts(FloorPlanInfo plan)
+    {
+        if (plan.Error != null)
+            return [("Error", plan.Error)];
+        var facts = new List<(string, string)>
+        {
+            ("Plan", plan.HasImage ? $"Image, {plan.WidthPx:0} × {plan.HeightPx:0} pixels" : "Blank sheet"),
+            ("Area", plan.MetresPerPixel is double mpp ? string.Create(CultureInfo.InvariantCulture, $"{plan.WidthPx * mpp:0.0} × {plan.HeightPx * mpp:0.0} m") : "Scale not set"),
+            ("Walls", plan.WallCount.ToString(CultureInfo.InvariantCulture)),
+            ("Readings", plan.ReadingCount.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var t in plan.Transmitters)
+            facts.Add(("Transmitter", t.Hz > 0 ? string.Create(CultureInfo.InvariantCulture, $"{t.Name}, {t.Hz / 1e6:0.###} MHz") : t.Name));
+        return facts;
+    }
+
+    private static string PlanJson(CaptureRow row)
+    {
+        try
+        {
+            string json = FloorPlanLibrary.ReadJsonWithoutImage(row.FilePath);
+            return json.Length > 20_000 ? json[..20_000] + "\n…" : json;
+        }
+        catch (Exception ex)
+        {
+            return $"Couldn't read this file: {ex.Message}";
+        }
+    }
+
     private static List<(string Name, string Json)> ReadSidecarJson(IEnumerable<CaptureSidecarInfo> sidecars)
     {
         var json = new List<(string, string)>();
@@ -1327,14 +1408,18 @@ else if (_menuOpen && _selected != null)
 
     private static string DeviceStudioUrl(CaptureRow row) => $"telecommand?device={Uri.EscapeDataString(row.FileName)}";
 
-    private static string KindName(CaptureRow row) => row.IsDevice ? "device" : row.IsAudio ? "recording" : "capture";
+    private static string PlanUrl(CaptureRow row) => $"rf-calculator?plan={Uri.EscapeDataString(row.FileName)}";
+
+    private static string KindName(CaptureRow row) => row.IsPlan ? "floor plan" : row.IsDevice ? "device" : row.IsAudio ? "recording" : "capture";
 
     private static string RenameTooltip(CaptureRow row) =>
-        row.IsDevice ? "Rename the device; remotes that use it are updated"
+        row.IsPlan ? "Rename the floor plan"
+        : row.IsDevice ? "Rename the device; remotes that use it are updated"
         : row.IsAudio ? "Rename the recording and its sidecars" : "Rename the capture, its sidecars and its backups";
 
     private static string DeleteTooltip(CaptureRow row) =>
-        row.IsDevice ? "Delete the device file"
+        row.IsPlan ? "Delete the floor plan"
+        : row.IsDevice ? "Delete the device file"
         : row.IsAudio ? "Delete the recording and its sidecars" : "Delete the capture, its sidecars and its backups";
 
     private Task DownloadAsync(CaptureRow row) => row.IsAudio
@@ -1342,7 +1427,9 @@ else if (_menuOpen && _selected != null)
         ? DownloadUrlAsync($"{ListeningPostEndpoint.LibraryPath}/{Uri.EscapeDataString(row.FileName)}?download=true", row.FileName)
         : row.IsDevice
             ? DownloadUrlAsync($"/api/devices/download?file={Uri.EscapeDataString(row.FileName)}", row.FileName)
-            : DownloadPathAsync(row.FilePath);
+            : row.IsPlan
+                ? DownloadUrlAsync($"/api/floor-plans/download?file={Uri.EscapeDataString(row.FileName)}", row.FileName)
+                : DownloadPathAsync(row.FilePath);
 
     private Task DownloadPathAsync(string filePath)
     {
@@ -1377,7 +1464,7 @@ else if (_menuOpen && _selected != null)
         _renameValue = Path.GetFileNameWithoutExtension(_selected.FileName);
         _renameFiles = _selected.IsAudio
             ? AudioLibrary.FilesOf(Post.AudioLibraryDirectory, _selected.FileName)
-            : _selected.IsDevice
+            : _selected.IsDevice || _selected.IsPlan
                 ? new[] { _selected.FilePath }
                 : CaptureManager.GetAllCaptureFiles(_selected.FilePath);
         _renameRemotes = _details?.Remotes ?? new();
@@ -1440,6 +1527,8 @@ else if (_menuOpen && _selected != null)
         string newPath, error;
         bool fileRenamed = _selected.IsDevice
             ? DeviceFileManager.TryRename(oldPath, _renameValue, out newPath, out error)
+            : _selected.IsPlan
+            ? FloorPlanLibrary.TryRename(oldPath, _renameValue, out newPath, out error)
             : CaptureManager.TryRenameCapture(oldPath, _renameValue, out newPath, out error);
         if (!fileRenamed)
         {
@@ -1454,7 +1543,8 @@ else if (_menuOpen && _selected != null)
         int updatedRemotes = 0;
         try
         {
-            updatedRemotes = CaptureReferenceService.UpdateReferencesOnRename(oldPath, newPath);
+            if (!_selected.IsPlan)
+                updatedRemotes = CaptureReferenceService.UpdateReferencesOnRename(oldPath, newPath);
         }
         catch (Exception ex)
         {
@@ -1497,6 +1587,8 @@ else if (_menuOpen && _selected != null)
         string message = single
             ? (targets[0].IsAudio
                 ? "The recording and its sidecars will be deleted permanently. This can't be undone."
+                : targets[0].IsPlan
+                    ? "The floor plan will be deleted permanently. This can't be undone."
                 : targets[0].IsDevice
                     ? "The device file will be deleted permanently. This can't be undone."
                     : "These files will be deleted permanently, including any backups. This can't be undone.")
@@ -1550,6 +1642,8 @@ else if (_menuOpen && _selected != null)
             }
             if (row.IsDevice)
                 return DeviceFileManager.Delete(row.FilePath);
+            if (row.IsPlan)
+                return FloorPlanLibrary.Delete(row.FilePath);
             bool deleted = CaptureManager.DeleteCapture(row.FilePath);
             return deleted && CaptureManager.GetAllCaptureFiles(row.FilePath).Count == 0;
         }
@@ -1564,7 +1658,7 @@ else if (_menuOpen && _selected != null)
     {
         IEnumerable<string> paths = row.IsAudio
             ? AudioLibrary.FilesOf(Post.AudioLibraryDirectory, row.FileName)
-            : row.IsDevice
+            : row.IsDevice || row.IsPlan
                 ? new[] { row.FilePath }.Where(File.Exists)
                 : CaptureManager.GetAllCaptureFiles(row.FilePath);
         string rowDir = Path.GetDirectoryName(row.FilePath) ?? string.Empty;
@@ -1577,11 +1671,11 @@ else if (_menuOpen && _selected != null)
             return new DeleteFile(p, role, fi.Exists ? fi.Length : 0);
         })
         // The file itself first, then its sidecars, then backups
-        .OrderBy(f => f.Role switch { "capture" or "recording" or "device" => 0, "sidecar" => 1, _ => 2 })
+        .OrderBy(f => f.Role switch { "capture" or "recording" or "device" or "floor plan" => 0, "sidecar" => 1, _ => 2 })
         .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
         .ToList();
 
-        List<CaptureRemoteReference> remotes = row.IsAudio
+        List<CaptureRemoteReference> remotes = row.IsAudio || row.IsPlan
             ? new()
             : IsFocused(row) && _details != null ? _details.Remotes : CaptureReferenceService.FindRemotesReferencing(row.FilePath);
         return new DeleteGroup
@@ -1599,6 +1693,7 @@ else if (_menuOpen && _selected != null)
         "capture" => "bi-file-earmark-binary",
         "recording" => "bi-file-earmark-music",
         "device" => "bi-cpu",
+        "floor plan" => "bi-house",
         "backup" => "bi-clock-history",
         _ => "bi-filetype-json"
     };
@@ -1727,6 +1822,9 @@ else if (_menuOpen && _selected != null)
         string deviceDir = DeviceFileManager.DefaultDeviceDirectory;
         if (SamePath(dir, deviceDir))
             return Path.Combine(Path.GetFileName(deviceDir), Path.GetFileName(path));
+        string planDir = FloorPlanLibrary.DefaultDirectory;
+        if (SamePath(dir, planDir))
+            return Path.Combine(Path.GetFileName(planDir), Path.GetFileName(path));
         return Path.GetRelativePath(CaptureManager.DefaultCaptureDirectory, path);
     }
 

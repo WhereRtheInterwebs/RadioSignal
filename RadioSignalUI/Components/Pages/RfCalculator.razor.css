@@ -716,6 +716,14 @@
     color: #fde68a;
 }
 
+.rc-fp-file {
+    width: 10rem;
+}
+
+.rc-fp-planname {
+    width: 16rem;
+}
+
 .rc-fp-num {
     width: 7rem;
 }
@@ -804,10 +812,6 @@
     color: #fca5a5;
 }
 
-.rc-field.rc-fp-small {
-    flex: 0 1 4.6rem;
-}
-
 .rc-fp .sw {
     display: inline-block;
     flex: none;
@@ -844,14 +848,6 @@
 
 .rc-fp-tx .rc-row {
     flex-wrap: nowrap;
-}
-
-.rc-field.rc-fp-freq {
-    flex: 1 1 70px;
-}
-
-.rc-field.rc-fp-small {
-    flex: 0 1 4rem;
 }
 
 .rc-fp-readings {
