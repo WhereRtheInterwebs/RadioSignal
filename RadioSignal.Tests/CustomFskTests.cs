@@ -40,7 +40,7 @@ public class CustomFskTests
 
         _output.WriteLine($"Timings ({timings.Length}): " + string.Join(", ", timings));
 
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(
             timings,
@@ -86,7 +86,7 @@ public class CustomFskTests
             pilotMarkUs: 0,
             pilotSpaceUs: 0);
 
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(
             timings,
@@ -129,7 +129,7 @@ public class CustomFskTests
         // Index 1 should be the first pulse 1400us
         Assert.Equal(1400, sub.AlternatingTimingsUs[1]);
 
-        var pipeline = new RadioPipeline(27.145);
+        var pipeline = new RadioPipeline(27.145, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(
             sub.AlternatingTimingsUs,
@@ -167,7 +167,7 @@ public class CustomFskTests
             bit1SpaceUs: 300,
             trailingGapUs: 0);
 
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         pipeline.DsoSettings.InvertFskPolarity = false;
 
@@ -246,7 +246,7 @@ public class CustomFskTests
     {
         var prep = SignalGeneratorHelper.PrepareSignal("FSK_Manchester", "0xA5C30F");
 
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         pipeline.DsoSettings.ZoomWindowMs = 30.0;
         var frame = pipeline.InjectSyntheticBurst(
@@ -322,7 +322,7 @@ public class CustomFskTests
             // The generator's toggle is kept so Edit can rebuild the same signal
             Assert.True(CaptureManager.TryLoadMetadata(path)!.GeneratorOptions!.InvertFsk);
 
-            var pipeline = new RadioPipeline(433.92);
+            var pipeline = new RadioPipeline(433.92, () => null);
             pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
             var onScreen = pipeline.InjectSyntheticBurst(
                 prep.Timings, "on screen", 0.0, 0.1, 1, isFsk: true, fskDeviationKHz: 30.0, invertFsk: true, leadInMs: 1.0, leadOutMs: 10.0);

@@ -103,7 +103,7 @@ public class ProbeAboutTests
             remote.DeviceId = "pi-1";
 
             // As Program.cs wires it
-            var pipeline = new RadioPipeline(433.92) { AutoUseProbe = false };
+            var pipeline = new RadioPipeline(433.92, () => null) { AutoUseProbe = false };
             pipeline.ProbeLinkStarted += probe =>
             {
                 if (probe.DeviceId is { } id && probe.About is { } about)

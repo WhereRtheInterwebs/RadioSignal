@@ -134,7 +134,7 @@ public class ManchesterSignatureTests
     {
         var sig = Mc("McTest-Fsk", 104.17, lengths: 48); // 4800 bit/s
         string payload = Payload(48, 17);
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(PacketDissectorEngine.SynthesizeTimingsForSignature(sig, payload, repeats: 2),
             "Manchester FSK", 15.0, 1.0, 1, isFsk: true, fskDeviationKHz: 30.0, leadInMs: 1.0, leadOutMs: 2.0);

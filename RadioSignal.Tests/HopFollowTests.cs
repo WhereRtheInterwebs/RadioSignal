@@ -354,8 +354,7 @@ public class HopFollowLiveStreamTests
             assembler.ProcessBlock(sim.GenerateBlock(tunings[b % tunings.Length], clock), clock);
         }
 
-        var pipeline = new RadioPipeline(910.0) { TxUseHardware = false };
-        pipeline.DisconnectHardware("test uses a fake RX source");
+        var pipeline = new RadioPipeline(910.0, () => null) { TxUseHardware = false };
         pipeline.SweepHopDetection = true;
         pipeline.HopTracker.LearnFromSweep(assembler.TakeFrame("test")!.Hopping);
         pipeline.SampleRateMHz = rateMHz;

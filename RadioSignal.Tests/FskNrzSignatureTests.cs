@@ -217,7 +217,7 @@ public class FskNrzSignatureTests
     public void TargetSignalCapture_DecodesThroughFskSlicer()
     {
         var sub = CaptureManager.ParseFlipperSubContent(TargetSignalSub);
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(sub.AlternatingTimingsUs, "Target Signal", 0.0, 0.8, 1,
             isFsk: true, fskDeviationKHz: sub.FskDeviationKHz, leadInMs: 1.0, leadOutMs: 2.0);
@@ -247,7 +247,7 @@ public class FskNrzSignatureTests
         // As saved in the Studio: bit time entered as 14 µs (true rate is ~12.5) and a 63-bit minimum preamble
         var sig = Nrz("NrzTest-Thermomaven", 14, "0x2BAA", 197) with { NrzMinPreambleBits = 63, ToleranceRatio = 0.25 };
         var sub = CaptureManager.ParseFlipperSubContent(ThermomavenSub);
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(sub.AlternatingTimingsUs, "Thermomaven", 20.0, 2.5, repeats: 2,
             isFsk: true, fskDeviationKHz: sub.FskDeviationKHz);
@@ -263,7 +263,7 @@ public class FskNrzSignatureTests
         // 64-cell preamble (10 x 32) whose last 0 merges with the sync word's leading 0, then 0x5754 and 24 bytes
         var sig = Nrz("NrzTest-Thermomaven64", 12.5, "0x5754", 192) with { NrzMinPreambleBits = 64, ToleranceRatio = 0.25 };
         var sub = CaptureManager.ParseFlipperSubContent(ThermomavenSub);
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(sub.AlternatingTimingsUs, "Thermomaven", 20.0, 2.5, repeats: 2,
             isFsk: true, fskDeviationKHz: sub.FskDeviationKHz);

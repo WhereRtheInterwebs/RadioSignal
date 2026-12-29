@@ -51,7 +51,7 @@ public class TransmitSequenceTests
     [Fact]
     public async Task TransmitSequence_Loopback_FiresProgressForEachStep()
     {
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         var steps = new List<TxSequenceStep>
         {
             new TxSequenceStep
@@ -92,7 +92,7 @@ public class TransmitSequenceTests
     [Fact]
     public async Task ExecuteButtonSequenceAsync_ChainsActionsIntoSingleContinuousTransmission()
     {
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         var service = new TelecommandStudioService(pipeline);
 
         var remote = new VirtualRemote
@@ -154,7 +154,7 @@ public class TransmitSequenceTests
     [Fact]
     public async Task TransmitSequence_SupportsCancellation()
     {
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         using var cts = new CancellationTokenSource();
 
         var steps = new List<TxSequenceStep>

@@ -33,7 +33,7 @@ public class FastFskSlicingTests
     public void FastFsk_IsSlicedBitExact_WithDefaultGlitchFilter()
     {
         var runs = BuildRunsInBits();
-        var pipeline = new RadioPipeline(915.0);
+        var pipeline = new RadioPipeline(915.0, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         Assert.Equal(80.0, pipeline.DsoSettings.MinPulseWidthUs);
 
@@ -73,7 +73,7 @@ public class FastFskSlicingTests
     public void SlowFsk_KeepsDefaultSlicing()
     {
         var prep = SignalGeneratorHelper.PrepareSignal("FSK_Manchester", "0xA5C30F");
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.FmFsk;
         var frame = pipeline.InjectSyntheticBurst(
             prep.Timings, "slow FSK", carrierOffsetKHz: 0.0, noiseStdDev: 0.8, repeats: 1,

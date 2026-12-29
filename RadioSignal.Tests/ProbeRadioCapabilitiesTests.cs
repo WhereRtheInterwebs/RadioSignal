@@ -134,7 +134,7 @@ public class ProbeRadioCapabilitiesTests
         Assert.ThrowsAny<Exception>(() => remote.StartRx(false));
 
         // The desktop holds the link (the probe shows online) but never takes it as a radio
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         using var cts = new CancellationTokenSource();
         var serving = pipeline.ServeProbeAsync(remote, cts.Token);
         Assert.Same(remote, pipeline.ProbeWithoutRadio("empty-board"));
@@ -156,7 +156,7 @@ public class ProbeRadioCapabilitiesTests
         remote.DeviceId = "board";
         Assert.True(remote.HasRadio);
 
-        var pipeline = new RadioPipeline(433.92) { AutoUseProbe = false };
+        var pipeline = new RadioPipeline(433.92, () => null) { AutoUseProbe = false };
         using var cts = new CancellationTokenSource();
         var serving = pipeline.ServeProbeAsync(remote, cts.Token);
         await WaitUntil(() => pipeline.AvailableProbes.Contains(remote));
@@ -203,7 +203,7 @@ public class ProbeRadioCapabilitiesTests
         var b = RemoteProbeRadio.Connect("127.0.0.1", serverB.Port);
         a.DeviceId = b.DeviceId = "board";
 
-        var pipeline = new RadioPipeline(433.92) { AutoUseProbe = true };
+        var pipeline = new RadioPipeline(433.92, () => null) { AutoUseProbe = true };
         using var cts = new CancellationTokenSource();
         var servingA = pipeline.ServeProbeAsync(a, cts.Token);
         await WaitUntil(() => pipeline.CurrentDevice == a);
@@ -265,7 +265,7 @@ public class ProbeRadioCapabilitiesTests
         a.DeviceId = "phone";
         b.DeviceId = "pi";
 
-        var pipeline = new RadioPipeline(433.92) { AutoUseProbe = true };
+        var pipeline = new RadioPipeline(433.92, () => null) { AutoUseProbe = true };
         using var cts = new CancellationTokenSource();
         var servingA = pipeline.ServeProbeAsync(a, cts.Token);
         await WaitUntil(() => pipeline.CurrentDevice == a);

@@ -325,7 +325,7 @@ public class IrPulseDistanceTests
         try
         {
             ProtocolDecoderEngine.RegisterSignature(sig);
-            var p = new RadioPipeline(915.0);
+            var p = new RadioPipeline(915.0, () => null);
             p.DsoSettings.SampleRateMHz = 8;
             p.DsoSettings.CenterFrequencyMHz = 915;
             p.DsoSettings.DemodulationMode = RadioSignal.Dsp.DemodulationMode.FmFsk;

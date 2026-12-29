@@ -22,7 +22,7 @@ public class TelecommandRemoteSaveTests : IDisposable
         Directory.CreateDirectory(_tempRemoteDir);
         Directory.CreateDirectory(_tempCaptureDir);
 
-        _service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        _service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
     }
 
     public void Dispose()

@@ -32,8 +32,7 @@ public class TelecommandKeyBindingTests
     /// <summary>TX goes to the loopback, never to a HackRF that happens to be plugged in.</summary>
     private static RadioSignal.RadioPipeline LoopbackPipeline()
     {
-        var pipeline = new RadioSignal.RadioPipeline(433.92) { TxUseHardware = false };
-        pipeline.DisconnectHardware("test uses loopback TX");
+        var pipeline = new RadioSignal.RadioPipeline(433.92, () => null) { TxUseHardware = false };
         return pipeline;
     }
 
@@ -106,7 +105,7 @@ public class TelecommandKeyBindingTests
     [Fact]
     public void MultiKeyBinding_AllowsIndependentForwardAndForwardRightButtons()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
         
         var forwardBtn = new VirtualRemoteButton
         {
@@ -141,7 +140,7 @@ public class TelecommandKeyBindingTests
     [Fact]
     public void MultiKeyBinding_DirectionalArrowsWorkEqually()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
 
         var upBtn = new VirtualRemoteButton
         {
@@ -173,7 +172,7 @@ public class TelecommandKeyBindingTests
     [Fact]
     public void SetButtonKeyBinding_TakesKeyAwayFromPreviousButton()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
 
         var buttonA = new VirtualRemoteButton
         {
@@ -202,7 +201,7 @@ public class TelecommandKeyBindingTests
     [Fact]
     public void SetButtonKeyBinding_TakesMultiKeyChordAwayFromPreviousButton_RegardlessOfOrder()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
 
         var buttonA = new VirtualRemoteButton
         {

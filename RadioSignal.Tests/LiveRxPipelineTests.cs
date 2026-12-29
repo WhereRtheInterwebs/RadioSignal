@@ -60,9 +60,7 @@ public class LiveRxPipelineTests
 
     private static RadioPipeline CreatePipeline(FakeRxSource source)
     {
-        var pipeline = new RadioPipeline(433.92) { TxUseHardware = false };
-        // The constructor grabs any HackRF that is plugged in: release it so only the fake feeds RX
-        pipeline.DisconnectHardware("test uses a fake RX source");
+        var pipeline = new RadioPipeline(433.92, () => null) { TxUseHardware = false };
         pipeline.RxSourceFactory = () => source;
         return pipeline;
     }

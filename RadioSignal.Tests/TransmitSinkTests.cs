@@ -33,17 +33,16 @@ public class TransmitSinkTests : IDisposable
         catch { }
     }
 
-    // The constructor grabs any HackRF that is plugged in: release it so RX uses the simulator and the
-    // radio stays free, and keep TX off hardware even if something reconnects it
+    // Opens no radio: RX uses the simulator and a HackRF that is plugged in stays free. TX is kept off
+    // hardware even if something connects one
     private RadioPipeline CreatePipeline(bool recordFile)
     {
-        var pipeline = new RadioPipeline(433.92)
+        var pipeline = new RadioPipeline(433.92, () => null)
         {
             TxUseHardware = false,
             TxRecordFile = recordFile,
             TxCaptureDirectory = _testDir
         };
-        pipeline.DisconnectHardware("test uses simulated RX");
         return pipeline;
     }
 

@@ -88,7 +88,7 @@ public class TelecommandRawReplayTests : IDisposable
     [Fact]
     public void GetRawReplayIq_PreparesAndCachesCapture()
     {
-        var service = new RadioSignalUI.Services.TelecommandStudioService(new RadioPipeline(915.0));
+        var service = new RadioSignalUI.Services.TelecommandStudioService(new RadioPipeline(915.0, () => null));
         string path = WriteCapture("remote.cs8", 8.0);
 
         var (iq, error) = service.GetRawReplayIq(path);
@@ -103,7 +103,7 @@ public class TelecommandRawReplayTests : IDisposable
     [Fact]
     public void GetRawReplayIq_RejectsNonTxSampleRate()
     {
-        var service = new RadioSignalUI.Services.TelecommandStudioService(new RadioPipeline(915.0));
+        var service = new RadioSignalUI.Services.TelecommandStudioService(new RadioPipeline(915.0, () => null));
         string path = WriteCapture("slow.cs8", 2.0);
 
         var (iq, error) = service.GetRawReplayIq(path);

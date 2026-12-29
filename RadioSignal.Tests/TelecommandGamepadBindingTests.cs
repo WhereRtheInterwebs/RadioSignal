@@ -58,7 +58,7 @@ public class TelecommandGamepadBindingTests
     [Fact]
     public void SetButtonGamepadBinding_ReassignsFromOtherButton_AndLeavesKeyBindingAlone()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
         var first = new VirtualRemoteButton { Id = "first", Label = "First", KeyBinding = "1" };
         var second = new VirtualRemoteButton { Id = "second", Label = "Second", KeyBinding = "2" };
         service.ActiveRemote.Buttons.Clear();
@@ -81,7 +81,7 @@ public class TelecommandGamepadBindingTests
     [Fact]
     public void SetButtonGamepadBinding_NullClearsBinding()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
         var btn = new VirtualRemoteButton { Id = "b", Label = "B", GamepadBinding = "A" };
         service.ActiveRemote.Buttons.Clear();
         service.ActiveRemote.Groups.Clear();
@@ -96,7 +96,7 @@ public class TelecommandGamepadBindingTests
     [Fact]
     public void TriggerButtonByGamepad_SelectsMatchingButton_RegardlessOfChordOrder()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
         var lbA = new VirtualRemoteButton { Id = "lba", Label = "LB+A", GamepadBinding = "A+LB" };
         var a = new VirtualRemoteButton { Id = "a", Label = "A", GamepadBinding = "A" };
         service.AddButtonToActiveRemote(lbA);
@@ -115,8 +115,7 @@ public class TelecommandGamepadBindingTests
     public async Task ClickAndHold_GamepadReleaseStopsContinuousTransmission()
     {
         // TX goes to the loopback, never to a HackRF that happens to be plugged in
-        var pipeline = new RadioSignal.RadioPipeline(433.92) { TxUseHardware = false };
-        pipeline.DisconnectHardware("test uses loopback TX");
+        var pipeline = new RadioSignal.RadioPipeline(433.92, () => null) { TxUseHardware = false };
         var service = new TelecommandStudioService(pipeline);
         var hold = new VirtualRemoteButton
         {

@@ -70,7 +70,7 @@ public class Acurite606Tests
         // Full burst with AGC wakeup pulse and 5 repeats
         int[] timings = Timings.GenerateAcurite606Timings(0x3E, 0, -38.1, batteryOk: true).ToArray();
 
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
 
         var frame = pipeline.InjectSyntheticBurst(
@@ -118,7 +118,7 @@ public class Acurite606Tests
         var subData = CaptureManager.ParseFlipperSubContent(rawSubContent.Split('\n'));
         Assert.NotEmpty(subData.AlternatingTimingsUs);
 
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
 
         var frame = pipeline.InjectSyntheticBurst(
@@ -163,7 +163,7 @@ public class Acurite606Tests
         ulong corruptedCode = 0x3E8077EEUL;
         int[] corruptedTimings = Timings.GenerateAcurite606RawTimings(corruptedCode).ToArray();
 
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         var frame = pipeline.InjectSyntheticBurst(corruptedTimings, "Corrupted AcuRite", repeats: 1);
 
         // AcuRite decoder should reject packet with invalid LFSR-8 CRC
@@ -185,7 +185,7 @@ public class Acurite606Tests
         var subData = CaptureManager.ParseFlipperSubContent(notchedSubContent.Split('\n'));
         Assert.NotEmpty(subData.AlternatingTimingsUs);
 
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
 
         var frame = pipeline.InjectSyntheticBurst(
@@ -270,7 +270,7 @@ public class Acurite606Tests
     public void NotchedMarks_DecodeThroughProtocolSignature()
     {
         var sub = CaptureManager.ParseFlipperSubContent(NotchedAcuriteSub);
-        var pipeline = new RadioPipeline(433.92);
+        var pipeline = new RadioPipeline(433.92, () => null);
         pipeline.DsoSettings.DemodulationMode = DemodulationMode.AmOok;
         var frame = pipeline.InjectSyntheticBurst(sub.AlternatingTimingsUs, "Notched AcuRite", 20.0, 2.5, repeats: 2, isFsk: false, fskDeviationKHz: 0);
 

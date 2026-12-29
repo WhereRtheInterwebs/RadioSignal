@@ -11,7 +11,7 @@ public class TelecommandGridLayoutTests
 
     public TelecommandGridLayoutTests()
     {
-        _service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        _service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92, () => null));
     }
 
     [Fact]

@@ -32,7 +32,7 @@ public class RecordingDecimationTests : IDisposable
     [Fact]
     public async Task StartRecordingAsync_FilteredChannel_DecimatesDataAndMetadata()
     {
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.SampleRateMHz = 8.0;
         pipeline.DsoSettings.DecimationFactor = 16;
 
@@ -86,7 +86,7 @@ public class RecordingDecimationTests : IDisposable
     [Fact]
     public async Task StartRecordingAsync_FullRaw_RecordsFullRawBytes()
     {
-        var pipeline = new RadioPipeline(315.0);
+        var pipeline = new RadioPipeline(315.0, () => null);
         pipeline.SampleRateMHz = 8.0;
         pipeline.DsoSettings.DecimationFactor = 16;
 
