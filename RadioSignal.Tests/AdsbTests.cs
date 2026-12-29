@@ -317,28 +317,6 @@ public class AdsbTests
         Assert.True(AdsbGeo.DistanceNm(lat0, lon0, tracker.Reference!.Value.Lat, tracker.Reference.Value.Lon) < 100);
     }
 
-    [Theory]
-    [InlineData(2.4e6)]
-    [InlineData(4e6)]
-    [InlineData(8e6)]
-    public void Keeps_up_with_the_radio(double rate)
-    {
-        // Busy traffic plus noise for 5 s of signal; the demodulator must run several times faster than real time
-        var sim = new AdsbFlightSimulator(rate, 40, -105, aircraft: 60, seed: 4);
-        var chunks = new List<byte[]>();
-        for (int k = 0; k < 100; k++) { var b = new byte[(int)(rate * 0.05) * 2]; sim.Fill(b); chunks.Add(b); }
-        var demod = new ModeSDemodulator(rate);
-        var tracker = new AircraftTracker();
-        demod.IsKnownAddress = tracker.IsKnownAddress;
-        demod.Process(chunks[0], m => tracker.Process(m)); // warm up
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (int k = 1; k < chunks.Count; k++) demod.Process(chunks[k], m => tracker.Process(m));
-        sw.Stop();
-        double realTime = (chunks.Count - 1) * 0.05 / sw.Elapsed.TotalSeconds;
-        _log.WriteLine($"{rate / 1e6} MSPS: {realTime:F1}x real time, {demod.Stats.Messages} messages, {demod.Stats.Preambles} preambles, {tracker.Aircraft.Count} aircraft");
-        Assert.True(realTime > 3, $"only {realTime:F1}x real time");
-    }
-
     [Fact]
     public void Tracker_rejects_a_position_jump()
     {
@@ -362,5 +340,35 @@ public class AdsbTests
             m.TimeSeconds = t;
             tracker.Process(m);
         }
+    }
+}
+
+/// <summary>The demodulator's speed. Run alone (<see cref="RealTimeCollection"/>): other tests' load would be measured too.</summary>
+[Collection(nameof(RealTimeCollection))]
+public class AdsbSpeedTests
+{
+    private readonly ITestOutputHelper _log;
+    public AdsbSpeedTests(ITestOutputHelper log) => _log = log;
+
+    [Theory]
+    [InlineData(2.4e6)]
+    [InlineData(4e6)]
+    [InlineData(8e6)]
+    public void Keeps_up_with_the_radio(double rate)
+    {
+        // Busy traffic plus noise for 5 s of signal; the demodulator must run several times faster than real time
+        var sim = new AdsbFlightSimulator(rate, 40, -105, aircraft: 60, seed: 4);
+        var chunks = new List<byte[]>();
+        for (int k = 0; k < 100; k++) { var b = new byte[(int)(rate * 0.05) * 2]; sim.Fill(b); chunks.Add(b); }
+        var demod = new ModeSDemodulator(rate);
+        var tracker = new AircraftTracker();
+        demod.IsKnownAddress = tracker.IsKnownAddress;
+        demod.Process(chunks[0], m => tracker.Process(m)); // warm up
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int k = 1; k < chunks.Count; k++) demod.Process(chunks[k], m => tracker.Process(m));
+        sw.Stop();
+        double realTime = (chunks.Count - 1) * 0.05 / sw.Elapsed.TotalSeconds;
+        _log.WriteLine($"{rate / 1e6} MSPS: {realTime:F1}x real time, {demod.Stats.Messages} messages, {demod.Stats.Preambles} preambles, {tracker.Aircraft.Count} aircraft");
+        Assert.True(realTime > 3, $"only {realTime:F1}x real time");
     }
 }

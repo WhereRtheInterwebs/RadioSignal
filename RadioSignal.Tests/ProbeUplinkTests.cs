@@ -28,16 +28,16 @@ public class ProbeUplinkTests
     internal sealed class Desktop : IAsyncDisposable
     {
         private readonly WebApplication _app;
-        private readonly string _registryPath;
+        private readonly string _directory;
 
-        private Desktop(WebApplication app, RadioPipeline pipeline, ProbeDeviceRegistry registry, string address, string registryPath, string capturesDirectory)
+        private Desktop(WebApplication app, RadioPipeline pipeline, ProbeDeviceRegistry registry, string address, string directory, string capturesDirectory)
         {
             _app = app;
             Pipeline = pipeline;
             Registry = registry;
             Address = address;
             Endpoint = ProbeUplink.EndpointFromAddress(address);
-            _registryPath = registryPath;
+            _directory = directory;
             CapturesDirectory = capturesDirectory;
         }
 
@@ -71,21 +71,23 @@ public class ProbeUplinkTests
             // No local radio: the desktop is in Sim / Replay until a phone dials in
             var pipeline = new RadioPipeline(433.92, () => null) { TxUseHardware = false };
             builder.Services.AddSingleton(pipeline);
-            string registryPath = Path.Combine(Path.GetTempPath(), $"probe-devices-{Guid.NewGuid():N}.json");
+            // A folder of its own: the update key's public half has a fixed name beside it, which desktops would otherwise share
+            string directory = Directory.CreateTempSubdirectory("probe-desktop-").FullName;
+            string registryPath = Path.Combine(directory, "probe-devices.json");
             var registry = new ProbeDeviceRegistry(registryPath);
             builder.Services.AddSingleton(registry);
             builder.Services.AddSingleton<ProbeLinks>();
             // This desktop's update key, handed to probes as they pair: a throwaway one beside the registry
             builder.Configuration["Probe:UpdateKeyFile"] = registryPath + ".update-key.pem";
             builder.Services.AddSingleton<ProbeUpdateKey>();
-            string captures = Path.Combine(Path.GetTempPath(), $"probe-captures-{Guid.NewGuid():N}");
+            string captures = Path.Combine(directory, "captures");
             builder.Services.AddSingleton(new ProbeOutboxReceiver(captures));
             var app = builder.Build();
             app.UseWebSockets();
             app.MapProbeEndpoint();
             await app.StartAsync();
             string address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-            return new Desktop(app, pipeline, registry, address, registryPath, captures);
+            return new Desktop(app, pipeline, registry, address, directory, captures);
         }
 
         /// <summary>Pairs a phone the way the app does: the desktop shows a code, the phone posts it.</summary>
@@ -119,9 +121,7 @@ public class ProbeUplinkTests
             await _app.StopAsync();
             await _app.DisposeAsync();
             Pipeline.Dispose();
-            try { File.Delete(_registryPath); } catch { }
-            try { File.Delete(_registryPath + ".update-key.pem"); File.Delete(ProbeUpdateSigner.PublicPathFor(_registryPath + ".update-key.pem")); } catch { }
-            try { Directory.Delete(CapturesDirectory, recursive: true); } catch { }
+            try { Directory.Delete(_directory, recursive: true); } catch { }
         }
     }
 

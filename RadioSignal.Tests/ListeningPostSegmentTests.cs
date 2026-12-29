@@ -98,6 +98,8 @@ public class ListeningPostSegmentTests
             // All three given to the band (it takes only one by itself)
             await post.SetRadiosAsync(registry.Hosts.Select(h => h.Id).ToList());
             await post.StartAsync(simulate: false);
+            // Giving it radios starts it too, in the background: the call above returns at once when that start came first
+            await Until(() => post.IsRunning && !post.IsStarting, "the band to run");
 
             var coverage = post.Coverage;
             Assert.NotNull(coverage);
@@ -170,6 +172,8 @@ public class ListeningPostSegmentTests
             post.FrameReady += _ => Interlocked.Increment(ref frames);
             await post.SetRadiosAsync(registry.Hosts.Select(h => h.Id).ToList());
             await post.StartAsync(simulate: false);
+            // Giving it radios starts it too, in the background: the call above returns at once when that start came first
+            await Until(() => post.IsRunning && !post.IsStarting, "the band to run");
             var before = post.Coverage!;
             Assert.Equal(2, before.Count);
             var leases = scheduler.Leases.ToList();

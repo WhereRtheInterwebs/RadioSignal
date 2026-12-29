@@ -77,6 +77,18 @@ public class TransmitSinkTests : IDisposable
         Assert.Equal(viaModulator, viaPipeline);
     }
 
+    [Theory]
+    [InlineData(new[] { 1000, 500, 2000 }, new[] { 1000, 500, 1000 })] // longer trailing gap: 2000 between frames
+    [InlineData(new[] { 2000, 500, 1000 }, new[] { 2000, 500, 0 })]    // longer leading gap: 2000 between frames
+    [InlineData(new[] { 0, 500, 1000 }, new[] { 0, 500, 1000 })]       // starts ON: nothing doubled
+    [InlineData(new[] { 1000, 500 }, new[] { 1000, 500 })]             // ends ON: nothing doubled
+    public void TrimTrailingGapForRepeat_LeavesTheLargerGapBetweenFrames(int[] timings, int[] expected)
+    {
+        int[] original = timings.ToArray();
+        Assert.Equal(expected, TxModulator.TrimTrailingGapForRepeat(timings));
+        Assert.Equal(original, timings);
+    }
+
     [Fact]
     public async Task FileOutput_WritesExactTxBytesAndSidecar()
     {
@@ -93,7 +105,8 @@ public class TransmitSinkTests : IDisposable
         Assert.StartsWith("tx_433.920MHz_", Path.GetFileName(path));
         Assert.Empty(session.Stats.Underruns);
 
-        byte[] burst = TxModulator.GenerateTxBuffer(timings, SampleRate, false, 30.0, 10, out _);
+        // Repeated, so the 1 ms leading OFF is taken out of the 2 ms trailing one: one gap between frames, not both
+        byte[] burst = TxModulator.GenerateTxBuffer(new[] { 1000, 1000, 1000 }, SampleRate, false, 30.0, 10, out _);
         byte[] file = await File.ReadAllBytesAsync(path);
 
         // 3 MB prime (3 bursts + zero cushion) + 1 MB drain cushion
@@ -115,11 +128,11 @@ public class TransmitSinkTests : IDisposable
         var pipeline = CreatePipeline(recordFile: true);
         int[] timings = { 1000, 1000, 2000 };
 
-        // 40 × 14 ms ≈ 560 ms of air time, far past the 3 MB (~196 ms) prime
+        // 40 × 13 ms (the trailing OFF gives up the leading 1 ms on repeats) = 520 ms of air time, far past the 3 MB (~196 ms) prime
         await pipeline.TransmitCode(timings, FrequencyMHz: 433.92, repeats: 40, interBurstGapMs: 10);
 
         var session = pipeline.LastTxSession!;
-        byte[] burst = TxModulator.GenerateTxBuffer(timings, SampleRate, false, 30.0, 10, out _);
+        byte[] burst = TxModulator.GenerateTxBuffer(new[] { 1000, 1000, 1000 }, SampleRate, false, 30.0, 10, out _);
         Assert.True(burst.Length * 40L > 3 * 1024 * 1024, "sequence must exceed the prime buffer");
         Assert.Empty(session.Stats.Underruns);
 
