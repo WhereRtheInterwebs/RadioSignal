@@ -18,6 +18,28 @@ public class TelecommandKeyBindingTests
             await Task.Delay(10);
     }
 
+    private static bool SpinUntilNoContinuousButton(TelecommandStudioService service)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (service.ActiveContinuousButtonId != null)
+        {
+            if (clock.ElapsedMilliseconds > 5_000) return false;
+            Thread.SpinWait(20);
+        }
+        return true;
+    }
+
+    /// <summary>TX goes to the loopback, never to a HackRF that happens to be plugged in.</summary>
+    private static RadioSignal.RadioPipeline LoopbackPipeline()
+    {
+        var pipeline = new RadioSignal.RadioPipeline(433.92) { TxUseHardware = false };
+        pipeline.DisconnectHardware("test uses loopback TX");
+        return pipeline;
+    }
+
+    /// <summary>Something to send, so a held button stays active until it is released (one without actions ends at once).</summary>
+    private static RemoteActionBlock KeepsTransmitting() => new() { ActionType = RemoteActionType.DelayPause, DelayMs = 50 };
+
     [Theory]
     [InlineData("w", "W")]
     [InlineData("1", "1")]
@@ -209,21 +231,23 @@ public class TelecommandKeyBindingTests
     [Fact]
     public async Task ClickAndHold_SwitchingFromSingleKeyToChordAndBack_SwitchesActiveContinuousButton()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(LoopbackPipeline());
 
         var buttonW = new VirtualRemoteButton
         {
             Id = "btn-w",
             Label = "Forward",
             KeyBinding = "W",
-            Mode = TelecommandButtonMode.ClickAndHold
+            Mode = TelecommandButtonMode.ClickAndHold,
+            Actions = { KeepsTransmitting() }
         };
         var buttonWA = new VirtualRemoteButton
         {
             Id = "btn-wa",
             Label = "Forward Left",
             KeyBinding = "W+A",
-            Mode = TelecommandButtonMode.ClickAndHold
+            Mode = TelecommandButtonMode.ClickAndHold,
+            Actions = { KeepsTransmitting() }
         };
 
         service.AddButtonToActiveRemote(buttonW);
@@ -255,21 +279,23 @@ public class TelecommandKeyBindingTests
     [Fact]
     public async Task ClickAndHold_DirectSwitchBetweenKeyChordAndSingleKey_ReplacesContinuousTransmission()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
+        var service = new TelecommandStudioService(LoopbackPipeline());
 
         var buttonW = new VirtualRemoteButton
         {
             Id = "btn-w",
             Label = "Forward",
             KeyBinding = "W",
-            Mode = TelecommandButtonMode.ClickAndHold
+            Mode = TelecommandButtonMode.ClickAndHold,
+            Actions = { KeepsTransmitting() }
         };
         var buttonWA = new VirtualRemoteButton
         {
             Id = "btn-wa",
             Label = "Forward Left",
             KeyBinding = "W+A",
-            Mode = TelecommandButtonMode.ClickAndHold
+            Mode = TelecommandButtonMode.ClickAndHold,
+            Actions = { KeepsTransmitting() }
         };
 
         service.AddButtonToActiveRemote(buttonW);
@@ -288,5 +314,51 @@ public class TelecommandKeyBindingTests
         service.ReleaseButtonByKey("W");
         await WaitForNoContinuousButton(service);
         Assert.Null(service.ActiveContinuousButtonId);
+    }
+
+    /// <summary>
+    /// A hold that ends by itself as the next one starts must not clear the new one's state: with no active button,
+    /// releasing the key would no longer stop the transmission.
+    /// </summary>
+    [Fact]
+    public async Task ClickAndHold_EndingAsTheNextStarts_LeavesTheNextOneActive()
+    {
+        var pipeline = LoopbackPipeline();
+        var service = new TelecommandStudioService(pipeline);
+        var ends = new VirtualRemoteButton { Id = "ends", Label = "Ends", Mode = TelecommandButtonMode.ClickAndHold };
+        var stays = new VirtualRemoteButton
+        {
+            Id = "stays",
+            Label = "Stays",
+            Mode = TelecommandButtonMode.ClickAndHold,
+            Actions = { KeepsTransmitting() }
+        };
+
+        // Keeps the loopback busy, so each hold below waits its turn and can be cancelled at once
+        using var busy = new CancellationTokenSource();
+        var occupying = pipeline.TransmitSequence(
+            new[] { new RadioSignal.TxSequenceStep { StepType = RadioSignal.TxSequenceStepType.Delay, DelayMs = 50 } },
+            cancellationToken: busy.Token, loopUntilCancelled: true);
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; clock.ElapsedMilliseconds < 2_000; i++)
+            {
+                await service.StartHoldTransmissionAsync(ends);
+                Thread.SpinWait(i % 1000);
+                await service.StartHoldTransmissionAsync(stays);
+                Thread.SpinWait(200);
+                Assert.True(service.ActiveContinuousButtonId == "stays", $"pass {i}: the new hold lost its state");
+                service.StopContinuousTransmission();
+                // Spins rather than sleeps, for thousands of passes: the overlap is a few instructions wide
+                Assert.True(SpinUntilNoContinuousButton(service), $"pass {i}: the stopped hold never ended");
+            }
+        }
+        finally
+        {
+            service.StopContinuousTransmission();
+            busy.Cancel();
+            try { await occupying; } catch (OperationCanceledException) { }
+        }
     }
 }

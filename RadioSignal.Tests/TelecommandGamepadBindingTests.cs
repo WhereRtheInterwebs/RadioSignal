@@ -114,8 +114,19 @@ public class TelecommandGamepadBindingTests
     [Fact]
     public async Task ClickAndHold_GamepadReleaseStopsContinuousTransmission()
     {
-        var service = new TelecommandStudioService(new RadioSignal.RadioPipeline(433.92));
-        var hold = new VirtualRemoteButton { Id = "hold", Label = "Hold", GamepadBinding = "RT", Mode = TelecommandButtonMode.ClickAndHold };
+        // TX goes to the loopback, never to a HackRF that happens to be plugged in
+        var pipeline = new RadioSignal.RadioPipeline(433.92) { TxUseHardware = false };
+        pipeline.DisconnectHardware("test uses loopback TX");
+        var service = new TelecommandStudioService(pipeline);
+        var hold = new VirtualRemoteButton
+        {
+            Id = "hold",
+            Label = "Hold",
+            GamepadBinding = "RT",
+            Mode = TelecommandButtonMode.ClickAndHold,
+            // Something to send, so the hold lasts until it is released (one without actions ends at once)
+            Actions = { new RemoteActionBlock { ActionType = RemoteActionType.DelayPause, DelayMs = 50 } }
+        };
         service.AddButtonToActiveRemote(hold);
 
         service.TriggerButtonByGamepad("R2");

@@ -37,6 +37,8 @@ public class TelecommandStudioService : IDisposable
     public string? TransmittingButtonId { get; private set; }
     public string ActiveStepProgress { get; private set; } = string.Empty;
 
+    // Guards the switch from one held / toggled transmission to the next: the old one ends on its own thread
+    private readonly object _continuousTxLock = new();
     private CancellationTokenSource? _continuousTxCts;
     public string? ActiveContinuousButtonId { get; private set; }
     public bool IsContinuousTransmitting => _continuousTxCts != null;
@@ -884,13 +886,46 @@ public class TelecommandStudioService : IDisposable
 
     public void StopContinuousTransmission()
     {
-        if (_continuousTxCts != null)
+        CancellationTokenSource? cts;
+        lock (_continuousTxLock)
+            cts = _continuousTxCts;
+        CancelQuietly(cts);
+    }
+
+    private static void CancelQuietly(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch { } // it may just have ended by itself
+    }
+
+    /// <summary>Makes <paramref name="button"/> the held / toggled transmission, stopping the one it replaces.</summary>
+    private CancellationTokenSource BeginContinuousTransmission(VirtualRemoteButton button, string progress)
+    {
+        var cts = new CancellationTokenSource();
+        CancellationTokenSource? replaced;
+        lock (_continuousTxLock)
         {
-            try
-            {
-                _continuousTxCts.Cancel();
-            }
-            catch { }
+            replaced = _continuousTxCts;
+            _continuousTxCts = cts;
+            ActiveContinuousButtonId = button.Id;
+            TransmittingButtonId = button.Id;
+            ActiveStepProgress = progress;
+        }
+        CancelQuietly(replaced);
+        return cts;
+    }
+
+    /// <summary>Clears the state of a transmission that ended; false when another has already taken its place.</summary>
+    private bool EndContinuousTransmission(CancellationTokenSource cts)
+    {
+        lock (_continuousTxLock)
+        {
+            if (_continuousTxCts != cts) return false;
+            _continuousTxCts = null;
+            ActiveContinuousButtonId = null;
+            TransmittingButtonId = null;
+            ActiveStepProgress = string.Empty;
+            return true;
         }
     }
 
@@ -902,11 +937,7 @@ public class TelecommandStudioService : IDisposable
             StopContinuousTransmission();
         }
 
-        var cts = new CancellationTokenSource();
-        _continuousTxCts = cts;
-        ActiveContinuousButtonId = button.Id;
-        TransmittingButtonId = button.Id;
-        ActiveStepProgress = "Streaming (Hold)...";
+        var cts = BeginContinuousTransmission(button, "Streaming (Hold)...");
         OnTransmissionStateChanged?.Invoke();
 
         _ = Task.Run(async () =>
@@ -931,14 +962,8 @@ public class TelecommandStudioService : IDisposable
             }
             finally
             {
-                if (_continuousTxCts == cts)
-                {
-                    _continuousTxCts = null;
-                    ActiveContinuousButtonId = null;
-                    TransmittingButtonId = null;
-                    ActiveStepProgress = string.Empty;
+                if (EndContinuousTransmission(cts))
                     OnTransmissionStateChanged?.Invoke();
-                }
                 cts.Dispose();
             }
         });
@@ -963,11 +988,7 @@ public class TelecommandStudioService : IDisposable
             return Task.CompletedTask;
         }
 
-        var cts = new CancellationTokenSource();
-        _continuousTxCts = cts;
-        ActiveContinuousButtonId = button.Id;
-        TransmittingButtonId = button.Id;
-        ActiveStepProgress = "Streaming (Toggle ON)...";
+        var cts = BeginContinuousTransmission(button, "Streaming (Toggle ON)...");
         OnTransmissionStateChanged?.Invoke();
 
         _ = Task.Run(async () =>
@@ -992,14 +1013,8 @@ public class TelecommandStudioService : IDisposable
             }
             finally
             {
-                if (_continuousTxCts == cts)
-                {
-                    _continuousTxCts = null;
-                    ActiveContinuousButtonId = null;
-                    TransmittingButtonId = null;
-                    ActiveStepProgress = string.Empty;
+                if (EndContinuousTransmission(cts))
                     OnTransmissionStateChanged?.Invoke();
-                }
                 cts.Dispose();
             }
         });
