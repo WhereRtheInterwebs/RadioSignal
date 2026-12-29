@@ -392,54 +392,6 @@
                     </p>
                 }
             </details>
-
-            <!-- Power -->
-            <details class="rc-card rc-tool" open>
-                <summary><i class="bi bi-lightning-charge"></i> Power conversion</summary>
-                <div class="rc-row">
-                    <label class="rc-field rc-narrow"><span>dBm</span>
-                        <input class="rc-input" type="number" step="any" value="@Num(_powerDbm)" @oninput="OnDbmInput" /></label>
-                    <label class="rc-field rc-narrow"><span>Watts</span>
-                        <input class="rc-input" type="number" step="any" min="0" value="@Num(RfCalc.DbmToWatts(_powerDbm))" @oninput="OnWattsInput" /></label>
-                </div>
-                @{
-                    var watts = RfCalc.DbmToWatts(_powerDbm);
-                    var vrms = RfCalc.WattsToVrms(watts);
-                }
-                <div class="rc-results">
-                    <div><span>Power</span><b>@RfFormat.Power(watts)</b></div>
-                    <div title="Into a 50 Ω load"><span>Voltage (RMS, 50 Ω)</span><b>@RfFormat.Voltage(vrms)</b></div>
-                    <div title="Peak to peak, as an oscilloscope shows it"><span>Voltage (peak–peak)</span><b>@RfFormat.Voltage(RfCalc.VrmsToVpp(vrms))</b></div>
-                </div>
-                <p class="rc-help rc-note">0 dBm is 1 mW. Every 3 dB doubles the power, every 10 dB is ×10.</p>
-            </details>
-
-            <!-- SDR -->
-            <details class="rc-card rc-tool" open>
-                <summary><i class="bi bi-cpu"></i> SDR sampling</summary>
-                <div class="rc-row">
-                    <label class="rc-field rc-narrow" title="The HackRF runs 2–20 MS/s"><span>Sample rate (MS/s)</span>
-                        <input class="rc-input" type="number" step="any" min="0" @bind="_sampleRateMs" @bind:event="oninput" /></label>
-                    <label class="rc-field rc-narrow"><span>FFT size</span>
-                        <select class="rc-input" @bind="_fftSize">
-                            @foreach (var n in FftSizes)
-                            {
-                                <option value="@n">@n</option>
-                            }
-                        </select></label>
-                </div>
-                @if (_sampleRateMs > 0)
-                {
-                    var rate = _sampleRateMs * 1e6;
-                    <div class="rc-results">
-                        <div title="With complex (I/Q) samples the whole sample rate is usable bandwidth"><span>Spectrum shown</span><b>@RfFormat.Frequency(f - rate / 2) – @RfFormat.Frequency(f + rate / 2)</b></div>
-                        <div><span>FFT bin width</span><b>@RfFormat.Frequency(RfCalc.FftBinWidth(rate, _fftSize))</b></div>
-                        <div><span>Time per sample</span><b>@RfFormat.Time(1 / rate)</b></div>
-                        <div title="How far the wave moves between two samples"><span>Light travels per sample</span><b>@L(RfCalc.DistancePerSample(rate))</b></div>
-                        <div title="One FFT frame covers this much time"><span>One FFT frame</span><b>@RfFormat.Time(_fftSize / rate)</b></div>
-                    </div>
-                }
-            </details>
         </div>
     }
 
@@ -750,6 +702,60 @@
             }
         </p>
     </details>
+
+    <!-- Quick reference tools -->
+    @if (_hz is double sdrHz)
+    {
+        <div class="rc-tools">
+            <!-- Power -->
+            <details class="rc-card rc-tool" open>
+                <summary><i class="bi bi-lightning-charge"></i> Power conversion</summary>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow"><span>dBm</span>
+                        <input class="rc-input" type="number" step="any" value="@Num(_powerDbm)" @oninput="OnDbmInput" /></label>
+                    <label class="rc-field rc-narrow"><span>Watts</span>
+                        <input class="rc-input" type="number" step="any" min="0" value="@Num(RfCalc.DbmToWatts(_powerDbm))" @oninput="OnWattsInput" /></label>
+                </div>
+                @{
+                    var watts = RfCalc.DbmToWatts(_powerDbm);
+                    var vrms = RfCalc.WattsToVrms(watts);
+                }
+                <div class="rc-results">
+                    <div><span>Power</span><b>@RfFormat.Power(watts)</b></div>
+                    <div title="Into a 50 Ω load"><span>Voltage (RMS, 50 Ω)</span><b>@RfFormat.Voltage(vrms)</b></div>
+                    <div title="Peak to peak, as an oscilloscope shows it"><span>Voltage (peak–peak)</span><b>@RfFormat.Voltage(RfCalc.VrmsToVpp(vrms))</b></div>
+                </div>
+                <p class="rc-help rc-note">0 dBm is 1 mW. Every 3 dB doubles the power, every 10 dB is ×10.</p>
+            </details>
+
+            <!-- SDR -->
+            <details class="rc-card rc-tool" open>
+                <summary><i class="bi bi-cpu"></i> SDR sampling</summary>
+                <div class="rc-row">
+                    <label class="rc-field rc-narrow" title="The HackRF runs 2–20 MS/s"><span>Sample rate (MS/s)</span>
+                        <input class="rc-input" type="number" step="any" min="0" @bind="_sampleRateMs" @bind:event="oninput" /></label>
+                    <label class="rc-field rc-narrow"><span>FFT size</span>
+                        <select class="rc-input" @bind="_fftSize">
+                            @foreach (var n in FftSizes)
+                            {
+                                <option value="@n">@n</option>
+                            }
+                        </select></label>
+                </div>
+                @if (_sampleRateMs > 0)
+                {
+                    var rate = _sampleRateMs * 1e6;
+                    <div class="rc-results">
+                        <div title="With complex (I/Q) samples the whole sample rate is usable bandwidth"><span>Spectrum shown</span><b>@RfFormat.Frequency(sdrHz - rate / 2) – @RfFormat.Frequency(sdrHz + rate / 2)</b></div>
+                        <div><span>FFT bin width</span><b>@RfFormat.Frequency(RfCalc.FftBinWidth(rate, _fftSize))</b></div>
+                        <div><span>Time per sample</span><b>@RfFormat.Time(1 / rate)</b></div>
+                        <div title="How far the wave moves between two samples"><span>Light travels per sample</span><b>@L(RfCalc.DistancePerSample(rate))</b></div>
+                        <div title="One FFT frame covers this much time"><span>One FFT frame</span><b>@RfFormat.Time(_fftSize / rate)</b></div>
+                    </div>
+                }
+            </details>
+        </div>
+    }
 </div>
 
 @code {
