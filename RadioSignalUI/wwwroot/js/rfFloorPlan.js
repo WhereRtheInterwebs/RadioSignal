@@ -15,8 +15,10 @@ window.rfFloorPlan = (function () {
     const FULL_CELLS = 60000, DRAG_CELLS = 7000;         // heatmap resolution: still and while dragging
     const SNAP_PX = 10, ANGLE_SNAP_DEG = 6;
     const C = 299792458;
-    // Sequential blue, light → dark (near zero recedes toward a white plan image)
-    const RAMP = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'].map(hex);
+    // Weak to strong: red at the sensitivity, yellow halfway, green from SPAN_DB above it. The scale is fixed, so a
+    // colour means the same margin on every plan, and before and after a calibration.
+    const RAMP = ['#b91c1c', '#ef4444', '#f97316', '#facc15', '#a3d635', '#5fcf4a', '#16b455'].map(hex);
+    const SPAN_DB = 40;
     const NO_SIGNAL = [100, 116, 139];
 
     const warn = e => console.warn('rfFloorPlan', e);
@@ -833,7 +835,6 @@ window.rfFloorPlan = (function () {
         const img = ctx.createImageData(nx, ny);
         const walls = prepareWalls(s);
         const sens = o.sensitivityDbm, rx = o.rxGainDbi || 0, cal = o.calibration;
-        const dark = !s.plan.img;
         const alpha = Math.round(255 * Math.max(0.1, Math.min(1, o.opacity ?? 0.65)));
         const levels = new Float32Array(nx * ny);
         for (let j = 0; j < ny; j++) {
@@ -848,15 +849,6 @@ window.rfFloorPlan = (function () {
                 levels[j * nx + i] = best;
             }
         }
-        // The colours run from the sensitivity up to nearly the strongest level on the plan (the few spots right
-        // beside a transmitter would otherwise squash everything else into one colour). While dragging, the
-        // range from the last full pass is kept so the colours don't jump about.
-        if (!s.heat.coarse || !s.heat.span) {
-            const heard = Array.from(levels).filter(v => v >= sens).sort((a, b) => a - b);
-            const top = heard.length ? heard[Math.floor((heard.length - 1) * 0.98)] : sens;
-            s.heat.span = Math.max(20, Math.min(120, Math.ceil((top - sens) / 10) * 10));
-        }
-        const span = s.heat.span;
         for (let n = 0; n < levels.length; n++) {
             const best = levels[n];
             const k = n * 4;
@@ -865,8 +857,7 @@ window.rfFloorPlan = (function () {
                 rgb = NO_SIGNAL;
                 img.data[k + 3] = Math.round(alpha * 0.55);
             } else {
-                let u = Math.min(1, (best - sens) / span);
-                if (dark) u = 1 - u; // on the dark sheet the strong end is the light one
+                const u = Math.min(1, (best - sens) / SPAN_DB);
                 rgb = rampAt(u);
                 img.data[k + 3] = alpha;
             }
@@ -1118,7 +1109,7 @@ window.rfFloorPlan = (function () {
     function drawLegend(s) {
         if (!s.heat.ready || !s.plan.mpp) return;
         const { ctx } = s;
-        const sens = s.opts.sensitivityDbm, span = s.heat.span || 50;
+        const sens = s.opts.sensitivityDbm, span = SPAN_DB;
         const sw = 34, gap = 10, gw = 190, h = 10;
         const x = 14, y = s.h - 40;
         ctx.fillStyle = 'rgba(11, 18, 32, 0.85)';
@@ -1126,10 +1117,9 @@ window.rfFloorPlan = (function () {
         ctx.fill();
         const gx = x + sw + gap;
         const g = ctx.createLinearGradient(gx, 0, gx + gw, 0);
-        const dark = !s.plan.img;
         RAMP.forEach((c, i) => {
             const u = i / (RAMP.length - 1);
-            g.addColorStop(dark ? 1 - u : u, `rgb(${c[0]},${c[1]},${c[2]})`);
+            g.addColorStop(u, `rgb(${c[0]},${c[1]},${c[2]})`);
         });
         ctx.fillStyle = `rgba(${NO_SIGNAL[0]},${NO_SIGNAL[1]},${NO_SIGNAL[2]},0.6)`;
         ctx.fillRect(x, y, sw, h);

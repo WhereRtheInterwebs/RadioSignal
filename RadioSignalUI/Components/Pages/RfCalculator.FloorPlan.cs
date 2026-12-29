@@ -13,8 +13,8 @@ public partial class RfCalculator
     private const string PlanCanvasId = "rcPlanCanvas";
     private const int MaxTransmitters = 7;
 
-    // Categorical colours in their fixed order, without the blue the heatmap itself uses
-    private static readonly string[] TxColors = ["#f47230", "#00b894", "#f2a600", "#ee7fac", "#0aac23", "#9887ef", "#ec4647"];
+    // Categorical colours in their fixed order, those furthest from the heatmap's red, yellow and green first
+    private static readonly string[] TxColors = ["#3987e5", "#ee7fac", "#9887ef", "#22b8cf", "#f47230", "#00b894", "#f2a600"];
 
     private static readonly (string Key, string Name, string Icon, string Help)[] PlanTools =
     [
