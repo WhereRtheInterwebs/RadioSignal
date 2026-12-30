@@ -192,13 +192,13 @@ entry with every change of temperature. So the inbox groups by the likely identi
 - The first layout that has any, and whose checksum passes, is used. The protocol's own fields are tried first.
 - With no such layout, packets are grouped by exact bits.
 
-The entry shows how it was grouped, since it is a guess until the sender is named.
+The entry shows how it was grouped, since it is a guess until the sender is added as a device.
 
-**Naming a sender:**
+**Adding a sender as a device:**
 
 1. Pick a layout. Each candidate shows this packet's values, and layouts whose checksum fails are ruled out.
 2. Confirm the identity fields. A preview shows which inbox packets the device would claim.
-3. Name it and tick the fields to keep.
+3. Name it and switch on the fields to use.
 
 **Ignoring a sender** you don't care about, such as a neighbour's sensor, ends its alerts, log entries and stored
 signal, and deletes the signal already kept. It can cover:

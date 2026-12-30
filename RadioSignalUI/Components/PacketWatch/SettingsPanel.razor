@@ -39,13 +39,32 @@
                         {
                             <button type="button" class="pw-grab" title="Drag to reorder" aria-label="Reorder: drag, or use the up and down arrow keys"><i class="bi bi-grip-vertical"></i></button>
                         }
-                        <input type="checkbox" aria-label="Listen for it" checked="@watch.Enabled" @onchange="e => SaveWatch(watch with { Enabled = e.Value is true })" />
+                        <input type="checkbox" role="switch" class="pw-switch" aria-label="Listen for it" checked="@watch.Enabled" @onchange="e => SaveWatch(watch with { Enabled = e.Value is true })" />
                         <span class="pw-grow">
                             <strong>@(watch.Name.Length > 0 ? watch.Name : watch.ToString())</strong>
                             <span class="pw-note">@(watch.Name.Length > 0 ? watch + " · " : "")@(watch.Protocols.Count == 0 ? "all protocols" : string.Join(", ", watch.Protocols))</span>
+                            @foreach (var segment in Segments.Where(s => s.Segment.WatchIds.Contains(watch.Id)))
+                            {
+                                @if (segment.Listening)
+                                {
+                                    <span class="pw-note pw-ok"><i class="bi bi-broadcast"></i> @(segment.Radio ?? "Simulated radio") · @PartOf(watch, segment.Segment)</span>
+                                }
+                                else
+                                {
+                                    <span class="pw-note pw-waiting"><i class="bi bi-hourglass-split"></i> @PartOf(watch, segment.Segment) · @segment.Status</span>
+                                }
+                            }
                         </span>
-                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _watch = watch">Edit</button>
-                        <button type="button" class="btn btn-sm btn-outline-danger" aria-label="Delete watch" @onclick="() => Watch.Update(s => s with { Watches = s.Watches.Where(w => w.Id != watch.Id).ToArray() })"><i class="bi bi-trash"></i></button>
+                        @if (_deleting == watch.Id)
+                        {
+                            <button type="button" class="btn btn-sm btn-danger" @onclick="() => DeleteWatch(watch.Id)">Delete</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _deleting = null">Cancel</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" title="Edit" aria-label="Edit watch" @onclick="() => _watch = watch"><i class="bi bi-pencil"></i></button>
+                            <button type="button" class="btn btn-sm btn-outline-danger" title="Delete" aria-label="Delete watch" @onclick="() => _deleting = watch.Id"><i class="bi bi-trash"></i></button>
+                        }
                     </div>
                 }
             </div>
@@ -57,7 +76,7 @@
         }
         else if (_watch == null)
         {
-            <button type="button" class="btn btn-sm btn-outline-secondary mt-1" @onclick="() => _watch = new WatchSpec()"><i class="bi bi-plus"></i> Add watch</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary mt-1" aria-label="Add watch" @onclick="() => _watch = new WatchSpec()"><i class="bi bi-plus-lg"></i> Watch</button>
         }
     </section>
 
@@ -77,7 +96,7 @@
                         <option value="@file.FilePath">@file.Name</option>
                     }
                 </select>
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ImportAsync">Import</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ImportAsync"><i class="bi bi-upload"></i> Import</button>
             </div>
         }
         @if (_importError != null)
@@ -90,23 +109,23 @@
         <h6>MQTT</h6>
         <div class="pw-note">Status: <span class="@(Watch.MqttConnected ? "pw-ok" : null)">@Watch.MqttStatus</span>. Each device has its own switch to publish it.</div>
         <div class="pw-form">
-            <label class="pw-check"><input type="checkbox" @bind="_mqttOn" /> Connect to a broker</label>
+            <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_mqttOn" /> Connect to a broker</label>
             <div class="pw-row">
                 <label class="pw-field pw-grow"><span>Address</span><input class="form-control form-control-sm" @bind="_host" placeholder="homeassistant.local" /></label>
                 <label class="pw-field pw-narrow"><span>Port</span><input class="form-control form-control-sm" type="number" min="1" max="65535" @bind="_port" /></label>
-                <label class="pw-check"><input type="checkbox" @bind="_tls" /> TLS</label>
+                <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_tls" /> TLS</label>
             </div>
             <div class="pw-row">
                 <label class="pw-field"><span>User</span><input class="form-control form-control-sm" @bind="_user" autocomplete="off" /></label>
                 <label class="pw-field"><span>Password</span><input class="form-control form-control-sm" type="password" @bind="_password" autocomplete="new-password" placeholder="@(Watch.Settings.Mqtt.Password.Length > 0 ? "Unchanged" : "")" /></label>
             </div>
-            <label class="pw-check"><input type="checkbox" @bind="_homeAssistant" /> Announce the devices to Home Assistant</label>
+            <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_homeAssistant" /> Announce the devices to Home Assistant</label>
             <div class="pw-note">The password is stored as plain text on this computer.</div>
             @if (_mqttError != null)
             {
                 <div class="pw-error" role="alert">@_mqttError</div>
             }
-            <div class="pw-buttons"><button type="button" class="btn btn-sm btn-primary" @onclick="SaveMqtt">Save MQTT</button></div>
+            <div class="pw-buttons"><button type="button" class="btn btn-sm btn-outline-primary pw-add" aria-label="Save MQTT" @onclick="SaveMqtt"><i class="bi bi-floppy"></i> MQTT</button></div>
         </div>
     </section>
 
@@ -116,7 +135,7 @@
             <label class="pw-field pw-narrow"><span>Devices (days)</span><input class="form-control form-control-sm" type="number" min="1" max="3650" value="@Watch.Settings.KeepDeviceDays" @onchange="e => Days(e, (s, d) => s with { KeepDeviceDays = d })" /></label>
             <label class="pw-field pw-narrow"><span>Inbox (days)</span><input class="form-control form-control-sm" type="number" min="1" max="3650" value="@Watch.Settings.KeepInboxDays" @onchange="e => Days(e, (s, d) => s with { KeepInboxDays = d })" /></label>
         </div>
-        <label class="pw-check"><input type="checkbox" checked="@Watch.Settings.KeepUnknownSignals" @onchange="e => Watch.Update(s => s with { KeepUnknownSignals = e.Value is true })" /> Keep signals of unknown senders</label>
+        <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" checked="@Watch.Settings.KeepUnknownSignals" @onchange="e => Watch.Update(s => s with { KeepUnknownSignals = e.Value is true })" /> Keep signals of unknown senders</label>
         <div class="pw-note">The latest signal of each, to open in the Packet Analyzer. Turning this off deletes the ones kept.</div>
     </section>
 
@@ -139,12 +158,17 @@
 
 @code {
     [Parameter] public bool Collapsed { get; set; }
+    /// <summary>
+    /// What each radio is doing. Being a list, it also makes this render whenever the page does: with only the other
+    /// parameters, which stay equal, Blazor would skip it and leave the settings shown here out of date.
+    /// </summary>
+    [Parameter, EditorRequired] public IReadOnlyList<SegmentState> Segments { get; set; } = Array.Empty<SegmentState>();
     [Parameter] public EventCallback OnToggleCollapse { get; set; }
     [Parameter] public EventCallback<WatchDevice> OnImported { get; set; }
 
     private WatchSpec? _watch;
     private List<RemoteDevice> _files = new();
-    private string? _file, _importError, _mqttError;
+    private string? _file, _importError, _mqttError, _deleting;
     private bool _mqttOn, _tls, _homeAssistant;
     private string _host = "", _user = "", _password = "";
     private int _port;
@@ -175,6 +199,25 @@
     {
         var mqtt = Watch.Settings.Mqtt;
         (_mqttOn, _host, _port, _tls, _user, _homeAssistant) = (mqtt.Enabled, mqtt.Host, mqtt.Port, mqtt.Tls, mqtt.User, mqtt.HomeAssistant);
+    }
+
+    /// <summary>The frequencies of a watch that one radio takes: a wide band may need several.</summary>
+    private static string PartOf(WatchSpec watch, WatchSegment segment)
+    {
+        if (!watch.IsBand)
+            return watch.ToString();
+        var channels = segment.Channels.Where(c => c.WatchId == watch.Id).ToList();
+        return (watch with
+        {
+            LowMHz = Math.Max(watch.LowMHz, channels.Min(c => c.LowMHz)),
+            HighMHz = Math.Min(watch.HighMHz, channels.Max(c => c.HighMHz)),
+        }).ToString();
+    }
+
+    private void DeleteWatch(string id)
+    {
+        _deleting = null;
+        Watch.Update(s => s with { Watches = s.Watches.Where(w => w.Id != id).ToArray() });
     }
 
     private void SaveWatch(WatchSpec watch)
