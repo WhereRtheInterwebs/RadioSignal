@@ -25,7 +25,7 @@
     { "name": "Packet Analyzer & Dissector", "short_name": "Packet Analyzer", "url": "/packet-analyzer", "icons": [ { "src": "favicons/packet-analyzer.svg", "sizes": "any", "type": "image/svg+xml" } ] },
     { "name": "Telecommand Studio", "short_name": "Telecommand", "url": "/telecommand", "icons": [ { "src": "favicons/broadcast-pin.svg", "sizes": "any", "type": "image/svg+xml" } ] },
     { "name": "Telecommand Deck", "short_name": "Deck", "url": "/telecommand-deck", "icons": [ { "src": "favicons/controller.svg", "sizes": "any", "type": "image/svg+xml" } ] },
-    { "name": "Listening Post", "short_name": "Listening Post", "url": "/listening-post", "icons": [ { "src": "favicons/soundwave.svg", "sizes": "any", "type": "image/svg+xml" } ] },
+    { "name": "Listening Post", "short_name": "Listening Post", "url": "/listening-post", "icons": [ { "src": "favicons/studio-headphones.svg", "sizes": "any", "type": "image/svg+xml" } ] },
     { "name": "Capture Vault", "short_name": "Captures", "url": "/capture-vault", "icons": [ { "src": "favicons/safe2.svg", "sizes": "any", "type": "image/svg+xml" } ] },
     { "name": "Probes", "short_name": "Probes", "url": "/probes", "icons": [ { "src": "favicons/phone.svg", "sizes": "any", "type": "image/svg+xml" } ] },
     { "name": "Frequency Directory", "short_name": "Directory", "url": "/frequency-directory", "icons": [ { "src": "favicons/journal-text.svg", "sizes": "any", "type": "image/svg+xml" } ] }

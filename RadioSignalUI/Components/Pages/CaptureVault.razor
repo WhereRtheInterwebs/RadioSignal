@@ -279,7 +279,7 @@
                     else if (sel.IsAudio)
                     {
                         <a class="btn btn-sm btn-outline-info cv-open-btn" href="@OpenUrl("listening-post", sel)" target="_blank" title="Open in Listening Post in a new window, loaded into the Audio Library player">
-                            <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                            <StudioHeadphonesIcon /> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
                         </a>
                     }
                     else
@@ -293,7 +293,7 @@
                         @if (sel.IsRawIq)
                         {
                             <a class="btn btn-sm btn-outline-info cv-open-btn" href="@ListenUrl(sel)" target="_blank" title="Play the capture in Listening Post in a new window, and hear every channel in it">
-                                <i class="bi bi-soundwave"></i> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
+                                <StudioHeadphonesIcon /> Listening Post <i class="bi bi-box-arrow-up-right cv-ext"></i>
                             </a>
                         }
                     }
@@ -632,7 +632,7 @@ else if (_menuOpen && _selected != null)
         else if (ctxRow.IsAudio)
         {
             <a class="cv-ctx-item" role="menuitem" href="@OpenUrl("listening-post", ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Open in Listening Post in a new window, loaded into the Audio Library player">
-                <i class="bi bi-soundwave"></i><span>Listening Post</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+                <StudioHeadphonesIcon /><span>Listening Post</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
             </a>
         }
         else
@@ -646,7 +646,7 @@ else if (_menuOpen && _selected != null)
             @if (ctxRow.IsRawIq)
             {
                 <a class="cv-ctx-item" role="menuitem" href="@ListenUrl(ctxRow)" target="_blank" @onclick="CloseContextMenu" title="Play the capture in Listening Post in a new window, and hear every channel in it">
-                    <i class="bi bi-soundwave"></i><span>Listening Post</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
+                    <StudioHeadphonesIcon /><span>Listening Post</span><i class="bi bi-box-arrow-up-right cv-ext"></i>
                 </a>
             }
         }
