@@ -1169,7 +1169,8 @@
     flex: 1 1 auto;
 }
 
-.cv-ctx-item > .bi:first-child {
+.cv-ctx-item > .bi:first-child,
+.cv-ctx-item ::deep svg:first-child {
     width: 1rem;
     color: #38bdf8;
 }
