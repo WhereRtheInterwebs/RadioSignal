@@ -26,6 +26,23 @@
     letter-spacing: 0.02em;
 }
 
+/* The radio badge is a switch: the radio, or simulator mode */
+.dso-radio-toggle {
+    gap: 0.35rem;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: filter 0.15s ease;
+}
+
+.dso-radio-toggle:hover:not(:disabled) {
+    filter: brightness(1.25);
+}
+
+.dso-radio-toggle:disabled {
+    opacity: 0.6;
+    cursor: progress;
+}
+
 .dso-telemetry-strip {
     display: flex;
     flex-wrap: wrap;

@@ -4,6 +4,7 @@
 @using RadioSignalUI.Services
 @inject RadioPipeline Radio
 @inject ToastService ToastService
+@inject MainRadioSwitch MainRadio
 @implements IDisposable
 
 @* Shared TX destination badge. Left half: HackRF / Loopback (or connect). Right half: .cs8 recording on/off.
@@ -97,7 +98,7 @@
         _connecting = true;
         try
         {
-            bool connected = await Task.Run(() => Radio.TryConnectHardware() && Radio.IsHardwareConnected);
+            bool connected = (await MainRadio.UseRadioAsync()).Ok && Radio.IsHardwareConnected;
             if (connected)
             {
                 Radio.TxUseHardware = true;

@@ -30,6 +30,8 @@ builder.Services.AddSingleton<AdsbService>();
 // Packet Watch: decodes and logs packets unattended, on whatever radio nothing else needs. Settings and log are kept
 // under LocalAppData/RadioSignal; PacketWatch:Simulate=true tries it without a radio, with a log of its own
 builder.Services.AddSingleton<RadioSignalUI.Services.PacketWatch.PacketWatchService>();
+// Which radio is the main one, or simulator mode
+builder.Services.AddSingleton<MainRadioSwitch>();
 // What a frequency is, here: band plan, FCC licence files and broadcast lists, kept under LocalAppData/RadioSignal/fcc
 builder.Services.AddSingleton(_ => new RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService(
     builder.Configuration["FrequencyInfo:DataDirectory"]));

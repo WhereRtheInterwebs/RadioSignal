@@ -6,6 +6,7 @@
 @using RadioSignalUI.Services
 @using RadioSignalUI.Components.Telecommand
 @inject RadioPipeline Radio
+@inject MainRadioSwitch MainRadio
 @inject TelecommandStudioService StudioService
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -386,9 +387,9 @@
         }
     }
 
-    private void ReconnectHardware()
+    private async Task ReconnectHardware()
     {
-        Radio.TryConnectHardware();
+        await MainRadio.UseRadioAsync();
         if (Radio.IsHardwareConnected)
         {
             StudioService.ShowToast("HackRF One connected successfully.");

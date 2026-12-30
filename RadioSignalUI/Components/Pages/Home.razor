@@ -2,8 +2,9 @@
 @using RadioSignal
 @inject RadioSignalUI.Services.PacketWatch.PacketWatchService PacketWatch
 @inject RadioPipeline radio
+@inject RadioSignal.Remote.ProbeDeviceRegistry ProbeDevices
+@inject RadioSignalUI.Services.ProbeLinks ProbeLinks
 @inject RadioSignalUI.Services.ProbePowerWatch Power
-@inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -24,41 +25,21 @@
                 <span class="brand-pill">Lab</span>
             </div>
 
-            <div class="launcher-hw-status" @onclick="HandleHardwareAction" title="@radio.HardwareStatusMessage">
-                @if (radio.IsHardwareConnected)
+            @{
+                int radios = radio.Registry.Hosts.Count;
+                var probes = ProbeDevices.Devices.Where(d => ProbeLinks.IsConnected(d.DeviceId)).ToList();
+                bool underVoltage = probes.Any(d => Power.StateOf(d.DeviceId).Warning == RadioSignal.Remote.ProbePowerWarning.Now);
+            }
+            <a href="radios" class="launcher-hw-status" title="Radios (on USB and on probes) and probes connected now. Opens the Radio Manager.">
+                <span class="hw-indicator @(radios > 0 ? "hw-online" : "hw-none")"></span>
+                <span>@Count(radios, "radio") · @Count(probes.Count, "probe")</span>
+                @if (underVoltage)
                 {
-                    <span class="hw-indicator hw-online"></span>
-                    <span class="hw-text">@radio.RadioName</span>
-                    @if (radio.ProbeDeviceInUse is { } probeId && Power.StateOf(probeId).Warning == RadioSignal.Remote.ProbePowerWarning.Now)
-                    {
-                        <a href="probes" class="hw-undervoltage" title="@RadioSignalUI.Services.ProbePowerWatch.Advice" @onclick:stopPropagation="true">
-                            <i class="bi bi-lightning-charge-fill"></i> Under-voltage
-                        </a>
-                    }
-                    @if (radio.IsProbeConnected)
-                    {
-                        <a href="probes" class="hw-connect-btn" title="Connect or disconnect probes on the Probes page"
-                           @onclick:stopPropagation="true">Probes</a>
-                    }
-                    else
-                    {
-                        <button type="button" class="hw-connect-btn" title="Disconnect the HackRF (Sim / Replay mode)"
-                                @onclick="DisconnectRadio" @onclick:stopPropagation="true">✕</button>
-                    }
+                    <span class="hw-undervoltage" title="@RadioSignalUI.Services.ProbePowerWatch.Advice">
+                        <i class="bi bi-lightning-charge-fill"></i> Under-voltage
+                    </span>
                 }
-                else
-                {
-                    <span class="hw-indicator hw-sim"></span>
-                    <span class="hw-text">Sim / Replay</span>
-                    <button type="button" class="hw-connect-btn" title="Connect a HackRF on USB"
-                            @onclick="ReconnectHardware" @onclick:stopPropagation="true">Connect</button>
-                }
-                @if (!radio.IsProbeConnected && radio.AvailableProbe is { } waiting)
-                {
-                    <a href="probes" class="hw-connect-btn" title="@($"{waiting.Description} is connected: use it from the Probes page")"
-                       @onclick:stopPropagation="true">Probe waiting</a>
-                }
-            </div>
+            </a>
         </header>
 
         <!-- Minimal Card Centerpiece -->
@@ -304,48 +285,23 @@
         }
     }
 
-    private void HandleHardwareAction()
-    {
-        if (!radio.IsHardwareConnected)
-        {
-            ReconnectHardware();
-        }
-    }
+    private static string Count(int count, string what) => $"{count} {what}{(count == 1 ? "" : "s")}";
 
-    private void ReconnectHardware()
-    {
-        radio.TryConnectHardware();
-        StateHasChanged();
-    }
-
-    // Probes connect and disconnect on the Probes page: this only disconnects a local HackRF
-    private void DisconnectRadio()
-    {
-        if (radio.IsProbeConnected)
-            return;
-        radio.DisconnectHardware("disconnected by the user");
-        StateHasChanged();
-    }
-
-    // A phone dialing in (or its link dropping) changes the radio without any click here
+    // Radios and probes come and go without any click here
     protected override void OnInitialized()
     {
-        radio.HardwareConnected += OnRadioChanged;
-        radio.HardwareDisconnected += OnRadioChanged;
-        radio.ProbeAvailabilityChanged += OnProbeAvailabilityChanged;
-        Power.Changed += OnProbeAvailabilityChanged;
+        radio.Registry.Changed += OnConnectionsChanged;
+        ProbeLinks.Changed += OnConnectionsChanged;
+        Power.Changed += OnConnectionsChanged;
     }
 
-    private void OnRadioChanged(string _) => InvokeAsync(StateHasChanged);
-
-    private void OnProbeAvailabilityChanged() => InvokeAsync(StateHasChanged);
+    private void OnConnectionsChanged() => InvokeAsync(StateHasChanged);
 
     public async ValueTask DisposeAsync()
     {
-        radio.HardwareConnected -= OnRadioChanged;
-        radio.HardwareDisconnected -= OnRadioChanged;
-        radio.ProbeAvailabilityChanged -= OnProbeAvailabilityChanged;
-        Power.Changed -= OnProbeAvailabilityChanged;
+        radio.Registry.Changed -= OnConnectionsChanged;
+        ProbeLinks.Changed -= OnConnectionsChanged;
+        Power.Changed -= OnConnectionsChanged;
         try
         {
             await JS.InvokeVoidAsync("radioNetBackground.destroy");

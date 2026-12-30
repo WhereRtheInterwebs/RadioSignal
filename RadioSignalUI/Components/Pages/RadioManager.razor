@@ -2,7 +2,7 @@
 @using RadioSignal
 @using RadioSignal.Radios
 @using RadioSignal.Hardware
-@inject RadioSignalUI.Services.PacketWatch.PacketWatchService PacketWatch
+@inject RadioSignalUI.Services.MainRadioSwitch MainRadio
 @inject RadioPipelines Pipelines
 @implements IDisposable
 
@@ -176,7 +176,14 @@
                                 }
                             </td>
                             <td class="rm-actions">
-                                @if (Pipelines.Primary.RadioIdInUse != host.Id && profile.Enabled)
+                                @if (Pipelines.Primary.RadioIdInUse == host.Id)
+                                {
+                                    @* The title is on a span: a disabled Bootstrap button takes no pointer events *@
+                                    <span title="The Oscilloscope, sweeps and transmissions use this radio">
+                                        <button type="button" class="btn btn-sm btn-info py-0" disabled>Main radio</button>
+                                    </span>
+                                }
+                                else if (profile.Enabled)
                                 {
                                     <button type="button" class="btn btn-sm btn-outline-info py-0"
                                             title="Make this the radio the Oscilloscope, sweeps and transmissions use"
@@ -704,13 +711,16 @@
 
     private void TogglePowerDown(RadioHost host) => Apply(host, host.Profile with { PowerDownWhenIdle = !host.Profile.PowerDownWhenIdle });
 
+    /// <summary>No main radio, and not because the user put the Oscilloscope in simulator mode.</summary>
+    private bool NeedsMainRadio => !Pipelines.Primary.IsHardwareConnected && !Pipelines.Primary.SimulatorChosen;
+
     private async Task ScanAsync()
     {
         _scanning = true;
         _message = null;
         await InvokeAsync(StateHasChanged);
         int found = await Task.Run(() => RadioPipelines.OpenLocalRadios(Registry));
-        if (!Pipelines.Primary.IsHardwareConnected)
+        if (NeedsMainRadio)
             Pipelines.Primary.TryConnectHardware();
         _scanning = false;
         _missingDrivers = RadioPipelines.MissingDrivers();
@@ -721,31 +731,8 @@
 
     private async Task MakeMainAsync(RadioHost host)
     {
-        var main = Pipelines.Primary;
-        // Packet Watch keeps a radio for as long as nothing else asks for it, which this doesn't do through the scheduler
-        if (Scheduler.LeaseOn(host.Id)?.Request.Owner == RadioSignalUI.Services.PacketWatch.PacketWatchService.Owner)
-            await PacketWatch.GiveBackAsync(host);
-        if (!Pipelines.Release(host))
-        {
-            Show($"{host.DisplayName} is busy with {Scheduler.LeaseOn(host.Id)?.Request.Owner ?? "a tool"}. Try again when it's done.", error: true);
-            return;
-        }
-        string? previous = main.RadioIdInUse;
-        if (previous != null)
-            main.DetachRadio($"switching to {host.DisplayName}");
-        bool ok = host.Device is RadioSignal.Remote.RemoteProbeRadio { DeviceId: { } deviceId }
-            ? main.UseProbe(deviceId)
-            : main.ConnectRadio(host.Device);
-        if (ok)
-        {
-            Show($"{host.DisplayName} is now the main radio.", error: false);
-        }
-        else
-        {
-            Show($"Could not make {host.DisplayName} the main radio: {main.HardwareStatusMessage}", error: true);
-            if (previous != null && Registry.Find(previous) is { } back)
-                main.ConnectRadio(back.Device);
-        }
+        var result = await MainRadio.MakeMainAsync(host);
+        Show(result.Message, error: !result.Ok);
     }
 
     // Inline editing: one text field open at a time, committed on Enter or when it loses focus, dropped on Escape
@@ -871,10 +858,10 @@
             Scheduler.AskToGiveBack(host.Id, $"{host.DisplayName} was disabled");
             Pipelines.Release(host);
             // The main pipeline moves to another enabled radio rather than staying without one
-            if (!Pipelines.Primary.IsHardwareConnected)
+            if (NeedsMainRadio)
                 Pipelines.Primary.TryConnectHardware();
         }
-        else if (!Pipelines.Primary.IsHardwareConnected && !host.IsRemote)
+        else if (NeedsMainRadio && !host.IsRemote)
         {
             Pipelines.Primary.TryConnectHardware();
         }
