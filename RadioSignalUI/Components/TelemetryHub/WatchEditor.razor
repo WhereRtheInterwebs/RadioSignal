@@ -1,0 +1,120 @@
+@using RadioSignal.TelemetryHub
+@using RadioSignal.Protocols
+
+<div class="th-form">
+    <div class="th-row">
+        <label class="th-field th-listen">
+            <span>Listen on</span>
+            <select class="form-select form-select-sm" value="@(_band ? "band" : "single")" @onchange='e => _band = (string?)e.Value == "band"'>
+                <option value="single">One frequency</option>
+                <option value="band">A band</option>
+            </select>
+        </label>
+        <div class="th-range @(_band ? "th-range-band" : null)">
+            <label class="th-field">
+                <span>@(_band ? "From (MHz)" : "Frequency (MHz)")</span>
+                <input class="form-control form-control-sm" type="number" step="any" @bind="_low" />
+            </label>
+            @if (_band)
+            {
+                <label class="th-field">
+                    <span>To (MHz)</span>
+                    <input class="form-control form-control-sm" type="number" step="any" @bind="_high" />
+                </label>
+            }
+        </div>
+        <label class="th-field">
+            <span>Name (optional)</span>
+            <input class="form-control form-control-sm" @bind="_name" placeholder="Weather station" />
+        </label>
+    </div>
+    <div class="th-presets">
+        @foreach (var (label, low, high) in Presets)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => { _low = low; _high = high; _band = high > low; }">@label</button>
+        }
+    </div>
+
+    <div>
+        <div class="th-label">Protocols to accept</div>
+        <div class="th-note">Choosing only the ones you expect avoids misread packets. None chosen accepts all.</div>
+        <input class="form-control form-control-sm mb-1" placeholder="Find a protocol" @bind="_find" @bind:event="oninput" aria-label="Find a protocol" />
+        <div class="th-picklist">
+            @foreach (string protocol in _protocols.Where(p => _find.Length == 0 || p.Contains(_find, StringComparison.OrdinalIgnoreCase)))
+            {
+                <label class="th-pick"><input type="checkbox" checked="@_chosen.Contains(protocol)" @onchange="e => Choose(protocol, e.Value is true)" />@protocol</label>
+            }
+        </div>
+    </div>
+
+    <details>
+        <summary>Channel width</summary>
+        <div class="th-row">
+            <label class="th-field th-narrow" title="Cheap transmitters are often tens of kHz off, so this is far wider than their signal">
+                <span>Channel (kHz)</span>
+                <input class="form-control form-control-sm" type="number" step="any" @bind="_width" />
+            </label>
+        </div>
+    </details>
+
+    @if (_error != null)
+    {
+        <div class="th-error" role="alert">@_error</div>
+    }
+    <div class="th-buttons">
+        <button type="button" class="btn btn-sm btn-primary" aria-label="Save watch" @onclick="SaveAsync"><i class="bi bi-floppy"></i> Watch</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnCancel">Cancel</button>
+    </div>
+</div>
+
+@code {
+    private static readonly (string Label, double Low, double High)[] Presets =
+    {
+        ("433.92", 433.92, 433.92), ("315", 315, 315), ("868.35", 868.35, 868.35), ("915", 915, 915), ("Whole 433 MHz band", 433.05, 434.79),
+    };
+
+    [Parameter, EditorRequired] public WatchSpec Watch { get; set; } = null!;
+    [Parameter] public EventCallback<WatchSpec> OnSave { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private WatchSpec? _shown;
+    private bool _band;
+    private double _low, _high, _width;
+    private string _name = "", _find = "";
+    private string? _error;
+    private List<string> _protocols = new();
+    private HashSet<string> _chosen = new();
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_shown, Watch))
+            return;
+        _shown = Watch;
+        (_band, _low, _high, _width, _name) = (Watch.IsBand, Watch.LowMHz, Watch.HighMHz, Watch.ChannelWidthKHz, Watch.Name);
+        _chosen = Watch.Protocols.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // One that was deleted since stays listed, so it can be unchosen
+        _protocols = ProtocolDecoderEngine.KnownSignatures.Select(s => s.Name).Union(Watch.Protocols, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(_chosen.Contains).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private void Choose(string protocol, bool on)
+    {
+        if (on) _chosen.Add(protocol);
+        else _chosen.Remove(protocol);
+    }
+
+    private async Task SaveAsync()
+    {
+        var watch = Watch with
+        {
+            Name = _name.Trim(),
+            LowMHz = _low,
+            HighMHz = _band ? _high : _low,
+            ChannelWidthKHz = _width,
+            Protocols = _protocols.Where(_chosen.Contains).ToArray(),
+        };
+        _error = watch.Validate();
+        if (_error == null)
+            await OnSave.InvokeAsync(watch);
+    }
+}

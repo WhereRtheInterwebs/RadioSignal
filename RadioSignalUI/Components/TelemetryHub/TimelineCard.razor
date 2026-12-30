@@ -1,0 +1,282 @@
+@using System.Globalization
+@using System.Text
+@using System.Text.Json
+@using RadioSignalUI.Services.TelemetryHub
+@inject IJSRuntime JS
+@implements IDisposable
+
+<section class="th-card th-timeline @(_compact ? "th-tl-compact" : null) @(Timeline.Rows.Any(IsLit) ? "th-tl-lighting" : null)" aria-label="Timeline">
+    <div class="th-log-head">
+        <h5 class="th-log-title"><i class="bi bi-bar-chart-steps"></i> Timeline</h5>
+        @if (!_compact)
+        {
+            <span class="th-note th-tl-key"><span class="th-tl-gap"></span> Not listening</span>
+        }
+        <div class="btn-group btn-group-sm" role="group" aria-label="Timeline view">
+            <button type="button" class="btn btn-outline-secondary @(_compact ? "active" : null)" aria-pressed="@(_compact ? "true" : "false")" title="Everything on one line" @onclick="() => ShowCompactAsync(true)">Compact</button>
+            <button type="button" class="btn btn-outline-secondary @(_compact ? null : "active")" aria-pressed="@(_compact ? "false" : "true")" title="A row for each device" @onclick="() => ShowCompactAsync(false)">Rows</button>
+        </div>
+        @ChildContent
+    </div>
+    @if (Timeline.Rows.Count == 0)
+    {
+        <p class="th-help">Nothing in the selected time range.</p>
+    }
+    <div class="th-tl-body" @ref="_body" hidden="@(Timeline.Rows.Count == 0)">
+        <div class="th-tl-plot">
+            <div class="th-tl-over">
+                @foreach (var (place, _) in _ticks)
+                {
+                    <span class="th-tl-line" style="left:@Percent(place)"></span>
+                }
+                @if (Picked is { } picked)
+                {
+                    double from = Math.Clamp(Timeline.Place(picked.FromUtc), 0, PacketTimeline.Slots), to = Math.Clamp(Timeline.Place(picked.ToUtc), 0, PacketTimeline.Slots);
+                    <span class="th-tl-picked" style="left:@Percent(from);width:@Percent(to - from)"></span>
+                }
+                <span class="th-tl-drag"></span>
+            </div>
+            @if (_compact)
+            {
+                <div class="th-tl-row" @key="@("compact")">
+                    <div class="th-tl-track" data-marks="@CompactMarks()" data-gaps="@CompactGaps()">
+                        @foreach (var gap in _gaps)
+                        {
+                            <span class="th-tl-gap @(gap.Whole ? null : "th-tl-partly")" style="left:@Percent(gap.From);width:@Percent(gap.To - gap.From)"></span>
+                        }
+                        <svg viewBox="0 0 @PacketTimeline.Slots 100" preserveAspectRatio="none" role="img" aria-label="@string.Join(", ", Timeline.Rows.Select(r => $"{r.Name}: {Packets(r.Marks.Sum(m => m.Count))}"))">
+                            @foreach (var (key, lit, color, shape) in CompactShapes())
+                            {
+                                <path @key="key" class="@(lit ? "th-lit" : null)" style="fill:@color" d="@shape" />
+                            }
+                        </svg>
+                    </div>
+                </div>
+            }
+            else
+            {
+            @foreach (var row in Timeline.Rows)
+            {
+                <div class="th-tl-row @(IsLit(row) ? "th-lit" : null)" @key="@(row.DeviceId ?? row.Name)">
+                    <span class="th-tl-name" title="@row.Name">@row.Name</span>
+                    <div class="th-tl-track" data-marks="@Marks(row)" data-gaps="@Gaps(row)">
+                        @foreach (var gap in row.Gaps)
+                        {
+                            <span class="th-tl-gap" style="left:@Percent(gap.From);width:@Percent(gap.To - gap.From)"></span>
+                        }
+                        <svg viewBox="0 0 @PacketTimeline.Slots 100" preserveAspectRatio="none" role="img" aria-label="@($"{row.Name}: {Packets(row.Marks.Sum(m => m.Count))}")">
+                            <path class="@(row.DeviceId == null ? "th-tl-unknown" : null)" d="@Shape(row)" />
+                            @if (row == _senderRow)
+                            {
+                                <path d="@Shape(row, LitSender!.Slots)" />
+                            }
+                        </svg>
+                    </div>
+                </div>
+            }
+            }
+        </div>
+        <div class="th-tl-axis">
+            @foreach (var (place, label) in _ticks.Where(t => t.Place is > 4 and < PacketTimeline.Slots - 4))
+            {
+                <span style="left:@Percent(place)">@label</span>
+            }
+        </div>
+    </div>
+    @if (_compact && Timeline.Rows.Count > 0)
+    {
+        <div class="th-tl-legend">
+            @foreach (var source in Timeline.Rows.GroupBy(Color))
+            {
+                <span class="@(source.Any(IsLit) ? "th-lit" : null)" title="@string.Join(", ", source.Select(r => r.Name))"><span class="th-tl-swatch" style="background:@source.Key"></span>@Label(source.Key, source.ToArray())</span>
+            }
+            @if (_gaps.Any(g => g.Whole))
+            {
+                <span class="th-tl-key"><span class="th-tl-gap"></span> Not listening</span>
+            }
+            @if (_gaps.Any(g => !g.Whole))
+            {
+                <span class="th-tl-key"><span class="th-tl-gap th-tl-partly"></span> Not listening for some</span>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public PacketTimeline Timeline { get; set; } = null!;
+
+    /// <summary>The part of the time the log is narrowed to.</summary>
+    [Parameter] public (DateTime FromUtc, DateTime ToUtc)? Picked { get; set; }
+
+    /// <summary>The device to light, while the pointer is over it elsewhere on the page.</summary>
+    [Parameter] public string? Lit { get; set; }
+
+    /// <summary>The unknown sender to light, likewise. It shares its row, so only the bars it was heard in are lit.</summary>
+    [Parameter] public TimelineSender? LitSender { get; set; }
+
+    [Parameter] public EventCallback<(DateTime FromUtc, DateTime ToUtc)?> OnPick { get; set; }
+
+    /// <summary>What chooses the time and the device, in the card's head.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private const string CompactKey = "telemetryHub.timeline";
+
+    // Told apart by color-blind eyes too when next to each other in this order, so don't reorder them
+    private static readonly string[] DeviceColors = { "#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263" };
+    private const string MoreDevicesColor = "#e2e8f0", UnknownColor = "#7c8aa0";
+
+    /// <summary>Everything on one line, colored by device, rather than a row for each.</summary>
+    private bool _compact = true;
+    private TimelineRow? _senderRow;
+    private IReadOnlyList<SharedGap> _gaps = Array.Empty<SharedGap>();
+    /// <summary>Kept, so that showing only one device doesn't change its color.</summary>
+    private readonly Dictionary<string, string> _colors = new();
+
+    private IReadOnlyList<(double Place, string Label)> _ticks = Array.Empty<(double, string)>();
+    private ElementReference _body;
+    private DotNetObjectReference<TimelineCard>? _self;
+
+    protected override void OnParametersSet()
+    {
+        _ticks = Timeline.Ticks().ToArray();
+        _gaps = Timeline.SharedGaps();
+        _senderRow = LitSender == null ? null : Timeline.RowOf(LitSender);
+        foreach (var row in Timeline.Rows)
+            if (row.DeviceId is { } id && !_colors.ContainsKey(id))
+                _colors[id] = _colors.Count < DeviceColors.Length ? DeviceColors[_colors.Count] : MoreDevicesColor;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        _self = DotNetObjectReference.Create(this);
+        try { await JS.InvokeVoidAsync("telemetryHub.timeline", _body, _self, PacketTimeline.Slots); }
+        catch (JSDisconnectedException) { }
+        try
+        {
+            if (await JS.InvokeAsync<string?>("localStorage.getItem", CompactKey) == "rows")
+            {
+                _compact = false;
+                StateHasChanged();
+            }
+        }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>Chooses the view, which this browser remembers.</summary>
+    private async Task ShowCompactAsync(bool compact)
+    {
+        _compact = compact;
+        try { await JS.InvokeVoidAsync("localStorage.setItem", CompactKey, compact ? "compact" : "rows"); }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>Slots were clicked or dragged over: from the first up to, not including, the last. Called by telemetryHub.js.</summary>
+    [JSInvokable]
+    public Task Pick(int from, int to) => OnPick.InvokeAsync(to > from ? (Timeline.At(from), Timeline.At(to)) : null);
+
+    private static string Percent(double slots) => FormattableString.Invariant($"{100 * slots / PacketTimeline.Slots:0.###}%");
+
+    private static string Packets(int count) => count == 1 ? "1 packet" : $"{count} packets";
+
+    /// <summary>A bar for each slot, higher the closer to the row's busiest. One path, because there may be thousands.</summary>
+    /// <param name="only">Only the bars of these slots.</param>
+    private static string Shape(TimelineRow row, IReadOnlySet<int>? only = null)
+    {
+        var path = new StringBuilder();
+        double most = row.Marks.Count == 0 ? 1 : row.Marks.Max(m => m.Count);
+        foreach (var mark in row.Marks.Where(m => only?.Contains(m.Slot) ?? true))
+        {
+            double height = 35 + 65 * mark.Count / most;
+            path.Append(CultureInfo.InvariantCulture, $"M{mark.Slot + 0.15:0.##} 100v-{height:0.#}h0.7v{height:0.#}z");
+        }
+        return path.ToString();
+    }
+
+    private bool IsLit(TimelineRow row) => row.DeviceId != null ? row.DeviceId == Lit : row == _senderRow;
+
+    private string Color(TimelineRow row) => row.DeviceId is { } id ? _colors[id] : UnknownColor;
+
+    private static string Label(string color, IReadOnlyList<TimelineRow> rows) => color switch
+    {
+        UnknownColor => "Unknown",
+        MoreDevicesColor when rows.Count > 1 => $"{rows.Count} other devices",
+        _ => rows[0].Name,
+    };
+
+    /// <summary>
+    /// A bar for each slot, higher the closer to the busiest, in equal parts for everything heard in it: a device heard
+    /// once must not vanish beside one that sends all the time. One path for each device, so that it can be lit; the ones
+    /// that share a color share its part of the bar. The unknown senders' has a second one for the bars of the lit sender.
+    /// </summary>
+    private IEnumerable<(string Key, bool Lit, string Color, string Shape)> CompactShapes()
+    {
+        const string unknown = "", litSender = "lit sender";
+        var sources = Timeline.Rows.GroupBy(r => r.DeviceId).Select(g => (Id: g.Key ?? unknown, Lit: g.Key != null && g.Key == Lit, Color: Color(g.First()), Path: new StringBuilder())).ToList();
+        if (_senderRow != null)
+            sources.Add((litSender, true, UnknownColor, new StringBuilder()));
+        var paths = sources.ToDictionary(s => s.Id, s => s.Path);
+        var slots = Timeline.Rows.SelectMany(r => r.Marks.Select(m => (Id: r.DeviceId ?? (r == _senderRow && LitSender!.Slots.Contains(m.Slot) ? litSender : unknown), Color: Color(r), m.Slot, m.Count))).GroupBy(m => m.Slot)
+            .Select(g => (Slot: g.Key, Count: g.Sum(m => m.Count), Colors: g.GroupBy(m => m.Color, m => m.Id).ToArray())).ToArray();
+        double most = slots.Select(s => s.Count).DefaultIfEmpty(1).Max();
+        foreach (var slot in slots)
+        {
+            double part = (35 + 65 * slot.Count / most) / slot.Colors.Length, space = slot.Colors.Length > 1 ? Math.Min(4, part / 4) : 0;
+            for (int i = 0; i < slot.Colors.Length; i++)
+                foreach (string id in slot.Colors[i].Distinct())
+                    paths[id].Append(CultureInfo.InvariantCulture, $"M{slot.Slot + 0.15:0.##} {100 - i * part:0.#}v-{part - space:0.#}h0.7v{part - space:0.#}z");
+        }
+        return sources.Select(s => (s.Id, s.Lit, s.Color, s.Path.ToString()));
+    }
+
+    // For telemetryHub.js: marks are [slot, lines, heading] and gaps [from, to, lines, heading], where a line is
+    // [text, color] and the heading, if left out, is the row's name
+
+    private string Marks(TimelineRow row) => JsonSerializer.Serialize(row.Marks.Select(m => new object[]
+    {
+        m.Slot,
+        new[] { new[] { m.Count == 1 ? Time(m.LastUtc, "HH:mm:ss") : $"{SlotTime(m.Slot)} · {Packets(m.Count)}" } },
+    }));
+
+    private static string Gaps(TimelineRow row) => JsonSerializer.Serialize(row.Gaps.Select(g => new object[]
+    {
+        Math.Round(g.From, 2), Math.Round(g.To, 2), new[] { new[] { g.Reason.Length > 0 ? $"Not listening: {g.Reason}" : "Not listening" } },
+    }));
+
+    private string CompactMarks() => JsonSerializer.Serialize(Timeline.Rows.SelectMany(r => r.Marks.Select(m => (Row: r, Mark: m)))
+        .GroupBy(x => x.Mark.Slot).OrderBy(g => g.Key).Select(g => new object[]
+        {
+            g.Key,
+            // The last first, as the bar has it at the top
+            g.Reverse().Select(x => new[] { x.Mark.Count == 1 ? x.Row.Name : $"{x.Row.Name} · {Packets(x.Mark.Count)}", Color(x.Row) }),
+            g.Sum(x => x.Mark.Count) == 1 ? Time(g.First().Mark.LastUtc, "HH:mm:ss") : SlotTime(g.Key),
+        }));
+
+    private string CompactGaps() => JsonSerializer.Serialize(_gaps.Select(g =>
+    {
+        var reasons = g.Rows.GroupBy(r => r.Reason).ToArray();
+        return new object[]
+        {
+            Math.Round(g.From, 2), Math.Round(g.To, 2),
+            g.Whole && reasons.Length == 1
+                ? reasons.Where(r => r.Key.Length > 0).Select(r => new[] { r.Key })
+                : reasons.Select(r => new[] { string.Join(", ", r.Select(x => x.Name)) + (r.Key.Length > 0 ? $": {r.Key}" : "") }),
+            g.Whole ? "Not listening" : "Not listening for some devices",
+        };
+    }));
+
+    private string SlotTime(int slot) => $"{Time(Timeline.At(slot), Clock)}–{Timeline.At(slot + 1).ToLocalTime().ToString(Clock)}";
+
+    private string Clock => Timeline.Slot < TimeSpan.FromMinutes(1) ? "HH:mm:ss" : "HH:mm";
+
+    private static string Time(DateTime utc, string clock)
+    {
+        var local = utc.ToLocalTime();
+        return local.ToString(local.Date == DateTime.Today ? clock : "MMM d " + clock);
+    }
+
+    public void Dispose() => _self?.Dispose();
+}

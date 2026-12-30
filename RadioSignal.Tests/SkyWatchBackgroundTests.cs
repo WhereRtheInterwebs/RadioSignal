@@ -124,9 +124,9 @@ public sealed class SkyWatchBackgroundTests : IDisposable
             .WaitAsync(TimeSpan.FromSeconds(5));
         await Until(() => _service.IsPaused);
 
-        // A page opening meanwhile waits as a page does, so it outranks a Packet Watch that asked before it
+        // A page opening meanwhile waits as a page does, so it outranks a Telemetry Hub that asked before it
         using var cancel = new CancellationTokenSource();
-        var watch = _scheduler.AcquireAsync(new RadioRequest { Owner = "Packet Watch", Priority = RadioPriority.Monitor, Preemptible = true }, cancel.Token);
+        var watch = _scheduler.AcquireAsync(new RadioRequest { Owner = "Telemetry Hub", Priority = RadioPriority.Monitor, Preemptible = true }, cancel.Token);
         _service.AddViewer();
         await Until(() => _scheduler.Waiting.Any(w => w is { Owner: "ADS-B", Priority: RadioPriority.Background }));
         post.Dispose();
@@ -139,7 +139,7 @@ public sealed class SkyWatchBackgroundTests : IDisposable
     public async Task On_it_leaves_a_busy_radio_alone_and_never_simulates()
     {
         _service.KeepReceiving = true;
-        using (await _scheduler.AcquireAsync(new RadioRequest { Owner = "Packet Watch", Priority = RadioPriority.Monitor, Preemptible = true }))
+        using (await _scheduler.AcquireAsync(new RadioRequest { Owner = "Telemetry Hub", Priority = RadioPriority.Monitor, Preemptible = true }))
         {
             await _service.SuperviseAsync();
             Assert.False(_service.IsReceiving);

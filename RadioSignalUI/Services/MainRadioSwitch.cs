@@ -1,16 +1,16 @@
 using RadioSignal;
 using RadioSignal.Radios;
 using RadioSignal.Remote;
-using RadioSignalUI.Services.PacketWatch;
+using RadioSignalUI.Services.TelemetryHub;
 
 namespace RadioSignalUI.Services;
 
 /// <summary>
 /// Changes which radio is the main one (the Oscilloscope, sweeps and transmissions use it), or puts the main pipeline in
-/// simulator mode and back. Every page that does either goes through here, so each one asks Packet Watch for the radio
+/// simulator mode and back. Every page that does either goes through here, so each one asks Telemetry Hub for the radio
 /// first and leaves a radio that another tool is using alone.
 /// </summary>
-public sealed class MainRadioSwitch(RadioPipelines pipelines, PacketWatchService packetWatch)
+public sealed class MainRadioSwitch(RadioPipelines pipelines, TelemetryHubService telemetryHub)
 {
     private static readonly TimeSpan LeaseWait = TimeSpan.FromSeconds(3);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -27,7 +27,7 @@ public sealed class MainRadioSwitch(RadioPipelines pipelines, PacketWatchService
     {
         if (Main.RadioIdInUse is not { } id || pipelines.Registry.Find(id) is not { } host)
             return new Result(true, "Already in simulator mode.");
-        await AskPacketWatchAsync(host);
+        await AskTelemetryHubAsync(host);
         // A stream just stopped gives its lease back a moment later
         var until = DateTime.UtcNow + LeaseWait;
         while (pipelines.Scheduler.LeaseOn(id) != null && DateTime.UtcNow < until)
@@ -57,7 +57,7 @@ public sealed class MainRadioSwitch(RadioPipelines pipelines, PacketWatchService
 
     private async Task<Result> MakeMainCoreAsync(RadioHost host)
     {
-        await AskPacketWatchAsync(host);
+        await AskTelemetryHubAsync(host);
         if (!pipelines.Release(host))
             return new Result(false, Busy(host, pipelines.Scheduler.LeaseOn(host.Id)?.Request.Owner));
         return await Task.Run(() =>
@@ -77,9 +77,9 @@ public sealed class MainRadioSwitch(RadioPipelines pipelines, PacketWatchService
         });
     }
 
-    /// <summary>Packet Watch keeps a radio for as long as nothing asks for it through the scheduler, which this doesn't.</summary>
-    private Task AskPacketWatchAsync(RadioHost host) =>
-        pipelines.Scheduler.LeaseOn(host.Id)?.Request.Owner == PacketWatchService.Owner ? packetWatch.GiveBackAsync(host) : Task.CompletedTask;
+    /// <summary>Telemetry Hub keeps a radio for as long as nothing asks for it through the scheduler, which this doesn't.</summary>
+    private Task AskTelemetryHubAsync(RadioHost host) =>
+        pipelines.Scheduler.LeaseOn(host.Id)?.Request.Owner == TelemetryHubService.Owner ? telemetryHub.GiveBackAsync(host) : Task.CompletedTask;
 
     private static string Busy(RadioHost host, string? owner) =>
         $"{host.DisplayName} is busy with {owner ?? "a tool"}. Try again when it's done.";

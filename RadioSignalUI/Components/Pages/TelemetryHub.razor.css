@@ -1,0 +1,1399 @@
+/* Telemetry Hub: same look as the Radio Manager. ::deep reaches the editors, which are components of their own */
+.th-workbench {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    height: calc(100dvh - 1rem);
+    box-sizing: border-box;
+    padding-bottom: 0.5rem;
+    color: #e2e8f0;
+    font-size: 0.82rem;
+}
+
+.th-topbar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.6rem 1rem;
+    background: linear-gradient(90deg, #161f2c 0%, #1e293b 100%);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.55rem 0.85rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.th-brand, .th-status, .th-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.th-home {
+    height: 26px;
+    font-size: 0.76rem;
+}
+
+.th-brand h4 {
+    margin: 0;
+    font-weight: 700;
+    color: #f8fafc;
+    font-size: 1.08rem;
+}
+
+.th-brand-icon, .th-workbench ::deep .th-card h5 i {
+    color: #38bdf8;
+}
+
+.th-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #64748b;
+}
+
+.th-dot.on {
+    background: #4ade80;
+}
+
+.th-dot.paused {
+    background: #fbbf24;
+}
+
+/* The page is as high as the window: the log takes what is left, and long cards scroll inside */
+.th-body {
+    display: flex;
+    gap: 0.65rem;
+    flex: 1;
+    min-height: 0;
+}
+
+.th-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.th-workbench ::deep .th-card {
+    background: #141b27;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    min-width: 0;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.th-workbench ::deep .th-card h5 {
+    margin: 0 0 0.6rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.th-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0.65rem;
+    flex: 0 1 auto;
+    max-height: 40%;
+    min-height: 0;
+}
+
+/* The title stays put while what is under it scrolls */
+.th-columns > .th-card {
+    display: flex;
+    flex-direction: column;
+}
+
+/* The devices, while the inbox is empty and not shown */
+.th-columns > .th-card:only-child {
+    grid-column: 1 / -1;
+}
+
+.th-inbox-empty {
+    margin-left: auto;
+    font-weight: 400;
+}
+
+/* Lit while a sender in it is new, with a glow as it appears */
+.th-workbench .th-card.th-inbox-new {
+    border-color: #38bdf8;
+    animation: th-inbox-glow 1.2s ease-out 2;
+}
+
+@keyframes th-inbox-glow {
+    from {
+        box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.6);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .th-workbench .th-card.th-inbox-new {
+        animation: none;
+    }
+}
+
+.th-card-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.th-log {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.th-workbench ::deep .th-help {
+    color: #94a3b8;
+    margin: 0 0 0.6rem;
+    line-height: 1.45;
+    max-width: 75ch;
+}
+
+.th-warn {
+    border-color: #92400e;
+    background: #1c1408;
+    color: #fbbf24;
+    font-variant-numeric: tabular-nums;
+}
+
+.th-warn:hover, .th-warn:focus-visible {
+    border-color: #fbbf24;
+    background: #2a1d0a;
+    color: #fbbf24;
+}
+
+.th-warn-none {
+    visibility: hidden;
+}
+
+/* Over the page, below the top bar, so that nothing moves */
+.th-warnings {
+    position: absolute;
+    top: calc(100% + 0.35rem);
+    right: 0.85rem;
+    z-index: 1040;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    width: max-content;
+    max-width: min(32rem, calc(100% - 1.7rem));
+    padding: 0.55rem 0.85rem;
+    border: 1px solid #92400e;
+    border-radius: 6px;
+    background: #1c1408;
+    color: #fbbf24;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+
+.th-devices {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+    gap: 0.6rem;
+}
+
+.th-device {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    text-align: left;
+    color: inherit;
+    background: #0b1220;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0.65rem 0.8rem;
+}
+
+.th-device:hover, .th-device:focus-visible {
+    border-color: #38bdf8;
+}
+
+.th-device.th-overdue {
+    border-color: #b45309;
+}
+
+.th-device-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.35rem;
+    font-weight: 600;
+    color: #f8fafc;
+}
+
+.th-device-name i,
+.th-remote {
+    color: #38bdf8;
+}
+
+.th-remote {
+    align-self: center;
+}
+
+.th-device-name .th-tag {
+    margin-left: 0;
+}
+
+.th-device-name .th-heard {
+    font-weight: 400;
+}
+
+/* Who else gets it: at the right of the last row of values, or below it when there is no room */
+.th-passes {
+    display: flex;
+    align-items: center;
+    align-self: flex-end;
+    gap: 0.8rem;
+    margin-left: auto;
+}
+
+.th-passes i {
+    color: #38bdf8;
+}
+
+/* MQTT's own purple is too dark for this background */
+.th-mqtt {
+    color: #b45fd0;
+}
+
+.th-values {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1.1rem;
+}
+
+.th-value {
+    display: flex;
+    flex-direction: column;
+}
+
+.th-number {
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: #f8fafc;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.th-sender {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.55rem 0;
+    border-top: 1px solid #1f2937;
+}
+
+/* A field of a packet: its name, then its value on a darker ground */
+.th-workbench ::deep .th-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+}
+
+.th-workbench ::deep .th-field-chip {
+    display: inline-flex;
+    max-width: 100%;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    overflow: hidden;
+    font-size: 0.74rem;
+    line-height: 1.5;
+}
+
+.th-workbench ::deep .th-field-chip > span {
+    padding: 0 0.4rem;
+    background: #1e293b;
+    color: #94a3b8;
+}
+
+.th-workbench ::deep .th-field-chip > span:last-child {
+    min-width: 0;
+    background: #0b1220;
+    color: #f8fafc;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.th-workbench ::deep .th-field-chip.th-field-id {
+    border-color: #0369a1;
+}
+
+.th-workbench ::deep .th-field-chip.th-field-id > span:first-child {
+    background: #075985;
+    color: #e0f2fe;
+}
+
+/* Who it is, and at the right how it was heard; that goes on a line of its own when there is no room */
+.th-sender-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.8rem;
+}
+
+.th-heard {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.7rem;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.th-heard > span {
+    white-space: nowrap;
+}
+
+.th-heard i {
+    color: #38bdf8;
+}
+
+/* Beside the protocol's name */
+.th-sender-head .th-mono {
+    margin-left: 0.5rem;
+    overflow-wrap: anywhere;
+}
+
+.th-sender .th-buttons {
+    justify-content: flex-end;
+}
+
+/* The primary blue, with text light enough to read on the dark card */
+.th-workbench ::deep .th-add:not(:hover, :active) {
+    color: #6ea8fe;
+}
+
+.th-ignore {
+    width: 6.5rem;
+}
+
+.th-tag {
+    display: inline-block;
+    margin-left: 0.35rem;
+    font-size: 0.7rem;
+    font-weight: 500;
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+    background: #334155;
+    color: #e2e8f0;
+}
+
+.th-tag-warn {
+    background: #78350f;
+    color: #fde68a;
+}
+
+.th-tag-new {
+    background: #075985;
+    color: #e0f2fe;
+}
+
+.th-workbench ::deep .th-log-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0.6rem;
+}
+
+.th-workbench ::deep .th-log-head h5.th-log-title {
+    margin: 0;
+    flex: 1;
+}
+
+.th-workbench ::deep .th-log-head select {
+    width: auto;
+    max-width: 14rem;
+}
+
+.th-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+
+/* The timeline: names at the left, and everything to do with time in the column beside them */
+.th-workbench ::deep .th-timeline {
+    --th-tl-name: 9rem;
+    flex: none;
+}
+
+.th-workbench ::deep .th-tl-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.th-workbench ::deep .th-tl-key .th-tl-gap {
+    position: static;
+    width: 18px;
+    height: 10px;
+}
+
+.th-workbench ::deep .th-tl-body {
+    max-height: 11.8rem;
+    overflow-y: auto;
+    padding-right: 0.35rem;
+}
+
+.th-workbench ::deep .th-tl-plot {
+    position: relative;
+}
+
+.th-workbench ::deep .th-tl-over {
+    position: absolute;
+    inset: 0 0 0 var(--th-tl-name);
+    pointer-events: none;
+}
+
+.th-workbench ::deep .th-tl-over > span {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+}
+
+.th-workbench ::deep .th-tl-line {
+    width: 1px;
+    background: #253146;
+}
+
+.th-workbench ::deep .th-tl-picked, .th-workbench ::deep .th-tl-drag {
+    background: rgba(56, 189, 248, 0.14);
+    border: solid #38bdf8;
+    border-width: 0 1px;
+    min-width: 3px;
+}
+
+.th-workbench ::deep .th-tl-drag {
+    display: none;
+}
+
+.th-workbench ::deep .th-tl-row {
+    display: grid;
+    grid-template-columns: var(--th-tl-name) minmax(0, 1fr);
+    align-items: center;
+}
+
+.th-workbench ::deep .th-tl-name {
+    padding-right: 0.6rem;
+    color: #cbd5e1;
+    font-size: 0.76rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.th-workbench ::deep .th-tl-track {
+    position: relative;
+    height: 1.45rem;
+    border-bottom: 1px solid #334155;
+    cursor: crosshair;
+    touch-action: pan-y;
+    user-select: none;
+}
+
+.th-workbench ::deep .th-tl-track svg {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    height: 80%;
+}
+
+.th-workbench ::deep .th-tl-track path {
+    fill: #38bdf8;
+}
+
+.th-workbench ::deep .th-tl-track path.th-tl-unknown {
+    fill: #94a3b8;
+}
+
+.th-workbench ::deep .th-tl-gap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: repeating-linear-gradient(135deg, rgba(251, 191, 36, 0.28) 0 2px, rgba(251, 191, 36, 0.07) 2px 6px);
+}
+
+/* Only some of the devices were not listened for */
+.th-workbench ::deep .th-tl-gap.th-tl-partly {
+    opacity: 0.45;
+}
+
+/* One line for everything: no names at the left, but a legend below */
+.th-workbench ::deep .th-timeline.th-tl-compact {
+    --th-tl-name: 0rem;
+}
+
+.th-workbench ::deep .th-tl-compact .th-tl-row {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.th-workbench ::deep .th-tl-compact .th-tl-track {
+    height: 2.6rem;
+}
+
+.th-workbench ::deep .th-tl-compact .th-tl-body {
+    padding-right: 0;
+    overflow: hidden;
+}
+
+.th-workbench ::deep .th-tl-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.9rem;
+    margin-top: 0.4rem;
+    color: #cbd5e1;
+    font-size: 0.76rem;
+}
+
+.th-workbench ::deep .th-tl-axis {
+    position: sticky;
+    bottom: 0;
+    height: 1.15rem;
+    margin-left: var(--th-tl-name);
+    background: #141b27;
+    color: #94a3b8;
+    font-size: 0.72rem;
+}
+
+.th-workbench ::deep .th-tl-axis span {
+    position: absolute;
+    top: 0.15rem;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+
+/* While the pointer is over a device or an inbox sender, what belongs to it is lit in the timeline, the log and the watches */
+.th-workbench ::deep :is(.th-tl-row, .th-table tr).th-lit {
+    background: rgba(56, 189, 248, 0.16);
+}
+
+.th-workbench ::deep .th-table tr.th-lit td:first-child {
+    box-shadow: inset 3px 0 #38bdf8;
+}
+
+.th-workbench ::deep .th-tl-row.th-lit .th-tl-name {
+    color: #f8fafc;
+}
+
+.th-workbench ::deep .th-hook.th-lit {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.12);
+    box-shadow: 0 0 0 1px #38bdf8;
+}
+
+/* On the one line everything has its own color already, so the others fade instead */
+.th-workbench ::deep .th-tl-compact.th-tl-lighting :is(.th-tl-track path, .th-tl-legend > span:not(.th-tl-key)):not(.th-lit) {
+    opacity: 0.2;
+}
+
+/* The column names stay while the rows scroll */
+.th-scroll th {
+    position: sticky;
+    top: 0;
+    background: #141b27;
+}
+
+.th-gap td {
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.06);
+}
+
+.th-workbench ::deep .th-nowrap {
+    white-space: nowrap;
+}
+
+.th-workbench ::deep .th-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.th-workbench ::deep .th-table th {
+    text-align: left;
+    color: #94a3b8;
+    font-weight: 500;
+    border-bottom: 1px solid #334155;
+    padding: 0.3rem 0.45rem;
+    white-space: nowrap;
+}
+
+.th-workbench ::deep .th-table td {
+    border-bottom: 1px solid #1f2937;
+    padding: 0.35rem 0.45rem;
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
+}
+
+.th-workbench ::deep .th-note {
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.th-workbench ::deep .th-error, .th-workbench ::deep .th-bad {
+    color: #f87171;
+}
+
+.th-workbench ::deep .th-ok {
+    color: #4ade80;
+}
+
+.th-workbench ::deep .th-waiting {
+    color: #fbbf24;
+}
+
+.th-workbench ::deep .th-mono {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.th-workbench ::deep .th-secret {
+    -webkit-text-security: disc;
+}
+
+.th-workbench ::deep .th-grow {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.th-workbench ::deep .th-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.th-workbench ::deep .th-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+}
+
+.th-workbench ::deep .th-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.6rem;
+}
+
+.th-workbench ::deep .th-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    flex: 1 1 10rem;
+    min-width: 0;
+}
+
+/* A band's two edges stay side by side */
+.th-workbench ::deep .th-listen {
+    flex-basis: 8rem;
+}
+
+.th-workbench ::deep .th-range {
+    display: flex;
+    gap: 0.6rem;
+    flex: 0 1 7.5rem;
+    min-width: 0;
+}
+
+.th-workbench ::deep .th-range-band {
+    flex: 1 1 13rem;
+}
+
+.th-workbench ::deep .th-range > .th-field {
+    flex: 1 1 0;
+}
+
+/* Straight in the form, which is a column, the 10rem would be a height */
+.th-workbench ::deep .th-form > .th-field {
+    flex: none;
+}
+
+.th-workbench ::deep .th-field.th-narrow {
+    flex: 0 1 7.5rem;
+}
+
+.th-workbench ::deep .th-field > span, .th-workbench ::deep .th-label {
+    color: #cbd5e1;
+    font-weight: 500;
+}
+
+.th-workbench ::deep .th-check {
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0;
+}
+
+.th-workbench ::deep .th-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.th-workbench ::deep .th-picklist {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    max-height: 11rem;
+    overflow-y: auto;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.4rem 0.6rem;
+}
+
+/* Many to choose from: each name is a button that lights up */
+.th-workbench ::deep .th-pick {
+    padding: 0.1rem 0.55rem;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0b1220;
+    color: #94a3b8;
+    font-size: 0.76rem;
+    cursor: pointer;
+    user-select: none;
+}
+
+.th-workbench ::deep .th-pick:hover {
+    border-color: #475569;
+    color: #f1f5f9;
+}
+
+.th-workbench ::deep .th-pick:has(:checked) {
+    border-color: #0284c7;
+    background: #0284c7;
+    color: #fff;
+}
+
+.th-workbench ::deep .th-pick input {
+    position: absolute;
+    width: 0;
+    height: 0;
+    opacity: 0;
+}
+
+.th-workbench ::deep .th-pick:has(:focus-visible) {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
+/* On or off: the oscilloscope's badge, drawn on the checkbox itself so that it keeps working like one */
+.th-workbench ::deep .th-switch {
+    appearance: none;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.1rem;
+    height: 1.15rem;
+    margin: 0;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    background: #0b1220;
+    color: #94a3b8;
+    font-size: 0.64rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.th-workbench ::deep .th-switch::before {
+    content: "OFF";
+}
+
+.th-workbench ::deep .th-switch:checked {
+    border-color: #10b981;
+    background: rgba(16, 185, 129, 0.18);
+    color: #34d399;
+}
+
+.th-workbench ::deep .th-switch:checked::before {
+    content: "ON";
+}
+
+.th-workbench ::deep .th-switch:hover {
+    border-color: #64748b;
+}
+
+.th-workbench ::deep .th-switch:checked:hover {
+    border-color: #34d399;
+}
+
+.th-workbench ::deep .th-switch:focus-visible, .th-workbench ::deep .th-toggle:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
+.th-workbench ::deep .th-table tr:has(.th-toggle) td {
+    vertical-align: middle;
+}
+
+/* A choice in a table, lit while it is on */
+.th-workbench ::deep .th-toggle {
+    width: 2rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0b1220;
+    color: #64748b;
+    line-height: 1;
+}
+
+.th-workbench ::deep .th-toggle:hover {
+    border-color: #64748b;
+    color: #e2e8f0;
+}
+
+.th-workbench ::deep .th-toggle.on {
+    border-color: #0284c7;
+    background: #0284c7;
+    color: #fff;
+}
+
+/* One of a few layouts: each is a card with the packet read that way, and the chosen one is lit */
+.th-workbench ::deep .th-layouts {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.3rem;
+}
+
+.th-workbench ::deep .th-layout {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    background: #0b1220;
+    cursor: pointer;
+}
+
+.th-workbench ::deep .th-layout:not(.th-disabled):hover {
+    border-color: #64748b;
+}
+
+.th-workbench ::deep .th-layout.th-disabled {
+    border-style: dashed;
+    cursor: not-allowed;
+}
+
+.th-workbench ::deep .th-layout:has(:checked), .th-workbench ::deep .th-layout:not(.th-disabled):has(:checked):hover {
+    border-color: #0284c7;
+    background: rgba(2, 132, 199, 0.16);
+}
+
+.th-workbench ::deep .th-layout:has(:focus-visible) {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
+/* Still there for the keyboard and screen readers */
+.th-workbench ::deep .th-layout input {
+    position: absolute;
+    width: 0;
+    height: 0;
+    opacity: 0;
+}
+
+.th-workbench ::deep .th-layout-name {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    color: #f8fafc;
+    font-weight: 600;
+}
+
+.th-workbench ::deep .th-layout-name i {
+    visibility: hidden;
+    color: #38bdf8;
+}
+
+.th-workbench ::deep .th-layout:has(:checked) .th-layout-name i {
+    visibility: visible;
+}
+
+.th-workbench ::deep .th-disabled {
+    opacity: 0.55;
+}
+
+.th-workbench ::deep .th-hook {
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0.5rem 0.6rem;
+    margin-top: 0.4rem;
+}
+
+.th-workbench ::deep .th-hook-line {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+/* The bar to drag a watch by */
+.th-workbench ::deep .th-grab {
+    flex: none;
+    align-self: stretch;
+    margin: -0.5rem 0 -0.5rem -0.6rem;
+    padding: 0 0.2rem;
+    border: 0;
+    border-right: 1px solid #334155;
+    border-radius: 5px 0 0 5px;
+    background: #1e293b;
+    color: #94a3b8;
+    cursor: grab;
+    touch-action: none;
+}
+
+.th-workbench ::deep .th-grab:hover, .th-workbench ::deep .th-grab:focus-visible {
+    background: #27354a;
+    color: #38bdf8;
+}
+
+.th-workbench ::deep .th-sorting {
+    transition: transform 0.15s ease;
+}
+
+.th-workbench ::deep .th-dragged {
+    position: relative;
+    z-index: 2;
+    background: #141b27;
+    border-color: #38bdf8;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+
+.th-workbench ::deep .th-dragged .th-grab {
+    cursor: grabbing;
+}
+
+.th-workbench ::deep .th-hook-line .th-grow .th-note {
+    display: block;
+}
+
+/* A watch's radio, and the cog that opens its gain over the page, as in the Listening Post */
+.th-workbench ::deep .th-tuned {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.th-workbench ::deep .th-cog {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.th-workbench ::deep .th-cog:hover, .th-workbench ::deep .th-cog[aria-expanded="true"] {
+    background: rgba(255, 255, 255, 0.1);
+    color: #e2e8f0;
+}
+
+.th-workbench ::deep .th-cog.th-waiting {
+    color: #fbbf24;
+}
+
+.th-workbench ::deep .th-gain {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 25;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    width: max-content;
+    max-width: 16.5rem;
+    margin-top: 2px;
+    padding: 0.35rem 0.45rem;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0f172a;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    color: #94a3b8;
+    font-size: 0.74rem;
+}
+
+.th-workbench ::deep .th-gain-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.th-workbench ::deep .th-gain strong {
+    color: #e2e8f0;
+}
+
+.th-workbench ::deep .th-gain label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.th-workbench ::deep .th-gain input {
+    width: 3.6em;
+    height: 20px;
+    padding: 0 0.15rem;
+    border: 1px solid #334155;
+    border-radius: 3px;
+    background: #020617;
+    color: #e2e8f0;
+    color-scheme: dark;
+}
+
+.th-workbench ::deep .th-gain button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    height: 20px;
+    padding: 0 0.35rem;
+    border: 1px solid #334155;
+    border-radius: 3px;
+    background: transparent;
+    color: #94a3b8;
+}
+
+.th-workbench ::deep .th-gain button:hover {
+    border-color: #64748b;
+    color: #e2e8f0;
+}
+
+.th-workbench ::deep .th-gain button.on {
+    border-color: #ca8a04;
+    background: rgba(234, 179, 8, 0.18);
+    color: #fde047;
+}
+
+.th-workbench ::deep .th-gain button.th-gain-close {
+    padding: 0 0.1rem;
+    border-color: transparent;
+}
+
+.th-workbench ::deep .th-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1060;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 3vh 0.75rem;
+    overflow-y: auto;
+    background: rgba(2, 6, 23, 0.7);
+}
+
+.th-workbench ::deep .th-dialog {
+    width: min(46rem, 100%);
+    background: #111827;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 1rem 1.1rem;
+}
+
+.th-workbench ::deep .th-dialog-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.8rem;
+}
+
+.th-workbench ::deep .th-dialog-head h5 {
+    margin: 0;
+    font-size: 1rem;
+    color: #f8fafc;
+}
+
+/* Settings: a card like the Packet Analyzer's side panes. Collapsed, it is the shared .side-rail */
+.th-workbench ::deep .th-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 min(30rem, 40%);
+    padding: 0.75rem;
+}
+
+.th-workbench ::deep .th-panel[hidden] {
+    display: none;
+}
+
+.th-workbench ::deep .th-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 0.45rem;
+    margin-bottom: 0.55rem;
+    border-bottom: 1px solid #1e293b;
+}
+
+.th-workbench ::deep .th-panel-head h5 {
+    margin: 0;
+}
+
+.th-workbench ::deep .th-panel-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 0.35rem;
+}
+
+.th-workbench ::deep .th-panel section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-bottom: 1rem;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid #1f2937;
+}
+
+.th-workbench ::deep .th-panel section:last-child {
+    padding-bottom: 0;
+    margin-bottom: 0;
+    border-bottom: 0;
+}
+
+.th-workbench ::deep .th-panel h6 {
+    margin: 0;
+    color: #f8fafc;
+}
+
+/* The Telecommand devices to import: cards like the ones in the Telecommand Studio's Signal Library */
+.th-workbench ::deep .th-import-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.th-workbench ::deep .th-search {
+    position: relative;
+}
+
+.th-workbench ::deep .th-search i {
+    position: absolute;
+    left: 0.6rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #64748b;
+    font-size: 0.8rem;
+    pointer-events: none;
+}
+
+.th-workbench ::deep .th-search input {
+    padding-left: 1.9rem;
+}
+
+/* About three devices high */
+.th-workbench ::deep .th-library {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    max-height: 17.25rem;
+    overflow-y: auto;
+    padding-right: 0.35rem;
+}
+
+.th-workbench ::deep .th-import {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    background: #0b1220;
+}
+
+.th-workbench ::deep .th-import:hover {
+    border-color: #38bdf8;
+}
+
+.th-workbench ::deep .th-import-line {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.th-workbench ::deep .th-import-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #f1f5f9;
+}
+
+.th-workbench ::deep .th-import-name i {
+    color: #c084fc;
+}
+
+.th-workbench ::deep .th-import-badge {
+    flex: none;
+    padding: 0.1rem 0.35rem;
+    border-radius: 3px;
+    background: rgba(56, 189, 248, 0.2);
+    color: #38bdf8;
+    font-size: 0.68rem;
+    font-weight: 700;
+}
+
+.th-workbench ::deep .th-import-badge.th-fsk {
+    background: rgba(139, 92, 246, 0.2);
+    color: #a78bfa;
+}
+
+.th-workbench ::deep .th-import-about {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem 0.7rem;
+    overflow-wrap: anywhere;
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.th-workbench ::deep .th-import-button {
+    color: #38bdf8;
+}
+
+.th-workbench ::deep .th-import .btn {
+    flex: none;
+}
+
+.th-workbench ::deep .th-rail {
+    flex: none;
+    height: auto;
+}
+
+.th-workbench ::deep :is(.form-control, .form-select) {
+    background-color: #0b1220;
+    border-color: #475569;
+    color: #e2e8f0;
+    color-scheme: dark;
+}
+
+.th-workbench ::deep .form-select {
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%2394a3b8' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M2 5l6 6 6-6'/%3e%3c/svg%3e");
+}
+
+.th-workbench ::deep .form-control:disabled {
+    opacity: 0.6;
+}
+
+.th-workbench ::deep .form-control::placeholder {
+    color: #64748b;
+}
+
+.th-workbench ::deep .btn-outline-secondary {
+    color: #cbd5e1;
+    border-color: #475569;
+}
+
+/* On a phone the log scrolls sideways instead of breaking every word */
+.th-scroll .th-table {
+    min-width: 38rem;
+}
+
+/* Too narrow or too low for cards side by side: the page scrolls again, and the log is a window's height */
+@media (max-width: 900px), (max-height: 680px) {
+    .th-workbench {
+        height: auto;
+        min-height: calc(100dvh - 1rem);
+    }
+
+    /* After Stop, so that the place kept for it doesn't push Stop in */
+    .th-warn {
+        order: 1;
+    }
+
+    .th-body {
+        flex-direction: column-reverse;
+        justify-content: flex-end;
+    }
+
+    .th-main {
+        flex: none;
+    }
+
+    .th-columns {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: none;
+        max-height: none;
+    }
+
+    .th-log {
+        flex: none;
+        max-height: calc(100dvh - 2rem);
+    }
+
+    .th-workbench ::deep .th-panel {
+        flex: none;
+    }
+
+    .th-workbench ::deep .th-timeline {
+        --th-tl-name: 6.5rem;
+    }
+
+    /* No room for them all */
+    .th-workbench ::deep .th-tl-axis span:nth-child(even) {
+        display: none;
+    }
+
+    /* Collapsed, the card is just its header: same box, same title, the arrow where it was */
+    .th-workbench ::deep .th-rail {
+        flex-direction: row;
+        justify-content: space-between;
+        width: 100%;
+        padding: 0.75rem;
+        background: #141b27;
+        border-color: #334155;
+        border-radius: 8px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    }
+
+    .th-workbench ::deep .th-rail .side-rail-btn {
+        order: 1;
+        width: 24px;
+        min-width: 24px;
+        height: 24px;
+        transform: rotate(-90deg);
+    }
+
+    .th-workbench ::deep .th-rail .side-rail-label {
+        writing-mode: horizontal-tb;
+        margin: 0;
+        gap: 0.45rem;
+        color: #f8fafc;
+        font-size: 0.95rem;
+        line-height: 1.2;
+        letter-spacing: normal;
+    }
+
+    .th-workbench ::deep .th-rail .side-rail-label i {
+        color: #38bdf8;
+    }
+
+    .th-workbench ::deep .th-panel-head .dso-pane-chevron-btn {
+        transform: rotate(-90deg);
+    }
+}

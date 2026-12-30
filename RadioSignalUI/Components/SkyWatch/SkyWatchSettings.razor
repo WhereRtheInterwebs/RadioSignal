@@ -60,7 +60,7 @@
             <label class="sws-check" style="margin-top: 0.5rem;">
                 <input type="checkbox" checked="@Adsb.KeepReceiving" disabled="@(Log.RetentionDays == 0)" @onchange="e => Adsb.KeepReceiving = e.Value is true" />
                 <span>Keep receiving with no page open, whenever RadioSignal is running. Only takes a radio on this
-                    computer that is free, and gives it up to the Listening Post, the Oscilloscope or a transmission. Packet Watch
+                    computer that is free, and gives it up to the Listening Post, the Oscilloscope or a transmission. Telemetry Hub
                     ranks the same: with one radio, whichever has it keeps it. Stop on this page stops this too.</span>
             </label>
         </section>

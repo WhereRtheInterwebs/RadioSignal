@@ -1,0 +1,348 @@
+@using RadioSignal.Protocols
+@using RadioSignalUI.Services.TelemetryHub
+@inject TelemetryHubService Hub
+
+<div class="th-overlay" role="dialog" aria-modal="true" aria-label="@(IsNew ? "Add device" : "Edit device")">
+    <div class="th-dialog">
+        <div class="th-dialog-head">
+            <h5>@(IsNew ? "Add device" : Device.Name)</h5>
+            <button type="button" class="btn-close btn-close-white" aria-label="Close" @onclick="OnClose"></button>
+        </div>
+
+        <div class="th-form">
+            <div class="th-row">
+                <label class="th-field">
+                    <span>Name</span>
+                    <input class="form-control form-control-sm" @bind="_draft.Name" @bind:event="oninput" placeholder="Outdoor sensor" />
+                </label>
+                <label class="th-field">
+                    <span>Kind</span>
+                    <select class="form-select form-select-sm" @bind="_draft.Kind">
+                        <option value="@WatchDeviceKind.Sensor">Sensor: sends by itself</option>
+                        <option value="@WatchDeviceKind.Remote">Remote: sends when pressed</option>
+                    </select>
+                </label>
+            </div>
+
+            <div>
+                <div class="th-label">Layout of @Device.Protocol</div>
+                @if (_layouts.Count == 0)
+                {
+                    <div class="th-error">This protocol no longer exists. The device matches nothing until it is back.</div>
+                }
+                <div class="th-layouts" role="radiogroup" aria-label="Field layout">
+                    @foreach (var option in _layouts)
+                    {
+                        <label class="th-layout @(option.Fits ? null : "th-disabled")">
+                            <input type="radio" name="layout" checked="@(_draft.Layout == option.Name)" disabled="@(!option.Fits)" @onchange="() => ChooseLayout(option.Name)" />
+                            <span class="th-layout-name">@(option.Name ?? "The protocol's default field layout") <i class="bi bi-check-circle-fill" aria-hidden="true"></i></span>
+                            @if (option.Note.Length > 0)
+                            {
+                                <span class="th-note">@option.Note</span>
+                            }
+                            @if (option.Fields.Count > 0)
+                            {
+                                <span class="th-fields">
+                                    @foreach (var field in option.Fields)
+                                    {
+                                        <span class="th-field-chip"><span>@field.Name</span><span>@field.Text</span></span>
+                                    }
+                                </span>
+                            }
+                        </label>
+                    }
+                </div>
+            </div>
+
+            @if (_fields.Count > 0)
+            {
+                <table class="th-table">
+                    <thead>
+                        <tr><th>Field</th><th>In the latest packet</th><th title="These values tell this device from others">Identity</th><th title="Log, show and publish">Use</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var field in _fields)
+                        {
+                            <tr @key="field.Name">
+                                <td>@field.Name</td>
+                                <td class="th-mono">@field.Text</td>
+                                <td>
+                                    @{ bool identity = _draft.Identity.ContainsKey(field.Name), used = _draft.Keep.Contains(field.Name); }
+                                    <button type="button" class="th-toggle @(identity ? "on" : null)" aria-label="@($"{field.Name} is part of the identity")" aria-pressed="@(identity ? "true" : "false")"
+                                            title="@(identity ? "Part of the identity: tells this device from others" : "Not part of the identity")" @onclick="() => Identify(field, !identity)"><i class="bi bi-key-fill"></i></button>
+                                    @if (_draft.Identity.TryGetValue(field.Name, out string? value))
+                                    {
+                                        <span class="th-mono"> = @value</span>
+                                    }
+                                </td>
+                                <td>
+                                    <button type="button" class="th-toggle @(used ? "on" : null)" aria-label="@($"Use {field.Name}")" aria-pressed="@(used ? "true" : "false")"
+                                            title="@(used ? "Used: logged, shown and published" : "Not used")" @onclick="() => Keep(field.Name, !used)"><i class="bi bi-check-lg"></i></button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            @if (_claims.Count > 0)
+            {
+                <div class="th-note">Takes over from the inbox: @string.Join("; ", _claims)</div>
+            }
+
+            <div class="th-row">
+                <label class="th-field th-narrow" title="A packet without a checksum may be noise misread. More copies are safer, and miss more presses">
+                    <span>Copies needed</span>
+                    <input class="form-control form-control-sm" type="number" min="1" max="20" @bind="_draft.MinCopies" disabled="@_hasChecksum" />
+                </label>
+                <label class="th-check"><input type="checkbox" role="switch" class="th-switch" @bind="_draft.PublishMqtt" /> Publish over MQTT</label>
+            </div>
+            @if (_hasChecksum)
+            {
+                <div class="th-note">This packet has a checksum, so one copy is enough.</div>
+            }
+
+            @if (!IsNew)
+            {
+                <div>
+                    <div class="th-label">Webhooks</div>
+                    <div class="th-note">Anyone with a cheap transmitter can copy these packets. Don't open doors or disarm alarms with them.</div>
+                    @foreach (var hook in _draft.Webhooks)
+                    {
+                        <div class="th-hook" @key="hook.Id">
+                            @if (_editing?.Id == hook.Id)
+                            {
+                                <WebhookEditor Hook="_editing" Fields="_fields" OnSave="SaveHook" OnCancel="() => _editing = null" />
+                            }
+                            else
+                            {
+                                var last = Hub.Webhooks.CallsOf(hook.Id);
+                                <div class="th-hook-line">
+                                    <input type="checkbox" role="switch" class="th-switch" aria-label="Enabled" checked="@hook.Enabled" @onchange="e => SaveHook(hook with { Enabled = e.Value is true })" />
+                                    <span class="th-grow">
+                                        <strong>@(hook.Name.Length > 0 ? hook.Name : WebhookEditor.HostOf(hook.Url))</strong>
+                                        <span class="th-note">@WebhookEditor.Describe(hook)</span>
+                                    </span>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_testing == hook.Id)" @onclick="() => TestAsync(hook)" title="Call it now with the latest packet">Test</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" title="Edit" aria-label="Edit webhook" @onclick="() => _editing = hook"><i class="bi bi-pencil"></i></button>
+                                    <button type="button" class="btn btn-sm btn-outline-danger" aria-label="Delete webhook" @onclick="() => SaveHooks(_draft.Webhooks.Where(h => h.Id != hook.Id).ToArray())"><i class="bi bi-trash"></i></button>
+                                </div>
+                                @if (_testResult.Id == hook.Id)
+                                {
+                                    <div class="th-note">Test: @_testResult.Text</div>
+                                }
+                                @if (last.Count > 0)
+                                {
+                                    <details>
+                                        <summary class="th-note">Last call @last[0].Utc.ToLocalTime().ToString("HH:mm:ss"): @last[0].Result</summary>
+                                        @foreach (var call in last)
+                                        {
+                                            <div class="th-note">@call.Utc.ToLocalTime().ToString("MMM d HH:mm:ss") · <span class="@(call.Ok ? "th-ok" : "th-bad")">@call.Result</span>@(call.Attempts > 1 ? $" · {call.Attempts} tries" : "")@(call.IsTest ? " · test" : "")</div>
+                                        }
+                                    </details>
+                                }
+                            }
+                        </div>
+                    }
+                    @if (_editing != null && _draft.Webhooks.All(h => h.Id != _editing.Id))
+                    {
+                        <div class="th-hook"><WebhookEditor Hook="_editing" Fields="_fields" OnSave="SaveHook" OnCancel="() => _editing = null" /></div>
+                    }
+                    else if (_editing == null)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary mt-1" aria-label="Add webhook" @onclick="() => _editing = new Webhook()"><i class="bi bi-plus-lg"></i> Webhook</button>
+                    }
+                </div>
+            }
+
+            @if (_error != null)
+            {
+                <div class="th-error" role="alert">@_error</div>
+            }
+            @if (_message != null)
+            {
+                <div class="th-note" role="status">@_message</div>
+            }
+            <div class="th-buttons">
+                @if (!IsNew)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Recompute" title="Read every logged packet again with the layout as it is now, replacing the logged values">Recompute the log</button>
+                    @if (_confirmDelete)
+                    {
+                        <button type="button" class="btn btn-sm btn-danger" @onclick="DeleteAsync">Delete it and its log</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete the device" aria-label="Delete device" @onclick="() => _confirmDelete = true"><i class="bi bi-trash"></i></button>
+                    }
+                }
+                <span class="th-grow"></span>
+                <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAsync"><i class="bi bi-floppy"></i> Save</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Cancel</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private sealed class Draft
+    {
+        public string Name { get; set; } = "";
+        public WatchDeviceKind Kind { get; set; }
+        public string? Layout { get; set; }
+        public Dictionary<string, string> Identity { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> Keep { get; set; } = new();
+        public int MinCopies { get; set; } = 2;
+        public bool PublishMqtt { get; set; }
+        public IReadOnlyList<Webhook> Webhooks { get; set; } = Array.Empty<Webhook>();
+    }
+
+    /// <param name="Fields">What the packet says in this layout; empty without a packet that fits.</param>
+    private sealed record LayoutOption(string? Name, bool Fits, string Note, IReadOnlyList<FieldReading> Fields);
+
+    [Parameter, EditorRequired] public WatchDevice Device { get; set; } = null!;
+
+    /// <summary>A packet to show the layouts with: the device's or the sender's latest. Null when nothing was heard yet.</summary>
+    [Parameter] public string? Bits { get; set; }
+
+    [Parameter] public bool IsNew { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly Draft _draft = new();
+    private string? _loaded;
+    private List<LayoutOption> _layouts = new();
+    private IReadOnlyList<FieldReading> _fields = Array.Empty<FieldReading>();
+    private bool _hasChecksum, _confirmDelete;
+    private List<string> _claims = new();
+    private string? _error, _message, _testing;
+    private (string Id, string Text) _testResult;
+    private Webhook? _editing;
+
+    protected override void OnParametersSet()
+    {
+        if (_loaded == Device.Id)
+            return;
+        _loaded = Device.Id;
+        _draft.Name = Device.Name;
+        _draft.Kind = Device.Kind;
+        _draft.Layout = Device.Layout;
+        _draft.Identity = new(Device.Identity, StringComparer.OrdinalIgnoreCase);
+        _draft.Keep = Device.Keep.ToList();
+        _draft.MinCopies = Device.MinCopies;
+        _draft.PublishMqtt = Device.PublishMqtt;
+        _draft.Webhooks = Device.Webhooks;
+        foreach (string? layout in PacketMatcher.LayoutsOf(Device.Protocol))
+        {
+            var reading = Read(layout);
+            bool fits = reading != null && (Bits == null || reading.ChecksumValid);
+            var fields = reading?.Fields ?? Array.Empty<FieldReading>();
+            // Without a packet there are no values to show, only the names
+            string note = Bits == null ? string.Join(" · ", fields.Select(f => f.Name)) : fits ? "" : "Its checksum fails on this packet";
+            _layouts.Add(new LayoutOption(layout, fits, note, Bits != null && fits ? fields : Array.Empty<FieldReading>()));
+        }
+        ReadFields();
+    }
+
+    private PacketReading? Read(string? layout)
+    {
+        // Without a packet, zeros of the right length still give the fields
+        int bits = ProtocolDecoderEngine.FindSignature(Device.Protocol)?.ValidBitLengths.FirstOrDefault() ?? 0;
+        return bits == 0 && Bits == null ? null : PacketMatcher.Read(Device.Protocol, layout, Bits ?? new string('0', bits));
+    }
+
+    private void ReadFields()
+    {
+        var reading = Read(_draft.Layout);
+        _fields = reading?.Fields.DistinctBy(f => f.Name).ToArray() ?? Array.Empty<FieldReading>();
+        _hasChecksum = reading?.HasChecksum == true;
+        FindClaims();
+    }
+
+    private void ChooseLayout(string? layout)
+    {
+        _draft.Layout = layout;
+        var fields = Read(layout)?.Fields ?? Array.Empty<FieldReading>();
+        _draft.Identity = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in fields.Where(f => PacketMatcher.LooksLikeIdentity(f.Name)))
+            _draft.Identity[field.Name] = PacketMatcher.IdentityValue(field);
+        _draft.Keep = fields.Select(f => f.Name).Where(n => !_draft.Identity.ContainsKey(n)).Distinct().ToList();
+        ReadFields();
+    }
+
+    private void Identify(FieldReading field, bool on)
+    {
+        if (on) _draft.Identity[field.Name] = Device.Identity.GetValueOrDefault(field.Name) ?? PacketMatcher.IdentityValue(field);
+        else _draft.Identity.Remove(field.Name);
+        FindClaims();
+    }
+
+    private void Keep(string field, bool on)
+    {
+        if (!on) _draft.Keep.Remove(field);
+        else if (!_draft.Keep.Contains(field)) _draft.Keep.Add(field);
+    }
+
+    /// <summary>Which senders in the inbox this device would take over.</summary>
+    private void FindClaims()
+    {
+        var device = Edited();
+        _claims = Hub.Inbox.Where(s => PacketMatcher.Match(new[] { device }, s.Protocol, s.Bits).Device != null)
+            .Select(s => s.Identity.Count > 0 ? string.Join(", ", s.Identity.Select(i => $"{i.Key} {i.Value}")) : SignalGeneratorHelper.BinaryToHex(s.Bits)).ToList();
+    }
+
+    private WatchDevice Edited() => Device with
+    {
+        Name = _draft.Name.Trim(),
+        Kind = _draft.Kind,
+        Layout = _draft.Layout,
+        Identity = _draft.Identity.ToDictionary(),
+        Keep = _fields.Select(f => f.Name).Where(_draft.Keep.Contains).ToArray(),
+        MinCopies = _draft.MinCopies,
+        PublishMqtt = _draft.PublishMqtt,
+        Webhooks = _draft.Webhooks,
+    };
+
+    private async Task SaveAsync()
+    {
+        var device = Edited();
+        _error = _editing != null ? "Save or cancel the webhook first." : Hub.Validate(device);
+        if (_error != null)
+            return;
+        Hub.SaveDevice(device);
+        await OnClose.InvokeAsync();
+    }
+
+    private void SaveHook(Webhook hook) => SaveHooks(_draft.Webhooks.Any(h => h.Id == hook.Id)
+        ? _draft.Webhooks.Select(h => h.Id == hook.Id ? hook : h).ToArray()
+        : _draft.Webhooks.Append(hook).ToArray());
+
+    /// <summary>Webhooks are saved at once, on the device as it was: its other changes wait for Save.</summary>
+    private void SaveHooks(IReadOnlyList<Webhook> hooks)
+    {
+        _editing = null;
+        _draft.Webhooks = hooks;
+        Hub.Update(s => s with { Devices = s.Devices.Select(d => d.Id == Device.Id ? d with { Webhooks = hooks } : d).ToArray() });
+    }
+
+    private async Task TestAsync(Webhook hook)
+    {
+        _testing = hook.Id;
+        string result = await Hub.TestWebhookAsync(Device, hook);
+        (_testing, _testResult) = (null, (hook.Id, result));
+    }
+
+    private void Recompute()
+    {
+        _error = _message = null;
+        var saved = Hub.Settings.Devices.FirstOrDefault(d => d.Id == Device.Id);
+        if (saved == null)
+            return;
+        int count = Hub.Recompute(saved);
+        _message = $"{count} logged packet{(count == 1 ? " was" : "s were")} read again.";
+    }
+
+    private async Task DeleteAsync()
+    {
+        Hub.DeleteDevice(Device.Id);
+        await OnClose.InvokeAsync();
+    }
+}

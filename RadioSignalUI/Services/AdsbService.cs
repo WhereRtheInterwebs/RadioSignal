@@ -142,7 +142,7 @@ public sealed record AdsbSnapshot(
 /// </para>
 /// <para>
 /// With <see cref="KeepReceiving"/> on it goes on for the log with no page open, from the app's start, on radios of this
-/// computer that nothing else needs (<see cref="RadioPriority.Monitor"/>, as Packet Watch).
+/// computer that nothing else needs (<see cref="RadioPriority.Monitor"/>, as Telemetry Hub).
 /// </para>
 /// </summary>
 public sealed class AdsbService : IDisposable
@@ -397,7 +397,7 @@ public sealed class AdsbService : IDisposable
     /// <summary>Receiving for the log alone: only on this computer's radios, as a phone's battery is not spent with nobody looking.</summary>
     private bool Unattended => RunsInBackground && Viewers == 0;
 
-    /// <summary>With no page open, everything but Packet Watch comes first.</summary>
+    /// <summary>With no page open, everything but Telemetry Hub comes first.</summary>
     private RadioPriority WantedPriority => Unattended && Environment.TickCount64 - Volatile.Read(ref _noViewerSince) >= PageGoneMs
         ? RadioPriority.Monitor : RadioPriority.Background;
 
@@ -422,7 +422,7 @@ public sealed class AdsbService : IDisposable
     /// <summary>Until the app closes: receives with no page open, when <see cref="KeepReceiving"/> says so.</summary>
     public async Task RunBackgroundAsync(CancellationToken token)
     {
-        // The first look comes after a wait, so Packet Watch, which runs whether or not this does, picks its radio first
+        // The first look comes after a wait, so Telemetry Hub, which runs whether or not this does, picks its radio first
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
         try
         {
@@ -743,7 +743,7 @@ public sealed class AdsbService : IDisposable
         return null;
     }
 
-    /// <summary>Free now, or held by something that gives way to this (Packet Watch, while a page is open).</summary>
+    /// <summary>Free now, or held by something that gives way to this (Telemetry Hub, while a page is open).</summary>
     private bool CanTakeNow(RadioHost host) => _pipelines.Scheduler.LeaseOn(host.Id) is not { } lease
         || lease.Request.Preemptible && lease.Request.Priority < WantedPriority;
 

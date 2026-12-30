@@ -1208,8 +1208,8 @@ body.sw-rotating * {
     color: #fbbf24;
 }
 
-/* What {{ offers in a Packet Watch webhook (packetWatch.js). Here because it hangs on the body, outside the page */
-.pw-fill-list {
+/* What {{ offers in a Telemetry Hub webhook (telemetryHub.js). Here because it hangs on the body, outside the page */
+.th-fill-list {
     position: fixed;
     z-index: 1070;
     min-width: 15rem;
@@ -1225,7 +1225,7 @@ body.sw-rotating * {
     font-size: 0.8rem;
 }
 
-.pw-fill-list [role=option] {
+.th-fill-list [role=option] {
     display: flex;
     justify-content: space-between;
     gap: 1.2rem;
@@ -1234,27 +1234,27 @@ body.sw-rotating * {
     cursor: pointer;
 }
 
-.pw-fill-list [role=option]:hover {
+.th-fill-list [role=option]:hover {
     background: #1e293b;
 }
 
-.pw-fill-list [role=option][aria-selected=true] {
+.th-fill-list [role=option][aria-selected=true] {
     background: #075985;
 }
 
-.pw-fill-list span:last-child {
+.th-fill-list span:last-child {
     color: #94a3b8;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.pw-fill-list [aria-selected=true] span:last-child {
+.th-fill-list [aria-selected=true] span:last-child {
     color: #e0f2fe;
 }
 
-/* What a mark on the Packet Watch timeline is (packetWatch.js) */
-.pw-tl-tip {
+/* What a mark on the Telemetry Hub timeline is (telemetryHub.js) */
+.th-tl-tip {
     position: fixed;
     z-index: 1050;
     display: flex;
@@ -1270,12 +1270,12 @@ body.sw-rotating * {
     pointer-events: none;
 }
 
-.pw-tl-tip strong {
+.th-tl-tip strong {
     color: #f8fafc;
 }
 
 /* A device's color, beside its name */
-.pw-tl-swatch {
+.th-tl-swatch {
     display: inline-block;
     width: 9px;
     height: 9px;
