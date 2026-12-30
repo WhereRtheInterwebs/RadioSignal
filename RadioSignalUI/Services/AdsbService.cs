@@ -84,7 +84,8 @@ public sealed record AdsbReceiverView(
     bool CanRecord = false,
     double? RecordingSeconds = null,
     double RecordingTarget = 0,
-    string? LastCapture = null)
+    string? LastCapture = null,
+    bool Waiting = false)
 {
     /// <summary>"1090" or "978".</summary>
     public string Band => Link == AdsbLinks.Uat978 ? "978" : "1090";
@@ -160,6 +161,8 @@ public sealed class AdsbService : IDisposable
     private Task? _ticker;
     private int _viewers;
     private Task _stopping = Task.CompletedTask;
+    /// <summary>The start under way or last finished: a stop waits for it, so nothing it took can be left held.</summary>
+    private Task _start = Task.CompletedTask;
 
     public AdsbService(RadioPipeline radio, RadioPipelines pipelines, FrequencyInfoService? info = null, AdsbGainMemory? gains = null)
     {
@@ -174,14 +177,19 @@ public sealed class AdsbService : IDisposable
     {
         public required int Id { get; init; }
         public required AdsbLinks Link { get; init; }
-        public required string Radio { get; init; }
-        /// <summary>The radio's id, for the remembered gain.</summary>
-        public string RadioId { get; init; } = "";
-        public required double RateMHz { get; init; }
-        public double FilterMHz { get; init; }
-        public RadioPipeline? Pipeline { get; init; }
+        public bool Simulated { get; init; }
+        /// <summary>It has no radio: <see cref="Status"/> says why, and it takes one by itself when it can.</summary>
+        public volatile bool Waiting;
+        // The radio it is on, set as it takes one (TakeRadioAsync)
+        public string Radio = "";
+        /// <summary>The radio's id (also while it is being opened), or empty while waiting.</summary>
+        public string RadioId = "";
+        public double RateMHz, FilterMHz;
+        public RadioPipeline? Pipeline;
         /// <summary>A remote probe: it decodes on the phone and sends messages (<see cref="RadioPipeline.AdsbRxLease"/>).</summary>
-        public bool Probe { get; init; }
+        public bool Probe;
+        /// <summary>While waiting: the radio it could take, and since when that one has been free.</summary>
+        public (string RadioId, long SinceMs)? Free;
         /// <summary>A <see cref="RadioPipeline.RawRxLease"/>, or for a probe an <see cref="RadioPipeline.AdsbRxLease"/>.</summary>
         public RadioPipeline.RxLease? Lease;
         public AdsbGainFinder? Finder;
@@ -195,7 +203,7 @@ public sealed class AdsbService : IDisposable
         public double? MaxRangeNm;
         public long DroppedTransfers;
         public long LastMessages, LastSamples, LastClipped, LastCorrected;
-        public bool Simulated => Pipeline == null;
+
 
         // Raw IQ recording (local radios only): seconds asked for, what is gathered, and the last file saved
         public volatile float RecordWanted;
@@ -213,7 +221,7 @@ public sealed class AdsbService : IDisposable
     public bool StartRecording(int receiverId, double seconds = 5)
     {
         var r = _receivers.FirstOrDefault(x => x.Id == receiverId);
-        if (r == null || r.Probe || r.Simulated || r.Recording != null) return false;
+        if (r == null || r.Probe || r.Simulated || r.Waiting || r.Recording != null) return false;
         r.RecordWanted = (float)Math.Clamp(seconds, 1, 30);
         Changed?.Invoke();
         return true;
@@ -260,17 +268,24 @@ public sealed class AdsbService : IDisposable
 
     public bool IsRunning => _ticker is { IsCompleted: false };
 
+    /// <summary>A start is under way: opening radios, or waiting for one to come free. <see cref="StopAsync"/> ends it.</summary>
+    public bool IsStarting => !_start.IsCompleted;
+
     /// <summary>Decoding simulated traffic rather than radios.</summary>
     public bool IsSimulated { get; private set; }
 
     /// <summary>Some receiver has lent its radio to something more urgent.</summary>
     public bool IsPaused => _receivers.Any(r => r.Paused);
 
-    /// <summary>One line on how it is going (empty when all is well).</summary>
+    /// <summary>At least one receiver has its radio (or decodes simulated traffic).</summary>
+    public bool IsReceiving => IsRunning && _receivers.Any(r => !r.Waiting && !r.Paused);
+
+    /// <summary>One line on how it is going (empty when all is well; what a receiver waits for is on the receiver).</summary>
     public string Status { get; private set; } = "";
 
     /// <summary>The radios (or "Simulated traffic") being decoded.</summary>
-    public string SourceLabel { get; private set; } = "";
+    public string SourceLabel => IsSimulated ? "Simulated traffic"
+        : string.Join(" + ", _receivers.Where(r => !r.Waiting).Select(r => r.Radio).Distinct()) is { Length: > 0 } radios ? radios : "Waiting for a radio";
 
     /// <summary>The first receiver's sample rate, MSPS.</summary>
     public double SampleRateMHz => _receivers.FirstOrDefault()?.RateMHz ?? 0;
@@ -304,7 +319,7 @@ public sealed class AdsbService : IDisposable
             return list.Select(r =>
             {
                 double? unique = null;
-                if (several1090 && r.Link == AdsbLinks.Es1090)
+                if (several1090 && !r.Waiting && r.Link == AdsbLinks.Es1090)
                 {
                     long total, own;
                     lock (_traffic) { total = _dedup.TotalFrom(r.Id); own = _dedup.UniqueFrom(r.Id); }
@@ -316,7 +331,7 @@ public sealed class AdsbService : IDisposable
                     unique, r.NoiseFloorDb, r.ClippedPercent, r.CorrectedPercent, r.MaxRangeNm, r.DroppedTransfers,
                     r.Manual ?? finder?.Current, r.Manual == null, gainStatus,
                     finder?.Ladder ?? Array.Empty<GainSetting>(), finder?.Trials.ToList() ?? (IReadOnlyList<GainTrial>)Array.Empty<GainTrial>(),
-                    !r.Probe && !r.Simulated, r.RecordWanted > 0 ? r.RecordedSeconds : null, r.RecordWanted, r.LastCapture);
+                    !r.Probe && !r.Simulated, r.RecordWanted > 0 ? r.RecordedSeconds : null, r.RecordWanted, r.LastCapture, r.Waiting);
             }).ToList();
         }
     }
@@ -411,16 +426,21 @@ public sealed class AdsbService : IDisposable
 
     /// <summary>
     /// Starts receiving: on the radios <see cref="Plan"/> calls for, or on simulated traffic when
-    /// <paramref name="simulate"/> is set or no radio here can receive 1090 MHz. Does nothing while already running.
+    /// <paramref name="simulate"/> is set or no radio here can receive 1090 MHz. Does nothing while already running;
+    /// while a start is under way, waits for that one.
     /// </summary>
-    public async Task StartAsync(bool simulate = false)
+    public Task StartAsync(bool simulate = false)
     {
         lock (_gate)
         {
-            if (IsRunning) return;
-            _cts = new CancellationTokenSource();
+            if (IsRunning || IsStarting) return _start;
+            var cts = _cts = new CancellationTokenSource();
+            return _start = Task.Run(() => StartCoreAsync(simulate, cts.Token));
         }
-        var token = _cts.Token;
+    }
+
+    private async Task StartCoreAsync(bool simulate, CancellationToken token)
+    {
         _clock.Restart();
         lock (_traffic)
         {
@@ -429,154 +449,244 @@ public sealed class AdsbService : IDisposable
             if (_info?.Settings.Home is { } home) _tracker.SetReference(home.Latitude, home.Longitude);
         }
         Reception = AdsbReception.None;
-        var receivers = new List<Receiver>();
-        string note = "";
 
-        if (!simulate)
-        {
-            Status = "Waiting for the radio…";
-            Changed?.Invoke();
-            try
-            {
-                receivers = await OpenRadiosAsync(token);
-                if (receivers.Count > 0 && Plan is AdsbRadioPlan.Uat or AdsbRadioPlan.All && receivers.All(r => r.Link != AdsbLinks.Uat978))
-                    note = "No second radio for 978 MHz UAT: decoding 1090 MHz only.";
-            }
-            catch (OperationCanceledException)
-            {
-                Status = "";
-                Changed?.Invoke();
-                return;
-            }
-            catch (RadioRequestRejectedException ex)
-            {
-                Status = ex.Message;
-                Changed?.Invoke();
-                return;
-            }
-        }
-
-        bool simulated = receivers.Count == 0;
-        if (simulated)
-        {
-            receivers.Add(new Receiver { Id = 0, Link = AdsbLinks.Es1090, Radio = "Simulated 1090", RateMHz = 2.4 });
-            if (Plan != AdsbRadioPlan.One && Plan != AdsbRadioPlan.Diversity)
-                receivers.Add(new Receiver { Id = 1, Link = AdsbLinks.Uat978, Radio = "Simulated 978", RateMHz = UatDemodulator.RateFor(2) / 1e6 });
-        }
-
+        // Every radio that could do it being busy is something to wait for; there being none is not
+        bool simulated = simulate || !_pipelines.Registry.Hosts.Any(h => RadioScheduler.CanServe(h, RequestFor(AdsbLinks.Es1090), out _));
+        var receivers = simulated ? SimulatedReceivers() : PlannedReceivers();
         lock (_gate)
         {
+            if (token.IsCancellationRequested) return;
+            _setAside.Clear();
             _receivers = receivers;
             IsSimulated = simulated;
-            SourceLabel = simulated ? "Simulated traffic" : string.Join(" + ", receivers.Select(r => r.Radio).Distinct());
-            Status = simulated && !simulate ? "No radio that can receive 1090 MHz here: decoding simulated traffic." : note;
-            if (simulated)
-            {
-                var all = receivers;
-                receivers[0].Worker = Task.Factory.StartNew(() => RunSimulated(all, token), CancellationToken.None,
-                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            }
-            else
-            {
-                foreach (var r in receivers)
-                {
-                    var rx = r;
-                    rx.Worker = Task.Factory.StartNew(() => RunRadio(rx, token), CancellationToken.None,
-                        TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                }
-            }
+            Status = simulated && !simulate ? "No radio that can receive 1090 MHz here: decoding simulated traffic." : "";
+            if (simulated) Launch(receivers[0], () => RunSimulated(receivers, token));
             _ticker = Task.Run(() => RunTickerAsync(token));
         }
         Changed?.Invoke();
+        if (simulated) return;
+
+        // One by one, so the first choice of radio goes to the main 1090 MHz receiver. Each runs as soon as it has its
+        // radio, and one that finds none goes on looking
+        foreach (var r in receivers)
+        {
+            await TakeRadioAsync(r, atOnce: true, token).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (token.IsCancellationRequested) return; // the stop gives back what was taken
+                Launch(r, () => RunRadio(r, token));
+            }
+            Changed?.Invoke();
+        }
+    }
+
+    private static void Launch(Receiver r, Action run) =>
+        r.Worker = Task.Factory.StartNew(run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private List<Receiver> SimulatedReceivers()
+    {
+        var receivers = new List<Receiver> { new() { Id = 0, Link = AdsbLinks.Es1090, Simulated = true, Radio = "Simulated 1090", RateMHz = 2.4 } };
+        if (Plan is AdsbRadioPlan.Uat or AdsbRadioPlan.All)
+            receivers.Add(new() { Id = 1, Link = AdsbLinks.Uat978, Simulated = true, Radio = "Simulated 978", RateMHz = UatDemodulator.RateFor(2) / 1e6 });
+        return receivers;
+    }
+
+    /// <summary>What <see cref="Plan"/> calls for, none with a radio yet: the main 1090 MHz receiver, then 978 MHz and/or more on 1090 MHz.</summary>
+    private List<Receiver> PlannedReceivers()
+    {
+        var links = new List<AdsbLinks> { AdsbLinks.Es1090 };
+        if (Plan is AdsbRadioPlan.Uat or AdsbRadioPlan.All) links.Add(AdsbLinks.Uat978);
+        if (Plan is AdsbRadioPlan.Diversity or AdsbRadioPlan.All)
+        {
+            for (int k = links.Count, radios = AvailableRadios; k < radios; k++) links.Add(AdsbLinks.Es1090);
+        }
+        return links.Select((link, i) => new Receiver { Id = i, Link = link, Waiting = true, Status = "Looking for a radio…" }).ToList();
     }
 
     /// <summary>
-    /// Leases the radios the plan calls for: the best one for 1090 MHz first, then one for 978 MHz and/or the rest
-    /// on 1090 MHz. Each is placed by the scheduler, a free one before interrupting anyone.
+    /// How long a radio must have been free before a waiting receiver takes it. The Listening Post gives its radio back
+    /// for a moment when it changes bands, and would find it gone.
     /// </summary>
-    private async Task<List<Receiver>> OpenRadiosAsync(CancellationToken token)
+    private static readonly TimeSpan FreeBeforeTaking = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long handing a radio over may take before the receiver goes back to looking for one.</summary>
+    private static readonly TimeSpan OpenPatience = TimeSpan.FromSeconds(4);
+
+    /// <summary>How long a radio that failed is left alone.</summary>
+    private static readonly TimeSpan SetAsideFor = TimeSpan.FromSeconds(10);
+
+    /// <summary>Radios that failed lately: until when (<see cref="Environment.TickCount64"/>) they are left alone, and what happened.</summary>
+    private readonly Dictionary<string, (long UntilMs, string Why)> _setAside = new();
+
+    /// <summary>
+    /// Finds a waiting receiver a radio and opens it. Returns false when there is none to be had now, with the reason
+    /// in its status. It never queues behind another tool, so whichever radio comes free first will do. Unless
+    /// <paramref name="atOnce"/>, only a radio that has been free for <see cref="FreeBeforeTaking"/> is taken.
+    /// </summary>
+    private async Task<bool> TakeRadioAsync(Receiver r, bool atOnce, CancellationToken token)
     {
-        var receivers = new List<Receiver>();
-        var taken = new HashSet<string>();
-        var roles = new List<AdsbLinks> { AdsbLinks.Es1090 };
-        if (Plan is AdsbRadioPlan.Uat or AdsbRadioPlan.All) roles.Add(AdsbLinks.Uat978);
-        if (Plan is AdsbRadioPlan.Diversity or AdsbRadioPlan.All)
+        RadioHost host;
+        lock (_gate)
         {
-            for (int k = roles.Count; k < AvailableRadios; k++) roles.Add(AdsbLinks.Es1090);
+            var found = FindRadio(r, out string status);
+            r.Status = status;
+            if (found == null)
+            {
+                r.Free = null;
+                return false;
+            }
+            host = found;
+            if (!atOnce)
+            {
+                long now = Environment.TickCount64;
+                if (r.Free?.RadioId != host.Id) r.Free = (host.Id, now);
+                if (now - r.Free!.Value.SinceMs < FreeBeforeTaking.TotalMilliseconds) return false;
+            }
+            r.RadioId = host.Id; // no other receiver tries for it meanwhile
         }
 
-        foreach (var link in roles)
+        RadioPipeline.RxLease? lease = null;
+        string? failed = null;
+        try
         {
-            var host = PlaceRadio(link, taken);
-            if (host == null) continue;
-            var pipeline = _pipelines.For(host);
-            if (pipeline == null) continue;
-            taken.Add(host.Id);
-            // An RTL-SDR at its steady rates; a phone at the lowest rates the decoders take, to spare its CPU
-            bool low = host.Kind == RadioKind.RtlSdr || host.IsRemote;
-            (double rate, double filter) = link == AdsbLinks.Uat978
-                ? (UatDemodulator.RateFor(low ? 2 : 4) / 1e6, low ? 1.75 : 1.75)
-                : low ? (2.4, host.IsRemote ? 2.5 : 2.4) : (4.0, 3.5);
-            var ladder = AdsbGainFinder.LadderFor(host.HardwareKind);
-            var r = new Receiver
+            if (_pipelines.For(host) is { } pipeline)
             {
-                Id = receivers.Count,
-                Link = link,
-                Radio = host.DisplayName,
-                RadioId = host.Id,
-                RateMHz = rate,
-                FilterMHz = filter,
-                Pipeline = pipeline,
-                Probe = host.IsRemote,
-                Finder = ladder.Count > 0 ? new AdsbGainFinder(ladder) : null,
-            };
-            // Start where this radio left off: a gain the user fixed stays fixed; one the finder chose is held
-            // without a sweep, and checked against its neighbours a minute in
-            if (_gains?.Get(host.Id, link) is { } last)
-            {
-                if (last.Manual) r.Manual = last.Setting;
-                else r.Finder?.Resume(last.Setting);
+                SetUp(r, host, pipeline);
+                using var patience = CancellationTokenSource.CreateLinkedTokenSource(token);
+                patience.CancelAfter(OpenPatience);
+                lease = await OpenAsync(r, patience.Token).ConfigureAwait(false);
             }
-            r.Lease = await OpenAsync(r, token);
-            if (r.Lease == null) continue;
-            receivers.Add(r);
+            if (lease == null) failed = $"{host.DisplayName} could not be started";
         }
-        return receivers;
+        catch (OperationCanceledException) { /* stopping, or someone else got it first */ }
+        catch (Exception ex) { failed = $"{host.DisplayName} could not be started: {ex.Message}"; }
+
+        lock (_gate)
+        {
+            if (lease != null && !token.IsCancellationRequested)
+            {
+                r.Lease = lease;
+                r.Status = "";
+                r.Waiting = false;
+                return true;
+            }
+            lease?.Dispose();
+            WaitAgain(r, failed);
+            return false;
+        }
     }
+
+    /// <summary>Puts a receiver without its radio back to waiting; <paramref name="failed"/> says what went wrong with the radio, if anything did.</summary>
+    private void WaitAgain(Receiver r, string? failed)
+    {
+        lock (_gate)
+        {
+            if (failed != null) _setAside[r.RadioId] = (Environment.TickCount64 + (long)SetAsideFor.TotalMilliseconds, failed);
+            r.Waiting = true;
+            r.Paused = false;
+            r.Lease = null;
+            r.RadioId = "";
+            r.Free = null;
+            r.Finder = null;
+            r.Stats = null;
+            r.MessagesPerSecond = r.ClippedPercent = r.CorrectedPercent = 0;
+            r.NoiseFloorDb = double.NegativeInfinity;
+            r.MaxRangeNm = null;
+            r.DroppedTransfers = r.LastMessages = r.LastSamples = r.LastClipped = r.LastCorrected = 0;
+            r.RecordWanted = 0;
+            r.Recording = null;
+            r.RecordingMessages = 0;
+        }
+    }
+
+    /// <summary>
+    /// The best radio <paramref name="r"/> could have now, or null; <paramref name="status"/> says who has the ones it
+    /// could use. Left out: radios of the other receivers, ones another tool is already queued for, and ones a receiver
+    /// before this one is waiting for too. Call it under the lock.
+    /// </summary>
+    private RadioHost? FindRadio(Receiver r, out string status)
+    {
+        var scheduler = _pipelines.Scheduler;
+        var request = RequestFor(r.Link);
+        var others = _receivers.Where(x => x != r && x.RadioId.Length > 0).Select(x => x.RadioId).ToHashSet();
+        var able = _pipelines.Registry.Hosts.Where(h => !others.Contains(h.Id) && RadioScheduler.CanServe(h, request, out _)).ToList();
+        if (able.Count == 0)
+        {
+            status = $"Waiting: no {(others.Count > 0 ? "other " : "")}radio here can receive {(r.Link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz):0} MHz";
+            return null;
+        }
+        long now = Environment.TickCount64;
+        var queued = scheduler.Waiting.Where(w => w.Priority >= RadioPriority.Background)
+            .Concat(_receivers.Where(x => x.Id < r.Id && x.Waiting && x.RadioId.Length == 0).Select(x => RequestFor(x.Link))).ToList();
+        var free = able.Where(h => CanTakeNow(h) && !(_setAside.TryGetValue(h.Id, out var aside) && aside.UntilMs > now)
+            && !queued.Any(w => RadioScheduler.CanServe(h, w, out _))).ToHashSet();
+        if (free.Count > 0)
+        {
+            string? main = _radio.RadioIdInUse;
+            // The main receiver prefers a radio the Oscilloscope does not use
+            var best = scheduler.Place(request with { Match = free.Contains }, h => h.Id == main ? 1 : 0);
+            status = best == null ? "Waiting for a radio" : $"Starting on {best.DisplayName}";
+            return best;
+        }
+        var held = able.Select(h => (Host: h, Lease: scheduler.LeaseOn(h.Id))).Where(x => x.Lease != null && !CanTakeNow(x.Host))
+            .GroupBy(x => x.Lease!.Request.Owner).Select(g => $"{g.Key} has {string.Join(" and ", g.Select(x => x.Host.DisplayName))}").ToList();
+        status = able.Select(h => _setAside.TryGetValue(h.Id, out var aside) && aside.UntilMs > now ? aside.Why : null).FirstOrDefault(w => w != null) is { } why
+            ? $"Waiting: {why}" : held.Count > 0 ? $"Waiting: {string.Join(", ", held)}" : "Waiting for a radio";
+        return null;
+    }
+
+    /// <summary>Free now, or held by something that gives way to this (Packet Watch).</summary>
+    private bool CanTakeNow(RadioHost host) => _pipelines.Scheduler.LeaseOn(host.Id) is not { } lease
+        || lease.Request is { Preemptible: true, Priority: < RadioPriority.Background };
+
+    /// <summary>The radio it is about to open, and how to run it.</summary>
+    private void SetUp(Receiver r, RadioHost host, RadioPipeline pipeline)
+    {
+        // An RTL-SDR at its steady rates; a phone at the lowest rates the decoders take, to spare its CPU
+        bool low = host.Kind == RadioKind.RtlSdr || host.IsRemote;
+        (r.RateMHz, r.FilterMHz) = r.Link == AdsbLinks.Uat978
+            ? (UatDemodulator.RateFor(low ? 2 : 4) / 1e6, 1.75)
+            : low ? (2.4, host.IsRemote ? 2.5 : 2.4) : (4.0, 3.5);
+        var ladder = AdsbGainFinder.LadderFor(host.HardwareKind);
+        r.Radio = host.DisplayName;
+        r.Pipeline = pipeline;
+        r.Probe = host.IsRemote;
+        r.Finder = ladder.Count > 0 ? new AdsbGainFinder(ladder) : null;
+        r.Manual = r.PendingGain = null;
+        // Start where this radio left off: a gain the user fixed stays fixed; one the finder chose is held
+        // without a sweep, and checked against its neighbours a minute in
+        if (_gains?.Get(host.Id, r.Link) is { } last)
+        {
+            if (last.Manual) r.Manual = last.Setting;
+            else r.Finder?.Resume(last.Setting);
+        }
+    }
+
+    private static string OwnerFor(AdsbLinks link) => link == AdsbLinks.Uat978 ? "ADS-B (UAT)" : "ADS-B";
 
     private static async Task<RadioPipeline.RxLease?> OpenAsync(Receiver r, CancellationToken ct)
     {
         var gain = r.Manual ?? r.Finder?.Current;
         double mhz = r.Link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz;
-        string owner = r.Link == AdsbLinks.Uat978 ? "ADS-B (UAT)" : "ADS-B";
+        string owner = OwnerFor(r.Link);
         if (r.Probe)
             return await r.Pipeline!.OpenAdsbRxAsync(r.Link, mhz, r.RateMHz, r.FilterMHz, gain?.Amp ?? false, gain?.LnaDb, gain?.VgaDb, owner, ct);
         return await r.Pipeline!.OpenRawRxAsync(mhz, r.RateMHz, r.FilterMHz, enableAmp: gain?.Amp ?? false, cancellationToken: ct,
             owner: owner, lnaGainDb: gain?.LnaDb, vgaGainDb: gain?.VgaDb);
     }
 
-    /// <summary>
-    /// A radio for one link, not yet taken. It must stream raw IQ on this computer and be allowed on the link's
-    /// frequency. A free one is preferred to interrupting anyone. The main 1090 receiver prefers a radio the
-    /// Oscilloscope does not use.
-    /// </summary>
-    private RadioHost? PlaceRadio(AdsbLinks link, HashSet<string> taken)
+    /// <summary>What a link needs of a radio: raw IQ (or a probe that decodes), and being allowed on its frequency.</summary>
+    private static RadioRequest RequestFor(AdsbLinks link) => new()
     {
-        string? main = _radio.RadioIdInUse;
-        double mhz = link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz;
-        var request = new RadioRequest
-        {
-            Owner = link == AdsbLinks.Uat978 ? "ADS-B (UAT)" : "ADS-B",
-            Priority = RadioPriority.Background,
-            Preemptible = true,
-            Span = FrequencyRange.Around(mhz, 2),
-            MinSampleRateMHz = 2.0,
-            Match = h => CanDecode(h) && !taken.Contains(h.Id),
-        };
-        return _pipelines.Scheduler.Place(request, h => h.Id == main ? 1 : 0);
-    }
+        Owner = OwnerFor(link),
+        Priority = RadioPriority.Background,
+        Preemptible = true,
+        Span = FrequencyRange.Around(link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz, 2),
+        MinSampleRateMHz = 2.0,
+        Match = CanDecode,
+    };
 
-    /// <summary>Stops receiving and frees the radios. The aircraft stay on the page until the next start.</summary>
+    /// <summary>Stops receiving (or a start still waiting for a radio) and frees the radios. The aircraft stay on the page until the next start.</summary>
     public Task StopAsync()
     {
         var stop = StopCoreAsync();
@@ -587,9 +697,14 @@ public sealed class AdsbService : IDisposable
     private async Task StopCoreAsync()
     {
         List<Task> tasks = new();
+        Task start;
+        CancellationTokenSource? cts;
+        lock (_gate) (start, cts) = (_start, _cts);
+        cts?.Cancel();
+        // A start under way sees that and gives back what it took. Only then is what is running known
+        try { await start.ConfigureAwait(false); } catch { }
         lock (_gate)
         {
-            _cts?.Cancel();
             foreach (var r in _receivers)
             {
                 r.Lease?.Dispose();
@@ -600,21 +715,41 @@ public sealed class AdsbService : IDisposable
         try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch { }
         lock (_gate)
         {
+            // Another stop of the same run may have finished first, and a new start be under way: leave that alone
+            if (!ReferenceEquals(cts, _cts)) return;
             foreach (var r in _receivers) r.Lease = null;
+            _receivers = new List<Receiver>();
             _ticker = null;
+            Reception = AdsbReception.None;
+            Status = "";
         }
-        Status = "";
         Changed?.Invoke();
     }
 
+    /// <summary>A receiver's thread: runs on its radio while it has one, and looks for one while it doesn't.</summary>
     private void RunRadio(Receiver r, CancellationToken token)
     {
         try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
-        while (r.Lease is { } lease && !token.IsCancellationRequested)
+        while (!token.IsCancellationRequested)
         {
+            if (r.Lease is not { } lease)
+            {
+                string before = r.Status;
+                bool taken = TakeRadioAsync(r, atOnce: false, token).GetAwaiter().GetResult();
+                if (taken || r.Status != before) Changed?.Invoke();
+                if (!taken) token.WaitHandle.WaitOne(500);
+                continue;
+            }
+
             bool paused = lease is RadioPipeline.AdsbRxLease decoded ? RunProbeLease(r, decoded, token)
                 : RunLease(r, (RadioPipeline.RawRxLease)lease, token);
-            if (!paused) break;
+            if (token.IsCancellationRequested) break;
+            if (!paused)
+            {
+                WaitAgain(r, $"{r.Radio} stopped");
+                Changed?.Invoke();
+                continue;
+            }
 
             r.Paused = true;
             r.Status = $"Paused: {lease.PreemptReason ?? "the radio is needed elsewhere"}. Resumes when the radio is free.";
@@ -622,11 +757,20 @@ public sealed class AdsbService : IDisposable
             RadioPipeline.RxLease? next = null;
             try { next = OpenAsync(r, token).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }
-            catch (RadioRequestRejectedException ex) { r.Status = ex.Message; }
-            r.Paused = false;
-            if (next != null && token.IsCancellationRequested) { next.Dispose(); next = null; }
-            lock (_gate) r.Lease = next;
-            r.Status = next != null ? "" : token.IsCancellationRequested ? "" : "The radio went away while paused.";
+            catch (Exception ex) { Console.WriteLine($"[ADS-B] {r.Radio}: not resumed: {ex.Message}"); }
+            lock (_gate)
+            {
+                if (token.IsCancellationRequested)
+                {
+                    next?.Dispose();
+                    next = null;
+                }
+                r.Lease = next;
+                r.Paused = false;
+                r.Status = "";
+                // The radio was disabled or unplugged meanwhile: any other will do
+                if (next == null) WaitAgain(r, null);
+            }
             Changed?.Invoke();
         }
     }
