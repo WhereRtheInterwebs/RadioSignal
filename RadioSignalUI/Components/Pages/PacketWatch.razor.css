@@ -113,6 +113,34 @@
     flex-direction: column;
 }
 
+/* The devices, while the inbox is empty and not shown */
+.pw-columns > .pw-card:only-child {
+    grid-column: 1 / -1;
+}
+
+.pw-inbox-empty {
+    margin-left: auto;
+    font-weight: 400;
+}
+
+/* Lit while a sender in it is new, with a glow as it appears */
+.pw-workbench .pw-card.pw-inbox-new {
+    border-color: #38bdf8;
+    animation: pw-inbox-glow 1.2s ease-out 2;
+}
+
+@keyframes pw-inbox-glow {
+    from {
+        box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.6);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pw-workbench .pw-card.pw-inbox-new {
+        animation: none;
+    }
+}
+
 .pw-card-body {
     flex: 1;
     min-height: 0;
