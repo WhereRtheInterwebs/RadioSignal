@@ -27,8 +27,8 @@
         <div class="sw-status">
             @if (Adsb.IsRunning)
             {
-                <span class="sw-dot @(Adsb.IsPaused ? "paused" : "on")"></span>
-                <span class="sw-source" title="@(Adsb.IsSimulated ? "Made-up traffic rendered as radio samples, decoded by the same receiver" : $"Receiving at {Adsb.SampleRateMHz:0.#} MSPS")">@Adsb.SourceLabel</span>
+                <span class="sw-dot @(Adsb.IsPaused || !Adsb.IsReceiving ? "paused" : "on")"></span>
+                <span class="sw-source" title="@(Adsb.IsSimulated ? "Made-up traffic rendered as radio samples, decoded by the same receiver" : Adsb.IsReceiving ? $"Receiving at {Adsb.SampleRateMHz:0.#} MSPS" : "Starts by itself when a radio is free: see Receivers")">@Adsb.SourceLabel</span>
                 <span class="sw-sep">·</span>
                 <span title="Messages that passed their parity check, per second">@Rx.MessagesPerSecond.ToString("F0") msg/s</span>
                 <span class="sw-sep">·</span>
@@ -47,7 +47,7 @@
             else
             {
                 <span class="sw-dot"></span>
-                <span>@(_starting ? "Starting…" : "Stopped")</span>
+                <span>@(Adsb.IsStarting ? "Starting…" : "Stopped")</span>
             }
             @if (!string.IsNullOrEmpty(Adsb.Status))
             {
@@ -59,7 +59,7 @@
         <div class="sw-controls">
             <label class="sw-control" title="@PlanHelp">
                 <i class="bi bi-hdd-stack"></i>
-                <select value="@Adsb.Plan" @onchange="OnPlanChanged" aria-label="Radios" disabled="@_starting">
+                <select value="@Adsb.Plan" @onchange="OnPlanChanged" aria-label="Radios">
                     <option value="@AdsbRadioPlan.One">1090 only</option>
                     <option value="@AdsbRadioPlan.Uat">1090 + 978 UAT</option>
                     <option value="@AdsbRadioPlan.Diversity">1090 on every radio</option>
@@ -78,7 +78,7 @@
             </div>
             @if (Adsb.IsRunning)
             {
-                <button type="button" class="btn btn-sm btn-outline-secondary sw-btn" disabled="@_starting"
+                <button type="button" class="btn btn-sm btn-outline-secondary sw-btn"
                         title="@(Adsb.IsSimulated ? "Decode a radio instead (if one here can receive 1090 MHz)" : "Decode simulated traffic instead, and free the radio")"
                         @onclick="() => Restart(!Adsb.IsSimulated)">
                     @(Adsb.IsSimulated ? "Use radio" : "Simulate")
@@ -87,8 +87,15 @@
             }
             else
             {
-                <button type="button" class="btn btn-sm btn-info sw-btn" disabled="@_starting" @onclick="() => Restart(false)">Start</button>
-                <button type="button" class="btn btn-sm btn-outline-secondary sw-btn" disabled="@_starting" @onclick="() => Restart(true)">Simulate</button>
+                @if (Adsb.IsStarting)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-danger sw-btn" @onclick="Stop" title="Stop waiting for a radio">Cancel</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-sm btn-info sw-btn" @onclick="() => Restart(false)">Start</button>
+                }
+                <button type="button" class="btn btn-sm btn-outline-secondary sw-btn" @onclick="() => Restart(true)">Simulate</button>
             }
         </div>
     </header>
@@ -173,7 +180,17 @@
                         }
                         @foreach (var r in Adsb.Receivers)
                         {
-                            <div class="sw-receiver @(r.Paused ? "paused" : "")">
+                            if (r.Waiting)
+                            {
+                                <div class="sw-receiver waiting" @key="r.Id" title="It starts by itself when a radio it can use has been free for a few seconds">
+                                    <div class="sw-rcv-head">
+                                        <span class="sw-band @(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "uat" : "")">@r.Band</span>
+                                        <span class="sw-rcv-waiting"><i class="bi bi-hourglass-split"></i> @r.Status</span>
+                                    </div>
+                                </div>
+                                continue;
+                            }
+                            <div class="sw-receiver @(r.Paused ? "paused" : "")" @key="r.Id">
                                 <div class="sw-rcv-head">
                                     <span class="sw-band @(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "uat" : "")" title="@(r.Link == RadioSignal.Adsb.AdsbLinks.Uat978 ? "978 MHz UAT: US light aircraft below 18,000 ft, and ground rebroadcasts" : "1090 MHz: ADS-B extended squitter and Mode S replies")">@r.Band</span>
                                     <span class="sw-rcv-name">@r.Radio</span>
@@ -258,7 +275,7 @@
             <button type="button" class="side-rail side-rail-right sw-rail" title="Show the aircraft and receiver cards" aria-label="Show the aircraft and receiver cards" @onclick="ToggleSide">
                 <span class="side-rail-btn">◀</span>
                 <span class="side-rail-label"><i class="bi bi-airplane"></i>Aircraft · @Rx.Aircraft</span>
-                <span class="side-rail-label"><i class="bi bi-broadcast"></i>Receivers · @Adsb.Receivers.Count</span>
+                <span class="side-rail-label"><i class="bi bi-broadcast"></i>Receivers · @ReceiversCount</span>
             </button>
         }
     </div>
@@ -270,7 +287,7 @@
     private readonly CancellationTokenSource _cts = new();
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
     private readonly SkyWatchFramePacker _packer = new();
-    private bool _jsReady, _starting;
+    private bool _jsReady;
     private MapPrefs _prefs = new();
 
     private sealed class MapPrefs
@@ -307,7 +324,10 @@
     /// <summary>The settings panel covers the cards, so opening it brings them out of the rail until it closes.</summary>
     private bool SideCollapsed => !_layout.Phone && _layout.Collapsed && !_settingsOpen;
 
-    private string ReceiversSummary => Adsb.IsRunning ? $"{Adsb.Receivers.Count} · {Rx.MessagesPerSecond:F0} msg/s" : "Not receiving";
+    private string ReceiversSummary => Adsb.IsRunning ? $"{ReceiversCount} · {Rx.MessagesPerSecond:F0} msg/s" : "Not receiving";
+
+    /// <summary>"2", or "1 of 2" while one waits for a radio.</summary>
+    private string ReceiversCount => Adsb.Receivers is var all && all.Count(r => !r.Waiting) is var on && on < all.Count ? $"{on} of {all.Count}" : $"{all.Count}";
 
     private Task ToggleAircraft()
     {
@@ -352,7 +372,7 @@
     private static string GainValue(AdsbReceiverView r) =>
         r.AutoGain || r.Gain is not { } g ? "auto" : Math.Max(0, r.Ladder.ToList().IndexOf(g)).ToString();
 
-    private string PlanHelp => $"What the radios do. The first is always on 1090 MHz. 978 MHz UAT adds the US light aircraft below 18,000 ft that 1090 never hears; 1090 on more radios merges what two antennas hear. {Adsb.AvailableRadios} radio{(Adsb.AvailableRadios == 1 ? "" : "s")} here. A change restarts the receivers.";
+    private string PlanHelp => $"What the radios do. The first is always on 1090 MHz. 978 MHz UAT adds the US light aircraft below 18,000 ft that 1090 never hears; 1090 on more radios merges what two antennas hear. {Adsb.AvailableRadios} radio{(Adsb.AvailableRadios == 1 ? "" : "s")} here. One that is in use elsewhere joins when it is free. A change restarts the receivers.";
 
     private static string Db(double db) => double.IsFinite(db) ? $"{db:F1} dBFS" : "—";
 
@@ -386,17 +406,15 @@
 
         // Open it and it starts: on a radio that can receive 1090 MHz, or on simulated traffic when there is none.
         // Already running (another tab, or this one reloaded): just show it.
-        _starting = true;
-        StateHasChanged();
         try
         {
             // The radios plan this browser chose last time, unless the receivers are already running on another
-            if (!Adsb.IsRunning && Enum.TryParse<AdsbRadioPlan>(await JS.InvokeAsync<string?>("localStorage.getItem", "skyWatch.plan"), out var plan))
+            if (!Adsb.IsRunning && !Adsb.IsStarting && Enum.TryParse<AdsbRadioPlan>(await JS.InvokeAsync<string?>("localStorage.getItem", "skyWatch.plan"), out var plan))
                 Adsb.Plan = plan;
         }
         catch (JSException) { }
-        try { await Adsb.EnsureRunningAsync(); }
-        finally { _starting = false; }
+        if (_cts.IsCancellationRequested) return; // the page closed meanwhile, and nobody would stop it
+        await Adsb.EnsureRunningAsync();
         if (Info.Settings.Home is { } home2) Adsb.SetReference(home2.Latitude, home2.Longitude);
         _wake.Writer.TryWrite(true);
         if (!_cts.IsCancellationRequested) StateHasChanged();
@@ -467,18 +485,10 @@
 
     private async Task Restart(bool simulate)
     {
-        _starting = true;
-        StateHasChanged();
-        try
-        {
-            if (Adsb.IsRunning) await Adsb.StopAsync();
-            _packer.Reset();
-            await Adsb.StartAsync(simulate);
-        }
-        finally
-        {
-            _starting = false;
-        }
+        if (Adsb.IsRunning || Adsb.IsStarting) await Adsb.StopAsync();
+        if (_cts.IsCancellationRequested) return;
+        _packer.Reset();
+        await Adsb.StartAsync(simulate);
         if (!_cts.IsCancellationRequested) StateHasChanged();
     }
 
@@ -502,6 +512,7 @@
         Adsb.Plan = plan;
         try { await JS.InvokeVoidAsync("localStorage.setItem", "skyWatch.plan", plan.ToString()); } catch (JSException) { }
         if (Adsb.IsRunning) await Restart(Adsb.IsSimulated);
+        else if (Adsb.IsStarting) await Restart(false);
     }
 
     private async Task SetPref(bool? labels = null, bool? coverage = null, bool? rings = null, string? trails = null, bool? alerts = null, string? units = null)
