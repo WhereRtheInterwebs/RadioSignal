@@ -21,8 +21,8 @@
             <h4>RF Calculator</h4>
         </div>
         <div class="rc-units" role="group" aria-label="Units">
-            <button type="button" class="rc-seg @(!_imperial ? "on" : "")" @onclick="() => SetImperial(false)">Metric</button>
-            <button type="button" class="rc-seg @(_imperial ? "on" : "")" @onclick="() => SetImperial(true)">Imperial</button>
+            <button type="button" class="rc-seg @(!_imperial ? "on" : "")" @onclick="() => ChooseUnits(false)">Metric</button>
+            <button type="button" class="rc-seg @(_imperial ? "on" : "")" @onclick="() => ChooseUnits(true)">Imperial</button>
         </div>
     </header>
 
@@ -791,6 +791,7 @@
     private string _freqText = "915";
     private double? _hz = 915e6;
     private bool _imperial;
+    private const string UnitsKey = "rfCalculator.units";
     private double _wireFactor = RfCalc.DefaultWireFactor;
     private double _coaxVf = RfCalc.DefaultCoaxVelocityFactor;
 
@@ -848,6 +849,26 @@
         _h1 = Round(_h1 * height / HeightUnit);
         _h2 = Round(_h2 * height / HeightUnit);
         _obstacleHeight = Round(_obstacleHeight * height / HeightUnit);
+    }
+
+    private async Task ChooseUnits(bool imperial)
+    {
+        SetImperial(imperial);
+        try { await JS.InvokeVoidAsync("localStorage.setItem", UnitsKey, imperial ? "imperial" : "metric"); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    // The browser is only reachable once the page has rendered, so the saved unit is applied just after
+    private async Task<bool> RestoreUnits()
+    {
+        try
+        {
+            if (await JS.InvokeAsync<string?>("localStorage.getItem", UnitsKey) != "imperial" || _imperial)
+                return false;
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { return false; }
+        SetImperial(true);
+        return true;
     }
 
     private static double Round(double v) => double.Parse(RfFormat.Sig(v), CultureInfo.InvariantCulture);
@@ -1128,6 +1149,11 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender && await RestoreUnits())
+        {
+            StateHasChanged(); // the render this causes sets up the drawings in the restored unit
+            return;
+        }
         await FloorPlanAfterRender();
         var options = SceneOptions();
         var json = JsonSerializer.Serialize(options);
