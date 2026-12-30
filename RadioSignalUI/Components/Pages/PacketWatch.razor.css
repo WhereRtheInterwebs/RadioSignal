@@ -570,7 +570,7 @@
     white-space: nowrap;
 }
 
-/* While the pointer is over a device, what belongs to it is lit in the timeline, the log and the watches */
+/* While the pointer is over a device or an inbox sender, what belongs to it is lit in the timeline, the log and the watches */
 .pw-workbench ::deep :is(.pw-tl-row, .pw-table tr).pw-lit {
     background: rgba(56, 189, 248, 0.16);
 }

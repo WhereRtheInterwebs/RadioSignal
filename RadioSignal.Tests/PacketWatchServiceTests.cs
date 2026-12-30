@@ -771,6 +771,14 @@ public class PacketWatchServiceTests
         Assert.Empty(line.Rows[1].Marks);
         Assert.Equal(4, line.Rows[5].Marks.Sum(m => m.Count));
 
+        // An unknown sender is found in the row it shares, in its own slots only
+        log.Add(new LoggedEvent { Id = Guid.NewGuid(), Utc = new DateTime(2026, 5, 4, 11, 1, 0, DateTimeKind.Utc), SenderKey = "s", WatchId = "w", Protocol = "P1", Bits = AcuRiteBits });
+        var slots = log.SlotsOf("s", line.FromUtc, line.Slot, PacketTimeline.Slots);
+        Assert.Equal(new[] { 229 }, slots);
+        Assert.Equal("Unknown P1", line.RowOf(new TimelineSender("P1", slots))?.Name);
+        Assert.Equal("2 other unknown", line.RowOf(new TimelineSender("P5", slots))?.Name);
+        Assert.Null(line.RowOf(new TimelineSender("P1", new HashSet<int>())));
+
         Assert.Equal(new[] { "Not started", "Stopped" }, line.Rows[0].Gaps.Select(g => g.Reason));
         Assert.Equal((now.AddHours(-4), now.AddHours(-2)), (line.At(line.Rows[0].Gaps[1].From), line.At(line.Rows[0].Gaps[1].To)));
         Assert.Equal(line.Rows[0].Gaps, line.Rows[1].Gaps);

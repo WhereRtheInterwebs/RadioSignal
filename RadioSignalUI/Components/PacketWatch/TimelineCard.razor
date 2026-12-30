@@ -45,9 +45,9 @@
                             <span class="pw-tl-gap @(gap.Whole ? null : "pw-tl-partly")" style="left:@Percent(gap.From);width:@Percent(gap.To - gap.From)"></span>
                         }
                         <svg viewBox="0 0 @PacketTimeline.Slots 100" preserveAspectRatio="none" role="img" aria-label="@string.Join(", ", Timeline.Rows.Select(r => $"{r.Name}: {Packets(r.Marks.Sum(m => m.Count))}"))">
-                            @foreach (var (id, color, shape) in CompactShapes())
+                            @foreach (var (key, lit, color, shape) in CompactShapes())
                             {
-                                <path @key="@(id ?? "unknown")" class="@(id != null && id == Lit ? "pw-lit" : null)" style="fill:@color" d="@shape" />
+                                <path @key="key" class="@(lit ? "pw-lit" : null)" style="fill:@color" d="@shape" />
                             }
                         </svg>
                     </div>
@@ -66,6 +66,10 @@
                         }
                         <svg viewBox="0 0 @PacketTimeline.Slots 100" preserveAspectRatio="none" role="img" aria-label="@($"{row.Name}: {Packets(row.Marks.Sum(m => m.Count))}")">
                             <path class="@(row.DeviceId == null ? "pw-tl-unknown" : null)" d="@Shape(row)" />
+                            @if (row == _senderRow)
+                            {
+                                <path d="@Shape(row, LitSender!.Slots)" />
+                            }
                         </svg>
                     </div>
                 </div>
@@ -107,6 +111,9 @@
     /// <summary>The device to light, while the pointer is over it elsewhere on the page.</summary>
     [Parameter] public string? Lit { get; set; }
 
+    /// <summary>The unknown sender to light, likewise. It shares its row, so only the bars it was heard in are lit.</summary>
+    [Parameter] public TimelineSender? LitSender { get; set; }
+
     [Parameter] public EventCallback<(DateTime FromUtc, DateTime ToUtc)?> OnPick { get; set; }
 
     /// <summary>What chooses the time and the device, in the card's head.</summary>
@@ -120,6 +127,7 @@
 
     /// <summary>Everything on one line, colored by device, rather than a row for each.</summary>
     private bool _compact = true;
+    private TimelineRow? _senderRow;
     private IReadOnlyList<SharedGap> _gaps = Array.Empty<SharedGap>();
     /// <summary>Kept, so that showing only one device doesn't change its color.</summary>
     private readonly Dictionary<string, string> _colors = new();
@@ -132,6 +140,7 @@
     {
         _ticks = Timeline.Ticks().ToArray();
         _gaps = Timeline.SharedGaps();
+        _senderRow = LitSender == null ? null : Timeline.RowOf(LitSender);
         foreach (var row in Timeline.Rows)
             if (row.DeviceId is { } id && !_colors.ContainsKey(id))
                 _colors[id] = _colors.Count < DeviceColors.Length ? DeviceColors[_colors.Count] : MoreDevicesColor;
@@ -174,11 +183,12 @@
     private static string Packets(int count) => count == 1 ? "1 packet" : $"{count} packets";
 
     /// <summary>A bar for each slot, higher the closer to the row's busiest. One path, because there may be thousands.</summary>
-    private static string Shape(TimelineRow row)
+    /// <param name="only">Only the bars of these slots.</param>
+    private static string Shape(TimelineRow row, IReadOnlySet<int>? only = null)
     {
         var path = new StringBuilder();
         double most = row.Marks.Count == 0 ? 1 : row.Marks.Max(m => m.Count);
-        foreach (var mark in row.Marks)
+        foreach (var mark in row.Marks.Where(m => only?.Contains(m.Slot) ?? true))
         {
             double height = 35 + 65 * mark.Count / most;
             path.Append(CultureInfo.InvariantCulture, $"M{mark.Slot + 0.15:0.##} 100v-{height:0.#}h0.7v{height:0.#}z");
@@ -186,7 +196,7 @@
         return path.ToString();
     }
 
-    private bool IsLit(TimelineRow row) => row.DeviceId != null && row.DeviceId == Lit;
+    private bool IsLit(TimelineRow row) => row.DeviceId != null ? row.DeviceId == Lit : row == _senderRow;
 
     private string Color(TimelineRow row) => row.DeviceId is { } id ? _colors[id] : UnknownColor;
 
@@ -200,13 +210,16 @@
     /// <summary>
     /// A bar for each slot, higher the closer to the busiest, in equal parts for everything heard in it: a device heard
     /// once must not vanish beside one that sends all the time. One path for each device, so that it can be lit; the ones
-    /// that share a color share its part of the bar.
+    /// that share a color share its part of the bar. The unknown senders' has a second one for the bars of the lit sender.
     /// </summary>
-    private IEnumerable<(string? DeviceId, string Color, string Shape)> CompactShapes()
+    private IEnumerable<(string Key, bool Lit, string Color, string Shape)> CompactShapes()
     {
-        var sources = Timeline.Rows.GroupBy(r => r.DeviceId).Select(g => (Id: g.Key, Color: Color(g.First()), Path: new StringBuilder())).ToArray();
-        var paths = sources.ToDictionary(s => s.Id ?? "", s => s.Path);
-        var slots = Timeline.Rows.SelectMany(r => r.Marks.Select(m => (Id: r.DeviceId ?? "", Color: Color(r), m.Slot, m.Count))).GroupBy(m => m.Slot)
+        const string unknown = "", litSender = "lit sender";
+        var sources = Timeline.Rows.GroupBy(r => r.DeviceId).Select(g => (Id: g.Key ?? unknown, Lit: g.Key != null && g.Key == Lit, Color: Color(g.First()), Path: new StringBuilder())).ToList();
+        if (_senderRow != null)
+            sources.Add((litSender, true, UnknownColor, new StringBuilder()));
+        var paths = sources.ToDictionary(s => s.Id, s => s.Path);
+        var slots = Timeline.Rows.SelectMany(r => r.Marks.Select(m => (Id: r.DeviceId ?? (r == _senderRow && LitSender!.Slots.Contains(m.Slot) ? litSender : unknown), Color: Color(r), m.Slot, m.Count))).GroupBy(m => m.Slot)
             .Select(g => (Slot: g.Key, Count: g.Sum(m => m.Count), Colors: g.GroupBy(m => m.Color, m => m.Id).ToArray())).ToArray();
         double most = slots.Select(s => s.Count).DefaultIfEmpty(1).Max();
         foreach (var slot in slots)
@@ -216,7 +229,7 @@
                 foreach (string id in slot.Colors[i].Distinct())
                     paths[id].Append(CultureInfo.InvariantCulture, $"M{slot.Slot + 0.15:0.##} {100 - i * part:0.#}v-{part - space:0.#}h0.7v{part - space:0.#}z");
         }
-        return sources.Select(s => (s.Id, s.Color, s.Path.ToString()));
+        return sources.Select(s => (s.Id, s.Lit, s.Color, s.Path.ToString()));
     }
 
     // For packetWatch.js: marks are [slot, lines, heading] and gaps [from, to, lines, heading], where a line is

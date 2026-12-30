@@ -155,7 +155,7 @@
                 }
                 @foreach (var sender in _inbox)
                 {
-                    <div class="pw-sender" @key="sender.Key">
+                    <div class="pw-sender" @key="sender.Key" @onmouseenter="() => HoverSender(sender.Key)" @onmouseleave="() => HoverSender(null)">
                         <div class="pw-sender-head">
                             <span>
                                 <strong>@sender.Protocol</strong>
@@ -207,7 +207,7 @@
         }
     </div>
 
-    <TimelineCard Timeline="_timeline" Picked="_picked" Lit="@_hovered" OnPick="Pick">
+    <TimelineCard Timeline="_timeline" Picked="_picked" Lit="@_hovered" LitSender="_litSender" OnPick="Pick">
         <select class="form-select form-select-sm" aria-label="Device" @bind="_logDevice" @bind:after="Load">
             <option value="">Everything</option>
             @foreach (var device in _devices)
@@ -253,7 +253,7 @@
                             }
                             else if (row.Event is { } e)
                             {
-                                <tr class="@(_hovered != null && e.DeviceId == _hovered ? "pw-lit" : null)" @key="e.Id">
+                                <tr class="@(IsLit(e) ? "pw-lit" : null)" @key="e.Id">
                                     <td class="pw-nowrap" title="@e.Utc.ToString("u")">@Time(e.Utc)</td>
                                     <td>@(e.DeviceId is { } id ? DeviceName(id) : "Unknown") <span class="pw-note">@(e.DeviceId == null ? e.Protocol : "")</span></td>
                                     <td>
@@ -307,14 +307,30 @@
     private string? _inboxError;
     /// <summary>The device under the pointer: its packets and the watch that hears it are lit in the other cards.</summary>
     private string? _hovered;
+    /// <summary>The key of the inbox sender under the pointer, for the same.</summary>
+    private string? _hoveredSender;
+    private TimelineSender? _litSender;
     private (WatchDevice Device, string? Bits, bool IsNew)? _editing;
     private int _changed = 1;
 
     /// <summary>The ones marked New. Not the service's count, which this page sets to 0 even in a tab nobody looks at.</summary>
     private int NewInInbox => _inbox.Count(s => _unseen.Contains(s.Key));
 
-    /// <summary>The watch that last heard the device under the pointer; null when it was never heard.</summary>
-    private string? HoveredWatch => _hovered == null ? null : _devices.FirstOrDefault(d => d.Device.Id == _hovered)?.Logged?.WatchId;
+    /// <summary>The watch that last heard the device or sender under the pointer; null when it was never heard.</summary>
+    private string? HoveredWatch => _hovered != null ? _devices.FirstOrDefault(d => d.Device.Id == _hovered)?.Logged?.WatchId
+        : _hoveredSender != null ? _inbox.FirstOrDefault(s => s.Key == _hoveredSender)?.WatchId : null;
+
+    private bool IsLit(LoggedEvent e) => _hovered != null && e.DeviceId == _hovered || _hoveredSender != null && e.SenderKey == _hoveredSender;
+
+    private void HoverSender(string? key)
+    {
+        _hoveredSender = key;
+        LightSender();
+    }
+
+    /// <summary>Finds the hovered sender's packets in the timeline as it is drawn now.</summary>
+    private void LightSender() => _litSender = _inbox.FirstOrDefault(s => s.Key == _hoveredSender) is { } sender
+        ? new TimelineSender(sender.Protocol, Watch.Log.SlotsOf(sender.Key, _timeline.FromUtc, _timeline.Slot, PacketTimeline.Slots)) : null;
 
     /// <summary>Once every sender is known, the devices have the whole width. With no devices yet, their card points to the inbox.</summary>
     private bool ShowInbox => _inbox.Count > 0 || _devices.Count == 0;
@@ -401,6 +417,7 @@
 
         var now = DateTime.UtcNow;
         DrawTimeline(now);
+        LightSender();
         var from = _picked?.FromUtc ?? PacketTimeline.Window(_logHours, now).FromUtc;
         var to = _picked?.ToUtc;
         var events = Watch.Log.Events(_logDevice.Length > 0 ? _logDevice : null, from, to, LogRows);

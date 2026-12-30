@@ -219,6 +219,21 @@ public sealed class PacketWatchLog : IDisposable
         }
     }
 
+    /// <summary>In which of <paramref name="slots"/> equal slots of time an unknown sender was heard.</summary>
+    public IReadOnlySet<int> SlotsOf(string senderKey, DateTime fromUtc, TimeSpan slot, int slots)
+    {
+        lock (_gate)
+        {
+            using var command = Command("SELECT DISTINCT (utc-$from)/$slot FROM events WHERE sender=$sender AND utc>=$from AND utc<$to", null,
+                ("$sender", senderKey), ("$from", Ms(fromUtc)), ("$to", Ms(fromUtc + slots * slot)), ("$slot", (long)slot.TotalMilliseconds));
+            using var row = command.ExecuteReader();
+            var heard = new HashSet<int>();
+            while (row.Read())
+                heard.Add(row.GetInt32(0));
+            return heard;
+        }
+    }
+
     /// <summary>When a device was heard, newest first (its own transmissions, not ones sent by us).</summary>
     public IReadOnlyList<DateTime> TimesOf(string deviceId, int limit)
     {

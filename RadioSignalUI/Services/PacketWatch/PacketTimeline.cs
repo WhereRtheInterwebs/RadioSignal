@@ -18,7 +18,14 @@ public sealed record SharedGap(double From, double To, bool Whole, IReadOnlyList
 
 /// <summary>One row of the timeline.</summary>
 /// <param name="DeviceId">Null for unknown senders.</param>
-public sealed record TimelineRow(string Name, string? DeviceId, IReadOnlyList<TimelineMark> Marks, IReadOnlyList<TimelineGap> Gaps);
+public sealed record TimelineRow(string Name, string? DeviceId, IReadOnlyList<TimelineMark> Marks, IReadOnlyList<TimelineGap> Gaps)
+{
+    /// <summary>The protocol of a row of unknown senders; null for a device, and for the row that several protocols share.</summary>
+    public string? Protocol { get; init; }
+}
+
+/// <summary>An unknown sender, which has no row of its own, and the slots it was heard in.</summary>
+public sealed record TimelineSender(string Protocol, IReadOnlySet<int> Slots);
 
 /// <summary>
 /// The log as a picture: a row for each device and each protocol of unknown senders, with when they were heard and when
@@ -68,13 +75,17 @@ public sealed record PacketTimeline(DateTime FromUtc, TimeSpan Slot, IReadOnlyLi
         {
             var unknown = counts.Where(c => c.DeviceId == null).GroupBy(c => c.Protocol).OrderByDescending(g => g.Sum(c => c.Count)).ThenBy(g => g.Key).ToList();
             int own = unknown.Count <= MaxUnknownRows ? unknown.Count : MaxUnknownRows - 1;
-            rows.AddRange(unknown.Take(own).Select(g => Row($"Unknown {g.Key}", null, g.MaxBy(c => c.LastUtc)!.WatchId, g)));
+            rows.AddRange(unknown.Take(own).Select(g => Row($"Unknown {g.Key}", null, g.MaxBy(c => c.LastUtc)!.WatchId, g) with { Protocol = g.Key }));
             var rest = unknown.Skip(own).SelectMany(g => g).ToList();
             if (rest.Count > 0)
                 rows.Add(Row($"{unknown.Count - own} other unknown", null, rest.MaxBy(c => c.LastUtc)!.WatchId, rest));
         }
         return timeline with { Rows = rows };
     }
+
+    /// <summary>The row an unknown sender's packets are in; null when it has none here.</summary>
+    public TimelineRow? RowOf(TimelineSender sender) => sender.Slots.Count == 0 ? null
+        : Rows.FirstOrDefault(r => r.Protocol == sender.Protocol) ?? Rows.FirstOrDefault(r => r.DeviceId == null && r.Protocol == null);
 
     /// <summary>When a watch did not listen, up to now: also before it was first started, which the log has no entry for.</summary>
     /// <param name="periods">The watch's coverage, oldest first.</param>
