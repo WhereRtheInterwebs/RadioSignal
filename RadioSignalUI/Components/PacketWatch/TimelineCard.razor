@@ -5,7 +5,7 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
-<section class="pw-card pw-timeline @(_compact ? "pw-tl-compact" : null)" aria-label="Timeline">
+<section class="pw-card pw-timeline @(_compact ? "pw-tl-compact" : null) @(Timeline.Rows.Any(IsLit) ? "pw-tl-lighting" : null)" aria-label="Timeline">
     <div class="pw-log-head">
         <h5 class="pw-log-title"><i class="bi bi-bar-chart-steps"></i> Timeline</h5>
         @if (!_compact)
@@ -45,9 +45,9 @@
                             <span class="pw-tl-gap @(gap.Whole ? null : "pw-tl-partly")" style="left:@Percent(gap.From);width:@Percent(gap.To - gap.From)"></span>
                         }
                         <svg viewBox="0 0 @PacketTimeline.Slots 100" preserveAspectRatio="none" role="img" aria-label="@string.Join(", ", Timeline.Rows.Select(r => $"{r.Name}: {Packets(r.Marks.Sum(m => m.Count))}"))">
-                            @foreach (var (color, shape) in CompactShapes())
+                            @foreach (var (id, color, shape) in CompactShapes())
                             {
-                                <path @key="color" style="fill:@color" d="@shape" />
+                                <path @key="@(id ?? "unknown")" class="@(id != null && id == Lit ? "pw-lit" : null)" style="fill:@color" d="@shape" />
                             }
                         </svg>
                     </div>
@@ -57,7 +57,7 @@
             {
             @foreach (var row in Timeline.Rows)
             {
-                <div class="pw-tl-row" @key="@(row.DeviceId ?? row.Name)">
+                <div class="pw-tl-row @(IsLit(row) ? "pw-lit" : null)" @key="@(row.DeviceId ?? row.Name)">
                     <span class="pw-tl-name" title="@row.Name">@row.Name</span>
                     <div class="pw-tl-track" data-marks="@Marks(row)" data-gaps="@Gaps(row)">
                         @foreach (var gap in row.Gaps)
@@ -84,7 +84,7 @@
         <div class="pw-tl-legend">
             @foreach (var source in Timeline.Rows.GroupBy(Color))
             {
-                <span title="@string.Join(", ", source.Select(r => r.Name))"><span class="pw-tl-swatch" style="background:@source.Key"></span>@Label(source.Key, source.ToArray())</span>
+                <span class="@(source.Any(IsLit) ? "pw-lit" : null)" title="@string.Join(", ", source.Select(r => r.Name))"><span class="pw-tl-swatch" style="background:@source.Key"></span>@Label(source.Key, source.ToArray())</span>
             }
             @if (_gaps.Any(g => g.Whole))
             {
@@ -103,6 +103,9 @@
 
     /// <summary>The part of the time the log is narrowed to.</summary>
     [Parameter] public (DateTime FromUtc, DateTime ToUtc)? Picked { get; set; }
+
+    /// <summary>The device to light, while the pointer is over it elsewhere on the page.</summary>
+    [Parameter] public string? Lit { get; set; }
 
     [Parameter] public EventCallback<(DateTime FromUtc, DateTime ToUtc)?> OnPick { get; set; }
 
@@ -183,6 +186,8 @@
         return path.ToString();
     }
 
+    private bool IsLit(TimelineRow row) => row.DeviceId != null && row.DeviceId == Lit;
+
     private string Color(TimelineRow row) => row.DeviceId is { } id ? _colors[id] : UnknownColor;
 
     private static string Label(string color, IReadOnlyList<TimelineRow> rows) => color switch
@@ -194,22 +199,24 @@
 
     /// <summary>
     /// A bar for each slot, higher the closer to the busiest, in equal parts for everything heard in it: a device heard
-    /// once must not vanish beside one that sends all the time. One path for each color.
+    /// once must not vanish beside one that sends all the time. One path for each device, so that it can be lit; the ones
+    /// that share a color share its part of the bar.
     /// </summary>
-    private IEnumerable<(string Color, string Shape)> CompactShapes()
+    private IEnumerable<(string? DeviceId, string Color, string Shape)> CompactShapes()
     {
-        var colors = Timeline.Rows.Select(Color).Distinct().ToArray();
-        var paths = colors.ToDictionary(c => c, _ => new StringBuilder());
-        var slots = Timeline.Rows.SelectMany(r => r.Marks.Select(m => (Color: Color(r), m.Slot, m.Count))).GroupBy(m => m.Slot)
-            .Select(g => (Slot: g.Key, Count: g.Sum(m => m.Count), Colors: g.Select(m => m.Color).Distinct().ToArray())).ToArray();
+        var sources = Timeline.Rows.GroupBy(r => r.DeviceId).Select(g => (Id: g.Key, Color: Color(g.First()), Path: new StringBuilder())).ToArray();
+        var paths = sources.ToDictionary(s => s.Id ?? "", s => s.Path);
+        var slots = Timeline.Rows.SelectMany(r => r.Marks.Select(m => (Id: r.DeviceId ?? "", Color: Color(r), m.Slot, m.Count))).GroupBy(m => m.Slot)
+            .Select(g => (Slot: g.Key, Count: g.Sum(m => m.Count), Colors: g.GroupBy(m => m.Color, m => m.Id).ToArray())).ToArray();
         double most = slots.Select(s => s.Count).DefaultIfEmpty(1).Max();
         foreach (var slot in slots)
         {
             double part = (35 + 65 * slot.Count / most) / slot.Colors.Length, space = slot.Colors.Length > 1 ? Math.Min(4, part / 4) : 0;
             for (int i = 0; i < slot.Colors.Length; i++)
-                paths[slot.Colors[i]].Append(CultureInfo.InvariantCulture, $"M{slot.Slot + 0.15:0.##} {100 - i * part:0.#}v-{part - space:0.#}h0.7v{part - space:0.#}z");
+                foreach (string id in slot.Colors[i].Distinct())
+                    paths[id].Append(CultureInfo.InvariantCulture, $"M{slot.Slot + 0.15:0.##} {100 - i * part:0.#}v-{part - space:0.#}h0.7v{part - space:0.#}z");
         }
-        return colors.Select(c => (c, paths[c].ToString()));
+        return sources.Select(s => (s.Id, s.Color, s.Path.ToString()));
     }
 
     // For packetWatch.js: marks are [slot, lines, heading] and gaps [from, to, lines, heading], where a line is

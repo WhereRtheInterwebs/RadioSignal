@@ -27,7 +27,7 @@
         <div @ref="_list">
         @foreach (var watch in watches)
         {
-            <div class="pw-hook" @key="watch.Id" data-sort-id="@watch.Id">
+            <div class="pw-hook @(watch.Id == LitWatch ? "pw-lit" : null)" @key="watch.Id" data-sort-id="@watch.Id">
                 @if (_watch?.Id == watch.Id)
                 {
                     <WatchEditor Watch="_watch" OnSave="SaveWatch" OnCancel="() => _watch = null" />
@@ -176,6 +176,8 @@
     /// parameters, which stay equal, Blazor would skip it and leave the settings shown here out of date.
     /// </summary>
     [Parameter, EditorRequired] public IReadOnlyList<SegmentState> Segments { get; set; } = Array.Empty<SegmentState>();
+    /// <summary>The watch to light: it hears the device under the pointer.</summary>
+    [Parameter] public string? LitWatch { get; set; }
     [Parameter] public EventCallback OnToggleCollapse { get; set; }
     [Parameter] public EventCallback<WatchDevice> OnImported { get; set; }
 
