@@ -269,5 +269,13 @@ window.packetWatch = (function () {
         new MutationObserver((_, seen) => { if (!body.isConnected) { hide(); seen.disconnect(); } }).observe(document.body, { childList: true, subtree: true });
     }
 
-    return { sortable, timeline };
+    /** Opens a page beside this one. By way of a link, so that appWindow.js makes it a window of its own there. */
+    function openWindow(url) {
+        const link = Object.assign(document.createElement('a'), { href: url, target: '_blank', rel: 'noopener' });
+        document.body.append(link);
+        link.click();
+        link.remove();
+    }
+
+    return { sortable, timeline, openWindow };
 })();

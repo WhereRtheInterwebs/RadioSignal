@@ -2,10 +2,10 @@
 @using RadioSignalUI.Services.PacketWatch
 @inject PacketWatchService Watch
 
-<div class="pw-overlay" role="dialog" aria-modal="true" aria-label="@(IsNew ? "Name this device" : "Edit device")">
+<div class="pw-overlay" role="dialog" aria-modal="true" aria-label="@(IsNew ? "Add device" : "Edit device")">
     <div class="pw-dialog">
         <div class="pw-dialog-head">
-            <h5>@(IsNew ? "Name this device" : Device.Name)</h5>
+            <h5>@(IsNew ? "Add device" : Device.Name)</h5>
             <button type="button" class="btn-close btn-close-white" aria-label="Close" @onclick="OnClose"></button>
         </div>
 
@@ -35,7 +35,7 @@
                     <label class="pw-layout @(option.Fits ? null : "pw-disabled")">
                         <input type="radio" name="layout" checked="@(_draft.Layout == option.Name)" disabled="@(!option.Fits)" @onchange="() => ChooseLayout(option.Name)" />
                         <span>
-                            <strong>@(option.Name ?? "The protocol's own fields")</strong>
+                            <strong>@(option.Name ?? "The protocol's default field layout")</strong>
                             <span class="pw-note">@option.Summary</span>
                         </span>
                     </label>
@@ -46,7 +46,7 @@
             {
                 <table class="pw-table">
                     <thead>
-                        <tr><th>Field</th><th>In the latest packet</th><th title="These values tell this device from others">Identifies it</th><th title="Log, show and publish">Keep</th></tr>
+                        <tr><th>Field</th><th>In the latest packet</th><th title="These values tell this device from others">Identity</th><th title="Log, show and publish">Use</th></tr>
                     </thead>
                     <tbody>
                         @foreach (var field in _fields)
@@ -55,13 +55,18 @@
                                 <td>@field.Name</td>
                                 <td class="pw-mono">@field.Text</td>
                                 <td>
-                                    <input type="checkbox" aria-label="@($"{field.Name} identifies the device")" checked="@_draft.Identity.ContainsKey(field.Name)" @onchange="e => Identify(field, e.Value is true)" />
+                                    @{ bool identity = _draft.Identity.ContainsKey(field.Name), used = _draft.Keep.Contains(field.Name); }
+                                    <button type="button" class="pw-toggle @(identity ? "on" : null)" aria-label="@($"{field.Name} is part of the identity")" aria-pressed="@(identity ? "true" : "false")"
+                                            title="@(identity ? "Part of the identity: tells this device from others" : "Not part of the identity")" @onclick="() => Identify(field, !identity)"><i class="bi bi-key-fill"></i></button>
                                     @if (_draft.Identity.TryGetValue(field.Name, out string? value))
                                     {
                                         <span class="pw-mono"> = @value</span>
                                     }
                                 </td>
-                                <td><input type="checkbox" aria-label="@($"Keep {field.Name}")" checked="@_draft.Keep.Contains(field.Name)" @onchange="e => Keep(field.Name, e.Value is true)" /></td>
+                                <td>
+                                    <button type="button" class="pw-toggle @(used ? "on" : null)" aria-label="@($"Use {field.Name}")" aria-pressed="@(used ? "true" : "false")"
+                                            title="@(used ? "Used: logged, shown and published" : "Not used")" @onclick="() => Keep(field.Name, !used)"><i class="bi bi-check-lg"></i></button>
+                                </td>
                             </tr>
                         }
                     </tbody>
@@ -77,7 +82,7 @@
                     <span>Copies needed</span>
                     <input class="form-control form-control-sm" type="number" min="1" max="20" @bind="_draft.MinCopies" disabled="@_hasChecksum" />
                 </label>
-                <label class="pw-check"><input type="checkbox" @bind="_draft.PublishMqtt" /> Publish over MQTT</label>
+                <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_draft.PublishMqtt" /> Publish over MQTT</label>
             </div>
             @if (_hasChecksum)
             {
@@ -100,13 +105,13 @@
                             {
                                 var last = Watch.Webhooks.CallsOf(hook.Id);
                                 <div class="pw-hook-line">
-                                    <input type="checkbox" aria-label="Enabled" checked="@hook.Enabled" @onchange="e => SaveHook(hook with { Enabled = e.Value is true })" />
+                                    <input type="checkbox" role="switch" class="pw-switch" aria-label="Enabled" checked="@hook.Enabled" @onchange="e => SaveHook(hook with { Enabled = e.Value is true })" />
                                     <span class="pw-grow">
                                         <strong>@(hook.Name.Length > 0 ? hook.Name : WebhookEditor.HostOf(hook.Url))</strong>
                                         <span class="pw-note">@WebhookEditor.Describe(hook)</span>
                                     </span>
                                     <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_testing == hook.Id)" @onclick="() => TestAsync(hook)" title="Call it now with the latest packet">Test</button>
-                                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _editing = hook">Edit</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" title="Edit" aria-label="Edit webhook" @onclick="() => _editing = hook"><i class="bi bi-pencil"></i></button>
                                     <button type="button" class="btn btn-sm btn-outline-danger" aria-label="Delete webhook" @onclick="() => SaveHooks(_draft.Webhooks.Where(h => h.Id != hook.Id).ToArray())"><i class="bi bi-trash"></i></button>
                                 </div>
                                 @if (_testResult.Id == hook.Id)
@@ -132,7 +137,7 @@
                     }
                     else if (_editing == null)
                     {
-                        <button type="button" class="btn btn-sm btn-outline-secondary mt-1" @onclick="() => _editing = new Webhook()"><i class="bi bi-plus"></i> Add webhook</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary mt-1" aria-label="Add webhook" @onclick="() => _editing = new Webhook()"><i class="bi bi-plus-lg"></i> Webhook</button>
                     }
                 </div>
             }
@@ -155,11 +160,11 @@
                     }
                     else
                     {
-                        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="() => _confirmDelete = true">Delete…</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete the device" aria-label="Delete device" @onclick="() => _confirmDelete = true"><i class="bi bi-trash"></i></button>
                     }
                 }
                 <span class="pw-grow"></span>
-                <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAsync">Save</button>
+                <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAsync"><i class="bi bi-floppy"></i> Save</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Cancel</button>
             </div>
         </div>

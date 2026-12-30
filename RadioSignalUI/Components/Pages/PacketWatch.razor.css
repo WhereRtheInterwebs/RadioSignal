@@ -11,6 +11,7 @@
 }
 
 .pw-topbar {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -98,7 +99,7 @@
 
 .pw-columns {
     display: grid;
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: minmax(0, 1fr);
     gap: 0.65rem;
     flex: 0 1 auto;
@@ -106,7 +107,15 @@
     min-height: 0;
 }
 
+/* The title stays put while what is under it scrolls */
 .pw-columns > .pw-card {
+    display: flex;
+    flex-direction: column;
+}
+
+.pw-card-body {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
 }
 
@@ -124,12 +133,40 @@
     max-width: 75ch;
 }
 
-.pw-warning {
-    padding: 0.4rem 0.85rem;
-    border-radius: 6px;
-    border: 1px solid #92400e;
+.pw-warn {
+    border-color: #92400e;
     background: #1c1408;
     color: #fbbf24;
+    font-variant-numeric: tabular-nums;
+}
+
+.pw-warn:hover, .pw-warn:focus-visible {
+    border-color: #fbbf24;
+    background: #2a1d0a;
+    color: #fbbf24;
+}
+
+.pw-warn-none {
+    visibility: hidden;
+}
+
+/* Over the page, below the top bar, so that nothing moves */
+.pw-warnings {
+    position: absolute;
+    top: calc(100% + 0.35rem);
+    right: 0.85rem;
+    z-index: 1040;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    width: max-content;
+    max-width: min(32rem, calc(100% - 1.7rem));
+    padding: 0.55rem 0.85rem;
+    border: 1px solid #92400e;
+    border-radius: 6px;
+    background: #1c1408;
+    color: #fbbf24;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
 }
 
 .pw-devices {
@@ -159,12 +196,42 @@
 }
 
 .pw-device-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.35rem;
     font-weight: 600;
     color: #f8fafc;
 }
 
 .pw-device-name i {
     color: #38bdf8;
+}
+
+.pw-device-name .pw-tag {
+    margin-left: 0;
+}
+
+.pw-device-name .pw-heard {
+    font-weight: 400;
+}
+
+/* Who else gets it: at the right of the last row of values, or below it when there is no room */
+.pw-passes {
+    display: flex;
+    align-items: center;
+    align-self: flex-end;
+    gap: 0.8rem;
+    margin-left: auto;
+}
+
+.pw-passes i {
+    color: #38bdf8;
+}
+
+/* MQTT's own purple is too dark for this background */
+.pw-mqtt {
+    color: #b45fd0;
 }
 
 .pw-values {
@@ -194,8 +261,88 @@
     border-top: 1px solid #1f2937;
 }
 
+/* A field of a packet: its name, then its value on a darker ground */
+.pw-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+}
+
+.pw-field-chip {
+    display: inline-flex;
+    max-width: 100%;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    overflow: hidden;
+    font-size: 0.74rem;
+    line-height: 1.5;
+}
+
+.pw-field-chip > span {
+    padding: 0 0.4rem;
+    background: #1e293b;
+    color: #94a3b8;
+}
+
+.pw-field-chip > span:last-child {
+    min-width: 0;
+    background: #0b1220;
+    color: #f8fafc;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.pw-field-chip.pw-field-id {
+    border-color: #0369a1;
+}
+
+.pw-field-chip.pw-field-id > span:first-child {
+    background: #075985;
+    color: #e0f2fe;
+}
+
+/* Who it is, and at the right how it was heard; that goes on a line of its own when there is no room */
+.pw-sender-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.8rem;
+}
+
+.pw-heard {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.7rem;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.pw-heard > span {
+    white-space: nowrap;
+}
+
+.pw-heard i {
+    color: #38bdf8;
+}
+
+/* Beside the protocol's name */
+.pw-sender-head .pw-mono {
+    margin-left: 0.5rem;
+    overflow-wrap: anywhere;
+}
+
+.pw-sender .pw-buttons {
+    justify-content: flex-end;
+}
+
+/* The primary blue, with text light enough to read on the dark card */
+.pw-workbench ::deep .pw-add:not(:hover, :active) {
+    color: #6ea8fe;
+}
+
 .pw-ignore {
-    width: auto;
+    width: 6.5rem;
 }
 
 .pw-tag {
@@ -413,6 +560,10 @@
     color: #4ade80;
 }
 
+.pw-workbench ::deep .pw-waiting {
+    color: #fbbf24;
+}
+
 .pw-workbench ::deep .pw-mono {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
@@ -454,6 +605,26 @@
     min-width: 0;
 }
 
+/* A band's two edges stay side by side */
+.pw-workbench ::deep .pw-listen {
+    flex-basis: 8rem;
+}
+
+.pw-workbench ::deep .pw-range {
+    display: flex;
+    gap: 0.6rem;
+    flex: 0 1 7.5rem;
+    min-width: 0;
+}
+
+.pw-workbench ::deep .pw-range-band {
+    flex: 1 1 13rem;
+}
+
+.pw-workbench ::deep .pw-range > .pw-field {
+    flex: 1 1 0;
+}
+
 /* Straight in the form, which is a column, the 10rem would be a height */
 .pw-workbench ::deep .pw-form > .pw-field {
     flex: none;
@@ -469,6 +640,7 @@
 }
 
 .pw-workbench ::deep .pw-check {
+    cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
@@ -482,6 +654,10 @@
 }
 
 .pw-workbench ::deep .pw-picklist {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
     max-height: 11rem;
     overflow-y: auto;
     border: 1px solid #334155;
@@ -489,8 +665,113 @@
     padding: 0.4rem 0.6rem;
 }
 
-.pw-workbench ::deep .pw-picklist label {
-    display: block;
+/* Many to choose from: each name is a button that lights up */
+.pw-workbench ::deep .pw-pick {
+    padding: 0.1rem 0.55rem;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0b1220;
+    color: #94a3b8;
+    font-size: 0.76rem;
+    cursor: pointer;
+    user-select: none;
+}
+
+.pw-workbench ::deep .pw-pick:hover {
+    border-color: #475569;
+    color: #f1f5f9;
+}
+
+.pw-workbench ::deep .pw-pick:has(:checked) {
+    border-color: #0284c7;
+    background: #0284c7;
+    color: #fff;
+}
+
+.pw-workbench ::deep .pw-pick input {
+    position: absolute;
+    width: 0;
+    height: 0;
+    opacity: 0;
+}
+
+.pw-workbench ::deep .pw-pick:has(:focus-visible) {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
+/* On or off: the oscilloscope's badge, drawn on the checkbox itself so that it keeps working like one */
+.pw-workbench ::deep .pw-switch {
+    appearance: none;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.1rem;
+    height: 1.15rem;
+    margin: 0;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    background: #0b1220;
+    color: #94a3b8;
+    font-size: 0.64rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.pw-workbench ::deep .pw-switch::before {
+    content: "OFF";
+}
+
+.pw-workbench ::deep .pw-switch:checked {
+    border-color: #10b981;
+    background: rgba(16, 185, 129, 0.18);
+    color: #34d399;
+}
+
+.pw-workbench ::deep .pw-switch:checked::before {
+    content: "ON";
+}
+
+.pw-workbench ::deep .pw-switch:hover {
+    border-color: #64748b;
+}
+
+.pw-workbench ::deep .pw-switch:checked:hover {
+    border-color: #34d399;
+}
+
+.pw-workbench ::deep .pw-switch:focus-visible, .pw-workbench ::deep .pw-toggle:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
+.pw-workbench ::deep .pw-table tr:has(.pw-toggle) td {
+    vertical-align: middle;
+}
+
+/* A choice in a table, lit while it is on */
+.pw-workbench ::deep .pw-toggle {
+    width: 2rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0b1220;
+    color: #64748b;
+    line-height: 1;
+}
+
+.pw-workbench ::deep .pw-toggle:hover {
+    border-color: #64748b;
+    color: #e2e8f0;
+}
+
+.pw-workbench ::deep .pw-toggle.on {
+    border-color: #0284c7;
+    background: #0284c7;
+    color: #fff;
 }
 
 .pw-workbench ::deep .pw-layout {
@@ -684,6 +965,11 @@
     .pw-workbench {
         height: auto;
         min-height: calc(100dvh - 1rem);
+    }
+
+    /* After Stop, so that the place kept for it doesn't push Stop in */
+    .pw-warn {
+        order: 1;
     }
 
     .pw-body {

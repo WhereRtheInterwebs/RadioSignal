@@ -3,24 +3,26 @@
 
 <div class="pw-form">
     <div class="pw-row">
-        <label class="pw-field">
+        <label class="pw-field pw-listen">
             <span>Listen on</span>
             <select class="form-select form-select-sm" value="@(_band ? "band" : "single")" @onchange='e => _band = (string?)e.Value == "band"'>
                 <option value="single">One frequency</option>
                 <option value="band">A band</option>
             </select>
         </label>
-        <label class="pw-field pw-narrow">
-            <span>@(_band ? "From (MHz)" : "Frequency (MHz)")</span>
-            <input class="form-control form-control-sm" type="number" step="any" @bind="_low" />
-        </label>
-        @if (_band)
-        {
-            <label class="pw-field pw-narrow">
-                <span>To (MHz)</span>
-                <input class="form-control form-control-sm" type="number" step="any" @bind="_high" />
+        <div class="pw-range @(_band ? "pw-range-band" : null)">
+            <label class="pw-field">
+                <span>@(_band ? "From (MHz)" : "Frequency (MHz)")</span>
+                <input class="form-control form-control-sm" type="number" step="any" @bind="_low" />
             </label>
-        }
+            @if (_band)
+            {
+                <label class="pw-field">
+                    <span>To (MHz)</span>
+                    <input class="form-control form-control-sm" type="number" step="any" @bind="_high" />
+                </label>
+            }
+        </div>
         <label class="pw-field">
             <span>Name (optional)</span>
             <input class="form-control form-control-sm" @bind="_name" placeholder="Weather station" />
@@ -40,7 +42,7 @@
         <div class="pw-picklist">
             @foreach (string protocol in _protocols.Where(p => _find.Length == 0 || p.Contains(_find, StringComparison.OrdinalIgnoreCase)))
             {
-                <label><input type="checkbox" checked="@_chosen.Contains(protocol)" @onchange="e => Choose(protocol, e.Value is true)" /> @protocol</label>
+                <label class="pw-pick"><input type="checkbox" checked="@_chosen.Contains(protocol)" @onchange="e => Choose(protocol, e.Value is true)" />@protocol</label>
             }
         </div>
     </div>
@@ -52,14 +54,14 @@
                 <span>Channel (kHz)</span>
                 <input class="form-control form-control-sm" type="number" step="any" @bind="_width" />
             </label>
-            <label class="pw-check"><input type="checkbox" @bind="_ownGain" /> Set the gain for this watch</label>
+            <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_ownGain" /> Set the gain for this watch</label>
         </div>
         @if (_ownGain)
         {
             <div class="pw-row">
                 <label class="pw-field pw-narrow"><span>LNA (dB)</span><input class="form-control form-control-sm" type="number" min="0" max="50" @bind="_lna" /></label>
                 <label class="pw-field pw-narrow"><span>VGA (dB)</span><input class="form-control form-control-sm" type="number" min="0" max="62" @bind="_vga" /></label>
-                <label class="pw-check"><input type="checkbox" @bind="_amp" /> RF amplifier</label>
+                <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_amp" /> RF amplifier</label>
             </div>
             <div class="pw-note">Without it: 24 and 20 dB on a HackRF, 32 dB on an RTL-SDR. An RTL-SDR uses the sum of both. When watches share a radio, the first one with a gain of its own decides.</div>
         }
@@ -70,7 +72,7 @@
         <div class="pw-error" role="alert">@_error</div>
     }
     <div class="pw-buttons">
-        <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAsync">Save watch</button>
+        <button type="button" class="btn btn-sm btn-primary" aria-label="Save watch" @onclick="SaveAsync"><i class="bi bi-floppy"></i> Watch</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnCancel">Cancel</button>
     </div>
 </div>
