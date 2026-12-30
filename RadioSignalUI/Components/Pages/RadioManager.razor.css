@@ -40,7 +40,7 @@
 
 .rm-brand-icon {
     color: #38bdf8;
-    font-size: 1.1rem;
+    font-size: 1.125rem; /* 18px: a whole pixel size keeps both sides of the icon equally sharp */
     display: inline-flex;
 }
 

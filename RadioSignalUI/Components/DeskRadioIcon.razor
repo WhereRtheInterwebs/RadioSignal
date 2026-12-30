@@ -1,0 +1,16 @@
+@* The Radio Manager icon: a desk radio, which Bootstrap Icons doesn't have. Sized and aligned like a bi icon.
+   Overflow is visible because the outline reaches the box edge, which gets trimmed at fractional sizes.
+   Keep in step with wwwroot/favicons/desk-radio.svg. *@
+<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+     stroke-linecap="round" stroke-linejoin="round" class="@Class" style="vertical-align: -0.125em; overflow: visible" aria-hidden="true">
+    <path d="M4 5 12.5 1.5" />
+    <rect x=".5" y="5" width="15" height="9" rx="1.5" />
+    <circle cx="5" cy="9.5" r="2.4" />
+    <path d="M9.5 7.7h4" />
+    <circle cx="10.3" cy="11" r=".9" fill="currentColor" stroke="none" />
+    <circle cx="12.9" cy="11" r=".9" fill="currentColor" stroke="none" />
+</svg>
+
+@code {
+    [Parameter] public string? Class { get; set; }
+}
