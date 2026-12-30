@@ -301,6 +301,7 @@ public class AdsbTests
             if (s.AdsB)
             {
                 Assert.True(a.HasAdsb);
+                Assert.Equal(s.Category, a.Category);
                 Assert.NotNull(a.Lat);
                 double err = AdsbGeo.DistanceNm(s.Lat, s.Lon, a.Lat!.Value, a.Lon!.Value);
                 Assert.True(err < 1.0, $"{s.Callsign} position off by {err:F2} NM");
@@ -312,6 +313,7 @@ public class AdsbTests
                 Assert.Equal(s.Squawk, a.Squawk);
             }
         }
+        Assert.Contains(tracker.Aircraft, a => a.Category == "A7"); // the simulated helicopters
         Assert.Equal(sim.Aircraft.Count, tracker.Aircraft.Count);
         Assert.True(tracker.ReferenceIsEstimated);
         Assert.True(AdsbGeo.DistanceNm(lat0, lon0, tracker.Reference!.Value.Lat, tracker.Reference.Value.Lon) < 100);
