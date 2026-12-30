@@ -2,6 +2,8 @@
 @using RadioSignalUI.Services.MapTiles
 @inject AircraftInfoService Aircraft
 @inject MapTileCache Tiles
+@inject SkyWatchLog Log
+@inject AdsbService Adsb
 @inject RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService Info
 @implements IDisposable
 
@@ -19,6 +21,47 @@
                 <input type="checkbox" checked="@Aircraft.Settings.AllowOnline" @onchange="OnAllowOnline" />
                 <span>Allow internet access for aircraft data: registry downloads, online lookups and photos (off: only
                     what is already on this computer is used)</span>
+            </label>
+        </section>
+
+        <section class="sws-section">
+            <h6>Log</h6>
+            <p class="sws-help">
+                While Sky Watch is receiving, where every aircraft was is kept on this computer. Go back to any time with
+                the bar under the map. Simulated traffic is logged apart from real traffic, for a day at most.
+            </p>
+            <div class="sws-status">
+                @if (_logBusy)
+                {
+                    <span class="sws-busy"><span class="spinner-border spinner-border-sm"></span> Tidying the log…</span>
+                }
+                else if (Log.Error != null)
+                {
+                    <span class="sws-error" title="@Log.Error">Not logging: @Log.Error</span>
+                }
+                else
+                {
+                    <span class="sws-sub">@((_logBytes / 1e6).ToString("F1")) MB</span>
+                }
+            </div>
+            <div class="sws-actions">
+                <select class="form-select form-select-sm sws-radius" value="@Log.RetentionDays" @onchange="OnRetention" disabled="@_logBusy"
+                        aria-label="How long to keep the log" title="Older traffic is deleted. Off logs nothing new and keeps what is there">
+                    @foreach (int d in new[] { 0, 1, 3, 7, 30, 90, 365 }.Union(new[] { Log.RetentionDays }).Order())
+                    {
+                        <option value="@d">@(d == 0 ? "Off" : d == 1 ? "1 day" : $"{d} days")</option>
+                    }
+                </select>
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_logBusy" title="Delete everything in the log"
+                        @onclick="() => TidyLogAsync(Log.Clear)">
+                    <i class="bi bi-trash"></i>
+                </button>
+            </div>
+            <label class="sws-check" style="margin-top: 0.5rem;">
+                <input type="checkbox" checked="@Adsb.KeepReceiving" disabled="@(Log.RetentionDays == 0)" @onchange="e => Adsb.KeepReceiving = e.Value is true" />
+                <span>Keep receiving with no page open, whenever RadioSignal is running. Only takes a radio on this
+                    computer that is free, and gives it up to the Listening Post, the Oscilloscope or a transmission. Packet Watch
+                    ranks the same: with one radio, whichever has it keeps it. Stop on this page stops this too.</span>
             </label>
         </section>
 
@@ -286,8 +329,23 @@
     {
         _bsOriginText = Registry.BaseStationOrigin ?? "";
         _cached = Aircraft.Online.CachedCount;
+        _logBytes = Log.SizeBytes;
         Aircraft.Changed += OnChanged;
         Tiles.Changed += OnTilesChanged;
+    }
+
+    private bool _logBusy;
+    private long _logBytes;
+
+    private Task OnRetention(ChangeEventArgs e) =>
+        int.TryParse(e.Value?.ToString(), out int days) ? TidyLogAsync(() => Log.SetRetention(days, DateTime.UtcNow)) : Task.CompletedTask;
+
+    /// <summary>Deleting a lot takes a while: off the page's thread.</summary>
+    private async Task TidyLogAsync(Action work)
+    {
+        _logBusy = true;
+        try { _logBytes = await Task.Run(() => { work(); return Log.SizeBytes; }); }
+        finally { _logBusy = false; }
     }
 
     private int _radiusNm = 100;

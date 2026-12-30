@@ -1282,3 +1282,136 @@ body.sw-rotating * {
     margin-right: 0.4rem;
     border-radius: 2px;
 }
+/* Sky Watch's scrubber (skyWatchTimeline.js): back through the log */
+.sw-timeline {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.5rem;
+    padding: 0.35rem 0.5rem;
+    background: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    font-size: 0.74rem;
+    color: #cbd5e1;
+}
+
+.sw-timeline.replay {
+    border-color: rgba(251, 191, 36, 0.6);
+}
+
+.sw-tl-btn,
+.sw-timeline select,
+.sw-timeline input {
+    height: 26px;
+    background: #0b1220;
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 0 0.45rem;
+    font-size: 0.74rem;
+    color-scheme: dark;
+}
+
+.sw-tl-btn:hover:not(:disabled) {
+    color: #f8fafc;
+    border-color: #38bdf8;
+}
+
+.sw-tl-btn:disabled {
+    opacity: 0.35;
+}
+
+.sw-tl-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.sw-tl-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #22c55e;
+}
+
+.sw-timeline.replay .sw-tl-dot {
+    background: #475569;
+}
+
+.sw-timeline.replay .sw-tl-time {
+    color: #fbbf24;
+}
+
+.sw-tl-time {
+    font-variant-numeric: tabular-nums;
+}
+
+.sw-tl-track {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 40px;
+    background: #0b1220;
+    border-radius: 4px;
+    cursor: pointer;
+    touch-action: none;
+}
+
+.sw-tl-track:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
+.sw-tl-track canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.sw-tl-tip {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    transform: translateX(-50%);
+    z-index: 1100;
+    padding: 0.15rem 0.45rem;
+    background: rgba(11, 18, 32, 0.95);
+    border: 1px solid #334155;
+    border-radius: 5px;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.sw-tl-note {
+    color: #fbbf24;
+    white-space: nowrap;
+}
+
+/* The map says when it is not showing the present */
+.sw-map-wrap.sw-replaying {
+    border-color: rgba(251, 191, 36, 0.6);
+}
+
+body.sw-full .sw-timeline {
+    margin: 0;
+    border-width: 1px 0 0;
+    border-radius: 0;
+}
+
+/* A phone: the track gets a row of its own */
+@media (max-width: 900px) {
+    .sw-timeline {
+        flex-wrap: wrap;
+    }
+
+    .sw-tl-track {
+        order: -1;
+        flex: 1 1 100%;
+    }
+
+    .sw-tl-time {
+        flex: 1 1 9rem;
+        min-width: 0;
+    }
+}

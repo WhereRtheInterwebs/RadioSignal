@@ -140,6 +140,10 @@ public sealed record AdsbSnapshot(
 /// It never takes a remote probe, which cannot carry raw IQ. With no radio, or on request, it decodes simulated
 /// traffic rendered to IQ on both links.
 /// </para>
+/// <para>
+/// With <see cref="KeepReceiving"/> on it goes on for the log with no page open, from the app's start, on radios of this
+/// computer that nothing else needs (<see cref="RadioPriority.Monitor"/>, as Packet Watch).
+/// </para>
 /// </summary>
 public sealed class AdsbService : IDisposable
 {
@@ -150,6 +154,7 @@ public sealed class AdsbService : IDisposable
     private readonly RadioPipelines _pipelines;
     private readonly FrequencyInfoService? _info;
     private readonly AdsbGainMemory? _gains;
+    private readonly SkyWatchLog? _log;
     private readonly object _gate = new();
     private readonly object _traffic = new();
     private readonly Stopwatch _clock = new();
@@ -164,12 +169,16 @@ public sealed class AdsbService : IDisposable
     /// <summary>The start under way or last finished: a stop waits for it, so nothing it took can be left held.</summary>
     private Task _start = Task.CompletedTask;
 
-    public AdsbService(RadioPipeline radio, RadioPipelines pipelines, FrequencyInfoService? info = null, AdsbGainMemory? gains = null)
+    public AdsbService(RadioPipeline radio, RadioPipelines pipelines, FrequencyInfoService? info = null, AdsbGainMemory? gains = null,
+        SkyWatchLog? log = null)
     {
         _radio = radio;
         _pipelines = pipelines;
         _info = info;
         _gains = gains;
+        _log = log;
+        _keepReceiving = log?.Setting("background") == 1;
+        if (log?.Setting("plan") is { } plan && Enum.IsDefined((AdsbRadioPlan)plan)) _plan = (AdsbRadioPlan)plan;
     }
 
     /// <summary>One radio on one link, and everything it measures.</summary>
@@ -190,6 +199,8 @@ public sealed class AdsbService : IDisposable
         public bool Probe;
         /// <summary>While waiting: the radio it could take, and since when that one has been free.</summary>
         public (string RadioId, long SinceMs)? Free;
+        /// <summary>The priority the lease was asked for at.</summary>
+        public RadioPriority Priority;
         /// <summary>A <see cref="RadioPipeline.RawRxLease"/>, or for a probe an <see cref="RadioPipeline.AdsbRxLease"/>.</summary>
         public RadioPipeline.RxLease? Lease;
         public AdsbGainFinder? Finder;
@@ -294,7 +305,19 @@ public sealed class AdsbService : IDisposable
     public AdsbReception Reception { get; private set; } = AdsbReception.None;
 
     /// <summary>What the radios beyond the first do. Takes effect at the next start.</summary>
-    public AdsbRadioPlan Plan { get; set; } = AdsbRadioPlan.Uat;
+    public AdsbRadioPlan Plan
+    {
+        get => _plan;
+        set
+        {
+            if (_plan == value) return;
+            _plan = value;
+            // Receiving with no page open has no browser to remember it
+            _log?.SaveSetting("plan", (long)value);
+        }
+    }
+
+    private AdsbRadioPlan _plan = AdsbRadioPlan.Uat;
 
     /// <summary>How many radios here could receive (local, not probes): the page offers the plan when there are two or more.</summary>
     public int AvailableRadios => _pipelines.Registry.Hosts.Count(CanDecode);
@@ -343,14 +366,88 @@ public sealed class AdsbService : IDisposable
     public string GainStatus => Receivers.FirstOrDefault()?.GainStatus ?? "";
     public IReadOnlyList<GainTrial> GainTrials => Receivers.FirstOrDefault()?.Trials ?? Array.Empty<GainTrial>();
 
-    public void AddViewer() => Interlocked.Increment(ref _viewers);
+    // ---- with no page open ----
 
-    /// <summary>The last page leaving stops the receivers and frees the radios.</summary>
+    /// <summary>A page just closed may be reloading: the radios keep their priority this long.</summary>
+    public long PageGoneMs { get; init; } = 10_000;
+    private bool _keepReceiving;
+    private volatile bool _stoppedByUser;
+    /// <summary>The run was started with no page open, so it did not fall back to simulated traffic.</summary>
+    private volatile bool _unattendedStart;
+    private long _noViewerSince = long.MinValue / 2;
+    private CancellationTokenSource _viewerCame = new();
+
+    /// <summary>
+    /// Go on receiving, and logging, with no page open. Kept with the log, and does nothing while the log is off. The
+    /// Stop button still stops everything, until a page or the app is opened again.
+    /// </summary>
+    public bool KeepReceiving
+    {
+        get => _keepReceiving;
+        set
+        {
+            _keepReceiving = value;
+            if (value) _stoppedByUser = false;
+            _log?.SaveSetting("background", value ? 1 : 0);
+        }
+    }
+
+    private bool RunsInBackground => _keepReceiving && _log is { RetentionDays: > 0 };
+
+    /// <summary>Receiving for the log alone: only on this computer's radios, as a phone's battery is not spent with nobody looking.</summary>
+    private bool Unattended => RunsInBackground && Viewers == 0;
+
+    /// <summary>With no page open, everything but Packet Watch comes first.</summary>
+    private RadioPriority WantedPriority => Unattended && Environment.TickCount64 - Volatile.Read(ref _noViewerSince) >= PageGoneMs
+        ? RadioPriority.Monitor : RadioPriority.Background;
+
+    public void AddViewer()
+    {
+        if (Interlocked.Increment(ref _viewers) == 1)
+            // A paused receiver queued as a background one asks again as the page's
+            Interlocked.Exchange(ref _viewerCame, new CancellationTokenSource()).Cancel();
+    }
+
+    /// <summary>
+    /// The last page leaving stops the receivers and frees the radios, unless they are to go on in the background. A
+    /// probe or the simulator is never kept going: <see cref="SuperviseAsync"/> starts on local radios instead.
+    /// </summary>
     public void RemoveViewer()
     {
-        if (Interlocked.Decrement(ref _viewers) <= 0)
-            _ = StopAsync();
+        if (Interlocked.Decrement(ref _viewers) > 0) return;
+        Volatile.Write(ref _noViewerSince, Environment.TickCount64);
+        if (!RunsInBackground || !IsRunning || IsStarting || _receivers.Any(r => r.Simulated || r.Probe && !r.Waiting)) _ = StopForNowAsync();
     }
+
+    /// <summary>Until the app closes: receives with no page open, when <see cref="KeepReceiving"/> says so.</summary>
+    public async Task RunBackgroundAsync(CancellationToken token)
+    {
+        // The first look comes after a wait, so Packet Watch, which runs whether or not this does, picks its radio first
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                try { await SuperviseAsync(); }
+                catch (Exception ex) { Console.WriteLine($"[ADS-B] Receiving in the background: {ex.Message}"); }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>
+    /// With no page open and <see cref="KeepReceiving"/> on, starts unless already running. Once started, the receivers
+    /// find and wait for radios by themselves.
+    /// </summary>
+    public async Task SuperviseAsync()
+    {
+        if (!Unattended || _stoppedByUser) return;
+        await _stopping;
+        if (Unattended && !_stoppedByUser && !IsRunning && !IsStarting && HasRadio()) await StartAsync(simulate: false, unattended: true);
+    }
+
+    /// <summary>A radio here could receive 1090 MHz, busy or not.</summary>
+    private bool HasRadio() => _pipelines.Registry.Hosts.Any(h => RadioScheduler.CanServe(h, RequestFor(AdsbLinks.Es1090), out _));
 
     /// <summary>Fixes the main receiver's gain (null hands it back to the gain finder).</summary>
     public void SetManualGain(GainSetting? gain) => SetManualGain(_receivers.FirstOrDefault()?.Id ?? 0, gain);
@@ -387,7 +484,8 @@ public sealed class AdsbService : IDisposable
     }
 
     /// <summary>The aircraft and receiver position as they are now.</summary>
-    public AdsbSnapshot Snapshot()
+    /// <param name="trails">False leaves the trails empty, which spares copying them.</param>
+    public AdsbSnapshot Snapshot(bool trails = true)
     {
         double now = NowSeconds;
         lock (_traffic)
@@ -408,7 +506,7 @@ public sealed class AdsbService : IDisposable
                 list.Add(new AircraftView(a.Key, a.Hex, a.AddressType, a.Callsign, a.Category, a.Squawk, a.AltitudeFt,
                     a.GnssAltitudeFt, a.GroundSpeedKt, a.TrackDeg, a.HeadingDeg, a.VerticalRateFpm, a.OnGround, a.Emergency,
                     a.Alert, a.Lat, a.Lon, a.PositionTime is { } pt ? now - pt : null, now - a.LastSeen, a.Messages,
-                    a.SignalDb, a.HasAdsb, a.Version, a.Trail.ToArray(), a.Links, estimate));
+                    a.SignalDb, a.HasAdsb, a.Version, trails ? a.Trail.ToArray() : Array.Empty<TrackPoint>(), a.Links, estimate));
             }
             return new AdsbSnapshot(list, _tracker.Version, r?.Lat, r?.Lon, _tracker.ReferenceIsEstimated, IsSimulated);
         }
@@ -421,6 +519,8 @@ public sealed class AdsbService : IDisposable
     public async Task EnsureRunningAsync(bool simulate = false)
     {
         await _stopping;
+        // Left running for the log, and its radios have been unplugged since: the page gets simulated traffic, as ever
+        if (IsRunning && _unattendedStart && !IsReceiving && !HasRadio()) await StopForNowAsync();
         if (!IsRunning) await StartAsync(simulate);
     }
 
@@ -431,15 +531,23 @@ public sealed class AdsbService : IDisposable
     /// </summary>
     public Task StartAsync(bool simulate = false)
     {
+        _stoppedByUser = false;
+        return StartAsync(simulate, unattended: false);
+    }
+
+    /// <param name="unattended">For the log, with no page open: never simulated traffic.</param>
+    private Task StartAsync(bool simulate, bool unattended)
+    {
         lock (_gate)
         {
             if (IsRunning || IsStarting) return _start;
+            _unattendedStart = unattended;
             var cts = _cts = new CancellationTokenSource();
-            return _start = Task.Run(() => StartCoreAsync(simulate, cts.Token));
+            return _start = Task.Run(() => StartCoreAsync(simulate, unattended, cts.Token));
         }
     }
 
-    private async Task StartCoreAsync(bool simulate, CancellationToken token)
+    private async Task StartCoreAsync(bool simulate, bool unattended, CancellationToken token)
     {
         _clock.Restart();
         lock (_traffic)
@@ -451,7 +559,7 @@ public sealed class AdsbService : IDisposable
         Reception = AdsbReception.None;
 
         // Every radio that could do it being busy is something to wait for; there being none is not
-        bool simulated = simulate || !_pipelines.Registry.Hosts.Any(h => RadioScheduler.CanServe(h, RequestFor(AdsbLinks.Es1090), out _));
+        bool simulated = simulate || !unattended && !HasRadio();
         var receivers = simulated ? SimulatedReceivers() : PlannedReceivers();
         lock (_gate)
         {
@@ -616,7 +724,7 @@ public sealed class AdsbService : IDisposable
             return null;
         }
         long now = Environment.TickCount64;
-        var queued = scheduler.Waiting.Where(w => w.Priority >= RadioPriority.Background)
+        var queued = scheduler.Waiting.Where(w => w.Priority >= request.Priority)
             .Concat(_receivers.Where(x => x.Id < r.Id && x.Waiting && x.RadioId.Length == 0).Select(x => RequestFor(x.Link))).ToList();
         var free = able.Where(h => CanTakeNow(h) && !(_setAside.TryGetValue(h.Id, out var aside) && aside.UntilMs > now)
             && !queued.Any(w => RadioScheduler.CanServe(h, w, out _))).ToHashSet();
@@ -635,9 +743,9 @@ public sealed class AdsbService : IDisposable
         return null;
     }
 
-    /// <summary>Free now, or held by something that gives way to this (Packet Watch).</summary>
+    /// <summary>Free now, or held by something that gives way to this (Packet Watch, while a page is open).</summary>
     private bool CanTakeNow(RadioHost host) => _pipelines.Scheduler.LeaseOn(host.Id) is not { } lease
-        || lease.Request is { Preemptible: true, Priority: < RadioPriority.Background };
+        || lease.Request.Preemptible && lease.Request.Priority < WantedPriority;
 
     /// <summary>The radio it is about to open, and how to run it.</summary>
     private void SetUp(Receiver r, RadioHost host, RadioPipeline pipeline)
@@ -664,30 +772,49 @@ public sealed class AdsbService : IDisposable
 
     private static string OwnerFor(AdsbLinks link) => link == AdsbLinks.Uat978 ? "ADS-B (UAT)" : "ADS-B";
 
-    private static async Task<RadioPipeline.RxLease?> OpenAsync(Receiver r, CancellationToken ct)
+    private async Task<RadioPipeline.RxLease?> OpenAsync(Receiver r, CancellationToken ct)
     {
+        r.Priority = WantedPriority;
         var gain = r.Manual ?? r.Finder?.Current;
         double mhz = r.Link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz;
         string owner = OwnerFor(r.Link);
         if (r.Probe)
             return await r.Pipeline!.OpenAdsbRxAsync(r.Link, mhz, r.RateMHz, r.FilterMHz, gain?.Amp ?? false, gain?.LnaDb, gain?.VgaDb, owner, ct);
         return await r.Pipeline!.OpenRawRxAsync(mhz, r.RateMHz, r.FilterMHz, enableAmp: gain?.Amp ?? false, cancellationToken: ct,
-            owner: owner, lnaGainDb: gain?.LnaDb, vgaGainDb: gain?.VgaDb);
+            owner: owner, lnaGainDb: gain?.LnaDb, vgaGainDb: gain?.VgaDb, priority: r.Priority);
+    }
+
+    /// <summary>Waits for a paused receiver's radio again. A page opening meanwhile asks afresh, at the page's priority.</summary>
+    private async Task<RadioPipeline.RxLease?> ReopenAsync(Receiver r, CancellationToken token)
+    {
+        while (true)
+        {
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(token, Volatile.Read(ref _viewerCame).Token);
+            try { return await OpenAsync(r, wait.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && wait.IsCancellationRequested) { }
+        }
     }
 
     /// <summary>What a link needs of a radio: raw IQ (or a probe that decodes), and being allowed on its frequency.</summary>
-    private static RadioRequest RequestFor(AdsbLinks link) => new()
+    private RadioRequest RequestFor(AdsbLinks link) => new()
     {
         Owner = OwnerFor(link),
-        Priority = RadioPriority.Background,
+        Priority = WantedPriority,
         Preemptible = true,
         Span = FrequencyRange.Around(link == AdsbLinks.Uat978 ? UatFrequencyMHz : FrequencyMHz, 2),
         MinSampleRateMHz = 2.0,
-        Match = CanDecode,
+        Match = h => CanDecode(h) && !(h.IsRemote && Unattended),
     };
 
     /// <summary>Stops receiving (or a start still waiting for a radio) and frees the radios. The aircraft stay on the page until the next start.</summary>
     public Task StopAsync()
+    {
+        _stoppedByUser = true;
+        return StopForNowAsync();
+    }
+
+    /// <summary>A stop the user did not ask for: receiving in the background may start again.</summary>
+    private Task StopForNowAsync()
     {
         var stop = StopCoreAsync();
         _stopping = stop;
@@ -752,10 +879,10 @@ public sealed class AdsbService : IDisposable
             }
 
             r.Paused = true;
-            r.Status = $"Paused: {lease.PreemptReason ?? "the radio is needed elsewhere"}. Resumes when the radio is free.";
+            r.Status = lease.PreemptReason is { } reason ? $"Paused: {reason}. Resumes when the radio is free." : "Waiting for the radio…";
             Changed?.Invoke();
             RadioPipeline.RxLease? next = null;
-            try { next = OpenAsync(r, token).GetAwaiter().GetResult(); }
+            try { next = ReopenAsync(r, token).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }
             catch (Exception ex) { Console.WriteLine($"[ADS-B] {r.Radio}: not resumed: {ex.Message}"); }
             lock (_gate)
@@ -775,17 +902,26 @@ public sealed class AdsbService : IDisposable
         }
     }
 
-    /// <summary>Reads one lease until the session stops, the stream fails, or the radio is wanted back (returns true).</summary>
+    /// <summary>
+    /// Reads one lease until the session stops, the stream fails, or the radio is to be asked for again (returns true):
+    /// it is wanted back, or a page opened or closed and the priority with it.
+    /// </summary>
     private bool RunLease(Receiver r, RadioPipeline.RawRxLease lease, CancellationToken token)
     {
         double rate = r.RateMHz * 1e6;
         var decoder = NewDecoder(r, rate);
         var buffer = new byte[(int)(rate * BlockSeconds) * 2];
         using var wake = lease.PreemptRequested.Register(lease.Dispose);
+        bool reprioritize = false;
         try
         {
             while (!token.IsCancellationRequested && !lease.IsPreempted)
             {
+                if (r.Priority != WantedPriority)
+                {
+                    reprioritize = true;
+                    break;
+                }
                 lease.Stream.Read(buffer);
                 long msgs = r.Stats!.Messages, clipped = r.Stats.ClippedSamples;
                 decoder(buffer);
@@ -820,7 +956,7 @@ public sealed class AdsbService : IDisposable
         {
             lease.Dispose();
         }
-        return lease.IsPreempted && !token.IsCancellationRequested;
+        return (lease.IsPreempted || reprioritize) && !token.IsCancellationRequested;
     }
 
     /// <summary>
@@ -989,6 +1125,8 @@ public sealed class AdsbService : IDisposable
                     double now = NowSeconds, dt = Math.Max(now - last, 0.001);
                     last = now;
                     Measure(now, dt);
+                    // With no radio nothing is heard: the log shows a gap
+                    if (IsReceiving) _log?.RecordInBackground(Snapshot(trails: false), DateTime.UtcNow);
                 }
                 TrafficUpdated?.Invoke();
             }
