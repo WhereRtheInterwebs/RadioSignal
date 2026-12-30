@@ -212,6 +212,10 @@
     [SupplyParameterFromQuery(Name = "live")]
     public Guid? LivePacketId { get; set; }
 
+    /// <summary>Opens Protocol Studio, like its button on the start page.</summary>
+    [SupplyParameterFromQuery(Name = "studio")]
+    public bool? OpenStudio { get; set; }
+
     private Guid? _lastLoadedLivePacketId;
     private Guid? _lastLoadedPacketId;
     private string? _lastLoadedFilePath;
@@ -271,6 +275,8 @@
 
         await PaService.EnsureInitializedAsync(PacketId, safePath, StartMs, LivePacketId);
         _isInitializing = false;
+        if (OpenStudio == true)
+            OpenProtocolStudio();
 
         if (HasLiveParameter && string.IsNullOrWhiteSpace(safePath) && PaService.ActiveSlicerASignalId == null)
         {
