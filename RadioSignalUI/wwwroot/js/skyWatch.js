@@ -35,6 +35,7 @@
     let rotWrap = null, sizeRotated = false, compassEl = null, ctxEl = null, rotGesture = null;
     let coverage = new Float64Array(SECTORS);
     let listDirty = true, lastList = 0, raf = 0, tick = 0;
+    let replayAt = null;        // showing the log at this moment (Unix ms), or null for live
 
     // ---- helpers ----------------------------------------------------------------------------------------------
     function loadPrefs() {
@@ -84,8 +85,10 @@
     // Non-ICAO (anonymous / TIS-B track) keys have bit 24 set: their number says nothing about the aircraft
     function info(a) { return (a.flags & F.NonIcao) || a.key > 0xFFFFFF ? null : regInfo.get(a.key) || null; }
     function name(a) { const r = info(a); return a.callsign || (r && r.reg) || hex(a.key); }
-    function seen(p) { return (performance.now() - p.at) / 1000 + p.a.seenAgo; }
-    function posAge(p) { return isNaN(p.a.posAge) ? NaN : (performance.now() - p.at) / 1000 + p.a.posAge; }
+    // Live, an aircraft ages on this browser's clock between frames; in a replay time moves only with the frames
+    function sinceFrame(p) { return replayAt != null ? 0 : (performance.now() - p.at) / 1000; }
+    function seen(p) { return sinceFrame(p) + p.a.seenAgo; }
+    function posAge(p) { return isNaN(p.a.posAge) ? NaN : sinceFrame(p) + p.a.posAge; }
     function fmt(v, digits = 0) { return v == null || isNaN(v) ? '—' : v.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits }); }
     // Units: nautical (NM, kt) or statute (mi, mph). Altitude stays in feet either way.
     const MI_PER_NM = 1.150779;
@@ -239,10 +242,13 @@
     function trailVisible(p) { return prefs.trails === 'all' || (prefs.trails === 'selected' && p.a.key === selected); }
 
     function updateTrail(p) {
+        const line = p.points.map(q => [q[0], q[1]]);
+        // Logged positions can be 10 s apart: the trail still reaches the aircraft
+        if (replayAt != null && (p.a.flags & F.HasPosition)) line.push([p.a.lat, p.a.lon]);
         if (!p.trail) {
-            p.trail = L.polyline(p.points.map(q => [q[0], q[1]]), { color: altColor(p.a), weight: 1.6, opacity: 0.65, interactive: false, renderer: trailRenderer });
+            p.trail = L.polyline(line, { color: altColor(p.a), weight: 1.6, opacity: 0.65, interactive: false, renderer: trailRenderer });
         } else {
-            p.trail.setLatLngs(p.points.map(q => [q[0], q[1]]));
+            p.trail.setLatLngs(line);
             p.trail.setStyle({ color: (p.a.flags & F.Emergency) ? '#ef4444' : altColor(p.a), weight: p.a.key === selected ? 2.6 : 1.6, opacity: p.a.key === selected ? 0.95 : 0.6 });
         }
         const show = trailVisible(p) && p.points.length > 1;
@@ -256,12 +262,24 @@
         if (p.marker) trafficLayer.removeLayer(p.marker);
         if (p.trail) trailLayer.removeLayer(p.trail);
         planes.delete(key);
-        if (selected === key) { selected = null; follow = false; renderDetail(); }
+        // In a replay the selection waits for the aircraft to come back: scrubbing passes in and out of its flight
+        if (selected === key) { if (replayAt == null) { selected = null; follow = false; } renderDetail(); }
     }
 
     function apply(frame) {
         setReference(frame.refLat, frame.refLon, frame.estimated);
-        if (frame.full) for (const key of [...planes.keys()]) remove(key);
+        if (frame.full) {
+            const here = new Map(frame.changed.map(a => [a.key, a]));
+            for (const [key, p] of [...planes]) {
+                if (!here.has(key)) { remove(key); continue; }
+                p.points = [];
+                if (p.marker && !(here.get(key).flags & F.HasPosition)) {
+                    trafficLayer.removeLayer(p.marker);
+                    p.marker = null;
+                    if (p.trail) { trailLayer.removeLayer(p.trail); p.trail = null; }
+                }
+            }
+        }
         for (const key of frame.removed) remove(key);
         let coverageGrew = false;
         for (const a of frame.changed) {
@@ -276,11 +294,11 @@
                 else { p.marker.setLatLng([a.lat, a.lon]); styleMarker(p); }
                 if (a.trail.length || p.trail) updateTrail(p);
                 // Only real traffic says what the antenna sees
-                if (!frame.simulated && noteCoverage(a)) coverageGrew = true;
+                if (!frame.simulated && replayAt == null && noteCoverage(a)) coverageGrew = true;
             }
         }
         if (coverageGrew) { drawCoverage(); saveCoverage(); }
-        for (const a of frame.changed)
+        if (replayAt == null) for (const a of frame.changed)
             if ((a.flags & F.Emergency) && !alerted.has(a.key)) announce(a);
         drawEstimate();
         if (!fitted) fit();
@@ -836,6 +854,7 @@
         html += '</tbody></table>';
         if (rows.length === 0) html += filter && all.length > 0
             ? '<div class="sw-empty">No aircraft in the sky matches.</div>'
+            : replayAt != null ? '<div class="sw-empty">No aircraft were heard at this time.</div>'
             : '<div class="sw-empty">Listening… aircraft appear here as they are heard.</div>';
         listEl.innerHTML = html;
     }
@@ -878,7 +897,7 @@
             + ((a.flags & F.Military) ? row('Address', '<span class="sw-mil-text">Military block</span>') : '')
             + row('Signal', a.signal == null ? '—' : `${a.signal} dBFS`)
             + row('Messages', fmt(a.messages))
-            + row('Last heard', `${Math.round(seen(p))} s ago${hasPos && posAge(p) > STALE_S ? ' · position ' + Math.round(posAge(p)) + ' s old' : ''}`)
+            + row('Last heard', `${Math.round(seen(p))} s ${replayAt != null ? 'before' : 'ago'}${hasPos && posAge(p) > STALE_S ? ' · position ' + Math.round(posAge(p)) + ' s old' : ''}`)
             + '</div>'
             + airportHtml(airportFor(a))
             + (hasPos ? `<div class="sw-d-actions"><button type="button" class="btn btn-sm ${follow ? 'btn-info' : 'btn-outline-info'}" data-act="follow">${follow ? 'Following' : 'Follow'}</button></div>` : '');
@@ -1074,11 +1093,19 @@
             storeLayout({ aircraft: p.aircraft, receivers: p.receivers, collapsed: p.collapsed, phoneCard: p.phoneCard });
         },
 
-        /** One packed frame from SkyWatchFramePacker. */
-        frame(bytes) {
+        /**
+         * One packed frame from SkyWatchFramePacker: live, or the log as it was at `at` (Unix ms). In a replay with
+         * nothing changed there are no bytes, only the time.
+         */
+        frame(bytes, at) {
             if (!map) return;
-            const f = decode(bytes);
+            replayAt = at ?? null;
+            map.getContainer().parentElement.classList.toggle('sw-replaying', replayAt != null);
+            const f = bytes && decode(bytes);
             if (f) apply(f);
+            // Back to live, and the aircraft picked in the replay is gone by now
+            if (replayAt == null && selected != null && !planes.has(selected)) { selected = null; follow = false; renderDetail(); }
+            window.skyWatchTimeline.at(replayAt);
         },
 
         /** Map options from the page's toggles: labels (bool), trails ('all' | 'selected' | 'none'), coverage, rings. */
@@ -1140,7 +1167,7 @@
         /** For tests and debugging: what is on the map. */
         state() {
             return {
-                aircraft: planes.size, markers: [...planes.values()].filter(p => p.marker).length, selected, ref: ref && [ref.lat, ref.lng], refEstimated, zoom: map && map.getZoom(), bearing: prefs.bearing, center: map && map.getCenter(),
+                aircraft: planes.size, markers: [...planes.values()].filter(p => p.marker).length, selected, replayAt, ref: ref && [ref.lat, ref.lng], refEstimated, zoom: map && map.getZoom(), bearing: prefs.bearing, center: map && map.getCenter(),
                 trails: [...planes.values()].slice(0, 3).map(p => ({ name: name(p.a), now: [p.a.lat, p.a.lon], first: p.points.slice(0, 3) })),
             };
         },
@@ -1165,7 +1192,7 @@
             alerted.clear(); airports.clear(); airportPending.clear(); regInfo.clear(); regPending.clear(); regAsked = 0; filter = '';
             online.clear(); onlinePending.clear(); photos.clear(); photoPending.clear(); estDrawn = null;
             map = null; dotNet = null; listEl = detailEl = countEl = alertEl = null; planes.clear();
-            selected = null; follow = false; fitted = false; centered = false; ref = null; refEstimated = true;
+            selected = null; follow = false; fitted = false; centered = false; ref = null; refEstimated = true; replayAt = null;
         },
     };
 })();

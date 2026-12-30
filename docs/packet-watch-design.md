@@ -63,7 +63,7 @@ Background it would keep the only radio from the Listening Post and Sky Watch fo
 Interactive   Oscilloscope, sweeps
 Transmit      transmissions
 Background    Listening Post, Sky Watch
-Monitor       Packet Watch                 (new)
+Monitor       Packet Watch, and Sky Watch logging with no page open   (new)
 ```
 
 What changes:

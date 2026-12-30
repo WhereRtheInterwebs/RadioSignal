@@ -24,6 +24,8 @@ builder.Services.AddSingleton<ListeningPostService>();
 builder.Services.AddSingleton<ListeningPostHub>();
 // ADS-B: one receiver at 1090 MHz for the server, started by the first page to open it
 builder.Services.AddSingleton(_ => new AdsbGainMemory());
+// Where every aircraft was, for Sky Watch to go back in time, kept in LocalAppData/RadioSignal/sky-watch.db
+builder.Services.AddSingleton(_ => new SkyWatchLog(builder.Configuration["SkyWatch:LogFile"]));
 builder.Services.AddSingleton<AdsbService>();
 // Packet Watch: decodes and logs packets unattended, on whatever radio nothing else needs. Settings and log are kept
 // under LocalAppData/RadioSignal; PacketWatch:Simulate=true tries it without a radio, with a log of its own
@@ -110,6 +112,10 @@ app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(async () =>
         Console.WriteLine($"[PacketWatch] Could not resume: {ex.Message}");
     }
 }));
+
+// Sky Watch goes on receiving for its log with no page open, if its settings say so
+app.Lifetime.ApplicationStarted.Register(() =>
+    _ = Task.Run(() => app.Services.GetRequiredService<AdsbService>().RunBackgroundAsync(app.Lifetime.ApplicationStopping)));
 
 // Once the app is up, dial every paired phone at its last LAN address, as the Probes page does when it opens.
 // Probe:ScanLanAtStartup=false turns it off.

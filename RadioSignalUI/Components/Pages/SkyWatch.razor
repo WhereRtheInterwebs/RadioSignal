@@ -2,6 +2,7 @@
 @using System.Threading.Channels
 @using RadioSignal.Adsb
 @inject AdsbService Adsb
+@inject SkyWatchLog Log
 @using RadioSignalUI.Components.SkyWatch
 @using RadioSignalUI.Services.Aircraft
 @inject RadioSignalUI.Services.FrequencyInfo.FrequencyInfoService Info
@@ -262,10 +263,13 @@
             </button>
         }
     </div>
+
+    <!-- The log's scrubber (skyWatchTimeline.js draws it) -->
+    <div class="sw-timeline" @ref="_timelineEl"></div>
 </div>
 
 @code {
-    private ElementReference _mapEl, _listEl, _detailEl, _countEl, _bodyEl, _splitterEl;
+    private ElementReference _timelineEl, _mapEl, _listEl, _detailEl, _countEl, _bodyEl, _splitterEl;
     private DotNetObjectReference<SkyWatch>? _self;
     private readonly CancellationTokenSource _cts = new();
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
@@ -375,6 +379,7 @@
             double[]? at = home is { } h ? new[] { h.Latitude, h.Longitude } : null;
             _prefs = await JS.InvokeAsync<MapPrefs>("skyWatch.init", _mapEl, _listEl, _detailEl, _countEl, at, home == null, _self) ?? new();
             _layout = await JS.InvokeAsync<LayoutPrefs>("skyWatch.initLayout", _bodyEl, _splitterEl) ?? new();
+            await JS.InvokeVoidAsync("skyWatchTimeline.init", _timelineEl, _self);
             _jsReady = true;
             _registryVersion = Registry.Version;
             _onlineSettings = Aircraft.Settings;
@@ -383,6 +388,7 @@
         catch (JSException) { }
         _ = PumpAsync();
         _ = RefreshLoopAsync();
+        _ = PlayLoopAsync();
 
         // Open it and it starts: on a radio that can receive 1090 MHz, or on simulated traffic when there is none.
         // Already running (another tab, or this one reloaded): just show it.
@@ -399,6 +405,7 @@
         finally { _starting = false; }
         if (Info.Settings.Home is { } home2) Adsb.SetReference(home2.Latitude, home2.Longitude);
         _wake.Writer.TryWrite(true);
+        await RefreshTimelineAsync();
         if (!_cts.IsCancellationRequested) StateHasChanged();
     }
 
@@ -443,9 +450,14 @@
             await foreach (var _ in _wake.Reader.ReadAllAsync(_cts.Token))
             {
                 if (!_jsReady) continue;
+                if (_replayMs != null)
+                {
+                    await SendReplayAsync();
+                    continue;
+                }
                 var frame = _packer.Pack(Adsb.Snapshot());
                 if (frame != null)
-                    await JS.InvokeVoidAsync("skyWatch.frame", _cts.Token, frame);
+                    await JS.InvokeVoidAsync("skyWatch.frame", _cts.Token, frame, null);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or JSDisconnectedException or JSException or ObjectDisposedException)
@@ -453,6 +465,133 @@
             // The page is going away
         }
     }
+
+    // ---- going back in time -------------------------------------------------------------------------------------
+
+    /// <summary>The moment of the log on the map (Unix ms), or null for live.</summary>
+    private double? _replayMs;
+    private bool _playing, _replayMoved;
+    private double _speed = 1, _replaySent;
+    private SkyWatchReplay? _replay;
+
+    /// <summary>What the scrubber shows: the log of what is being received, or of real traffic (if any) when stopped.</summary>
+    private bool LogSimulated => Adsb.IsRunning ? Adsb.IsSimulated : !Log.HasAny(simulated: false) && Log.HasAny(simulated: true);
+
+    private static double NowMs => SkyWatchLog.Ms(DateTime.UtcNow);
+
+    /// <summary>The log at the replay's moment. Everything goes through the pump, so replay and live frames never mix.</summary>
+    private async Task SendReplayAsync()
+    {
+        if (_replayMs is not { } at || (at == _replaySent && !_replayMoved)) return;
+        bool moved = _replayMoved, playing = _playing;
+        _replayMoved = false;
+        // Playing fast needs more of the log at hand; a scrub reads only what it shows
+        long ahead = playing ? (long)Math.Clamp(_speed * 30_000, 60_000, 20 * 60_000) : 0;
+        var now = Adsb.Snapshot(trails: false);
+        var (snap, next) = await Task.Run(() =>
+        {
+            bool simulated = LogSimulated;
+            _replay ??= new SkyWatchReplay(Log);
+            var sky = _replay.At((long)at, simulated, ahead, now.ReferenceLat, now.ReferenceLon, now.ReferenceIsEstimated);
+            // An empty sky, or the app closed: playing goes on from the next aircraft
+            return (sky, playing && sky.Aircraft.Count == 0 ? Log.NextAfter((long)at, simulated) ?? long.MaxValue : (long?)null);
+        });
+        if (_replayMs == null)
+        {
+            // Went live while the log was read
+            _wake.Writer.TryWrite(true);
+            return;
+        }
+        if (next is { } n && !_replayMoved && _playing)
+        {
+            if (n == long.MaxValue) { GoLive(); return; }
+            _replayMs = Math.Max(_replayMs.Value, n);
+            _wake.Writer.TryWrite(true);
+        }
+        if (moved) _packer.Reset();
+        _replaySent = at;
+        await JS.InvokeVoidAsync("skyWatch.frame", _cts.Token, _packer.Pack(snap), at);
+    }
+
+    /// <summary>Moves a playing replay on, four times a second; it goes live when it catches up.</summary>
+    private async Task PlayLoopAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_cts.Token))
+            {
+                double ms = clock.Elapsed.TotalMilliseconds;
+                clock.Restart();
+                if (!_playing || _replayMs is not { } at) continue;
+                if (at + ms * _speed >= NowMs - 1000) GoLive();
+                else
+                {
+                    _replayMs = at + ms * _speed;
+                    _wake.Writer.TryWrite(true);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>skyWatchTimeline.js: show the log at this moment.</summary>
+    [JSInvokable]
+    public void ReplaySeek(double ms)
+    {
+        _replayMs = Math.Clamp(ms, 0, NowMs);
+        _replayMoved = true;
+        _wake.Writer.TryWrite(true);
+    }
+
+    /// <summary>skyWatchTimeline.js: play on from here at this many times real speed, or pause.</summary>
+    [JSInvokable]
+    public void ReplayPlay(bool playing, double speed)
+    {
+        _playing = playing;
+        _speed = Math.Clamp(speed, 1, 600);
+    }
+
+    /// <summary>skyWatchTimeline.js: back to live.</summary>
+    [JSInvokable]
+    public void GoLive()
+    {
+        _replayMs = null;
+        _playing = _replayMoved = false;
+        _packer.Reset();
+        _wake.Writer.TryWrite(true);
+    }
+
+    /// <summary>The receivers started or stopped, which can change whose log the scrubber shows.</summary>
+    private async Task RefreshTimelineAsync()
+    {
+        if (!_jsReady || _cts.IsCancellationRequested) return;
+        try { await JS.InvokeVoidAsync("skyWatchTimeline.refresh"); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    public sealed record TimelineResult(double Now, double From, double To, long? First, int[] Counts, int[] Emergencies, bool Simulated, bool Off, string? Error);
+
+    /// <summary>
+    /// skyWatchTimeline.js: how busy the sky was over the <paramref name="span"/> ms up to <paramref name="to"/> (null
+    /// for now). A span of 0 is everything there is.
+    /// </summary>
+    [JSInvokable]
+    public Task<TimelineResult> Timeline(double? to, double span, int slots) => Task.Run(() =>
+    {
+        bool simulated = LogSimulated;
+        double now = NowMs, end = Math.Min(to ?? now, now);
+        if (span <= 0)
+        {
+            end = now;
+            span = Math.Max(3_600_000, now - (Log.Timeline((long)now, (long)now + 1, 1, simulated).FirstMs ?? now));
+        }
+        // Minutes are the finest there is
+        slots = (int)Math.Clamp(Math.Min(slots, span / 60_000), 1, 2000);
+        var t = Log.Timeline((long)(end - span), (long)end, slots, simulated);
+        return new TimelineResult(now, end - span, end, t.FirstMs, t.Counts, t.Emergencies, simulated, Log.RetentionDays == 0, Log.Error);
+    });
 
     private async Task RefreshLoopAsync()
     {
@@ -468,6 +607,7 @@
     private async Task Restart(bool simulate)
     {
         _starting = true;
+        GoLive();
         StateHasChanged();
         try
         {
@@ -479,12 +619,14 @@
         {
             _starting = false;
         }
+        await RefreshTimelineAsync();
         if (!_cts.IsCancellationRequested) StateHasChanged();
     }
 
     private async Task Stop()
     {
         await Adsb.StopAsync();
+        await RefreshTimelineAsync();
         StateHasChanged();
     }
 
@@ -699,7 +841,11 @@
         Info.Changed -= OnInfoChanged;
         Aircraft.Changed -= OnAircraftChanged;
         Adsb.RemoveViewer();
-        try { await JS.InvokeVoidAsync("skyWatch.dispose"); }
+        try
+        {
+            await JS.InvokeVoidAsync("skyWatchTimeline.dispose");
+            await JS.InvokeVoidAsync("skyWatch.dispose");
+        }
         catch { }
         _self?.Dispose();
     }

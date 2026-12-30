@@ -13,7 +13,7 @@ namespace RadioSignal.Radios
     public enum RadioPriority
     {
         /// <summary>
-        /// Unattended watching that only wants a radio nothing else needs: Packet Watch. It may hold one for days, so it
+        /// Unattended watching that only wants a radio nothing else needs: Packet Watch, and Sky Watch with no page open. It may hold one for days, so it
         /// gives way to everything, <see cref="Background"/> listening included.
         /// </summary>
         Monitor = -1,
