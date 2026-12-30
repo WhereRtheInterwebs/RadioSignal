@@ -29,9 +29,12 @@ namespace RadioSignal.PacketWatch
         public IReadOnlyList<string> Protocols { get; init; } = Array.Empty<string>();
 
         /// <summary>
-        /// The radio's gains while it listens here; null uses the ones set for the radio. When watches share a radio, the
-        /// first one with gains of its own decides.
+        /// The gain each radio uses while it listens here, by <see cref="WatchGain.KeyFor"/>. Watches that share a radio
+        /// are set together; should they differ all the same, the first one decides.
         /// </summary>
+        public IReadOnlyDictionary<string, WatchGain> Gains { get; init; } = new Dictionary<string, WatchGain>();
+
+        /// <summary>One gain for every radio, from before each had its own. Used for radios that are not in <see cref="Gains"/>.</summary>
         public WatchGain? Gain { get; init; }
 
         public bool IsBand => HighMHz - LowMHz > 1e-6;
@@ -71,14 +74,37 @@ namespace RadioSignal.PacketWatch
         public override string ToString() => IsBand ? $"{LowMHz:0.###}–{HighMHz:0.###} MHz" : $"{LowMHz:0.###} MHz";
     }
 
-    /// <summary>Front-end gain. An RTL-SDR has a single gain: the sum of both, with no amplifier.</summary>
+    /// <summary>
+    /// Front-end gain. An RTL-SDR has a single gain, kept in <see cref="LnaDb"/>; it would use the sum of both, with no
+    /// amplifier.
+    /// </summary>
     public sealed record WatchGain(double LnaDb, double VgaDb, bool Amp)
     {
         /// <summary>
         /// For a watch without its own. Always set: a radio otherwise keeps what its last user chose, which may be none.
         /// An RTL-SDR clips at the HackRF's.
         /// </summary>
-        public static WatchGain DefaultFor(RadioKind kind) => kind == RadioKind.RtlSdr ? new(16, 16, false) : new(24, 20, false);
+        public static WatchGain DefaultFor(RadioKind kind) => kind == RadioKind.RtlSdr ? new(32, 0, false) : new(24, 20, false);
+
+        /// <summary>Which radio a gain is for. With its hardware, since another kind of radio may be plugged into a probe.</summary>
+        public static string KeyFor(string radioId, RadioKind kind) => $"{radioId}|{kind}";
+
+        /// <summary>The gain a radio uses for watches that share it, in their order.</summary>
+        public static WatchGain Of(IReadOnlyList<WatchSpec> watches, string radioId, RadioKind kind)
+        {
+            string key = KeyFor(radioId, kind);
+            return (watches.Select(w => w.Gains.GetValueOrDefault(key)).FirstOrDefault(g => g != null)
+                ?? watches.Select(w => w.Gain).FirstOrDefault(g => g != null)
+                ?? DefaultFor(kind)).For(kind);
+        }
+
+        /// <summary>The highest tuner gain of an RTL-SDR (R820T family).</summary>
+        public const double RtlMaxDb = 49.6;
+
+        /// <summary>Kept within what a radio of <paramref name="kind"/> takes, on its steps.</summary>
+        public WatchGain For(RadioKind kind) => kind == RadioKind.RtlSdr
+            ? new(Math.Clamp(Math.Round(LnaDb + VgaDb, 1), 0, RtlMaxDb), 0, false)
+            : new(Math.Clamp(Math.Round(LnaDb / 8) * 8, 0, 40), Math.Clamp(Math.Round(VgaDb / 2) * 2, 0, 62), Amp);
     }
 
     /// <summary>One channel of a watch.</summary>

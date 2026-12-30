@@ -239,6 +239,32 @@ public class PacketWatchReceiverTests
         Assert.Equal(2, heard.Trusted.Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AfterAGainChange_TheHigherNoiseIsNotTakenForSomethingBusy(bool told)
+    {
+        var watch = Watch(protocols: AcuRite);
+        var segment = PacketWatchPlanner.Plan(new[] { watch }).Single();
+        using var receiver = new PacketWatchReceiver(segment, 2.4, new[] { watch }, decodeInline: true);
+        var random = new Random(5);
+        var iq = new byte[240_000];
+        void Noise(int amplitude, double seconds)
+        {
+            for (int block = 0; block < seconds * 20; block++)
+            {
+                for (int i = 0; i < iq.Length; i++)
+                    iq[i] = (byte)(sbyte)random.Next(-amplitude, amplitude + 1);
+                receiver.Process(iq, Start);
+            }
+        }
+        Noise(4, 1.5);
+        if (told)
+            receiver.GainChanged();
+        Noise(30, 4);
+        Assert.Equal(!told, receiver.Channels.Single().IsBusy);
+    }
+
     [Fact]
     public void ARadioWithoutGain_IsShownAsDeaf_NotBusy()
     {

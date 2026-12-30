@@ -450,12 +450,19 @@ public class PacketWatchServiceTests
         double IRadioDevice.CarrierFrequencyMHz { set => CarrierFrequencyMHz = value; }
         public double SampleFrequencyMHz { get; set; } = 2.4;
         public double FilterBandwidthMHz { set { } }
-        public double LNAGainDb { set { } }
-        public double VGAGainDb { set { } }
+        public double LNAGainDb { get; set; }
+        double IRadioDevice.LNAGainDb { set => LNAGainDb = value; }
+        public double VGAGainDb { get; set; }
+        double IRadioDevice.VGAGainDb { set => VGAGainDb = value; }
         public double TXVGAGainDb { set { } }
         public bool AMPEnable { set { } }
         public bool IsStreaming => false;
-        public IRadioRxStream StartRx(bool enableAmp) => new Stream(_air(CarrierFrequencyMHz, SampleFrequencyMHz), SampleFrequencyMHz);
+        public int Starts;
+        public IRadioRxStream StartRx(bool enableAmp)
+        {
+            Interlocked.Increment(ref Starts);
+            return new Stream(_air(CarrierFrequencyMHz, SampleFrequencyMHz), SampleFrequencyMHz);
+        }
         public IRadioRxStream StartSweepRx(HackRfSweepConfig config, bool enableAmp) => throw new NotSupportedException();
         public IRadioTxStream StartTx(bool enableAmp, double sampleRateMHz) => throw new NotSupportedException();
         public void Dispose() { }
@@ -593,6 +600,40 @@ public class PacketWatchServiceTests
         // Moving the second to the front gives it the radio
         service.Update(s => s with { Watches = s.Watches.Reverse().ToArray() });
         await Until(() => service.Segments.Count == 2 && service.Segments[0] is { Listening: true } first && first.Segment.WatchIds[0] == "b", "the new order");
+    }
+
+    [Fact]
+    public async Task AGain_IsSetLive_ForThatRadioInTheWatchesItServes_AndRemembered()
+    {
+        var radio = new PlayingRadio("1", StationAir);
+        await using var bench = new Bench(radio);
+        var service = bench.Service;
+        // One gain for all radios, from before each had its own: an RTL-SDR uses the sum
+        service.Update(s => s with { Watches = new[] { new WatchSpec { Id = "a", Gain = new WatchGain(24, 14, true) }, new WatchSpec { Id = "b", LowMHz = 434.2, HighMHz = 434.2 }, new WatchSpec { Id = "far", LowMHz = 868.3, HighMHz = 868.3 } } });
+        await service.StartAsync();
+        await Until(() => service.IsListening, "listening");
+        Assert.Equal(38, radio.LNAGainDb + radio.VGAGainDb);
+        var state = service.Segments[0].Gain!;
+        Assert.Equal(new WatchGain(38, 0, false), state.Gain);
+
+        service.SetGain(state.RadioId, new WatchGain(99, 0, true));
+        await Until(() => radio.LNAGainDb == WatchGain.RtlMaxDb, "the new gain, within the radio's range");
+        service.SetGain(state.RadioId, new WatchGain(20, 0, false));
+        await Until(() => radio.LNAGainDb == 20, "the next gain");
+        await Task.Delay(300);
+        Assert.Equal(1, radio.Starts); // the stream went on
+        Assert.False(service.Segments[0].Gain!.Refused);
+
+        await bench.RestartAsync();
+        service = bench.Service;
+        string key = WatchGain.KeyFor(state.RadioId, RadioKind.RtlSdr);
+        Assert.Equal(new[] { true, true, false }, service.Settings.Watches.Select(w => w.Gains.ContainsKey(key)));
+        await service.ResumeAsync();
+        await Until(() => service.IsListening, "listening after the restart");
+        Assert.Equal(20, radio.LNAGainDb + radio.VGAGainDb);
+
+        // Another radio, or another kind in the same probe, is not touched by it
+        Assert.Equal(new WatchGain(24, 14, true), WatchGain.Of(service.Settings.Watches, state.RadioId, RadioKind.HackRf));
     }
 
     [Fact]
