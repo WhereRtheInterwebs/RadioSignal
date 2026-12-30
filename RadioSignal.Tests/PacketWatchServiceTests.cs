@@ -576,6 +576,7 @@ public class PacketWatchServiceTests
         Assert.Empty(bench.Scheduler.Leases);
         await Task.Delay(1000);
         Assert.Empty(bench.Scheduler.Leases); // left alone long enough to be taken
+        Assert.Equal("Waiting for a radio", bench.Service.Segments[0].Status); // free but set aside: it keeps the reason it has
     }
 
     [Fact]

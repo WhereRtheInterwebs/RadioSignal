@@ -64,7 +64,8 @@ public sealed class PacketWatchService : IAsyncDisposable
         public Task? Task;
         public RadioHost? Host;
         public PacketWatchReceiver? Receiver;
-        public string Status = "Starting…";
+        public const string Starting = "Starting…";
+        public string Status = Starting;
         public long DroppedTransfers;
         public bool Active => Task is { IsCompleted: false };
         public WatchGain? Gain => Watches.Select(w => w.Gain).FirstOrDefault(g => g != null);
@@ -458,7 +459,11 @@ public sealed class PacketWatchService : IAsyncDisposable
         }
         var holders = able.Select(h => (Host: h, Lease: _pipelines.Scheduler.LeaseOn(h.Id))).Where(x => x.Lease != null).ToList();
         if (holders.Count == 0)
-            return "No radio free";
+        {
+            // Released since it was found taken, or set aside for a moment: why it stopped listening still holds, and is what the log should say
+            lock (_gate)
+                return run.Status == SegmentRun.Starting ? "No radio free" : run.Status;
+        }
         return holders.All(h => h.Lease!.Request.Owner == Owner)
             ? "No radio free: the watches above it have them all"
             : "Paused: " + string.Join(", ", holders.Where(h => h.Lease!.Request.Owner != Owner).Select(h => $"{h.Lease!.Request.Owner} has {h.Host.DisplayName}"));
