@@ -25,7 +25,16 @@
         <i class="bi bi-search text-muted"></i>
         <input type="text" class="form-control form-control-sm tc-search-input"
                placeholder="Filter captures or protocols..."
-               @bind="_searchQuery" @bind:event="oninput" />
+               @bind="_searchQuery" @bind:event="oninput"
+               @onkeydown="OnSearchKeyDown"
+               @ref="_searchInput" />
+        @if (_searchQuery.Length > 0)
+        {
+            <button type="button" class="tc-search-clear" title="Clear filter (Esc)" aria-label="Clear filter"
+                    @onclick="ClearSearchAsync">
+                <i class="bi bi-x-lg"></i>
+            </button>
+        }
     </div>
 
     <!-- Main Category Tabs -->
@@ -303,6 +312,20 @@
                    (s.PayloadCode.HasValue && s.PayloadCode.Value.ToString("X").Contains(q, StringComparison.OrdinalIgnoreCase));
         })
         .ToList();
+
+    private ElementReference _searchInput;
+
+    private async Task ClearSearchAsync()
+    {
+        _searchQuery = string.Empty;
+        try { await _searchInput.FocusAsync(); } catch { }
+    }
+
+    private async Task OnSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && _searchQuery.Length > 0)
+            await ClearSearchAsync();
+    }
 
     private string? _renamingPath;
     private string _renameValue = string.Empty;
