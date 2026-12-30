@@ -162,7 +162,7 @@
                 <label class="pw-field"><span>User</span><input class="form-control form-control-sm" @bind="_user" autocomplete="off" /></label>
                 <label class="pw-field"><span>Password</span><input class="form-control form-control-sm" type="password" @bind="_password" autocomplete="new-password" placeholder="@(Watch.Settings.Mqtt.Password.Length > 0 ? "Unchanged" : "")" /></label>
             </div>
-            <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_homeAssistant" /> Announce the devices to Home Assistant</label>
+            <label class="pw-check" title="Off: readings are still published, but Home Assistant won't add the devices by itself"><input type="checkbox" role="switch" class="pw-switch" @bind="_homeAssistant" /> Announce the devices to Home Assistant</label>
             <div class="pw-note">The password is stored as plain text on this computer.</div>
             @if (_mqttError != null)
             {
