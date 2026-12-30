@@ -142,11 +142,11 @@ public sealed class SkyWatchBackgroundTests : IDisposable
         using (await _scheduler.AcquireAsync(new RadioRequest { Owner = "Packet Watch", Priority = RadioPriority.Monitor, Preemptible = true }))
         {
             await _service.SuperviseAsync();
-            Assert.False(_service.IsRunning);
+            Assert.False(_service.IsReceiving);
+            Assert.False(_service.IsSimulated);
             Assert.Empty(_scheduler.Waiting);
         }
-        await _service.SuperviseAsync();
-        Assert.True(_service.IsRunning);
+        await Until(() => Held == RadioPriority.Monitor && _service.IsReceiving);
     }
 
     [Fact]

@@ -27,7 +27,7 @@
         <div @ref="_list">
         @foreach (var watch in watches)
         {
-            <div class="pw-hook" @key="watch.Id" data-sort-id="@watch.Id">
+            <div class="pw-hook @(watch.Id == LitWatch ? "pw-lit" : null)" @key="watch.Id" data-sort-id="@watch.Id">
                 @if (_watch?.Id == watch.Id)
                 {
                     <WatchEditor Watch="_watch" OnSave="SaveWatch" OnCancel="() => _watch = null" />
@@ -40,21 +40,34 @@
                             <button type="button" class="pw-grab" title="Drag to reorder" aria-label="Reorder: drag, or use the up and down arrow keys"><i class="bi bi-grip-vertical"></i></button>
                         }
                         <input type="checkbox" role="switch" class="pw-switch" aria-label="Listen for it" checked="@watch.Enabled" @onchange="e => SaveWatch(watch with { Enabled = e.Value is true })" />
-                        <span class="pw-grow">
+                        <div class="pw-grow">
                             <strong>@(watch.Name.Length > 0 ? watch.Name : watch.ToString())</strong>
                             <span class="pw-note">@(watch.Name.Length > 0 ? watch + " · " : "")@(watch.Protocols.Count == 0 ? "all protocols" : string.Join(", ", watch.Protocols))</span>
                             @foreach (var segment in Segments.Where(s => s.Segment.WatchIds.Contains(watch.Id)))
                             {
                                 @if (segment.Listening)
                                 {
-                                    <span class="pw-note pw-ok"><i class="bi bi-broadcast"></i> @(segment.Radio ?? "Simulated radio") · @PartOf(watch, segment.Segment)</span>
+                                    <div class="pw-tuned">
+                                        <span class="pw-note pw-ok"><i class="bi bi-broadcast"></i> @(segment.Radio ?? "Simulated radio") · @PartOf(watch, segment.Segment)</span>
+                                        @if (segment.Gain is { } gain)
+                                        {
+                                            bool open = _gainOf == (watch.Id, gain.RadioId);
+                                            <button type="button" class="pw-cog @(segment.ClippedFraction > 0.001 || segment.Channels.Any(c => c.IsDeaf) || gain.Refused ? "pw-waiting" : null)" title="@($"{segment.Radio}: gain {GainEditor.Words(gain)}")"
+                                                    aria-label="@($"Gain of {segment.Radio}: {GainEditor.Words(gain)}")" aria-expanded="@(open ? "true" : "false")"
+                                                    @onclick="() => _gainOf = open ? null : (watch.Id, gain.RadioId)"><i class="bi bi-gear"></i></button>
+                                            @if (open)
+                                            {
+                                                <GainEditor Segment="segment" SharedWith="@watches.Where(w => w.Id != watch.Id && segment.Segment.WatchIds.Contains(w.Id)).Select(w => w.Name.Length > 0 ? w.Name : w.ToString()).ToArray()" OnClose="() => _gainOf = null" />
+                                            }
+                                        }
+                                    </div>
                                 }
                                 else
                                 {
                                     <span class="pw-note pw-waiting"><i class="bi bi-hourglass-split"></i> @PartOf(watch, segment.Segment) · @segment.Status</span>
                                 }
                             }
-                        </span>
+                        </div>
                         @if (_deleting == watch.Id)
                         {
                             <button type="button" class="btn btn-sm btn-danger" @onclick="() => DeleteWatch(watch.Id)">Delete</button>
@@ -163,10 +176,13 @@
     /// parameters, which stay equal, Blazor would skip it and leave the settings shown here out of date.
     /// </summary>
     [Parameter, EditorRequired] public IReadOnlyList<SegmentState> Segments { get; set; } = Array.Empty<SegmentState>();
+    /// <summary>The watch to light: it hears the device under the pointer.</summary>
+    [Parameter] public string? LitWatch { get; set; }
     [Parameter] public EventCallback OnToggleCollapse { get; set; }
     [Parameter] public EventCallback<WatchDevice> OnImported { get; set; }
 
     private WatchSpec? _watch;
+    private (string WatchId, string RadioId)? _gainOf;
     private List<RemoteDevice> _files = new();
     private string? _file, _importError, _mqttError, _deleting;
     private bool _mqttOn, _tls, _homeAssistant;
@@ -225,7 +241,9 @@
         _watch = null;
         Watch.Update(s => s with
         {
-            Watches = s.Watches.Any(w => w.Id == watch.Id) ? s.Watches.Select(w => w.Id == watch.Id ? watch : w).ToArray() : s.Watches.Append(watch).ToArray(),
+            Watches = s.Watches.Any(w => w.Id == watch.Id) ? s.Watches.Select(w => w.Id == watch.Id
+                // A gain may have been set since the watch was opened to edit
+                ? watch with { Gains = w.Gains } : w).ToArray() : s.Watches.Append(watch).ToArray(),
         });
     }
 

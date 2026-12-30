@@ -9,7 +9,14 @@ namespace RadioSignalUI.Services.PacketWatch;
 
 /// <summary>What one radio's worth of watches is doing, for the page.</summary>
 public sealed record SegmentState(WatchSegment Segment, bool Listening, string? Radio, string Status, IReadOnlyList<WatchChannelState> Channels,
-    double ClippedFraction, long DroppedTransfers, long BurstsDropped);
+    double ClippedFraction, long DroppedTransfers, long BurstsDropped)
+{
+    /// <summary>The radio's gain, or null without a radio.</summary>
+    public RadioGainState? Gain { get; init; }
+}
+
+/// <summary>The gain a radio listens with. <paramref name="Refused"/>: the radio did not take it.</summary>
+public sealed record RadioGainState(string RadioId, RadioKind Kind, WatchGain Gain, bool Refused);
 
 /// <summary>What is known of a device now, for the page.</summary>
 public sealed record DeviceState(WatchDevice Device, DeviceEvent? Latest, LoggedEvent? Logged, bool Overdue, TimeSpan? Interval, bool LayoutMissing);
@@ -64,10 +71,15 @@ public sealed class PacketWatchService : IAsyncDisposable
         public Task? Task;
         public RadioHost? Host;
         public PacketWatchReceiver? Receiver;
-        public string Status = "Starting…";
+        public const string Starting = "Starting…";
+        public string Status = Starting;
         public long DroppedTransfers;
         public bool Active => Task is { IsCompleted: false };
-        public WatchGain? Gain => Watches.Select(w => w.Gain).FirstOrDefault(g => g != null);
+        public RadioPipeline.RxLease? Lease;
+        /// <summary>Held while the radio's gain is set, which takes a while on a probe.</summary>
+        public readonly object GainGate = new();
+        public WatchGain? AppliedGain;
+        public bool GainRefused;
     }
 
     /// <param name="protocols">Only asked for so that the protocols saved in Protocol Studio are loaded before the first packet, with no page open.</param>
@@ -167,7 +179,10 @@ public sealed class PacketWatchService : IAsyncDisposable
             lock (_gate)
                 return _runs.Select(r => new SegmentState(r.Segment, r.Receiver != null, r.Host?.DisplayName, r.Status,
                     r.Receiver?.Channels ?? Array.Empty<WatchChannelState>(), r.Receiver?.ClippedFraction ?? 0, r.DroppedTransfers,
-                    r.Receiver?.BurstsDropped ?? 0)).ToArray();
+                    r.Receiver?.BurstsDropped ?? 0)
+                {
+                    Gain = r.Host is { } host ? new RadioGainState(host.Id, host.HardwareKind, GainFor(r, host), r.GainRefused) : null,
+                }).ToArray();
         }
     }
 
@@ -397,7 +412,7 @@ public sealed class PacketWatchService : IAsyncDisposable
 
     private static string Describe(WatchSegment segment, IReadOnlyList<WatchSpec> watches) =>
         $"{segment.CenterMHz:R} {segment.SampleRateMHz:R} {string.Join(';', segment.Channels)} "
-        + string.Join(';', watches.Where(w => segment.WatchIds.Contains(w.Id)).Select(w => $"{w.Id} {w.Gain} {string.Join(',', w.Protocols)}"));
+        + string.Join(';', watches.Where(w => segment.WatchIds.Contains(w.Id)).Select(w => $"{w.Id} {string.Join(',', w.Protocols)}"));
 
     /// <summary>How <paramref name="host"/> would be set for a segment.</summary>
     private static (double RateMHz, double FilterMHz) SetupFor(WatchSegment segment, RadioHost host)
@@ -458,7 +473,11 @@ public sealed class PacketWatchService : IAsyncDisposable
         }
         var holders = able.Select(h => (Host: h, Lease: _pipelines.Scheduler.LeaseOn(h.Id))).Where(x => x.Lease != null).ToList();
         if (holders.Count == 0)
-            return "No radio free";
+        {
+            // Released since it was found taken, or set aside for a moment: why it stopped listening still holds, and is what the log should say
+            lock (_gate)
+                return run.Status == SegmentRun.Starting ? "No radio free" : run.Status;
+        }
         return holders.All(h => h.Lease!.Request.Owner == Owner)
             ? "No radio free: the watches above it have them all"
             : "Paused: " + string.Join(", ", holders.Where(h => h.Lease!.Request.Owner != Owner).Select(h => $"{h.Lease!.Request.Owner} has {h.Host.DisplayName}"));
@@ -474,7 +493,7 @@ public sealed class PacketWatchService : IAsyncDisposable
             return;
         }
         var (rate, filter) = SetupFor(run.Segment, host);
-        var gain = run.Gain ?? WatchGain.DefaultFor(host.HardwareKind);
+        var gain = GainFor(run, host);
         RadioPipeline.RxLease? lease = null;
         using (var patience = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -506,7 +525,69 @@ public sealed class PacketWatchService : IAsyncDisposable
             SetAside(host, 10);
             return;
         }
+        lock (_gate)
+            (run.Lease, run.AppliedGain, run.GainRefused) = (lease, gain, false);
         Launch(run, host, t => ReadRadio(run, lease, rate, t), token);
+    }
+
+    /// <summary>The gain as it is set now, not when the segment was planned.</summary>
+    private WatchGain GainFor(SegmentRun run, RadioHost host) =>
+        WatchGain.Of(_store.Current.Watches.Where(w => run.Segment.WatchIds.Contains(w.Id)).ToArray(), host.Id, host.HardwareKind);
+
+    /// <summary>
+    /// Sets the gain of a radio that is listening, live, and remembers it for that radio in every watch it serves now.
+    /// </summary>
+    public void SetGain(string radioId, WatchGain gain)
+    {
+        SegmentRun? run;
+        RadioHost? host;
+        lock (_gate)
+        {
+            run = _runs.FirstOrDefault(r => r.Host?.Id == radioId);
+            host = run?.Host;
+        }
+        if (run == null || host == null)
+            return;
+        string key = WatchGain.KeyFor(host.Id, host.HardwareKind);
+        gain = gain.For(host.HardwareKind);
+        Update(s => s with
+        {
+            Watches = s.Watches.Select(w => run.Segment.WatchIds.Contains(w.Id)
+                ? w with { Gains = new Dictionary<string, WatchGain>(w.Gains) { [key] = gain } } : w).ToArray(),
+        });
+        // A probe answers over the network: the page doesn't wait for it
+        _ = Task.Run(() => ApplyGain(run));
+    }
+
+    /// <summary>Gives a segment's radio the gain that is set now, if it has another. Whichever call comes last applies the latest.</summary>
+    private void ApplyGain(SegmentRun run)
+    {
+        lock (run.GainGate)
+        {
+            RadioPipeline.RxLease? lease;
+            WatchGain wanted;
+            lock (_gate)
+            {
+                if (run.Lease == null || run.Host == null)
+                    return;
+                lease = run.Lease;
+                wanted = GainFor(run, run.Host);
+                if (wanted == run.AppliedGain && !run.GainRefused)
+                    return;
+            }
+            bool taken = lease.SetGains(wanted.LnaDb, wanted.VgaDb, wanted.Amp);
+            lock (_gate)
+            {
+                if (run.Lease != lease)
+                    return;
+                run.GainRefused = !taken;
+                if (taken)
+                    run.AppliedGain = wanted;
+                // Even a refused change may have been made in part
+                run.Receiver?.GainChanged();
+            }
+        }
+        RaiseChanged();
     }
 
     private void SetAside(RadioHost host, double seconds)
@@ -536,6 +617,7 @@ public sealed class PacketWatchService : IAsyncDisposable
                 {
                     run.Receiver = null;
                     run.Host = null;
+                    run.Lease = null;
                 }
                 if (!token.IsCancellationRequested)
                     SetWaiting(run, ended);
@@ -575,6 +657,8 @@ public sealed class PacketWatchService : IAsyncDisposable
         using (token.Register(lease.Dispose))
         using (var receiver = NewReceiver(run, rateMHz))
         {
+            // It may have been changed while the radio was being opened
+            ApplyGain(run);
             try
             {
                 if (lease is RadioPipeline.PackedRxLease packed)

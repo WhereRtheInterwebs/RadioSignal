@@ -9,6 +9,15 @@
     const SECTORS = 72;          // coverage: 5° sectors
     const PLANE = '<svg viewBox="0 0 24 24" width="100%" height="100%"><path d="M12 2c.7 0 1.2.6 1.2 1.4v5.4l7.6 4.4v2l-7.6-2.3v4.6l2.2 1.7v1.6L12 19.9l-3.4.9v-1.6l2.2-1.7v-4.6l-7.6 2.3v-2l7.6-4.4V3.4C10.8 2.6 11.3 2 12 2z"/></svg>';
 
+    // Seen from above, nose up: cabin, tail boom with fin and tail rotor, and four main rotor blades
+    const HELI = '<svg viewBox="0 0 24 24" width="100%" height="100%">'
+        + '<path d="M12 4.2c1.9 0 3 1.9 3 4.6 0 2.5-.9 4.2-2.2 4.9l-.3 6h1.9v1.4h-1.9v1h-1v-1H9.6v-1.4h1.9l-.3-6C9.9 13 9 11.3 9 8.8c0-2.7 1.1-4.6 3-4.6z"/>'
+        + '<g transform="rotate(45 12 9)"><rect x="1.5" y="8.35" width="21" height="1.3" rx=".6"/><rect x="11.35" y="-1.5" width="1.3" height="21" rx=".6"/></g></svg>';
+    // ICAO type designators of the common helicopters, for a registry that gives a type but not the kind of aircraft
+    const HELI_TYPES = new Set(('A109 A119 A129 A139 A149 A169 A189 ALO2 ALO3 AS32 AS3B AS50 AS55 AS65 B06 B06T B105 B212 B214 B222 B230 B407 B412 '
+        + 'B427 B429 B430 B47G B47J B505 BK17 EC20 EC25 EC30 EC35 EC45 EC55 EC75 EH10 EN28 EN48 EXPL G2CA GAZL H12T H160 H269 H46 H47 H500 H53 H53S H60 H64 '
+        + 'HUCO KA27 KA32 KA50 KA52 KMAX LAMA LYNX MI2 MI24 MI26 MI8 NH90 PUMA R22 R44 R66 S61 S61R S64 S76 S92 TIGR UH1 UH12 UH1Y').split(' '));
+
     let map = null, dotNet = null, listEl = null, detailEl = null, countEl = null, alertEl = null;
     let trafficLayer = null, trailLayer = null, ringLayer = null, coverageLayer = null, estLayer = null, refMarker = null, trailRenderer = null;
     const alerted = new Set();          // aircraft whose emergency has been announced
@@ -20,6 +29,7 @@
     let filter = '';                    // the page's search text, upper case: the list shows only aircraft that match
     const online = new Map();           // "key|callsign" -> online lookups for a selected aircraft (route, identity), or null
     const onlinePending = new Set();
+    const onlineTypes = new Map();      // ICAO address -> type designator an online lookup gave
     const photos = new Map();           // hex -> { src, link, by } from Planespotters, or null
     const photoPending = new Set();
     let estDrawn = null;                // key + radius of the estimated-range ring on the map
@@ -210,13 +220,26 @@
         return false;
     }
 
+    // Whether to draw a helicopter. A registry that says what kind of aircraft it is wins, since some transponders are
+    // set to the wrong category; otherwise its type designator or the category it broadcasts (A7: rotorcraft) will do.
+    // Anything unknown is drawn as an airplane.
+    function isHelicopter(a) {
+        const r = info(a);
+        const kind = (r && r.kind) || '';
+        if (/^(Rotorcraft|Helicopter|Gyroplane)/.test(kind)) return true;
+        if (/^(Fixed wing|Landplane|Seaplane|Amphibian)/.test(kind)) return false;
+        const type = (r && r.type) || onlineTypes.get(a.key) || '';
+        return a.category === 'A7' || HELI_TYPES.has(type.toUpperCase());
+    }
+
     function makeMarker(p) {
         // The label sits in the icon, turned back against the map's rotation so it always reads upright
-        const icon = L.divIcon({ className: 'sw-plane', html: `<div class="sw-plane-body">${PLANE}</div><div class="sw-unrot"><span class="sw-plane-label"></span></div>`, iconSize: [32, 32], iconAnchor: [16, 16] });
+        const icon = L.divIcon({ className: 'sw-plane', html: `<div class="sw-plane-body"></div><div class="sw-unrot"><span class="sw-plane-label"></span></div>`, iconSize: [32, 32], iconAnchor: [16, 16] });
         const m = L.marker([p.a.lat, p.a.lon], { icon, keyboard: false, riseOnHover: true });
         m.on('click', () => select(p.a.key, false));
         m.addTo(trafficLayer);
         p.marker = m;
+        p.heli = null;      // styleMarker draws the shape
         styleMarker(p);
     }
 
@@ -225,6 +248,8 @@
         if (!el) return;
         const body = el.firstChild;
         const a = p.a;
+        const heli = isHelicopter(a);
+        if (p.heli !== heli) { p.heli = heli; body.innerHTML = heli ? HELI : PLANE; }
         body.style.transform = `rotate(${a.trk ?? 0}deg)`;
         body.style.color = (a.flags & F.Emergency) ? '#ef4444' : altColor(a);
         el.classList.toggle('sw-emergency', (a.flags & F.Emergency) !== 0);
@@ -667,7 +692,15 @@
         if (!onlinePending.has(k)) {
             onlinePending.add(k);
             dotNet.invokeMethodAsync('OnlineDetail', icao ? a.key : 0xFFFFFFFF, a.callsign || null)
-                .then(r => { online.set(k, r); renderDetail(); })
+                .then(r => {
+                    online.set(k, r);
+                    if (icao && r && r.aircraft && r.aircraft.type) {
+                        onlineTypes.set(a.key, r.aircraft.type);
+                        const p = planes.get(a.key);
+                        if (p) styleMarker(p);
+                    }
+                    renderDetail();
+                })
                 .catch(() => online.set(k, null))
                 .finally(() => onlinePending.delete(k));
         }
@@ -1146,6 +1179,7 @@
         /** Online lookups or photos were turned on or off: ask about the selected aircraft again. */
         clearOnlineInfo() {
             online.clear();
+            onlineTypes.clear();
             photos.clear();
             renderDetail();
         },

@@ -351,8 +351,8 @@ Each can be merged and is useful alone.
 
 ## Risks
 
-- **Gain.** A remote in the same room and a weather station outside differ greatly in strength. Phase 1 uses one gain
-  per watch, set by hand, and warns on clipping. An automatic setting is harder than in Sky Watch, because there is too
+- **Gain.** A remote in the same room and a weather station outside differ greatly in strength. Each
+  radio has its own gain in each watch, set by hand, and the page warns on clipping. An automatic setting is harder than in Sky Watch, because there is too
   little traffic to judge by.
 - **Load.** The cost of a full band of overlapping channels on one RTL-SDR is an estimate until measured in phase 5.
 - **Weak FSK signals.** Finding bursts by power alone may miss signals that a filter matched to them would catch.
@@ -384,9 +384,12 @@ samples and heard by the real receiver, with a log of their own.
 Learned on real radios on 2026-12-29 (a HackRF and two RTL-SDRs, a few minutes):
 
 - **A gain is always set.** A stream opened without one keeps what the radio's last user chose. On a HackRF that was 0
-  dB: its samples never changed, and the rounding noise looked like a busy channel. Without a gain of its own a watch gets
-  24 + 20 dB on a HackRF and 32 dB on an RTL-SDR (which clipped at 44 dB). The page says when a gain is too low to hear
+  dB: its samples never changed, and the rounding noise looked like a busy channel. Until one is set, a radio gets
+  24 + 20 dB if it is a HackRF and 32 dB if it is an RTL-SDR (which clipped at 44 dB). The page says when a gain is too low to hear
   anything.
+- **Gain belongs to a radio in a watch** (`WatchSpec.Gains`), and is set live from the watch's status line. Watches that
+  share a radio are set together. The noise floor is learned anew after a change, or a higher gain would look busy for
+  minutes. A gain saved before this, one for all radios (`WatchSpec.Gain`), is used until a radio has its own.
 - **Busy** is judged only after the first second. Only pieces of something that never stops are skipped. A packet sent
   while the noise is high is still decoded.
 - A sender near 433.99 MHz, about every 50 s, is decoded as a Hormann HSM remote whose bits change. It is

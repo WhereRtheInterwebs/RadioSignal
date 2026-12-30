@@ -7,7 +7,7 @@
 @implements IDisposable
 
 <PageFavicon Href="favicons/ear.svg" />
-<PageTitle>@(Watch.NewSenders > 0 ? $"({Watch.NewSenders}) " : "")Packet Watch — RadioSignal</PageTitle>
+<PageTitle>@(NewInInbox > 0 ? $"({NewInInbox}) " : "")Packet Watch — RadioSignal</PageTitle>
 
 <div class="pw-workbench">
     <header class="pw-topbar">
@@ -64,7 +64,13 @@
     <div class="pw-main">
     <div class="pw-columns">
         <section class="pw-card">
-            <h5><i class="bi bi-cpu"></i> Devices</h5>
+            <h5>
+                <i class="bi bi-cpu"></i> Devices
+                @if (!ShowInbox)
+                {
+                    <span class="pw-note pw-inbox-empty" title="Unknown senders appear in an Inbox beside the devices"><i class="bi bi-inbox"></i> Inbox empty</span>
+                }
+            </h5>
             <div class="pw-card-body">
             @if (_devices.Count == 0)
             {
@@ -81,7 +87,8 @@
             <div class="pw-devices">
                 @foreach (var device in _devices)
                 {
-                    <button type="button" class="pw-device @(device.Overdue ? "pw-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)" title="Edit, webhooks and MQTT">
+                    <button type="button" class="pw-device @(device.Overdue ? "pw-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)" title="Edit, webhooks and MQTT"
+                            @onmouseenter="() => _hovered = device.Device.Id" @onmouseleave="() => _hovered = null">
                         <span class="pw-device-name">
                             <i class="bi @(device.Device.Kind == WatchDeviceKind.Remote ? "bi-controller" : "bi-thermometer-half")"></i> @device.Device.Name
                             @if (device.Overdue)
@@ -127,77 +134,80 @@
             </div>
         </section>
 
-        <section class="pw-card">
-            <h5>
-                <i class="bi bi-inbox"></i> Inbox
-                @if (_inbox.Count > 0)
+        @if (ShowInbox)
+        {
+            <section class="pw-card @(NewInInbox > 0 ? "pw-inbox-new" : null)">
+                <h5>
+                    <i class="bi bi-inbox"></i> Inbox
+                    @if (_inbox.Count > 0)
+                    {
+                        <span class="pw-tag">@_inbox.Count</span>
+                    }
+                </h5>
+                <div class="pw-card-body">
+                @if (_inbox.Count == 0)
                 {
-                    <span class="pw-tag">@_inbox.Count</span>
+                    <p class="pw-help">Unknown senders appear here.</p>
                 }
-            </h5>
-            <div class="pw-card-body">
-            @if (_inbox.Count == 0)
-            {
-                <p class="pw-help">Unknown senders appear here.</p>
-            }
-            @if (_inboxError != null)
-            {
-                <div class="pw-error" role="alert">@_inboxError</div>
-            }
-            @foreach (var sender in _inbox)
-            {
-                <div class="pw-sender" @key="sender.Key">
-                    <div class="pw-sender-head">
-                        <span>
-                            <strong>@sender.Protocol</strong>
-                            @if (_unseen.Contains(sender.Key))
+                @if (_inboxError != null)
+                {
+                    <div class="pw-error" role="alert">@_inboxError</div>
+                }
+                @foreach (var sender in _inbox)
+                {
+                    <div class="pw-sender" @key="sender.Key">
+                        <div class="pw-sender-head">
+                            <span>
+                                <strong>@sender.Protocol</strong>
+                                @if (_unseen.Contains(sender.Key))
+                                {
+                                    <span class="pw-tag pw-tag-new">New</span>
+                                }
+                                @if (sender.Identity.Count == 0)
+                                {
+                                    <span class="pw-note pw-mono" title="Grouped by its exact bits: no field looks like an address">@SignalGeneratorHelper.BinaryToHex(sender.Bits)</span>
+                                }
+                            </span>
+                            <span class="pw-note pw-heard">
+                                <span title="Times heard">@sender.Events ×</span>
+                                <span title="Frequency"><i class="bi bi-soundwave"></i> @sender.FrequencyMHz.ToString("0.000") MHz</span>
+                                <span title="Signal strength above the noise"><i class="bi @StrengthIcon(sender.SnrDb)"></i> @sender.SnrDb.ToString("0") dB</span>
+                                <span title="Last heard"><i class="bi bi-clock-history"></i> @Ago(sender.LastUtc)</span>
+                            </span>
+                        </div>
+                        <div class="pw-fields">
+                            @foreach (var (name, text, identity) in Fields(sender))
                             {
-                                <span class="pw-tag pw-tag-new">New</span>
+                                <span class="pw-field-chip @(identity ? "pw-field-id" : null)" title="@(identity ? "Senders are grouped by this field: a guess until you add the device" : null)"><span>@name</span><span>@text</span></span>
                             }
-                            @if (sender.Identity.Count == 0)
+                        </div>
+                        <div class="pw-buttons">
+                            <button class="btn btn-sm btn-outline-primary pw-add" title="Add it to your devices: give it a name and choose the fields to use" aria-label="Add device" @onclick="() => AddDevice(sender)"><i class="bi bi-plus-lg"></i> Device</button>
+                            @foreach (var known in Watch.MayBe(sender))
                             {
-                                <span class="pw-note pw-mono" title="Grouped by its exact bits: no field looks like an address">@SignalGeneratorHelper.BinaryToHex(sender.Bits)</span>
+                                <button class="btn btn-sm btn-outline-info" title="It has the same layout and has not been heard since this one appeared. Some sensors pick a new ID when their battery is changed" @onclick="() => _inboxError = Watch.Rebind(sender, known.Id)">This is @known.Name</button>
                             }
-                        </span>
-                        <span class="pw-note pw-heard">
-                            <span title="Times heard">@sender.Events ×</span>
-                            <span title="Frequency"><i class="bi bi-soundwave"></i> @sender.FrequencyMHz.ToString("0.000") MHz</span>
-                            <span title="Signal strength above the noise"><i class="bi @StrengthIcon(sender.SnrDb)"></i> @sender.SnrDb.ToString("0") dB</span>
-                            <span title="Last heard"><i class="bi bi-clock-history"></i> @Ago(sender.LastUtc)</span>
-                        </span>
+                            @if (Watch.HasSignal(sender.Key))
+                            {
+                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center" title="Open in Packet Analyzer, in a new window (copies its signal to your captures)" aria-label="Open in Packet Analyzer" @onclick="() => OpenSignalAsync(sender)">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/></svg>
+                                </button>
+                            }
+                            <select class="form-select form-select-sm pw-ignore" aria-label="Ignore" value="" @onchange="e => Ignore(sender, e)">
+                                <option value="">Ignore…</option>
+                                <option value="@IgnoreScope.Sender">This sender</option>
+                                <option value="@IgnoreScope.Packet">Only this exact packet</option>
+                                <option value="@IgnoreScope.Protocol">All unknown @sender.Protocol</option>
+                            </select>
+                        </div>
                     </div>
-                    <div class="pw-fields">
-                        @foreach (var (name, text, identity) in Fields(sender))
-                        {
-                            <span class="pw-field-chip @(identity ? "pw-field-id" : null)" title="@(identity ? "Senders are grouped by this field: a guess until you add the device" : null)"><span>@name</span><span>@text</span></span>
-                        }
-                    </div>
-                    <div class="pw-buttons">
-                        <button class="btn btn-sm btn-outline-primary pw-add" title="Add it to your devices: give it a name and choose the fields to use" aria-label="Add device" @onclick="() => AddDevice(sender)"><i class="bi bi-plus-lg"></i> Device</button>
-                        @foreach (var known in Watch.MayBe(sender))
-                        {
-                            <button class="btn btn-sm btn-outline-info" title="It has the same layout and has not been heard since this one appeared. Some sensors pick a new ID when their battery is changed" @onclick="() => _inboxError = Watch.Rebind(sender, known.Id)">This is @known.Name</button>
-                        }
-                        @if (Watch.HasSignal(sender.Key))
-                        {
-                            <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center" title="Open in Packet Analyzer, in a new window (copies its signal to your captures)" aria-label="Open in Packet Analyzer" @onclick="() => OpenSignalAsync(sender)">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/></svg>
-                            </button>
-                        }
-                        <select class="form-select form-select-sm pw-ignore" aria-label="Ignore" value="" @onchange="e => Ignore(sender, e)">
-                            <option value="">Ignore…</option>
-                            <option value="@IgnoreScope.Sender">This sender</option>
-                            <option value="@IgnoreScope.Packet">Only this exact packet</option>
-                            <option value="@IgnoreScope.Protocol">All unknown @sender.Protocol</option>
-                        </select>
-                    </div>
+                }
                 </div>
-            }
-            </div>
-        </section>
+            </section>
+        }
     </div>
 
-    <TimelineCard Timeline="_timeline" Picked="_picked" OnPick="Pick">
+    <TimelineCard Timeline="_timeline" Picked="_picked" Lit="@_hovered" OnPick="Pick">
         <select class="form-select form-select-sm" aria-label="Device" @bind="_logDevice" @bind:after="Load">
             <option value="">Everything</option>
             @foreach (var device in _devices)
@@ -243,7 +253,7 @@
                             }
                             else if (row.Event is { } e)
                             {
-                                <tr @key="e.Id">
+                                <tr class="@(_hovered != null && e.DeviceId == _hovered ? "pw-lit" : null)" @key="e.Id">
                                     <td class="pw-nowrap" title="@e.Utc.ToString("u")">@Time(e.Utc)</td>
                                     <td>@(e.DeviceId is { } id ? DeviceName(id) : "Unknown") <span class="pw-note">@(e.DeviceId == null ? e.Protocol : "")</span></td>
                                     <td>
@@ -268,7 +278,7 @@
         }
     </section>
     </div>
-    <SettingsPanel @ref="_panel" Segments="Watch.Segments" Collapsed="!_settings" OnToggleCollapse="() => ShowSettingsAsync(!_settings)" OnImported="d => Open(d, null, isNew: true)" />
+    <SettingsPanel @ref="_panel" Segments="Watch.Segments" LitWatch="@HoveredWatch" Collapsed="!_settings" OnToggleCollapse="() => ShowSettingsAsync(!_settings)" OnImported="d => Open(d, null, isNew: true)" />
     </div>
 
     @if (_editing is { } editing)
@@ -295,8 +305,20 @@
     private (string Rows, int Hours, DateTime Utc) _drawn;
     private (DateTime FromUtc, DateTime ToUtc)? _picked;
     private string? _inboxError;
+    /// <summary>The device under the pointer: its packets and the watch that hears it are lit in the other cards.</summary>
+    private string? _hovered;
     private (WatchDevice Device, string? Bits, bool IsNew)? _editing;
     private int _changed = 1;
+
+    /// <summary>The ones marked New. Not the service's count, which this page sets to 0 even in a tab nobody looks at.</summary>
+    private int NewInInbox => _inbox.Count(s => _unseen.Contains(s.Key));
+
+    /// <summary>The watch that last heard the device under the pointer; null when it was never heard.</summary>
+    private string? HoveredWatch => _hovered == null ? null : _devices.FirstOrDefault(d => d.Device.Id == _hovered)?.Logged?.WatchId;
+
+    /// <summary>Once every sender is known, the devices have the whole width. With no devices yet, their card points to the inbox.</summary>
+    private bool ShowInbox => _inbox.Count > 0 || _devices.Count == 0;
+
     private readonly CancellationTokenSource _closed = new();
 
     protected override void OnInitialized()
@@ -371,6 +393,8 @@
         _inbox = Watch.Inbox.OrderByDescending(s => s.FirstUtc).ToArray();
         foreach (var sender in _inbox.Where(s => !s.Seen))
             _unseen.Add(sender.Key);
+        if (_inbox.Count == 0)
+            _inboxError = null;
         // Looking at the page is looking at the inbox; the marks stay until it is closed
         if (RendererInfo.IsInteractive)
             Watch.MarkInboxSeen();
@@ -445,9 +469,9 @@
             if (Watch.IsRunning && !segment.Listening && Watch.IsListening)
                 yield return $"{string.Join(", ", segment.Segment.WatchIds.Select(WatchName))}: {segment.Status}";
             if (segment.ClippedFraction > 0.001)
-                yield return $"The signal is too strong for {segment.Radio}: {segment.ClippedFraction:P1} of the samples are clipped. Lower the gain in the watch's settings.";
+                yield return $"The signal is too strong for {segment.Radio}: {segment.ClippedFraction:P1} of the samples are clipped. Lower its gain beside the watch in Settings.";
             if (segment.Channels.Any(c => c.IsDeaf))
-                yield return $"The gain is too low for {segment.Radio} to hear much. Raise it in the watch's settings.";
+                yield return $"The gain is too low for {segment.Radio} to hear much. Raise it beside the watch in Settings.";
             if (segment.Channels.Any(c => c.IsBusy))
                 yield return $"Busy: something sends all the time on {string.Join(", ", segment.Channels.Where(c => c.IsBusy).Select(c => $"{c.Channel.CenterMHz:0.00}").Distinct())} MHz, so packets there may be missed.";
             if (segment.BurstsDropped > 0)
