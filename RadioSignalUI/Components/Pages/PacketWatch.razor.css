@@ -873,6 +873,114 @@
     display: block;
 }
 
+/* A watch's radio, and the cog that opens its gain over the page, as in the Listening Post */
+.pw-workbench ::deep .pw-tuned {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.pw-workbench ::deep .pw-cog {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.pw-workbench ::deep .pw-cog:hover, .pw-workbench ::deep .pw-cog[aria-expanded="true"] {
+    background: rgba(255, 255, 255, 0.1);
+    color: #e2e8f0;
+}
+
+.pw-workbench ::deep .pw-cog.pw-waiting {
+    color: #fbbf24;
+}
+
+.pw-workbench ::deep .pw-gain {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 25;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    width: max-content;
+    max-width: 16.5rem;
+    margin-top: 2px;
+    padding: 0.35rem 0.45rem;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    background: #0f172a;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    color: #94a3b8;
+    font-size: 0.74rem;
+}
+
+.pw-workbench ::deep .pw-gain-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.pw-workbench ::deep .pw-gain strong {
+    color: #e2e8f0;
+}
+
+.pw-workbench ::deep .pw-gain label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.pw-workbench ::deep .pw-gain input {
+    width: 3.6em;
+    height: 20px;
+    padding: 0 0.15rem;
+    border: 1px solid #334155;
+    border-radius: 3px;
+    background: #020617;
+    color: #e2e8f0;
+    color-scheme: dark;
+}
+
+.pw-workbench ::deep .pw-gain button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    height: 20px;
+    padding: 0 0.35rem;
+    border: 1px solid #334155;
+    border-radius: 3px;
+    background: transparent;
+    color: #94a3b8;
+}
+
+.pw-workbench ::deep .pw-gain button:hover {
+    border-color: #64748b;
+    color: #e2e8f0;
+}
+
+.pw-workbench ::deep .pw-gain button.on {
+    border-color: #ca8a04;
+    background: rgba(234, 179, 8, 0.18);
+    color: #fde047;
+}
+
+.pw-workbench ::deep .pw-gain button.pw-gain-close {
+    padding: 0 0.1rem;
+    border-color: transparent;
+}
+
 .pw-workbench ::deep .pw-overlay {
     position: fixed;
     inset: 0;

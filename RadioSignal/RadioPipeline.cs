@@ -1574,7 +1574,7 @@ namespace RadioSignal
                     hw.VGAGainDb = vgaGainDb ?? _VGAGainDb;
                     var stream = packing.StartPackedRx(fftSize, enableAmp);
                     _AMPEnable = enableAmp;
-                    lease = new PackedRxLease(this, stream, hold);
+                    lease = new PackedRxLease(this, stream, hold, hw);
                 }
                 catch (Exception ex)
                 {
@@ -1637,36 +1637,10 @@ namespace RadioSignal
         /// <summary>The radio, held for ADS-B decoded on it (see <see cref="OpenAdsbRxAsync"/>).</summary>
         public sealed class AdsbRxLease : RxLease
         {
-            private readonly IRadioDevice _device;
-            private readonly RadioPipeline _pipeline;
-
             internal AdsbRxLease(RadioPipeline owner, RadioSignal.Adsb.IAdsbStream stream, RadioHold hold, IRadioDevice device)
-                : base(owner, hold)
-            {
-                Stream = stream;
-                _device = device;
-                _pipeline = owner;
-            }
+                : base(owner, hold, device) => Stream = stream;
 
             public RadioSignal.Adsb.IAdsbStream Stream { get; }
-
-            /// <summary>Sets the radio's gains for this stream only (see <see cref="RawRxLease.SetGains"/>).</summary>
-            public bool SetGains(double lnaGainDb, double vgaGainDb, bool amp)
-            {
-                try
-                {
-                    _device.LNAGainDb = lnaGainDb;
-                    _device.VGAGainDb = vgaGainDb;
-                    _device.AMPEnable = amp;
-                    _pipeline._AMPEnable = amp;
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[RadioPipeline] Lease gain change refused: {ex.Message}");
-                    return false;
-                }
-            }
 
             private protected override void DisposeStream() => Stream.Dispose();
         }
@@ -1680,12 +1654,15 @@ namespace RadioSignal
         {
             private readonly RadioPipeline _owner;
             private readonly RadioHold _hold;
+            private readonly IRadioDevice _radio;
+            private readonly object _gainGate = new();
             private int _disposed;
 
-            private protected RxLease(RadioPipeline owner, RadioHold hold)
+            private protected RxLease(RadioPipeline owner, RadioHold hold, IRadioDevice radio)
             {
                 _owner = owner;
                 _hold = hold;
+                _radio = radio;
             }
 
             /// <summary>Cancelled when something more urgent wants the radio back.</summary>
@@ -1696,6 +1673,33 @@ namespace RadioSignal
             /// <summary>Why the radio is wanted back ("Transmit needs HackRF One"), or null while it isn't.</summary>
             public string? PreemptReason => _hold.PreemptReason;
 
+            /// <summary>
+            /// Sets the radio's gains for this stream only, live. They are not written to the pipeline, which puts its
+            /// own back when the lease ends. Returns false if the radio refused, or the lease has ended: the radio may
+            /// be someone else's by then.
+            /// </summary>
+            public bool SetGains(double lnaGainDb, double vgaGainDb, bool amp)
+            {
+                lock (_gainGate)
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                        return false;
+                    try
+                    {
+                        _radio.LNAGainDb = lnaGainDb;
+                        _radio.VGAGainDb = vgaGainDb;
+                        _radio.AMPEnable = amp;
+                        _owner._AMPEnable = amp;
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[RadioPipeline] Lease gain change refused: {ex.Message}");
+                        return false;
+                    }
+                }
+            }
+
             private protected abstract void DisposeStream();
 
             public void Dispose()
@@ -1703,15 +1707,17 @@ namespace RadioSignal
                 if (Interlocked.Exchange(ref _disposed, 1) != 0)
                     return;
                 try { DisposeStream(); } catch { }
-                _owner.EndRawRx(_hold);
+                // Not while a gain is being set, which would land on the radio's next user
+                lock (_gainGate)
+                    _owner.EndRawRx(_hold);
             }
         }
 
         /// <summary>The radio, held for one packed-band consumer (see <see cref="OpenPackedRxAsync"/>).</summary>
         public sealed class PackedRxLease : RxLease
         {
-            internal PackedRxLease(RadioPipeline owner, IPackedRxStream stream, RadioHold hold)
-                : base(owner, hold) => Stream = stream;
+            internal PackedRxLease(RadioPipeline owner, IPackedRxStream stream, RadioHold hold, IRadioDevice device)
+                : base(owner, hold, device) => Stream = stream;
 
             public IPackedRxStream Stream { get; }
 
@@ -1754,7 +1760,7 @@ namespace RadioSignal
             private readonly RadioPipeline _pipeline;
 
             internal RawRxLease(RadioPipeline owner, IRadioRxStream stream, RadioHold hold, IRadioDevice device)
-                : base(owner, hold)
+                : base(owner, hold, device)
             {
                 Stream = stream;
                 _device = device;
@@ -1766,27 +1772,6 @@ namespace RadioSignal
 
             /// <summary>The kind of radio streaming (the gain finder picks its gain ladder by it).</summary>
             public RadioSignal.Radios.RadioKind Kind => _device.Kind;
-
-            /// <summary>
-            /// Sets the radio's gains for this stream only, live. They are not written to the pipeline, which puts its
-            /// own back when the lease ends. Returns false if the radio refused (the setting is left as it was).
-            /// </summary>
-            public bool SetGains(double lnaGainDb, double vgaGainDb, bool amp)
-            {
-                try
-                {
-                    _device.LNAGainDb = lnaGainDb;
-                    _device.VGAGainDb = vgaGainDb;
-                    _device.AMPEnable = amp;
-                    _pipeline._AMPEnable = amp;
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[RadioPipeline] Lease gain change refused: {ex.Message}");
-                    return false;
-                }
-            }
 
             /// <summary>
             /// Retunes the running stream to <paramref name="centerFrequencyMHz"/> (corrected for the radio's frequency

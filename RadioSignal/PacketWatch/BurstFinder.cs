@@ -154,6 +154,18 @@ namespace RadioSignal.PacketWatch
             }
         }
 
+        /// <summary>
+        /// Learns the noise floor anew, after the radio's gain was changed: against the old one, all that follows a
+        /// higher gain would seem busy for minutes.
+        /// </summary>
+        public void ForgetNoise()
+        {
+            _groups.Clear();
+            _groupCount = _oldestGroup = 0;
+            _baseline = 0;
+            NoisePower = 0;
+        }
+
         private void Step(double power, List<SignalBurst> found)
         {
             if (!_open)
