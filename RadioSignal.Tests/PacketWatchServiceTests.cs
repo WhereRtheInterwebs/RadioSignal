@@ -733,6 +733,13 @@ public class PacketWatchServiceTests
         Assert.Equal((now.AddHours(-4), now.AddHours(-2)), (line.At(line.Rows[0].Gaps[1].From), line.At(line.Rows[0].Gaps[1].To)));
         Assert.Equal(line.Rows[0].Gaps, line.Rows[1].Gaps);
 
+        // On one line: "w" and "v" both off before "v" starts, and then each off on its own
+        log.SetCoverage("v", now.AddHours(-3), true, "");
+        var shared = PacketTimeline.Build(log, new[] { ("a", "Outdoor", (string?)"w"), ("b", "Silent", "v") }, false, 24, now);
+        Assert.Equal(new[] { (true, 2), (false, 1), (true, 2), (false, 1) }, shared.SharedGaps().Select(g => (g.Whole, g.Rows.Count)));
+        Assert.Equal(("Silent", "Not started"), shared.SharedGaps()[1].Rows[0]);
+        Assert.Equal(("Outdoor", "Stopped"), shared.SharedGaps()[3].Rows[0]);
+
         var only = PacketTimeline.Build(log, new[] { ("a", "Outdoor", (string?)"w") }, false, 168, now);
         Assert.Equal(4, Assert.Single(only.Rows).Marks.Sum(m => m.Count));
         foreach (int hours in new[] { 1, 24, 168, 2160 })

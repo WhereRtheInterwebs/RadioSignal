@@ -1273,3 +1273,12 @@ body.sw-rotating * {
 .pw-tl-tip strong {
     color: #f8fafc;
 }
+
+/* A device's color, beside its name */
+.pw-tl-swatch {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 0.4rem;
+    border-radius: 2px;
+}

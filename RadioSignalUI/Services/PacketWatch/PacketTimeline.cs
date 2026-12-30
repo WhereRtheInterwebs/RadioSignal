@@ -11,6 +11,11 @@ public sealed record TimelineMark(int Slot, int Count, DateTime LastUtc);
 /// <summary>A stretch in which a row's watch was not listening, in slots with fractions.</summary>
 public sealed record TimelineGap(double From, double To, string Reason);
 
+/// <summary>A stretch in which some or all rows' watches were not listening.</summary>
+/// <param name="Whole">No row's was.</param>
+/// <param name="Rows">The rows it was so for, and why.</param>
+public sealed record SharedGap(double From, double To, bool Whole, IReadOnlyList<(string Name, string Reason)> Rows);
+
 /// <summary>One row of the timeline.</summary>
 /// <param name="DeviceId">Null for unknown senders.</param>
 public sealed record TimelineRow(string Name, string? DeviceId, IReadOnlyList<TimelineMark> Marks, IReadOnlyList<TimelineGap> Gaps);
@@ -102,6 +107,25 @@ public sealed record PacketTimeline(DateTime FromUtc, TimeSpan Slot, IReadOnlyLi
         }
         Add(done, now, "Not started");
         return gaps;
+    }
+
+    /// <summary>The gaps of all rows on one line, split where a row starts or stops being listened for.</summary>
+    public IReadOnlyList<SharedGap> SharedGaps()
+    {
+        var shared = new List<SharedGap>();
+        var edges = Rows.SelectMany(r => r.Gaps).SelectMany(g => new[] { g.From, g.To }).Distinct().Order().ToArray();
+        for (int i = 1; i < edges.Length; i++)
+        {
+            double from = edges[i - 1], to = edges[i], middle = (from + to) / 2;
+            // Too short to see, as in GapsOf
+            if (to - from < 0.1)
+                continue;
+            var rows = Rows.Select(r => (r.Name, Gap: r.Gaps.FirstOrDefault(g => g.From <= middle && middle <= g.To)))
+                .Where(r => r.Gap != null).Select(r => (r.Name, r.Gap!.Reason)).ToArray();
+            if (rows.Length > 0)
+                shared.Add(new SharedGap(from, to, rows.Length == Rows.Count, rows));
+        }
+        return shared;
     }
 
     /// <summary>Round local times to label, at most about ten.</summary>

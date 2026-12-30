@@ -346,6 +346,38 @@
     background: repeating-linear-gradient(135deg, rgba(251, 191, 36, 0.28) 0 2px, rgba(251, 191, 36, 0.07) 2px 6px);
 }
 
+/* Only some of the devices were not listened for */
+.pw-workbench ::deep .pw-tl-gap.pw-tl-partly {
+    opacity: 0.45;
+}
+
+/* One line for everything: no names at the left, but a legend below */
+.pw-workbench ::deep .pw-timeline.pw-tl-compact {
+    --pw-tl-name: 0rem;
+}
+
+.pw-workbench ::deep .pw-tl-compact .pw-tl-row {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.pw-workbench ::deep .pw-tl-compact .pw-tl-track {
+    height: 2.6rem;
+}
+
+.pw-workbench ::deep .pw-tl-compact .pw-tl-body {
+    padding-right: 0;
+    overflow: hidden;
+}
+
+.pw-workbench ::deep .pw-tl-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.9rem;
+    margin-top: 0.4rem;
+    color: #cbd5e1;
+    font-size: 0.76rem;
+}
+
 .pw-workbench ::deep .pw-tl-axis {
     position: sticky;
     bottom: 0;
