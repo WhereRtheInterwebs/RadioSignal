@@ -50,6 +50,7 @@ namespace RadioSignal.PacketWatch
         private readonly double[] _noise;
         private readonly bool[] _busy, _deaf;
         private long _bursts, _dropped, _clipped, _counted;
+        private int _gainChanged;
 
         private sealed record Work(IReadOnlyList<SignalBurst> Bursts, double NowSeconds, double?[] OpenSince, double SettledSeconds,
             DateTime AnchorUtc);
@@ -113,9 +114,23 @@ namespace RadioSignal.PacketWatch
             return used.Select(s => s.SyncMaxUs / 1e6).DefaultIfEmpty(0).Max();
         }
 
+        /// <summary>The radio's gain was changed: clipping and noise are measured anew. From any thread.</summary>
+        public void GainChanged() => Volatile.Write(ref _gainChanged, 1);
+
+        private void StartAnewAfterGainChange()
+        {
+            if (Interlocked.Exchange(ref _gainChanged, 0) == 0)
+                return;
+            _clipped = _counted = 0;
+            ClippedFraction = 0;
+            foreach (var finder in _finders)
+                finder.ForgetNoise();
+        }
+
         /// <summary>Takes the radio's next samples (signed 8-bit I/Q), the last of which arrived at <paramref name="nowUtc"/>.</summary>
         public void Process(ReadOnlySpan<byte> iq, DateTime nowUtc)
         {
+            StartAnewAfterGainChange();
             int count = iq.Length / 2;
             if (_converted.Length < count)
                 _converted = new ComplexF[count];
@@ -143,6 +158,7 @@ namespace RadioSignal.PacketWatch
         /// <summary>Takes a block that a probe already split into <see cref="PackedChannels"/>.</summary>
         public void Process(PackedBlock block, DateTime nowUtc)
         {
+            StartAnewAfterGainChange();
             var found = new List<SignalBurst>();
             foreach (var (id, samples) in block.Channels)
             {

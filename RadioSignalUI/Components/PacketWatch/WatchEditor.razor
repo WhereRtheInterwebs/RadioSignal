@@ -48,23 +48,13 @@
     </div>
 
     <details>
-        <summary>Channel width and gain</summary>
+        <summary>Channel width</summary>
         <div class="pw-row">
             <label class="pw-field pw-narrow" title="Cheap transmitters are often tens of kHz off, so this is far wider than their signal">
                 <span>Channel (kHz)</span>
                 <input class="form-control form-control-sm" type="number" step="any" @bind="_width" />
             </label>
-            <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_ownGain" /> Set the gain for this watch</label>
         </div>
-        @if (_ownGain)
-        {
-            <div class="pw-row">
-                <label class="pw-field pw-narrow"><span>LNA (dB)</span><input class="form-control form-control-sm" type="number" min="0" max="50" @bind="_lna" /></label>
-                <label class="pw-field pw-narrow"><span>VGA (dB)</span><input class="form-control form-control-sm" type="number" min="0" max="62" @bind="_vga" /></label>
-                <label class="pw-check"><input type="checkbox" role="switch" class="pw-switch" @bind="_amp" /> RF amplifier</label>
-            </div>
-            <div class="pw-note">Without it: 24 and 20 dB on a HackRF, 32 dB on an RTL-SDR. An RTL-SDR uses the sum of both. When watches share a radio, the first one with a gain of its own decides.</div>
-        }
     </details>
 
     @if (_error != null)
@@ -88,8 +78,8 @@
     [Parameter] public EventCallback OnCancel { get; set; }
 
     private WatchSpec? _shown;
-    private bool _band, _ownGain, _amp;
-    private double _low, _high, _width, _lna, _vga;
+    private bool _band;
+    private double _low, _high, _width;
     private string _name = "", _find = "";
     private string? _error;
     private List<string> _protocols = new();
@@ -101,8 +91,6 @@
             return;
         _shown = Watch;
         (_band, _low, _high, _width, _name) = (Watch.IsBand, Watch.LowMHz, Watch.HighMHz, Watch.ChannelWidthKHz, Watch.Name);
-        _ownGain = Watch.Gain != null;
-        (_lna, _vga, _amp) = (Watch.Gain ?? WatchGain.DefaultFor(RadioSignal.Radios.RadioKind.HackRf));
         _chosen = Watch.Protocols.ToHashSet(StringComparer.OrdinalIgnoreCase);
         // One that was deleted since stays listed, so it can be unchosen
         _protocols = ProtocolDecoderEngine.KnownSignatures.Select(s => s.Name).Union(Watch.Protocols, StringComparer.OrdinalIgnoreCase)
@@ -124,7 +112,6 @@
             HighMHz = _band ? _high : _low,
             ChannelWidthKHz = _width,
             Protocols = _protocols.Where(_chosen.Contains).ToArray(),
-            Gain = _ownGain ? new WatchGain(Math.Clamp(_lna, 0, 50), Math.Clamp(_vga, 0, 62), _amp) : null,
         };
         _error = watch.Validate();
         if (_error == null)

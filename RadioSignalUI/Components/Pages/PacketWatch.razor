@@ -463,9 +463,9 @@
             if (Watch.IsRunning && !segment.Listening && Watch.IsListening)
                 yield return $"{string.Join(", ", segment.Segment.WatchIds.Select(WatchName))}: {segment.Status}";
             if (segment.ClippedFraction > 0.001)
-                yield return $"The signal is too strong for {segment.Radio}: {segment.ClippedFraction:P1} of the samples are clipped. Lower the gain in the watch's settings.";
+                yield return $"The signal is too strong for {segment.Radio}: {segment.ClippedFraction:P1} of the samples are clipped. Lower its gain beside the watch in Settings.";
             if (segment.Channels.Any(c => c.IsDeaf))
-                yield return $"The gain is too low for {segment.Radio} to hear much. Raise it in the watch's settings.";
+                yield return $"The gain is too low for {segment.Radio} to hear much. Raise it beside the watch in Settings.";
             if (segment.Channels.Any(c => c.IsBusy))
                 yield return $"Busy: something sends all the time on {string.Join(", ", segment.Channels.Where(c => c.IsBusy).Select(c => $"{c.Channel.CenterMHz:0.00}").Distinct())} MHz, so packets there may be missed.";
             if (segment.BurstsDropped > 0)

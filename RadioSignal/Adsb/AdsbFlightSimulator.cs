@@ -10,6 +10,8 @@ namespace RadioSignal.Adsb
         public uint Icao { get; init; }
         /// <summary>Flight number.</summary>
         public string Callsign { get; init; } = "";
+        /// <summary>The emitter category it broadcasts on 1090 MHz: "A3" large airplane, "A7" rotorcraft.</summary>
+        public string Category { get; init; } = "A3";
         /// <summary>True for ADS-B out; false for a Mode S-only transponder (no position, only replies).</summary>
         public bool AdsB { get; init; } = true;
         /// <summary>Current latitude.</summary>
@@ -122,17 +124,21 @@ namespace RadioSignal.Adsb
                     NextUat = _rng.NextDouble(),
                 };
             }
+            bool helicopter = adsb && k % 6 == 3; // a few are helicopters: low, slow and level
+            int level = _rng.Next(0, 37);
+            double speed = _rng.NextDouble();
             return new SimulatedAircraft
             {
                 Icao = icao,
-                Callsign = $"SIM{100 + k}",
+                Callsign = helicopter ? $"HELI{k}" : $"SIM{100 + k}",
+                Category = helicopter ? "A7" : "A3",
                 AdsB = adsb,
                 Lat = lat,
                 Lon = lon,
-                AltitudeFt = 2000 + _rng.Next(0, 37) * 1000,
-                GroundSpeedKt = 120 + _rng.NextDouble() * 360,
+                AltitudeFt = helicopter ? 800 + level * 50 : 2000 + level * 1000,
+                GroundSpeedKt = helicopter ? 60 + speed * 80 : 120 + speed * 360,
                 TrackDeg = _rng.NextDouble() * 360,
-                VerticalRateFpm = _rng.Next(-3, 4) * 512,
+                VerticalRateFpm = _rng.Next(-3, 4) * (helicopter ? 0 : 512),
                 Squawk = 1000 + _rng.Next(0, 8) * 100 + _rng.Next(0, 8) * 10 + _rng.Next(0, 8),
                 NextPosition = _rng.NextDouble() * 0.5,
                 NextVelocity = _rng.NextDouble() * 0.5,
@@ -230,7 +236,7 @@ namespace RadioSignal.Adsb
                 }
                 while (a.NextIdent < until)
                 {
-                    Queue(ModeSEncoder.Identification(a.Icao, a.Callsign), a.NextIdent, amp);
+                    Queue(ModeSEncoder.Identification(a.Icao, a.Callsign, a.Category), a.NextIdent, amp);
                     a.NextIdent += Jitter(5);
                 }
             }
