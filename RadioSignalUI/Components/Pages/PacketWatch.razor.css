@@ -1123,6 +1123,109 @@
     color: #f8fafc;
 }
 
+/* The Telecommand devices to import: cards like the ones in the Telecommand Studio's Signal Library */
+.pw-workbench ::deep .pw-import-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.pw-workbench ::deep .pw-search {
+    position: relative;
+}
+
+.pw-workbench ::deep .pw-search i {
+    position: absolute;
+    left: 0.6rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #64748b;
+    font-size: 0.8rem;
+    pointer-events: none;
+}
+
+.pw-workbench ::deep .pw-search input {
+    padding-left: 1.9rem;
+}
+
+/* About three devices high */
+.pw-workbench ::deep .pw-library {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    max-height: 17.25rem;
+    overflow-y: auto;
+    padding-right: 0.35rem;
+}
+
+.pw-workbench ::deep .pw-import {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    background: #0b1220;
+}
+
+.pw-workbench ::deep .pw-import:hover {
+    border-color: #38bdf8;
+}
+
+.pw-workbench ::deep .pw-import-line {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.pw-workbench ::deep .pw-import-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #f1f5f9;
+}
+
+.pw-workbench ::deep .pw-import-name i {
+    color: #c084fc;
+}
+
+.pw-workbench ::deep .pw-import-badge {
+    flex: none;
+    padding: 0.1rem 0.35rem;
+    border-radius: 3px;
+    background: rgba(56, 189, 248, 0.2);
+    color: #38bdf8;
+    font-size: 0.68rem;
+    font-weight: 700;
+}
+
+.pw-workbench ::deep .pw-import-badge.pw-fsk {
+    background: rgba(139, 92, 246, 0.2);
+    color: #a78bfa;
+}
+
+.pw-workbench ::deep .pw-import-about {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem 0.7rem;
+    overflow-wrap: anywhere;
+    color: #94a3b8;
+    font-size: 0.76rem;
+}
+
+.pw-workbench ::deep .pw-import-button {
+    color: #38bdf8;
+}
+
+.pw-workbench ::deep .pw-import .btn {
+    flex: none;
+}
+
 .pw-workbench ::deep .pw-rail {
     flex: none;
     height: auto;

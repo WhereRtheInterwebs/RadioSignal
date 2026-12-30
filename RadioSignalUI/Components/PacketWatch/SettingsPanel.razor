@@ -94,27 +94,57 @@
     </section>
 
     <section>
-        <h6>Import a Telecommand device</h6>
-        <div class="pw-note">Listens for a remote you already described. Later changes to one don't change the other.</div>
+        <div class="pw-import-head">
+            <h6>Import a Telecommand device</h6>
+            <button type="button" class="dso-pane-chevron-btn" title="Refresh the saved devices" aria-label="Refresh the saved devices" @onclick="LoadFiles">↻</button>
+        </div>
+        <div class="pw-note">Listens for a device defined in the signal library. Later changes to one won't affect the other.</div>
         @if (_files.Count == 0)
         {
-            <div class="pw-note">There are no saved Telecommand devices.</div>
+            <div class="pw-note">There are no saved devices. Create one in <a href="packet-analyzer?studio=true" target="_blank" class="pw-nowrap"><i class="bi bi-pencil"></i> Protocol Studio</a> or with Save as Device in the Signal Generator of <a href="telecommand" target="_blank" class="pw-nowrap"><i class="bi bi-broadcast-pin"></i> Telecommand Studio</a>.</div>
         }
         else
         {
-            <div class="pw-row">
-                <select class="form-select form-select-sm pw-grow" @bind="_file" aria-label="Telecommand device">
-                    @foreach (var file in _files)
-                    {
-                        <option value="@file.FilePath">@file.Name</option>
-                    }
-                </select>
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ImportAsync"><i class="bi bi-upload"></i> Import</button>
+            var shown = _files.Where(IsFound).ToList();
+            <div class="pw-search">
+                <i class="bi bi-search"></i>
+                <input type="search" class="form-control form-control-sm" placeholder="Filter by name, protocol or layout" aria-label="Filter the devices" @bind="_search" @bind:event="oninput" />
             </div>
-        }
-        @if (_importError != null)
-        {
-            <div class="pw-error" role="alert">@_importError</div>
+            @if (shown.Count == 0)
+            {
+                <div class="pw-note">No device matches.</div>
+            }
+            <div class="pw-library">
+                @foreach (var file in shown)
+                {
+                    <div class="pw-import" @key="file.FilePath">
+                        <div class="pw-import-line">
+                            <strong class="pw-import-name" title="@file.Name"><i class="bi bi-cpu"></i> @file.Name</strong>
+                            <span class="pw-import-badge @(file.IsFsk ? "pw-fsk" : null)">@(file.IsFsk ? "2-FSK" : "OOK")</span>
+                            <span class="pw-note pw-mono pw-nowrap">@file.FrequencyMHz.ToString("0.00#") MHz</span>
+                        </div>
+                        <div class="pw-import-line">
+                            <div class="pw-import-about">
+                                <span title="Protocol">@file.PresetId</span>
+                                @if (!string.IsNullOrWhiteSpace(file.FieldLayout))
+                                {
+                                    <span title="Layout"><i class="bi bi-layout-three-columns"></i> @file.FieldLayout</span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(file.ButtonField))
+                                {
+                                    <span class="pw-import-button" title="Each button sets this field"><i class="bi bi-ui-radios-grid"></i> @file.ButtonField</span>
+                                }
+                            </div>
+                            <a class="btn btn-sm btn-outline-info" href="@StudioUrl(file)" target="_blank" title="Open this device in Telecommand Studio in a new window" aria-label="@($"Open {file.Name} in Telecommand Studio")"><i class="bi bi-broadcast-pin"></i></a>
+                            <button type="button" class="btn btn-sm btn-outline-primary pw-add" title="Add it to your devices" aria-label="@($"Import {file.Name}")" @onclick="() => ImportAsync(file)"><i class="bi bi-plus-lg"></i> Import</button>
+                        </div>
+                        @if (_importError is { } failed && failed.File == file.FilePath)
+                        {
+                            <div class="pw-error" role="alert">@failed.Error</div>
+                        }
+                    </div>
+                }
+            </div>
         }
     </section>
 
@@ -184,7 +214,9 @@
     private WatchSpec? _watch;
     private (string WatchId, string RadioId)? _gainOf;
     private List<RemoteDevice> _files = new();
-    private string? _file, _importError, _mqttError, _deleting;
+    private string? _search;
+    private (string? File, string Error)? _importError;
+    private string? _mqttError, _deleting;
     private bool _mqttOn, _tls, _homeAssistant;
     private string _host = "", _user = "", _password = "";
     private int _port;
@@ -203,11 +235,7 @@
     {
         // A device may have been saved in the Telecommand Studio since it was last open
         if (_wasCollapsed && !Collapsed)
-        {
-            _files = DeviceFileManager.ListDevices();
-            if (_files.All(f => f.FilePath != _file))
-                _file = _files.FirstOrDefault()?.FilePath;
-        }
+            LoadFiles();
         _wasCollapsed = Collapsed;
     }
 
@@ -280,14 +308,35 @@
             Watch.Update(s => set(s, days));
     }
 
-    private async Task ImportAsync()
+    private void LoadFiles()
     {
         _importError = null;
-        if (_files.FirstOrDefault(f => f.FilePath == _file) is not { } file)
+        _files = DeviceFileManager.ListDevices();
+    }
+
+    /// <summary>Every word typed is somewhere on its card.</summary>
+    private bool IsFound(RemoteDevice file)
+    {
+        string card = string.Join("\n", file.Name, file.PresetId, file.FieldLayout, file.ButtonField, file.IsFsk ? "2-FSK" : "OOK", $"{file.FrequencyMHz:0.00#} MHz");
+        return (_search ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(w => card.Contains(w, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string StudioUrl(RemoteDevice file) => $"telecommand?device={Uri.EscapeDataString(Path.GetFileName(file.FilePath) ?? "")}";
+
+    private async Task ImportAsync(RemoteDevice listed)
+    {
+        _importError = null;
+        // It may have been changed in the Telecommand Studio since it was listed
+        if (DeviceFileManager.Load(listed.FilePath ?? "") is not { } file)
+        {
+            _importError = (listed.FilePath, "Its file is no longer there or can't be read.");
             return;
-        (var device, _importError) = PacketWatchService.Import(file);
+        }
+        var (device, error) = PacketWatchService.Import(file);
         if (device != null)
             await OnImported.InvokeAsync(device);
+        else
+            _importError = (listed.FilePath, error ?? "It can't be imported.");
     }
 
     private void SaveMqtt()
