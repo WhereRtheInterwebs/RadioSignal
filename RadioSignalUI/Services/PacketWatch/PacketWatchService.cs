@@ -1128,6 +1128,18 @@ public sealed class PacketWatchService : IAsyncDisposable
         RaiseChanged();
     }
 
+    /// <summary>Takes a sender out of the inbox without ignoring it: it comes back, as new, when it is heard again. The log keeps its packets.</summary>
+    public void RemoveFromInbox(InboxSender sender)
+    {
+        lock (_gate)
+        {
+            _log.RemoveSender(sender.Key);
+            _signals.Delete(sender.Key);
+            Volatile.Write(ref _newSenders, _log.Senders().Count(s => !s.Seen));
+        }
+        RaiseChanged();
+    }
+
     public void StopIgnoring(string ruleId)
     {
         _store.Update(s => s with { Ignored = s.Ignored.Where(r => r.Id != ruleId).ToArray() });
