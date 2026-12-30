@@ -87,7 +87,8 @@
             <div class="pw-devices">
                 @foreach (var device in _devices)
                 {
-                    <button type="button" class="pw-device @(device.Overdue ? "pw-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)" title="Edit, webhooks and MQTT">
+                    <button type="button" class="pw-device @(device.Overdue ? "pw-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)" title="Edit, webhooks and MQTT"
+                            @onmouseenter="() => _hovered = device.Device.Id" @onmouseleave="() => _hovered = null">
                         <span class="pw-device-name">
                             <i class="bi @(device.Device.Kind == WatchDeviceKind.Remote ? "bi-controller" : "bi-thermometer-half")"></i> @device.Device.Name
                             @if (device.Overdue)
@@ -206,7 +207,7 @@
         }
     </div>
 
-    <TimelineCard Timeline="_timeline" Picked="_picked" OnPick="Pick">
+    <TimelineCard Timeline="_timeline" Picked="_picked" Lit="@_hovered" OnPick="Pick">
         <select class="form-select form-select-sm" aria-label="Device" @bind="_logDevice" @bind:after="Load">
             <option value="">Everything</option>
             @foreach (var device in _devices)
@@ -252,7 +253,7 @@
                             }
                             else if (row.Event is { } e)
                             {
-                                <tr @key="e.Id">
+                                <tr class="@(_hovered != null && e.DeviceId == _hovered ? "pw-lit" : null)" @key="e.Id">
                                     <td class="pw-nowrap" title="@e.Utc.ToString("u")">@Time(e.Utc)</td>
                                     <td>@(e.DeviceId is { } id ? DeviceName(id) : "Unknown") <span class="pw-note">@(e.DeviceId == null ? e.Protocol : "")</span></td>
                                     <td>
@@ -277,7 +278,7 @@
         }
     </section>
     </div>
-    <SettingsPanel @ref="_panel" Segments="Watch.Segments" Collapsed="!_settings" OnToggleCollapse="() => ShowSettingsAsync(!_settings)" OnImported="d => Open(d, null, isNew: true)" />
+    <SettingsPanel @ref="_panel" Segments="Watch.Segments" LitWatch="@HoveredWatch" Collapsed="!_settings" OnToggleCollapse="() => ShowSettingsAsync(!_settings)" OnImported="d => Open(d, null, isNew: true)" />
     </div>
 
     @if (_editing is { } editing)
@@ -304,11 +305,16 @@
     private (string Rows, int Hours, DateTime Utc) _drawn;
     private (DateTime FromUtc, DateTime ToUtc)? _picked;
     private string? _inboxError;
+    /// <summary>The device under the pointer: its packets and the watch that hears it are lit in the other cards.</summary>
+    private string? _hovered;
     private (WatchDevice Device, string? Bits, bool IsNew)? _editing;
     private int _changed = 1;
 
     /// <summary>The ones marked New. Not the service's count, which this page sets to 0 even in a tab nobody looks at.</summary>
     private int NewInInbox => _inbox.Count(s => _unseen.Contains(s.Key));
+
+    /// <summary>The watch that last heard the device under the pointer; null when it was never heard.</summary>
+    private string? HoveredWatch => _hovered == null ? null : _devices.FirstOrDefault(d => d.Device.Id == _hovered)?.Logged?.WatchId;
 
     /// <summary>Once every sender is known, the devices have the whole width. With no devices yet, their card points to the inbox.</summary>
     private bool ShowInbox => _inbox.Count > 0 || _devices.Count == 0;
