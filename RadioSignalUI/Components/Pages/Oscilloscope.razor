@@ -10,6 +10,7 @@
 @using RadioSignalUI.Components
 @using RadioSignalUI.Services
 @inject RadioPipeline radio
+@inject MainRadioSwitch MainRadio
 @inject IJSRuntime JS
 @inject ToastService ToastService
 @inject CaptureFileLoader CaptureLoader
@@ -24,7 +25,8 @@
     <!-- Top Status & Live Telemetry Bar Component -->
     <DsoTopbar CurrentFrame="@_currentFrame"
                IsReplaying="@_isReplaying"
-               OnReconnectHardware="ReconnectHardware" />
+               IsSwitchingRadio="@_isSwitchingRadio"
+               OnToggleSimulator="ToggleSimulatorAsync" />
 
     <div class="dso-workspace-body @(DockRight ? "dso-dock-right" : "dso-dock-bottom") @(_isDecoderCollapsed ? "dso-decoder-collapsed" : "") @(_isSweepMode ? "dso-sweep-active" : "")">
         <div class="dso-main-column">
@@ -394,7 +396,8 @@
             {
                 await StopRecording();
             }
-            ToastService.Show("HackRF disconnected (hardware glitch detected). Switched to Simulation Mode. Reset HackRF and click 'Connect HackRF' to reconnect.");
+            if (!radio.SimulatorChosen) // else the user did it, and is told so
+                ToastService.Show("HackRF disconnected (hardware glitch detected). Switched to Simulation Mode. Reset HackRF and click 'Sim / Replay Mode' to reconnect.");
             StateHasChanged();
         });
     }
@@ -435,16 +438,38 @@
         });
     }
 
-    private async Task ReconnectHardware()
+    private bool _isSwitchingRadio;
+
+    /// <summary>The topbar's radio switch: simulator mode, or back to the radio. A live stream or sweep goes on there.</summary>
+    private async Task ToggleSimulatorAsync()
     {
-        if (_isStreaming)
+        if (_isSwitchingRadio) return;
+        _isSwitchingRadio = true;
+        bool wasStreaming = _isStreaming;
+        bool wasSweeping = _isSweeping;
+        try
         {
-            await StopStreaming();
+            if (wasSweeping)
+                await StopSweepAsync();
+            if (wasStreaming)
+            {
+                await StopStreaming();
+                for (int i = 0; _isStreaming && i < 60; i++)
+                    await Task.Delay(50);
+            }
+            radio.AMPEnable = false;
+            var result = radio.IsHardwareConnected ? await MainRadio.SimulateAsync() : await MainRadio.UseRadioAsync();
+            ToastService.Show(result.Message);
         }
-        radio.AMPEnable = false;
-        radio.TryConnectHardware();
-        ToastService.Show(radio.HardwareStatusMessage);
+        finally
+        {
+            _isSwitchingRadio = false;
+        }
         StateHasChanged();
+        if (wasSweeping)
+            await StartSweepAsync();
+        else if (wasStreaming)
+            _ = StartStreaming();
     }
 
     private void OnDspParameterChanged()

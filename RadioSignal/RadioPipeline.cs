@@ -646,7 +646,7 @@ namespace RadioSignal
             // Several phones can be connected at once, each a radio of its own: a phone only becomes this pipeline's
             // radio when asked, when it is the same phone redialing, or when there is no radio at all. One the user
             // disabled (Radio Manager) is never taken on its own.
-            if (takeOver || (host.Profile.Enabled && (replacesRadioInUse || (AutoUseProbe && device == null))))
+            if (takeOver || (host.Profile.Enabled && (replacesRadioInUse || (AutoUseProbe && !SimulatorChosen && device == null))))
                 UseProbe(probe);
         }
 
@@ -830,6 +830,7 @@ namespace RadioSignal
             // A failed setting above disconnects the radio itself (the setters catch and call DisconnectHardware)
             if (device != radio)
                 return false;
+            SimulatorChosen = false;
             SignalRadioChanged();
             HardwareStatusMessage = $"{host.DisplayName} Connected";
             HardwareConnected?.Invoke(HardwareStatusMessage);
@@ -898,6 +899,29 @@ namespace RadioSignal
             Console.WriteLine($"[RadioPipeline] {HardwareStatusMessage}");
             HardwareDisconnected?.Invoke(HardwareStatusMessage);
             TxOutputChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// True while the user has this pipeline in simulator mode (<see cref="EnterSimulator"/>), as opposed to having no
+        /// radio to use. Nothing takes a radio by itself then: not a transmission, nor a probe dialing in. Any radio
+        /// becoming this pipeline's ends it.
+        /// </summary>
+        public bool SimulatorChosen { get; private set; }
+
+        /// <summary>The radio that was in use when the user chose simulator mode, to go back to.</summary>
+        public string? RadioIdBeforeSimulator { get; private set; }
+
+        /// <summary>
+        /// Simulator mode, by the user's choice: lets go of the radio, which stays open and free for the other tools.
+        /// Does nothing when no radio is in use.
+        /// </summary>
+        public void EnterSimulator()
+        {
+            if (RadioIdInUse is not { } id)
+                return;
+            RadioIdBeforeSimulator = id;
+            SimulatorChosen = true; // before the radio goes, so nothing takes one in between
+            DetachRadio("simulator mode chosen");
         }
 
         /// <summary>
@@ -1042,7 +1066,7 @@ namespace RadioSignal
                 await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
                 try
                 {
-                    if (device == null && AutoUseProbe && probe.HasRadio && !probe.Closed.IsCompleted &&
+                    if (device == null && AutoUseProbe && !SimulatorChosen && probe.HasRadio && !probe.Closed.IsCompleted &&
                         _registry.FindByDevice(probe) is { IsIdle: true, Profile.Enabled: true })
                         UseProbe(probe);
                 }
@@ -3242,8 +3266,9 @@ namespace RadioSignal
             if (validSteps.Count == 0)
                 return this;
 
-            // Without a HackRF the transmission falls back to loopback rather than failing
-            if (TxSinkFactory == null && _txUseHardware && device == null)
+            // Without a HackRF the transmission falls back to loopback rather than failing. In simulator mode it goes there
+            // on purpose (the UI says Loopback): it must not take a radio and go on the air
+            if (TxSinkFactory == null && _txUseHardware && device == null && !SimulatorChosen)
                 TryConnectHardware();
             var mode = ResolveTxOutputMode();
 

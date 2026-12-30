@@ -405,6 +405,37 @@ public class RadioRegistryTests
     }
 
     [Fact]
+    public async Task Pipeline_SimulatorMode_KeepsTheRadioOpen_AndATransmissionDoesNotTakeItBack()
+    {
+        var radio = new StubRadio(serial: "1");
+        using var registry = new RadioRegistry();
+        using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
+        pipeline.ConnectRadio(radio);
+
+        pipeline.EnterSimulator();
+
+        Assert.True(pipeline.SimulatorChosen);
+        Assert.Equal("hackrf:1", pipeline.RadioIdBeforeSimulator);
+        Assert.False(radio.Disposed);
+        Assert.True(registry.Find("hackrf:1")!.IsIdle);
+
+        await pipeline.TransmitCode(new[] { 300, 300 }, repeats: 1);
+        Assert.False(pipeline.IsHardwareConnected);
+
+        Assert.True(pipeline.ConnectRadio(radio));
+        Assert.False(pipeline.SimulatorChosen);
+    }
+
+    [Fact]
+    public void Pipeline_SimulatorMode_NeedsARadioToLeave()
+    {
+        using var registry = new RadioRegistry();
+        using var pipeline = new RadioPipeline(433.92, registry, new RadioScheduler(registry), () => null);
+        pipeline.EnterSimulator();
+        Assert.False(pipeline.SimulatorChosen);
+    }
+
+    [Fact]
     public void Pipeline_Dispose_DisposesARegistryItMade_ButNotAGivenOne()
     {
         var owned = new StubRadio(serial: "1");
