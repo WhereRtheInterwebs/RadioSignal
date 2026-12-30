@@ -316,8 +316,8 @@ These apply to webhooks and MQTT alike.
 - **Top bar:** Start/Stop, and the state in words: "Listening on RTL-SDR 1", "Paused: Oscilloscope has the radio".
 - **Devices:** a card each, with the kept values large, when it was last heard, and an Overdue mark.
 - **Inbox:** unknown senders, with a count.
-- **Timeline:** the log as a picture: a row for each device and each protocol of unknown senders, the time not listened
-  for shaded. Clicking a mark or dragging over a time narrows the log to it.
+- **Timeline:** the log as a picture, the time not listened for shaded. Compact, the default, has everything on one line,
+  colored by device; Rows has a row for each device and each protocol of unknown senders. Clicking a mark or dragging over a time narrows the log to it.
 - **Log:** filtered by device and time, with coverage gaps drawn in, and CSV export.
 - **Settings**, a card on the right that collapses to a rail like the Packet Analyzer's: watches, webhooks, MQTT, ignored senders, how long to keep things.
 
