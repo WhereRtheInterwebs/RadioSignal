@@ -30,16 +30,28 @@
                 {
                     <div class="pw-error">This protocol no longer exists. The device matches nothing until it is back.</div>
                 }
-                @foreach (var option in _layouts)
-                {
-                    <label class="pw-layout @(option.Fits ? null : "pw-disabled")">
-                        <input type="radio" name="layout" checked="@(_draft.Layout == option.Name)" disabled="@(!option.Fits)" @onchange="() => ChooseLayout(option.Name)" />
-                        <span>
-                            <strong>@(option.Name ?? "The protocol's default field layout")</strong>
-                            <span class="pw-note">@option.Summary</span>
-                        </span>
-                    </label>
-                }
+                <div class="pw-layouts" role="radiogroup" aria-label="Field layout">
+                    @foreach (var option in _layouts)
+                    {
+                        <label class="pw-layout @(option.Fits ? null : "pw-disabled")">
+                            <input type="radio" name="layout" checked="@(_draft.Layout == option.Name)" disabled="@(!option.Fits)" @onchange="() => ChooseLayout(option.Name)" />
+                            <span class="pw-layout-name">@(option.Name ?? "The protocol's default field layout") <i class="bi bi-check-circle-fill" aria-hidden="true"></i></span>
+                            @if (option.Note.Length > 0)
+                            {
+                                <span class="pw-note">@option.Note</span>
+                            }
+                            @if (option.Fields.Count > 0)
+                            {
+                                <span class="pw-fields">
+                                    @foreach (var field in option.Fields)
+                                    {
+                                        <span class="pw-field-chip"><span>@field.Name</span><span>@field.Text</span></span>
+                                    }
+                                </span>
+                            }
+                        </label>
+                    }
+                </div>
             </div>
 
             @if (_fields.Count > 0)
@@ -184,7 +196,8 @@
         public IReadOnlyList<Webhook> Webhooks { get; set; } = Array.Empty<Webhook>();
     }
 
-    private sealed record LayoutOption(string? Name, bool Fits, string Summary);
+    /// <param name="Fields">What the packet says in this layout; empty without a packet that fits.</param>
+    private sealed record LayoutOption(string? Name, bool Fits, string Note, IReadOnlyList<FieldReading> Fields);
 
     [Parameter, EditorRequired] public WatchDevice Device { get; set; } = null!;
 
@@ -221,8 +234,10 @@
         {
             var reading = Read(layout);
             bool fits = reading != null && (Bits == null || reading.ChecksumValid);
-            _layouts.Add(new LayoutOption(layout, fits, Bits == null ? "" : !fits ? "Its checksum fails on this packet"
-                : string.Join(" · ", reading!.Fields.Take(5).Select(f => $"{f.Name} {f.Text}"))));
+            var fields = reading?.Fields ?? Array.Empty<FieldReading>();
+            // Without a packet there are no values to show, only the names
+            string note = Bits == null ? string.Join(" · ", fields.Select(f => f.Name)) : fits ? "" : "Its checksum fails on this packet";
+            _layouts.Add(new LayoutOption(layout, fits, note, Bits != null && fits ? fields : Array.Empty<FieldReading>()));
         }
         ReadFields();
     }

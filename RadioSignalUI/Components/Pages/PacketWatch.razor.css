@@ -295,13 +295,13 @@
 }
 
 /* A field of a packet: its name, then its value on a darker ground */
-.pw-fields {
+.pw-workbench ::deep .pw-fields {
     display: flex;
     flex-wrap: wrap;
     gap: 0.3rem;
 }
 
-.pw-field-chip {
+.pw-workbench ::deep .pw-field-chip {
     display: inline-flex;
     max-width: 100%;
     border: 1px solid #334155;
@@ -311,13 +311,13 @@
     line-height: 1.5;
 }
 
-.pw-field-chip > span {
+.pw-workbench ::deep .pw-field-chip > span {
     padding: 0 0.4rem;
     background: #1e293b;
     color: #94a3b8;
 }
 
-.pw-field-chip > span:last-child {
+.pw-workbench ::deep .pw-field-chip > span:last-child {
     min-width: 0;
     background: #0b1220;
     color: #f8fafc;
@@ -326,11 +326,11 @@
     overflow-wrap: anywhere;
 }
 
-.pw-field-chip.pw-field-id {
+.pw-workbench ::deep .pw-field-chip.pw-field-id {
     border-color: #0369a1;
 }
 
-.pw-field-chip.pw-field-id > span:first-child {
+.pw-workbench ::deep .pw-field-chip.pw-field-id > span:first-child {
     background: #075985;
     color: #e0f2fe;
 }
@@ -863,14 +863,68 @@
     color: #fff;
 }
 
-.pw-workbench ::deep .pw-layout {
+/* One of a few layouts: each is a card with the packet read that way, and the chosen one is lit */
+.pw-workbench ::deep .pw-layouts {
     display: flex;
-    gap: 0.5rem;
-    padding: 0.35rem 0;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.3rem;
 }
 
-.pw-workbench ::deep .pw-layout .pw-note {
-    display: block;
+.pw-workbench ::deep .pw-layout {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    background: #0b1220;
+    cursor: pointer;
+}
+
+.pw-workbench ::deep .pw-layout:not(.pw-disabled):hover {
+    border-color: #64748b;
+}
+
+.pw-workbench ::deep .pw-layout.pw-disabled {
+    border-style: dashed;
+    cursor: not-allowed;
+}
+
+.pw-workbench ::deep .pw-layout:has(:checked), .pw-workbench ::deep .pw-layout:not(.pw-disabled):has(:checked):hover {
+    border-color: #0284c7;
+    background: rgba(2, 132, 199, 0.16);
+}
+
+.pw-workbench ::deep .pw-layout:has(:focus-visible) {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
+/* Still there for the keyboard and screen readers */
+.pw-workbench ::deep .pw-layout input {
+    position: absolute;
+    width: 0;
+    height: 0;
+    opacity: 0;
+}
+
+.pw-workbench ::deep .pw-layout-name {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    color: #f8fafc;
+    font-weight: 600;
+}
+
+.pw-workbench ::deep .pw-layout-name i {
+    visibility: hidden;
+    color: #38bdf8;
+}
+
+.pw-workbench ::deep .pw-layout:has(:checked) .pw-layout-name i {
+    visibility: visible;
 }
 
 .pw-workbench ::deep .pw-disabled {
