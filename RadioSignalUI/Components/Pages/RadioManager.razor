@@ -208,8 +208,8 @@
                 (about @UsbTopology.Usb2PracticalMBps.ToString("0") MB/s), whichever ports they use. A HackRF at 20 MSPS needs 40 MB/s, so give
                 fast radios separate controllers.
             </p>
-            <label class="rm-dim d-inline-flex align-items-center gap-1 mb-2" title="List the other USB devices on each controller (not hubs), to see what else shares its bandwidth">
-                <input type="checkbox" @bind="_showOtherUsb" /> Show other USB devices
+            <label class="rm-check mb-2" title="List the other USB devices on each controller (not hubs), to see what else shares its bandwidth">
+                <input type="checkbox" class="rm-switch" @bind="_showOtherUsb" /> <span>Show other USB devices</span>
             </label>
             @if (_bandwidth is { Count: > 0 } results)
             {

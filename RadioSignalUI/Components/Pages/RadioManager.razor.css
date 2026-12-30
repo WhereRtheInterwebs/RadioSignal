@@ -155,6 +155,60 @@
     font-size: 0.72rem;
 }
 
+/* On or off: the oscilloscope's badge, drawn on the checkbox itself so that it keeps working like one */
+.rm-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: #94a3b8;
+    font-size: 0.72rem;
+    cursor: pointer;
+}
+
+.rm-check:has(.rm-switch:checked) {
+    color: #34d399;
+    font-weight: 600;
+}
+
+.rm-switch {
+    appearance: none;
+    flex-shrink: 0;
+    min-width: 2.6em;
+    margin: 0;
+    padding: 0.05rem 0.35rem;
+    border: 1px solid #334155;
+    border-radius: 3px;
+    background: #090d14;
+    color: #64748b;
+    font-size: 0.62rem;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: 0.04em;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.rm-switch::before {
+    content: "OFF";
+}
+
+.rm-switch:checked {
+    border-color: #34d399;
+    background: rgba(52, 211, 153, 0.16);
+    color: #34d399;
+    box-shadow: 0 0 6px rgba(52, 211, 153, 0.2);
+}
+
+.rm-switch:checked::before {
+    content: "ON";
+}
+
+.rm-switch:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+}
+
 .rm-dim-cell {
     color: #cbd5e1;
     font-size: 0.76rem;
