@@ -373,6 +373,13 @@ public sealed class PacketWatchLog : IDisposable
         }
     }
 
+    /// <summary>Takes a sender out of the inbox. Its logged packets stay.</summary>
+    public void RemoveSender(string key)
+    {
+        lock (_gate)
+            Run("DELETE FROM senders WHERE key=$k", null, ("$k", key));
+    }
+
     /// <summary>Removes one exact packet of unknown senders, and senders left with none.</summary>
     public void DeleteUnknownPacket(string protocol, string bits)
     {

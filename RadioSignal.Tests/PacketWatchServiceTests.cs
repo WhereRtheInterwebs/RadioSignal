@@ -688,6 +688,27 @@ public class PacketWatchServiceTests
     }
 
     [Fact]
+    public async Task RemovingASender_KeepsItsPackets_AndItComesBackWhenHeardAgain()
+    {
+        await using var bench = new Bench();
+        var service = bench.Service;
+        bench.Hear(AcuRite, Weather("4.2", "99"));
+        bench.Hear(AcuRite, Weather("5.0", "100"));
+        var sender = service.Inbox.Single(s => s.Bits == Weather("4.2", "99"));
+        service.RemoveFromInbox(sender);
+        Assert.NotEqual(sender.Key, Assert.Single(service.Inbox).Key);
+        Assert.Equal(1, service.NewSenders);
+        Assert.False(service.HasSignal(sender.Key));
+        Assert.Equal(2, service.Log.Events().Count);
+        Assert.Empty(service.Settings.Ignored);
+
+        bench.Hear(AcuRite, Weather("6.0", "99"));
+        Assert.Equal(2, service.Inbox.Count);
+        Assert.Equal(2, service.NewSenders);
+        Assert.Equal(1, service.Inbox.Single(s => s.Key == sender.Key).Events);
+    }
+
+    [Fact]
     public async Task ASensorWithANewId_IsOfferedAsTheSilentOne_AndKeepsItsHistory()
     {
         await using var bench = new Bench();
