@@ -232,8 +232,13 @@
     color: #f8fafc;
 }
 
-.pw-device-name i {
+.pw-device-name i,
+.pw-remote {
     color: #38bdf8;
+}
+
+.pw-remote {
+    align-self: center;
 }
 
 .pw-device-name .pw-tag {
