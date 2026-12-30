@@ -10,7 +10,7 @@ builder.Services.AddRazorComponents()
 // Every radio the desktop has open, with the user's profile of each (names, pins, antennas, corrections)
 builder.Services.AddSingleton(_ => new RadioSignal.Radios.RadioRegistry(new RadioSignal.Radios.RadioProfileStore(
     builder.Configuration["Radios:ProfilesFile"] ?? RadioSignal.Radios.RadioProfileStore.DefaultPath)));
-// Hands the radios out by priority: the Oscilloscope, then transmissions, then background listening, then Packet Watch
+// Hands the radios out by priority: the Oscilloscope, then transmissions, then background listening, then Telemetry Hub
 builder.Services.AddSingleton(x => new RadioSignal.Radios.RadioScheduler(x.GetRequiredService<RadioSignal.Radios.RadioRegistry>()));
 builder.Services.AddSingleton(x => new RadioPipeline(315, x.GetRequiredService<RadioSignal.Radios.RadioRegistry>(),
     x.GetRequiredService<RadioSignal.Radios.RadioScheduler>()));
@@ -27,9 +27,9 @@ builder.Services.AddSingleton(_ => new AdsbGainMemory());
 // Where every aircraft was, for Sky Watch to go back in time, kept in LocalAppData/RadioSignal/sky-watch.db
 builder.Services.AddSingleton(_ => new SkyWatchLog(builder.Configuration["SkyWatch:LogFile"]));
 builder.Services.AddSingleton<AdsbService>();
-// Packet Watch: decodes and logs packets unattended, on whatever radio nothing else needs. Settings and log are kept
-// under LocalAppData/RadioSignal; PacketWatch:Simulate=true tries it without a radio, with a log of its own
-builder.Services.AddSingleton<RadioSignalUI.Services.PacketWatch.PacketWatchService>();
+// Telemetry Hub: decodes and logs packets unattended, on whatever radio nothing else needs. Settings and log are kept
+// under LocalAppData/RadioSignal; TelemetryHub:Simulate=true tries it without a radio, with a log of its own
+builder.Services.AddSingleton<RadioSignalUI.Services.TelemetryHub.TelemetryHubService>();
 // Which radio is the main one, or simulator mode
 builder.Services.AddSingleton<MainRadioSwitch>();
 // What a frequency is, here: band plan, FCC licence files and broadcast lists, kept under LocalAppData/RadioSignal/fcc
@@ -102,16 +102,16 @@ if (!string.Equals(builder.Configuration["Radios:OpenAllAtStartup"], "false", St
 // Watches probes' supplies from the start, not from the first page that asks
 app.Services.GetRequiredService<ProbePowerWatch>();
 
-// Packet Watch goes on listening if it was when the app closed, with or without a page open
+// Telemetry Hub goes on listening if it was when the app closed, with or without a page open
 app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(async () =>
 {
     try
     {
-        await app.Services.GetRequiredService<RadioSignalUI.Services.PacketWatch.PacketWatchService>().ResumeAsync();
+        await app.Services.GetRequiredService<RadioSignalUI.Services.TelemetryHub.TelemetryHubService>().ResumeAsync();
     }
     catch (Exception ex)
     {
-        Console.WriteLine($"[PacketWatch] Could not resume: {ex.Message}");
+        Console.WriteLine($"[TelemetryHub] Could not resume: {ex.Message}");
     }
 }));
 
@@ -213,16 +213,19 @@ app.MapGet("/api/captures/download", (string? file) =>
     return Results.File(filePath, contentType, fileDownloadName: fileName, enableRangeProcessing: true);
 });
 
-// Packet Watch's log as a spreadsheet: ?device= for one device, else every named one; ?from= and ?to= in UTC
-app.MapGet("/api/packet-watch/log.csv", (string? device, DateTimeOffset? from, DateTimeOffset? to,
-    RadioSignalUI.Services.PacketWatch.PacketWatchService watch) =>
+// The Telemetry Hub's address when it was called Packet Watch, for bookmarks
+app.MapGet("/packet-watch", () => Results.Redirect("/telemetry-hub", permanent: true));
+
+// Telemetry Hub's log as a spreadsheet: ?device= for one device, else every named one; ?from= and ?to= in UTC
+app.MapGet("/api/telemetry-hub/log.csv", (string? device, DateTimeOffset? from, DateTimeOffset? to,
+    RadioSignalUI.Services.TelemetryHub.TelemetryHubService hub) =>
 {
-    var names = watch.Settings.Devices.ToDictionary(d => d.Id, d => d.Name);
-    var events = watch.Log.Events(string.IsNullOrEmpty(device) ? null : device, from?.UtcDateTime, to?.UtcDateTime, 500_000,
+    var names = hub.Settings.Devices.ToDictionary(d => d.Id, d => d.Name);
+    var events = hub.Log.Events(string.IsNullOrEmpty(device) ? null : device, from?.UtcDateTime, to?.UtcDateTime, 500_000,
         devicesOnly: string.IsNullOrEmpty(device));
-    string csv = RadioSignalUI.Services.PacketWatch.PacketWatchLog.ToCsv(events, id => names.GetValueOrDefault(id, "Removed device"));
+    string csv = RadioSignalUI.Services.TelemetryHub.TelemetryHubLog.ToCsv(events, id => names.GetValueOrDefault(id, "Removed device"));
     return Results.File(System.Text.Encoding.UTF8.GetPreamble().Concat(System.Text.Encoding.UTF8.GetBytes(csv)).ToArray(),
-        "text/csv; charset=utf-8", $"packet-watch-{DateTime.Now:yyyy-MM-dd}.csv");
+        "text/csv; charset=utf-8", $"telemetry-hub-{DateTime.Now:yyyy-MM-dd}.csv");
 });
 
 // Telecommand devices (.device) live in their own folder; only files directly in it are served.

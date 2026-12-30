@@ -1,0 +1,612 @@
+@page "/telemetry-hub"
+@using RadioSignal.TelemetryHub
+@using RadioSignalUI.Components.TelemetryHub
+@using RadioSignalUI.Services.TelemetryHub
+@inject TelemetryHubService Hub
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageFavicon Href="favicons/speedometer2.svg" />
+<PageTitle>@(NewInInbox > 0 ? $"({NewInInbox}) " : "")Telemetry Hub — RadioSignal</PageTitle>
+
+<div class="th-workbench">
+    <header class="th-topbar">
+        <div class="th-brand">
+            <a href="/" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 py-0 px-2 th-home" title="Return to RadioSignal Tool Launcher">
+                <i class="bi bi-house-door"></i><span>Tools</span>
+            </a>
+            <span class="th-brand-icon"><i class="bi bi-speedometer2"></i></span>
+            <h4>Telemetry Hub</h4>
+        </div>
+        <div class="th-status" role="status">
+            <span class="th-dot @(Hub.IsListening ? "on" : Hub.IsRunning ? "paused" : null)"></span>
+            <span>@Hub.Status</span>
+            @if (Hub.IsSimulated)
+            {
+                <span class="th-tag">Simulated</span>
+            }
+        </div>
+        <div class="th-actions">
+            @{
+                var warnings = Warnings().ToList();
+                _showWarnings &= warnings.Count > 0;
+            }
+            @* Warnings come and go by themselves: the button keeps its place while there are none, and the list lies over the page *@
+            <button type="button" class="btn btn-sm th-warn @(warnings.Count == 0 ? "th-warn-none" : null)" title="@string.Join("\n", warnings)"
+                    aria-label="@($"Warnings: {warnings.Count}")" aria-expanded="@(_showWarnings ? "true" : "false")"
+                    @onclick="() => _showWarnings = !_showWarnings" @onfocusout="() => _showWarnings = false"><i class="bi bi-exclamation-triangle-fill"></i> @Math.Max(1, warnings.Count)</button>
+            @if (_showWarnings)
+            {
+                <div class="th-warnings" role="status">
+                    @foreach (string warning in warnings)
+                    {
+                        <div>@warning</div>
+                    }
+                </div>
+            }
+            @if (Hub.IsRunning)
+            {
+                <button class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="StopAsync"><i class="bi bi-stop-fill"></i> Stop</button>
+            }
+            else
+            {
+                <button class="btn btn-sm btn-success" disabled="@_busy" @onclick="StartAsync" title="Goes on with no page open, and after the app restarts"><i class="bi bi-play-fill"></i> Start</button>
+            }
+        </div>
+    </header>
+
+    @if (Hub.SettingsError is { } problem)
+    {
+        <div class="th-error th-card" role="alert">@problem</div>
+    }
+
+    <div class="th-body">
+    <div class="th-main">
+    <div class="th-columns">
+        <section class="th-card">
+            <h5>
+                <i class="bi bi-cpu"></i> Devices
+                @if (!ShowInbox)
+                {
+                    <span class="th-note th-inbox-empty" title="Unknown senders appear in an Inbox beside the devices"><i class="bi bi-inbox"></i> Inbox empty</span>
+                }
+            </h5>
+            <div class="th-card-body">
+            @if (_devices.Count == 0)
+            {
+                @if (Hub.Settings.Watches.Count == 0)
+                {
+                    <p class="th-help">Telemetry Hub decodes and logs packets on selected frequencies, using an available radio. Add a watch to begin.</p>
+                    <button class="btn btn-sm btn-primary" aria-label="Add watch" @onclick="AddWatchAsync"><i class="bi bi-plus-lg"></i> Watch</button>
+                }
+                else
+                {
+                    <p class="th-help">No devices yet. Unknown devices appear in the Inbox.</p>
+                }
+            }
+            <div class="th-devices">
+                @foreach (var device in _devices)
+                {
+                    <button type="button" class="th-device @(device.Overdue ? "th-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)" title="Edit, webhooks and MQTT"
+                            @onmouseenter="() => _hovered = device.Device.Id" @onmouseleave="() => _hovered = null">
+                        <span class="th-device-name">
+                            @if (device.Device.Kind == WatchDeviceKind.Remote)
+                            {
+                                @* Bootstrap Icons has no handheld remote *@
+                                <svg class="th-remote" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M6 0h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2zm0 1a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1z"/><circle cx="8" cy="4" r="1.5"/><circle cx="6.75" cy="8" r=".75"/><circle cx="9.25" cy="8" r=".75"/><circle cx="6.75" cy="10.25" r=".75"/><circle cx="9.25" cy="10.25" r=".75"/><circle cx="6.75" cy="12.5" r=".75"/><circle cx="9.25" cy="12.5" r=".75"/></svg>
+                            }
+                            else
+                            {
+                                <i class="bi bi-broadcast"></i>
+                            }
+                            @device.Device.Name
+                            @if (device.Overdue)
+                            {
+                                <span class="th-tag th-tag-warn">Overdue</span>
+                            }
+                            @if (device.LayoutMissing)
+                            {
+                                <span class="th-tag th-tag-warn" title="The protocol or layout was renamed or deleted. The device matches nothing until you choose another">Layout missing</span>
+                            }
+                            <span class="th-note th-heard">
+                                @if (device.Interval is { } every && device.Device.Kind == WatchDeviceKind.Sensor)
+                                {
+                                    <span title="How often it usually sends"><i class="bi bi-arrow-repeat"></i> every @Span(every)</span>
+                                }
+                                <span title="Last heard"><i class="bi bi-clock-history"></i> @(device.Latest == null ? "Not heard yet" : Ago(device.Latest.Utc))</span>
+                            </span>
+                        </span>
+                        <span class="th-values">
+                            @foreach (var field in Kept(device))
+                            {
+                                <span class="th-value">
+                                    <span class="th-number">@field.Text</span>
+                                    <span class="th-note">@field.Name</span>
+                                </span>
+                            }
+                            <span class="th-note th-passes">
+                                @if (device.Device.PublishMqtt)
+                                {
+                                    <span title="Published over MQTT">
+                                        <svg class="th-mqtt" xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="MQTT"><path d="M0 13.87A10.13 10.13 0 0 1 10.13 24H.94A.94.94 0 0 1 0 23.06zM0 7.83A16.17 16.17 0 0 1 16.17 24H12.2A12.2 12.2 0 0 0 0 11.8zM0 5.8V.94A.94.94 0 0 1 .94 0H7.6A25.17 25.17 0 0 1 24 16.4v6.66a.94.94 0 0 1-.94.94H18.2A18.2 18.2 0 0 0 0 5.8zM24 .94V12A26.83 26.83 0 0 0 12 0h11.06a.94.94 0 0 1 .94.94z"/></svg>
+                                    </span>
+                                }
+                                @if (device.Device.Webhooks.Count(h => h.Enabled) is > 0 and var hooks)
+                                {
+                                    <span title="@($"{hooks} webhook{(hooks == 1 ? "" : "s")} on")"><i class="bi bi-link-45deg" role="img" aria-label="Webhooks"></i> @hooks</span>
+                                }
+                            </span>
+                        </span>
+                    </button>
+                }
+            </div>
+            </div>
+        </section>
+
+        @if (ShowInbox)
+        {
+            <section class="th-card @(NewInInbox > 0 ? "th-inbox-new" : null)">
+                <h5>
+                    <i class="bi bi-inbox"></i> Inbox
+                    @if (_inbox.Count > 0)
+                    {
+                        <span class="th-tag">@_inbox.Count</span>
+                    }
+                </h5>
+                <div class="th-card-body">
+                @if (_inbox.Count == 0)
+                {
+                    <p class="th-help">Unknown senders appear here.</p>
+                }
+                @if (_inboxError != null)
+                {
+                    <div class="th-error" role="alert">@_inboxError</div>
+                }
+                @foreach (var sender in _inbox)
+                {
+                    <div class="th-sender" @key="sender.Key" @onmouseenter="() => HoverSender(sender.Key)" @onmouseleave="() => HoverSender(null)">
+                        <div class="th-sender-head">
+                            <span>
+                                <strong>@sender.Protocol</strong>
+                                @if (_unseen.Contains(sender.Key))
+                                {
+                                    <span class="th-tag th-tag-new">New</span>
+                                }
+                                @if (sender.Identity.Count == 0)
+                                {
+                                    <span class="th-note th-mono" title="Grouped by its exact bits: no field looks like an address">@SignalGeneratorHelper.BinaryToHex(sender.Bits)</span>
+                                }
+                            </span>
+                            <span class="th-note th-heard">
+                                <span title="Times heard">@sender.Events ×</span>
+                                <span title="Frequency"><i class="bi bi-soundwave"></i> @sender.FrequencyMHz.ToString("0.000") MHz</span>
+                                <span title="Signal strength above the noise"><i class="bi @StrengthIcon(sender.SnrDb)"></i> @sender.SnrDb.ToString("0") dB</span>
+                                <span title="Last heard"><i class="bi bi-clock-history"></i> @Ago(sender.LastUtc)</span>
+                            </span>
+                        </div>
+                        <div class="th-fields">
+                            @foreach (var (name, text, identity) in Fields(sender))
+                            {
+                                <span class="th-field-chip @(identity ? "th-field-id" : null)" title="@(identity ? "Senders are grouped by this field: a guess until you add the device" : null)"><span>@name</span><span>@text</span></span>
+                            }
+                        </div>
+                        <div class="th-buttons">
+                            <button class="btn btn-sm btn-outline-primary th-add" title="Add it to your devices: give it a name and choose the fields to use" aria-label="Add device" @onclick="() => AddDevice(sender)"><i class="bi bi-plus-lg"></i> Device</button>
+                            @foreach (var known in Hub.MayBe(sender))
+                            {
+                                <button class="btn btn-sm btn-outline-info" title="It has the same layout and has not been heard since this one appeared. Some sensors pick a new ID when their battery is changed" @onclick="() => _inboxError = Hub.Rebind(sender, known.Id)">This is @known.Name</button>
+                            }
+                            @if (Hub.HasSignal(sender.Key))
+                            {
+                                <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center" title="Open in Packet Analyzer, in a new window (copies its signal to your captures)" aria-label="Open in Packet Analyzer" @onclick="() => OpenSignalAsync(sender)">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/></svg>
+                                </button>
+                            }
+                            <button type="button" class="btn btn-sm btn-outline-danger" title="Remove from the inbox. It comes back if it is heard again" aria-label="Remove from inbox" @onclick="() => Remove(sender)"><i class="bi bi-trash"></i></button>
+                            <select class="form-select form-select-sm th-ignore" aria-label="Ignore" value="" @onchange="e => Ignore(sender, e)">
+                                <option value="">Ignore…</option>
+                                <option value="@IgnoreScope.Sender">This sender</option>
+                                <option value="@IgnoreScope.Packet">Only this exact packet</option>
+                                <option value="@IgnoreScope.Protocol">All unknown @sender.Protocol</option>
+                            </select>
+                        </div>
+                    </div>
+                }
+                </div>
+            </section>
+        }
+    </div>
+
+    <TimelineCard Timeline="_timeline" Picked="_picked" Lit="@_hovered" LitSender="_litSender" OnPick="Pick">
+        <select class="form-select form-select-sm" aria-label="Device" @bind="_logDevice" @bind:after="Load">
+            <option value="">Everything</option>
+            @foreach (var device in _devices)
+            {
+                <option value="@device.Device.Id">@device.Device.Name</option>
+            }
+        </select>
+        <select class="form-select form-select-sm" aria-label="Time" @bind="_logHours" @bind:after="ChooseTime">
+            <option value="1">Last hour</option>
+            <option value="24">Last 24 hours</option>
+            <option value="168">Last 7 days</option>
+            <option value="2160">Last 90 days</option>
+        </select>
+    </TimelineCard>
+
+    <section class="th-card th-log">
+        <div class="th-log-head">
+            <h5 class="th-log-title"><i class="bi bi-list-ul"></i> Log</h5>
+            @if (_picked is { } picked)
+            {
+                <button type="button" class="btn btn-sm btn-outline-info" title="Show the whole time again" @onclick="() => Pick(null)">@Time(picked.FromUtc) – @Time(picked.ToUtc) <i class="bi bi-x-lg"></i></button>
+            }
+            <a class="btn btn-sm btn-outline-secondary" href="@CsvUrl" download title="The named devices' packets in this time, as a spreadsheet"><i class="bi bi-download"></i> CSV</a>
+        </div>
+        @if (_log.Count == 0)
+        {
+            <p class="th-help">Nothing in the selected time range.</p>
+        }
+        else
+        {
+            <div class="th-scroll">
+                <table class="th-table">
+                    <thead><tr><th>Time</th><th>Device</th><th>Values</th><th>Copies</th><th>Signal</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in _log)
+                        {
+                            @if (row.Gap is { } gap)
+                            {
+                                <tr class="th-gap" @key="(gap.WatchId, gap.FromUtc)">
+                                    <td>@Time(gap.FromUtc)</td>
+                                    <td colspan="4">@WatchName(gap.WatchId) not listening @(gap.ToUtc is { } to ? $"for {Span(to - gap.FromUtc)}" : "since then"): @gap.Reason</td>
+                                </tr>
+                            }
+                            else if (row.Event is { } e)
+                            {
+                                <tr class="@(IsLit(e) ? "th-lit" : null)" @key="e.Id">
+                                    <td class="th-nowrap" title="@e.Utc.ToString("u")">@Time(e.Utc)</td>
+                                    <td>@(e.DeviceId is { } id ? DeviceName(id) : "Unknown") <span class="th-note">@(e.DeviceId == null ? e.Protocol : "")</span></td>
+                                    <td>
+                                        @string.Join(" · ", e.Values.Select(v => $"{v.Name} {v.Text}"))
+                                        @if (e.Note.Length > 0)
+                                        {
+                                            <span class="th-tag th-tag-warn" title="Not passed on to webhooks or MQTT">@e.Note</span>
+                                        }
+                                    </td>
+                                    <td title="@($"{e.DurationMs:0} ms")">@e.Copies</td>
+                                    <td class="th-nowrap" title="@($"{e.SignalDbfs:0} dBFS on {e.Radio}")">@e.SnrDb.ToString("0") dB</td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (_logFull)
+            {
+                <div class="th-note">The latest @LogRows packets. The CSV has them all.</div>
+            }
+        }
+    </section>
+    </div>
+    <SettingsPanel @ref="_panel" Segments="Hub.Segments" LitWatch="@HoveredWatch" Collapsed="!_settings" OnToggleCollapse="() => ShowSettingsAsync(!_settings)" OnImported="d => Open(d, null, isNew: true)" />
+    </div>
+
+    @if (_editing is { } editing)
+    {
+        <DeviceEditor @key="editing.Device.Id" Device="editing.Device" Bits="@editing.Bits" IsNew="editing.IsNew" OnClose="() => { _editing = null; Load(); }" />
+    }
+</div>
+
+@code {
+    private const int LogRows = 200;
+    private const string SettingsKey = "telemetryHub.settings";
+
+    private sealed record LogRow(DateTime Utc, LoggedEvent? Event, CoveragePeriod? Gap);
+
+    private IReadOnlyList<DeviceState> _devices = Array.Empty<DeviceState>();
+    private IReadOnlyList<InboxSender> _inbox = Array.Empty<InboxSender>();
+    private readonly HashSet<string> _unseen = new();
+    private List<LogRow> _log = new();
+    private bool _logFull, _settings, _busy, _showWarnings;
+    private SettingsPanel? _panel;
+    private string _logDevice = "";
+    private int _logHours = 24;
+    private PacketTimeline _timeline = null!;
+    private (string Rows, int Hours, DateTime Utc) _drawn;
+    private (DateTime FromUtc, DateTime ToUtc)? _picked;
+    private string? _inboxError;
+    /// <summary>The device under the pointer: its packets and the watch that hears it are lit in the other cards.</summary>
+    private string? _hovered;
+    /// <summary>The key of the inbox sender under the pointer, for the same.</summary>
+    private string? _hoveredSender;
+    private TimelineSender? _litSender;
+    private (WatchDevice Device, string? Bits, bool IsNew)? _editing;
+    private int _changed = 1;
+
+    /// <summary>The ones marked New. Not the service's count, which this page sets to 0 even in a tab nobody looks at.</summary>
+    private int NewInInbox => _inbox.Count(s => _unseen.Contains(s.Key));
+
+    /// <summary>The watch that last heard the device or sender under the pointer; null when it was never heard.</summary>
+    private string? HoveredWatch => _hovered != null ? _devices.FirstOrDefault(d => d.Device.Id == _hovered)?.Logged?.WatchId
+        : _hoveredSender != null ? _inbox.FirstOrDefault(s => s.Key == _hoveredSender)?.WatchId : null;
+
+    private bool IsLit(LoggedEvent e) => _hovered != null && e.DeviceId == _hovered || _hoveredSender != null && e.SenderKey == _hoveredSender;
+
+    private void HoverSender(string? key)
+    {
+        _hoveredSender = key;
+        LightSender();
+    }
+
+    /// <summary>Finds the hovered sender's packets in the timeline as it is drawn now.</summary>
+    private void LightSender() => _litSender = _inbox.FirstOrDefault(s => s.Key == _hoveredSender) is { } sender
+        ? new TimelineSender(sender.Protocol, Hub.Log.SlotsOf(sender.Key, _timeline.FromUtc, _timeline.Slot, PacketTimeline.Slots)) : null;
+
+    /// <summary>Once every sender is known, the devices have the whole width. With no devices yet, their card points to the inbox.</summary>
+    private bool ShowInbox => _inbox.Count > 0 || _devices.Count == 0;
+
+    private readonly CancellationTokenSource _closed = new();
+
+    protected override void OnInitialized()
+    {
+        Load();
+        if (!RendererInfo.IsInteractive)
+            return;
+        Hub.Changed += OnChanged;
+        _ = RefreshAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        try
+        {
+            if (await JS.InvokeAsync<string?>("localStorage.getItem", SettingsKey) == "open")
+            {
+                _settings = true;
+                StateHasChanged();
+            }
+        }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>Opens or collapses the settings card, which this browser remembers.</summary>
+    private async Task ShowSettingsAsync(bool open)
+    {
+        _settings = open;
+        try { await JS.InvokeVoidAsync("localStorage.setItem", SettingsKey, open ? "open" : "collapsed"); }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+    }
+
+    private Task AddWatchAsync()
+    {
+        _panel?.AddWatch();
+        return ShowSettingsAsync(true);
+    }
+
+    private void OnChanged() => Interlocked.Exchange(ref _changed, 1);
+
+    /// <summary>Follows the service twice a second at most, and the "ago" times now and then.</summary>
+    private async Task RefreshAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            for (int tick = 1; await timer.WaitForNextTickAsync(_closed.Token); tick++)
+            {
+                bool changed = Interlocked.Exchange(ref _changed, 0) == 1;
+                if (!changed && tick % 10 != 0)
+                    continue;
+                await InvokeAsync(() =>
+                {
+                    if (changed)
+                        Load();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void Load()
+    {
+        _devices = Hub.Devices;
+        // By when they appeared, not when last heard: a row must not move away under the mouse
+        _inbox = Hub.Inbox.OrderByDescending(s => s.FirstUtc).ToArray();
+        foreach (var sender in _inbox.Where(s => !s.Seen))
+            _unseen.Add(sender.Key);
+        if (_inbox.Count == 0)
+            _inboxError = null;
+        // Looking at the page is looking at the inbox; the marks stay until it is closed
+        if (RendererInfo.IsInteractive)
+            Hub.MarkInboxSeen();
+
+        var now = DateTime.UtcNow;
+        DrawTimeline(now);
+        LightSender();
+        var from = _picked?.FromUtc ?? PacketTimeline.Window(_logHours, now).FromUtc;
+        var to = _picked?.ToUtc;
+        var events = Hub.Log.Events(_logDevice.Length > 0 ? _logDevice : null, from, to, LogRows);
+        _logFull = events.Count == LogRows;
+        var gapsFrom = _logFull ? events[^1].Utc : from;
+        _log = events.Select(e => new LogRow(e.Utc, e, null))
+            .Concat(Gaps(gapsFrom, to < now ? to.Value : now).Select(g => new LogRow(g.FromUtc, null, g)))
+            .OrderByDescending(r => r.Utc).ToList();
+    }
+
+    /// <summary>
+    /// Counts the packets for the timeline. Over many days that is a lot to read and a new packet hardly shows, so
+    /// it is not done for every one.
+    /// </summary>
+    private void DrawTimeline(DateTime now)
+    {
+        string rows = _logDevice + string.Join("\n", _devices.Select(d => d.Device.Id + d.Device.Name));
+        if (_drawn.Rows == rows && _drawn.Hours == _logHours && _logHours > 24 && now - _drawn.Utc < TimeSpan.FromSeconds(30))
+            return;
+        _drawn = (rows, _logHours, now);
+        string? first = Hub.Settings.Watches.FirstOrDefault(w => w.Enabled)?.Id;
+        _timeline = PacketTimeline.Build(Hub.Log,
+            _devices.Where(d => _logDevice.Length == 0 || d.Device.Id == _logDevice).Select(d => (d.Device.Id, d.Device.Name, d.Logged?.WatchId ?? first)).ToArray(),
+            _logDevice.Length == 0, _logHours, now);
+    }
+
+    private void Pick((DateTime FromUtc, DateTime ToUtc)? time)
+    {
+        _picked = time;
+        Load();
+    }
+
+    private void ChooseTime()
+    {
+        _picked = null;
+        Load();
+    }
+
+    /// <summary>Times without listening worth a line, with the ones that follow each other joined.</summary>
+    private IEnumerable<CoveragePeriod> Gaps(DateTime from, DateTime to)
+    {
+        var watched = Hub.Settings.Watches.Select(w => w.Id).ToHashSet();
+        string? only = _logDevice.Length > 0 ? _devices.FirstOrDefault(d => d.Device.Id == _logDevice)?.Logged?.WatchId : null;
+        foreach (var watch in Hub.Log.Coverage(from, to, only, gapsOnly: true).Where(g => watched.Contains(g.WatchId)).GroupBy(g => g.WatchId))
+        {
+            var joined = new List<CoveragePeriod>();
+            foreach (var gap in watch.Reverse())
+            {
+                if (joined.Count > 0 && joined[^1].ToUtc is { } end && gap.FromUtc - end < TimeSpan.FromSeconds(1))
+                    joined[^1] = joined[^1] with { ToUtc = gap.ToUtc, Reason = Longer(joined[^1], gap) };
+                else
+                    joined.Add(gap);
+            }
+            foreach (var gap in joined.Where(g => (g.ToUtc ?? to) - g.FromUtc >= TimeSpan.FromSeconds(5)))
+                yield return gap;
+        }
+    }
+
+    private static string Longer(CoveragePeriod a, CoveragePeriod b) =>
+        (a.ToUtc ?? DateTime.UtcNow) - a.FromUtc >= (b.ToUtc ?? DateTime.UtcNow) - b.FromUtc ? a.Reason : b.Reason;
+
+    private IEnumerable<string> Warnings()
+    {
+        foreach (var segment in Hub.Segments)
+        {
+            if (Hub.IsRunning && !segment.Listening && Hub.IsListening)
+                yield return $"{string.Join(", ", segment.Segment.WatchIds.Select(WatchName))}: {segment.Status}";
+            if (segment.ClippedFraction > 0.001)
+                yield return $"The signal is too strong for {segment.Radio}: {segment.ClippedFraction:P1} of the samples are clipped. Lower its gain beside the watch in Settings.";
+            if (segment.Channels.Any(c => c.IsDeaf))
+                yield return $"The gain is too low for {segment.Radio} to hear much. Raise it beside the watch in Settings.";
+            if (segment.Channels.Any(c => c.IsBusy))
+                yield return $"Busy: something sends all the time on {string.Join(", ", segment.Channels.Where(c => c.IsBusy).Select(c => $"{c.Channel.CenterMHz:0.00}").Distinct())} MHz, so packets there may be missed.";
+            if (segment.BurstsDropped > 0)
+                yield return $"This computer is too slow to decode everything: {segment.BurstsDropped} signals were skipped.";
+        }
+    }
+
+    private async Task StartAsync()
+    {
+        if (Hub.Settings.Watches.Count == 0)
+        {
+            await AddWatchAsync();
+            return;
+        }
+        _busy = true;
+        try { await Hub.StartAsync(); }
+        finally { _busy = false; }
+    }
+
+    private async Task StopAsync()
+    {
+        _busy = true;
+        try { await Hub.StopAsync(); }
+        finally { _busy = false; }
+    }
+
+    private void Open(WatchDevice device, string? bits, bool isNew) => _editing = (device, bits, isNew);
+
+    private void Edit(DeviceState device) => Open(device.Device, device.Logged?.Bits, isNew: false);
+
+    private void AddDevice(InboxSender sender)
+    {
+        var fields = PacketMatcher.Read(sender.Protocol, sender.Layout, sender.Bits)?.Fields ?? Array.Empty<FieldReading>();
+        Open(new WatchDevice
+        {
+            Protocol = sender.Protocol,
+            Layout = sender.Layout,
+            Identity = sender.Identity,
+            Keep = fields.Select(f => f.Name).Where(n => !sender.Identity.ContainsKey(n)).Distinct().ToArray(),
+            Kind = fields.Any(f => f.Name.Contains("temp", StringComparison.OrdinalIgnoreCase) || f.Name.Contains("humid", StringComparison.OrdinalIgnoreCase) || f.Unit.Length > 0)
+                ? WatchDeviceKind.Sensor : WatchDeviceKind.Remote,
+        }, sender.Bits, isNew: true);
+    }
+
+    private void Remove(InboxSender sender)
+    {
+        Hub.RemoveFromInbox(sender);
+        _unseen.Remove(sender.Key);
+        // Its row goes without the pointer leaving it, and its packets are still in the log
+        _hoveredSender = null;
+        Load();
+    }
+
+    private void Ignore(InboxSender sender, ChangeEventArgs e)
+    {
+        if (Enum.TryParse<IgnoreScope>(e.Value?.ToString(), out var scope))
+            Hub.Ignore(sender, scope);
+        Load();
+    }
+
+    private async Task OpenSignalAsync(InboxSender sender)
+    {
+        _inboxError = null;
+        if (Hub.OpenSignal(sender) is { } file)
+            await JS.InvokeVoidAsync("telemetryHub.openWindow", $"packet-analyzer?file={Uri.EscapeDataString(file)}");
+        else
+            _inboxError = "The signal is no longer there.";
+    }
+
+    private string CsvUrl => $"api/telemetry-hub/log.csv?device={Uri.EscapeDataString(_logDevice)}&from={_picked?.FromUtc ?? DateTime.UtcNow.AddHours(-_logHours):yyyy-MM-ddTHH:mm:ssZ}"
+        + (_picked is { } picked ? $"&to={picked.ToUtc:yyyy-MM-ddTHH:mm:ssZ}" : "");
+
+    private static IEnumerable<FieldReading> Kept(DeviceState device) =>
+        device.Latest?.Fields.Where(f => device.Device.Keep.Contains(f.Name)) ?? Array.Empty<FieldReading>();
+
+    /// <summary>What the packet says, field by field; without its layout, only what the sender was grouped by.</summary>
+    private static IEnumerable<(string Name, string Text, bool Identity)> Fields(InboxSender sender) =>
+        PacketMatcher.Read(sender.Protocol, sender.Layout, sender.Bits) is { } reading
+            ? reading.Fields.Select(f => (f.Name, f.Text, sender.Identity.ContainsKey(f.Name)))
+            : sender.Identity.Select(i => (i.Key, i.Value, true));
+
+    private static string StrengthIcon(double snrDb) => snrDb switch
+    {
+        >= 30 => "bi-reception-4",
+        >= 20 => "bi-reception-3",
+        >= 10 => "bi-reception-2",
+        _ => "bi-reception-1",
+    };
+
+    private string DeviceName(string id) => _devices.FirstOrDefault(d => d.Device.Id == id)?.Device.Name ?? "Removed device";
+
+    private string WatchName(string id) => Hub.Settings.Watches.FirstOrDefault(w => w.Id == id) is { } watch
+        ? watch.Name.Length > 0 ? watch.Name : watch.ToString() : "A removed watch";
+
+    private static string Time(DateTime utc)
+    {
+        var local = utc.ToLocalTime();
+        return local.Date == DateTime.Today ? local.ToString("HH:mm:ss") : local.ToString("MMM d HH:mm:ss");
+    }
+
+    private static string Ago(DateTime utc) => DateTime.UtcNow - utc is { TotalSeconds: >= 5 } ago ? $"{Span(ago)} ago" : "just now";
+
+    private static string Span(TimeSpan span) => span.TotalSeconds < 90 ? $"{span.TotalSeconds:0} s"
+        : span.TotalMinutes < 90 ? $"{span.TotalMinutes:0} min" : span.TotalHours < 48 ? $"{span.TotalHours:0} h" : $"{span.TotalDays:0} days";
+
+    public void Dispose()
+    {
+        Hub.Changed -= OnChanged;
+        _closed.Cancel();
+    }
+}

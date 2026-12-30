@@ -1,6 +1,6 @@
 @page "/"
 @using RadioSignal
-@inject RadioSignalUI.Services.PacketWatch.PacketWatchService PacketWatch
+@inject RadioSignalUI.Services.TelemetryHub.TelemetryHubService TelemetryHub
 @inject RadioPipeline radio
 @inject RadioSignal.Remote.ProbeDeviceRegistry ProbeDevices
 @inject RadioSignalUI.Services.ProbeLinks ProbeLinks
@@ -152,17 +152,17 @@
                 </p>
             </a>
 
-            <a href="packet-watch" class="tool-card-glass" title="Open Packet Watch">
+            <a href="telemetry-hub" class="tool-card-glass" title="Open Telemetry Hub">
                 <div class="card-header-row">
                     <div class="tool-icon-box">
-                        <i class="bi bi-ear fs-4"></i>
+                        <i class="bi bi-speedometer2 fs-4"></i>
                     </div>
-                    <span class="card-route-tag">/packet-watch</span>
+                    <span class="card-route-tag">/telemetry-hub</span>
                 </div>
 
                 <div class="card-title-row">
-                    <h2 class="card-title">Packet Watch</h2>
-                    @if (PacketWatch.NewSenders is > 0 and var unknown)
+                    <h2 class="card-title">Telemetry Hub</h2>
+                    @if (TelemetryHub.NewSenders is > 0 and var unknown)
                     {
                         <span class="badge text-bg-info" title="Senders it doesn't know yet, waiting in its inbox">@unknown new</span>
                     }

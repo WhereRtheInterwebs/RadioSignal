@@ -1025,7 +1025,7 @@ namespace RadioSignal.Protocols
 
         /// <summary>
         /// Decode registered protocols only: the generic Manchester, NRZ and PWM decoders, which guess at an unknown
-        /// signal, are skipped. For unattended decoding (Packet Watch), where a guess would be logged as a reading.
+        /// signal, are skipped. For unattended decoding (Telemetry Hub), where a guess would be logged as a reading.
         /// </summary>
         public bool RegisteredProtocolsOnly { get; set; }
 
