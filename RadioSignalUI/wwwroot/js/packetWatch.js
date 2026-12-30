@@ -218,9 +218,20 @@ window.packetWatch = (function () {
         function show(track, x) {
             const at = slotAt(track, x), mark = markAt(track, x), gap = mark ? null : list(track, 'gaps').find(g => at >= g[0] && at <= g[1]);
             if (!mark && !gap) { hide(); return; }
+            const [lines, heading] = mark ? mark.slice(1) : gap.slice(2);
             const name = document.createElement('strong'), box = track.getBoundingClientRect();
-            name.textContent = track.parentElement.querySelector('.pw-tl-name').textContent;
-            tip.replaceChildren(name, mark ? mark[1] : gap[2] ? `Not listening: ${gap[2]}` : 'Not listening');
+            name.textContent = heading ?? track.parentElement.querySelector('.pw-tl-name').textContent;
+            tip.replaceChildren(name, ...lines.map(([text, color]) => {
+                const line = document.createElement('div');
+                if (color) {
+                    const swatch = document.createElement('span');
+                    swatch.className = 'pw-tl-swatch';
+                    swatch.style.background = color;
+                    line.append(swatch);
+                }
+                line.append(text);
+                return line;
+            }));
             if (!tip.isConnected) document.body.append(tip);
             const left = mark ? box.left + (mark[0] + 0.5) / slots * box.width : x;
             tip.style.left = `${Math.max(8, Math.min(left - tip.offsetWidth / 2, innerWidth - tip.offsetWidth - 8))}px`;
