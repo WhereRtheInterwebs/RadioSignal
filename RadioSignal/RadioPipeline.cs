@@ -258,7 +258,7 @@ namespace RadioSignal
             if (hard.Count == 0 || hard.Any(a => a.Covers(span)))
                 return null;
             string where = span.LowMHz == span.HighMHz ? $"{span.LowMHz:0.####} MHz is" : $"{span} is";
-            return $"{host.DisplayName} is hard-pinned to {FrequencyRange.FormatList(hard.SelectMany(a => a.Ranges))} MHz in the Radio Manager; {where} outside it.";
+            return $"{host.DisplayName} is forced to {FrequencyRange.FormatList(hard.SelectMany(a => a.Ranges))} MHz in the Radio Manager; {where} outside it.";
         }
 
         /// <summary>Throws <see cref="RadioRequestRejectedException"/> when the radio in use is hard-pinned away from <paramref name="span"/>.</summary>

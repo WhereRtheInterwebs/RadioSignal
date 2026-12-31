@@ -244,7 +244,7 @@ public class CalibrationTests
         {
             await foreach (var _ in primary.StreamDsoFramesAsync(CancellationToken.None, samplesPerFrame: 16_384)) { }
         });
-        Assert.Contains("hard-pinned", error.Message);
+        Assert.Contains("is forced to", error.Message);
         Assert.Empty(scheduler.Leases);
     }
 

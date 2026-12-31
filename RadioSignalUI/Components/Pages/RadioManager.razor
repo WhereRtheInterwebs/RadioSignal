@@ -59,8 +59,8 @@
         {
             <p class="rm-help">
                 Tools don't pick a radio themselves: the scheduler gives each one the best radio that fits, by what you set
-                here. A radio pinned to a band is used for that band first. A hard pin keeps it to that band. A radio you
-                disable isn't given to any tool.
+                here. A radio pinned to a band with <strong>Prefer</strong> is used for that band first. <strong>Force</strong>
+                also keeps it to that band. A radio you disable isn't given to any tool.
             </p>
             <table class="rm-table rm-radios">
                 <thead>
@@ -917,8 +917,8 @@
 
     private static string PinName(PinMode pin) => pin switch
     {
-        PinMode.Hard => "Hard",
-        PinMode.Soft => "Soft",
+        PinMode.Hard => "Force",
+        PinMode.Soft => "Prefer",
         _ => "None",
     };
 
