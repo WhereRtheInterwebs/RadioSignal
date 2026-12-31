@@ -80,7 +80,7 @@
                 <tbody>
                     @foreach (var host in Hosts)
                     {
-                        var (status, css, why) = StatusOf(host);
+                        var (status, css, why, toolPage) = StatusOf(host);
                         var profile = host.Profile;
                         var caps = host.Capabilities;
                         <tr>
@@ -112,7 +112,14 @@
                                 }
                             </td>
                             <td data-label="Status">
-                                <span class="rm-status @css" title="@why">@status</span>
+                                @if (toolPage != null)
+                                {
+                                    <a href="@toolPage" class="rm-status rm-status-link @css" title="@why. Click to open the tool.">@status</a>
+                                }
+                                else
+                                {
+                                    <span class="rm-status @css" title="@why">@status</span>
+                                }
                                 @if (Pipelines.Primary.RadioIdInUse == host.Id)
                                 {
                                     <div class="rm-dim" title="The Oscilloscope, sweeps and transmissions use this radio">Main radio</div>
@@ -684,18 +691,31 @@
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
-    private (string Text, string Css, string Why) StatusOf(RadioHost host)
+    private (string Text, string Css, string Why, string? ToolPage) StatusOf(RadioHost host)
     {
         if (!host.Profile.Enabled)
-            return ("Disabled", "rm-off", "Disabled in its settings: no tool is given it");
+            return ("Disabled", "rm-off", "Disabled in its settings: no tool is given it", null);
         if (Scheduler.LeaseOn(host.Id) is { } lease)
             return lease.PreemptReason != null
-                ? ($"{lease.Request.Owner}, giving it back", "rm-waiting", lease.PreemptReason)
-                : ($"In use by {lease.Request.Owner}", "rm-online", $"Since {lease.GrantedUtc.ToLocalTime():T}");
+                ? ($"{lease.Request.Owner}, giving it back", "rm-waiting", lease.PreemptReason.TrimEnd('.'), ToolPage(lease.Request.Owner))
+                : ($"In use by {lease.Request.Owner}", "rm-online", $"Since {lease.GrantedUtc.ToLocalTime():T}", ToolPage(lease.Request.Owner));
         if (host.Device is RtlSdrDevice { IsPoweredDown: true } || host.Device is RadioSignal.Remote.RemoteProbeRadio { IsRadioPoweredDown: true })
-            return ("Idle, powered down", "", "Free for any tool that fits. Closed to save power: it powers up when a tool next streams from it");
-        return ("Idle", "", "Free for any tool that fits");
+            return ("Idle, powered down", "", "Free for any tool that fits. Closed to save power: it powers up when a tool next streams from it", null);
+        return ("Idle", "", "Free for any tool that fits", null);
     }
+
+    /// <summary>
+    /// The page of the tool that holds a radio, by the name it gave the scheduler. Null when there is no one page to
+    /// open: several tools transmit, and calibration and the bandwidth test run from this page.
+    /// </summary>
+    private static string? ToolPage(string owner) => owner switch
+    {
+        "Oscilloscope" or "Oscilloscope sweep" => "oscilloscope",
+        "Listening Post" => "listening-post",
+        "ADS-B" or "ADS-B (UAT)" => "sky-watch",
+        RadioSignalUI.Services.TelemetryHub.TelemetryHubService.Owner => "telemetry-hub",
+        _ => null,
+    };
 
     private static string PowerDownHelp(bool on, bool onProbe)
     {
