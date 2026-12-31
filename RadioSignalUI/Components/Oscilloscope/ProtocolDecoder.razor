@@ -164,10 +164,15 @@ else
 
             <!-- Row 3: Compact toolbar controls -->
             <div class="d-flex align-items-center flex-wrap gap-2 w-100 pt-1 border-top border-secondary border-opacity-25" style="text-transform: none;">
-                <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.74rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
-                    <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
-                    <span>Capture Raw RF</span>
-                </label>
+                <button type="button" class="dso-header-toggle d-inline-flex align-items-center gap-1 me-1"
+                        aria-pressed="@(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "true" : "false")"
+                        @onclick="ToggleCaptureRawWindow"
+                        title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
+                    <span class="dso-header-badge @(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "active-cyan" : "")">
+                        @(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "ON" : "OFF")
+                    </span>
+                    <span class="@(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "text-cyan-active" : "")">Capture Raw RF</span>
+                </button>
                 @if (AvailableProtocols.Any())
                 {
                     <div class="position-relative">
@@ -243,10 +248,15 @@ else
             </div>
 
             <div class="d-flex align-items-center flex-wrap gap-2 ms-auto" style="text-transform: none;">
-                <label class="d-flex align-items-center gap-1 m-0 me-1" style="font-size: 0.74rem; color: #38bdf8; cursor: pointer; min-width: auto;" title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
-                    <InputCheckbox @bind-Value="radio.DsoSettings.CaptureDecodedPacketRawWindow" />
-                    <span>Capture Raw RF</span>
-                </label>
+                <button type="button" class="dso-header-toggle d-inline-flex align-items-center gap-1 me-1"
+                        aria-pressed="@(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "true" : "false")"
+                        @onclick="ToggleCaptureRawWindow"
+                        title="Keep raw RF capture window in memory for decoded packets (disable for long overnight runs)">
+                    <span class="dso-header-badge @(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "active-cyan" : "")">
+                        @(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "ON" : "OFF")
+                    </span>
+                    <span class="@(radio.DsoSettings.CaptureDecodedPacketRawWindow ? "text-cyan-active" : "")">Capture Raw RF</span>
+                </button>
                 @if (AvailableProtocols.Any())
                 {
                     <div class="position-relative">
@@ -526,6 +536,9 @@ else
         _filterApplied = true;
         _selectedProtocols.Clear();
     }
+
+    private void ToggleCaptureRawWindow() =>
+        radio.DsoSettings.CaptureDecodedPacketRawWindow = !radio.DsoSettings.CaptureDecodedPacketRawWindow;
 
     private void ToggleFilterDropdown() => _showFilterDropdown = !_showFilterDropdown;
     private void CloseFilterDropdown() => _showFilterDropdown = false;
