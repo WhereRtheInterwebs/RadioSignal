@@ -3,7 +3,7 @@ name: Probe release
 # The probe (RadioSignalProbe.Host) has a version of its own, <Version> in RadioSignalProbe.Host.csproj, bumped only
 # when the probe changes. When the default branch has a version with no release yet, this publishes one, named
 # probe-v<version>: update bundles for linux-arm64 and linux-x64 (the desktop's Probes page sends them to paired probes),
-# then a ready-to-flash Raspberry Pi image. Desktop-only changes never make a probe release.
+# a Windows zip, then a ready-to-flash Raspberry Pi image. Desktop-only changes never make a probe release.
 #
 # On pull requests it checks that the version was bumped when the probe changed.
 
@@ -111,6 +111,21 @@ jobs:
             if ($m.version -ne $version) { throw "$($manifest.Name) says $($m.version), expected $version" }
           }
 
+      # For people to download and unpack (the Probes page links to it). A Windows probe doesn't update from the
+      # desktop, so it needs no manifest.
+      - name: Build the Windows zip
+        shell: pwsh
+        run: |
+          $version = '${{ needs.plan.outputs.version }}'
+          $folder = 'publish/windows/radiosignal-probe'
+          dotnet publish RadioSignalProbe.Host -c Release -r win-x64 --self-contained -o $folder `
+            "-p:InformationalVersion=$version" -p:IncludeSourceRevisionInInformationalVersion=false
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+          foreach ($file in 'radiosignal-probe.exe', 'hackrf.dll', 'rtlsdr.dll', 'libusb-1.0.dll', 'LICENSE') {
+            if (-not (Test-Path "$folder/$file")) { throw "$file is missing from the Windows build" }
+          }
+          Compress-Archive $folder publish/probe-update/radiosignal-probe-win-x64.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: probe-update
@@ -122,11 +137,22 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write   # creating the release
+    env:
+      # The source of the rtlsdr.dll in the Windows zip (RadioSignal/rtlsdr.dll.txt). The GPL asks for it with the DLL.
+      RTLSDR_TAG: V1.4.1
+      RTLSDR_COMMIT: 67d4a4ed54e964be128a69c05bf95625a16c52d2
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: probe-update
           path: probe-update
+
+      - name: Fetch the librtlsdr source
+        run: |
+          git clone --quiet --depth 1 --branch "$RTLSDR_TAG" https://github.com/rtlsdrblog/rtl-sdr-blog "$RUNNER_TEMP/rtl-sdr"
+          head=$(git -C "$RUNNER_TEMP/rtl-sdr" rev-parse HEAD)
+          [ "$head" = "$RTLSDR_COMMIT" ] || { echo "::error::rtl-sdr-blog $RTLSDR_TAG is $head, expected $RTLSDR_COMMIT"; exit 1; }
+          git -C "$RUNNER_TEMP/rtl-sdr" archive --prefix="librtlsdr-$RTLSDR_TAG/" -o "$PWD/probe-update/librtlsdr-$RTLSDR_TAG-source.tar.gz" HEAD
 
       - name: Publish probe-v${{ needs.plan.outputs.version }}
         env:
@@ -134,25 +160,27 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           cd probe-update
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum *.tar.gz *.zip > SHA256SUMS
           {
             echo "RadioSignal probe $VERSION, built from ${GITHUB_SHA} by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
             echo
             echo "- \`radiosignal-probe-linux-arm64.tar.gz\`: Raspberry Pi OS 64-bit (Pi 3, 4, 5)"
             echo "- \`radiosignal-probe-linux-x64.tar.gz\`: x64 Linux"
+            echo "- \`radiosignal-probe-win-x64.zip\`: x64 Windows"
             echo "- \`*.json\`: the manifests the desktop reads"
             echo "- The Raspberry Pi image follows when it's built."
             echo
             echo "The desktop's Probes page offers this to paired probes."
             echo
             echo "RadioSignal is free software under the GNU GPL, version 3 or later. Its source is attached below as Source code."
+            echo "The Windows zip includes librtlsdr (GPL-2.0-or-later, unmodified): its source is attached too."
             echo "The license texts are in each bundle, and in /opt/radiosignal-probe on the image. The image is Raspberry Pi OS with"
             echo "Debian packages, librtlsdr and libhackrf among them: their licenses are in /usr/share/doc, and their source comes"
             echo "from Debian (https://sources.debian.org) and Raspberry Pi (https://archive.raspberrypi.com/debian)."
           } > notes.md
           gh release create "probe-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Probe $VERSION" --notes-file notes.md --latest=false \
-            *.tar.gz *.json SHA256SUMS
+            *.tar.gz *.zip *.json SHA256SUMS
 
   # The image takes longest and can fail on its own (a base image download, say): the bundles are out by then.
   # A native arm64 runner chroots into the arm64 image without qemu.

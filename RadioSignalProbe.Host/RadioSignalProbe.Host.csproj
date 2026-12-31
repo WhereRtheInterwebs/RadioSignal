@@ -23,7 +23,7 @@
       probe-v<version> release yet publishes one (.github/workflows/probe-release.yml); probes see it as an update.
       Local builds (image\build-probe-update.ps1) are pre-releases of it: 1.0.0-dev.<UTC time>+<commit>.
     -->
-    <Version>1.1.1</Version>
+    <Version>1.1.2</Version>
   </PropertyGroup>
 
   <ItemGroup>

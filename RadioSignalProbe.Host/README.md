@@ -12,7 +12,9 @@ has no screen, and you pair it with a command instead of a QR scan.
 
 ## Build
 
-Self-contained, so the machine needs no .NET runtime:
+Ready-made builds for Windows, Linux and the Raspberry Pi are on the
+[releases page](https://github.com/WhereRtheInterwebs/RadioSignal/releases), and the desktop's Probes page links to them. To
+build it yourself, self-contained, so the machine needs no .NET runtime:
 
 ```powershell
 dotnet publish RadioSignalProbe.Host -c Release -r win-x64 --self-contained -o publish/probe-win-x64
@@ -251,7 +253,7 @@ when the probe changes (this project, or what it uses from `RadioSignal/Remote` 
 then: desktop-only changes never need a probe release.
 
 - **Releases.** When the default branch has a version with no `probe-v<version>` release yet,
-  `.github/workflows/probe-release.yml` publishes one: the linux-arm64 and linux-x64 bundles with their manifests,
+  `.github/workflows/probe-release.yml` publishes one: the linux-arm64 and linux-x64 bundles with their manifests, a Windows zip,
   then a ready-to-flash Raspberry Pi image. On a pull request it fails when the probe changed but the version didn't,
   and warns when the shared code it uses changed.
 - **The desktop fetches them.** It reads the repository's releases a little after it starts and when the Probes page opens (at most hourly; Check now any time)
