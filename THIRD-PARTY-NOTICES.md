@@ -1,7 +1,7 @@
 # Third-party notices
 
-RadioSignal itself is not yet licensed (all rights reserved by its author). It includes or loads the third-party
-components below, each under its own license. Full license texts are in [`licenses/`](licenses/) or next to the
+RadioSignal itself is licensed under the GNU General Public License, version 3 or later: see [`LICENSE`](LICENSE). It
+includes or loads the third-party components below, each under its own license. Full license texts are in [`licenses/`](licenses/) or next to the
 component, as noted.
 
 ## Native libraries shipped as binaries
@@ -10,13 +10,13 @@ component, as noted.
 |---|---|---|---|---|
 | libhackrf | 2026.01.3 | BSD-3-Clause | `RadioSignal/hackrf.dll`; Android `libhackrf.so` (patched, see below) | https://github.com/greatscottgadgets/hackrf |
 | libusb | 1.0.30 (Windows DLL), 1.0.29 (Android build) | LGPL-2.1-or-later | `RadioSignal/libusb-1.0.dll`; Android `libusb1.0.so` | https://github.com/libusb/libusb |
-| pthreads4w (`pthreadVC3.dll`) | 3.0.0 | Apache-2.0 (verify against the build you took the DLL from) | `RadioSignal/pthreadVC3.dll` | https://sourceforge.net/projects/pthreads4w/ |
+| pthreads4w (`pthreadVC3.dll`) | 3.0.0 | Apache-2.0 | `RadioSignal/pthreadVC3.dll` | https://sourceforge.net/projects/pthreads4w/ |
 | librtlsdr (rtl-sdr-blog fork) | V1.4.1 | GPL-2.0-or-later | `RadioSignal/rtlsdr.dll` (libusb linked in statically); Android `librtlsdr.so` (patched, see below) | https://github.com/rtlsdrblog/rtl-sdr-blog |
 | libopus | 1.5.2 | BSD-3-Clause | Android `libopus.so` (built from the xiph.org release, unmodified) | https://opus-codec.org/ |
 | LAME MP3 encoder | via NAudio.Lame 2.1.0 | LGPL-2.0-or-later | native encoder DLLs in the NuGet package, copied at build | https://lame.sourceforge.io/ |
 
 License texts: [libhackrf](licenses/libhackrf-BSD-3-Clause.txt), [libusb](licenses/libusb-LGPL-2.1.txt),
-[pthreads4w](licenses/pthreads4w-Apache-2.0.txt), [LAME](licenses/lame-LGPL-2.0.txt), [libopus](licenses/libopus-BSD-3-Clause.txt),
+[pthreads4w](licenses/pthreads4w-Apache-2.0.txt) ([notice](licenses/pthreads4w-NOTICE.txt)), [LAME](licenses/lame-LGPL-2.0.txt), [libopus](licenses/libopus-BSD-3-Clause.txt),
 [librtlsdr](licenses/librtlsdr-GPL-2.0.txt).
 
 ### Modified libhackrf (Android)
@@ -57,7 +57,7 @@ Corresponding source for the libusb binaries is the upstream release for the ver
 | QRCoder 1.6.0 | MIT — [text](licenses/QRCoder-MIT.txt) |
 | Concentus 2.2.3 (managed Opus codec: the probe codes stations' audio, the desktop decodes it) | BSD-3-Clause — [text](licenses/Concentus-BSD-3-Clause.txt) |
 | Microsoft.Data.Sqlite 10.0.14 | MIT (Microsoft) |
-| Microsoft.Web.WebView2 1.0.4314.35 | Microsoft WebView2 SDK license (redistribution of the loader is permitted under its terms) |
+| Microsoft.Web.WebView2 1.0.4314.35 | BSD-3-Clause (Microsoft) — [text](licenses/WebView2-BSD-3-Clause.txt) |
 | ZXing.Net 0.16.11 (the Android probe reads pairing QR codes with it) | Apache-2.0 — [text](licenses/ZXing.Net-Apache-2.0.txt) |
 
 Test-only packages (xunit, coverlet, Microsoft.NET.Test.Sdk) are not shipped.
@@ -86,10 +86,9 @@ committed here.
 
 ## Things to re-check before a public release
 
-- Confirm the pthreads4w license against the DLL's source archive.
-- librtlsdr is GPL, not LGPL: shipping `rtlsdr.dll` or the Android `librtlsdr.so` with an app that is not GPL-compatible
-  needs a decision (ship the source and the offer the GPL asks for, keep the library a separate optional download, or
-  license RadioSignal compatibly).
+- librtlsdr is GPL-2.0-or-later. RadioSignal's GPL-3.0-or-later license is compatible with it, but every release that
+  includes `rtlsdr.dll` or `librtlsdr.so` must come with the license texts and access to the exact matching source: this
+  repository at the release's tag, and librtlsdr's source (with the patch, for Android).
 - The app fetches tiles from `tile.openstreetmap.org` as they are viewed and caches them locally. That is
   allowed by the OSM tile usage policy as long as it sends a valid identifying User-Agent, honours cache headers,
   shows the attribution, and never bulk-pre-downloads. Check those four points; for wider public use, move to a
