@@ -1029,6 +1029,46 @@ namespace RadioSignal.Protocols
                 }
             },
 
+            // Nexus-TH and its many rebadges (36-bit PPM temperature / humidity sensor), 12 repeats with a ~4 ms gap between them.
+            // Built in here only, not in the shipped protocols.json.
+            new ProtocolSignature
+            {
+                Name = "Nexus-TH",
+                Version = 1,
+                Category = "Weather & Telemetry Sensors",
+                FramingStyle = PhysicalFramingStyle.Ppm,
+                PpmMarkUs = 500,
+                TeShortUs = 1000,
+                TeLongUs = 2000,
+                SyncMinUs = 3_500,
+                SyncMaxUs = 5_000,
+                ValidBitLengths = new[] { 36 },
+                HasPilotPulseAfterSync = false,
+                LongHighIsOne = false,
+                RequireTrailerStopPulse = true,
+                ToleranceRatio = 0.30,
+                Fields = new PacketFieldDefinition[]
+                {
+                    new() { Name = "Sensor ID", Description = "8-bit identifier, new after a battery change", BitOffset = 0, BitLength = 8, FieldType = PacketFieldType.Hex, ColorHex = "#38bdf8" },
+                    new() { Name = "Battery", Description = "Transmitter battery status (1 = OK, 0 = LOW)", BitOffset = 8, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "OK", FalseLabel = "LOW", ColorHex = "#34d399" },
+                    new() { Name = "TX Button", Description = "Probably the manual transmit button flag; normally 0", BitOffset = 9, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "Pressed", FalseLabel = "Idle", ColorHex = "#f59e0b" },
+                    new() { Name = "Channel", Description = "2-bit sensor channel, sent as one less than its number", BitOffset = 10, BitLength = 2, FieldType = PacketFieldType.UnsignedInt, PostOffset = 1, DecimalPlaces = 0, ColorHex = "#c084fc" },
+                    new() { Name = "Temperature", Description = "12-bit signed temperature (raw * 0.1 °C)", BitOffset = 12, BitLength = 12, FieldType = PacketFieldType.SignedIntTwosComplement, Scale = 0.1, DecimalPlaces = 1, Unit = "°C", AppendFahrenheit = true, ColorHex = "#fb7185" },
+                    new() { Name = "Fixed Bits", Description = "Always 1111. The protocol has no checksum, so this is checked instead", BitOffset = 24, BitLength = 4, FieldType = PacketFieldType.Checksum, ColorHex = "#a855f7" },
+                    new() { Name = "Humidity", Description = "Relative humidity", BitOffset = 28, BitLength = 8, FieldType = PacketFieldType.UnsignedInt, DecimalPlaces = 0, Unit = "%", ColorHex = "#22d3ee" }
+                },
+                // A linear map without columns is a constant: only packets with the fixed 1111 are accepted
+                Checksum = new PacketChecksumDefinition
+                {
+                    Algorithm = PacketChecksumAlgorithm.LinearMap,
+                    DataStartBit = 0,
+                    DataBitLength = 24,
+                    ChecksumBitOffset = 24,
+                    ChecksumBitLength = 4,
+                    FinalXor = 0xF
+                }
+            },
+
             // AcuRite 606TX / Technoline TX960 (32-bit PPM weather sensor with LFSR-8 CRC)
             new ProtocolSignature
             {
