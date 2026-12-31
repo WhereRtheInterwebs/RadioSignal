@@ -243,6 +243,17 @@
     vertical-align: middle;
 }
 
+/* The status of a radio in use opens the tool that has it */
+.rm-status-link {
+    text-decoration: underline dotted;
+    text-underline-offset: 0.2em;
+}
+
+.rm-status-link:hover,
+.rm-status-link:focus-visible {
+    text-decoration-style: solid;
+}
+
 .rm-online {
     color: #4ade80;
 }
