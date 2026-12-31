@@ -913,7 +913,7 @@ public sealed class TelemetryHubService : IAsyncDisposable
             {
                 if (last.Id == e.Id)
                 {
-                    _latestLogged[id] = last with { Copies = e.Copies, DurationMs = duration, SnrDb = e.Strongest.SnrDb, SignalDbfs = e.Strongest.SignalDbfs };
+                    _latestLogged[id] = last with { Copies = e.Copies, DurationMs = duration, FrequencyMHz = e.Strongest.FrequencyMHz, SnrDb = e.Strongest.SnrDb, SignalDbfs = e.Strongest.SignalDbfs };
                     break;
                 }
             }

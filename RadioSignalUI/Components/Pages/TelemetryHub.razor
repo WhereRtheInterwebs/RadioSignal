@@ -130,12 +130,19 @@
                                     <span class="th-note">@field.Name</span>
                                 </span>
                             }
-                            <span class="th-note th-passes">
+                        </span>
+                        <span class="th-note th-device-foot">
+                            @if (device.Logged is { } heard)
+                            {
+                                <span class="th-reception">
+                                    <span title="Frequency of the last packet, as the radio measured it"><i class="bi bi-soundwave"></i> @heard.FrequencyMHz.ToString("0.0000") MHz</span>
+                                    <span title="Signal strength of the last packet, above the noise"><i class="bi @StrengthIcon(heard.SnrDb)"></i> @heard.SnrDb.ToString("0") dB</span>
+                                </span>
+                            }
+                            <span class="th-passes">
                                 @if (device.Device.PublishMqtt)
                                 {
-                                    <span title="Published over MQTT">
-                                        <svg class="th-mqtt" xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="MQTT"><path d="M0 13.87A10.13 10.13 0 0 1 10.13 24H.94A.94.94 0 0 1 0 23.06zM0 7.83A16.17 16.17 0 0 1 16.17 24H12.2A12.2 12.2 0 0 0 0 11.8zM0 5.8V.94A.94.94 0 0 1 .94 0H7.6A25.17 25.17 0 0 1 24 16.4v6.66a.94.94 0 0 1-.94.94H18.2A18.2 18.2 0 0 0 0 5.8zM24 .94V12A26.83 26.83 0 0 0 12 0h11.06a.94.94 0 0 1 .94.94z"/></svg>
-                                    </span>
+                                    <img class="th-mqtt" src="icons/mqtt.svg" width="16" height="16" alt="MQTT" title="Published over MQTT" draggable="false" />
                                 }
                                 @if (device.Device.Webhooks.Count(h => h.Enabled) is > 0 and var hooks)
                                 {
