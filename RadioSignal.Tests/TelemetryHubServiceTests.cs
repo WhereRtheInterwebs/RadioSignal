@@ -740,6 +740,26 @@ public class TelemetryHubServiceTests
     }
 
     [Fact]
+    public async Task AMovedDevice_KeepsItsPlace_AfterARestart()
+    {
+        await using var bench = new Bench();
+        foreach (int address in new[] { 1, 2, 3 })
+            bench.Service.SaveDevice(FanDevice(address));
+        string Order() => string.Join(" ", bench.Service.Devices.Select(d => d.Device.Id));
+
+        bench.Service.MoveDevice("fan1", 2);
+        Assert.Equal("fan2 fan3 fan1", Order());
+        bench.Service.MoveDevice("fan3", 0);
+        Assert.Equal("fan3 fan2 fan1", Order());
+        bench.Service.MoveDevice("fan3", 99);
+        bench.Service.MoveDevice("gone", 0);
+        Assert.Equal("fan2 fan1 fan3", Order());
+
+        await bench.RestartAsync();
+        Assert.Equal("fan2 fan1 fan3", Order());
+    }
+
+    [Fact]
     public async Task APress_CallsItsWebhook_UnlessWeSentItOurselves()
     {
         await using var bench = new Bench(new Transmitter());

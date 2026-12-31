@@ -1014,6 +1014,17 @@ public sealed class TelemetryHubService : IAsyncDisposable
         RaiseChanged();
     }
 
+    /// <summary>Puts a device at another place in the list, which is the order the page shows them in.</summary>
+    public void MoveDevice(string deviceId, int index) => Update(s =>
+    {
+        var list = s.Devices.ToList();
+        if (list.Find(d => d.Id == deviceId) is not { } device)
+            return s;
+        list.Remove(device);
+        list.Insert(Math.Clamp(index, 0, list.Count), device);
+        return s with { Devices = list.ToArray() };
+    });
+
     private void Claim(WatchDevice device)
     {
         lock (_gate)

@@ -280,7 +280,7 @@
         if (!firstRender)
             return;
         _self = DotNetObjectReference.Create(this);
-        try { await JS.InvokeVoidAsync("telemetryHub.sortable", _list, _self); }
+        try { await JS.InvokeVoidAsync("telemetryHub.sortable", _list, _self, nameof(MoveWatch)); }
         catch (JSDisconnectedException) { }
     }
 

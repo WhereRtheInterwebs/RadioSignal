@@ -119,16 +119,19 @@
     window.addEventListener('resize', close);
 })();
 
-// Dragging the watches into another order by their .th-grab. The rows only shift on screen; the page is told where one
-// was dropped and puts them in that order itself.
+// Dragging the watches and the devices into another order: by their .th-grab, or with the mouse by any part of one that
+// has data-sort-whole. They only shift on screen; the page is told where one was dropped and puts them in that order itself.
 window.telemetryHub = (function () {
-    function sortable(list, page) {
-        let drag = null;    // { row, grab, rows, spans, from, to, height, step, y, pointer }
+    /** Calls the page's method with the id of what was moved and its new place. */
+    function sortable(list, page, method) {
+        const START_PX = 4;
+        let drag = null;    // { row, grab, rows, spans, grid, from, to, height, step, x, y, pointer, moved }
+        let dropped = false;
 
         const rowsOf = () => [...list.children].filter(r => r.dataset.sortId);
 
         async function move(row, to) {
-            try { await page.invokeMethodAsync('MoveWatch', row.dataset.sortId, to); } catch { }
+            try { await page.invokeMethodAsync(method, row.dataset.sortId, to); } catch { }
         }
 
         function clear(rows) {
@@ -150,7 +153,16 @@ window.telemetryHub = (function () {
 
         function follow(e) {
             // Against the list, which may have been scrolled meanwhile
-            const by = e.clientY - list.getBoundingClientRect().top - drag.y;
+            const box = list.getBoundingClientRect(), byX = e.clientX - box.left - drag.x, by = e.clientY - box.top - drag.y;
+            if (!drag.moved) {
+                if (Math.hypot(byX, by) <= START_PX) return;
+                drag.moved = dropped = true;
+                drag.rows.forEach(r => r.classList.add(r === drag.row ? 'th-dragged' : 'th-sorting'));
+            }
+            if (drag.grid) followGrid(byX, by); else followList(by);
+        }
+
+        function followList(by) {
             const middle = drag.spans[drag.from].middle + by;
             const top = middle - drag.height / 2, bottom = middle + drag.height / 2;
             drag.to = drag.spans.filter((s, i) => i < drag.from ? s.middle < top : i > drag.from && s.middle < bottom).length;
@@ -160,31 +172,55 @@ window.telemetryHub = (function () {
             });
         }
 
+        /** Side by side, the place is the nearest one, and the others move up into each other's places. */
+        function followGrid(byX, by) {
+            const { spans, from } = drag, away = s => Math.hypot(s.center - spans[from].center - byX, s.middle - spans[from].middle - by);
+            const to = drag.to = spans.reduce((best, s, i) => away(s) < away(spans[best]) ? i : best, from);
+            drag.rows.forEach((row, i) => {
+                const at = spans[i > from && i <= to ? i - 1 : i < from && i >= to ? i + 1 : i];
+                const x = i === from ? byX : at.left - spans[i].left, y = i === from ? by : at.top - spans[i].top;
+                row.style.transform = x || y ? `translate(${x}px, ${y}px)` : '';
+            });
+        }
+
         list.addEventListener('pointerdown', e => {
-            const grab = e.target.closest('.th-grab');
+            dropped = false;
+            const row = e.target.closest('[data-sort-id]');
+            const grab = e.target.closest('.th-grab') ?? (e.pointerType === 'mouse' && row?.hasAttribute('data-sort-whole') ? row : null);
             if (!grab || e.button !== 0 || drag) return;
-            const rows = rowsOf(), row = grab.closest('[data-sort-id]'), from = rows.indexOf(row), top = list.getBoundingClientRect().top;
+            const rows = rowsOf(), from = rows.indexOf(row), origin = list.getBoundingClientRect();
+            if (rows.length < 2) return;
             const boxes = rows.map(r => r.getBoundingClientRect());
-            const gap = boxes.length > 1 ? boxes[1].top - boxes[0].bottom : 0;
+            const gap = boxes[1].top - boxes[0].bottom;
             drag = {
-                row, grab, rows, from, to: from, y: e.clientY - top, pointer: e.pointerId, height: boxes[from].height, step: boxes[from].height + gap,
-                spans: boxes.map(b => ({ middle: (b.top + b.bottom) / 2 - top })),
+                row, grab, rows, from, to: from, x: e.clientX - origin.left, y: e.clientY - origin.top, pointer: e.pointerId,
+                height: boxes[from].height, step: boxes[from].height + gap, moved: false,
+                grid: boxes.some(b => Math.abs(b.left - boxes[0].left) > 1),
+                spans: boxes.map(b => ({
+                    left: b.left - origin.left, top: b.top - origin.top,
+                    center: (b.left + b.right) / 2 - origin.left, middle: (b.top + b.bottom) / 2 - origin.top,
+                })),
             };
             grab.setPointerCapture(e.pointerId);
-            rows.forEach(r => r.classList.add(r === row ? 'th-dragged' : 'th-sorting'));
         });
         list.addEventListener('pointermove', e => { if (drag?.pointer === e.pointerId) follow(e); });
         list.addEventListener('pointerup', e => { if (drag?.pointer === e.pointerId) end(true); });
         list.addEventListener('pointercancel', () => end(false));
+        // Letting go of what was dragged is also a click on it. One from the keyboard has no detail
+        list.addEventListener('click', e => {
+            if (dropped && e.detail) { e.preventDefault(); e.stopPropagation(); }
+            dropped = false;
+        }, true);
         list.addEventListener('keydown', async e => {
             if (e.key === 'Escape' && drag) { end(false); return; }
-            const grab = e.target.closest('.th-grab'), by = { ArrowUp: -1, ArrowDown: 1 }[e.key];
-            if (!grab || !by || drag) return;
+            const row = e.target.closest('[data-sort-id]'), whole = e.target === row && row.hasAttribute('data-sort-whole');
+            const by = { ArrowUp: -1, ArrowDown: 1, ...(whole && { ArrowLeft: -1, ArrowRight: 1 }) }[e.key];
+            if (!(whole ? e.shiftKey : e.target.closest('.th-grab')) || !by || drag) return;
             e.preventDefault();
-            const rows = rowsOf(), row = grab.closest('[data-sort-id]'), to = rows.indexOf(row) + by;
+            const rows = rowsOf(), to = rows.indexOf(row) + by, focused = e.target;
             if (to < 0 || to >= rows.length) return;
             await move(row, to);
-            grab.focus();   // lost when the row is moved
+            focused.focus();   // lost when the row is moved
         });
     }
 

@@ -84,12 +84,18 @@
                     <p class="th-help">No devices yet. Unknown devices appear in the Inbox.</p>
                 }
             }
-            <div class="th-devices">
+            <div class="th-devices" @ref="_deviceList">
                 @foreach (var device in _devices)
                 {
-                    <button type="button" class="th-device @(device.Overdue ? "th-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)" title="Edit, webhooks and MQTT"
+                    <button type="button" class="th-device @(device.Overdue ? "th-overdue" : null)" @key="device.Device.Id" @onclick="() => Edit(device)"
+                            data-sort-id="@device.Device.Id" data-sort-whole title="@(_devices.Count > 1 ? "Edit, webhooks and MQTT. Drag to reorder, or use Shift and the arrow keys" : "Edit, webhooks and MQTT")"
                             @onmouseenter="() => _hovered = device.Device.Id" @onmouseleave="() => _hovered = null">
                         <span class="th-device-name">
+                            @if (_devices.Count > 1)
+                            {
+                                @* The mouse can drag the whole card; a finger only this, or it could not scroll *@
+                                <span class="th-grab" aria-hidden="true"><i class="bi bi-grip-vertical"></i></span>
+                            }
                             @if (device.Device.Kind == WatchDeviceKind.Remote)
                             {
                                 @* Bootstrap Icons has no handheld remote *@
@@ -309,6 +315,8 @@
     private List<LogRow> _log = new();
     private bool _logFull, _settings, _busy, _showWarnings;
     private SettingsPanel? _panel;
+    private ElementReference _deviceList;
+    private DotNetObjectReference<TelemetryHub>? _self;
     private string _logDevice = "";
     private int _logHours = 24;
     private PacketTimeline _timeline = null!;
@@ -360,8 +368,10 @@
     {
         if (!firstRender)
             return;
+        _self = DotNetObjectReference.Create(this);
         try
         {
+            await JS.InvokeVoidAsync("telemetryHub.sortable", _deviceList, _self, nameof(MoveDevice));
             if (await JS.InvokeAsync<string?>("localStorage.getItem", SettingsKey) == "open")
             {
                 _settings = true;
@@ -527,6 +537,15 @@
 
     private void Open(WatchDevice device, string? bits, bool isNew) => _editing = (device, bits, isNew);
 
+    /// <summary>Puts a device at another place in the card. Called by telemetryHub.js when it is dropped there.</summary>
+    [JSInvokable]
+    public void MoveDevice(string id, int index)
+    {
+        Hub.MoveDevice(id, index);
+        Load();
+        StateHasChanged();
+    }
+
     private void Edit(DeviceState device) => Open(device.Device, device.Logged?.Bits, isNew: false);
 
     private void AddDevice(InboxSender sender)
@@ -608,5 +627,6 @@
     {
         Hub.Changed -= OnChanged;
         _closed.Cancel();
+        _self?.Dispose();
     }
 }

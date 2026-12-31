@@ -964,6 +964,27 @@
     color: #38bdf8;
 }
 
+/* A device is dragged by its whole card, so its bar is only a hint, and what a finger drags */
+.th-device .th-grab {
+    align-self: center;
+    margin: -0.4rem -0.1rem -0.4rem -0.5rem;
+    padding: 0.4rem 0.15rem;
+    border: 0;
+    background: none;
+}
+
+.th-device .th-grab i {
+    color: #64748b;
+}
+
+.th-device:hover .th-grab i {
+    color: #94a3b8;
+}
+
+.th-device.th-dragged {
+    cursor: grabbing;
+}
+
 .th-workbench ::deep .th-sorting {
     transition: transform 0.15s ease;
 }
