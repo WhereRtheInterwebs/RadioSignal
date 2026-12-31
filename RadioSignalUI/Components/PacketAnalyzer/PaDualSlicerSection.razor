@@ -146,6 +146,46 @@
 
                 @if (!Analyzer.IsSlicerACollapsed)
                 {
+                    @if (TopFrame != null)
+                    {
+                        <div class="d-flex align-items-center flex-wrap gap-2 mb-2" style="min-width: 0;" @onclick:stopPropagation="true">
+                            <label class="d-inline-flex align-items-center gap-1" style="font-size: 0.74rem; color: #94a3b8; min-width: 0;">
+                                <span class="flex-shrink-0">Decode as</span>
+                                <select class="dso-select pa-protocol-picker @(Analyzer.ProtocolFilter != null ? "pa-protocol-picker-active" : "")"
+                                        value="@(Analyzer.ProtocolFilter ?? "")"
+                                        disabled="@Analyzer.IsDraftPreviewActive"
+                                        @onchange="OnProtocolFilterChanged"
+                                        title="@(Analyzer.IsDraftPreviewActive
+                                            ? "Preview is on: only the Protocol Studio draft is decoded"
+                                            : "Decode both slicers with one protocol only")">
+                                    <option value="">All protocols</option>
+                                    @{ var matches = Analyzer.GetMatchingProtocols(); }
+                                    @if (matches.Count > 0)
+                                    {
+                                        <optgroup label="Match this capture">
+                                            @foreach (var (name, packet) in matches)
+                                            {
+                                                <option value="@name">@name · @ShortHex(packet.Hex) (@(packet.BitCount)b) ×@packet.RepeatCount</option>
+                                            }
+                                        </optgroup>
+                                    }
+                                    <optgroup label="No match here">
+                                        @foreach (var name in ProtocolDecoderEngine.KnownSignatures.Select(s => s.Name)
+                                                      .Except(matches.Select(m => m.Protocol)).Order(StringComparer.OrdinalIgnoreCase))
+                                        {
+                                            <option value="@name">@name</option>
+                                        }
+                                    </optgroup>
+                                </select>
+                            </label>
+                            @if (TopFrame.Analysis.DecodedPackets.Count == 0 && (Analyzer.IsDraftPreviewActive || Analyzer.ProtocolFilter != null))
+                            {
+                                <span style="font-size: 0.74rem; color: #fbbf24;">
+                                    @(Analyzer.IsDraftPreviewActive ? "The draft doesn't match this capture" : $"{Analyzer.ProtocolFilter} doesn't match this capture")
+                                </span>
+                            }
+                        </div>
+                    }
                     <SignalChart @ref="_topChartRef"
                                  SignalData="@GetTopEnvelope()"
                                  DetailProvider="_topDetailProvider"
@@ -431,6 +471,20 @@
         border: 1px solid rgba(52, 211, 153, 0.45);
     }
 
+    .pa-protocol-picker {
+        max-width: 340px;
+        min-width: 0;
+        height: 24px;
+        padding: 0 0.35rem;
+        font-size: 0.74rem;
+        text-overflow: ellipsis;
+    }
+
+    .pa-protocol-picker-active {
+        border-color: #fbbf24;
+        color: #fbbf24;
+    }
+
     .pa-close-pane-btn:hover {
         color: #f87171 !important;
         border-color: #ef4444 !important;
@@ -623,6 +677,10 @@
 </style>
 
 @code {
+    private void OnProtocolFilterChanged(ChangeEventArgs e) => Analyzer.SetProtocolFilter(e.Value?.ToString());
+
+    private static string ShortHex(string hex) => hex.Length <= 18 ? hex : hex[..17] + "…";
+
     [Parameter]
     public EventCallback OnStateUpdated { get; set; }
 
