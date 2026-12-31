@@ -59,6 +59,8 @@ Corresponding source for the libusb binaries is the upstream release for the ver
 | Microsoft.Data.Sqlite 10.0.14 | MIT (Microsoft) |
 | Microsoft.Web.WebView2 1.0.4314.35 | BSD-3-Clause (Microsoft) — [text](licenses/WebView2-BSD-3-Clause.txt) |
 | ZXing.Net 0.16.11 (the Android probe reads pairing QR codes with it) | Apache-2.0 — [text](licenses/ZXing.Net-Apache-2.0.txt) |
+| Tmds.DBus.Protocol 0.95.2 (the Linux probe: Bluetooth and Wi-Fi setup) | MIT — [text](licenses/Tmds.DBus-MIT.txt) |
+| .NET runtime and Microsoft.Extensions / System packages (included in self-contained builds, such as the probe downloads) | MIT — [text](licenses/dotnet-MIT.txt), [its own third-party notices](licenses/dotnet-THIRD-PARTY-NOTICES.txt) |
 
 Test-only packages (xunit, coverlet, Microsoft.NET.Test.Sdk) are not shipped.
 

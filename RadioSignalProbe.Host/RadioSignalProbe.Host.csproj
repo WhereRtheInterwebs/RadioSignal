@@ -23,7 +23,7 @@
       probe-v<version> release yet publishes one (.github/workflows/probe-release.yml); probes see it as an update.
       Local builds (image\build-probe-update.ps1) are pre-releases of it: 1.0.0-dev.<UTC time>+<commit>.
     -->
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -43,6 +43,16 @@
     <None Update="radiosignal-probe.service;README.md;linux/*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <!-- The license texts go with every copy: the bundles, the Pi image and updates -->
+    <None Include="..\LICENSE;..\THIRD-PARTY-NOTICES.md" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\licenses\*" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- RadioSignal's Windows DLLs do nothing on Linux, which uses the distribution's libhackrf and librtlsdr -->
+  <Target Name="DropWindowsLibraries" AfterTargets="ComputeResolvedFilesToPublishList" Condition="$(RuntimeIdentifier.StartsWith('linux'))">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'hackrf.dll' Or '%(Filename)%(Extension)' == 'hackrf.dll.txt' Or '%(Filename)%(Extension)' == 'rtlsdr.dll' Or '%(Filename)%(Extension)' == 'rtlsdr.dll.txt' Or '%(Filename)%(Extension)' == 'libusb-1.0.dll' Or '%(Filename)%(Extension)' == 'pthreadVC3.dll'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

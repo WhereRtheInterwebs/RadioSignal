@@ -144,6 +144,11 @@ jobs:
             echo "- The Raspberry Pi image follows when it's built."
             echo
             echo "The desktop's Probes page offers this to paired probes."
+            echo
+            echo "RadioSignal is free software under the GNU GPL, version 3 or later. Its source is attached below as Source code."
+            echo "The license texts are in each bundle, and in /opt/radiosignal-probe on the image. The image is Raspberry Pi OS with"
+            echo "Debian packages, librtlsdr and libhackrf among them: their licenses are in /usr/share/doc, and their source comes"
+            echo "from Debian (https://sources.debian.org) and Raspberry Pi (https://archive.raspberrypi.com/debian)."
           } > notes.md
           gh release create "probe-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Probe $VERSION" --notes-file notes.md --latest=false \
