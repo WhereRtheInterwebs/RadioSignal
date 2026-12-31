@@ -56,6 +56,122 @@
     white-space: nowrap;
 }
 
+/* Storage by type: a donut chart that pops up under the file total on hover or focus */
+.cv-usage {
+    position: relative;
+    cursor: help;
+    border-radius: 4px;
+}
+
+.cv-usage-total {
+    text-decoration: underline dotted #64748b;
+    text-underline-offset: 3px;
+}
+
+.cv-usage-pop {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 1000;
+    /* Padding, not margin, so the pointer can cross the gap without closing it */
+    padding-top: 0.5rem;
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 0.12s ease, visibility 0.12s;
+    cursor: default;
+}
+
+.cv-usage:hover .cv-usage-pop,
+.cv-usage:focus .cv-usage-pop {
+    visibility: visible;
+    opacity: 1;
+}
+
+.cv-usage-card {
+    width: max-content;
+    max-width: min(420px, calc(100vw - 2rem));
+    padding: 0.7rem 0.85rem;
+    background: #1e293b;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    color: #cbd5e1;
+    font-size: 0.76rem;
+}
+
+.cv-usage-title {
+    margin-bottom: 0.5rem;
+    color: #f1f5f9;
+    font-weight: 700;
+}
+
+.cv-usage-body {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.cv-usage-pie {
+    flex: 0 0 auto;
+    width: 120px;
+    height: 120px;
+}
+
+/* Slices use each type badge's text colour */
+.cv-usage-pie path {
+    fill: currentColor;
+    stroke: #1e293b;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+}
+
+/* The card's own colour over the middle makes the pie a donut */
+.cv-usage-hole {
+    fill: #1e293b;
+}
+
+/* The gap stroke would hide a very thin slice */
+.cv-usage-pie path.cv-usage-sliver {
+    stroke: none;
+}
+
+.cv-usage-legend td {
+    padding: 0.14rem 0 0.14rem 0.7rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.cv-usage-legend td:first-child {
+    padding-left: 0;
+    text-align: left;
+}
+
+.cv-usage-legend .cv-usage-size {
+    color: #f1f5f9;
+    font-weight: 600;
+}
+
+.cv-usage-folders {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.15rem 0.6rem;
+    margin: 0.65rem 0 0;
+    padding-top: 0.5rem;
+    border-top: 1px solid #334155;
+    font-size: 0.68rem;
+    white-space: normal;
+}
+
+.cv-usage-folders dt {
+    color: #94a3b8;
+    font-weight: 400;
+}
+
+.cv-usage-folders dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
 /* Search and filters, centred in the topbar */
 .cv-filters {
     display: flex;
@@ -1071,6 +1187,34 @@
 }
 
 @media (max-width: 700px) {
+    /* The storage popover spans the topbar instead of hanging off the total, which would push it off screen */
+    .cv-topbar {
+        position: relative;
+    }
+
+    .cv-usage {
+        position: static;
+    }
+
+    .cv-usage-pop {
+        top: auto;
+        left: 0;
+    }
+
+    .cv-usage-card {
+        width: auto;
+        max-width: none;
+    }
+
+    .cv-usage-body {
+        gap: 0.75rem;
+    }
+
+    .cv-usage-pie {
+        width: 84px;
+        height: 84px;
+    }
+
     .cv-mobile-tabs {
         display: flex;
         gap: 0.25rem;

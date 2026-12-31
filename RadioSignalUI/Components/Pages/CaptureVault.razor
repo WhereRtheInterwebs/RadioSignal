@@ -58,7 +58,49 @@
         </div>
 
         <div class="cv-topbar-stats">
-            <span title="@($"Captures: {CaptureManager.DefaultCaptureDirectory}\nAudio Library: {Post.AudioLibraryDirectory}\nFloor plans: {FloorPlanLibrary.DefaultDirectory}")">@_all.Count files · @CaptureManager.FormatFileSize(_all.Sum(r => r.SizeBytes))</span>
+            <div class="cv-usage" tabindex="0" aria-describedby="cv-usage-pop">
+                <span class="cv-usage-total">@_all.Count files · @CaptureManager.FormatFileSize(_all.Sum(r => r.SizeBytes))</span>
+                <div class="cv-usage-pop" id="cv-usage-pop" role="tooltip">
+                    <div class="cv-usage-card">
+                        <div class="cv-usage-title">Storage by type</div>
+                        @{ var usage = StorageByType(); }
+                        @if (usage.Count > 0)
+                        {
+                            <div class="cv-usage-body">
+                                <svg class="cv-usage-pie" viewBox="-51 -51 102 102" aria-hidden="true">
+                                    @foreach (var u in usage)
+                                    {
+                                        <path @key="u.Label" class="@u.BadgeClass @(u.Share < 0.03 ? "cv-usage-sliver" : "")" d="@u.SlicePath"><title>@u.Label: @CaptureManager.FormatFileSize(u.Bytes) (@FormatShare(u.Share))</title></path>
+                                    }
+                                    <circle class="cv-usage-hole" r="30" />
+                                </svg>
+                                <table class="cv-usage-legend">
+                                    <tbody>
+                                        @foreach (var u in usage)
+                                        {
+                                            <tr @key="u.Label">
+                                                <td><span class="cv-badge @u.BadgeClass">@u.Label</span></td>
+                                                <td>@u.Files file@(u.Files == 1 ? "" : "s")</td>
+                                                <td class="cv-usage-size">@CaptureManager.FormatFileSize(u.Bytes)</td>
+                                                <td>@FormatShare(u.Share)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="cv-muted">No files yet.</div>
+                        }
+                        <dl class="cv-usage-folders">
+                            <dt>Captures</dt><dd>@CaptureManager.DefaultCaptureDirectory</dd>
+                            <dt>Audio Library</dt><dd>@Post.AudioLibraryDirectory</dd>
+                            <dt>Floor plans</dt><dd>@FloorPlanLibrary.DefaultDirectory</dd>
+                        </dl>
+                    </div>
+                </div>
+            </div>
             <button type="button" class="btn btn-sm btn-outline-info py-0 px-2" style="height: 26px;" @onclick="Refresh" title="Rescan the capture folder">
                 <i class="bi bi-arrow-clockwise"></i>
             </button>
@@ -934,6 +976,43 @@ else if (_menuOpen && _selected != null)
 
     private static string TypeBadgeClass(CaptureRow row) =>
         row.IsPlan ? "cv-badge-plan" : row.IsDevice ? "cv-badge-device" : row.IsAudio ? "cv-badge-mp3" : row.IsSub ? "cv-badge-sub" : "cv-badge-cs8";
+
+    /// <summary>One slice of the storage popover's donut.</summary>
+    private sealed record StorageSlice(string Label, string BadgeClass, int Files, long Bytes, double Share, string SlicePath);
+
+    /// <summary>What each file type takes up, largest first. Types that share a badge (.cs8 and .iq) share a slice.</summary>
+    private List<StorageSlice> StorageByType()
+    {
+        long total = _all.Sum(r => r.SizeBytes);
+        var slices = new List<StorageSlice>();
+        double start = 0;
+        foreach (var g in _all.GroupBy(TypeBadgeClass)
+                     .Select(g => (BadgeClass: g.Key, Files: g.Count(), Bytes: g.Sum(r => r.SizeBytes),
+                         Label: string.Join(" / ", g.Select(r => r.Extension).Distinct().Order())))
+                     .OrderByDescending(g => g.Bytes))
+        {
+            double share = total > 0 ? (double)g.Bytes / total : 0;
+            slices.Add(new StorageSlice(g.Label, g.BadgeClass, g.Files, g.Bytes, share, PieSlicePath(start, share)));
+            start += share;
+        }
+        return slices;
+    }
+
+    /// <summary>SVG path of a slice of a radius 50 circle centred on 0,0, clockwise from the top (the markup covers the middle to make a donut); both arguments are fractions of the circle.</summary>
+    private static string PieSlicePath(double start, double share)
+    {
+        if (share <= 0)
+            return string.Empty;
+        // An arc that ends where it starts draws nothing, so a lone slice is two half circles
+        if (share > 0.9999)
+            return "M0 -50A50 50 0 1 1 0 50A50 50 0 1 1 0 -50Z";
+        static string Point(double turn) => string.Create(CultureInfo.InvariantCulture,
+            $"{50 * Math.Sin(2 * Math.PI * turn):F3} {-50 * Math.Cos(2 * Math.PI * turn):F3}");
+        return $"M0 0L{Point(start)}A50 50 0 {(share > 0.5 ? 1 : 0)} 1 {Point(start + share)}Z";
+    }
+
+    private static string FormatShare(double share) =>
+        share is > 0 and < 0.001 ? "<0.1%" : (share * 100).ToString("F1", CultureInfo.InvariantCulture) + "%";
 
     private static string NameTooltip(CaptureRow row)
     {
