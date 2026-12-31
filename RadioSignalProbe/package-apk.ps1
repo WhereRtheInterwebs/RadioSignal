@@ -72,5 +72,5 @@ foreach ($lib in 'libhackrf.so', 'libusb1.0.so', 'libopus.so', 'librtlsdr.so') {
 $name = Split-Path $apk -Leaf
 [IO.File]::WriteAllText("$apk.sha256", "$((Get-FileHash $apk).Hash.ToLowerInvariant())  $name`n")
 [IO.File]::WriteAllText((Join-Path $out 'certificate-sha256.txt'), "$digest`n")
-Compress-Archive -Path (Join-Path $repo 'THIRD-PARTY-NOTICES.md'), (Join-Path $repo 'licenses') -DestinationPath (Join-Path $out 'licenses.zip')
+Compress-Archive -Path (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD-PARTY-NOTICES.md'), (Join-Path $repo 'licenses') -DestinationPath (Join-Path $out 'licenses.zip')
 Write-Host "Ready: $apk"

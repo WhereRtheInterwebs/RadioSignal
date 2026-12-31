@@ -2,8 +2,8 @@ name: Android probe release
 
 # The Android probe app (RadioSignalProbe) has a version of its own, <ApplicationDisplayVersion> in
 # RadioSignalProbe.csproj, bumped only when the app changes. When the default branch has a version with no release yet,
-# this publishes one, named android-probe-v<version>: the signed APK, its SHA-256 and the license texts. (Not
-# probe-v...: the desktop offers those to Pi and Linux probes.)
+# this publishes one, named android-probe-v<version>: the signed APK, its SHA-256, the license texts and librtlsdr's
+# source. (Not probe-v...: the desktop offers those to Pi and Linux probes.)
 #
 # On pull requests it checks that the version was bumped when the app changed, and builds an APK signed with a
 # throwaway debug key, to try.
@@ -185,11 +185,22 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write   # creating the release
+    env:
+      # The librtlsdr source NATIVE_TAG was built from (its PROVENANCE.txt). The GPL asks for it with the APK.
+      RTLSDR_TAG: V1.4.1
+      RTLSDR_COMMIT: 67d4a4ed54e964be128a69c05bf95625a16c52d2
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: android-probe
           path: android-probe
+
+      - name: Fetch the librtlsdr source
+        run: |
+          git clone --quiet --depth 1 --branch "$RTLSDR_TAG" https://github.com/rtlsdrblog/rtl-sdr-blog "$RUNNER_TEMP/rtl-sdr"
+          head=$(git -C "$RUNNER_TEMP/rtl-sdr" rev-parse HEAD)
+          [ "$head" = "$RTLSDR_COMMIT" ] || { echo "::error::rtl-sdr-blog $RTLSDR_TAG is $head, expected $RTLSDR_COMMIT"; exit 1; }
+          git -C "$RUNNER_TEMP/rtl-sdr" archive --prefix="librtlsdr-$RTLSDR_TAG/" -o "$PWD/android-probe/librtlsdr-$RTLSDR_TAG-source.tar.gz" HEAD
 
       - name: Publish android-probe-v${{ needs.plan.outputs.version }}
         env:
@@ -206,9 +217,12 @@ jobs:
             echo
             echo "Signing certificate SHA-256: \`$(cat certificate-sha256.txt)\`"
             echo
-            echo "Includes librtlsdr (GPL-2.0-or-later, modified), libusb (LGPL), libhackrf (modified) and libopus. Their licenses and"
-            echo "where to get their source are in licenses.zip; the patches and build script are in native/android at this commit."
+            echo "RadioSignal is free software under the GNU GPL, version 3 or later. Its source is attached below as Source code."
+            echo "The app includes librtlsdr (GPL-2.0-or-later, modified), libusb (LGPL), libhackrf (modified) and libopus. All the"
+            echo "license texts are in licenses.zip. librtlsdr's source is attached too; the patches and build script are in"
+            echo "native/android in RadioSignal's source."
           } > "$RUNNER_TEMP/notes.md"
           gh release create "android-probe-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Android probe $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest=false \
-            "radiosignal-probe-android-$VERSION.apk" "radiosignal-probe-android-$VERSION.apk.sha256" licenses.zip
+            "radiosignal-probe-android-$VERSION.apk" "radiosignal-probe-android-$VERSION.apk.sha256" licenses.zip \
+            "librtlsdr-$RTLSDR_TAG-source.tar.gz"
