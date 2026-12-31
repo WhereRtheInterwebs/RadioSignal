@@ -7,7 +7,7 @@ HackRF or an RTL-SDR to a paired RadioSignal desktop. It reuses the probe code i
 - it listens on LAN port 5317 so the desktop can dial in (and on 5318 and up for a second radio and more);
 - it keeps the outbox of full-rate recordings and uploads them when the desktop isn't streaming.
 
-The only differences from the phone app: it opens the radio directly instead of through Android's USB permission, it
+The main differences from the phone app: it opens the radio directly instead of through Android's USB permission, it
 has no screen, and you pair it with a command instead of a QR scan.
 
 ## Build
@@ -27,9 +27,11 @@ from the distribution.
 
 It serves every radio plugged in, each as a radio of its own on the desktop: a board with a HackRF and an RTL-SDR
 shows both on the Probes page, and tools can use them at the same time. Each radio has its own links: the first
-listens on LAN port 5317, the second on 5318, and so on. A radio plugged in later is picked up within about 30
-seconds, once nothing is streaming. `--serial` serves only the radios whose serial ends with what it's given.
-Updates and the outbox of full-rate recordings go with the first radio only.
+listens on LAN port 5317, the second on 5318, and so on. USB is checked every
+5 seconds. A radio that is unplugged leaves its link up, and one plugged in later takes a link that has no radio at once. When
+every link has one already, the probe restarts to give the new radio a link of its own, once nothing is streaming.
+`--serial` serves only the radios whose serial ends with what it's given. The outbox of full-rate recordings goes with
+the first radio only.
 
 ## Pair
 
@@ -67,7 +69,7 @@ If the probe can't reach the desktop's address, `pair "<link>"` waits up to 5 mi
 the LAN. That only works while the service isn't running, because the service holds LAN port 5317.
 
 A running service picks up a new pairing within a few seconds. `unpair` forgets the desktop and tells it, and
-`status` shows the pairing, the LAN address and the HackRF.
+`status` shows the pairing, the LAN address and the radios.
 
 Options: `--name` sets the name desktops show (the default is the computer's name). `--serial` serves only the HackRF or
 RTL-SDR whose serial ends with it. `--data` uses another data folder. Each can also be set through an environment variable:
@@ -119,8 +121,8 @@ ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", SYMLINK+="hackrf-one-%k", MODE=
 ```
 
 On a Raspberry Pi 3 or another board on 2.4 GHz Wi-Fi, the link carries about 40 Mbit/s (measured, see
-[Benchmarks](#benchmarks-raspberry-pi-3-b)). Keep the desktop's rate low there: it streams channelized audio, not
-raw I/Q. Power the board properly: a Pi 3 on a weak supply, or with a HackRF on its own USB ports, runs at half speed.
+[Benchmarks](#benchmarks-raspberry-pi-3-b)). Keep the desktop's rate low there: it streams the filtered channel, not
+the raw band. Power the board properly: a Pi 3 on a weak supply, or with a HackRF on its own USB ports, runs at half speed.
 
 ## Raspberry Pi with no screen: set up over Bluetooth
 
@@ -155,7 +157,7 @@ What the image does on its own, so the board needs nothing typed into it:
   (`radiosignal-probe-firstboot.service`), and that's the name desktops show. Its device id, SSH host keys and machine
   id are all made on the board, not in the image.
 - **Updates from its desktop.** `radiosignal-probe-update.path` installs new probe builds the paired desktop sends
-  over the LAN (see *Update a probe* below), so a fix doesn't mean flashing the card again.
+  (see *Update a probe* below), so a fix doesn't mean flashing the card again.
 - **No login prompt and no user.** The image has no account and SSH off. To get in for debugging, set a user and SSH
   in Imager's OS customisation when you flash (it writes cloud-init's `user-data` on the boot partition), or plug
   in a screen and keyboard and add one. A name set in Imager replaces `rs-probe-xxxx`.
@@ -183,7 +185,7 @@ What the image does on its own, so the board needs nothing typed into it:
    It installs libhackrf, librtlsdr, BlueZ and NetworkManager, keeps the DVB-T TV driver off RTL-SDR dongles,
    creates the service's user, lets it change Wi-Fi (a polkit rule),
    turns Bluetooth and Wi-Fi on at every boot (`radiosignal-probe-radios.service`), and starts the service. Running
-   the script again updates the probe by hand; after this, the Probes page updates it over the LAN (*Update a probe*
+   the script again updates the probe by hand; after this, the Probes page updates it (*Update a probe*
    below). `--wifi-country` is optional: the Probes page sets it too.
 
    Bluetooth setup is **open** by default: while the probe is unpaired, anyone in range can set it up, with no code.
@@ -193,7 +195,7 @@ What the image does on its own, so the board needs nothing typed into it:
 
 ### Set up
 
-1. On the desktop's **Probes** page, under **Set up a probe over Bluetooth**, click **Find a probe** and pick
+1. On the desktop's **Probes** page, choose **Add a probe › Raspberry Pi**, say where it will be, click **Find a probe** and pick
    **RS Probe** in the browser's list. The page connects (a few seconds on a Pi 3: the key exchange is slow on its
    CPU). A probe with a setup code asks for it first.
 2. **Wi-Fi**: **Scan**, pick the network, type its password, check the Wi-Fi country in the small box (it starts as
@@ -204,20 +206,21 @@ What the image does on its own, so the board needs nothing typed into it:
    dials this desktop: at its LAN address, or for **Somewhere else** the one under **It reaches this desktop at**. If it can't reach that (the page is on `localhost`, or the address is
    behind Cloudflare Access), the page dials the probe on the LAN instead, as soon as the probe reports its address.
 
-The probe then shows under **Paired devices** and streams once its HackRF is plugged in. Later, **Find a probe** on the
+The probe then shows under **Paired devices** and streams once a radio is plugged in. Later, **Find a probe** on the
 same desktop opens it straight away: add or forget networks, click a saved one to change its password, or **Unpair**
-it (it can then be set up again, by this or another desktop).
+it (it can then be set up again, by this or another desktop). While the probe is connected, the **Wi-Fi** button on its
+row changes its networks over the probe link, with no Bluetooth.
 
-**Revoke** on the Probes page doesn't reach a probe that isn't connected, so the probe still thinks it's paired. The
+**Revoke** on the Probes page tells a connected probe to forget the desktop. It doesn't reach one that isn't connected, so the probe still thinks it's paired. The
 desktop keeps that probe's pairing key for this: the next **Find a probe** on that probe unpairs it, then carries on
 with setup.
 
 ### Update a probe (no reflash, no SSH)
 
-A paired Linux probe takes new probe software from its desktop over the LAN. It keeps everything in
+A paired Linux probe takes new probe software from its desktop, over the link it has or the LAN. It keeps everything in
 `/var/lib/radiosignal-probe` (its device id, pairing, Wi-Fi country, outbox), its Wi-Fi networks and its name.
 
-1. On the desktop, build the bundle:
+1. The desktop downloads released builds by itself (see [Versions](#versions)). To send one of your own, build the bundle:
 
    ```powershell
    .\RadioSignalProbe.Host\image\build-probe-update.ps1
@@ -227,8 +230,9 @@ A paired Linux probe takes new probe software from its desktop over the LAN. It 
    local build (`1.0.0-dev.202612181530+e553d35`, see [Versions](#versions)), and writes
    `publish\probe-update\radiosignal-probe-linux-arm64.tar.gz` with a `.json` manifest. The desktop looks there (set
    `Probe:UpdateFolder` for another folder).
-2. On the **Probes** page, click **Update** on the probe's row. The desktop dials the probe on the LAN and shows what it
-   runs. Click **Install** and it sends the bundle (about 40 MB: well under a minute on a Pi 3's Wi-Fi).
+2. On the **Probes** page, click **Update** on the probe's row, which is there when a newer build is. The desktop sends the
+   bundle (about 40 MB: well under a minute on a Pi 3's Wi-Fi). With no newer build known the button is **Check version**: it
+   shows what the probe runs, and lets you send an older build or the same one again.
 3. The probe installs it and restarts. The row follows along, and ends with *Updated: it runs …*, or says why not.
 
 What happens on the board: the probe service (unprivileged, read-only system) only stages the bundle in
@@ -242,9 +246,9 @@ What happens on the board: the probe service (unprivileged, read-only system) on
 - waits up to 2 minutes for the new version to say it started (and still run 10 s later). If it doesn't, it puts the
   previous version back and restarts that. The Probes page then says *didn't start, so the probe went back to …*.
 
-The update link works without a HackRF plugged in and beside a link that's streaming (the stream drops while the probe
-restarts, and the page dials it again after). It needs the probe on the LAN: **Update** isn't offered for a probe set to
-*WAN only*. An update replaces the probe and its units only, not Debian packages: a build that needs a new package takes
+An update works without a radio plugged in and beside a stream (the stream drops while the probe restarts, and the page
+dials it again after). It goes over the link the probe has, LAN or not; a probe with no link is dialed on the LAN, unless
+it is set to *WAN only*. An update replaces the probe and its units only, not Debian packages: a build that needs a new package takes
 `install-pi.sh` or a new image.
 
 ### Versions
@@ -271,12 +275,13 @@ The Probes page compares them (`RadioSignal.Remote.ProbeVersion`): a newer bundl
 **Update** button.
 
 **A board flashed before LAN updates** (the image from before this feature) has no update helper: flash the current
-image once, or run `install-pi.sh` on it. The Probes page says so when you click **Update**.
+image once, or run `install-pi.sh` on it. The Probes page says so when you click **Check version**.
 
 How updates are secured:
 
-- **Only the paired desktop gets in.** The update link uses the same LAN handshake as the probe link, keyed by the
-  pairing's LAN key, and is encrypted. Anyone else on the LAN is turned away before anything is sent.
+- **Only the paired desktop gets in.** An update goes over the paired probe link, or over a LAN link of its own with the
+  same handshake, keyed by the pairing's LAN key, and encrypted. Anyone else on the LAN is turned away before anything is
+  sent.
 - **Only the paired desktop's builds are installed.** The desktop signs each bundle with its own update key (ECDSA
   P-256, `%LOCALAPPDATA%\RadioSignal\probe-update-key.pem`, made the first time it pairs a probe), and hands the
   public half to the probe when it pairs, over the pairing's authenticated link. The probe keeps it with the pairing;
@@ -431,7 +436,7 @@ To check a Pi: `bench` marks every line with `UNDER-VOLTAGE` from the board's su
 The probe watches it too, so it isn't missed again: `run` polls that alarm every 2 s, logs when under-voltage starts
 and ends, and tells the desktop within ~2 s (the DeviceStatus message, with no battery). While it lasts, the desktop's
 Probes page and the home page's radio status say *"Under-voltage: the board slows to half speed. Use a 5.1 V 2.5 A
-supply and put radios on a powered hub."*, and one notice pops up on whatever page is open. Once the alarm has been
+supply and put radios on a powered hub."*, and a notice pops up on whatever page is open (at most every 10 minutes for a probe). Once the alarm has been
 off for 10 s it turns into a quieter *"Had under-voltage since 14:02 (3 times)"* note, which stays until the probe
 restarts or you click **Dismiss** (that desktop forgets the dismissal when it restarts; a new event shows the full
 warning again). Boards without `rpi_volt` (a PC, other boards) report nothing, and older desktops ignore the flags.
@@ -446,11 +451,7 @@ The pairing file holds the device token.
 
 ## Known gaps
 
-- **Unplugging the radio**: the probe doesn't notice. Plug it back in and restart the service
-  (`systemctl restart radiosignal-probe`, or `sc.exe stop`/`start`).
 - **Battery and charging state**: not reported, unlike the phone app.
-- **RTL-SDR as the main radio**: the desktop's Oscilloscope still asks it for 8 MSPS, which an RTL-SDR can't do.
-  Sky Watch and the scheduler use its real limits.
 - **Bluetooth setup**: Linux only (BlueZ). It isn't offered by the Windows probe, or the Android app, which has a
   screen. The browser has to be Chrome or Edge: Firefox and Safari have no Web Bluetooth, and neither has the
   desktop's app window.

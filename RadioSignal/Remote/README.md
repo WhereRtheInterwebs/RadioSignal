@@ -1,14 +1,16 @@
 # Remote probe
 
-The probe makes the radio portable without making a second system. The HackRF is plugged into a phone; the
-desktop app (RadioSignalUI) stays the only place where processing, the UI and captures live.
+The probe makes the radio portable without making a second system. The radio, a HackRF or an RTL-SDR, is plugged into
+a phone (or a PC or Raspberry Pi running [`RadioSignalProbe.Host`](../../RadioSignalProbe.Host/README.md), which uses
+the same code); the desktop app (RadioSignalUI) stays the only place where processing, the UI and captures live. Below,
+"the phone" means either kind of probe unless it says otherwise.
 
 ```
  phone (RadioSignalProbe)                       desktop (RadioSignalUI)
                                   WebSocket, phone dials
                                   wss://<desktop>/probe/stream
  ┌──────────────────────────────┐ ─────────────► ┌──────────────────────────────────────┐
- │ HackRF ─► ProbeSession       │ ◄── tuning ─── │ RemoteProbeRadio (IRadioDevice,      │
+ │ radio ─► ProbeSession        │ ◄── tuning ─── │ RemoteProbeRadio (IRadioDevice,      │
  │   raw I/Q (e.g. 8 MSPS)      │                │   IChannelizingRadio)                │
  │   ├─ StreamingChannelizer ───┼─ channel ────► │   └─► RadioPipeline live reader      │
  │   │   (offset, bw, M)        │   16-bit I/Q   │        (pre-filtered channel path)   │
@@ -25,7 +27,7 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbeUplink.cs` | phone | dials the desktop's WebSocket endpoint and keeps the link up (reconnects with backoff) |
 | `ProbeServer.cs` | phone | the LAN listener the paired desktop dials (runs beside the uplink) |
 | `ProbeLanSecurity.cs` | both | the paired LAN handshake (LAN key + ECDH) and the AES-GCM sealed link after it |
-| `RadioSignalUI/Services/ProbeLanDialer.cs` | desktop | dials paired phones on the LAN, only from the Probes page |
+| `RadioSignalUI/Services/ProbeLanDialer.cs` | desktop | dials paired phones on the LAN: once at startup, and from the Probes page |
 | `RemoteProbeRadio.cs` | desktop | `IRadioDevice` + `IChannelizingRadio` that the pipeline drives like a local HackRF |
 | `ProbeOutbox.cs` | phone | full-rate recordings staged on the phone, the cap, and the resumable upload |
 | `ProbeOutboxReceiver.cs` | desktop | puts uploads back together, checks them, and files them in Captures |
@@ -36,7 +38,7 @@ desktop app (RadioSignalUI) stays the only place where processing, the UI and ca
 | `ProbeSetup.cs` | both | setting up a headless probe over Bluetooth LE: the GATT layout, SPAKE2 on the setup code (or the LAN key once paired), sealed Wi-Fi and pairing requests (see `RadioSignalProbe.Host/README.md`) |
 | `ProbePairing.cs` | both | the invite (QR), the pairing client (phone), and `ProbeDeviceRegistry`, the paired phones (desktop) |
 | `RadioSignalUI/Services/ProbeEndpoint.cs` | desktop | maps `/probe/pair`, `/probe/unpair` and `/probe/stream`; checks tokens; `ProbeLinks` tracks the live links |
-| `RadioSignalUI/Components/Pages/Probes.razor` | desktop | the Probes page: pairing code and QR, paired phones, *Revoke* |
+| `RadioSignalUI/Components/Pages/Probes.razor` | desktop | the Probes page: *Add a probe* (pairing code and QR, Bluetooth setup), paired probes, updates, *Disconnect*, *Revoke* |
 | `RadioSignalProbe/DesktopPairingStore.cs` | phone | the pairing, encrypted with a Keystore key |
 
 ## Connecting
@@ -47,19 +49,20 @@ proxy, the LAN) carries the probe link too, because it's a WebSocket on the same
 
 - **Pair once:** on the desktop, open *Probes* > *Add a probe* > *Phone*, then say where the phone is.
   - *On this network*: open the probe app, type the phone's IP address and click *Call the phone*. The desktop
-    dials it, then shows the code; on the phone, tap *Scan QR to pair*.
+    dials it, then shows the code; on the phone, tap *Scan QR code*.
   - *Somewhere else*: check the address the phone reaches this desktop at and click *Show pairing code*. On the
-    phone, tap *Scan QR to pair*, or type the address and tap *Pair with code*.
+    phone, tap *Scan QR code*, or type the address and tap *Pair with code*.
 
   A Raspberry Pi or a PC on this network works the same way, with a code to type instead of one to scan
   ([RadioSignalProbe.Host](../../RadioSignalProbe.Host/README.md#pair)). See [Pairing](#pairing).
-- **Phone:** tap *Connect HackRF*, then *Connect to desktop*. It connects by itself right after pairing.
+- **Phone:** tap *Connect* on the Radio card, then *Start probe*. The probe starts by itself right after pairing.
   `ProbeAddress` turns the stored address into the stream URL: `radio.example.com` becomes
   `wss://radio.example.com/probe/stream`, and `http://192.168.1.20:5206` becomes `ws://…` (a LAN desktop
   without TLS).
-- **Desktop:** nothing to do. When the desktop has no radio, or another probe, the phone becomes its radio at
-  once, and Home shows *HackRF One (probe)*. When a local HackRF is in use, the phone waits, and Home offers *Use
-  probe*.
+- **Desktop:** nothing to do. The phone's radio joins the Radio Manager (`/radios`), where any tool can be given it. When
+  the desktop has no radio at all (and simulator mode wasn't chosen), it also becomes the main radio, the one the
+  Oscilloscope and transmissions use; a phone that redials gets that place back. Otherwise the main radio stays as it
+  is, another probe included, until you click *Make main* in the Radio Manager.
 - **No radio plugged in:** the probe links all the same (`ProbeNoRadio`; its hello says "radio i of 0"), so the
   Probes page shows it *Connected, no radio plugged in*, with its battery. The desktop never takes that link as a
   radio.
@@ -81,19 +84,21 @@ The link stays up on its own:
   (Cloudflare closes after 100 s idle) from dropping a probe that isn't streaming.
 - **Desktop:** a phone that redials replaces its stale link. A lost link stops the phone's stream and turns the
   RF amplifier off.
-- **Disconnecting on the desktop:** with *Disconnect* on the Probes page, a phone that redials waits under *Use
-  probe* rather than taking the radio back.
+- **Disconnecting on the desktop:** *Disconnect* on the Probes page closes the phone's links and keeps it out: its redials
+  get 409 with `X-RadioSignal-Probe: held`, and LAN scans skip it, until you click *Connect*. This is kept with the
+  pairing, so it lasts across restarts.
 
 **The desktop dials the phone on the LAN too.** While the probe runs, the phone also listens on port 5317
-(`ProbeServer` with the pairing's `ProbeLanIdentity`). The desktop dials it only while the Probes page is open:
-once on opening, on *Scan LAN*, on a phone's *Connect*, or by address under *Probe link* (`ProbeLanDialer`,
-`RemoteProbeRadio.ConnectLan`). Both sides prove they hold the LAN key from pairing and the link is encrypted
+(`ProbeServer` with the pairing's `ProbeLanIdentity`). The desktop dials it once at startup
+(`Probe:ScanLanAtStartup=false` turns that off), and from the Probes page: on opening, on *Scan LAN*, on a phone's
+*Connect*, or by the IP address typed under *Add a probe* (`ProbeLanDialer`, `RemoteProbeRadio.ConnectLan`). Both sides prove they hold the LAN key from pairing and the link is encrypted
 (`ProbeLanSecurity`); a phone that isn't paired says so, and the page shows the pairing code. When the LAN link
 starts, the phone's uplink steps aside (`ProbeUplink.Suspend`), and it dials again when the LAN link ends: the
 LAN wins. The phone reports its LAN listener on every uplink (`X-RadioSignal-Probe-Lan`), the desktop answers
 with its own LAN HTTPS address (`X-RadioSignal-Desktop-Lan`), and the uplink tries that before the public
 address. Each paired phone has a mode on the Probes page: *Auto*, *LAN only* or *WAN only*; the desktop refuses
-an uplink that arrives the other way with 409 (a LAN uplink is one with no proxy headers from a private address).
+an uplink that arrives the other way with 409 (a LAN uplink is one with no proxy headers from a private address), as it
+does one from a phone that was disconnected.
 All links run the same `ProbeSession` and the same protocol.
 
 ## Pairing
@@ -101,29 +106,33 @@ All links run the same `ProbeSession` and the same protocol.
 A phone links to a desktop only with a device token, which it gets once by pairing (`ProbePairing.cs`).
 
 1. **The desktop shows an invite:** a QR code holding
-   `rsprobe://pair?v=1&a=<address>&c=<code>&s=<serverId>&n=<desktop name>`, or the address and a 6-digit code
-   to type. The code works once, lasts 5 minutes, and dies after 5 wrong tries. A reload or a second tab shows
+   `rsprobe://pair?v=1&a=<address>&c=<code>&s=<serverId>&n=<desktop name>&k=<key pin>&p=<one-time secret>` (`k` only
+   when the desktop has a certificate of its own), or the address and a 6-digit code to type. The code works once, lasts 5 minutes, and dies after 5 wrong tries. A reload or a second tab shows
    the same code, because the registry holds it.
-2. **The phone pairs:** it POSTs `{code, deviceId, deviceName}` to `/probe/pair`. The device id is created once
+2. **The phone pairs:** it POSTs `{code, deviceId, deviceName, lanAddress}` to `/probe/pair`. The device id is created once
    and kept when the phone forgets a desktop, so pairing again replaces its old entry. From a QR code, the
-   phone also checks that the desktop answering is the one that showed it (`serverId`).
-3. **The desktop answers** with a random 256-bit token. It keeps only the token's SHA-256, in
+   phone also checks that the desktop answering is the one that showed it (`serverId`). A phone that can't reach the
+   address pairs over the LAN link the desktop dials instead: with the QR code's secret `p` (`ProbeLanPairing`), or with
+   the typed code through SPAKE2, so the code itself never crosses the network.
+3. **The desktop answers** with a random 256-bit token, a LAN key for the phone's listener, and the public half of its
+   update key (a Linux probe installs only updates signed by it). It keeps only the token's SHA-256, in
    `%LOCALAPPDATA%\RadioSignal\probe-devices.json` (`ProbeDeviceRegistry`). Every build and checkout on the
    machine shares that file; `Probe:DevicesFile` overrides it.
-4. **The phone keeps the pairing** (address, desktop id and name, token), encrypted with an AES-GCM key in the
+4. **The phone keeps the pairing** (address, desktop id and name, token, keys), encrypted with an AES-GCM key in the
    Android Keystore (`DesktopPairingStore`). It sends the token as `Authorization: Bearer` on `/probe/stream`.
 
 | Endpoint | Auth | Does |
 |---|---|---|
-| `POST /probe/pair` | the code | `{code, deviceId, deviceName}` → `{token, serverId, serverName}`, or 400 `{error}` |
-| `POST /probe/unpair` | Bearer | the phone's *Forget desktop*: the desktop drops it |
+| `POST /probe/pair` | the code | `{code, deviceId, deviceName, lanAddress}` → `{token, serverId, serverName, keyPin, lanKey, lanAddress, updateSigner}`, or 400 `{error}` |
+| `POST /probe/unpair` | Bearer | the phone's *Forget this desktop*: the desktop drops it |
 | `/probe/stream` | Bearer | the probe link (WebSocket) |
 
 **When a token is refused:** an unknown or revoked token gets 401 with `X-RadioSignal-Probe: unpaired`. The
 header tells it apart from a proxy's refusal, such as Cloudflare Access asking to sign in. On it, the phone
 stops redialing and drops the pairing.
 
-**Revoking:** *Revoke* on the Probes page closes the phone's live link at once (`ProbeLinks`). Pairing the same
+**Revoking:** *Revoke* on the Probes page tells a connected phone over its link (`Revoked`, op 22), so it drops the
+pairing, and closes the link at once (`ProbeLinks`). Pairing the same
 phone again does the same to its old token's link.
 
 **Scanning:** the phone reads the code itself (`ScanActivity`, with ZXing.Net), so it asks for the camera the first
@@ -243,11 +252,11 @@ How it differs from the packed band above:
 2. **Settings:** what the desktop decides per station (squelch on, listed, stereo on, stereo blend, on the air)
    goes with `SetPackedAudioControls` (op 21) whenever it changes.
 3. **Demodulate and code:** the phone runs each station's `StationDemodulator`, the same code the desktop runs
-   locally, in parallel. It codes the audio in 20 ms Opus packets (`PackedAudioEncoder`, Concentus, pure C#): 128
-   kbit/s stereo for broadcast FM, 32 kbit/s mono for voice and AM.
+   locally, in parallel. It codes the audio in 20 ms Opus packets (`PackedAudioEncoder`: Concentus, which uses native
+   libopus where it finds it, as in the Android app, and its own C# encoder elsewhere): 128 kbit/s stereo for broadcast FM, 32 kbit/s mono for voice and AM.
 4. **Send:** each `PackedBlock` gets an audio section after the I/Q channels. Per station it carries the audio
    sample count, the Opus packets, the RDS groups received, and what the demodulator measured: carrier offset,
-   stereo and its width, noise density, noise index, squelch, RDS sync.
+   stereo and its width, noise density, noise index, squelch, RDS sync, and the waveform (below).
 5. **Play:** the desktop decodes into a queue and gives each block exactly as many samples as the phone's
    demodulator made (`RemoteStationAudio`). The station keeps the band's timing for the meters, recordings and
    playback, ~20 ms behind. RDS groups go through `RdsDecoder.ProcessGroup`, so the name, radio text and a
@@ -291,8 +300,8 @@ The phone holds both Wi-Fi locks: *low latency* only applies with the screen on 
 performance* is held too for the screen-off case, on the Android versions that still honour it.
 
 Not yet:
-- **Every station found is sent.** Silent voice channels cost little now (Opus codes silence in a few bytes), but
-  every FM station found still streams its audio. That's fine for any real band at 128 kbit/s each.
+- **Every station found is demodulated.** Only the ones heard are coded, but the rest still cost the phone their
+  demodulation, and the link their waveform and measurements.
 - **An older probe app** sends I/Q as before; update the phone to get audio. A probe swapped mid-session for an
   older one (after a pause) isn't detected until the Listening Post restarts.
 
@@ -320,7 +329,7 @@ How a full-rate recording goes:
    `<name>_<time>.cs8` with its sidecar, and the oscilloscope says it arrived. The phone deletes its copy only
    after that confirmation, so the desktop stays the one library.
 
-**The cap** is set in the app: *Outbox cap in GB*, empty for the default of half the free space, worked out
+**The cap** is set in the app: *Recording outbox cap (GB)* under Settings, empty for the default of half the free space, worked out
 when a recording starts. Recordings stop exactly at the cap. One that would start with no room for a second of
 samples is refused, with a message on the desktop.
 
@@ -440,13 +449,24 @@ Who dialed doesn't change the roles. The desktop always sends `ClientHello` firs
 | 6 `Spectrum` | phone → desktop | f64 centreMHz, f64 rateMHz, u16 bins, bins × (f32 powerDb, f32 peakDb) |
 | 7 `RxEnded` | phone → desktop | reason (the phone's radio stopped, e.g. unplugged) |
 | 8 `RecordingEnded` | phone → desktop | reason (the outbox recording stopped on the phone's side, e.g. its cap) |
-| 9 `PackedBlock` | phone → desktop | i64 dropped, f32 ringFill, f64 centreMHz, f64 rateMHz, u32 inputSamples, u16 fftSize, u16 powerBlocks, [fftSize × u16 power], u16 channels, per channel: u16 id, u32 count, f32 scale, count × (i16, i16), then (stations asked for as audio) u16 n, per station: u16 id, u32 audioSamples, u8 flags, 5 × f32 measurements, u16 groups × 9 bytes, u16 packets × (u16 length, Opus) — see `PackedBlockCodec` |
+| 9 `PackedBlock` | phone → desktop | i64 dropped, f32 ringFill, f64 centreMHz, f64 rateMHz, u32 inputSamples, u16 fftSize, u16 powerBlocks, [fftSize × u16 power], u16 channels, per channel: u16 id, u32 count, f32 scale, count × (i16, i16), then (stations asked for as audio) u16 n, per station: u16 id, u32 audioSamples, u8 flags, 5 × f32 measurements, u16 groups, [flag 16: u8 columns, columns × 4 bytes of waveform], groups × 9 bytes, u16 packets × (u16 length, Opus) — see `PackedBlockCodec` |
+| 10–12 `LanHello`, `LanReply`, `LanConfirm` | both | the paired LAN handshake (layouts in `ProbeLanSecurity.cs`) |
+| 13 `Sealed` | both | one whole message, AES-256-GCM, on a LAN link |
+| 14–16 `LanPairHello`, `LanPairOffer`, `LanPairDone` | both | pairing over the LAN link (`ProbeLanPairing.cs`) |
+| 17 `DeviceStatus` | phone → desktop | i8 battery % (−1 none), u8 charging, u8 power flags, u16 under-voltage events, u32 seconds since the first; on a change and every ~30 s |
 | 18 `TxData` | desktop → phone | u8 codec (0 raw, 1 deflate), u32 rawLength, samples (8-bit I/Q at the TX rate) |
 | 19 `TxIdle` | desktop → phone | u8 idleExpected, in order with the samples |
 | 20 `TxStatus` | phone → desktop | i64 bytesRadiated, u16 n, n × (i64 atByte, i64 bytes) underruns; ~every 20 ms |
 | 21 `TxEnded` | phone → desktop | reason (the transmission failed on the phone, e.g. unplugged) |
 | 22 `SweepUpdate` | phone → desktop | one `ProbeSweepUpdate` (layout in `ProbeSweepUpdate.cs`) |
+| 23 `AdsbBatch` | phone → desktop | decoded messages and the block's signal figures (`AdsbBatchCodec`) |
 | 24 `PumpStatus` | phone → desktop | f32 load, f32 peakLoad, f32 sendBusy, f32 queueSeconds, i64 droppedBlocks; ~1 a second while packed |
+| 25 `LanCodeHello` | desktop → phone | opens pairing by typed code (SPAKE2, `ProbeLanSecurity.cs`) |
+| 26 `LanUpdateHello` | desktop → probe | opens a LAN link for a software update only |
+| 27–31 `UpdateInfo`, `UpdateBegin`, `UpdateData`, `UpdateCommit`, `UpdateReply` | both | a software update: what the probe runs, the signed offer, the bundle, the outcome (`ProbeUpdate*.cs`) |
+| 32 `RadioChanged` | phone → desktop | the link's radio was plugged in, swapped or unplugged |
+| 33 `UpdateQuery` | desktop → probe | asks for `UpdateInfo` over the probe link |
+| 34, 35 `SetupRequest`, `SetupReply` | both | Wi-Fi setup over the probe link (`ProbeSetup.cs`) |
 
 `ServerHello` from newer phones adds `u8 supportsOutbox`, `u8 supportsPacking`, `u8 supportsLinkTransmit` and
 `u8 supportsProbeSweep`, `u8 supportsAdsb` and `u8 supportsPackedAudio`, and a `Request` may end with `string text`. Older readers ignore them. A desktop that
@@ -454,7 +474,7 @@ doesn't see `supportsPacking` doesn't offer the Listening Post on that probe. Th
 `supportsSweep` bytes stay 0, so a desktop from before transmit or sweep over the link keeps using loopback, or
 reports no sweep, rather than trying and failing (the original sweep flag means the raw firmware sweep).
 
-After the radio description and its index and count, a newer probe ends `ServerHello` with what it is
+After the radio description and its index and count (and, when the count is 0, `u8 links`), a newer probe ends `ServerHello` with what it is
 (`ProbeAbout`): `u16 length`, then `string platform` (`android`, `linux`, `windows`), `string version`,
 `string runtime` (the RID an update bundle must match; empty on a phone), `string model`, and `u8 flags` (1 installs
 updates, 2 sets up Wi-Fi). The length lets a later probe add fields. The desktop keeps it with the pairing, so the
@@ -466,7 +486,8 @@ packed RX (`a` = FFT size); set packed channels (text: `id:offsetHz:bandwidthHz:
 (`a` = rate, `b` = bytes to buffer before keying up, `c` = amp); stop TX (answered once the last sample has left
 the radio); start sweep (op 18: `a`/`b` = start/stop MHz, `c` = FFT size, plus bit 20 for the amp); reset sweep
 max-hold (op 19); set packed audio controls (op 21, text: `id:flags:blend` joined by `;`, flags: squelch 1, listed 2,
-stereo 4, on the air 8). A packed channel entry may end with `:audio` (`PackedAudio.Format`): the phone demodulates it.
+stereo 4, on the air 8, want audio 16, want peaks 32); start ADS-B (op 20, `c` = link and amp flag, see *ADS-B*); revoked (op 22);
+power an RTL-SDR down when idle (op 23, `c` = 1 on, 0 off). A packed channel entry may end with `:audio` (`PackedAudio.Format`): the phone demodulates it.
 Desktop setters wait for the response, so errors keep their meaning: `OutOfRange` becomes
 `ArgumentOutOfRangeException` (the pipeline ignores it), and anything else, including a lost link, becomes
 `IOException` (the pipeline disconnects the radio). Sample formats: `Cs16` (what the probe sends) and `Cs8`
@@ -486,18 +507,18 @@ Desktop setters wait for the response, so errors keep their meaning: `OutOfRange
   pair it again.
 - **Plain `http://` desktops:** a desktop paired at an `http://` address gets the token in clear. Use the LAN
   HTTPS endpoint or the public hostname instead.
-- **After the process is killed:** the probe doesn't restart by itself. The HackRF's USB connection belongs to
+- **After the phone app's process is killed:** the probe doesn't restart by itself. The radio's USB connection belongs to
   the process, so start it again from the app. A foreground service is rarely killed, but force-stop and
   low-memory kills can still end it.
 
 ## Planned (plan A)
 
 - *Done:*
-  - One app on the phone: the *View* tab shows the desktop's oscilloscope (see
-    [RadioSignalProbe/README.md](../../RadioSignalProbe/README.md#view-tab)).
+  - One app on the phone: the *Desktop view* tab shows the desktop's oscilloscope (see
+    [RadioSignalProbe/README.md](../../RadioSignalProbe/README.md#desktop-view-tab)).
   - The connection direction is reversed: the phone dials a WebSocket on the desktop's own address, replacing
     the earlier plan of Tailscale for the stream.
-  - Pairing, device tokens, *Forget desktop* and *Revoke* are in (see [Pairing](#pairing)).
+  - Pairing, device tokens, *Forget this desktop* and *Revoke* are in (see [Pairing](#pairing)).
   - HTTPS on the LAN with a pinned key, and *Ignore certificate trust*, are in (see [Trust](#trust-one-address-two-paths)).
   - The outbox: full-rate recordings are made on the phone and uploaded into Captures (see [Outbox](#outbox-full-rate-recordings)).
   - Background streaming: the probe runs in a foreground service, with the screen off or the app closed (see

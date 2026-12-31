@@ -57,12 +57,13 @@ Corresponding source for the libusb binaries is the upstream release for the ver
 | QRCoder 1.6.0 | MIT — [text](licenses/QRCoder-MIT.txt) |
 | Concentus 2.2.3 (managed Opus codec: the probe codes stations' audio, the desktop decodes it) | BSD-3-Clause — [text](licenses/Concentus-BSD-3-Clause.txt) |
 | Microsoft.Data.Sqlite 10.0.14 | MIT (Microsoft) |
+| MQTTnet 5.2.0.1603 (Telemetry Hub publishes to an MQTT broker with it) | MIT — [text](licenses/MQTTnet-MIT.txt) |
 | Microsoft.Web.WebView2 1.0.4314.35 | BSD-3-Clause (Microsoft) — [text](licenses/WebView2-BSD-3-Clause.txt) |
 | ZXing.Net 0.16.11 (the Android probe reads pairing QR codes with it) | Apache-2.0 — [text](licenses/ZXing.Net-Apache-2.0.txt) |
 | Tmds.DBus.Protocol 0.95.2 (the Linux probe: Bluetooth and Wi-Fi setup) | MIT — [text](licenses/Tmds.DBus-MIT.txt) |
 | .NET runtime and Microsoft.Extensions / System packages (included in self-contained builds, such as the probe downloads) | MIT — [text](licenses/dotnet-MIT.txt), [its own third-party notices](licenses/dotnet-THIRD-PARTY-NOTICES.txt) |
 
-Test-only packages (xunit, coverlet, Microsoft.NET.Test.Sdk) are not shipped.
+Test-only packages (xunit, coverlet, Microsoft.NET.Test.Sdk, MQTTnet.Server) are not shipped.
 
 ## Web assets bundled in `RadioSignalUI/wwwroot`
 
@@ -83,6 +84,8 @@ committed here.
 | OpenStreetMap tiles (`tile.openstreetmap.org`) | Map backgrounds, cached locally after first view | ODbL data, with required attribution "© OpenStreetMap contributors". Subject to the OSM tile usage policy (see the checklist below). |
 | FAA Releasable Aircraft Registry | Aircraft owner and type | US government public data |
 | FCC ULS database | Licensee lookups | US government public data |
+| FCC AM, FM and TV queries (`transition.fcc.gov`) | Broadcast stations near a place | US government public data |
+| FAA airport frequencies (`nfdc.faa.gov`) | Airport and air traffic frequencies | US government public data |
 | OpenSky Network aircraft database | Aircraft type codes | OpenSky data terms; check them before redistributing any copy |
 | hexdb.io, adsbdb.com, Planespotters.net | Aircraft, route, airport and photo lookups | Per-service terms; photos belong to their photographers and must be credited and linked back |
 

@@ -18,7 +18,9 @@ Status: **built**, all six phases. The questions the first draft left open were 
 - Rolling codes (KeeLoq). The serial can identify the remote, but the encrypted part is not decoded.
 - Frequency hoppers, in the first versions.
 
-## What exists already
+## What existed already
+
+As of the first draft; everything in the last column has been built since.
 
 | Need | Already in the code | Missing |
 |---|---|---|
@@ -101,7 +103,8 @@ The interval is still learned for each device, for the "overdue" warning below.
 - When a radio is taken, the segment asks again for **any** radio that fits, not only the one it had.
 - With too few radios, watches are served in the order listed and the rest show "No radio free". Nothing rotates.
 - Pins, disabled radios and ppm corrections apply as they do for every other tool.
-- Remote probes come later: `OpenRawRxAsync` returns null for them, because they send filtered channels instead.
+- A remote probe serves a segment if it can pack a band: it sends just the watches' channels (`OpenPackedRxAsync`), since
+  the raw band doesn't fit the link.
 
 ## Receiver
 
@@ -113,8 +116,9 @@ The interval is still learned for each device, for the "overdue" warning below.
 3. **Decoder.** The *whole* burst goes to the slicer and `ProtocolDecoderEngine`. The Oscilloscope instead decodes
    fixed frames (1,000,000 samples, 125 ms at 8 MSPS) on their own, so a packet across two frames can be lost. That is
    acceptable on a live display, but not for a sensor that sends twice a minute.
-4. **Length cap.** A burst longer than about 2 s is decoded in overlapping pieces. A channel that never goes quiet is
-   shown as "Busy" instead of filling memory.
+4. **Length cap.** A long burst is decoded in overlapping pieces: a first one after 0.4 s, so a held button shows at once,
+   then 1.5 s pieces that overlap by 0.5 s. A channel that stays on for more than 5 s is shown as "Busy" instead of
+   filling memory.
 5. **One result per transmission.** Overlapping channels can hear the same burst; the strongest copy wins.
 
 Between bursts the decoder does nothing, so the steady cost is the channel bank and the power tracking.
@@ -247,7 +251,7 @@ seconds makes 2,880 events a day, so about 260,000 in 90 days.
 ### Overdue
 
 For a device that sends regularly, the usual interval is learned from its events, ignoring gaps in coverage. After
-several missed intervals it is marked "Overdue", which can fire a webhook and is published over MQTT.
+four missed intervals it is marked "Overdue", which can fire a webhook and is published over MQTT.
 Time not spent listening never counts.
 
 ## Webhooks
@@ -296,7 +300,7 @@ to publish it.
 - **When the broker is away:** the latest reading of each sensor is sent on reconnecting. Button presses from meanwhile
   are dropped.
 
-This needs an MQTT client library; MQTTnet is the likely choice.
+The client library is MQTTnet.
 
 ## Safety
 

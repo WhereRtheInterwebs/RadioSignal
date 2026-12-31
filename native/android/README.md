@@ -1,4 +1,4 @@
-# HackRF native libraries for Android
+# Native libraries for Android
 
 Android apps can't enumerate USB devices, so stock libhackrf can't open a HackRF there. The app gets a file
 descriptor from Android's `UsbManager` once the user grants permission, and libhackrf has to open the device
@@ -39,15 +39,15 @@ unaffected, because that code is `#ifndef _WIN32`.
 
 ## Getting the libraries without the NDK
 
-GitHub Actions builds both libraries from source (`.github/workflows/android-native.yml`: pinned HackRF commit,
-this patch, NDK r29) and publishes them, with a `PROVENANCE.txt` of versions and SHA-256 hashes, as a release
+GitHub Actions builds all four libraries from source (`.github/workflows/android-native.yml`: pinned HackRF and
+rtl-sdr-blog commits, these patches, NDK r29) and publishes them, with a `PROVENANCE.txt` of versions and SHA-256 hashes, as a release
 whose tag starts with `native-android-`. To publish a new build, push a tag such as `native-android-2`.
 
 ```powershell
 .\native\android\fetch-prebuilt.ps1      # needs the GitHub CLI (gh), signed in if the repo is private
 ```
 
-The RadioSignalProbe build runs this by itself when `out\arm64-v8a\*.so` is missing. Licenses for the
+The RadioSignalProbe build runs this by itself when `libhackrf.so` or `libusb1.0.so` is missing from `out\arm64-v8a\`. Licenses for the
 libraries are in `THIRD-PARTY-NOTICES.md` at the repo root.
 
 ## Prerequisites (to build locally)
@@ -60,7 +60,7 @@ libraries are in `THIRD-PARTY-NOTICES.md` at the repo root.
 - **Ninja**: the Android SDK *CMake* package includes it, and so does Visual Studio's CMake component. The
   script finds either one, or you can pass `-Ninja`.
 - **CMake** and **git** on `PATH`.
-- Internet access the first time, to download the libusb release tarball from GitHub. For 1.0.29 the script
+- Internet access the first time, to download the libusb release tarball from GitHub and the libopus one from xiph.org. For 1.0.29 the script
   checks the tarball's SHA-256 against the value recorded from the first successful build. For any other version
   it only prints the hash.
 
@@ -86,7 +86,7 @@ and decoder.
 
 ## Using it from the app
 
-1. Package both `.so` files as Android native libraries for `arm64-v8a`. In a .NET for Android project:
+1. Package the `.so` files as Android native libraries for `arm64-v8a`. In a .NET for Android project:
    `<AndroidNativeLibrary Include="..\native\android\out\arm64-v8a\*.so" Abi="arm64-v8a" />`.
    `DllImport("hackrf")` then resolves to `libhackrf.so` with no code changes.
 2. Declare a USB device filter for the HackRF One (VID `0x1d50`, PID `0x6089`), then request permission

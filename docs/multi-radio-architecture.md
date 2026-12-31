@@ -1,7 +1,7 @@
 # Multi-radio architecture (Level5)
 
-Status: phase 1 done, and phase 2's scheduler is in place for the pipeline's own radio (see "Phase 2 so far").
-This document records the design agreed for supporting several radios at once.
+Status: all six phases are built. The sections up to "Hardware notes" record the design agreed for supporting several
+radios at once; the "Phase … so far" sections describe what was built, and where it differs, they are right.
 
 ## Goals
 
@@ -143,7 +143,8 @@ Frequency correction moves onto each radio and applies to **every** tool, includ
 ## Phase 2 so far
 
 - `RadioScheduler` (`RadioSignal/Radios/RadioScheduler.cs`) implements the placement rules, preemption, the TX batch
-  budget and the resume delay above. Tools hold a `RadioLease` and watch `PreemptRequested`. Preemption is
+  budget and the resume delay above. Since then it has a fourth priority, Monitor, below Background: Telemetry Hub, and
+  Sky Watch logging with no page open. Tools hold a `RadioLease` and watch `PreemptRequested`. Preemption is
   cooperative: the scheduler asks, and the holder gives the radio back.
 - `RadioPipeline` asks the scheduler before every session in place of the old `TxRxLock`, pinned to its own radio:
   - Oscilloscope live stream and sweep: Interactive.
@@ -158,31 +159,30 @@ Frequency correction moves onto each radio and applies to **every** tool, includ
   - The main pipeline keeps whatever radio it has attached, and the Oscilloscope, sweeps and transmissions use it.
   - Every other radio gets its own `RadioPipeline.ForRadio` on first use, starting from the main pipeline's gains.
     Disposing it hands the radio back open, and it goes away when its radio leaves the registry.
-  - At startup every local HackRF is opened into the registry (`Radios:OpenAllAtStartup=false` turns this off). A
-    HackRF another program holds is skipped.
-- **The Listening Post picks its radio** with `RadioScheduler.Place`: one wide enough for the band (the band's sample
+  - At startup every local HackRF and RTL-SDR is opened into the registry (`Radios:OpenAllAtStartup=false` turns this
+    off). A radio another program holds is skipped.
+- **The Listening Post picks its first radio** with `RadioScheduler.Place` (the user can add, move and remove radios after,
+  see phase 4): one wide enough for the band (the band's sample
   rate) and allowed on it, a free one before interrupting anyone, and one the main pipeline doesn't use before the one
   it does. So with two HackRFs, transmitting or using the Oscilloscope doesn't pause listening. Its page's gain
   controls follow the radio it uses.
 
 Still to do in phase 2:
 
-- The Oscilloscope and transmissions still use the main pipeline only. Placing them (e.g. transmit on any free
-  transmit-capable radio) needs their UI state to follow the chosen pipeline.
+- The Oscilloscope and sweeps still use the main pipeline only. Placing them needs their UI state to follow the chosen
+  pipeline. Transmissions can go out on another free radio (see "Phase 6 and transmit routing").
 
 ## Phase 3 so far (several probes)
 
 - Every connected phone is a radio of its own in the registry. A new phone becomes the main radio only when asked,
   when it is the same phone redialing, or when there is no radio at all. It no longer replaces another probe in use.
-- **Parking**: the Probes page's Disconnect sets that probe aside (`RadioRegistry.Park`) for this run. The scheduler
-  won't hand it to any tool, a redial waits, and Use unparks it. Disconnecting a probe a tool uses on its own pipeline
-  closes its link, which ends that session.
+- **Disconnecting**: the Probes page's Disconnect marks the probe held (`ProbeDeviceRegistry.SetHeld`, kept with the
+  pairing) and closes its links, which ends any session on them. Its redials are refused and it isn't dialed until
+  Connect. (Parking a radio in the registry, the first version, is gone.)
 - The scheduler ranks a radio on this computer before a remote probe (after band pins). The Listening Post can use
   any probe that packs a band, on that probe's own pipeline.
-- The Probes page shows each probe as in use as the main radio, in use by a tool (the lease owner), set aside, or
-  connected and unused.
-- Show the scheduler state (leases, the queue) in the UI.
-- Frequency correction is still one global value learned from FM. Per-radio correction comes with phase 5.
+- The Probes page shows each probe as the main radio, in use by a tool (the lease owner), connected, connected with no
+  radio plugged in, or disconnected.
 
 ## Phase 4 so far (Listening Post coverage)
 
@@ -192,9 +192,13 @@ Still to do in phase 2:
     (rate × usable fraction). It is tuned halfway between two of its channels, so its DC spike lands on none, and keeps
     the band's FFT bin width. Leftover channels are gaps.
   - `ListeningPostOptions.With` gives a segment its own tuning and exactly its channels.
-- `ListeningPostService` uses it only when no single radio is wide enough. Each segment opens its radio through that
-  radio's own pipeline and runs its own engine on its own channels, so no station is found twice. Each pauses and
-  resumes on its own, and learns its radio's FM correction on its own.
+- `ListeningPostService` splits a band only when none of the band's radios is wide enough; a local radio that takes it whole
+  runs as a single segment. Only a probe, which packs the band, runs without segments, and it can't take part in a
+  split. Each segment opens its radio through that radio's own pipeline and runs its own engine on its own channels, so
+  no station is found twice. Each pauses and resumes on its own, and learns its radio's FM correction on its own.
+- **Radios per band**: a band starts on one radio, and the user adds others with *+ Radio*, drags them between bands, or
+  takes them off. They join and leave while the band plays, and dragging a segment retunes it. A band left with no radio
+  stays open and silent.
   - The first segment drives the frames to the page. The spectrum is taken point by point from the segment whose
     channels it lies among, with nothing averaged across radios.
   - A ruler over the spectrum labels each radio's stretch, dashed while paused, and hatches what is not covered.
@@ -202,27 +206,23 @@ Still to do in phase 2:
   The one-HackRF path is unchanged, checked live: 15 FM stations.
 
 - **Several bands at once** (`ListeningPostHub`):
-  - The page's own band stays on top, with all its features. Each band added below is a Listening Post session of its
-    own (its radio or radios from the scheduler, engine, stations and recordings), shown as a stacked panel:
-    header, coverage ruler, spectrum and waterfall (`lpBands.js`), and its stations with Listen and Record.
+  - Each band is a Listening Post session of its own (radios, engine, stations and recordings), shown as a stacked panel.
+    Bands are chosen in the band picker, and any can be closed while another stays open.
   - One browser audio connection plays every band: the hub attaches it to every session. Since the mixer is keyed by
     kHz, a band that overlaps one already open can't be added.
-  - With no radio free, an added band waits in the scheduler's queue, showing so in its panel. Checked live: FM on the
-    HackRF on top, Airband on simulated air below.
-  - Not handled: switching the top band to one that overlaps an added band.
+  - A radio is in one band at a time. When every radio that could listen is on another band, an added band says so and
+    waits for one to be given to it. Checked live: FM on the HackRF on top, Airband on simulated air below.
 
 ## Phase 5 so far (Radio Manager)
 
 - `/radios` (a Home card, and linked from Probes) lists every radio in the registry. For each it shows the status
-  (in use by which tool, giving it back, idle, set aside, disabled), the main radio, what the radio can do, its
+  (in use by which tool, giving it back, idle, powered down, disabled), the main radio, what the radio can do, its
   antenna and pins, and its frequency correction.
-  - Actions: *Make main* (moves the Oscilloscope and transmissions to that radio), *Set aside* / *Use*, and *Scan for
-    radios*.
-  - Each radio's settings: name, enabled, one antenna (ranges typed as `902-928, 433.05-434.79`, pin mode, TX allowed),
+  - Actions: *Make main* (moves the Oscilloscope and transmissions to that radio), and a scan for radios plugged in since.
+  - Each radio's settings: name, enabled, auto power-down (RTL-SDRs), one antenna (ranges typed as `902-928, 433.05-434.79`, pin mode, TX allowed),
     and a manual ppm correction.
 - A scheduler card lists the current leases (tool, priority, radio, since) and the waiting queue, live.
-- `RadioPipeline.DetachRadio` sets the main radio aside without closing it. Connecting skips set-aside and disabled
-  radios. `RadioScheduler.AskToGiveBack` asks a preemptible holder to give a radio back.
+- `RadioPipeline.DetachRadio` lets go of the main radio without closing it. Connecting skips disabled radios. `RadioScheduler.AskToGiveBack` asks a preemptible holder to give a radio back.
 
 - **Per-radio correction**: every tuning of a radio is corrected by its profile's ppm (`RadioPipeline.CorrectionPpm`).
   The Listening Post learns from FM broadcast into the profile of the radio it used
@@ -231,8 +231,8 @@ Still to do in phase 2:
 - **Timeline**: the scheduler keeps its last 500 events. The Radio Manager draws the last 10 minutes, one lane per
   radio, and lists recent events.
 - **USB topology** (`UsbTopology`, Windows cfgmgr32): the controller, hubs and port of each HackRF/RTL-SDR (matched by
-  VID/PID and serial), live MB/s, and warnings for radios behind one hub or on one USB 2 controller.
-- **Bandwidth test** (`BandwidthTest`): every local radio at its full rate at once for 10 s, MB/s received and
+  VID/PID and serial), live MB/s, and warnings for radios behind one hub or on one controller.
+- **Bandwidth test** (`BandwidthTest`): every local radio at its full rate (2.4 MSPS for an RTL-SDR) at once for 10 s, MB/s received and
   transfers dropped. It takes its radios with `RadioScheduler.AcquireAllAsync` (several radios for one job, taken in
   id order so two such jobs can't deadlock).
 - **Calibration** (`Calibration`): the reference transmits a weak carrier (minimum TX gain, amplifier off, its own

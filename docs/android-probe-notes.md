@@ -12,7 +12,7 @@ Work of November 2026 on running the HackRF from a Pixel 9 (Tensor G4, Android 1
 | Full Android port, phone-only app, or probe? | **Remote probe**: the phone is the radio, the desktop processes, displays and keeps the captures | The desktop has the CPU, the screen and the capture library. The goal is a portable radio, not a second system. |
 | What crosses the network? | **The filtered channel (16-bit) plus a wideband spectrum**, never the raw band | Raw is 128 Mbit/s at 8 MSPS; the channel is 16 Mbit/s. Full-quality raw recording over the link is deliberately not offered. |
 | Runtime on the phone | **CoreCLR** (experimental in .NET 10; the app targets .NET 11 since 2026-11-13, which builds it without the XA1040 warning; phone measurements were taken on .NET 10) | 2.5–5× faster than Mono for this DSP (table below). |
-| Standalone viewing on the phone (no desktop)? | **Not now (plan A)**: probe + store-and-forward outbox + a View tab that opens the desktop UI | One library, small change. If the desktop is often unreachable, the step up is the oscilloscope page in Blazor Hybrid (Blazor *Server* doesn't run on Android), with phone captures kept as an outbox only. |
+| Standalone viewing on the phone (no desktop)? | **Not now (plan A)**: probe + store-and-forward outbox + a Desktop view tab that opens the desktop UI | One library, small change. If the desktop is often unreachable, the step up is the oscilloscope page in Blazor Hybrid (Blazor *Server* doesn't run on Android), with phone captures kept as an outbox only. |
 | Probe link beyond home Wi-Fi | First choice: **Tailscale** for the stream, Cloudflare for the browser UI and HTTPS uploads. **Superseded (plan A design):** the phone dials out to a WebSocket on the desktop's own HTTPS address, through Cloudflare (Access, passed with the WARP client) or directly on the LAN (self-signed key pinned by QR pairing). | Raw TCP works unchanged over Tailscale. But one address for the UI and the stream, and a phone on cellular that can't accept connections, point to a phone-initiated WebSocket. WARP gets past Access and the edge rate limits. |
 | How the phone app shares code | **It references the `RadioSignal` class library** (formerly an x64 exe; its console entry points moved to `RadioSignal.Cli`) | One copy of everything, including the pipeline and captures the outbox will need, and no hand-kept list of linked files. A separate `RadioSignal.Core` split wasn't needed: the whole library builds for Android. |
 
@@ -79,7 +79,7 @@ fork/join, so feed it ~50 ms blocks rather than individual USB transfers. Live 2
 
 ## Practical notes
 
-- **Builds:** .NET for Android needs JDK 21 (`C:\Program Files\Android\openjdk\jdk-21.0.8`), because Android
+- **Builds:** .NET for Android needs JDK 21 (Visual Studio puts one under `C:\Program Files\Android\openjdk`), because Android
   Studio's JDK 25 is rejected. Build the native libraries once with `native/android/build-android.ps1`.
 - **Measure on Release builds only:** a debuggable build ran the DSP about 10× slower.
 - **Profiling without root:** the probe app is `profileable`, so

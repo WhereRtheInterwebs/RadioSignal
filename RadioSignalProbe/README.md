@@ -1,21 +1,24 @@
 # Radio Signal Probe (Android)
 
-The phone app for the remote probe. It **serves the phone's HackRF to the desktop**, in the background if
-needed. It records full-rate captures for the desktop (the outbox), shows the desktop's UI (the View tab), and
-also tests the phone itself.
+The phone app for the remote probe. It **serves the radio plugged into the phone, a HackRF or an RTL-SDR, to the
+desktop**, in the background if needed. It records full-rate captures for the desktop (the outbox), shows the
+desktop's UI (the Desktop view tab), and also tests the phone itself.
 
 ## Serve to the desktop (remote probe)
 
-1. **Pair once.** On the desktop, open **Probes** > **Pair a phone** and click *Show pairing code*. On the
-   phone, tap **Scan QR to pair** and point it at the code. Or type the address the page shows (as in the
+1. **Pair once.** On the desktop, open **Probes** > **Add a probe** > **Phone** and say where the phone is:
+   - **On this network**: type the phone's IP address and click *Call the phone*. The desktop finds it and shows the code.
+   - **Somewhere else**: check the address the phone reaches the desktop at and click *Show pairing code*.
+
+   On the phone, tap **Scan QR code** and point it at the code. Or type the address the page shows (as in the
    browser: `radio.example.com`, or `http://192.168.1.20:5206` for a LAN desktop without TLS), tap **Pair with
-   code** and enter the 6 digits. The phone remembers the desktop, and its line at the top says which one.
-2. Plug the HackRF into the phone and tap **Connect HackRF**, then **Connect to desktop**. It connects by itself
-   right after pairing. The phone dials the desktop's `/probe/stream` WebSocket with its device token and keeps
-   the link up, redialing if it drops. On the desktop the radio shows as *HackRF One (probe)*, and the
-   oscilloscope streams from it as from a local HackRF. If a local HackRF is in use, Home offers *Use probe*
-   instead.
-3. **Stop probe** ends the link. **Forget desktop** drops the pairing on the phone, and on the desktop too if
+   code** and enter the 6 digits. The phone remembers the desktop and shows which one it is.
+2. Plug the radio into the phone and tap **Connect** on the Radio card, then **Start probe**. The probe starts by itself
+   right after pairing, and runs without a radio too: one plugged in later joins the same link. The phone dials the desktop's `/probe/stream` WebSocket with its device token and keeps
+   the link up, redialing if it drops. On the desktop the radio joins the Radio Manager. It becomes the main radio,
+   which the oscilloscope streams from as from a local one, when the desktop has no other; otherwise click *Make
+   main* there.
+3. **Stop probe** ends the link. **Forget this desktop** drops the pairing on the phone, and on the desktop too if
    it can reach it.
 
 **If the desktop revokes the phone** (*Revoke* on the Probes page), the link closes, the phone drops the
@@ -28,8 +31,8 @@ certificate trust (unsafe)** on. That accepts any certificate: still encrypted, 
 desktop, and the app asks first.
 
 **On the LAN the desktop can dial the phone too.** While the probe runs, the phone also listens on port 5317
-for its paired desktop. The desktop dials it whenever its Probes page is open (or on **Connect** there), at
-the LAN address the phone reported. Only the paired desktop gets through: both sides prove they hold the LAN
+for its paired desktop. The desktop dials it once when it starts, when its Probes page opens, and on **Connect** or
+**Scan LAN** there, at the LAN address the phone reported. Only the paired desktop gets through: both sides prove they hold the LAN
 key from pairing, and the link is encrypted (see `RadioSignal/Remote/ProbeLanSecurity.cs`). While that link
 is up, the phone's own dial-out waits, and it dials again when the LAN link ends. The phone also tries the
 desktop's LAN HTTPS address before its public one. A phone paired before LAN links needs pairing once more.
@@ -50,7 +53,7 @@ bank the desktop uses and sends only the stations the desktop has found, plus th
 five stations is about 51 Mbit/s instead of 320 Mbit/s raw.
 
 **Transmit:** whatever the desktop transmits (Oscilloscope, Packet Analyzer, Telecommand Studio and Deck) goes
-out of the phone's HackRF while it's the desktop's radio. The desktop sends the samples compressed and ahead of
+out of the phone's HackRF while it's the desktop's main radio (an RTL-SDR only receives). The desktop sends the samples compressed and ahead of
 time; the phone buffers ~375 ms before keying up, so it radiates about half a second after the click. The log
 shows *TX started* and *TX done*. Raw-capture replays don't compress, so they need fast Wi-Fi (see the
 [probe README](../RadioSignal/Remote/README.md#transmit)).
@@ -64,14 +67,14 @@ Hopper detection, tracking and following are local-radio features: the desktop h
 radio. The wideband *envelope* (Filter Envelope off) is necessarily
 the channel's, because a channel-only link can't carry the whole band.
 
-## View tab
+## Desktop view tab
 
-**What it is:** the app has two tabs. **Probe** holds the controls, status and log. **View** shows the paired
+**What it is:** the app has two tabs. **Probe** holds the controls, status and log. **Desktop view** shows the paired
 desktop's own UI in a WebView (`DesktopView`), starting at its oscilloscope, at the same address the probe link
 uses. The phone draws nothing itself: you see what the desktop makes of the signal the phone is sending, and
 can tune, decode and record from there.
 - **The page stays loaded** between tab switches. It follows the pairing: it reloads for a new desktop and is
-  dropped on *Forget desktop*.
+  dropped on *Forget this desktop*.
 - **Layout:** the desktop UI lays itself out for the phone's width. Pinch to zoom.
 - **Other sites:** links to other sites open in the phone's browser.
 - **Back:** goes back through the desktop's pages, then to the Probe tab, then out of the app. On Android 13+
@@ -101,7 +104,7 @@ WARP device.
 it live: 8 MSPS is 128 Mbit/s. The recording waits in the app's private storage and uploads into the desktop's
 Captures when the desktop isn't streaming from the phone. It's deleted here once the desktop has confirmed it.
 See the [Outbox section](../RadioSignal/Remote/README.md#outbox-full-rate-recordings) of the probe README.
-- **Outbox cap in GB:** the most the outbox may hold. Leave it empty for half the free space.
+- **Recording outbox cap (GB)**, under Settings: the most the outbox may hold. Leave it empty for half the free space.
 - **The outbox line** shows what's staged and the upload's progress. The notification shows it too, and the
   service stays up until an upload finishes.
 - **Uploads also run with the app open and no link,** for recordings staged earlier.
@@ -119,22 +122,25 @@ dropped bytes are counted and shown on the desktop.
 
 **What keeps it running:** once the probe starts, it keeps going with the screen off or the app's screen
 closed.
-- **The probe's state lives in the process, not the screen.** `ProbeRuntime` owns the HackRF, the link and the
+- **The probe's state lives in the process, not the screen.** `ProbeRuntime` owns the radio, the link and the
   log, and a reopened screen shows them.
-- **A foreground service keeps that process alive:** `ProbeService`, of type `connectedDevice` (the HackRF on
+- **A foreground service keeps that process alive:** `ProbeService`, of type `connectedDevice` (the radio on
   USB).
 - **Its notification** shows the link and has a **Stop** button. On Android 13+ the app asks once to show
   notifications. Without that permission the service still runs, but its notification appears only in Android's
   list of active apps, not the shade.
-- **While it runs, it holds two locks:**
+- **While it runs, it holds three locks:**
   - a partial wake lock, so the CPU keeps channelizing with the screen off
-  - a low-latency Wi-Fi lock, so Wi-Fi stays out of power save, which adds latency and cuts throughput
-- **It ends with the probe:** *Stop probe*, the notification's Stop, the desktop revoking the phone, or the
-  HackRF being unplugged. The service sees an unplug even with the screen closed.
-- **Allow background running** opens Android's own prompt to exempt the app from battery optimization. You
-  decide there. Without the exemption the probe still ran through a forced Doze in testing, but with it
+  - a high-performance Wi-Fi lock, so Wi-Fi stays out of power save, which adds latency and cuts throughput
+  - a low-latency Wi-Fi lock (Android 10+), which only works with the screen on and the app in front
+- **It ends with the probe:** *Stop probe*, the notification's Stop, the desktop revoking the phone, or 5 minutes with
+  no radio plugged in.
+- **Unplugging the radio** doesn't end the links: the desktop shows the phone connected with no radio, and a radio
+  plugged back in carries on. The service sees both even with the screen closed, and the notification counts the 5
+  minutes down.
+- **Background running**, under Settings, opens Android's own prompt (*Allow*) to exempt the app from battery
+  optimization; the first start asks too. You decide there. Without the exemption the probe still ran through a forced Doze in testing, but with it
   Android won't slow the app down.
-- **Close screen** closes the app's screen and leaves the probe running.
 
 **Measured on the Pixel 9** (8 MSPS, M = 16, over the LAN HTTPS endpoint through `adb reverse`):
 
@@ -151,7 +157,8 @@ real Wi-Fi or cellular.
 
 ## Tests
 
-It answers three questions on the phone itself:
+The tests are in the **Developer** card, hidden until you tap the version under Settings seven times. They answer three
+questions on the phone itself, and help with diagnosing the answers:
 
 1. **Can the radio be opened through Android's USB permission flow?** It uses the patched
    libhackrf's `hackrf_open_by_fd` through `HackRfDevice.OpenFromFileDescriptor`, or the patched librtlsdr through
@@ -182,15 +189,15 @@ every piece of code and nothing to keep in sync by hand. What the phone uses tod
 
 | From `RadioSignal/` | Role on the phone |
 |---|---|
-| `Hardware/` (HackRF device and streams, libhackrf binding, ring buffer, `IRadioDevice`) | drives the HackRF |
+| `Hardware/` (HackRF and RTL-SDR devices and streams, their library bindings, ring buffer, `IRadioDevice`) | drives the radio |
 | `Dsp/` (`StreamingChannelizer`, `DecimatingFirFilter`, `SimdKernels`, `FftProcessor`, ...) | channelizer and wideband spectrum |
-| `Remote/ProbeProtocol.cs`, `ProbeServer.cs` | the probe link (the desktop side is `RemoteProbeRadio.cs`) |
+| `ListeningPost/`, `Adsb/` | demodulating stations and decoding aircraft on the phone |
+| `Remote/` (`ProbeSession`, `ProbeUplink`, `ProbeServer`, `ProbeOutbox`, ...) | the probe link and the outbox (the desktop side is `RemoteProbeRadio.cs`) |
 
-The rest of the library (pipeline, captures, decoders) is available for the work ahead, such as recording the
-outbox on the phone. Keep the library platform-neutral: AnyCPU, and any OS-specific call behind an
+The rest of the library (pipeline, captures, decoders) is there but unused. Keep the library platform-neutral: AnyCPU, and any OS-specific call behind an
 `OperatingSystem` check (as `RadioPipeline` does for the Windows timer resolution). The library's console entry
-points (`--benchmark`, `--self-test`) moved to `RadioSignal.Cli`. The Windows `hackrf.dll`/`libusb-1.0.dll` are
-copied to desktop outputs only. The APK carries the Android `.so` builds from `native/android`. The app sees the
+points (`--benchmark`, `--self-test`) moved to `RadioSignal.Cli`. The Windows DLLs (`hackrf.dll`, `rtlsdr.dll`, `libusb-1.0.dll`, `pthreadVC3.dll`) are
+for desktop outputs only. The APK carries the Android `.so` builds from `native/android`. The app sees the
 library's internals (`InternalsVisibleTo`) for its diagnostics and kernel benchmarks.
 
 This project is in `RadioSignal.sln`, so building the solution needs the Android workload (Visual Studio's
@@ -319,8 +326,8 @@ over wireless adb, see [Install](#install)), and run. Build Solution builds the 
 RadioSignalProbe in Configuration Manager if that's too slow while working on the desktop.
 
 - **JDK 21:** .NET for Android (the .NET 11 workload, 37.2) needs it. Android Studio's bundled `jbr` is JDK 25,
-  which the build rejects (XA0030). The project uses `C:\Program Files\Android\openjdk\jdk-21.0.8` (what Visual
-  Studio installs) unless `-p:JavaSdkDirectory=...` says otherwise.
+  which the build rejects (XA0030). The project uses `C:\Program Files\Android\openjdk\jdk-21.0.8` when it is there.
+  For another JDK 21, pass `-p:JavaSdkDirectory=...`.
 - **Worktrees:** the `.so` files are build outputs, so a fresh worktree has none. Build them there, or pass the
   main checkout's: `-p:NativeLibDir=<checkout>\native\android\out\arm64-v8a\`.
 
@@ -337,7 +344,7 @@ that touch the app get an APK too, signed with a debug key, in the run's artifac
 file and its password backed up: without them, everyone has to uninstall to get the next version.
 
 ```powershell
-& 'C:\Program Files\Android\openjdk\jdk-21.0.13.1\bin\keytool.exe' -genkeypair -keystore "$HOME\radiosignal-probe.keystore" -storetype PKCS12 -alias radiosignal-probe -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Radio Signal Probe"
+& (Get-Item 'C:\Program Files\Android\openjdk\jdk-21*\bin\keytool.exe' | Select-Object -Last 1) -genkeypair -keystore "$HOME\radiosignal-probe.keystore" -storetype PKCS12 -alias radiosignal-probe -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Radio Signal Probe"
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\radiosignal-probe.keystore")) | Set-Clipboard
 ```
 
@@ -353,7 +360,7 @@ pushing a new `native-android` tag, update `NATIVE_TAG` and `NATIVE_SHA256` ther
 
 ## Install
 
-The HackRF takes the phone's only USB port, so use wireless debugging:
+The radio takes the phone's only USB port, so use wireless debugging:
 
 1. On the phone: Settings > System > Developer options > **Wireless debugging** > on, then **Pair device with
    pairing code**.
@@ -365,8 +372,8 @@ Or copy the APK to the phone and open it (allow installs from that app).
 
 ## Use
 
-Plug in the HackRF. Android offers to open **Radio Signal Probe**: allow it, and tick *always* if you want.
-The app connects on its own. Then tap the tests. To watch the log from the PC:
+Plug in the radio. Android offers to open **Radio Signal Probe**: allow it, and tick *always* if you want.
+The app opens the radio on its own. Then tap **Start probe**, or the tests in the Developer card (see [Tests](#tests)). To watch the log from the PC:
 
 ```powershell
 adb logcat -s RSProbe
