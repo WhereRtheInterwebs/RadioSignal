@@ -4,6 +4,9 @@ using RadioSignalUI.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Settings and logs go in LocalAppData, whose path .NET gives as empty on Linux until the folder exists
+Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
+
 // The user's captures, recordings, remotes, devices, floor plans and protocols: LocalAppData/RadioSignal, shared by every
 // build and worktree. Before any service, since some read them as they are made
 SavedWork.Root = builder.Configuration["SavedWork:Directory"] ?? "";

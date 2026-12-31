@@ -26,8 +26,10 @@ namespace RadioSignal
         {
             get
             {
-                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                // Empty for an account with no home folder: then beside the program, as there is nowhere better
+                // Create: on Linux the path is empty while ~/.local/share doesn't exist, as in a new account
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+                    Environment.SpecialFolderOption.Create);
+                // Still empty when it can't be made: then beside the program, as there is nowhere better
                 return local.Length == 0 ? AppContext.BaseDirectory : Path.Combine(local, "RadioSignal");
             }
         }
