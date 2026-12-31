@@ -45,9 +45,13 @@ The phone dials the desktop, on the same address as the desktop UI. A phone on c
 accept connections, but it can always dial out. And whatever publishes the UI (Cloudflare Tunnel, a reverse
 proxy, the LAN) carries the probe link too, because it's a WebSocket on the same host.
 
-- **Pair once:** on the desktop, open *Probes* > *Pair a phone*. The address is the one the page was opened with
-  (from the phone's network, usually the right one); change it if needed and click *Show pairing code*. On the
-  phone, tap *Scan QR to pair*, or type the address and tap *Pair with code*. See [Pairing](#pairing).
+- **Pair once:** on the desktop, open *Probes* > *Add a probe* > *Phone*, then say where the phone is.
+  - *On this network*: open the probe app, type the phone's IP address and click *Call the phone*. The desktop
+    dials it, then shows the code; on the phone, tap *Scan QR to pair*.
+  - *Somewhere else*: check the address the phone reaches this desktop at and click *Show pairing code*. On the
+    phone, tap *Scan QR to pair*, or type the address and tap *Pair with code*.
+
+  See [Pairing](#pairing).
 - **Phone:** tap *Connect HackRF*, then *Connect to desktop*. It connects by itself right after pairing.
   `ProbeAddress` turns the stored address into the stream URL: `radio.example.com` becomes
   `wss://radio.example.com/probe/stream`, and `http://192.168.1.20:5206` becomes `ws://…` (a LAN desktop

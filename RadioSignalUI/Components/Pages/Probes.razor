@@ -66,6 +66,8 @@
                     <li class="pr-step-done">@(_where == ProbeWhere.Away ? "Somewhere else" : "On this network")</li>
                     <li class="pr-step-now">Pair</li>
                 </ol>
+                @* A phone can't reach this desktop at localhost: then only the QR code pairs it, over the desktop's call *@
+                bool byHand = _kind == ProbeKind.Pc || !ProbeAddress.BaseUri(active.Address).IsLoopback;
                 <div class="pr-invite">
                     @if (_kind != ProbeKind.Pc)
                     {
@@ -88,14 +90,20 @@
                         else
                         {
                             <p>In the probe app, tap <strong>Scan QR to pair</strong> and point the phone at this code.</p>
-                            <p class="pr-or">Or enter by hand:</p>
+                            @if (byHand)
+                            {
+                                <p class="pr-or">Or enter by hand:</p>
+                            }
                         }
-                        <dl>
-                            <dt>Address</dt>
-                            <dd class="pr-mono">@active.Address</dd>
-                            <dt>Code</dt>
-                            <dd class="pr-code">@active.Code[..3] @active.Code[3..]</dd>
-                        </dl>
+                        @if (byHand)
+                        {
+                            <dl>
+                                <dt>Address</dt>
+                                <dd class="pr-mono">@active.Address</dd>
+                                <dt>Code</dt>
+                                <dd class="pr-code">@active.Code[..3] @active.Code[3..]</dd>
+                            </dl>
+                        }
                         <p class="pr-expiry">Works once, for @Remaining(active).</p>
                         <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelPairing">Cancel</button>
                     </div>
@@ -103,16 +111,19 @@
                 @if (_where != ProbeWhere.Away)
                 {
                     @* The desktop dials it: pairs over the LAN even when it can't reach this desktop's address *@
-                    <form class="pr-dial" @onsubmit="ConnectProbe">
-                        <label class="pr-label" for="pr-dial-address">Can't reach this desktop? Give its IP and this desktop calls it instead</label>
-                        <div class="pr-row">
-                            <input id="pr-dial-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="its IP, e.g. 192.168.1.40"
-                                   disabled="@(_dialing || _pairTarget != null)" />
-                            <button type="submit" class="btn btn-sm btn-outline-info" disabled="@(_dialing || _pairTarget != null || string.IsNullOrWhiteSpace(_dialAddress))">
-                                @(_dialing ? "Calling…" : "Call it")
-                            </button>
-                        </div>
-                    </form>
+                    @if (!DialsPhone || _pairTarget == null)
+                    {
+                        <form class="pr-dial" @onsubmit="ConnectProbe">
+                            <label class="pr-label" for="pr-dial-address">Can't reach this desktop? Give its IP and this desktop calls it instead</label>
+                            <div class="pr-row">
+                                <input id="pr-dial-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="its IP, e.g. 192.168.1.40"
+                                       disabled="@(_dialing || _pairTarget != null)" />
+                                <button type="submit" class="btn btn-sm btn-outline-info" disabled="@(_dialing || _pairTarget != null || string.IsNullOrWhiteSpace(_dialAddress))">
+                                    @(_dialing ? "Calling…" : "Call it")
+                                </button>
+                            </div>
+                        </form>
+                    }
                     @if (_pairTarget != null)
                     {
                         <p class="pr-help pr-waiting-note"><span class="spinner-border spinner-border-sm"></span>
@@ -162,37 +173,57 @@
                     <li class="pr-step-done"><button type="button" class="pr-step-back" @onclick="() => _where = null">@(_where == ProbeWhere.Away ? "Somewhere else" : "On this network")</button></li>
                     <li class="pr-step-now">Pair</li>
                 </ol>
-                <label class="pr-label" for="pr-address">It reaches this desktop at</label>
-                <div class="pr-row">
-                    <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" @onblur="RememberAddress"
-                           placeholder="@(_where == ProbeWhere.Away ? "https://radio.example.com" : "https://192.168.1.10:7443")" />
-                    @if (_kind != ProbeKind.Pi)
-                    {
-                        <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
-                    }
-                </div>
-                @if (_where == ProbeWhere.Lan && Lan.Enabled)
+                @if (DialsPhone)
                 {
-                    <div class="pr-suggest">
-                        @foreach (string suggestion in LanChoices())
-                        {
-                            <button type="button" class="pr-chip" @onclick="() => _address = suggestion">@suggestion</button>
-                        }
-                    </div>
-                }
-                else if (_where == ProbeWhere.Lan)
-                {
+                    @* The desktop calls the phone, and shows the code once it answers *@
+                    <form @onsubmit="ConnectProbe">
+                        <label class="pr-label" for="pr-phone-address">The phone's IP address</label>
+                        <div class="pr-row">
+                            <input id="pr-phone-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="e.g. 192.168.1.40" disabled="@_dialing" />
+                            <button type="submit" class="btn btn-sm btn-info" disabled="@(_dialing || string.IsNullOrWhiteSpace(_dialAddress))">
+                                @(_dialing ? "Calling…" : "Call the phone")
+                            </button>
+                        </div>
+                    </form>
                     <p class="pr-help pr-note">
-                        This desktop has no LAN HTTPS address: set <code>Probe:LanHttpsUrl</code> (e.g. <code>https://*:7443</code>).
+                        Open the probe app on the phone first: this desktop calls it, then shows the code to scan.
+                        The IP address is in the phone's Wi-Fi settings, under the network's details.
                     </p>
                 }
                 else
                 {
-                    <p class="pr-help pr-note">The address you open this page with from outside: your public hostname, or a VPN address.</p>
-                }
-                @if (_addressError != null)
-                {
-                    <p class="pr-error">@_addressError</p>
+                    <label class="pr-label" for="pr-address">It reaches this desktop at</label>
+                    <div class="pr-row">
+                        <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" @onblur="RememberAddress"
+                               placeholder="@(_where == ProbeWhere.Away ? "https://radio.example.com" : "https://192.168.1.10:7443")" />
+                        @if (_kind != ProbeKind.Pi)
+                        {
+                            <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
+                        }
+                    </div>
+                    @if (_where == ProbeWhere.Lan && Lan.Enabled)
+                    {
+                        <div class="pr-suggest">
+                            @foreach (string suggestion in LanChoices())
+                            {
+                                <button type="button" class="pr-chip" @onclick="() => _address = suggestion">@suggestion</button>
+                            }
+                        </div>
+                    }
+                    else if (_where == ProbeWhere.Lan)
+                    {
+                        <p class="pr-help pr-note">
+                            This desktop has no LAN HTTPS address: set <code>Probe:LanHttpsUrl</code> (e.g. <code>https://*:7443</code>).
+                        </p>
+                    }
+                    else
+                    {
+                        <p class="pr-help pr-note">The address you open this page with from outside: your public hostname, or a VPN address.</p>
+                    }
+                    @if (_addressError != null)
+                    {
+                        <p class="pr-error">@_addressError</p>
+                    }
                 }
                 @if (_kind == ProbeKind.Pi)
                 {
@@ -200,10 +231,6 @@
                 }
             }
 
-            @if (_kind is { } kind && Registry.ActiveCode == null && _justPaired == null)
-            {
-                @Downloads(kind)
-            }
             @if (_justPaired != null && Registry.ActiveCode == null)
             {
                 <p class="pr-success"><i class="bi bi-check-circle"></i> Paired @_justPaired.</p>
@@ -215,6 +242,10 @@
             else if (_dialSuccess != null)
             {
                 <p class="pr-success"><i class="bi bi-check-circle"></i> @_dialSuccess</p>
+            }
+            @if (_kind is { } kind && Registry.ActiveCode == null && _justPaired == null)
+            {
+                @Downloads(kind)
             }
         </section>
         </div>
@@ -563,6 +594,9 @@
     private ProbeKind? _kind;
     private ProbeWhere? _where;
 
+    /// <summary>A phone on this network: the desktop calls it at its IP, so that's the address to ask for.</summary>
+    private bool DialsPhone => _kind == ProbeKind.Phone && _where == ProbeWhere.Lan;
+
     private static string KindName(ProbeKind kind) => kind switch
     {
         ProbeKind.Phone => "Phone",
@@ -583,7 +617,12 @@
         _where = where;
         ClearNotes();
         string page = Navigation.BaseUri.TrimEnd('/');
-        if (where == ProbeWhere.Lan)
+        if (DialsPhone)
+        {
+            // Not asked for: it goes in the code, as the address the phone calls back on later
+            _address = LanChoices().FirstOrDefault() ?? Registry.PairingAddress ?? page;
+        }
+        else if (where == ProbeWhere.Lan)
         {
             _address = LanChoices().FirstOrDefault()
                 ?? (Registry.PairingAddress is { } kept && IsLanAddress(kept) ? kept : IsLanAddress(page) ? page : _address);
@@ -876,6 +915,9 @@
                         StartPairing();
                     // Once the phone scans the code, finish pairing over this LAN connection (no VPN needed)
                     _pairTarget = _dialAddress.Trim();
+                    // Expected for a new phone: the code on show says what to do next
+                    if (Registry.ActiveCode != null)
+                        _dialError = null;
                 }
             }
         }
@@ -1120,8 +1162,13 @@
         {
             if (Registry.ActiveCode == null)
             {
-                // Cancelled, expired, or used (paired some other way)
+                // Cancelled, expired, or used: the phone reached this desktop itself first, so call it for the LAN link
                 _pairTarget = null;
+                if (_justPaired != null)
+                {
+                    _connectTarget = pairAt;
+                    _connectUntil = DateTime.UtcNow.AddMinutes(2);
+                }
                 StateHasChanged();
                 return;
             }
