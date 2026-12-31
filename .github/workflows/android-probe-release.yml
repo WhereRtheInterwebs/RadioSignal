@@ -64,7 +64,7 @@ jobs:
           $version = Get-Version (Get-Content -Raw $env:CSPROJ)
           # Two digits at most for minor and patch: the version code (1.2.3 is 10203) has to keep going up
           if ($version -notmatch '^\d{1,4}\.\d{1,2}\.\d{1,2}$') {
-            Write-Host "::error file=$env:CSPROJ::<ApplicationDisplayVersion> must be major.minor.patch with minor and patch below 100 (found '$version')."
+            Write-Host "::error file=${env:CSPROJ}::<ApplicationDisplayVersion> must be major.minor.patch with minor and patch below 100 (found '$version')."
             exit 1
           }
 
@@ -79,11 +79,11 @@ jobs:
             $shared = $changed | Where-Object { $_ -like 'RadioSignal/Remote/*' -or $_ -like 'RadioSignal/Hardware/*' }
             Write-Host "Android probe version: $base -> $version"
             if ($app -and -not $bumped) {
-              Write-Host "::error file=$env:CSPROJ::The app changed ($($app -join ', ')) but its <ApplicationDisplayVersion> is still $version. Bump it so phones can update."
+              Write-Host "::error file=${env:CSPROJ}::The app changed ($($app -join ', ')) but its <ApplicationDisplayVersion> is still $version. Bump it so phones can update."
               exit 1
             }
             if ($shared -and -not $bumped) {
-              Write-Host "::warning file=$env:CSPROJ::Code the app uses changed ($($shared -join ', ')). If it changes what the app does, bump <ApplicationDisplayVersion> (now $version)."
+              Write-Host "::warning file=${env:CSPROJ}::Code the app uses changed ($($shared -join ', ')). If it changes what the app does, bump <ApplicationDisplayVersion> (now $version)."
             }
             $build = 'true'; $release = 'false'
           } else {
@@ -95,7 +95,7 @@ jobs:
               Write-Host "android-probe-v$version is already released"
               $release = 'false'
             } elseif ($newest -and [version]$version -lt $newest) {
-              Write-Host "::error file=$env:CSPROJ::$version is older than the released $newest: phones would refuse it."
+              Write-Host "::error file=${env:CSPROJ}::$version is older than the released ${newest}: phones would refuse it."
               exit 1
             } elseif ($env:HAS_KEY -ne 'true') {
               Write-Host '::error::No signing key: add the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets (RadioSignalProbe/README.md, "Release"), then re-run this.'
