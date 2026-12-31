@@ -1400,12 +1400,94 @@ public class PacketAnalyzerService
     public void RedecodeSlicers()
     {
         _probedProtocols.Clear(); // protocol timings may have changed what each capture decodes as
+        _matchesFrame = null;
         RedecodeSlicerBuffers();
         RefreshDissection();
         if (IsDraftPreviewActive && _activeDraftSignature != null && ActiveTopPacket != null)
             ActiveDraftDissection = PacketDissectorEngine.Dissect(ActiveTopPacket, _activeDraftSignature);
         UpdateComparison(applyAutoAlign: AutoAlignOnSync);
         NotifyStateChanged();
+    }
+
+    // ---- Which protocols the slicers decode with ----
+
+    /// <summary>The only protocol both slicers decode with (the picker in Slicer A's header), or null to try them all.</summary>
+    public string? ProtocolFilter { get; private set; }
+
+    /// <summary>Decodes both slicers with one protocol only, or with all of them when null.</summary>
+    public void SetProtocolFilter(string? protocolName)
+    {
+        string? name = string.IsNullOrWhiteSpace(protocolName) ? null : protocolName;
+        if (string.Equals(name, ProtocolFilter, StringComparison.Ordinal)) return;
+
+        ProtocolFilter = name;
+        ApplyDecoderScope();
+        if (RedecodeSlicerBuffers())
+        {
+            // The packet changed under the selection
+            SelectedField = null;
+            SelectedBitIndex = null;
+            HighlightStartBit = -1;
+            HighlightEndBit = -1;
+            RefreshDissection();
+        }
+        UpdateComparison(applyAutoAlign: AutoAlignOnSync);
+        NotifyStateChanged();
+    }
+
+    // A draft being previewed is decoded on its own, so what shows is what the draft matches; otherwise the picker decides.
+    private void ApplyDecoderScope()
+    {
+        string? only = _activeDraftSignature?.Name ?? ProtocolFilter;
+        foreach (var processor in new[] { _topProcessor, _bottomProcessor })
+        {
+            processor.DraftSignatureOverride = _activeDraftSignature;
+            processor.AcceptedProtocols = only == null ? null : new HashSet<string>(StringComparer.OrdinalIgnoreCase) { only };
+            processor.RegisteredProtocolsOnly = only != null;
+        }
+    }
+
+    private DsoFrameResult? _matchesFrame;
+    private IReadOnlyList<(string Protocol, DecodedPacket Packet)> _matches = Array.Empty<(string, DecodedPacket)>();
+
+    /// <summary>
+    /// Every protocol that reads something in Slicer A's capture when tried on its own, with its best packet, the one
+    /// explaining the most bits first. Normal decoding hides some: of protocols reading the same bits it reports one.
+    /// </summary>
+    public IReadOnlyList<(string Protocol, DecodedPacket Packet)> GetMatchingProtocols()
+    {
+        if (ReferenceEquals(_matchesFrame, TopFrame)) return _matches;
+
+        var found = new List<(string Protocol, DecodedPacket Packet)>();
+        if (TopFrame is { } frame)
+        {
+            bool isFsk = frame.Slicer.ActiveDemodulation == DemodulationMode.FmFsk;
+            foreach (var sig in ProtocolDecoderEngine.KnownSignatures)
+            {
+                var decoder = new ProtocolDecoderEngine
+                {
+                    AcceptedProtocols = new HashSet<string> { sig.Name },
+                    RegisteredProtocolsOnly = true
+                };
+                try
+                {
+                    var best = decoder.Analyze(frame.Slicer.Pulses, isFsk, frame.Slicer.FskDeviationKHz).DecodedPackets
+                        .MaxBy(p => p.BitCount * p.RepeatCount);
+                    if (best != null) found.Add((sig.Name, best));
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // One protocol failing on odd pulses must not take the page down; it just isn't listed as a match
+                }
+            }
+        }
+
+        _matches = found
+            .OrderByDescending(m => m.Packet.BitCount * m.Packet.RepeatCount)
+            .ThenByDescending(m => m.Packet.Confidence)
+            .ToList();
+        _matchesFrame = TopFrame;
+        return _matches;
     }
 
     /// <summary>Returns true when Slicer A's decoded packets changed.</summary>
@@ -1418,7 +1500,8 @@ public class PacketAnalyzerService
             if (!HasSameDecodes(TopFrame, frame))
             {
                 TopFrame = frame;
-                ActiveTopPacket = EnsurePacketForFrame(TopFrame, ActiveTopPacket?.ProtocolName ?? "Capture", ActiveTopPacket?.ReplayTimingsUs);
+                ActiveTopPacket = PacketBeforePreview(_topBeforePreview, frame, _topRawBuffer)
+                    ?? EnsurePacketForFrame(TopFrame, UnmatchedLabel(ActiveTopPacket), ActiveTopPacket?.ReplayTimingsUs);
                 topChanged = true;
             }
         }
@@ -1430,11 +1513,27 @@ public class PacketAnalyzerService
             if (!HasSameDecodes(BottomFrame, frame))
             {
                 BottomFrame = frame;
-                ActiveBottomPacket = EnsurePacketForFrame(BottomFrame, ActiveBottomPacket?.ProtocolName ?? "Capture", ActiveBottomPacket?.ReplayTimingsUs);
+                ActiveBottomPacket = PacketBeforePreview(_bottomBeforePreview, frame, _bottomRawBuffer)
+                    ?? EnsurePacketForFrame(BottomFrame, UnmatchedLabel(ActiveBottomPacket), ActiveBottomPacket?.ReplayTimingsUs);
             }
         }
         return topChanged;
     }
+
+    // With one protocol picked, a capture it doesn't match isn't named after what the other protocols made of it
+    private string UnmatchedLabel(DecodedPacket? previous) =>
+        ProtocolFilter != null ? "Capture" : previous?.ProtocolName ?? "Capture";
+
+    // What each slicer's capture (by its raw buffer) decoded as when the preview was turned on
+    private (byte[] Capture, DecodedPacket? Packet)? _topBeforePreview;
+    private (byte[] Capture, DecodedPacket? Packet)? _bottomBeforePreview;
+
+    // While a previewed draft doesn't match, its fields are shown over the packet the capture decoded as before,
+    // so they can be worked on before the timings are right.
+    private DecodedPacket? PacketBeforePreview((byte[] Capture, DecodedPacket? Packet)? before, DsoFrameResult frame, byte[] capture) =>
+        _activeDraftSignature != null && frame.Analysis.DecodedPackets.Count == 0 && ReferenceEquals(before?.Capture, capture)
+            ? before?.Packet
+            : null;
 
     // Keeps the existing frame (and the packet/dissection built from it) when a re-decode finds exactly the same packets.
     private static bool HasSameDecodes(DsoFrameResult current, DsoFrameResult redecoded) =>
@@ -1462,12 +1561,16 @@ public class PacketAnalyzerService
         try
         {
             _isApplyingDraftPreview = true;
+            if (_activeDraftSignature == null)
+            {
+                _topBeforePreview = (_topRawBuffer, ActiveTopPacket);
+                _bottomBeforePreview = (_bottomRawBuffer, ActiveBottomPacket);
+            }
             _activeDraftSignature = draftSig;
 
             // Field edits only re-dissect; timing/framing/checksum edits must re-run the slicer decoder so the draft can match
             string decodeKey = BuildDraftDecodeKey(draftSig);
-            _topProcessor.DraftSignatureOverride = draftSig;
-            _bottomProcessor.DraftSignatureOverride = draftSig;
+            ApplyDecoderScope();
             if (decodeKey != _draftDecodeKey)
             {
                 _draftDecodeKey = decodeKey;
@@ -1535,9 +1638,10 @@ public class PacketAnalyzerService
         IsBottomSlicerDraftPreview = false;
         IsDraftPreviewActive = false;
         _activeDraftSignature = null;
+        _topBeforePreview = null;
+        _bottomBeforePreview = null;
 
-        _topProcessor.DraftSignatureOverride = null;
-        _bottomProcessor.DraftSignatureOverride = null;
+        ApplyDecoderScope();
         _draftDecodeKey = null;
         if (RedecodeSlicerBuffers())
             RefreshDissection();
@@ -1741,7 +1845,8 @@ public class PacketAnalyzerService
         string? name = null;
         try
         {
-            var (_, _, pkt) = await ProbeSignalPacketAsync(s);
+            // Not the slicers' processor: what a saved capture decodes as must not depend on the protocol picker or a draft
+            var (_, _, pkt) = await BuildFrameAndPacketForSignalAsync(s, TopSettings.Clone(), new DsoFrameProcessor(), window: null, TopRawWindowMs);
             name = BaseProtocolName(pkt.ProtocolName);
         }
         catch

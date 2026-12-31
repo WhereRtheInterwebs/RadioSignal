@@ -519,6 +519,10 @@ public sealed class ProtocolStudioState
         if (IsDirty && !force)
             return;
 
+        // The packet on screen is decoded with this very draft: following it would replace a draft that doesn't match (yet)
+        if (IsPreviewActive && !force)
+            return;
+
         if (activePacket == null)
         {
             CreateNewProtocol();

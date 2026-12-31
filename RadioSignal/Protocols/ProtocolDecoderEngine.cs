@@ -986,6 +986,45 @@ namespace RadioSignal.Protocols
                 LongHighIsOne: true,
                 ToleranceRatio: 0.35),
 
+            // LaCrosse TX141TH-Bv2 (40-bit PWM temperature / humidity sensor): 4 wide sync pulses before each of 4+ repeats.
+            // Built in here only: a build copies a newer bundled protocols.json over the user's library in the output folder.
+            new ProtocolSignature
+            {
+                Name = "LaCrosse TX141",
+                Version = 1,
+                Category = "Weather & Telemetry Sensors",
+                FramingStyle = PhysicalFramingStyle.Pwm,
+                TeShortUs = 250,
+                TeLongUs = 485,
+                SyncMinUs = 8_000,
+                SyncMaxUs = 20_000,
+                ValidBitLengths = new[] { 40 },
+                HasPilotPulseAfterSync = false,
+                LongHighIsOne = true,
+                ToleranceRatio = 0.25,
+                Fields = new PacketFieldDefinition[]
+                {
+                    new() { Name = "Sensor ID", Description = "8-bit identifier, new after a battery change", BitOffset = 0, BitLength = 8, FieldType = PacketFieldType.Hex, ColorHex = "#38bdf8" },
+                    new() { Name = "Battery", Description = "Transmitter battery status (0 = OK, 1 = LOW)", BitOffset = 8, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "LOW", FalseLabel = "OK", ColorHex = "#34d399" },
+                    new() { Name = "TX Button", Description = "Manual transmit button flag", BitOffset = 9, BitLength = 1, FieldType = PacketFieldType.Boolean, TrueLabel = "Pressed", FalseLabel = "Idle", ColorHex = "#f59e0b" },
+                    new() { Name = "Channel", Description = "2-bit sensor channel", BitOffset = 10, BitLength = 2, FieldType = PacketFieldType.UnsignedInt, DecimalPlaces = 0, ColorHex = "#c084fc" },
+                    new() { Name = "Temperature", Description = "12-bit temperature ((raw - 500) * 0.1 °C)", BitOffset = 12, BitLength = 12, FieldType = PacketFieldType.UnsignedInt, PreOffset = -500, Scale = 0.1, DecimalPlaces = 1, Unit = "°C", AppendFahrenheit = true, ColorHex = "#fb7185" },
+                    new() { Name = "Humidity", Description = "Relative humidity", BitOffset = 24, BitLength = 8, FieldType = PacketFieldType.UnsignedInt, DecimalPlaces = 0, Unit = "%", ColorHex = "#22d3ee" },
+                    new() { Name = "Checksum", Description = "Reflected LFSR-8 digest (gen 0x31, key 0xF4) over bytes 0..3", BitOffset = 32, BitLength = 8, FieldType = PacketFieldType.Checksum, ColorHex = "#a855f7" }
+                },
+                Checksum = new PacketChecksumDefinition
+                {
+                    Algorithm = PacketChecksumAlgorithm.Lfsr,
+                    DataStartBit = 0,
+                    DataBitLength = 32,
+                    ChecksumBitOffset = 32,
+                    ChecksumBitLength = 8,
+                    Polynomial = 0x31,
+                    InitialValue = 0xF4,
+                    ReflectIn = true
+                }
+            },
+
             // AcuRite 606TX / Technoline TX960 (32-bit PPM weather sensor with LFSR-8 CRC)
             new ProtocolSignature
             {
@@ -1571,6 +1610,12 @@ namespace RadioSignal.Protocols
                                 stopPulseIdx = p;
                                 p += 1;
                             }
+                            else if (IsWidePreamble(pulses, p + 2, sumBitPeriod / bitPairs.Count))
+                            {
+                                // Same trailing pulse, but the next repeat's preamble follows it instead of a gap
+                                stopPulseIdx = p;
+                                p += 2;
+                            }
                         }
                     }
 
@@ -1580,11 +1625,28 @@ namespace RadioSignal.Protocols
 
                     // Short non-pilot protocols (<= 12 bits, e.g. Linear) MUST be bounded by sync gaps on BOTH sides
                     // so a 24-bit Princeton frame cut off by the start/end of the capture buffer is never mistaken for Linear 10/12bit!
+                    // A preamble of wide pulses marks a boundary as well as a gap does: repeats may follow each other with nothing else between.
+                    double measuredPeriodUs = sumBitPeriod / bits;
+                    bool startsAtBoundary = precededBySync || IsWidePreamble(pulses, i - 4, measuredPeriodUs);
+                    bool endsAtBoundary = followedBySync || IsWidePreamble(pulses, p, measuredPeriodUs);
                     bool validSyncBoundaries = bits <= 12
-                        ? (precededBySync && followedBySync)
-                        : (precededBySync || followedBySync);
+                        ? (startsAtBoundary && endsAtBoundary)
+                        : (startsAtBoundary || endsAtBoundary);
 
                     if (!validSyncBoundaries)
+                        continue;
+
+                    if (!precededBySync && !followedBySync)
+                        syncUs = startsAtBoundary ? pulses[i - 1].DurationUs : pulses[p + 1].DurationUs;
+
+                    // The transmission carries on past the frame, or was already under way before it: these bits are a
+                    // slice of a longer message (e.g. the first 24 bits of a 32-bit one), not a frame of this protocol.
+                    // A "sync" hardly longer than one bit is only a long LOW inside the message (seen by 1:6 signatures on 1:3 data).
+                    double minGapUs = measuredPeriodUs * 1.25;
+                    bool gapAfter = followedBySync && syncUs > minGapUs;
+                    bool gapBefore = precededBySync && pulses[i - 1].DurationUs > minGapUs;
+                    if ((!gapAfter && IsPwmBit(pulses, p, measuredPeriodUs)) ||
+                        (!gapBefore && IsPwmBit(pulses, i - 2, measuredPeriodUs)))
                         continue;
 
                     double minDiff = bitPairs.Min(bp => bp.HighUs - bp.LowUs);
@@ -1716,6 +1778,39 @@ namespace RadioSignal.Protocols
             }
 
             return results;
+        }
+
+        /// <summary>
+        /// True when two equal HIGH/LOW pairs too wide to be bits start at <paramref name="highIdx"/>: the sync pulses some
+        /// protocols send before every repeat (e.g. LaCrosse TX141, 4 x ~700/770 us before ~735 us bits).
+        /// </summary>
+        private static bool IsWidePreamble(ReadOnlySpan<PulseSymbol> pulses, int highIdx, double periodUs)
+        {
+            if (highIdx < 0 || highIdx + 3 >= pulses.Length || !pulses[highIdx].IsHigh)
+                return false;
+
+            // A PWM bit is never this wide in both halves
+            for (int k = highIdx; k < highIdx + 4; k++)
+            {
+                if (pulses[k].DurationUs < periodUs * 0.7 || pulses[k].DurationUs > periodUs * 4.0)
+                    return false;
+            }
+
+            return Math.Abs(pulses[highIdx].DurationUs - pulses[highIdx + 2].DurationUs) <= periodUs * 0.25 &&
+                   Math.Abs(pulses[highIdx + 1].DurationUs - pulses[highIdx + 3].DurationUs) <= periodUs * 0.25;
+        }
+
+        /// <summary>True when the HIGH/LOW pair starting at <paramref name="highIdx"/> looks like one PWM bit of the given period.</summary>
+        private static bool IsPwmBit(ReadOnlySpan<PulseSymbol> pulses, int highIdx, double periodUs)
+        {
+            if (highIdx < 0 || highIdx + 1 >= pulses.Length || !pulses[highIdx].IsHigh || pulses[highIdx + 1].IsHigh)
+                return false;
+
+            double highUs = pulses[highIdx].DurationUs;
+            double lowUs = pulses[highIdx + 1].DurationUs;
+            return Math.Abs(highUs + lowUs - periodUs) <= periodUs * 0.36 &&
+                   Math.Min(highUs, lowUs) >= periodUs * 0.08 &&
+                   Math.Max(highUs, lowUs) >= Math.Min(highUs, lowUs) * 1.25;
         }
 
         /// <summary>

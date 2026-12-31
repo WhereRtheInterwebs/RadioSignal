@@ -194,8 +194,10 @@ public class ProtocolStudioPreviewTests
         Assert.False(svc.ShowSlicerB);
         Assert.NotNull(svc.ActiveDraftDissection);
 
-        // Slicer A remains untouched
-        Assert.Same(originalTopFrame, svc.TopFrame);
+        // Slicer A keeps its capture, decoded with the draft only (which doesn't match it)
+        Assert.Equal(originalTopFrame.SourceLabel, svc.TopFrame!.SourceLabel);
+        Assert.Equal(originalTopFrame.Slicer.Pulses, svc.TopFrame.Slicer.Pulses);
+        Assert.Empty(svc.TopFrame.Analysis.DecodedPackets);
 
         // Dissector reads candidate draft schema
         var effective = svc.GetEffectiveDissection();
@@ -459,7 +461,8 @@ public class ProtocolStudioPreviewTests
 
         // Verify draft preview operates on Slicer B capture and does NOT overwrite BottomFrame
         Assert.True(svc.IsDraftPreviewActive);
-        Assert.Same(originalBottomFrame, svc.BottomFrame);
+        Assert.Equal(originalBottomFrame.SourceLabel, svc.BottomFrame!.SourceLabel);
+        Assert.Equal(originalBottomFrame.Slicer.Pulses, svc.BottomFrame.Slicer.Pulses);
         Assert.Equal(originalSlicerBSigId, svc.ActiveSlicerBSignalId);
         Assert.NotNull(svc.ActiveDraftDissection);
         Assert.Equal("Draft Preview Protocol", svc.ActiveDraftDissection.ProtocolName);

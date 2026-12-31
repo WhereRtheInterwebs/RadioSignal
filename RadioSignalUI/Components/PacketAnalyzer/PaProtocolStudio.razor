@@ -1035,6 +1035,7 @@
     [Parameter] public EventCallback<ProtocolSignature> OnProtocolSaved { get; set; }
 
     private DecodedPacket? _lastSyncedPacket;
+    private (string? Protocol, string? Binary, string? SignalId, string? Layout) _lastSyncedIdentity;
 
     protected override void OnInitialized()
     {
@@ -1049,8 +1050,11 @@
         if (CurrentPacket != _lastSyncedPacket)
         {
             _lastSyncedPacket = CurrentPacket;
-            if (!State.IsDirty)
+            // Turning preview off decodes the same packet again; that must not replace the protocol being worked on
+            var identity = (CurrentPacket?.ProtocolName, CurrentPacket?.Binary, Analyzer.ActiveDissectorSignalId, Analyzer.ActiveFieldLayout);
+            if (!State.IsDirty && !State.IsPreviewActive && identity != _lastSyncedIdentity)
             {
+                _lastSyncedIdentity = identity;
                 State.SyncWithDissector(CurrentPacket, Repo, fieldLayout: Analyzer.ActiveFieldLayout);
             }
             if (State.IsPreviewActive)
