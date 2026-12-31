@@ -6,8 +6,14 @@ using RadioSignal.Remote;
 
 namespace RadioSignalUI.Services;
 
-/// <summary>A probe release on GitHub: tag probe-v{Version}, with a bundle and manifest per runtime.</summary>
+/// <summary>
+/// A release on GitHub: of the probe (tag probe-v{Version}, with a bundle and manifest per runtime and a Raspberry Pi
+/// image) or of the Android probe app (tag android-probe-v{Version}, with its APK).
+/// </summary>
 public sealed record ProbeRelease(string Version, string Tag, string PageUrl, IReadOnlyDictionary<string, (string Url, long Size)> Assets);
+
+/// <summary>The newest release of each, null where there's none.</summary>
+public sealed record ProbeReleaseSet(ProbeRelease? Probe, ProbeRelease? Android);
 
 /// <summary>
 /// Reads the probe releases of this project's GitHub repository (the probe-release workflow publishes them), and
@@ -18,6 +24,9 @@ public sealed record ProbeRelease(string Version, string Tag, string PageUrl, IR
 public sealed class ProbeReleaseClient
 {
     public const string TagPrefix = "probe-v";
+
+    /// <summary>The Android app's releases (.github/workflows/android-probe-release.yml).</summary>
+    public const string AndroidTagPrefix = "android-probe-v";
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
@@ -42,8 +51,20 @@ public sealed class ProbeReleaseClient
 
     public static string ManifestName(string runtime) => $"radiosignal-probe-{runtime}.json";
 
+    /// <summary>The Windows probe: a zip people unpack themselves (it doesn't update from the desktop, so no manifest).</summary>
+    public const string WindowsZipName = "radiosignal-probe-win-x64.zip";
+
+    /// <summary>The ready-to-flash Raspberry Pi image. The workflow attaches it some minutes after the bundles.</summary>
+    public static string PiImageName(string version) => $"radiosignal-probe-{version}-arm64-lite.img.xz";
+
+    public static string AndroidApkName(string version) => $"radiosignal-probe-android-{version}.apk";
+
     /// <summary>The newest published probe release (not a draft or pre-release), or null when there's none.</summary>
-    public async Task<ProbeRelease?> LatestAsync(CancellationToken cancellationToken)
+    public async Task<ProbeRelease?> LatestAsync(CancellationToken cancellationToken) =>
+        (await LatestSetAsync(cancellationToken)).Probe;
+
+    /// <summary>The newest published release of the probe and of the Android app, from one request.</summary>
+    public async Task<ProbeReleaseSet> LatestSetAsync(CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(Api, $"repos/{_repository}/releases?per_page=50"));
         Headers(request);
@@ -53,12 +74,17 @@ public sealed class ProbeReleaseClient
             throw new HttpRequestException($"GitHub answered {(int)response.StatusCode} {response.ReasonPhrase} for {_repository}'s releases.");
         var releases = await JsonSerializer.DeserializeAsync<List<GitHubRelease>>(await response.Content.ReadAsStreamAsync(cancellationToken), Json, cancellationToken)
             ?? new();
+        return new ProbeReleaseSet(Newest(releases, TagPrefix), Newest(releases, AndroidTagPrefix));
+    }
+
+    private static ProbeRelease? Newest(List<GitHubRelease> releases, string tagPrefix)
+    {
         ProbeRelease? best = null;
         foreach (var r in releases)
         {
-            if (r.Draft || r.Prerelease || r.TagName is not { } tag || !tag.StartsWith(TagPrefix, StringComparison.Ordinal))
+            if (r.Draft || r.Prerelease || r.TagName is not { } tag || !tag.StartsWith(tagPrefix, StringComparison.Ordinal))
                 continue;
-            string version = tag[TagPrefix.Length..];
+            string version = tag[tagPrefix.Length..];
             if (!ProbeUpdateSigner.IsSafeVersion(version) || best != null && !ProbeVersion.IsNewer(version, best.Version))
                 continue;
             var assets = (r.Assets ?? new())

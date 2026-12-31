@@ -98,6 +98,24 @@ public class ProbeReleaseTests : IDisposable
     }
 
     [Fact]
+    public async Task TheAndroidApp_AndTheProbe_AreFoundApart_InOneRequest()
+    {
+        var github = new FakeGitHub();
+        List(github,
+            Release("android-probe-v1.0.0", assets: (ProbeReleaseClient.AndroidApkName("1.0.0"), 5L)),
+            Release("android-probe-v1.0.1", assets: (ProbeReleaseClient.AndroidApkName("1.0.1"), 7L)),
+            Release("native-android-2"),
+            Release("probe-v1.1.1", assets: (ProbeReleaseClient.PiImageName("1.1.1"), 9L)));
+
+        var latest = await Client(github).LatestSetAsync(CancellationToken.None);
+
+        Assert.Equal(("1.0.1", "1.1.1"), (latest.Android!.Version, latest.Probe!.Version));
+        Assert.Equal(7, latest.Android.Assets["radiosignal-probe-android-1.0.1.apk"].Size);
+        Assert.Equal(9, latest.Probe.Assets["radiosignal-probe-1.1.1-arm64-lite.img.xz"].Size);
+        Assert.Single(github.Asked);
+    }
+
+    [Fact]
     public async Task NoProbeRelease_IsNull()
     {
         var github = new FakeGitHub();

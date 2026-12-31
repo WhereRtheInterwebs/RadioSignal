@@ -54,6 +54,9 @@ public sealed class ProbeReleaseService : BackgroundService
     /// <summary>The newest probe release found, or null (none yet, or not checked).</summary>
     public ProbeRelease? Latest { get; private set; }
 
+    /// <summary>The newest Android app release found, or null. Phones install it themselves: the desktop only links to it.</summary>
+    public ProbeRelease? LatestAndroid { get; private set; }
+
     public DateTime? CheckedAt { get; private set; }
 
     /// <summary>Why the last check failed, or null.</summary>
@@ -73,8 +76,9 @@ public sealed class ProbeReleaseService : BackgroundService
         Raise();
         try
         {
-            var latest = await _client.LatestAsync(cancellationToken);
+            var (latest, android) = await _client.LatestSetAsync(cancellationToken);
             Latest = latest;
+            LatestAndroid = android;
             Error = null;
             if (latest != null)
             {

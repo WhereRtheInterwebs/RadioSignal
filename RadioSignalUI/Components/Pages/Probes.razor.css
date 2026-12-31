@@ -561,3 +561,31 @@
     font-size: 0.74rem;
     color: #94a3b8;
 }
+
+/* What to install on the chosen kind of probe */
+.pr-downloads {
+    margin-top: 0.85rem;
+    padding-top: 0.7rem;
+    border-top: 1px solid #1f2937;
+}
+
+.pr-downloads-title {
+    margin: 0 0 0.4rem;
+    color: #cbd5e1;
+}
+
+.pr-downloads .pr-note {
+    margin: 0.5rem 0 0;
+}
+
+.pr-download-size {
+    opacity: 0.75;
+    margin-left: 0.2rem;
+}
+
+.pr-qr-download {
+    display: block;
+    width: 180px;
+    height: 180px;
+    margin-top: 0.6rem;
+}

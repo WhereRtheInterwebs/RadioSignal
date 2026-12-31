@@ -200,6 +200,10 @@
                 }
             }
 
+            @if (_kind is { } kind && Registry.ActiveCode == null && _justPaired == null)
+            {
+                @Downloads(kind)
+            }
             @if (_justPaired != null && Registry.ActiveCode == null)
             {
                 <p class="pr-success"><i class="bi bi-check-circle"></i> Paired @_justPaired.</p>
@@ -604,6 +608,115 @@
         });
     }
 
+    // ---- What to install on it: the newest builds on GitHub ----------------------------------------------------------
+
+    private bool _showApkQr;
+
+    private string ReleasesPage =>
+        $"https://github.com/{(Releases.Repository.Contains('/') ? Releases.Repository : ProbeReleaseService.DefaultRepository)}/releases";
+
+    /// <summary>Under the steps: the download for the kind of probe chosen, for one that doesn't have it yet.</summary>
+    private RenderFragment Downloads(ProbeKind kind) => __builder =>
+    {
+        <div class="pr-downloads">
+            @switch (kind)
+            {
+                case ProbeKind.Phone:
+                    var apk = Asset(Releases.LatestAndroid, ProbeReleaseClient.AndroidApkName);
+                    <p class="pr-downloads-title">Need the app?</p>
+                    <div class="pr-row">
+                        @DownloadLink("Android app", Releases.LatestAndroid, apk)
+                        @if (apk != null)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" aria-expanded="@(_showApkQr ? "true" : "false")"
+                                    @onclick="() => _showApkQr = !_showApkQr"><i class="bi bi-qr-code"></i> @(_showApkQr ? "Hide QR code" : "QR code for the phone")</button>
+                        }
+                    </div>
+                    @if (_showApkQr && apk is { } scan)
+                    {
+                        <img class="pr-qr pr-qr-download" src="@QrImage(scan.Url)" alt="QR code of the Android app's download link" />
+                        <p class="pr-help pr-note">Scan it with the phone's camera to download the app. It isn't the pairing code.</p>
+                    }
+                    <p class="pr-help pr-note">Open the APK on the phone and allow the install when Android asks. Needs Android 8 or later on a 64-bit phone.</p>
+                    break;
+                case ProbeKind.Pi:
+                    <p class="pr-downloads-title">Need the software?</p>
+                    <div class="pr-row">
+                        @DownloadLink("SD card image", Releases.Latest, Asset(Releases.Latest, ProbeReleaseClient.PiImageName))
+                    </div>
+                    <p class="pr-help pr-note">
+                        For a Pi 3, 4 or 5. Write it to an SD card with <a href="https://www.raspberrypi.com/software/" target="_blank" rel="noopener">Raspberry Pi Imager</a>
+                        (choose "Use custom" and skip its settings), then start the Pi and set it up here.
+                    </p>
+                    @if (Asset(Releases.Latest, _ => ProbeReleaseClient.BundleName("linux-arm64")) is { } bundle)
+                    {
+                        <p class="pr-help pr-note">
+                            Keeping your own Raspberry Pi OS (64-bit)? Unpack <a href="@bundle.Url" target="_blank" rel="noopener">the probe alone</a>
+                            (@Megabytes(bundle.Size)) there and run <code>sudo sh linux/install-pi.sh</code>.
+                        </p>
+                    }
+                    break;
+                case ProbeKind.Pc:
+                    var windows = Asset(Releases.Latest, _ => ProbeReleaseClient.WindowsZipName);
+                    <p class="pr-downloads-title">Need the software?</p>
+                    <div class="pr-row">
+                        @if (windows != null)
+                        {
+                            @DownloadLink("Windows", Releases.Latest, windows)
+                        }
+                        @DownloadLink("Linux (x64)", Releases.Latest, Asset(Releases.Latest, _ => ProbeReleaseClient.BundleName("linux-x64")))
+                    </div>
+                    @if (windows != null)
+                    {
+                        <p class="pr-help pr-note"><strong>Windows:</strong> extract it all and run <code>radiosignal-probe.exe</code> from a terminal.</p>
+                    }
+                    else if (Releases.Latest != null)
+                    {
+                        <p class="pr-help pr-note">
+                            <strong>Windows:</strong> no download in this release yet.
+                            <a href="https://github.com/@ProbeReleaseService.DefaultRepository/blob/HEAD/RadioSignalProbe.Host/README.md#build" target="_blank" rel="noopener">Build it from source</a>.
+                        </p>
+                    }
+                    <p class="pr-help pr-note"><strong>Linux:</strong> install libhackrf or librtlsdr from your distribution, unpack it and run <code>./radiosignal-probe</code>.</p>
+                    break;
+            }
+        </div>
+    };
+
+    /// <summary>A download button, or while there's nothing to link to, why and where to look instead.</summary>
+    private RenderFragment DownloadLink(string what, ProbeRelease? release, (string Url, long Size)? asset) => __builder =>
+    {
+        if (release != null && asset is { } file)
+        {
+            <a class="btn btn-sm btn-outline-info" href="@file.Url" target="_blank" rel="noopener" title="@file.Url">
+                <i class="bi bi-download"></i> @what @release.Version <span class="pr-download-size">@Megabytes(file.Size)</span>
+            </a>
+        }
+        else if (Releases.Checking)
+        {
+            <span class="pr-help"><span class="spinner-border spinner-border-sm"></span> Looking for the newest @what…</span>
+        }
+        else
+        {
+            <a class="btn btn-sm btn-outline-info" href="@ReleasesPage" target="_blank" rel="noopener"
+               title="@(Releases.Error ?? "This desktop doesn't know of a direct link: find it on the releases page")">
+                <i class="bi bi-box-arrow-up-right"></i> @what: see the releases on GitHub
+            </a>
+        }
+    };
+
+    private static (string Url, long Size)? Asset(ProbeRelease? release, Func<string, string> name) =>
+        release != null && release.Assets.TryGetValue(name(release.Version), out var asset) ? asset : null;
+
+    private static string Megabytes(long bytes) => $"{bytes / 1e6:0} MB";
+
+    private static string QrImage(string text)
+    {
+        using var generator = new QRCoder.QRCodeGenerator();
+        using var data = generator.CreateQrCode(text, QRCoder.QRCodeGenerator.ECCLevel.M);
+        return "data:image/png;base64," + Convert.ToBase64String(new QRCoder.PngByteQRCode(data).GetGraphic(8));
+    }
+
     private void StartOver()
     {
         _kind = null;
@@ -678,10 +791,7 @@
         if (_qrCode != active.Code)
         {
             var invite = new ProbeInvite(active.Address, active.Code, Registry.ServerId, Registry.ServerName, Lan.KeyPin, active.Secret);
-            using var generator = new QRCoder.QRCodeGenerator();
-            using var data = generator.CreateQrCode(invite.ToUri(), QRCoder.QRCodeGenerator.ECCLevel.M);
-            byte[] png = new QRCoder.PngByteQRCode(data).GetGraphic(8);
-            _qrDataUri = "data:image/png;base64," + Convert.ToBase64String(png);
+            _qrDataUri = QrImage(invite.ToUri());
             _inviteUri = invite.ToUri();
             _copied = _showCommand = false;
             _qrCode = active.Code;
