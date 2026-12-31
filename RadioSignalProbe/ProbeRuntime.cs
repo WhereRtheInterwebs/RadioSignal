@@ -300,7 +300,7 @@ internal static class ProbeRuntime
     private static ProbeAbout About(Context context) => new(ProbeAbout.Android, AppVersion(context), Model: DeviceName);
 
     /// <summary>The app's version name (ApplicationDisplayVersion), or "?".</summary>
-    private static string AppVersion(Context context)
+    public static string AppVersion(Context context)
     {
         try
         {

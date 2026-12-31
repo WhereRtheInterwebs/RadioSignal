@@ -26,8 +26,17 @@
     <Optimize>true</Optimize>
     <ApplicationId>com.radiosignal.probe</ApplicationId>
     <ApplicationTitle>Radio Signal Probe</ApplicationTitle>
-    <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
+    <!--
+      The app's own version, major.minor.patch, bumped when the app changes. A push to the default branch whose version
+      has no android-probe-v<version> release yet publishes one (.github/workflows/android-probe-release.yml).
+    -->
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <!-- Android only installs an update whose version code is higher: 1.2.3 is 10203 (minor and patch stay below 100) -->
+    <_AppVersion>$([System.Version]::Parse('$(ApplicationDisplayVersion)'))</_AppVersion>
+    <_AppMajor>$([MSBuild]::Multiply($([System.Version]::Parse('$(_AppVersion)').Major), 10000))</_AppMajor>
+    <_AppMinor>$([MSBuild]::Multiply($([System.Version]::Parse('$(_AppVersion)').Minor), 100))</_AppMinor>
+    <_AppPatch>$([System.Version]::Parse('$(_AppVersion)').Build)</_AppPatch>
+    <ApplicationVersion>$([MSBuild]::Add($(_AppMajor), $([MSBuild]::Add($(_AppMinor), $(_AppPatch)))))</ApplicationVersion>
     <!-- The native libraries are built for arm64 only (every current phone, including the Pixel 9) -->
     <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
@@ -76,7 +85,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Xamarin.GooglePlayServices.Code.Scanner" Version="116.1.0.17" />
+    <!-- Reads the pairing QR code. Not Google's scanner: that one is proprietary, and the APK includes GPL librtlsdr -->
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
   </ItemGroup>
 
   <!-- A clean clone has no .so files (out/ is git-ignored): fetch the ones GitHub Actions built, if gh is installed -->

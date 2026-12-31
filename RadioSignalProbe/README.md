@@ -326,6 +326,31 @@ RadioSignalProbe in Configuration Manager if that's too slow while working on th
 
 The APK is `bin\Release\net11.0-android\com.radiosignal.probe-Signed.apk`, signed with the debug key.
 
+## Release
+
+The app has its own version, `<ApplicationDisplayVersion>` in `RadioSignalProbe.csproj` (major.minor.patch, minor and
+patch below 100). Bump it when the app changes. A push to the default branch with a version that has no release yet
+publishes `android-probe-v<version>` with the signed APK (`.github/workflows/android-probe-release.yml`). Pull requests
+that touch the app get an APK too, signed with a debug key, in the run's artifacts.
+
+**The signing key, once.** Android only installs an update signed with the same key as the installed app, so keep the
+file and its password backed up: without them, everyone has to uninstall to get the next version.
+
+```powershell
+& 'C:\Program Files\Android\openjdk\jdk-21.0.13.1\bin\keytool.exe' -genkeypair -keystore "$HOME\radiosignal-probe.keystore" -storetype PKCS12 -alias radiosignal-probe -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Radio Signal Probe"
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\radiosignal-probe.keystore")) | Set-Clipboard
+```
+
+`keytool` asks for a password. In the GitHub repository, under Settings > Secrets and variables > Actions, add:
+
+- `ANDROID_KEYSTORE_BASE64`: what the second command put on the clipboard
+- `ANDROID_KEYSTORE_PASSWORD`: the password
+
+**From a debug build to a release:** the keys differ, so uninstall the app first, then pair again.
+
+**Native libraries:** the workflow takes them from the `native-android` release it names, checked by SHA-256. After
+pushing a new `native-android` tag, update `NATIVE_TAG` and `NATIVE_SHA256` there.
+
 ## Install
 
 The HackRF takes the phone's only USB port, so use wireless debugging:

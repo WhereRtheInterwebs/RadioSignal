@@ -58,7 +58,7 @@ Corresponding source for the libusb binaries is the upstream release for the ver
 | Concentus 2.2.3 (managed Opus codec: the probe codes stations' audio, the desktop decodes it) | BSD-3-Clause — [text](licenses/Concentus-BSD-3-Clause.txt) |
 | Microsoft.Data.Sqlite 10.0.14 | MIT (Microsoft) |
 | Microsoft.Web.WebView2 1.0.4314.35 | Microsoft WebView2 SDK license (redistribution of the loader is permitted under its terms) |
-| Xamarin.GooglePlayServices.Code.Scanner 116.1.0.17 | MIT binding; talks to Google Play Services on the device, which is not redistributed |
+| ZXing.Net 0.16.11 (the Android probe reads pairing QR codes with it) | Apache-2.0 — [text](licenses/ZXing.Net-Apache-2.0.txt) |
 
 Test-only packages (xunit, coverlet, Microsoft.NET.Test.Sdk) are not shipped.
 

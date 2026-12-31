@@ -121,8 +121,8 @@ stops redialing and drops the pairing.
 **Revoking:** *Revoke* on the Probes page closes the phone's live link at once (`ProbeLinks`). Pairing the same
 phone again does the same to its old token's link.
 
-**Scanning:** the phone uses Google's code scanner from Play services (`Xamarin.GooglePlayServices.Code.Scanner`).
-Play services shows the scanner itself, so the app needs no camera permission. The app also opens `rsprobe://pair`
+**Scanning:** the phone reads the code itself (`ScanActivity`, with ZXing.Net), so it asks for the camera the first
+time. Without the camera, type the address and code. Frames never leave the phone. The app also opens `rsprobe://pair`
 links, so a QR code scanned with the camera app works too.
 
 ## Trust: one address, two paths

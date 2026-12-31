@@ -39,6 +39,7 @@ public partial class MainActivity : Activity
 
     private const string UiPrefs = "ui";
     private const string DevModeKey = "developer_mode";
+    private const int ScanRequest = 2;
 
     private TextView _log = null!;
     private ScrollView _logScroll = null!;
@@ -242,7 +243,7 @@ public partial class MainActivity : Activity
     private bool _viewShown;
     private string? _desktopNote;
 
-    private static string AppVersion => "0.1";
+    private string AppVersion => ProbeRuntime.AppVersion(this);
 
     private void BuildUi()
     {
@@ -1125,20 +1126,18 @@ public partial class MainActivity : Activity
         RefreshUi();
     }
 
-    /// <summary>Google's code scanner (Play services): no camera permission, and it reads only what we ask for.</summary>
-    private void ScanToPair()
+    /// <summary>Opens the camera to scan the desktop's code (<see cref="ScanActivity"/>); OnActivityResult gets it.</summary>
+    private void ScanToPair() => StartActivityForResult(new Intent(this, typeof(ScanActivity)), ScanRequest);
+
+    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
-        var options = new Xamarin.Google.MLKit.Vision.CodeScanner.GmsBarcodeScannerOptions.Builder()
-            .SetBarcodeFormats(Xamarin.Google.MLKit.Vision.Barcode.Common.Barcode.FormatQrCode)!
-            .EnableAutoZoom()!
-            .Build();
-        var scanner = Xamarin.Google.MLKit.Vision.CodeScanner.GmsBarcodeScanning.GetClient(this, options);
-        scanner.StartScan()
-            .AddOnSuccessListener(new GmsTaskListener(result =>
-                OnInviteScanned((result as Xamarin.Google.MLKit.Vision.Barcode.Common.Barcode)?.RawValue)))
-            // Backing out of the scanner arrives here too ("Failed to scan code"), not as a cancel
-            .AddOnFailureListener(new GmsTaskListener(error => Log($"No code scanned ({error}).")))
-            .AddOnCanceledListener(new GmsTaskListener(_ => Log("Scan cancelled.")));
+        base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode != ScanRequest)
+            return;
+        if (resultCode == Result.Ok)
+            OnInviteScanned(data?.GetStringExtra(ScanActivity.ExtraText));
+        else
+            Log(data?.GetStringExtra(ScanActivity.ExtraError) ?? "Scan cancelled.");
     }
 
     private void OnInviteScanned(string? text)
@@ -1276,20 +1275,6 @@ public partial class MainActivity : Activity
     }
 
     /// <summary>One listener class for Play services task callbacks (success, failure, cancel).</summary>
-    private sealed class GmsTaskListener : Java.Lang.Object,
-        Android.Gms.Tasks.IOnSuccessListener, Android.Gms.Tasks.IOnFailureListener, Android.Gms.Tasks.IOnCanceledListener
-    {
-        private readonly Action<Java.Lang.Object?> _callback;
-
-        public GmsTaskListener(Action<Java.Lang.Object?> callback) => _callback = callback;
-
-        public void OnSuccess(Java.Lang.Object? result) => _callback(result);
-
-        public void OnFailure(Java.Lang.Exception e) => _callback(new Java.Lang.String(e.Message ?? e.ToString()));
-
-        public void OnCanceled() => _callback(null);
-    }
-
     // ---------------------------------------------------------------------------------------------------------------
 
     private sealed class SystemBarPadding : Java.Lang.Object, View.IOnApplyWindowInsetsListener

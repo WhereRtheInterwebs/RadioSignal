@@ -1,0 +1,214 @@
+name: Android probe release
+
+# The Android probe app (RadioSignalProbe) has a version of its own, <ApplicationDisplayVersion> in
+# RadioSignalProbe.csproj, bumped only when the app changes. When the default branch has a version with no release yet,
+# this publishes one, named android-probe-v<version>: the signed APK, its SHA-256 and the license texts. (Not
+# probe-v...: the desktop offers those to Pi and Linux probes.)
+#
+# On pull requests it checks that the version was bumped when the app changed, and builds an APK signed with a
+# throwaway debug key, to try.
+#
+# Releases need two repository secrets, made once (RadioSignalProbe/README.md, "Release"):
+#   ANDROID_KEYSTORE_BASE64     the keystore file, base64
+#   ANDROID_KEYSTORE_PASSWORD   its password
+# Every release must be signed with the same key, or phones refuse the update.
+
+on:
+  push:
+    paths:
+      - 'RadioSignalProbe/RadioSignalProbe.csproj'
+      - '.github/workflows/android-probe-release.yml'
+  pull_request:
+    paths:
+      - 'RadioSignalProbe/**'
+      - 'RadioSignal/Remote/**'
+      - 'RadioSignal/Hardware/**'
+      - '.github/workflows/android-probe-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-probe-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CSPROJ: RadioSignalProbe/RadioSignalProbe.csproj
+  KEY_ALIAS: radiosignal-probe
+
+jobs:
+  # ---- What to do: check the version, and whether it has a release --------------------------------------------------
+  plan:
+    if: github.event_name == 'pull_request' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: version
+        name: Read the app's version
+        shell: pwsh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+        run: |
+          function Get-Version([string]$xml) {
+            ([xml]$xml).Project.PropertyGroup.ApplicationDisplayVersion | Where-Object { $_ } | Select-Object -First 1
+          }
+          $version = Get-Version (Get-Content -Raw $env:CSPROJ)
+          # Two digits at most for minor and patch: the version code (1.2.3 is 10203) has to keep going up
+          if ($version -notmatch '^\d{1,4}\.\d{1,2}\.\d{1,2}$') {
+            Write-Host "::error file=$env:CSPROJ::<ApplicationDisplayVersion> must be major.minor.patch with minor and patch below 100 (found '$version')."
+            exit 1
+          }
+
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $baseXml = git show "${env:BASE}:$env:CSPROJ" 2>$null
+            $base = if ($LASTEXITCODE -eq 0) { Get-Version ($baseXml -join "`n") } else { $null }
+            $bumped = -not $base -or ([version]$version -gt [version]$base)
+            # HEAD is the PR merged into its base, so this is what the PR changes
+            $changed = git diff --name-only $env:BASE HEAD
+            $app = $changed | Where-Object { $_ -like 'RadioSignalProbe/*' -and $_ -notlike '*.md' }
+            # Often desktop-only changes, so only a reminder
+            $shared = $changed | Where-Object { $_ -like 'RadioSignal/Remote/*' -or $_ -like 'RadioSignal/Hardware/*' }
+            Write-Host "Android probe version: $base -> $version"
+            if ($app -and -not $bumped) {
+              Write-Host "::error file=$env:CSPROJ::The app changed ($($app -join ', ')) but its <ApplicationDisplayVersion> is still $version. Bump it so phones can update."
+              exit 1
+            }
+            if ($shared -and -not $bumped) {
+              Write-Host "::warning file=$env:CSPROJ::Code the app uses changed ($($shared -join ', ')). If it changes what the app does, bump <ApplicationDisplayVersion> (now $version)."
+            }
+            $build = 'true'; $release = 'false'
+          } else {
+            $tags = git ls-remote --tags origin "refs/tags/android-probe-v*"
+            if ($LASTEXITCODE -ne 0) { throw 'git ls-remote failed' }
+            $released = @($tags | Where-Object { $_ -match 'refs/tags/android-probe-v(\d+\.\d+\.\d+)$' } | ForEach-Object { [version]$Matches[1] })
+            $newest = $released | Sort-Object | Select-Object -Last 1
+            if ($released -contains [version]$version) {
+              Write-Host "android-probe-v$version is already released"
+              $release = 'false'
+            } elseif ($newest -and [version]$version -lt $newest) {
+              Write-Host "::error file=$env:CSPROJ::$version is older than the released $newest: phones would refuse it."
+              exit 1
+            } elseif ($env:HAS_KEY -ne 'true') {
+              Write-Host '::error::No signing key: add the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets (RadioSignalProbe/README.md, "Release"), then re-run this.'
+              exit 1
+            } else {
+              Write-Host "Releasing android-probe-v$version"
+              $release = 'true'
+            }
+            $build = $release
+          }
+          "version=$version", "build=$build", "release=$release" | Out-File $env:GITHUB_OUTPUT -Append
+
+  apk:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE: ${{ needs.plan.outputs.release }}
+      # The native libraries the android-native workflow built, pinned by hash. After pushing a new native-android tag,
+      # update both from its PROVENANCE.txt.
+      NATIVE_TAG: native-android-2
+      NATIVE_SHA256: |
+        2CF3CADD1C2142688E124246A3378D30EF0939BCF6C0560729502CA84820B940  libhackrf.so
+        DC9E02C816E0D4C40C54828E3BCE876E1F473AC36A62E51F0C1AD80DF2D1E96F  libopus.so
+        5F58DB7F08A13D72E0CC1947AC64C21CB2208F75B1272F6310A89F95911015FB  librtlsdr.so
+        81E3EF4170652278072049DA07EDE43CC939BAB67992E9365A90609CD0C667FD  libusb1.0.so
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: '21'
+
+      - name: Fetch the native libraries
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $out = 'native/android/out/arm64-v8a'
+          ./native/android/fetch-prebuilt.ps1 -Repo $env:GITHUB_REPOSITORY -Tag $env:NATIVE_TAG
+          foreach ($line in $env:NATIVE_SHA256.Trim() -split '\r?\n') {
+            $hash, $name = $line.Trim() -split '\s+'
+            $actual = (Get-FileHash "$out/$name").Hash
+            if ($actual -ne $hash) { throw "$name from $env:NATIVE_TAG has SHA-256 $actual, expected $hash" }
+          }
+
+      - name: Install the Android workload and SDK
+        shell: pwsh
+        run: |
+          dotnet workload install android
+          if ($LASTEXITCODE -ne 0) { throw 'workload install failed' }
+          # The platform and build tools this workload compiles against
+          dotnet build $env:CSPROJ -t:InstallAndroidDependencies -p:AcceptAndroidSDKLicenses=true `
+            "-p:AndroidSdkDirectory=$env:ANDROID_HOME" "-p:JavaSdkDirectory=$env:JAVA_HOME"
+          if ($LASTEXITCODE -ne 0) { throw 'installing the Android SDK packages failed' }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          dotnet build $env:CSPROJ -c Release "-p:AndroidSdkDirectory=$env:ANDROID_HOME" "-p:JavaSdkDirectory=$env:JAVA_HOME"
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+
+      # Its own step, so that only it (and none of the build's packages) sees the key
+      - name: Sign and check the APK
+        shell: pwsh
+        env:
+          KEYSTORE_BASE64: ${{ needs.plan.outputs.release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          KEYSTORE_PASSWORD: ${{ needs.plan.outputs.release == 'true' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: ./RadioSignalProbe/package-apk.ps1 -Version $env:VERSION -Alias $env:KEY_ALIAS -Release:($env:RELEASE -eq 'true')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-probe
+          path: publish/android-probe/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [plan, apk]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # creating the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-probe
+          path: android-probe
+
+      - name: Publish android-probe-v${{ needs.plan.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cd android-probe
+          sha256sum -c "radiosignal-probe-android-$VERSION.apk.sha256"
+          {
+            echo "RadioSignal probe app for Android $VERSION, built from ${GITHUB_SHA} by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+            echo
+            echo "For arm64 phones with Android 8 or later. Download the APK on the phone and open it (allow installs from that app)."
+            echo "To update, install the new APK over the old one: the pairing stays."
+            echo
+            echo "Signing certificate SHA-256: \`$(cat certificate-sha256.txt)\`"
+            echo
+            echo "Includes librtlsdr (GPL-2.0-or-later, modified), libusb (LGPL), libhackrf (modified) and libopus. Their licenses and"
+            echo "where to get their source are in licenses.zip; the patches and build script are in native/android at this commit."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "android-probe-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Android probe $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest=false \
+            "radiosignal-probe-android-$VERSION.apk" "radiosignal-probe-android-$VERSION.apk.sha256" licenses.zip
