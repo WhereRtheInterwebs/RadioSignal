@@ -23,7 +23,7 @@ the Oscilloscope can work on simulated signals.
 | `app` | `http://localhost:5206` | a Chrome or Edge window with no tabs or address bar |
 | `claude`, `claude-app` | `http://localhost:5306` | nothing, or an app window; for a second copy beside your own |
 
-[`RadioSignalDesktop`](../RadioSignalDesktop) shows the same site in a Windows app window.
+[`RadioSignalDesktop`](../RadioSignalDesktop/README.md) shows the same site in a Windows app window.
 
 **Radio drivers.** On Windows the DLLs are included, but each radio needs the WinUSB driver (install it with Zadig). On
 Linux, install `libhackrf0` and `rtl-sdr`; saving MP3s also needs `libmp3lame0`.

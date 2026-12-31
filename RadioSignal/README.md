@@ -65,5 +65,5 @@ dotnet test RadioSignal.Tests
 dotnet run -c Release --project RadioSignal.Cli -- --self-test
 ```
 
-`RadioSignal.Cli` also takes `--benchmark` (one oscilloscope frame) and `--benchmark-channel-bank` (the Listening Post's
+[`RadioSignal.Cli`](../RadioSignal.Cli/README.md) also takes `--benchmark` (one oscilloscope frame) and `--benchmark-channel-bank` (the Listening Post's
 channel splitter).

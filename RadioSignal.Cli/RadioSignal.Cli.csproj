@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Console entry points for the RadioSignal library (benchmark, self-test, FM demod demo). -->
+  <!-- Console entry points for the RadioSignal library (benchmarks, self-test). -->
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>

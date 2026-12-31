@@ -41,7 +41,18 @@ namespace RadioSignal
 
             if (args.Contains("--self-test"))
             {
-                await RunSelfTestAsync(pipeline);
+                // Its captures are only for the test: keep them out of the user's own
+                string scratch = Path.Combine(Path.GetTempPath(), $"RadioSignalSelfTest_{Guid.NewGuid():N}");
+                SavedWork.Root = scratch;
+                try
+                {
+                    await RunSelfTestAsync(pipeline);
+                }
+                finally
+                {
+                    if (Directory.Exists(scratch))
+                        Directory.Delete(scratch, recursive: true);
+                }
                 return;
             }
 
