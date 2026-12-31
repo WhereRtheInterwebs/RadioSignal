@@ -38,9 +38,9 @@ Updates and the outbox of full-rate recordings go with the first radio only.
 This works like the phone app's "a desktop found this phone" flow.
 
 1. Start the probe. It listens on LAN port 5317 while it isn't paired, and its log shows its LAN address.
-2. On the desktop's **Probes** page, under **Connect to a phone on the LAN**, enter that address and click
-   **Connect**. The desktop finds the probe unpaired, shows a 6-digit code and waits for the probe. The probe's log
-   says which desktop wants to pair.
+2. On the desktop's **Probes** page, choose **Add a probe › PC › On this network** (or **Raspberry Pi**), enter that
+   address and click **Call the PC**. The desktop finds the probe unpaired, shows a 6-digit code and waits for the
+   probe. The probe's log says which desktop wants to pair.
 3. Type the code into the probe:
    - **In a terminal** (`radiosignal-probe run`): type the 6 digits and press Enter.
    - **As a service**: run `radiosignal-probe pair 554586` as the service's account (see below). The command gives
@@ -54,7 +54,8 @@ after 5 wrong ones. The desktop's address and certificate pin come over the link
 
 ### With the pairing link
 
-1. On the desktop, open **Probes › Pair a phone** and show the code.
+1. On the desktop, open **Probes › Add a probe › PC › Somewhere else**, check the address the PC reaches
+   this desktop at, and click **Show pairing code**.
 2. Click **Copy pairing command**.
 3. Run the copied command on the probe machine. Use the same account the service runs as, because the pairing lives
    in the service's data folder:
@@ -200,7 +201,7 @@ What the image does on its own, so the board needs nothing typed into it:
    shows it for 15 seconds. Add as many as you like; the one added last wins when several are in range. The probe joins
    the network at once if it has no Wi-Fi yet.
 3. **Pair with this desktop**. A network still typed in the form is added first (the button says so). The probe
-   dials the address under **Pair a phone**. If it can't reach that (the page is on `localhost`, or the address is
+   dials this desktop: at its LAN address, or for **Somewhere else** the one under **It reaches this desktop at**. If it can't reach that (the page is on `localhost`, or the address is
    behind Cloudflare Access), the page dials the probe on the LAN instead, as soon as the probe reports its address.
 
 The probe then shows under **Paired devices** and streams once its HackRF is plugged in. Later, **Find a probe** on the

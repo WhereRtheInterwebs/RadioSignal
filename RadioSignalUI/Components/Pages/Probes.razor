@@ -66,18 +66,20 @@
                     <li class="pr-step-done">@(_where == ProbeWhere.Away ? "Somewhere else" : "On this network")</li>
                     <li class="pr-step-now">Pair</li>
                 </ol>
-                @* A phone can't reach this desktop at localhost: then only the QR code pairs it, over the desktop's call *@
-                bool byHand = _kind == ProbeKind.Pc || !ProbeAddress.BaseUri(active.Address).IsLoopback;
+                @* Nothing can reach this desktop at localhost: then only the desktop's own call pairs it *@
+                bool called = _pairTarget != null;
+                bool typed = _kind is ProbeKind.Pc or ProbeKind.Pi;
+                bool showAddress = !(typed && called) && !ProbeAddress.BaseUri(active.Address).IsLoopback;
                 <div class="pr-invite">
-                    @if (_kind != ProbeKind.Pc)
+                    @if (!typed)
                     {
                         <img class="pr-qr" src="@QrFor(active)" alt="Pairing QR code" />
                     }
                     <div class="pr-invite-text">
-                        @if (_kind == ProbeKind.Pc)
+                        @if (typed)
                         {
                             _ = QrFor(active); // makes the invite the command carries
-                            <p>On the PC, run this (it pairs and remembers this desktop):</p>
+                            <p>@(_kind == ProbeKind.Pi ? "On the Pi, over SSH, run this:" : called ? "On the PC, run this in another terminal:" : "On the PC, run this (it pairs and remembers this desktop):")</p>
                             <button type="button" class="btn btn-sm btn-info pr-command" title="@PairCommand" @onclick="CopyPairCommand">
                                 <i class="bi @(_copied ? "bi-check2" : "bi-clipboard")"></i> @(_copied ? "Copied" : "Copy pairing command")
                             </button>
@@ -85,21 +87,24 @@
                             {
                                 <textarea class="pr-input pr-mono pr-command-text" readonly rows="4" onfocus="this.select()">@PairCommand</textarea>
                             }
-                            <p class="pr-or">Or type in the code when it asks:</p>
+                            <p class="pr-or">@(_kind == ProbeKind.Pi ? "It gives the Pi this code:" : called ? "Or type the code where radiosignal-probe is running:" : "Or type in the code when it asks:")</p>
                         }
                         else
                         {
-                            <p>In the probe app, tap <strong>Scan QR to pair</strong> and point the phone at this code.</p>
-                            @if (byHand)
+                            <p>In the probe app, tap <strong>Scan QR code</strong> and point the phone at this code.</p>
+                            @if (showAddress)
                             {
                                 <p class="pr-or">Or enter by hand:</p>
                             }
                         }
-                        @if (byHand)
+                        @if (typed || showAddress)
                         {
                             <dl>
-                                <dt>Address</dt>
-                                <dd class="pr-mono">@active.Address</dd>
+                                @if (showAddress)
+                                {
+                                    <dt>Address</dt>
+                                    <dd class="pr-mono">@active.Address</dd>
+                                }
                                 <dt>Code</dt>
                                 <dd class="pr-code">@active.Code[..3] @active.Code[3..]</dd>
                             </dl>
@@ -111,14 +116,14 @@
                 @if (_where != ProbeWhere.Away)
                 {
                     @* The desktop dials it: pairs over the LAN even when it can't reach this desktop's address *@
-                    @if (!DialsPhone || _pairTarget == null)
+                    @if (_pairTarget == null)
                     {
                         <form class="pr-dial" @onsubmit="ConnectProbe">
                             <label class="pr-label" for="pr-dial-address">Can't reach this desktop? Give its IP and this desktop calls it instead</label>
                             <div class="pr-row">
                                 <input id="pr-dial-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="its IP, e.g. 192.168.1.40"
-                                       disabled="@(_dialing || _pairTarget != null)" />
-                                <button type="submit" class="btn btn-sm btn-outline-info" disabled="@(_dialing || _pairTarget != null || string.IsNullOrWhiteSpace(_dialAddress))">
+                                       disabled="@_dialing" />
+                                <button type="submit" class="btn btn-sm btn-outline-info" disabled="@(_dialing || string.IsNullOrWhiteSpace(_dialAddress))">
                                     @(_dialing ? "Calling…" : "Call it")
                                 </button>
                             </div>
@@ -127,7 +132,7 @@
                     @if (_pairTarget != null)
                     {
                         <p class="pr-help pr-waiting-note"><span class="spinner-border spinner-border-sm"></span>
-                            Calling @_pairTarget until the code is @(_kind == ProbeKind.Pc ? "typed in" : "scanned"): it pairs over the LAN.</p>
+                            Calling @_pairTarget until the code is @(typed ? "typed in" : "scanned"): it pairs over the LAN.</p>
                     }
                 }
             }
@@ -173,61 +178,51 @@
                     <li class="pr-step-done"><button type="button" class="pr-step-back" @onclick="() => _where = null">@(_where == ProbeWhere.Away ? "Somewhere else" : "On this network")</button></li>
                     <li class="pr-step-now">Pair</li>
                 </ol>
-                @if (DialsPhone)
+                @if (_where == ProbeWhere.Lan)
                 {
-                    @* The desktop calls the phone, and shows the code once it answers *@
+                    @* The desktop calls it, and shows the code once it answers *@
+                    string shortName = _kind switch { ProbeKind.Phone => "phone", ProbeKind.Pi => "Pi", _ => "PC" };
                     <form @onsubmit="ConnectProbe">
-                        <label class="pr-label" for="pr-phone-address">The phone's IP address</label>
+                        <label class="pr-label" for="pr-probe-address">The @shortName's IP address</label>
                         <div class="pr-row">
-                            <input id="pr-phone-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="e.g. 192.168.1.40" disabled="@_dialing" />
+                            <input id="pr-probe-address" class="pr-input" @bind="_dialAddress" @bind:event="oninput" placeholder="e.g. 192.168.1.40" disabled="@_dialing" />
                             <button type="submit" class="btn btn-sm btn-info" disabled="@(_dialing || string.IsNullOrWhiteSpace(_dialAddress))">
-                                @(_dialing ? "Calling…" : "Call the phone")
+                                @(_dialing ? "Calling…" : $"Call the {shortName}")
                             </button>
                         </div>
                     </form>
                     <p class="pr-help pr-note">
-                        Open the probe app on the phone first: this desktop calls it, then shows the code to scan.
-                        The IP address is in the phone's Wi-Fi settings, under the network's details.
+                        @switch (_kind)
+                        {
+                            case ProbeKind.Phone:
+                                <text>Open the probe app on the phone first: this desktop calls it, then shows the code to scan.
+                                The IP address is in the phone's Wi-Fi settings, under the network's details.</text>
+                                break;
+                            case ProbeKind.Pi:
+                                <text>For a Pi that's on the network and that you can log in to: this desktop calls it, then shows the code to give it.
+                                Your router lists its IP address.</text>
+                                break;
+                            default:
+                                <text>Start <code>radiosignal-probe</code> on the PC first: it shows its IP address. This desktop calls it, then shows the code to type in.</text>
+                                break;
+                        }
                     </p>
                 }
                 else
                 {
                     <label class="pr-label" for="pr-address">It reaches this desktop at</label>
                     <div class="pr-row">
-                        <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" @onblur="RememberAddress"
-                               placeholder="@(_where == ProbeWhere.Away ? "https://radio.example.com" : "https://192.168.1.10:7443")" />
+                        <input id="pr-address" class="pr-input" @bind="_address" @bind:event="oninput" @onblur="RememberAddress" placeholder="https://radio.example.com" />
                         @if (_kind != ProbeKind.Pi)
                         {
                             <button type="button" class="btn btn-sm btn-info" @onclick="StartPairing" disabled="@(!AddressIsValid)">Show pairing code</button>
                         }
                     </div>
-                    @if (_where == ProbeWhere.Lan && Lan.Enabled)
-                    {
-                        <div class="pr-suggest">
-                            @foreach (string suggestion in LanChoices())
-                            {
-                                <button type="button" class="pr-chip" @onclick="() => _address = suggestion">@suggestion</button>
-                            }
-                        </div>
-                    }
-                    else if (_where == ProbeWhere.Lan)
-                    {
-                        <p class="pr-help pr-note">
-                            This desktop has no LAN HTTPS address: set <code>Probe:LanHttpsUrl</code> (e.g. <code>https://*:7443</code>).
-                        </p>
-                    }
-                    else
-                    {
-                        <p class="pr-help pr-note">The address you open this page with from outside: your public hostname, or a VPN address.</p>
-                    }
+                    <p class="pr-help pr-note">The address you open this page with from outside: your public hostname, or a VPN address.</p>
                     @if (_addressError != null)
                     {
                         <p class="pr-error">@_addressError</p>
                     }
-                }
-                @if (_kind == ProbeKind.Pi)
-                {
-                    <ProbeBluetoothSetup Address="@_address" Embedded="true" />
                 }
             }
 
@@ -242,6 +237,15 @@
             else if (_dialSuccess != null)
             {
                 <p class="pr-success"><i class="bi bi-check-circle"></i> @_dialSuccess</p>
+            }
+            @if (_kind == ProbeKind.Pi && _where != null)
+            {
+                @* Outside the steps above: it has to stay while it pairs, since it also calls the Pi on the LAN *@
+                @if (_where == ProbeWhere.Lan)
+                {
+                    <p class="pr-label pr-bluetooth-title">New Pi, or no login on it? Set it up over Bluetooth</p>
+                }
+                <ProbeBluetoothSetup Address="@_address" Embedded="true" />
             }
             @if (_kind is { } kind && Registry.ActiveCode == null && _justPaired == null)
             {
@@ -594,9 +598,6 @@
     private ProbeKind? _kind;
     private ProbeWhere? _where;
 
-    /// <summary>A phone on this network: the desktop calls it at its IP, so that's the address to ask for.</summary>
-    private bool DialsPhone => _kind == ProbeKind.Phone && _where == ProbeWhere.Lan;
-
     private static string KindName(ProbeKind kind) => kind switch
     {
         ProbeKind.Phone => "Phone",
@@ -611,21 +612,18 @@
         ClearNotes();
     }
 
-    /// <summary>Picks where it is, and the address the invite gives it to match: a LAN one, or the public one.</summary>
+    /// <summary>
+    /// Picks where it is. On this network the desktop calls the probe, so the page asks for the probe's address; this
+    /// desktop's own goes in the invite unasked, for the probe to call back on later. Away, the page asks for the public one.
+    /// </summary>
     private void ChooseWhere(ProbeWhere where)
     {
         _where = where;
         ClearNotes();
         string page = Navigation.BaseUri.TrimEnd('/');
-        if (DialsPhone)
+        if (where == ProbeWhere.Lan)
         {
-            // Not asked for: it goes in the code, as the address the phone calls back on later
             _address = LanChoices().FirstOrDefault() ?? Registry.PairingAddress ?? page;
-        }
-        else if (where == ProbeWhere.Lan)
-        {
-            _address = LanChoices().FirstOrDefault()
-                ?? (Registry.PairingAddress is { } kept && IsLanAddress(kept) ? kept : IsLanAddress(page) ? page : _address);
         }
         else
         {
@@ -842,8 +840,13 @@
     private string? _inviteUri;       // the pairing link _qrDataUri encodes
     private bool _copied, _showCommand;
 
-    /// <summary>The command that pairs a Windows or Linux probe (RadioSignalProbe.Host) with the code on show.</summary>
-    private string PairCommand => $"radiosignal-probe pair \"{_inviteUri}\"";
+    /// <summary>
+    /// The command that pairs a Windows or Linux probe (RadioSignalProbe.Host) with the code on show. While this desktop
+    /// calls the probe, the code alone does it, also when the probe runs as a service (it holds the LAN port the link's way needs).
+    /// </summary>
+    private string PairCommand =>
+        (_kind == ProbeKind.Pi ? "sudo -u radiosignal-probe /opt/radiosignal-probe/radiosignal-probe" : "radiosignal-probe") +
+        (_pairTarget != null ? $" pair {Registry.ActiveCode?.Code}" : $" pair \"{_inviteUri}\"");
 
     private async Task CopyPairCommand()
     {

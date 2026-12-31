@@ -51,7 +51,8 @@ proxy, the LAN) carries the probe link too, because it's a WebSocket on the same
   - *Somewhere else*: check the address the phone reaches this desktop at and click *Show pairing code*. On the
     phone, tap *Scan QR to pair*, or type the address and tap *Pair with code*.
 
-  See [Pairing](#pairing).
+  A Raspberry Pi or a PC on this network works the same way, with a code to type instead of one to scan
+  ([RadioSignalProbe.Host](../../RadioSignalProbe.Host/README.md#pair)). See [Pairing](#pairing).
 - **Phone:** tap *Connect HackRF*, then *Connect to desktop*. It connects by itself right after pairing.
   `ProbeAddress` turns the stored address into the stream URL: `radio.example.com` becomes
   `wss://radio.example.com/probe/stream`, and `http://192.168.1.20:5206` becomes `ws://…` (a LAN desktop
