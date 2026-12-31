@@ -13,6 +13,8 @@ namespace RadioSignal.Protocols
     /// - Hot File (protocols.json): Contains ONLY the active version of each protocol for fast startup &amp; real-time decoding.
     /// - Cold Archive (Protocols/History/&lt;slug&gt;/v&lt;N&gt;.json): Lazy-loaded version snapshots with automatic retention pruning.
     /// - Golden Test Vectors (Protocols/Tests/&lt;slug&gt;.json): Regression test cases to verify edits before saving.
+    /// They are the user's, in <see cref="SavedWork"/>. The protocols that ship are beside the program, where
+    /// <see cref="ProtocolDecoderEngine"/> loads them first; nothing here writes to those.
     /// </summary>
     public sealed class ProtocolRepository
     {
@@ -22,7 +24,6 @@ namespace RadioSignal.Protocols
         private readonly string _activeJsonPath;
         private readonly string _historyRootDir;
         private readonly string _testsRootDir;
-        private readonly bool _usesDefaultDirectory;
         private readonly object _ioLock = new();
 
         private static readonly JsonSerializerOptions JsonOptions = new()
@@ -40,10 +41,7 @@ namespace RadioSignal.Protocols
 
         public ProtocolRepository(string? customBaseDirectory = null)
         {
-            _usesDefaultDirectory = string.IsNullOrWhiteSpace(customBaseDirectory);
-            _baseDirectory = _usesDefaultDirectory
-                ? ResolveDefaultProtocolsDirectory()
-                : customBaseDirectory;
+            _baseDirectory = string.IsNullOrWhiteSpace(customBaseDirectory) ? SavedWork.Folder("Protocols") : customBaseDirectory;
 
             Directory.CreateDirectory(_baseDirectory);
             _activeJsonPath = Path.Combine(_baseDirectory, "protocols.json");
@@ -66,7 +64,14 @@ namespace RadioSignal.Protocols
                 {
                     if (File.Exists(_activeJsonPath))
                     {
-                        ProtocolDecoderEngine.LoadSignaturesFromJson(_activeJsonPath);
+                        // The list holds the shipped protocols too, as they were when it was written. Only an edited
+                        // one, which has a higher version, may replace what this version of the app ships
+                        foreach (var saved in ProtocolDecoderEngine.ParseSignatures(_activeJsonPath))
+                        {
+                            var current = ProtocolDecoderEngine.FindSignature(saved.Name);
+                            if (current == null || current.Version < saved.Version)
+                                ProtocolDecoderEngine.RegisterSignature(saved);
+                        }
                     }
 
                     if (Directory.Exists(_historyRootDir))
@@ -519,14 +524,6 @@ namespace RadioSignal.Protocols
                 var active = ProtocolDecoderEngine.KnownSignatures;
                 string json = JsonSerializer.Serialize(active, JsonOptions);
                 File.WriteAllText(_activeJsonPath, json);
-
-                // Keep root protocols.json in sync if it exists in the base output directory.
-                // Only the default repository owns that file; a custom-directory repository must not touch it.
-                string rootJson = Path.Combine(AppContext.BaseDirectory, "protocols.json");
-                if (_usesDefaultDirectory && File.Exists(rootJson) && !string.Equals(rootJson, _activeJsonPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    File.WriteAllText(rootJson, json);
-                }
             }
             catch
             {
@@ -606,16 +603,6 @@ namespace RadioSignal.Protocols
 
             string slug = sb.ToString().Trim('_');
             return string.IsNullOrEmpty(slug) ? "protocol" : slug;
-        }
-
-        private static string ResolveDefaultProtocolsDirectory()
-        {
-            string baseDir = AppContext.BaseDirectory;
-            string candidate = Path.Combine(baseDir, "Protocols");
-            if (Directory.Exists(candidate))
-                return candidate;
-
-            return Path.Combine(baseDir, "Protocols");
         }
     }
 }

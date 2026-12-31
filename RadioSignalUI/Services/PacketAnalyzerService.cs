@@ -539,11 +539,6 @@ public class PacketAnalyzerService
             // Enforce that candidate strictly resides inside the Captures directory
             if (candidate.StartsWith(capturesDir, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate))
                 return candidate;
-
-            string appCaptures = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Captures"));
-            string appCandidate = Path.GetFullPath(Path.Combine(appCaptures, fileName));
-            if (appCandidate.StartsWith(appCaptures, StringComparison.OrdinalIgnoreCase) && File.Exists(appCandidate))
-                return appCandidate;
         }
         catch
         {

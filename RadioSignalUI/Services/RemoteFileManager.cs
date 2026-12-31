@@ -25,15 +25,7 @@ public static class RemoteFileManager
         PropertyNameCaseInsensitive = true
     };
 
-    public static string DefaultRemoteDirectory
-    {
-        get
-        {
-            var dir = Path.Combine(AppContext.BaseDirectory, "Remotes");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-    }
+    public static string DefaultRemoteDirectory => RadioSignal.SavedWork.Folder("Remotes");
 
     public static string SanitizeFileName(string name)
     {

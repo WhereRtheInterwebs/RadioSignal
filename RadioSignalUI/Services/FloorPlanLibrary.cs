@@ -33,15 +33,7 @@ public static class FloorPlanLibrary
     // Plans hold their image, so reading one for a list is only done again when the file has changed
     private static readonly ConcurrentDictionary<string, FloorPlanInfo> InfoCache = new(StringComparer.OrdinalIgnoreCase);
 
-    public static string DefaultDirectory
-    {
-        get
-        {
-            var dir = Path.Combine(AppContext.BaseDirectory, "FloorPlans");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-    }
+    public static string DefaultDirectory => RadioSignal.SavedWork.Folder("FloorPlans");
 
     /// <summary>The file name for a name the user typed, with or without the extension; null, with why, when it can't be one.</summary>
     public static string? FileNameFor(string? name, out string error)

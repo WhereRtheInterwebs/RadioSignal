@@ -4,6 +4,10 @@ using RadioSignalUI.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// The user's captures, recordings, remotes, devices, floor plans and protocols: LocalAppData/RadioSignal, shared by every
+// build and worktree. Before any service, since some read them as they are made
+SavedWork.Root = builder.Configuration["SavedWork:Directory"] ?? "";
+
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();

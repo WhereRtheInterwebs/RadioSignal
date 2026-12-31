@@ -675,8 +675,16 @@ namespace RadioSignal.Protocols
         /// </summary>
         public static int LoadSignaturesFromJson(string jsonOrFilePath)
         {
+            var loaded = ParseSignatures(jsonOrFilePath);
+            RegisterSignatures(loaded);
+            return loaded.Count;
+        }
+
+        /// <summary>The signatures in a JSON file or string, without registering them; none when it can't be read.</summary>
+        internal static IReadOnlyList<ProtocolSignature> ParseSignatures(string jsonOrFilePath)
+        {
             if (string.IsNullOrWhiteSpace(jsonOrFilePath))
-                return 0;
+                return Array.Empty<ProtocolSignature>();
 
             string jsonContent;
             if (File.Exists(jsonOrFilePath))
@@ -710,15 +718,11 @@ namespace RadioSignal.Protocols
                 }
                 catch
                 {
-                    return 0;
+                    return Array.Empty<ProtocolSignature>();
                 }
             }
 
-            if (loaded == null || loaded.Count == 0)
-                return 0;
-
-            RegisterSignatures(loaded);
-            return loaded.Count;
+            return loaded ?? (IReadOnlyList<ProtocolSignature>)Array.Empty<ProtocolSignature>();
         }
 
         /// <summary>
@@ -987,7 +991,7 @@ namespace RadioSignal.Protocols
                 ToleranceRatio: 0.35),
 
             // LaCrosse TX141TH-Bv2 (40-bit PWM temperature / humidity sensor): 4 wide sync pulses before each of 4+ repeats.
-            // Built in here only: a build copies a newer bundled protocols.json over the user's library in the output folder.
+            // Built in here only, not in the shipped protocols.json.
             new ProtocolSignature
             {
                 Name = "LaCrosse TX141",

@@ -20,15 +20,7 @@ public static class DeviceFileManager
         PropertyNameCaseInsensitive = true
     };
 
-    public static string DefaultDeviceDirectory
-    {
-        get
-        {
-            var dir = Path.Combine(AppContext.BaseDirectory, "Devices");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-    }
+    public static string DefaultDeviceDirectory => RadioSignal.SavedWork.Folder("Devices");
 
     /// <summary>The file name a device named <paramref name="name"/> is saved under.</summary>
     public static string GetFileName(string name)

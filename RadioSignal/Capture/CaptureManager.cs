@@ -182,15 +182,7 @@ namespace RadioSignal.Capture
     /// </summary>
     public static class CaptureManager
     {
-        public static string DefaultCaptureDirectory
-        {
-            get
-            {
-                var dir = Path.Combine(AppContext.BaseDirectory, "Captures");
-                Directory.CreateDirectory(dir);
-                return dir;
-            }
-        }
+        public static string DefaultCaptureDirectory => SavedWork.Folder("Captures");
 
         /// <summary>
         /// The file name to save under for a user-given name: any folder dropped, and a capture extension (.cs8, .iq, .sub,

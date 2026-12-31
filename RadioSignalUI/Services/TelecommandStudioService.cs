@@ -133,10 +133,6 @@ public class TelecommandStudioService : IDisposable
                 string defaultDirFile = Path.Combine(CaptureManager.DefaultCaptureDirectory, fileName);
                 if (File.Exists(defaultDirFile))
                     return defaultDirFile;
-
-                string appCaptures = Path.Combine(AppContext.BaseDirectory, "Captures", fileName);
-                if (File.Exists(appCaptures))
-                    return appCaptures;
             }
 
             if (!Path.IsPathRooted(filePath))

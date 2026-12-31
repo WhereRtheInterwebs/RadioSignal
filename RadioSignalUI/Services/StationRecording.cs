@@ -14,15 +14,7 @@ namespace RadioSignalUI.Services;
 /// </summary>
 public static partial class AudioLibrary
 {
-    public static string DefaultDirectory
-    {
-        get
-        {
-            var dir = Path.Combine(AppContext.BaseDirectory, "Audio Library");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-    }
+    public static string DefaultDirectory => RadioSignal.SavedWork.Folder("Audio Library");
 
     /// <summary>How sidecars and event lines are written and read.</summary>
     public static readonly JsonSerializerOptions Json = new()
