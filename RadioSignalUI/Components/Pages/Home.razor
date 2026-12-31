@@ -32,13 +32,20 @@
             }
             <a href="radios" class="launcher-hw-status" title="Radios (on USB and on probes) and probes connected now. Opens the Radio Manager.">
                 <span class="hw-indicator @(radios > 0 ? "hw-online" : "hw-none")"></span>
-                <span>@Count(radios, "radio") · @Count(probes.Count, "probe")</span>
-                @if (underVoltage)
-                {
-                    <span class="hw-undervoltage" title="@RadioSignalUI.Services.ProbePowerWatch.Advice">
-                        <i class="bi bi-lightning-charge-fill"></i> Under-voltage
-                    </span>
-                }
+                <span class="hw-counts">
+                    <span>@Count(radios, "radio")</span>
+                    @if (probes.Count > 0)
+                    {
+                        <span class="hw-separator">·</span>
+                        <span>@Count(probes.Count, "probe")</span>
+                    }
+                    @if (underVoltage)
+                    {
+                        <span class="hw-undervoltage" title="@RadioSignalUI.Services.ProbePowerWatch.Advice">
+                            <i class="bi bi-lightning-charge-fill"></i> Under-voltage
+                        </span>
+                    }
+                </span>
             </a>
         </header>
 

@@ -111,7 +111,28 @@
     color: #e2e8f0;
 }
 
+.hw-counts {
+    display: inline-flex;
+    align-items: center;
+    gap: 1ch;
+    white-space: nowrap;
+}
+
+/* Phones: one count per line, so the bubble never breaks inside "2 radios" */
+@media (max-width: 576px) {
+    .hw-counts {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.1rem;
+    }
+
+    .hw-separator {
+        display: none;
+    }
+}
+
 .hw-indicator {
+    flex-shrink: 0;
     width: 8px;
     height: 8px;
     border-radius: 50%;
