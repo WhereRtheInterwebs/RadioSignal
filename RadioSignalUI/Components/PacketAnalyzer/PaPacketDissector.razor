@@ -2208,6 +2208,12 @@ else
 
     private void SetEditValue(string fieldName, string? newValue)
     {
+        var def = Dissection?.Fields.FirstOrDefault(f => f.Name == fieldName)?.Definition;
+        if (def != null && PacketDissectorEngine.FieldOverflowError(def, newValue ?? string.Empty) is { } error)
+        {
+            ToastService.Show(error);
+            return;
+        }
         Analyzer.FieldEditValues[fieldName] = newValue ?? string.Empty;
     }
 

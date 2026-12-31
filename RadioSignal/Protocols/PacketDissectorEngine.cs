@@ -961,6 +961,42 @@ namespace RadioSignal.Protocols
             }
         }
 
+        /// <summary>
+        /// Packing keeps only a field's low bits, so an over-long value would silently become a different one.
+        /// Returns why a typed hex / binary value (or a plain number in a Hex field) doesn't fit, or null when it does.
+        /// Scaled numeric fields are not checked.
+        /// </summary>
+        public static string? FieldOverflowError(PacketFieldDefinition def, string input)
+        {
+            if (def.FieldType is PacketFieldType.Boolean or PacketFieldType.Enum or PacketFieldType.Checksum ||
+                def.BitLength is <= 0 or >= 64)
+                return null;
+
+            string v = (input ?? string.Empty).Trim();
+            ulong value = 0;
+            bool parsed = false;
+            if (v.StartsWith("0b", StringComparison.OrdinalIgnoreCase))
+            {
+                string bits = v[2..].Replace("_", "").Replace(" ", "");
+                parsed = bits.Length is > 0 and <= 64 && bits.All(c => c == '0' || c == '1');
+                if (parsed) value = Convert.ToUInt64(bits, 2);
+            }
+            else if (v.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed = ulong.TryParse(v[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+            }
+            else if (def.FieldType == PacketFieldType.Hex)
+            {
+                parsed = ulong.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out value) ||
+                         ulong.TryParse(v, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+            }
+
+            ulong max = (1UL << def.BitLength) - 1UL;
+            return parsed && value > max
+                ? $"'{v}' doesn't fit field '{def.Name}': it is {def.BitLength} bits, so the largest value is 0x{max:X}."
+                : null;
+        }
+
         private static ulong EncodeFieldToRawBits(PacketFieldDefinition def, string input, int bitLength)
         {
             ulong mask = bitLength >= 64 ? ulong.MaxValue : ((1UL << bitLength) - 1UL);

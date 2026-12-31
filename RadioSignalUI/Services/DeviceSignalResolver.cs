@@ -197,12 +197,12 @@ public static class DeviceSignalResolver
 
     /// <summary>
     /// An enum field must name one of its values (label or raw key) or give a number; anything else would pack as 0.
-    /// Returns null when the value is usable.
+    /// Other fields must fit their bit length. Returns null when the value is usable.
     /// </summary>
     public static string? ValidateFieldValue(PacketFieldDefinition def, string value)
     {
         if (def.FieldType != PacketFieldType.Enum || def.EnumMap is not { Count: > 0 })
-            return null;
+            return PacketDissectorEngine.FieldOverflowError(def, value);
 
         string v = value.Trim();
         if (def.EnumMap.Any(kv => string.Equals(kv.Key, v, StringComparison.OrdinalIgnoreCase) ||

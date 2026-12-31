@@ -7,14 +7,14 @@
 }
 else if (Field.Definition.FieldType == PacketFieldType.Boolean)
 {
-    <select class="dso-select-box" style="@ControlStyle" value="@Value" @onchange="OnChanged">
+    <select class="dso-select-box" style="@ControlStyle" @bind:get="Value" @bind:set="OnChanged">
         <option value="1">@Field.Definition.TrueLabel (1)</option>
         <option value="0">@Field.Definition.FalseLabel (0)</option>
     </select>
 }
 else if (Field.Definition.FieldType == PacketFieldType.Enum && Field.Definition.EnumMap is { Count: > 0 })
 {
-    <select class="dso-select-box" style="@ControlStyle" value="@Value" @onchange="OnChanged">
+    <select class="dso-select-box" style="@ControlStyle" @bind:get="Value" @bind:set="OnChanged">
         @foreach (var kvp in Field.Definition.EnumMap)
         {
             <option value="@kvp.Value">@kvp.Value (@kvp.Key)</option>
@@ -25,8 +25,8 @@ else
 {
     <div class="dso-input-box" style="height: @(Compact ? "24px" : "26px");">
         <input type="text" class="dso-bare-input font-monospace"
-               value="@Value"
-               @onchange="OnChanged" />
+               @bind:get="Value"
+               @bind:set="OnChanged" />
         @if (!string.IsNullOrEmpty(Field.Definition.Unit))
         {
             <span class="dso-unit-tag">@Field.Definition.Unit</span>
@@ -44,5 +44,6 @@ else
 
     private string ControlStyle => Compact ? "height: 24px; font-size: 0.72rem;" : "height: 26px; font-size: 0.75rem;";
 
-    private Task OnChanged(ChangeEventArgs e) => ValueChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty);
+    // bind:get/set (not value + onchange) puts the control back to Value when the parent rejects or reformats the entry
+    private Task OnChanged(string? value) => ValueChanged.InvokeAsync(value ?? string.Empty);
 }

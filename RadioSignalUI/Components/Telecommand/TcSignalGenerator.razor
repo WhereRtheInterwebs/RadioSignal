@@ -749,6 +749,12 @@
     private void OnFieldValueChanged(string fieldName, string value)
     {
         if (_activeSignature == null) return;
+        var def = _activeSignature.Fields.FirstOrDefault(f => f.Name == fieldName);
+        if (def != null && PacketDissectorEngine.FieldOverflowError(def, value) is { } error)
+        {
+            ToastService.Show(error);
+            return; // the input falls back to the value still encoded
+        }
         _fieldValues[fieldName] = value;
         ApplyPackedBits(SignalGeneratorHelper.PackFields(_activeSignature, _fieldValues, ActiveBitString));
     }
