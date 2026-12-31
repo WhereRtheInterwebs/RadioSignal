@@ -24,7 +24,9 @@
 
 <body>
     <Routes @rendermode="InteractiveServer" />
+    <RadioSignalUI.Components.Layout.ReconnectModal />
     <script src="_framework/blazor.web.js"></script>
+    <script src="@Assets["js/reconnectModal.js"]"></script>
     <script src="@Assets["js/signalChartZoom.js"]"></script>
     <script src="@Assets["js/netBackground.js"]"></script>
     <script src="@Assets["js/telecommandStudio.js"]"></script>

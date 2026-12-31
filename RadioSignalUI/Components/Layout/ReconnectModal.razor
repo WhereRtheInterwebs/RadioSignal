@@ -1,0 +1,137 @@
+@* Shown when the browser loses the server. Blazor finds it by the id "components-reconnect-modal", sets a state class
+   on it and fills in the attempt/countdown spans; wwwroot/js/reconnectModal.js opens and closes it. The server is gone
+   while this is on screen, so everything it draws has to be inline: no images, icon fonts or other late requests. *@
+
+<dialog id="components-reconnect-modal" class="signal-lost" aria-labelledby="signal-lost-title" data-nosnippet>
+    <svg class="sl-scene" viewBox="0 0 520 222" aria-hidden="true">
+        <g class="sl-stars">
+            @foreach (var (x, y, r, delay) in Stars)
+            {
+                <circle cx="@x" cy="@y" r="@r" style="animation-delay:@(delay)s" />
+            }
+        </g>
+
+        <path class="sl-ridge-far" d="M0 176 L58 142 L112 168 L176 126 L236 164 L300 134 L352 162 L414 124 L470 158 L520 138 V222 H0Z" />
+        <path class="sl-ridge-near" d="M0 200 Q70 184 150 196 T310 194 T520 192 V222 H0Z" />
+
+        @* Uplink: dish to satellite *@
+        <line class="sl-path" x1="92" y1="148" x2="268" y2="50" />
+        <g transform="translate(92 148) rotate(-29.1)">
+            @for (var i = 0; i < 4; i++)
+            {
+                <path class="sl-wave sl-uplink" d="M0 -11 Q9 0 0 11" style="animation-delay:@(i * -0.6)s" />
+            }
+        </g>
+
+        @* Downlink: satellite to tower, breaking up before it arrives *@
+        <line class="sl-path" x1="268" y1="50" x2="430" y2="80" />
+        <g transform="translate(268 50) rotate(10.5)">
+            @for (var i = 0; i < 4; i++)
+            {
+                <path class="sl-wave sl-downlink" d="M0 -11 Q9 0 0 11" style="animation-delay:@(i * -0.6)s" />
+            }
+        </g>
+
+        <g transform="translate(268 50)">
+            <g class="sl-satellite">
+                <path class="sl-metal-line" d="M-14 0 H14" />
+                <rect class="sl-panel" x="-42" y="-8" width="27" height="16" rx="1.5" />
+                <rect class="sl-panel" x="15" y="-8" width="27" height="16" rx="1.5" />
+                <path class="sl-panel-grid" d="M-33 -8 V8 M-24 -8 V8 M24 -8 V8 M33 -8 V8 M-42 0 H-15 M15 0 H42" />
+                <rect class="sl-metal" x="-9" y="-11" width="18" height="22" rx="3" />
+                <path class="sl-metal" d="M-8 13 Q0 21 8 13Z" />
+                <path class="sl-metal-line" d="M0 -11 V-19" />
+                <circle class="sl-sat-light" cy="-20" r="2.2" />
+            </g>
+        </g>
+
+        @* Ground station *@
+        <path class="sl-metal" d="M80 200 L88 150 H96 L104 200Z" />
+        <g transform="translate(92 148)">
+            <g class="sl-dish">
+                <path class="sl-metal-line" d="M-24 -11 L0 -31 L24 -11" />
+                <path class="sl-bowl" d="M-36 -14 Q0 26 36 -14 Q0 -4 -36 -14Z" />
+                <circle class="sl-feed" cy="-31" r="3.4" />
+            </g>
+            <circle class="sl-metal" r="5" />
+        </g>
+
+        @* Server: mast and rack *@
+        <circle class="sl-ring" cx="430" cy="80" r="26" />
+        <circle class="sl-ring" cx="430" cy="80" r="26" style="animation-delay:-1.2s" />
+        <path class="sl-mast" d="M414 198 L428 88 H432 L446 198 M417 176 H443 M420 152 H440 M423 128 H437 M426 106 H434
+                                 M417 176 L440 152 L423 128 L434 106 M443 176 L420 152 L437 128 L426 106 M414 198 L443 176 M446 198 L417 176" />
+        <circle class="sl-beacon" cx="430" cy="80" r="5" />
+        <rect class="sl-rack" x="462" y="152" width="34" height="46" rx="3" />
+        @for (var i = 0; i < 3; i++)
+        {
+            <rect class="sl-rack-unit" x="466" y="@(157 + i * 13)" width="26" height="9" rx="1.5" />
+            <circle class="sl-rack-led" cx="487" cy="@(161.5 + i * 13)" r="1.7" style="animation-delay:@(i * 0.35)s" />
+        }
+    </svg>
+
+    @* Spectrum sweep: each bar jumps as the needle passes it, then sinks back to the noise floor *@
+    <div class="sl-spectrum" aria-hidden="true">
+        @for (var i = 0; i < BarCount; i++)
+        {
+            <i style="height:@(BarHeight(i))%;animation-delay:@(SweepDelay(i))s"></i>
+        }
+        <b class="sl-needle"></b>
+    </div>
+
+    <div class="sl-body">
+        <div aria-live="polite">
+            <h2 id="signal-lost-title">
+                <span class="sl-on-search">Signal lost</span>
+                <span class="sl-on-locked">Signal locked</span>
+                <span class="sl-on-failed">No answer from the server</span>
+                <span class="sl-on-paused">Session on standby</span>
+                <span class="sl-on-resume-failed">Session expired</span>
+            </h2>
+        </div>
+
+        <p class="sl-on-first">Scanning for the RadioSignal server&hellip;</p>
+        <p class="sl-on-retry">
+            Next ping in <span class="sl-num"><span id="components-seconds-to-next-attempt"></span> s</span>
+            <span class="sl-attempt">attempt <span id="components-reconnect-current-attempt"></span> of <span id="components-reconnect-max-retries"></span></span>
+        </p>
+        <p class="sl-on-locked">Back on the air.</p>
+        <p class="sl-on-failed">Check that RadioSignal is still running, then try again.</p>
+        <p class="sl-on-paused">The server paused this session.</p>
+        <p class="sl-on-resume-failed">This session can't be picked up again. Reload to start a new one.</p>
+
+        <div class="sl-actions">
+            <button type="button" id="signal-lost-retry" class="sl-btn sl-btn-primary sl-on-failed">Try again</button>
+            <button type="button" id="signal-lost-resume" class="sl-btn sl-btn-primary sl-on-paused">Resume</button>
+            <button type="button" id="signal-lost-reload" class="sl-btn sl-on-reloadable">Reload page</button>
+        </div>
+    </div>
+</dialog>
+
+@code {
+    private const int BarCount = 56;
+    private const double SweepSeconds = 4;
+
+    private static readonly (int X, int Y, double R, double Delay)[] Stars =
+    [
+        (24, 38, 1.1, 0), (61, 82, 0.8, 1.1), (103, 26, 1.3, 2.0), (148, 62, 0.8, 0.5), (182, 22, 1.0, 1.6),
+        (214, 94, 0.8, 2.4), (322, 24, 1.2, 0.8), (351, 98, 0.8, 1.9), (384, 40, 1.0, 0.3), (462, 28, 1.3, 1.4),
+        (492, 74, 0.9, 2.2), (478, 112, 0.7, 0.9), (30, 118, 0.8, 1.7)
+    ];
+
+    // A few stations stand out of a deterministic, uneven noise floor
+    private static int BarHeight(int i)
+    {
+        var height = 22 + i * 37 % 17;
+        foreach (var (center, peak) in new[] { (9, 58), (24, 92), (38, 48), (47, 74) })
+        {
+            height = Math.Max(height, peak - 24 * Math.Abs(i - center));
+        }
+
+        return height;
+    }
+
+    // Negative, so the sweep is already in progress on the first frame
+    private static string SweepDelay(int i) =>
+        ((double)i / BarCount * SweepSeconds - SweepSeconds).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+}
