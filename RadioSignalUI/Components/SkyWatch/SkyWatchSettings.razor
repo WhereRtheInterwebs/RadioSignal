@@ -18,7 +18,7 @@
         <section class="sws-section">
             <h6>Online</h6>
             <label class="sws-check">
-                <input type="checkbox" checked="@Aircraft.Settings.AllowOnline" @onchange="OnAllowOnline" />
+                <input type="checkbox" role="switch" class="sws-switch" checked="@Aircraft.Settings.AllowOnline" @onchange="OnAllowOnline" />
                 <span>Allow internet access for aircraft data: registry downloads, online lookups and photos (off: only
                     what is already on this computer is used)</span>
             </label>
@@ -58,7 +58,7 @@
                 </button>
             </div>
             <label class="sws-check" style="margin-top: 0.5rem;">
-                <input type="checkbox" checked="@Adsb.KeepReceiving" disabled="@(Log.RetentionDays == 0)" @onchange="e => Adsb.KeepReceiving = e.Value is true" />
+                <input type="checkbox" role="switch" class="sws-switch" checked="@Adsb.KeepReceiving" disabled="@(Log.RetentionDays == 0)" @onchange="e => Adsb.KeepReceiving = e.Value is true" />
                 <span>Keep receiving with no page open, whenever RadioSignal is running. Only takes a radio on this
                     computer that is free, and gives it up to the Listening Post, the Oscilloscope or a transmission. Telemetry Hub
                     ranks the same: with one radio, whichever has it keeps it. Stop on this page stops this too.</span>
@@ -140,7 +140,7 @@
                 string id = p.Id;
                 <div class="sws-provider @(on ? "on" : "")">
                     <label class="sws-check">
-                        <input type="checkbox" checked="@on" disabled="@(!Aircraft.Settings.AllowOnline)" @onchange="e => SetProvider(id, e)" />
+                        <input type="checkbox" role="switch" class="sws-switch" checked="@on" disabled="@(!Aircraft.Settings.AllowOnline)" @onchange="e => SetProvider(id, e)" />
                         <span><a href="@p.Homepage" target="_blank" rel="noopener">@p.Name</a> <span class="sws-sub">· @p.Gives</span></span>
                     </label>
                     <div class="sws-provider-status">
@@ -171,7 +171,7 @@
             }
             <div class="sws-provider @(Aircraft.Settings.IsOn(AircraftInfoService.Photos) ? "on" : "")">
                 <label class="sws-check">
-                    <input type="checkbox" checked="@Aircraft.Settings.IsOn(AircraftInfoService.Photos)" disabled="@(!Aircraft.Settings.AllowOnline)"
+                    <input type="checkbox" role="switch" class="sws-switch" checked="@Aircraft.Settings.IsOn(AircraftInfoService.Photos)" disabled="@(!Aircraft.Settings.AllowOnline)"
                            @onchange="e => SetProvider(AircraftInfoService.Photos, e)" />
                     <span><a href="https://www.planespotters.net" target="_blank" rel="noopener">Planespotters.net</a>
                         <span class="sws-sub">· Photos, credited to the photographer and linked to the photo's page. Fetched by
