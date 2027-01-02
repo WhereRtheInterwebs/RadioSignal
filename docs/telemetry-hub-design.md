@@ -112,7 +112,9 @@ The interval is still learned for each device, for the "overdue" warning below.
    default. A band is a row of such channels overlapping by half, because cheap transmitters are often tens of kHz off.
 2. **Burst finder.** Each channel tracks its noise floor and marks where the power rises above it. A burst ends after a
    silence longer than the longest sync gap of the accepted protocols (15 ms for the AcuRite 606TX), with a floor of
-   about 30 ms. It keeps some noise on both sides, which the slicer needs to set its threshold.
+   about 30 ms. It keeps some noise on both sides, which the slicer needs to set its threshold. A lone click is not a
+   burst: at least 1 ms must be above the noise. What is heard on ten or more channels at once, 1 MHz or more apart and
+   about as strong on each, is interference and is not decoded, unless it stands out on a channel.
 3. **Decoder.** The *whole* burst goes to the slicer and `ProtocolDecoderEngine`. The Oscilloscope instead decodes
    fixed frames (1,000,000 samples, 125 ms at 8 MSPS) on their own, so a packet across two frames can be lost. That is
    acceptable on a live display, but not for a sensor that sends twice a minute.
@@ -121,7 +123,9 @@ The interval is still learned for each device, for the "overdue" warning below.
    filling memory.
 5. **One result per transmission.** Overlapping channels can hear the same burst; the strongest copy wins.
 
-Between bursts the decoder does nothing, so the steady cost is the channel bank and the power tracking.
+Between bursts the decoder does nothing, so the steady cost is the channel bank and the power tracking. A wide band's
+splitting is spread over several cores (one per 2.5 MSPS, at most 8 and at most half of them): 129 channels at 20 MSPS took
+one core 27-40 ms of every 50 ms, and take eight 6 ms.
 
 ### Decoder changes
 

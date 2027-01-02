@@ -516,11 +516,30 @@
                 yield return $"The signal is too strong for {segment.Radio}: {segment.ClippedFraction:P1} of the samples are clipped. Lower its gain beside the watch in Settings.";
             if (segment.Channels.Any(c => c.IsDeaf))
                 yield return $"The gain is too low for {segment.Radio} to hear much. Raise it beside the watch in Settings.";
-            if (segment.Channels.Any(c => c.IsBusy))
-                yield return $"Busy: something sends all the time on {string.Join(", ", segment.Channels.Where(c => c.IsBusy).Select(c => $"{c.Channel.CenterMHz:0.00}").Distinct())} MHz, so packets there may be missed.";
+            string? busy = BusyWarning(segment.Channels, out bool widespread);
+            if (busy != null)
+                yield return busy;
+            // Busy nearly everywhere is the same interference: once is enough
+            if (segment.HasInterference && !widespread)
+                yield return $"Interference across the whole band on {segment.Radio}: weak packets may be missed.";
             if (segment.BurstsDropped > 0)
                 yield return $"This computer is too slow to decode everything: {segment.BurstsDropped} signals were skipped.";
         }
+    }
+
+    /// <summary>Names the busy frequencies while they are few; beyond that, how many and where. Null when none is busy.</summary>
+    public static string? BusyWarning(IReadOnlyList<WatchChannelState> channels, out bool widespread)
+    {
+        var busy = channels.Where(c => c.IsBusy).Select(c => c.Channel).ToList();
+        // One signal is heard on two or three channels, as they overlap
+        bool many = busy.Count > 6;
+        widespread = many && busy.Count > channels.Count / 2;
+        if (busy.Count == 0)
+            return null;
+        string where = many
+            ? $"{busy.Count} of {channels.Count} channels from {busy.Min(c => c.LowMHz):0.##} to {busy.Max(c => c.HighMHz):0.##} MHz"
+            : $"{string.Join(", ", busy.Select(c => $"{c.CenterMHz:0.00}").Distinct())} MHz";
+        return $"Busy: something sends all the time on {where}, so packets there may be missed.";
     }
 
     private async Task StartAsync()

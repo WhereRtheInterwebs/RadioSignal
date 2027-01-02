@@ -46,6 +46,16 @@ public class TelemetryHubReceiverTests
             return this;
         }
 
+        /// <summary>A short crackle over the whole band, as from a switch or a motor.</summary>
+        public Air Crackle(double atSeconds, double seconds, double amplitude)
+        {
+            var random = new Random((int)(atSeconds * 1e6));
+            int at = (int)(atSeconds * _rate) * 2, end = Math.Min(_iq.Length, at + (int)(seconds * _rate) * 2);
+            for (int i = at; i < end; i++)
+                _iq[i] += (float)(amplitude * (random.NextDouble() * 2 - 1));
+            return this;
+        }
+
         public byte[] ToBytes() => Array.ConvertAll(_iq, v => unchecked((byte)(sbyte)Math.Clamp(MathF.Round(v), -127, 127)));
     }
 
@@ -213,6 +223,64 @@ public class TelemetryHubReceiverTests
         });
         Assert.Equal(0, totals.Sum(t => t.Events));
         Assert.True(totals.Sum(t => t.Bursts) <= 2, $"{totals.Sum(t => t.Bursts)} bursts found in noise");
+    }
+
+    /// <summary>A 13 MHz band on a HackRF: 129 channels, twice what may wait for the decoder.</summary>
+    private static (WatchSpec Watch, WatchSegment Segment) WideBand()
+    {
+        var watch = Watch(protocols: Came) with { LowMHz = 303, HighMHz = 316 };
+        return (watch, TelemetryHubPlanner.Plan(new[] { watch }, new[] { RadioCapabilities.HackRf }).Single());
+    }
+
+    [Theory]
+    [InlineData(20, 24, 8)]
+    [InlineData(20, 4, 2)]
+    [InlineData(20, 1, 1)]
+    [InlineData(8, 24, 3)]
+    [InlineData(2.4, 24, 1)]
+    public void AWideBandIsSplitOnSeveralCores_ButNotOnAllOfThem(double rateMHz, int cores, int pieces) =>
+        Assert.Equal(pieces, TelemetryHubReceiver.SplitPieces(rateMHz, cores));
+
+    [Theory]
+    [InlineData(0, null, false)]
+    [InlineData(2, "on 303.10, 303.20 MHz,", false)]
+    [InlineData(20, "on 20 of 129 channels from 303 to 305.1 MHz,", false)]
+    [InlineData(108, "on 108 of 129 channels from 303 to 313.9 MHz,", true)]
+    public void TheBusyWarning_StaysShort_HoweverManyChannelsAreBusy(int busy, string? expected, bool everywhere)
+    {
+        var channels = WideBand().Segment.Channels.Select((c, i) => new WatchChannelState(c, -44, IsBusy: i < busy, IsDeaf: false)).ToArray();
+        string? warning = RadioSignalUI.Components.Pages.TelemetryHub.BusyWarning(channels, out bool widespread);
+        Assert.Equal(everywhere, widespread);
+        if (expected == null)
+            Assert.Null(warning);
+        else
+            Assert.Contains(expected, warning);
+    }
+
+    [Fact]
+    public void Clicks_AreNotSignals()
+    {
+        var (watch, segment) = WideBand();
+        var air = new Air(20, 3);
+        for (double at = 0.5; at < 2.8; at += 0.25)
+            air.Crackle(at, 50e-6, 60);
+        var heard = ListenOn(segment, watch, air.ToBytes(), 20, blockSamples: 1_000_000);
+        Assert.Equal(0, heard.Receiver.BurstsFound);
+    }
+
+    [Fact]
+    public void InterferenceAcrossTheBand_IsLeftOut_ButAPacketInItIsHeard()
+    {
+        var (watch, segment) = WideBand();
+        const string bits = "101110111000";
+        var air = new Air(20, 3).Send(1.2, Timings(Came, bits, 6), (315.0 - segment.CenterMHz) * 1e6, 10);
+        for (double at = 0.5; at < 2.2; at += 1 / 120.0)
+            air.Crackle(at, 100e-6, 25);
+        var heard = ListenOn(segment, watch, air.ToBytes(), 20, blockSamples: 1_000_000);
+        Assert.True(heard.Receiver.BurstsFound >= segment.Channels.Count);
+        Assert.Equal(0, heard.Receiver.BurstsDropped);
+        Assert.True(heard.Receiver.HasInterference);
+        Assert.Equal(bits, Assert.Single(heard.Trusted).Bits);
     }
 
     [Fact]

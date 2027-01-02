@@ -24,6 +24,9 @@ namespace RadioSignal.TelemetryHub
 
         public required double NoisePower { get; init; }
 
+        /// <summary>The mean from where this piece's signal began, silences included.</summary>
+        public double MeanPower { get; init; }
+
         /// <summary>False for a piece after which the signal went on.</summary>
         public required bool IsLast { get; init; }
 
@@ -61,6 +64,12 @@ namespace RadioSignal.TelemetryHub
         /// <summary>A shorter one can't hold a packet.</summary>
         public const double ShortestSeconds = 0.002;
 
+        /// <summary>
+        /// How much of it must be above the noise. After a click, noise alone now and then reaches the level that keeps a
+        /// burst open, which makes it look long enough.
+        /// </summary>
+        public const double LeastSignalSeconds = 0.001;
+
         private const double BlockSeconds = 100e-6;
         private const int BlocksPerGroup = 500;       // 50 ms
         private const int GroupsRemembered = 400;     // 20 s
@@ -89,6 +98,8 @@ namespace RadioSignal.TelemetryHub
         private long _burstStart, _pieceStart, _lastSignal;
         private bool _anyPiece;
         private double _peak;
+        private double _powerSum;
+        private long _powerBlocks, _signalBlocks;
 
         /// <param name="quantizationPower">The noise that 8-bit samples add to this channel by themselves: nothing below it is a signal.</param>
         /// <param name="longestGapSeconds">The longest silence inside a transmission (the longest sync gap of the protocols listened for).</param>
@@ -123,8 +134,16 @@ namespace RadioSignal.TelemetryHub
         /// </summary>
         public double SettledSeconds => (_open ? _pieceStart : _scanned) / _rate;
 
+        public double ScannedSeconds => _scanned / _rate;
+
         /// <summary>When the open burst began, or null.</summary>
         public double? OpenSinceSeconds => _open ? _burstStart / _rate : null;
+
+        /// <summary>The piece that is still open, as a burst would tell it; null when none is.</summary>
+        public (double StartSeconds, double PeakPower, double MeanPower)? Open =>
+            _open ? (_pieceStart / _rate, _peak, MeanPower) : null;
+
+        private double MeanPower => _powerBlocks > 0 ? _powerSum / _powerBlocks : _peak;
 
         /// <summary>Takes the channel's next samples and adds the bursts that are complete now to <paramref name="found"/>.</summary>
         public void Process(ReadOnlySpan<ComplexF> samples, List<SignalBurst> found)
@@ -174,7 +193,8 @@ namespace RadioSignal.TelemetryHub
                     return;
                 _open = true;
                 _anyPiece = false;
-                _peak = power;
+                _peak = _powerSum = power;
+                _powerBlocks = _signalBlocks = 1;
                 _burstStart = _scanned - _block;
                 _lastSignal = _scanned;
                 _pieceStart = Math.Max(_bufferStart, _burstStart - _lead);
@@ -182,12 +202,17 @@ namespace RadioSignal.TelemetryHub
             }
 
             if (power >= NoisePower * KeepRatio)
+            {
                 _lastSignal = _scanned;
+                _signalBlocks++;
+            }
             _peak = Math.Max(_peak, power);
+            _powerSum += power;
+            _powerBlocks++;
 
             if (_scanned - _lastSignal >= _hang)
             {
-                if (_anyPiece || _lastSignal - _burstStart >= ShortestSeconds * _rate)
+                if (_anyPiece || (_lastSignal - _burstStart >= ShortestSeconds * _rate && _signalBlocks * _block >= LeastSignalSeconds * _rate))
                     Emit(found, last: true);
                 _open = false;
             }
@@ -196,6 +221,20 @@ namespace RadioSignal.TelemetryHub
                 Emit(found, last: false);
                 _anyPiece = true;
                 _pieceStart = Math.Max(_pieceStart, _scanned - _overlap);
+                MeasureOverlap();
+            }
+        }
+
+        /// <summary>The next piece's peak and mean begin with what it repeats, not with all that came before it.</summary>
+        private void MeasureOverlap()
+        {
+            _peak = _powerSum = _powerBlocks = 0;
+            for (long at = _pieceStart; at + _block <= _scanned; at += _block)
+            {
+                double power = SimdKernels.SumMagnitudeSquared(_buffer.AsSpan((int)(at - _bufferStart), _block)) / _block;
+                _peak = Math.Max(_peak, power);
+                _powerSum += power;
+                _powerBlocks++;
             }
         }
 
@@ -209,6 +248,7 @@ namespace RadioSignal.TelemetryHub
                 SampleRateHz = _rate,
                 PeakPower = _peak,
                 NoisePower = NoisePower,
+                MeanPower = MeanPower,
                 IsLast = last,
                 WhileBusy = NeverEnds,
             });

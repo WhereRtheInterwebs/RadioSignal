@@ -30,6 +30,14 @@ namespace RadioSignal.TelemetryHub
 
         private const double MaxHoldSeconds = 0.25;
 
+        /// <summary>Something this strong on this many channels at once, this far apart, is interference and not a packet.</summary>
+        private const int InterferenceChannels = 10;
+
+        private const double InterferenceMHz = 1;
+
+        /// <summary>How long after the last interference it is still reported.</summary>
+        private const double InterferenceShownSeconds = 10;
+
         private readonly WatchSegment _segment;
         private readonly double _rate;
         private readonly FftChannelBank _bank;
@@ -51,6 +59,12 @@ namespace RadioSignal.TelemetryHub
         private readonly bool[] _busy, _deaf;
         private long _bursts, _dropped, _clipped, _counted;
         private int _gainChanged;
+        private readonly List<Heard> _heard = new();
+        private double _interferenceAt = double.NegativeInfinity;
+        private bool _interference;
+
+        /// <summary>A burst without its samples, to compare the channels with each other. Powers are relative to the channel's noise.</summary>
+        private readonly record struct Heard(int Channel, double Start, double End, double Peak, double Excess);
 
         private sealed record Work(IReadOnlyList<SignalBurst> Bursts, double NowSeconds, double?[] OpenSince, double SettledSeconds,
             DateTime AnchorUtc);
@@ -62,7 +76,7 @@ namespace RadioSignal.TelemetryHub
             _segment = segment;
             _rate = sampleRateMHz * 1e6;
             _inline = decodeInline;
-            _bank = new FftChannelBank(_rate, FftSize);
+            _bank = new FftChannelBank(_rate, FftSize) { Parallelism = SplitPieces(sampleRateMHz, Environment.ProcessorCount) };
             _bankChannels = segment.Channels
                 .Select(c => _bank.AddChannel((c.CenterMHz - segment.CenterMHz) * 1e6, c.WidthKHz * 1e3))
                 .ToArray();
@@ -88,6 +102,14 @@ namespace RadioSignal.TelemetryHub
             }
         }
 
+        /// <summary>
+        /// How many cores share the splitting. 129 channels at 20 MSPS keep one core busy for 55-80% of the time, which
+        /// is too near to losing samples; eight need 12%, and more than that gain little. An RTL-SDR's 2.4 MSPS are
+        /// easy for one. Half the cores stay free for everything else.
+        /// </summary>
+        internal static int SplitPieces(double sampleRateMHz, int cores) =>
+            Math.Clamp((int)Math.Round(sampleRateMHz / 2.5), 1, Math.Clamp(cores / 2, 1, 8));
+
         /// <summary>Its callbacks report the events. Set them before the first samples.</summary>
         public PacketEventGrouper Events { get; } = new();
 
@@ -101,6 +123,11 @@ namespace RadioSignal.TelemetryHub
 
         /// <summary>Bursts not decoded because the decoder was too far behind.</summary>
         public long BurstsDropped => Interlocked.Read(ref _dropped);
+
+        /// <summary>
+        /// Interference was heard across the band in the last seconds. It is not decoded, so a packet hidden in it is lost.
+        /// </summary>
+        public bool HasInterference => Volatile.Read(ref _interference);
 
         /// <summary>Share of recent samples at the radio's limit: above about 0.001 the gain is too high.</summary>
         public double ClippedFraction { get; private set; }
@@ -210,10 +237,12 @@ namespace RadioSignal.TelemetryHub
             }
 
             Interlocked.Add(ref _bursts, found.Count);
-            if (found.Count > 0 && Volatile.Read(ref _waiting) + found.Count > MaxWaiting)
+            found = WithoutInterference(found, now);
+            int room = Math.Max(0, MaxWaiting - Volatile.Read(ref _waiting));
+            if (found.Count > room)
             {
-                Interlocked.Add(ref _dropped, found.Count);
-                found = new List<SignalBurst>();
+                Interlocked.Add(ref _dropped, found.Count - room);
+                found = found.OrderByDescending(b => b.SnrDb).Take(room).ToList();
             }
             Interlocked.Add(ref _waiting, found.Count);
             var work = new Work(found, now, _finders.Select(f => f.OpenSinceSeconds).ToArray(),
@@ -222,6 +251,51 @@ namespace RadioSignal.TelemetryHub
                 Decode(work);
             else
                 _queue!.Add(work);
+        }
+
+        /// <summary>
+        /// Leaves out what is heard across the band at once: switching power supplies, motors, lightning, or the
+        /// splatter of a signal too strong for the radio. Each such moment is a burst on every channel, which would keep
+        /// the decoder from the packets. A burst that stands out from the other channels, by its peak or its mean, stays.
+        /// </summary>
+        private List<SignalBurst> WithoutInterference(List<SignalBurst> found, double now)
+        {
+            if (_finders.Length < InterferenceChannels)
+                return found;
+            if (found.Count > 0)
+            {
+                _heard.RemoveAll(h => now - h.End > 3);
+                _heard.AddRange(found.Select(b => new Heard(b.Channel, b.StartSeconds, b.EndSeconds,
+                    b.PeakPower / b.NoisePower, b.MeanPower / b.NoisePower - 1)));
+                // The channels don't all fall silent in the same block: the first to do so are compared with the open ones
+                var all = new List<Heard>(_heard);
+                for (int i = 0; i < _finders.Length; i++)
+                {
+                    if (_finders[i].Open is { } open)
+                        all.Add(new Heard(i, open.StartSeconds, _finders[i].ScannedSeconds,
+                            open.PeakPower / _finders[i].NoisePower, open.MeanPower / _finders[i].NoisePower - 1));
+                }
+                var kept = found.Where(b => !IsInterference(b, all)).ToList();
+                if (kept.Count < found.Count)
+                    _interferenceAt = now;
+                found = kept;
+            }
+            Volatile.Write(ref _interference, now - _interferenceAt < InterferenceShownSeconds);
+            return found;
+        }
+
+        private bool IsInterference(SignalBurst burst, List<Heard> all)
+        {
+            double start = burst.StartSeconds, end = burst.EndSeconds;
+            double peak = burst.PeakPower / burst.NoisePower, excess = burst.MeanPower / burst.NoisePower - 1;
+            var together = all.Where(h => Math.Min(h.End, end) - Math.Max(h.Start, start) > 0.5 * Math.Min(h.End - h.Start, end - start)).ToList();
+            return Widespread(together.Where(h => h.Peak >= peak / 2)) && Widespread(together.Where(h => h.Excess >= excess / 2));
+        }
+
+        private bool Widespread(IEnumerable<Heard> heard)
+        {
+            var channels = heard.Select(h => h.Channel).Distinct().Select(c => _segment.Channels[c].CenterMHz).ToList();
+            return channels.Count >= InterferenceChannels && channels.Max() - channels.Min() >= InterferenceMHz;
         }
 
         private void DecodeLoop()

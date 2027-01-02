@@ -9,7 +9,7 @@ namespace RadioSignalUI.Services.TelemetryHub;
 
 /// <summary>What one radio's worth of watches is doing, for the page.</summary>
 public sealed record SegmentState(WatchSegment Segment, bool Listening, string? Radio, string Status, IReadOnlyList<WatchChannelState> Channels,
-    double ClippedFraction, long DroppedTransfers, long BurstsDropped)
+    double ClippedFraction, long DroppedTransfers, long BurstsDropped, bool HasInterference = false)
 {
     /// <summary>The radio's gain, or null without a radio.</summary>
     public RadioGainState? Gain { get; init; }
@@ -180,7 +180,7 @@ public sealed class TelemetryHubService : IAsyncDisposable
             lock (_gate)
                 return _runs.Select(r => new SegmentState(r.Segment, r.Receiver != null, r.Host?.DisplayName, r.Status,
                     r.Receiver?.Channels ?? Array.Empty<WatchChannelState>(), r.Receiver?.ClippedFraction ?? 0, r.DroppedTransfers,
-                    r.Receiver?.BurstsDropped ?? 0)
+                    r.Receiver?.BurstsDropped ?? 0, r.Receiver?.HasInterference ?? false)
                 {
                     Gain = r.Host is { } host ? new RadioGainState(host.Id, host.HardwareKind, GainFor(r, host), r.GainRefused) : null,
                 }).ToArray();
